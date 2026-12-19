@@ -1,1 +1,3 @@
 line 16, 18, 20, 29, 31 type: owner INT-127 I-607 a literal under `as const` is typed without `readonly` (only its cast is)
+line 24 extra: row readonly-member-view a readonly member held at a writable one (O-22, PRF-020)
+line 41 extra: row array-invariance a mutable array, tuple or prelude container held at one of a wider element, whose writes the source would hold (O-20, PRF-020)

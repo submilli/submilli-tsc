@@ -1067,7 +1067,7 @@ impl Checker<'_> {
 
     /// The object literal expression whose type `ty` is (its symbol's
     /// declaration), if any.
-    fn object_literal_of(&self, ty: TypeId) -> Option<Node> {
+    pub(super) fn object_literal_of(&self, ty: TypeId) -> Option<Node> {
         let symbol = self.ty(ty).symbol;
         if symbol.is_nil()
             || !self

@@ -6,7 +6,9 @@
 // `rest-and-overrides`, O-35(b), D-918): a function type of a rest
 // parameter is satisfied only by a function of as many declared
 // parameters, the last a rest too.
-function call<T extends unknown[]>(f: (...args: T) => number, ...args: T): number {
+// (PRF-020, D-933) a readonly bound: `T` escapes into `f`, and the tuple
+// inferred for it fails a mutable `unknown[]` bound (`array-invariance`).
+function call<T extends readonly unknown[]>(f: (...args: T) => number, ...args: T): number {
   return f(...args);
 }
 function main(): number {

@@ -1825,13 +1825,15 @@ fn a_reads_value_on_ands_left_is_a_store() {
 /// A binding element of a place (a module-level or a captured local,
 /// I-698) whose read may find no value is a store of the rule at its
 /// declaration: a read of it at `T` is the rule's error, a checked one
-/// accepted.
+/// accepted. (The patterns' types are read-only: a mutable one relates
+/// the value's elements invariantly, rows `index-variance`, O-47, and
+/// `array-invariance`, O-20, PRF-020.)
 #[test]
 fn a_binding_element_of_a_place_is_a_store() {
     let module = "const R: Record<string, number> = {};\nconst XS: number[] = [];\n";
     for declaration in [
-        "let { k: a }: Record<string, number | undefined> = R;",
-        "let [a]: (number | undefined)[] = XS;",
+        "let { k: a }: Readonly<Record<string, number | undefined>> = R;",
+        "let [a]: readonly (number | undefined)[] = XS;",
     ] {
         assert_eq!(
             rejected(&format!("{module}{declaration}\nconst n: number = a;\n")),
@@ -1844,7 +1846,7 @@ fn a_binding_element_of_a_place_is_a_store() {
     }
     let captured = |use_: &str| {
         format!(
-            "function f(r: Record<string, number>): number {{ let {{ k: a }}: Record<string, number | undefined> = r; const g = (): number | undefined => a; {use_} }}"
+            "function f(r: Record<string, number>): number {{ let {{ k: a }}: Readonly<Record<string, number | undefined>> = r; const g = (): number | undefined => a; {use_} }}"
         )
     };
     assert_eq!(

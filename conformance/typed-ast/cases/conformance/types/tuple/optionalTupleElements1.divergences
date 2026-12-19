@@ -1,6 +1,12 @@
 types: 49 of 106 tsc entries compared, 0 differ
 
 errors:
+line 18: ours: Type 'T1' is not assignable to type 'T2'. (tsc accepts)
+line 22: ours: Type 'T1' is not assignable to type 'T3'. (tsc accepts)
+line 23: ours: Type 'T2' is not assignable to type 'T3'. (tsc accepts)
+line 26: ours: Type 'T1' is not assignable to type 'T4'. (tsc accepts)
+line 27: ours: Type 'T2' is not assignable to type 'T4'. (tsc accepts)
+line 28: ours: Type 'T3' is not assignable to type 'T4'. (tsc accepts)
 line 32: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
 line 33: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
 line 34: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)

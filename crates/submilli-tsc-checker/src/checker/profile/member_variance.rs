@@ -1,0 +1,1829 @@
+//! The member and container variance hooks of the strict check (PRF-020,
+//! D-933): rows `array-invariance` (O-20), `writable-member-invariance`
+//! (O-21), `readonly-member-view` (O-22), `index-variance` (O-47) and
+//! `optional-member-width` (O-33), as hooks of PRF-004's strict
+//! assignability (D-906).
+//!
+//! TypeScript relates a writable place covariantly: a value held at a
+//! wider type than its own is written through that type with what its own
+//! type excludes (`const wide: (string | number)[] = strs; wide.push(5);`).
+//! So, where the pin relates a source to a target and the target's place
+//! is writable, the strict assignability also relates the target's type
+//! back to the source's ([`Checker::relate_back`]): the element types of a
+//! mutable array, tuple or prelude container (`Map`, `Set`), the types of
+//! a writable property, of a mutable index signature and of the members
+//! it takes; a readonly source member does not relate to a writable one;
+//! and a source must declare each optional member of the target, as the
+//! pin's subtype relation requires (`requireOptionalProperties`), since a
+//! member its type leaves out may hold a value of any type.
+//!
+//! A literal is held only where it is written (D-933): a fresh object
+//! literal's type, an array literal's, a call's packed rest arguments,
+//! relate as the pin's, since no other place holds their value; except
+//! where the site's value passes through an assignment's value
+//! (`const b: number[] = (a = [])`, I-766), which another place holds:
+//! the value of an assignment the site's value is relates as the
+//! assignment's target type, and any other the run relates holds no
+//! literal's exemption (an aliased run, whose relations are held by keys
+//! of their own, [`Checker::oriented_key`]).
+//!
+//! A relation a hook relates back resolves no members the pin's relation
+//! has not (I-788, D-933): where it reaches an object type whose members
+//! are unresolved, outside a deferred site's check, the run is undecided
+//! and its site checked again as the source file's check ends, as O-26's
+//! emptiness is.
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
+use super::relations::{FiredArgs, Undecided};
+use crate::prelude::*;
+
+/// Row `array-invariance` (O-20).
+const ARRAY_INVARIANCE: &str = "array-invariance";
+/// Row `writable-member-invariance` (O-21).
+const WRITABLE_MEMBER_INVARIANCE: &str = "writable-member-invariance";
+/// Row `readonly-member-view` (O-22).
+const READONLY_MEMBER_VIEW: &str = "readonly-member-view";
+/// Row `index-variance` (O-47).
+const INDEX_VARIANCE: &str = "index-variance";
+/// Row `optional-member-width` (O-33).
+const OPTIONAL_MEMBER_WIDTH: &str = "optional-member-width";
+
+/// The prelude's mutable generic containers besides arrays, by the names
+/// of their global classes (O-20): the readonly views (`ReadonlyMap`,
+/// `ReadonlySet`, `ReadonlyArray`) keep the pin's variances.
+const CONTAINERS: [&str; 4] = ["Map", "Set", "WeakMap", "WeakSet"];
+
+/// How a site's value is held besides at the site (D-933, I-766).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ValueHold {
+    /// Only at the site: a literal there relates as its own.
+    Here,
+    /// It is an assignment's value, also held at the assignment's target,
+    /// of this type: the site relates that type.
+    Assigned(TypeId),
+    /// An assignment's value is part of it (an element, a property, a
+    /// branch): no literal the run relates is held at the site alone.
+    Aliased,
+}
+
+/// What of a source an index signature takes is readonly (O-22): a
+/// property, or the source's own index signature.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ReadonlyHeld {
+    Property(SymbolId),
+    IndexSignature,
+}
+
+/// Whether the member and container hooks run in the relation of a
+/// member's types ([`Checker::enter_member_hooks`], D-933).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemberHooks {
+    Run,
+    /// A method of an array literal held at its site alone.
+    HeldMethod,
+    /// A member a class redeclares over a base class's (O-163).
+    CheckedRedeclaration,
+}
+
+/// What a site's run of the strict check held before
+/// [`Checker::enter_value_hold`] set it, to give back to
+/// [`Checker::leave_value_hold`].
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SavedHold {
+    aliased: bool,
+    flowing: bool,
+}
+
+/// What a site's spine holds ([`Checker::site_spine`]): each value with
+/// its spine's top, whether it writes the empty array literal (with no
+/// value written elsewhere), and whether a function written there has a
+/// return type the pin has not resolved.
+struct SiteSpine {
+    written: Vec<(Node, Node)>,
+    wrote_empty_array: bool,
+    unresolved_function: bool,
+}
+
+/// The facts of the spine below a node ([`Checker::spine_facts`]):
+/// whether it has the empty array literal and a value written elsewhere,
+/// the syntax's alone.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SpineFacts {
+    empty_array: bool,
+    opaque: bool,
+}
+
+impl SpineFacts {
+    fn merge(&mut self, other: SpineFacts) {
+        self.empty_array |= other.empty_array;
+        self.opaque |= other.opaque;
+    }
+}
+
+/// What is kept of the spine below a node ([`Checker::spine_facts`]): its
+/// facts, and the functions written there whose return type the pin had
+/// not resolved when it was walked, its own and those of the kept spines
+/// below it, each read from a cursor that only moves on, as the pin never
+/// unresolves a return type ([`Checker::first_unresolved_function`]).
+#[derive(Debug, Default)]
+pub(super) struct SpineEntry {
+    facts: SpineFacts,
+    functions: Vec<Node>,
+    inner: Vec<Node>,
+    next_function: usize,
+    next_inner: usize,
+    /// The unresolved function last found below the node.
+    witness: Option<Node>,
+}
+
+/// A step of [`Checker::first_unresolved_function`]'s walk.
+enum Below {
+    Found(Node),
+    Resolved,
+    Spine(Node),
+    Exhausted,
+}
+
+/// The type held at the site alone that [`Checker::enter_held_regular`]
+/// or [`Checker::enter_held_return`] replaced, to give back.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SavedHeld(Option<TypeId>);
+
+/// What a site's written spine replaced ([`Checker::enter_written`]).
+pub(super) struct SavedWritten {
+    written: Vec<(Node, Node)>,
+    wrote_empty_array: bool,
+}
+
+impl Checker<'_> {
+    /// Whether the relater `r` runs the strict assignability's member and
+    /// container hooks: the strict check's assignability, outside a cast's
+    /// proof (which keeps the pin's answer but for O-23, O-24 and O-121,
+    /// D-919). A relater borrowed elsewhere (none is at the hooks' calls)
+    /// keeps the pin's answer.
+    pub(super) fn member_hooks_run(&self, r: &Rc<RefCell<Relater>>) -> bool {
+        r.try_borrow().is_ok_and(|relater| {
+            relater.strictness == Strictness::Strict && relater.kind == RelationKind::Assignable
+        }) && !self.strict_check.proving_cast
+            && !self.strict_check.unhooked
+    }
+
+    /// Before the pin relates `source_prop`, a member of `source`, to
+    /// `target_prop` (D-933), whether the member and container hooks run
+    /// in the relation of their types: not where `source` is an array
+    /// literal held at its site alone and the member a method (the
+    /// prelude's `concat`, `map`, a tuple's), as the method's types read
+    /// and return the literal's elements, which its index signature
+    /// relates with the hooks (a structural comparison: an intersection's
+    /// properties as one object); nor where the member redeclares a base
+    /// class's (`is_checked_redeclaration`, O-163). The caller leaves with
+    /// [`Checker::leave_member_hooks`].
+    pub(crate) fn enter_member_hooks(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        source: TypeId,
+        (source_prop, target_prop): (SymbolId, SymbolId),
+    ) -> MemberHooks {
+        if !self.member_hooks_run(r) {
+            return MemberHooks::Run;
+        }
+        let hooks = if self
+            .ty(source)
+            .object_flags
+            .intersects(ObjectFlags::ARRAY_LITERAL)
+            && self.is_held_here(source)
+            && self.sym(source_prop).flags.intersects(SymbolFlags::METHOD)
+        {
+            MemberHooks::HeldMethod
+        } else if self.is_checked_redeclaration(source_prop, target_prop) {
+            MemberHooks::CheckedRedeclaration
+        } else {
+            return MemberHooks::Run;
+        };
+        self.strict_check.unhooked = true;
+        hooks
+    }
+
+    /// Whether the site reported at `error_node` relates a declaration's
+    /// initializer to the declaration's type the pin widened from it (a
+    /// variable, a parameter or a property of no written type,
+    /// `checkVariableLikeDeclaration`): the type is TypeScript's view of
+    /// the value itself (its literals' types widened, a union of object
+    /// literals' normalized with each other's members as optional
+    /// `undefined`, an evolving array's final type made a declared one), no
+    /// other place's, so the member and container hooks do not run there
+    /// (D-933); the other rows' do.
+    pub(super) fn is_widening_site(&self, error_node: Node) -> bool {
+        let ast = self.ast;
+        if error_node.is_nil() {
+            return false;
+        }
+        // (The pin reports at the declaration, or at its name.)
+        let is_declaration = |node: Node| {
+            matches!(
+                node.kind(ast),
+                SyntaxKind::VariableDeclaration
+                    | SyntaxKind::Parameter
+                    | SyntaxKind::PropertyDeclaration
+            )
+        };
+        let declaration = if is_declaration(error_node) {
+            error_node
+        } else {
+            let parent = error_node.parent(ast);
+            if parent.is_nil() || !is_declaration(parent) || parent.name(ast) != error_node {
+                return false;
+            }
+            parent
+        };
+        if declaration.type_(ast).is_some() || declaration.initializer(ast).is_nil() {
+            return false;
+        }
+        // (A parameter of a function the pin may type by its context, a
+        // function expression's or an object literal's method's, has the
+        // contextual parameter type, and a set accessor's the get
+        // accessor's return type (`getTypeForVariableLikeDeclaration`):
+        // the initializer is held at a type it was not widened to.)
+        if declaration.kind(ast) == SyntaxKind::Parameter {
+            let function = declaration.parent(ast);
+            let contextual = match function.kind(ast) {
+                SyntaxKind::FunctionExpression
+                | SyntaxKind::ArrowFunction
+                | SyntaxKind::SetAccessor => true,
+                SyntaxKind::MethodDeclaration => {
+                    function.parent(ast).kind(ast) == SyntaxKind::ObjectLiteralExpression
+                }
+                _ => false,
+            };
+            return !contextual;
+        }
+        true
+    }
+
+    /// After [`Checker::enter_member_hooks`].
+    pub(crate) fn leave_member_hooks(&mut self, hooks: MemberHooks) {
+        if hooks != MemberHooks::Run {
+            self.strict_check.unhooked = false;
+        }
+    }
+
+    /// Whether a value of `source` is held only where the relation holds
+    /// it (D-933): an object literal's fresh type, an array literal's (a
+    /// call's packed rest arguments are one), outside an aliased run.
+    pub(super) fn is_held_here(&self, source: TypeId) -> bool {
+        !self.strict_check.aliased
+            && (self
+                .ty(source)
+                .object_flags
+                .intersects(ObjectFlags::FRESH_LITERAL | ObjectFlags::ARRAY_LITERAL)
+                || self.strict_check.held_source == Some(source))
+    }
+
+    /// Whether `prop`, readonly, is a property an object literal writes
+    /// (no accessor), which only a const assertion makes readonly
+    /// (`{ a: 1 } as const`): a field JavaScript writes, where a getter
+    /// alone or a primitive's member is not writable (D-933 (9)).
+    fn is_readonly_by_assertion(&self, prop: SymbolId) -> bool {
+        let symbol = self.sym(prop);
+        if symbol.flags.intersects(SymbolFlags::ACCESSOR) {
+            return false;
+        }
+        let declaration = symbol.value_declaration;
+        declaration.is_some()
+            && matches!(
+                declaration.kind(self.ast),
+                SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment
+            )
+            && declaration.parent(self.ast).kind(self.ast) == SyntaxKind::ObjectLiteralExpression
+    }
+
+    /// Whether `source` is the type of object literal values the pin has
+    /// not widened (`ObjectLiteral` and `ContainsObjectOrArrayLiteral`: a
+    /// literal's fresh type or its regular type, an evolving array's
+    /// element of a written literal), outside an aliased run: a value of
+    /// it is a literal written in the program, which holds exactly the
+    /// members its type lists (the pin's normalization of a union of them
+    /// adds the others as optional `undefined`, `getWidenedTypeWithContext`),
+    /// so it declares every optional member of row `optional-member-width`
+    /// (O-33, D-933). A declared type, a widened one, has neither flag.
+    fn is_literal_value_type(&self, source: TypeId) -> bool {
+        !self.strict_check.aliased
+            && self.ty(source).object_flags.contains(
+                ObjectFlags::OBJECT_LITERAL | ObjectFlags::CONTAINS_OBJECT_OR_ARRAY_LITERAL,
+            )
+            && self
+                .object_literal_of(source)
+                .is_some_and(|literal| self.is_written_literal(literal))
+    }
+
+    /// Whether the object or array literal `literal` is written in the
+    /// site's value (D-933): on the spine of one of its values
+    /// ([`Checker::spine_parent`]), below it. A literal's spine top is
+    /// kept as a walk meets it ([`Checker::site_spine`]), so the answer
+    /// reads two entries and compares spans.
+    pub(super) fn is_written_literal(&self, literal: Node) -> bool {
+        let check = &self.strict_check;
+        if check.written.is_empty() {
+            return false;
+        }
+        let Some(&top) = check.spine_tops.get(&literal) else {
+            return false;
+        };
+        let ast = self.ast;
+        let (pos, end) = (literal.pos(ast), literal.end(ast));
+        // (Two nodes of one spine are nested or apart: a branch's or an
+        // element's span is outside its siblings'.)
+        check.written.iter().any(|&(value, value_top)| {
+            value_top == top && value.pos(ast) <= pos && end <= value.end(ast)
+        })
+    }
+
+    /// The node whose spine `node` is part of, as a site's walk of its
+    /// value takes it ([`Checker::site_spine`]): a parenthesized
+    /// expression's, an assertion's, a `!`'s, a spread's operand; a
+    /// conditional's branch; a logical operator's operand (a logical
+    /// assignment's too); a comma's or an assignment's right operand; an
+    /// array literal's element; a property assignment's initializer, and
+    /// the property assignment or spread of an object literal. `None`
+    /// elsewhere.
+    fn spine_parent(&self, node: Node) -> Option<Node> {
+        let ast = self.ast;
+        let parent = node.parent(ast);
+        if parent.is_nil() {
+            return None;
+        }
+        let on_spine = match parent.kind(ast) {
+            SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::AsExpression
+            | SyntaxKind::SatisfiesExpression
+            | SyntaxKind::TypeAssertionExpression
+            | SyntaxKind::NonNullExpression
+            | SyntaxKind::SpreadElement
+            | SyntaxKind::SpreadAssignment => parent.expression(ast) == node,
+            SyntaxKind::ConditionalExpression => {
+                parent.when_true(ast) == node || parent.when_false(ast) == node
+            }
+            SyntaxKind::BinaryExpression => match parent.operator_token(ast).kind(ast) {
+                SyntaxKind::AmpersandAmpersandToken
+                | SyntaxKind::BarBarToken
+                | SyntaxKind::QuestionQuestionToken
+                | SyntaxKind::AmpersandAmpersandEqualsToken
+                | SyntaxKind::BarBarEqualsToken
+                | SyntaxKind::QuestionQuestionEqualsToken => true,
+                SyntaxKind::CommaToken | SyntaxKind::EqualsToken => parent.right(ast) == node,
+                _ => false,
+            },
+            SyntaxKind::ArrayLiteralExpression => true,
+            SyntaxKind::PropertyAssignment => parent.initializer(ast) == node,
+            SyntaxKind::ObjectLiteralExpression => matches!(
+                node.kind(ast),
+                SyntaxKind::PropertyAssignment | SyntaxKind::SpreadAssignment
+            ),
+            _ => false,
+        };
+        on_spine.then_some(parent)
+    }
+
+    /// The top of the spine `node` is part of ([`Checker::spine_parent`]),
+    /// kept for each node the walk up meets, so each is walked once.
+    fn spine_top(&mut self, node: Node) -> Node {
+        let mut path = Vec::new();
+        let mut current = node;
+        let top = loop {
+            if let Some(&top) = self.strict_check.spine_tops.get(&current) {
+                break top;
+            }
+            path.push(current);
+            match self.spine_parent(current) {
+                Some(parent) => current = parent,
+                None => break current,
+            }
+        };
+        for visited in path {
+            self.strict_check.spine_tops.insert(visited, top);
+        }
+        top
+    }
+
+    /// The spine of a site's value, `values` (D-933): the value, through
+    /// parentheses, assertions, `!`, spreads, a conditional's branches, a
+    /// logical operator's operands, a comma's last, an assignment's value,
+    /// an array literal's elements and an object literal's property values
+    /// ([`Checker::spine_parent`]). Its object and array literals are the
+    /// site's written ones ([`Checker::is_written_literal`]); it writes
+    /// the empty array literal where one is the empty array literal and no
+    /// value of the spine is one written elsewhere (a name, a call, a
+    /// member, a getter: of the shared type of empty array literals too).
+    /// A literal type a variable holds (an evolving array's element, an
+    /// auto-typed variable's) is the type of a literal written elsewhere,
+    /// held there too. And whether a function written there (an arrow, a
+    /// function expression, an object literal's method or accessor) has a
+    /// return type the pin has not resolved yet
+    /// ([`Checker::is_unresolved_function`]).
+    fn site_spine(&mut self, values: &[Node]) -> SiteSpine {
+        let mut spine = SiteSpine {
+            written: Vec::with_capacity(values.len()),
+            wrote_empty_array: false,
+            unresolved_function: false,
+        };
+        let mut facts = SpineFacts::default();
+        for &value in values.iter().filter(|value| value.is_some()) {
+            let top = self.spine_top(value);
+            facts.merge(self.spine_facts(value, top));
+            spine.unresolved_function |= self.first_unresolved_function(value).is_some();
+            spine.written.push((value, top));
+        }
+        spine.wrote_empty_array = facts.empty_array && !facts.opaque;
+        spine
+    }
+
+    /// The facts of the spine below `root`, whose spine top is `top`
+    /// ([`Checker::site_spine`]), kept by the node with the functions met
+    /// ([`SpineEntry`]): a site met inside another's value (a `satisfies`
+    /// of a `satisfies`, an assertion's operand, a nested literal's) gives
+    /// the enclosing one its entry, so each node is walked once. Each
+    /// literal met is noted on `top`.
+    fn spine_facts(&mut self, root: Node, top: Node) -> SpineFacts {
+        if let Some(known) = self.strict_check.spine_facts.get(&root) {
+            return known.facts;
+        }
+        let ast = self.ast;
+        let mut entry = SpineEntry::default();
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            if node != root
+                && let Some(known) = self.strict_check.spine_facts.get(&node)
+            {
+                entry.facts.merge(known.facts);
+                if !known.functions.is_empty() || !known.inner.is_empty() {
+                    entry.inner.push(node);
+                }
+                continue;
+            }
+            match node.kind(ast) {
+                SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::AsExpression
+                | SyntaxKind::SatisfiesExpression
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::NonNullExpression
+                | SyntaxKind::SpreadElement
+                | SyntaxKind::SpreadAssignment => pending.push(node.expression(ast)),
+                SyntaxKind::ConditionalExpression => {
+                    pending.push(node.when_true(ast));
+                    pending.push(node.when_false(ast));
+                }
+                SyntaxKind::BinaryExpression => match node.operator_token(ast).kind(ast) {
+                    SyntaxKind::AmpersandAmpersandToken
+                    | SyntaxKind::BarBarToken
+                    | SyntaxKind::QuestionQuestionToken
+                    | SyntaxKind::AmpersandAmpersandEqualsToken
+                    | SyntaxKind::BarBarEqualsToken
+                    | SyntaxKind::QuestionQuestionEqualsToken => {
+                        pending.push(node.left(ast));
+                        pending.push(node.right(ast));
+                    }
+                    SyntaxKind::CommaToken | SyntaxKind::EqualsToken => {
+                        pending.push(node.right(ast));
+                    }
+                    // (The other operators' values are primitives.)
+                    _ => {}
+                },
+                SyntaxKind::ArrayLiteralExpression => {
+                    self.strict_check.spine_tops.insert(node, top);
+                    let elements = node.elements(ast);
+                    entry.facts.empty_array |= elements.is_empty();
+                    pending.extend(elements.iter());
+                }
+                SyntaxKind::ObjectLiteralExpression => {
+                    self.strict_check.spine_tops.insert(node, top);
+                    for property in node.properties(ast).iter() {
+                        match property.kind(ast) {
+                            SyntaxKind::PropertyAssignment => {
+                                pending.push(property.initializer(ast));
+                            }
+                            SyntaxKind::SpreadAssignment => pending.push(property),
+                            SyntaxKind::MethodDeclaration => {
+                                self.note_function(&mut entry, property)
+                            }
+                            SyntaxKind::GetAccessor => {
+                                self.note_function(&mut entry, property);
+                                entry.facts.opaque = true;
+                            }
+                            SyntaxKind::ShorthandPropertyAssignment => entry.facts.opaque = true,
+                            _ => {}
+                        }
+                    }
+                }
+                SyntaxKind::FunctionExpression | SyntaxKind::ArrowFunction => {
+                    self.note_function(&mut entry, node);
+                }
+                SyntaxKind::NumericLiteral
+                | SyntaxKind::BigIntLiteral
+                | SyntaxKind::StringLiteral
+                | SyntaxKind::NoSubstitutionTemplateLiteral
+                | SyntaxKind::TemplateExpression
+                | SyntaxKind::RegularExpressionLiteral
+                | SyntaxKind::TrueKeyword
+                | SyntaxKind::FalseKeyword
+                | SyntaxKind::NullKeyword
+                | SyntaxKind::PrefixUnaryExpression
+                | SyntaxKind::PostfixUnaryExpression
+                | SyntaxKind::TypeOfExpression
+                | SyntaxKind::VoidExpression
+                | SyntaxKind::ClassExpression
+                | SyntaxKind::OmittedExpression => {}
+                _ => entry.facts.opaque = true,
+            }
+        }
+        let facts = entry.facts;
+        self.strict_check.spine_facts.insert(root, entry);
+        facts
+    }
+
+    /// Notes the function `declaration` on `entry` where its return type
+    /// is unresolved (once resolved, it stays so).
+    fn note_function(&self, entry: &mut SpineEntry, declaration: Node) {
+        if self.is_unresolved_function(declaration) {
+            entry.functions.push(declaration);
+        }
+    }
+
+    /// A function written on the kept spine below `root`
+    /// ([`Checker::spine_facts`]) whose return type the pin has not
+    /// resolved yet, if any. The function last found is asked first; past
+    /// it, each entry's cursors move over the functions resolved since and
+    /// the spines below with none left, so each is passed once, and each
+    /// entry the walk went down keeps the function found.
+    fn first_unresolved_function(&mut self, root: Node) -> Option<Node> {
+        let mut path = vec![root];
+        let found = loop {
+            let &node = path.last()?;
+            let below = match self.strict_check.spine_facts.get(&node) {
+                None => Below::Exhausted,
+                Some(entry) => {
+                    if let Some(witness) = entry.witness.filter(|&w| self.is_unresolved_function(w))
+                    {
+                        Below::Found(witness)
+                    } else if let Some(&function) = entry.functions.get(entry.next_function) {
+                        if self.is_unresolved_function(function) {
+                            Below::Found(function)
+                        } else {
+                            Below::Resolved
+                        }
+                    } else {
+                        entry
+                            .inner
+                            .get(entry.next_inner)
+                            .map_or(Below::Exhausted, |&inner| Below::Spine(inner))
+                    }
+                }
+            };
+            match below {
+                Below::Found(function) => break function,
+                Below::Resolved => {
+                    if let Some(entry) = self.strict_check.spine_facts.get_mut(&node) {
+                        entry.witness = None;
+                        entry.next_function = entry.next_function.saturating_add(1);
+                    }
+                }
+                // (A kept spine below is inside the node's: the path
+                // descends.)
+                Below::Spine(inner) => {
+                    if let Some(entry) = self.strict_check.spine_facts.get_mut(&node) {
+                        entry.witness = None;
+                    }
+                    path.push(inner);
+                }
+                Below::Exhausted => {
+                    if let Some(entry) = self.strict_check.spine_facts.get_mut(&node) {
+                        entry.witness = None;
+                    }
+                    path.pop();
+                    let parent = path.last().copied()?;
+                    if let Some(entry) = self.strict_check.spine_facts.get_mut(&parent) {
+                        entry.next_inner = entry.next_inner.saturating_add(1);
+                    }
+                }
+            }
+        };
+        for node in path {
+            if let Some(entry) = self.strict_check.spine_facts.get_mut(&node) {
+                entry.witness = Some(found);
+            }
+        }
+        Some(found)
+    }
+
+    /// Whether the function `declaration` has a return type the pin has
+    /// not resolved (no signature made, or its return type not asked):
+    /// the strict check's relation or its report would resolve it out of
+    /// the pin's order, where its contextual type may not be the one the
+    /// pin's deferred check gives (`function () { return 123; }` of a
+    /// `const` type parameter, `() => 123`, would be `() => number`).
+    /// Reads the links alone.
+    fn is_unresolved_function(&self, declaration: Node) -> bool {
+        self.signature_links
+            .try_get(declaration)
+            .map(|links| links.resolved_signature)
+            .filter(|signature| signature.is_some())
+            .is_none_or(|signature| self.sig(signature).resolved_return_type.is_nil())
+    }
+
+    /// A site whose value is `values` begins: its spine
+    /// ([`Checker::site_spine`]) is noted. The state to give back to
+    /// [`Checker::leave_written`].
+    /// Undecided where a function written there has a return type the pin
+    /// has not resolved, outside a deferred site's check: the site is
+    /// checked again as the source file's check ends (D-933 (9)).
+    pub(super) fn enter_written(
+        &mut self,
+        values: &[Node],
+    ) -> (SavedWritten, Result<(), Undecided>) {
+        let spine = self.site_spine(values);
+        let saved = SavedWritten {
+            written: std::mem::replace(&mut self.strict_check.written, spine.written),
+            wrote_empty_array: std::mem::replace(
+                &mut self.strict_check.wrote_empty_array,
+                spine.wrote_empty_array,
+            ),
+        };
+        let decided = if spine.unresolved_function && !self.strict_check.deciding {
+            Err(Undecided)
+        } else {
+            Ok(())
+        };
+        (saved, decided)
+    }
+
+    /// After [`Checker::enter_written`].
+    pub(super) fn leave_written(&mut self, saved: SavedWritten) {
+        self.strict_check.written = saved.written;
+        self.strict_check.wrote_empty_array = saved.wrote_empty_array;
+    }
+
+    /// Whether `error_node`, where a site reports, is a `satisfies`
+    /// expression's (`checkSatisfiesExpression`): its value is of the
+    /// operand's own type, held at the target's at no place, and the
+    /// expression is checked as TypeScript checks it (O-67), with no
+    /// member or container hook (D-933).
+    pub(super) fn is_satisfies_site(&self, error_node: Node) -> bool {
+        error_node.is_some() && error_node.kind(self.ast) == SyntaxKind::SatisfiesExpression
+    }
+
+    /// The type of the object literal or the function expression a site's
+    /// value is, written there (through parentheses), held there alone as
+    /// a fresh literal's is (D-933): a literal's type the pin no longer
+    /// marks fresh, as one a union absorbed (PRF-019) is related at the
+    /// union; a function expression's or an arrow's type, which lists the
+    /// members its value has (none of its own). None where the site's
+    /// value is neither of type `source`.
+    pub(super) fn held_literal_source(&self, values: &[Node], source: TypeId) -> Option<TypeId> {
+        let [only] = values else {
+            return None;
+        };
+        if only.is_nil() {
+            return None;
+        }
+        let value = skip_parentheses(self.ast, *only);
+        (self.object_literal_of(source) == Some(value)
+            || self.function_expression_of(source) == Some(value))
+        .then_some(source)
+    }
+
+    /// The function expression or arrow function whose type `ty` is.
+    fn function_expression_of(&self, ty: TypeId) -> Option<Node> {
+        let symbol = self.ty(ty).symbol;
+        if symbol.is_nil() || !self.sym(symbol).flags.intersects(SymbolFlags::FUNCTION) {
+            return None;
+        }
+        let declaration = self.sym(symbol).value_declaration;
+        (!declaration.is_nil() && is_function_expression_or_arrow_function(self.ast, declaration))
+            .then_some(declaration)
+    }
+
+    /// Before the pin relates `regular`, the regular type of `source`, to
+    /// the members of a union target (`unionOrIntersectionRelatedTo`):
+    /// where `source` is a fresh literal held at its site alone, so is its
+    /// regular type, which the pin relates in its place (D-933). Returns
+    /// the held type to restore, for [`Checker::leave_held_regular`].
+    pub(crate) fn enter_held_regular(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        source: TypeId,
+        regular: TypeId,
+    ) -> Option<SavedHeld> {
+        if regular == source || !self.member_hooks_run(r) || !self.is_held_here(source) {
+            return None;
+        }
+        Some(SavedHeld(self.strict_check.held_source.replace(regular)))
+    }
+
+    /// Before the pin relates `source_return`, the return type of the
+    /// signature `source`, to a target signature's (D-933): in the strict
+    /// assignability (`hooks`), where every return of the function
+    /// `source` declares is an object or array literal written there
+    /// (an arrow's body, each `return`), each call returns a value no
+    /// other place holds, so `source_return` is held as a fresh literal
+    /// is (`() => ({ a: 1 })` at `() => { a?: number }`). A written return
+    /// type is a view of the literals, which may leave out members they
+    /// hold (`function f(): {} { return { b: 5 }; }` at `() => { b?:
+    /// string }`): held only where it is a mutable array's, whose members
+    /// are an array literal's (D-933 (14)). Returns the held
+    /// type to restore, for [`Checker::leave_held_regular`].
+    pub(crate) fn enter_held_return(
+        &mut self,
+        hooks: SignatureHooks,
+        source: SignatureId,
+        source_return: TypeId,
+    ) -> Option<SavedHeld> {
+        if !matches!(
+            hooks,
+            SignatureHooks::Assignable | SignatureHooks::AssignableUnderPreludeMethod
+        ) || self.strict_check.proving_cast
+            || self.strict_check.unhooked
+            || self.strict_check.aliased
+        {
+            return None;
+        }
+        let declaration = self.sig(source).declaration;
+        if declaration.is_nil()
+            || !self.returns_only_literals(declaration)
+            || declaration.type_(self.ast).is_some()
+                && !(self.is_array_type(source_return)
+                    && !self.is_readonly_array_type(source_return))
+        {
+            return None;
+        }
+        Some(SavedHeld(
+            self.strict_check.held_source.replace(source_return),
+        ))
+    }
+
+    /// Whether every return of the function `declaration` (not a
+    /// generator's nor an async function's) is an object or array literal
+    /// written there, through parentheses and a comma's last operand: an
+    /// arrow's expression body, or
+    /// each `return` of its body, one at least. Each declaration's answer
+    /// is found once (its returns walked once).
+    fn returns_only_literals(&mut self, declaration: Node) -> bool {
+        if let Some(&known) = self.strict_check.literal_returns.get(&declaration) {
+            return known;
+        }
+        let ast = self.ast;
+        // (Through parentheses and a comma's last operand.)
+        let is_literal = |node: Node| {
+            let mut node = node;
+            loop {
+                if node.is_nil() {
+                    return false;
+                }
+                node = skip_parentheses(ast, node);
+                match node.kind(ast) {
+                    SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression => {
+                        return true;
+                    }
+                    SyntaxKind::BinaryExpression
+                        if node.operator_token(ast).kind(ast) == SyntaxKind::CommaToken =>
+                    {
+                        node = node.right(ast);
+                    }
+                    _ => return false,
+                }
+            }
+        };
+        let body = is_function_like_declaration(ast, declaration)
+            .then(|| declaration.body(ast))
+            .filter(|body| body.is_some());
+        let answer = match body {
+            Some(body)
+                if !get_function_flags(ast, declaration)
+                    .intersects(FunctionFlags::ASYNC | FunctionFlags::GENERATOR) =>
+            {
+                if body.kind(ast) == SyntaxKind::Block {
+                    let mut returns = 0usize;
+                    let other = for_each_return_statement(ast, body, |statement| {
+                        returns = returns.saturating_add(1);
+                        !is_literal(statement.expression(ast))
+                    });
+                    !other && returns > 0
+                } else {
+                    is_literal(body)
+                }
+            }
+            _ => false,
+        };
+        self.strict_check
+            .literal_returns
+            .insert(declaration, answer);
+        answer
+    }
+
+    /// After [`Checker::enter_held_regular`] or
+    /// [`Checker::enter_held_return`].
+    pub(crate) fn leave_held_regular(&mut self, saved: Option<SavedHeld>) {
+        if let Some(SavedHeld(saved)) = saved {
+            self.strict_check.held_source = saved;
+        }
+    }
+
+    /// Row `array-invariance` (O-20): the pin related the type arguments
+    /// of `source` to those of `target`, two references to the generic
+    /// type `generic`, by its variances (`related`). Where `generic` is a
+    /// mutable array or a prelude container (`Map`, `Set`, `WeakMap`,
+    /// `WeakSet`) and the strict assignability relates them, each type
+    /// argument of `target` is related back to `source`'s: a mutable
+    /// container is invariant, as a value written through `target` is
+    /// held at `source`. A literal's own array is exempt (D-933).
+    pub(crate) fn hook_container_invariance(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        (source, target): (TypeId, TypeId),
+        generic: TypeId,
+        related: Ternary,
+        report_errors: bool,
+        intersection_state: IntersectionState,
+    ) -> Ternary {
+        if related == Ternary::FALSE
+            || !self.member_hooks_run(r)
+            || self.is_held_here(source)
+            || !self.is_invariant_container(generic)
+        {
+            return related;
+        }
+        let source_arguments = self.get_type_arguments(source);
+        let target_arguments = self.get_type_arguments(target);
+        let mut result = related;
+        for (&held, &view) in source_arguments.iter().zip(target_arguments.iter()) {
+            result &= self.relate_back(
+                r,
+                held,
+                view,
+                ARRAY_INVARIANCE,
+                report_errors,
+                intersection_state,
+            );
+            if result == Ternary::FALSE {
+                return result;
+            }
+        }
+        result
+    }
+
+    /// Row `array-invariance` (O-20) at a readonly view: where the strict
+    /// assignability relates a prelude container (`Map`, `Set`) to its
+    /// readonly view (`ReadonlyMap`, `ReadonlySet`), whose members only
+    /// read, it relates their type arguments covariantly, as an array's
+    /// to `ReadonlyArray` (the pin's array path) and as the row words it,
+    /// in place of the structural comparison, whose iterators' results
+    /// (the entries' tuples, which the runtime makes at each step) would
+    /// relate invariantly (D-933). `None` for any other pair.
+    pub(crate) fn hook_readonly_container_view(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        (source, target): (TypeId, TypeId),
+        report_errors: bool,
+        intersection_state: IntersectionState,
+    ) -> Option<Ternary> {
+        const VIEWS: [(&str, &str); 2] = [("Map", "ReadonlyMap"), ("Set", "ReadonlySet")];
+        let reference = ObjectFlags::REFERENCE;
+        if !self.member_hooks_run(r)
+            || !self.ty(source).object_flags.intersects(reference)
+            || !self.ty(target).object_flags.intersects(reference)
+        {
+            return None;
+        }
+        let reference_target = |checker: &Self, t: TypeId| {
+            checker
+                .ty(t)
+                .data
+                .as_type_reference()
+                .map(|reference| reference.object.target)
+                .filter(|target| target.is_some())
+        };
+        let (container, view) = (
+            reference_target(self, source)?,
+            reference_target(self, target)?,
+        );
+        let (container_symbol, view_symbol) = (self.ty(container).symbol, self.ty(view).symbol);
+        if container_symbol.is_nil() || view_symbol.is_nil() {
+            return None;
+        }
+        // (By the names' text, with no copy: the hook runs at each strict
+        // relation of two references.)
+        let names = &self.ast.names;
+        let (container_name, view_name) = (
+            names.text(&self.sym(container_symbol).name),
+            names.text(&self.sym(view_symbol).name),
+        );
+        let (_, view_name) = *VIEWS
+            .iter()
+            .find(|&&(held, read)| held == container_name && read == view_name)?;
+        if !self.is_invariant_container(container) {
+            return None;
+        }
+        if self.get_global_symbol(view_name, SymbolFlags::TYPE, None) != view_symbol
+            || !self.declared_by_the_prelude(view_symbol)
+        {
+            return None;
+        }
+        let source_arguments = self.get_type_arguments(source);
+        let target_arguments = self.get_type_arguments(target);
+        if source_arguments.len() != target_arguments.len() {
+            return None;
+        }
+        let mut result = Ternary::TRUE;
+        for (&held, &read) in source_arguments.iter().zip(target_arguments.iter()) {
+            result &= self.is_related_to_ex(
+                r,
+                held,
+                read,
+                RecursionFlags::BOTH,
+                report_errors,
+                None,
+                intersection_state,
+            );
+            if result == Ternary::FALSE {
+                break;
+            }
+        }
+        Some(result)
+    }
+
+    /// Whether the generic type `generic` is a mutable container whose
+    /// type arguments relate invariantly (O-20): the global `Array`, or a
+    /// global class of the prelude named in [`CONTAINERS`]. Kept per type.
+    fn is_invariant_container(&mut self, generic: TypeId) -> bool {
+        if generic == self.global_array_type {
+            return true;
+        }
+        if let Some(&known) = self.strict_check.containers.get(&generic) {
+            return known;
+        }
+        let symbol = self.ty(generic).symbol;
+        let invariant = symbol.is_some() && {
+            let name = self.ast.names.text(&self.sym(symbol).name).to_string();
+            CONTAINERS.contains(&name.as_str())
+                && self.get_global_symbol(&name, SymbolFlags::TYPE, None) == symbol
+                && self.declared_by_the_prelude(symbol)
+        };
+        self.strict_check.containers.insert(generic, invariant);
+        invariant
+    }
+
+    /// Whether `source` is the apparent type of a primitive (`String`,
+    /// `Number`, `Boolean`, `BigInt`, `Symbol` of the global scope), which
+    /// the pin relates in a primitive's place (D-933): a primitive holds no
+    /// member its type leaves out (it reads `undefined`), so it declares
+    /// every optional member of row `optional-member-width` (O-33), as the
+    /// brand pattern `string & { tag?: 1 }` relies on; and no write
+    /// through an object view changes it (a write of a primitive's
+    /// property throws a `TypeError` in a module), so rows
+    /// `writable-member-invariance`, `readonly-member-view` and
+    /// `index-variance` hold nothing of it (`"ab"` at `{ length: number }`).
+    fn is_primitive_apparent_type(&mut self, source: TypeId) -> bool {
+        if source == self.global_string_type
+            || source == self.global_number_type
+            || source == self.global_boolean_type
+        {
+            return true;
+        }
+        let symbol = self.ty(source).symbol;
+        if symbol.is_nil() {
+            return false;
+        }
+        let name = match self.ast.names.text(&self.sym(symbol).name) {
+            "BigInt" => "BigInt",
+            "Symbol" => "Symbol",
+            _ => return false,
+        };
+        self.get_global_symbol(name, SymbolFlags::TYPE, None) == symbol
+    }
+
+    /// Whether every declaration of `symbol` is the prelude's.
+    fn declared_by_the_prelude(&mut self, symbol: SymbolId) -> bool {
+        let count = self.sym(symbol).declarations.len();
+        count > 0
+            && (0..count).all(|index| {
+                let declaration = self
+                    .sym(symbol)
+                    .declarations
+                    .get(index)
+                    .copied()
+                    .unwrap_or(Node::NIL);
+                self.is_prelude_declaration(declaration)
+            })
+    }
+
+    /// Row `array-invariance` (O-20) for a tuple's element: the pin
+    /// related `held`, the element of `source` at a position, to `view`,
+    /// the type of the mutable tuple `target` there (`related`). The
+    /// strict assignability relates `view` back to `held`; a readonly
+    /// tuple, and a literal's own array (D-933), relate as the pin's.
+    pub(crate) fn hook_tuple_element_invariance(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        (source, target): (TypeId, TypeId),
+        (held, view): (TypeId, TypeId),
+        related: Ternary,
+        (report_errors, intersection_state): (bool, IntersectionState),
+    ) -> Ternary {
+        if related == Ternary::FALSE
+            || !self.member_hooks_run(r)
+            || self.is_held_here(source)
+            || self.is_readonly_tuple_target(target)
+        {
+            return related;
+        }
+        related
+            & self.relate_back(
+                r,
+                held,
+                view,
+                ARRAY_INVARIANCE,
+                report_errors,
+                intersection_state,
+            )
+    }
+
+    /// Row `array-invariance` (O-20) for tuples at a mutable array: the
+    /// pin related `held`, the element type of the tuples `source`, to
+    /// `view`, that of the array `target` (`related`). The strict
+    /// assignability relates `view` back to `held`, unless `target` is
+    /// readonly or `source` a literal's own array (D-933).
+    pub(crate) fn hook_array_of_tuples_invariance(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        (source, target): (TypeId, TypeId),
+        (held, view): (TypeId, TypeId),
+        related: Ternary,
+        report_errors: bool,
+    ) -> Ternary {
+        if related == Ternary::FALSE
+            || !self.member_hooks_run(r)
+            || self.is_readonly_array_type(target)
+            || self.every_held_here(source)
+        {
+            return related;
+        }
+        related
+            & self.relate_back(
+                r,
+                held,
+                view,
+                ARRAY_INVARIANCE,
+                report_errors,
+                IntersectionState::NONE,
+            )
+    }
+
+    /// Whether `source`, or each member of a union `source`, is held only
+    /// where the relation holds it ([`Checker::is_held_here`]).
+    fn every_held_here(&self, source: TypeId) -> bool {
+        match &self.ty(source).data {
+            TypeData::Union(union) => union
+                .union_or_intersection
+                .types
+                .iter()
+                .all(|&member| self.is_held_here(member)),
+            _ => self.is_held_here(source),
+        }
+    }
+
+    /// Rows `readonly-member-view` (O-22) and `writable-member-invariance`
+    /// (O-21): the pin related the property `source_prop` of `source` to
+    /// `target_prop`, the target's (`related`). In the strict assignability,
+    /// where `target_prop` is writable: a readonly `source_prop` does not
+    /// relate (a write through `target` would write it), and the type of
+    /// `target_prop` is related back to `source_prop`'s (by
+    /// `type_of_source`, the pin's reading of it there), as a value
+    /// written through `target` is held at `source`. A method is no
+    /// writable place (its calls dispatch, D-933), and a fresh object
+    /// literal's property is held there alone.
+    pub(crate) fn hook_member_variance(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        source: TypeId,
+        (source_prop, target_prop): (SymbolId, SymbolId),
+        type_of_source: &mut dyn FnMut(&mut Checker, SymbolId) -> TypeId,
+        (related, hooks): (Ternary, MemberHooks),
+        (report_errors, intersection_state): (bool, IntersectionState),
+    ) -> Ternary {
+        if related == Ternary::FALSE
+            || !self.member_hooks_run(r)
+            || self.sym(target_prop).flags.intersects(SymbolFlags::METHOD)
+            || self.is_readonly_symbol(target_prop)
+        {
+            return related;
+        }
+        // (A readonly member is so wherever the value is held, a getter
+        // alone of a literal written at the site, or a primitive's,
+        // `length` of a string: O-22 before the exemptions of the
+        // variance, D-933 (9); but a literal's own property that a const
+        // assertion made readonly is a field no other place holds.)
+        if self.is_readonly_symbol(source_prop)
+            && !(self.is_held_here(source) && self.is_readonly_by_assertion(source_prop))
+        {
+            // (A name's text only where it is reported, as a type's.)
+            if report_errors {
+                let name = self.symbol_to_string(target_prop);
+                self.report_error(
+                    r,
+                    diag::Cannot_assign_to_0_because_it_is_a_read_only_property,
+                    args![name],
+                );
+            }
+            self.fire(
+                READONLY_MEMBER_VIEW,
+                diag::Cannot_assign_to_0_because_it_is_a_read_only_property,
+                FiredArgs::Symbol(target_prop),
+                report_errors,
+            );
+            return Ternary::FALSE;
+        }
+        if hooks == MemberHooks::CheckedRedeclaration
+            || self.is_held_here(source)
+            || self.is_primitive_apparent_type(source)
+        {
+            return related;
+        }
+        // (A value written through the target's place is of its write
+        // type, and is held at the source's: an accessor pair's setter
+        // may take more than its getter gives, `getWriteTypeOfSymbol`.)
+        let held = match self.distinct_write_type(source_prop) {
+            Some(write) => write,
+            None => type_of_source(self, source_prop),
+        };
+        let partial = self.strict_null_checks
+            && self
+                .sym(target_prop)
+                .check_flags
+                .intersects(CheckFlags::PARTIAL);
+        let declared = match self.distinct_write_type(target_prop) {
+            Some(write) => write,
+            None => self.get_non_missing_type_of_symbol(target_prop),
+        };
+        let view = self.add_optionality_ex(declared, false, partial);
+        let back = self.relate_back(
+            r,
+            held,
+            view,
+            WRITABLE_MEMBER_INVARIANCE,
+            report_errors,
+            intersection_state,
+        );
+        if back == Ternary::FALSE && report_errors {
+            let name = self.symbol_to_string(target_prop);
+            self.report_error(r, diag::Types_of_property_0_are_incompatible, args![name]);
+        }
+        related & back
+    }
+
+    /// Whether `target`, a reference to a tuple type, is a readonly
+    /// tuple's (the pin's tuple branch calls the hook; any other type is
+    /// no readonly tuple).
+    fn is_readonly_tuple_target(&self, target: TypeId) -> bool {
+        self.ty(target)
+            .data
+            .as_type_reference()
+            .map(|reference| reference.object.target)
+            .filter(|tuple| tuple.is_some())
+            .is_some_and(
+                |tuple| matches!(&self.ty(tuple).data, TypeData::Tuple(tuple) if tuple.readonly),
+            )
+    }
+
+    /// The write type of `prop`, an accessor pair's (its setter's
+    /// parameter), where it differs from the type a read gives; else none.
+    fn distinct_write_type(&mut self, prop: SymbolId) -> Option<TypeId> {
+        if !self.sym(prop).flags.intersects(SymbolFlags::SET_ACCESSOR) {
+            return None;
+        }
+        let write = self.get_write_type_of_symbol(prop);
+        (write != self.get_type_of_symbol(prop)).then_some(write)
+    }
+
+    /// Whether `source_prop` redeclares `target_prop`, a member of the
+    /// same name that a class it derives from declares, as row
+    /// `field-redeclaration-narrowing` (O-163) checks it: a data field
+    /// (a property or a parameter property, of an instance or static),
+    /// whose read is checked at run time (`FieldNarrowingCheck`), or a
+    /// static method, of a static side whose writes through a base's code
+    /// the lowering refuses where they write a value the redeclaration
+    /// excludes (I-577, PRF-008). The operator decided such a program
+    /// stays accepted, so the member's type relates as the pin's (D-933).
+    /// A member of one class at the same class's (a generic class's
+    /// instances) is no redeclaration; an accessor or an auto-accessor
+    /// is none either (it is no storage O-163 checks).
+    fn is_checked_redeclaration(&mut self, source_prop: SymbolId, target_prop: SymbolId) -> bool {
+        let declaration = self.sym(source_prop).value_declaration;
+        if declaration.is_nil() {
+            return false;
+        }
+        let ast = self.ast;
+        let field = is_property_declaration(ast, declaration)
+            && !has_accessor_modifier(ast, declaration)
+            || is_parameter_property_declaration(ast, declaration, declaration.parent(ast));
+        let static_method = is_method_declaration(ast, declaration) && is_static(ast, declaration);
+        if !field && !static_method {
+            return false;
+        }
+        let source_class = self.get_declaring_class(source_prop);
+        let target_class = self.get_declaring_class(target_prop);
+        source_class.is_some()
+            && target_class.is_some()
+            && source_class != target_class
+            && self.has_base_type(source_class, target_class)
+    }
+
+    /// Rows `index-variance` (O-47) and `readonly-member-view` (O-22) at
+    /// a mutable index signature of the target, `target_info`: the pin
+    /// related `held`, of `source` (a member's type the signature takes,
+    /// or an index signature's), to its type (`related`). In the strict
+    /// assignability a readonly one (`readonly`) does not relate, as a
+    /// write through the signature would write it, and the signature's
+    /// type is related back to `held`, as a value written through it is
+    /// held at the source. A readonly signature, and a fresh object
+    /// literal's members (D-933), relate as the pin's. The caller reports
+    /// the place (the member's, or the signatures') over the reason.
+    pub(crate) fn hook_index_variance(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        source: TypeId,
+        (held, readonly): (TypeId, Option<ReadonlyHeld>),
+        target_info: IndexInfoId,
+        related: Ternary,
+        (report_errors, intersection_state): (bool, IntersectionState),
+    ) -> Ternary {
+        if related == Ternary::FALSE
+            || !self.member_hooks_run(r)
+            || self.index_info(target_info).is_readonly
+        {
+            return related;
+        }
+        // (O-22 before the variance's exemptions, as in
+        // [`Checker::hook_member_variance`].)
+        let readonly = readonly.filter(|held| match held {
+            ReadonlyHeld::Property(prop) => {
+                !(self.is_held_here(source) && self.is_readonly_by_assertion(*prop))
+            }
+            ReadonlyHeld::IndexSignature => true,
+        });
+        if let Some(readonly) = readonly {
+            // (A type's text only where it is reported, as in
+            // [`Checker::hook_optional_member_width`].)
+            let (message, args) = match readonly {
+                ReadonlyHeld::Property(prop) => (
+                    diag::Cannot_assign_to_0_because_it_is_a_read_only_property,
+                    FiredArgs::Symbol(prop),
+                ),
+                ReadonlyHeld::IndexSignature => (
+                    diag::Index_signature_in_type_0_only_permits_reading,
+                    FiredArgs::Type(source),
+                ),
+            };
+            if report_errors {
+                let texts = self.fired_texts(&args);
+                self.report_error(r, message, texts);
+            }
+            self.fire(READONLY_MEMBER_VIEW, message, args, report_errors);
+            return Ternary::FALSE;
+        }
+        if self.is_held_here(source) || self.is_primitive_apparent_type(source) {
+            return related;
+        }
+        let view = self.index_info(target_info).value_type;
+        // (A tuple's elements are O-20's, the number index signature they
+        // make too: `[number]` at `[number, string?]`.)
+        let row = if self.is_tuple_type(source) {
+            ARRAY_INVARIANCE
+        } else {
+            INDEX_VARIANCE
+        };
+        related & self.relate_back(r, held, view, row, report_errors, intersection_state)
+    }
+
+    /// [`Checker::hook_index_variance`] of the generic mapped type
+    /// `source`, whose template `template` the pin related to the type of
+    /// `target_info` (`related`): readonly where its declaration adds
+    /// `readonly`, or where it maps the members of a type of its own
+    /// (homomorphic) whose readonly modifiers it does not remove, as a
+    /// member of that type may be readonly.
+    pub(crate) fn hook_mapped_index_variance(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        (source, template): (TypeId, TypeId),
+        target_info: IndexInfoId,
+        related: Ternary,
+        (report_errors, intersection_state): (bool, IntersectionState),
+    ) -> Ternary {
+        if related == Ternary::FALSE || !self.member_hooks_run(r) {
+            return related;
+        }
+        let modifiers = self.get_mapped_type_modifiers(source);
+        let readonly = modifiers.intersects(MappedTypeModifiers::INCLUDE_READONLY)
+            || !modifiers.intersects(MappedTypeModifiers::EXCLUDE_READONLY)
+                && self.get_homomorphic_type_variable(source).is_some();
+        self.hook_index_variance(
+            r,
+            source,
+            (template, readonly.then_some(ReadonlyHeld::IndexSignature)),
+            target_info,
+            related,
+            (report_errors, intersection_state),
+        )
+    }
+
+    /// Row `optional-member-width` (O-33): where the pin's relation of
+    /// `source` to `target` does not require the target's optional
+    /// members (`requireOptionalProperties`, the subtype relation's), the
+    /// strict assignability does, as a member the source's type leaves
+    /// out may hold a value of any type: a property of `target` that
+    /// `source` lacks, reported (TS2324's reason), else none. A fresh
+    /// object literal or an array literal held at the site (D-933), an
+    /// object literal's type written in the site's value, the empty array
+    /// literal the site writes and a primitive are exempt; a tuple is not
+    /// (the pin's subtype relation exempts it, but a tuple at a tuple is
+    /// the pin's arity check, and at an object type a view's write of an
+    /// element it lacks is held past its length, D-933 (8)).
+    pub(crate) fn hook_optional_member_width(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        source: TypeId,
+        target: TypeId,
+        report_errors: bool,
+    ) -> bool {
+        if !self.member_hooks_run(r)
+            || self.is_held_here(source)
+            || self.is_literal_value_type(source)
+            || (self.strict_check.flowing
+                || !self.strict_check.aliased && self.strict_check.wrote_empty_array)
+                && self.is_empty_array_literal_type(source)
+        {
+            return false;
+        }
+        let missing = self.get_unmatched_property(source, target, true, false);
+        if missing.is_nil() || self.is_primitive_apparent_type(source) {
+            return false;
+        }
+        // (A type's text is made where it is reported alone: printing it
+        // resolves what the pin may not have, a function's return type.)
+        if report_errors {
+            let name = self.symbol_to_string(missing);
+            let (source_text, _) = self.get_type_names_for_error_display(source, target);
+            self.report_error(
+                r,
+                diag::Property_0_is_missing_in_type_1,
+                args![name, source_text],
+            );
+        }
+        self.fire(
+            OPTIONAL_MEMBER_WIDTH,
+            diag::Property_0_is_missing_in_type_1,
+            FiredArgs::MissingIn(missing, source, target),
+            report_errors,
+        );
+        true
+    }
+
+    /// Whether the pin's shortcut for an empty array literal's type
+    /// (`isEmptyArrayLiteralType`, related to any array) is not taken: in
+    /// an aliased run of the strict assignability (D-933, I-766), where
+    /// the literal is held at another place too.
+    pub(crate) fn hook_aliased_empty_array(&self, r: &Rc<RefCell<Relater>>) -> bool {
+        self.strict_check.aliased && !self.strict_check.flowing && self.member_hooks_run(r)
+    }
+
+    /// I-788 (D-933): whether a relation of the strict relater
+    /// (`strictness`; a relation of the pin's own that one of its steps
+    /// starts, a variance measure, is the pin's) that a hook relates back
+    /// ([`Checker::relate_back`]) meets, for the structural comparison of
+    /// `source` to `target`, an object type whose members are unresolved,
+    /// outside a deferred site's check: resolving them where the pin's
+    /// relation does not may change what the pin computes or reports, so
+    /// the run is undecided and its site checked again as the source
+    /// file's check ends.
+    pub(crate) fn hook_unresolved_members(
+        &mut self,
+        strictness: Strictness,
+        source: TypeId,
+        target: TypeId,
+    ) -> bool {
+        if strictness != Strictness::Strict
+            || self.strict_check.relating_back == 0
+            || self.strict_check.deciding
+        {
+            return false;
+        }
+        let unresolved = |checker: &Self, t: TypeId| {
+            !checker
+                .ty(t)
+                .object_flags
+                .intersects(ObjectFlags::MEMBERS_RESOLVED)
+        };
+        if !unresolved(self, source) && !unresolved(self, target) {
+            return false;
+        }
+        self.abandon_undecided();
+        true
+    }
+
+    /// Before the pin's relation of `source` to `target` normalizes them
+    /// (`isRelatedToEx`), in a relation of the strict relater
+    /// (`strictness`, as [`Checker::hook_unresolved_members`]) the strict
+    /// check relates back
+    /// (`relate_back`, D-933) outside a deferred site's check: where
+    /// either, or a member of either's union or intersection, is a class
+    /// or an interface (or a reference to one) whose base types are not
+    /// resolved yet, the run is undecided, as for unresolved members
+    /// ([`Checker::hook_unresolved_members`], I-788): the normalization, a
+    /// weak type's check or the members' resolution would resolve them,
+    /// out of the pin's order, and could report a circularity the pin
+    /// does not (TS2310). True where it is.
+    pub(crate) fn hook_unresolved_bases(
+        &mut self,
+        strictness: Strictness,
+        source: TypeId,
+        target: TypeId,
+    ) -> bool {
+        if strictness != Strictness::Strict
+            || self.strict_check.relating_back == 0
+            || self.strict_check.deciding
+        {
+            return false;
+        }
+        let unresolved = |checker: &Self, t: TypeId| {
+            let ty = checker.ty(t);
+            if !ty.flags.intersects(TypeFlags::OBJECT) {
+                return false;
+            }
+            let interface = if ty.object_flags.intersects(ObjectFlags::CLASS_OR_INTERFACE) {
+                Some(t)
+            } else if ty.object_flags.intersects(ObjectFlags::REFERENCE) {
+                ty.data
+                    .as_type_reference()
+                    .map(|reference| reference.object.target)
+            } else {
+                return false;
+            };
+            interface
+                .filter(|interface| interface.is_some())
+                .is_some_and(|interface| {
+                    checker
+                        .ty(interface)
+                        .data
+                        .as_interface_type()
+                        .is_some_and(|data| !data.base_types_resolved)
+                })
+        };
+        // (A union's or an intersection's members whose bases are all
+        // resolved stay so: the answer is kept, as the pin relates each
+        // member of a union to the whole of another.)
+        let mut any_unresolved = |checker: &mut Self, t: TypeId| {
+            let members = match &checker.ty(t).data {
+                TypeData::Union(union) => &union.union_or_intersection.types,
+                TypeData::Intersection(intersection) => &intersection.union_or_intersection.types,
+                _ => return unresolved(checker, t),
+            };
+            if checker.strict_check.bases_resolved.contains(&t) {
+                return false;
+            }
+            let any = members.iter().any(|&member| unresolved(checker, member));
+            if !any {
+                checker.strict_check.bases_resolved.insert(t);
+            }
+            any
+        };
+        if !any_unresolved(self, source) && !any_unresolved(self, target) {
+            return false;
+        }
+        self.abandon_undecided();
+        true
+    }
+
+    /// How the value of a site, whose expressions are `values` (the
+    /// relation's source is their type), is held besides at the site
+    /// (D-933, I-766): one value that is an assignment's (through
+    /// parentheses), whose target's type the strict check noted
+    /// ([`Checker::note_assignment_target`]), is held at that type; a
+    /// value an assignment's value is part of (through parentheses, a
+    /// conditional's branches, a logical operator's operands, a comma's
+    /// last, an array literal's elements and spreads, an object literal's
+    /// property values and spreads, an assertion's operand), or of an
+    /// assignment whose target the check did not note, is aliased; so is
+    /// one that reads a variable of the pin's automatic type (an evolving
+    /// array, `let x;`), whose flow gives it the type of a literal written
+    /// at its assignment, fresh, that the variable holds too
+    /// ([`Checker::reads_automatic_variable`]). The walk visits each node
+    /// of the value's literal structure once, and stops at an assignment.
+    pub(super) fn value_hold(&mut self, values: &[Node]) -> ValueHold {
+        let ast = self.ast;
+        // (A call's `this` of no argument, as `g()` of a `g(this: T)`,
+        // has no value node.)
+        let values: Vec<Node> = values.iter().copied().filter(|v| v.is_some()).collect();
+        if let [only] = values[..] {
+            let value = skip_parentheses(ast, only);
+            if self.is_aliasing_assignment(value) {
+                return self
+                    .strict_check
+                    .assignment_targets
+                    .get(&value)
+                    .map_or(ValueHold::Aliased, |&target| ValueHold::Assigned(target));
+            }
+        }
+        for value in values {
+            if self.spine_holds_elsewhere(value) {
+                return ValueHold::Aliased;
+            }
+        }
+        ValueHold::Here
+    }
+
+    /// Whether the spine below `root` has a part an assignment's value is,
+    /// or a read of a variable of the pin's automatic type
+    /// ([`Checker::value_hold`]), kept by the node: a site met inside
+    /// another's value gives the enclosing one its answer, so each node is
+    /// walked once.
+    fn spine_holds_elsewhere(&mut self, root: Node) -> bool {
+        if let Some(&known) = self.strict_check.spine_holds.get(&root) {
+            return known;
+        }
+        let ast = self.ast;
+        let mut pending = vec![root];
+        let mut held = false;
+        while let Some(node) = pending.pop() {
+            if node != root
+                && let Some(&known) = self.strict_check.spine_holds.get(&node)
+            {
+                if known {
+                    held = true;
+                    break;
+                }
+                continue;
+            }
+            match node.kind(ast) {
+                SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::AsExpression
+                | SyntaxKind::SatisfiesExpression
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::NonNullExpression
+                | SyntaxKind::SpreadElement
+                | SyntaxKind::SpreadAssignment => pending.push(node.expression(ast)),
+                // (A member read of a value is part of it: of a literal an
+                // assignment's value is, or one is part of, `(o = { q: {
+                // p: 1 } }).q`, held there too.)
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                    pending.push(node.expression(ast));
+                }
+                SyntaxKind::ConditionalExpression => {
+                    pending.push(node.when_true(ast));
+                    pending.push(node.when_false(ast));
+                }
+                SyntaxKind::BinaryExpression => {
+                    if self.is_aliasing_assignment(node) {
+                        held = true;
+                        break;
+                    }
+                    match node.operator_token(ast).kind(ast) {
+                        SyntaxKind::AmpersandAmpersandToken
+                        | SyntaxKind::BarBarToken
+                        | SyntaxKind::QuestionQuestionToken => {
+                            pending.push(node.left(ast));
+                            pending.push(node.right(ast));
+                        }
+                        SyntaxKind::CommaToken => pending.push(node.right(ast)),
+                        _ => {}
+                    }
+                }
+                SyntaxKind::ArrayLiteralExpression => {
+                    pending.extend(node.elements(ast).iter());
+                }
+                SyntaxKind::ObjectLiteralExpression => {
+                    for property in node.properties(ast).iter() {
+                        match property.kind(ast) {
+                            SyntaxKind::PropertyAssignment => {
+                                pending.push(property.initializer(ast));
+                            }
+                            SyntaxKind::SpreadAssignment => pending.push(property),
+                            SyntaxKind::ShorthandPropertyAssignment => {
+                                pending.push(property.name(ast));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {
+                    if self.reads_automatic_variable(node) {
+                        held = true;
+                        break;
+                    }
+                }
+            }
+        }
+        self.strict_check.spine_holds.insert(root, held);
+        held
+    }
+
+    /// Whether `node` reads a variable of the pin's automatic type (`let
+    /// x;`, an evolving array's `const xs = [];`), through property and
+    /// element accesses: its flow type is its assignment's, a fresh
+    /// literal's or an array literal's, which the variable holds.
+    fn reads_automatic_variable(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut root = node;
+        loop {
+            match root.kind(ast) {
+                SyntaxKind::PropertyAccessExpression
+                | SyntaxKind::ElementAccessExpression
+                | SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::NonNullExpression => root = root.expression(ast),
+                SyntaxKind::Identifier => break,
+                _ => return false,
+            }
+            if root.is_nil() {
+                return false;
+            }
+        }
+        let Some(symbol) = self
+            .symbol_node_links
+            .try_get(root)
+            .map(|links| links.resolved_symbol)
+            .filter(|symbol| {
+                symbol.is_some() && self.sym(*symbol).flags.intersects(SymbolFlags::VARIABLE)
+            })
+        else {
+            return false;
+        };
+        // (The type the pin resolved for the variable, as it read it: a
+        // resolution here could report a circularity the pin does not.)
+        self.value_symbol_links
+            .try_get_without_id(symbol)
+            .map(|links| links.resolved_type)
+            .is_some_and(|declared| {
+                declared.is_some()
+                    && (declared == self.auto_type || declared == self.auto_array_type)
+            })
+    }
+
+    /// Whether `node` is an assignment whose value is a value it stores
+    /// (`=`, `&&=`, `||=`, `??=`): held by its target as by the place its
+    /// value is held at (I-766).
+    fn is_aliasing_assignment(&self, node: Node) -> bool {
+        let ast = self.ast;
+        node.kind(ast) == SyntaxKind::BinaryExpression
+            && matches!(
+                node.operator_token(ast).kind(ast),
+                SyntaxKind::EqualsToken
+                    | SyntaxKind::AmpersandAmpersandEqualsToken
+                    | SyntaxKind::BarBarEqualsToken
+                    | SyntaxKind::QuestionQuestionEqualsToken
+            )
+    }
+
+    /// The relation of a site reported at `error_node`, to `target`: where
+    /// `error_node` is the target of an assignment (`checkAssignmentOperator`
+    /// relates its value there), the assignment's value is held at
+    /// `target` too, noted for a site whose value it is
+    /// ([`Checker::value_hold`]).
+    pub(super) fn note_assignment_target(&mut self, error_node: Node, target: TypeId) {
+        let ast = self.ast;
+        let assignment = error_node.parent(ast);
+        // (A target of `any`, an evolving variable's, holds no type the
+        // value is checked by, and a destructuring pattern holds its
+        // value's parts at the types of its own targets: the value is
+        // aliased.)
+        if assignment.is_some()
+            && self.is_aliasing_assignment(assignment)
+            && assignment.left(ast) == error_node
+            && !matches!(
+                error_node.kind(ast),
+                SyntaxKind::ArrayLiteralExpression | SyntaxKind::ObjectLiteralExpression
+            )
+            && !self.ty(target).flags.intersects(TypeFlags::ANY)
+        {
+            self.strict_check
+                .assignment_targets
+                .insert(assignment, target);
+        }
+    }
+
+    /// A site's runs of the strict check begin: an aliased value's run
+    /// (`aliased`) holds no literal's exemption. The state to give back to
+    /// [`Checker::leave_value_hold`].
+    pub(super) fn enter_value_hold(&mut self, aliased: bool, flowing: bool) -> SavedHold {
+        let saved = SavedHold {
+            aliased: self.strict_check.aliased,
+            flowing: self.strict_check.flowing,
+        };
+        self.strict_check.aliased = aliased;
+        self.strict_check.flowing = flowing;
+        saved
+    }
+
+    /// The runs [`Checker::enter_value_hold`] began end.
+    pub(super) fn leave_value_hold(&mut self, saved: SavedHold) {
+        self.strict_check.aliased = saved.aliased;
+        self.strict_check.flowing = saved.flowing;
+    }
+
+    /// Whether `values`, a site's, is the value of an assignment whose
+    /// own value is used on where no site holds it (D-933, I-766): the
+    /// literal is held at the target and by the use, as `[(o = { p: 1
+    /// })]`, `(o = { q: { p: 1 } }).q`, `const v = (o = { p: 1 })` or `()
+    /// => (o = { p: 1 })`, so the assignment's site holds no literal's
+    /// exemption. Fail-safe: every use but those that discard the value
+    /// (an expression statement, a comma's left operand, a `for`'s
+    /// clauses, `void`, `typeof`, a prefix operator, a condition, an
+    /// operand of an operator that reads it) and those of a site whose
+    /// hold relates the assignment's target type
+    /// ([`Checker::decided_hold`]): a declaration's of a written type, a
+    /// call's argument, the return of a function of a written return type,
+    /// another assignment's to a place of no automatic type. The walk
+    /// climbs the parents of the value, each once.
+    pub(super) fn is_flowing_assignment_value(&self, values: &[Node]) -> bool {
+        let ast = self.ast;
+        let [value] = values else {
+            return false;
+        };
+        let mut child = *value;
+        if child.is_nil() {
+            return false;
+        }
+        let mut parent = child.parent(ast);
+        while parent.is_some() && parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            child = parent;
+            parent = parent.parent(ast);
+        }
+        if parent.is_nil() || !self.is_aliasing_assignment(parent) || parent.right(ast) != child {
+            return false;
+        }
+        child = parent;
+        loop {
+            let parent = child.parent(ast);
+            if parent.is_nil() {
+                return false;
+            }
+            return match parent.kind(ast) {
+                SyntaxKind::ParenthesizedExpression => {
+                    child = parent;
+                    continue;
+                }
+                SyntaxKind::ExpressionStatement
+                | SyntaxKind::VoidExpression
+                | SyntaxKind::TypeOfExpression
+                | SyntaxKind::PrefixUnaryExpression
+                | SyntaxKind::IfStatement
+                | SyntaxKind::WhileStatement
+                | SyntaxKind::DoStatement
+                | SyntaxKind::ForStatement => false,
+                SyntaxKind::ConditionalExpression => parent.condition(ast) != child,
+                // (A comma's last and a logical operator's operands are its
+                // value; another assignment's site holds it, unless its
+                // place is of the pin's automatic type, which takes the
+                // value's own; any other operator reads it.)
+                SyntaxKind::BinaryExpression => match parent.operator_token(ast).kind(ast) {
+                    SyntaxKind::CommaToken => parent.right(ast) == child,
+                    SyntaxKind::AmpersandAmpersandToken
+                    | SyntaxKind::BarBarToken
+                    | SyntaxKind::QuestionQuestionToken => true,
+                    _ => {
+                        self.is_aliasing_assignment(parent)
+                            && self.reads_automatic_variable(parent.left(ast))
+                    }
+                },
+                SyntaxKind::VariableDeclaration
+                | SyntaxKind::Parameter
+                | SyntaxKind::PropertyDeclaration => {
+                    parent.initializer(ast) != child || parent.type_(ast).is_nil()
+                }
+                SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
+                    parent.expression(ast) == child
+                }
+                SyntaxKind::ReturnStatement => {
+                    let function = get_containing_function(ast, parent);
+                    function.is_nil() || function.type_(ast).is_nil()
+                }
+                SyntaxKind::ArrowFunction => {
+                    parent.body(ast) != child || parent.type_(ast).is_nil()
+                }
+                _ => true,
+            };
+        }
+    }
+}

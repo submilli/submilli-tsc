@@ -404,9 +404,11 @@ fn an_intersection_with_a_class_s_instance_is_that_class_s_group() {
         );
         lowered(&source);
     }
-    // And a class's `this` beside such an intersection.
+    // And a class's `this` beside such an intersection (`Q` declares the
+    // optional `e` its value is passed at, row `optional-member-width`,
+    // O-33, PRF-020).
     lowered(
-        "class P {\n  x = 1;\n  c(q: Q & { e?: number }): number {\n    const u: this | (Q & { e?: number }) = q.x > 0 ? q : this;\n    return u.x;\n  }\n}\nclass Q {\n  x = 2;\n}\nfunction main(): number {\n  return new P().c(new Q());\n}\n",
+        "class P {\n  x = 1;\n  c(q: Q & { e?: number }): number {\n    const u: this | (Q & { e?: number }) = q.x > 0 ? q : this;\n    return u.x;\n  }\n}\nclass Q {\n  x = 2;\n  e?: number;\n}\nfunction main(): number {\n  return new P().c(new Q());\n}\n",
     );
 }
 

@@ -362,6 +362,14 @@ impl<'a> Checker<'a> {
         if self.fail_if_abandoned(strictness) {
             return Ternary::FALSE;
         }
+        // SUBMILLI INTERVENTION (I-788): a relation the strict check
+        // relates back (`relate_back`, D-933) resolves no base types the
+        // pin's relation has not, outside a deferred site's check: its run
+        // is undecided (`hook_unresolved_bases`); Go:
+        // checker/relater.go:isRelatedToEx.
+        if self.hook_unresolved_bases(strictness, original_source, original_target) {
+            return Ternary::FALSE;
+        }
         let is_comparable = kind == RelationKind::Comparable;
         // Before normalization: if `source` is type an object type, and `target` is primitive,
         // skip all the checks we don't need and just return `isSimpleTypeRelatedTo` result

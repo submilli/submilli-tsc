@@ -23,7 +23,7 @@ excluded	feature:using	8
 excluded	function-expando	22
 excluded	generic-value-conversions	6
 excluded	import-equals	17
-excluded	not-lowered	388
+excluded	not-lowered	389
 excluded	require	5
 excluded	runtime-evaluation	12
 excluded	var	1931
@@ -39,22 +39,27 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1618
+pass		1595
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
-strict	any-ban	200
-strict	definite-assignment-assertion	2
+strict	any-ban	197
+strict	array-invariance	1
+strict	definite-assignment-assertion	1
 strict	empty-object-type	1
 strict	eq-null	2
+strict	index-variance	4
 strict	method-parameter-variance	5
 strict	new-target-function	1
 strict	no-function-type	1
-strict	nominal-classes	10
+strict	nominal-classes	9
+strict	optional-member-width	3
+strict	readonly-member-view	6
 strict	required-initializer	50
 strict	rest-and-overrides	2
 strict	shared-contextual-type-parameters	1
 strict	suppression-directives	3
 strict	throw-error-only	6
+strict	writable-member-invariance	13
 syntax		534
 row	absent-globals	122
 row	accessor-half-redefinition	3
@@ -63,6 +68,7 @@ row	and-falsy-operand	1
 row	any-ban	1051
 row	arguments	45
 row	array-holes	21
+row	array-invariance	50
 row	array-length-constructor	8
 row	builtin-namespace-write	1
 row	callback-return-variance	1
@@ -88,23 +94,26 @@ row	feature:using	89
 row	function-expando	83
 row	generic-value-conversions	53
 row	import-equals	186
+row	index-variance	38
 row	loose-eq-as-strict	3
-row	method-parameter-variance	12
+row	method-parameter-variance	15
 row	named-iterator-protocol	3
 row	new-target-function	4
 row	no-evolving-any	12
 row	no-function-type	6
-row	nominal-classes	117
+row	nominal-classes	111
 row	nominal-enums	11
 row	nominal-method-interfaces	7
-row	not-lowered	890
+row	not-lowered	891
 row	object-type-truthiness	1
+row	optional-member-width	36
+row	readonly-member-view	33
 row	relation-depth	1
 row	relational-same-type	10
 row	require	12
 row	required-initializer	137
 row	reserved-namespace	3
-row	rest-and-overrides	96
+row	rest-and-overrides	93
 row	runtime-evaluation	25
 row	shared-contextual-type-parameters	1
 row	static-method-value-this	8
@@ -118,3 +127,4 @@ row	unary-numeric	16
 row	update-write-soundness	5
 row	var	3854
 row	void-position	6
+row	writable-member-invariance	155

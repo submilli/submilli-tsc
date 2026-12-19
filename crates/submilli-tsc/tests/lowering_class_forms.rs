@@ -37,6 +37,53 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, a program with errors (INT-026), whose
+/// diagnostics are each of `expected`: its code, the source text it is at
+/// and its row of `docs/divergences.md` (PRF-020, D-933), the checker's
+/// alone.
+fn lowered_beside(source: &str, expected: &[(&str, &str, &'static str)]) -> TypedAst {
+    let [prelude, host, stdlib] = common::runtime_groups();
+    let prelude: Vec<&submilli_front_end::PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&submilli_front_end::PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&submilli_front_end::PackageDeclaration> = stdlib.iter().collect();
+    let request = submilli_front_end::ScriptRequest {
+        stdlib: &stdlib,
+        ..submilli_front_end::ScriptRequest::new(&prelude, &host)
+    };
+    let at = |start: u32, end: u32| {
+        source[usize::try_from(start).unwrap()..usize::try_from(end).unwrap()].to_string()
+    };
+    let rows: Vec<(String, String, Option<&'static str>)> =
+        submilli_tsc::oracle::check_submilli(source, &request)
+            .unwrap()
+            .unwrap()
+            .iter()
+            .map(|diagnostic| {
+                (
+                    diagnostic.code.to_string(),
+                    at(diagnostic.span.start, diagnostic.span.end),
+                    diagnostic.rule,
+                )
+            })
+            .collect();
+    let expected_rows: Vec<(String, String, Option<&'static str>)> = expected
+        .iter()
+        .map(|(code, text, row)| ((*code).to_string(), (*text).to_string(), Some(*row)))
+        .collect();
+    assert_eq!(rows, expected_rows, "{source}");
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let located: Vec<String> = diagnostics
+        .iter()
+        .map(|diagnostic| at(diagnostic.span.start, diagnostic.span.end))
+        .collect();
+    let expected_at: Vec<String> = expected
+        .iter()
+        .map(|(_, text, _)| (*text).to_string())
+        .collect();
+    assert_eq!(located, expected_at, "{source}\n{diagnostics:#?}");
+    typed_ast
+}
+
 fn exprs(typed_ast: &TypedAst) -> Vec<&TypedExpr> {
     (0..typed_ast.exprs_len())
         .map(|index| {
@@ -228,8 +275,16 @@ fn a_method_named_constructor_by_a_computed_name_is_a_method() {
 
 #[test]
 fn a_getter_alone_over_a_bases_pair_has_a_setter_that_throws_and_a_setter_alone_is_refused() {
-    let typed_ast = lowered(
+    // (A getter alone over a base's pair is row `readonly-member-view`'s
+    // error at the class, and at the subclass's instance held at the base,
+    // O-22, PRF-020, D-933: the tree is the one of a program with errors,
+    // INT-026.)
+    let typed_ast = lowered_beside(
         "class A {\n  _g = 0;\n  get g(): number {\n    return this._g;\n  }\n  set g(v: number) {\n    this._g = v;\n  }\n}\nclass R extends A {\n  get g(): number {\n    return 7;\n  }\n}\nclass S extends R {}\nfunction main(): number {\n  const a: A = new S();\n  a.g = 1;\n  return a.g;\n}\n",
+        &[
+            ("TS2415", "R", "readonly-member-view"),
+            ("TS2322", "a", "readonly-member-view"),
+        ],
     );
     let r = class(&typed_ast, "R");
     let setter = r
@@ -754,8 +809,11 @@ fn the_round_two_forms_lower() {
     );
     assert!(exprs(&typed_ast).iter().any(|e| matches!(&e.kind,
         TypedExprKind::MethodCall { iface, .. } if *iface == main_of("A"))));
-    let typed_ast = lowered(
+    // (`B`'s getter alone over `A`'s pair is row `readonly-member-view`'s
+    // error, O-22, PRF-020, D-933: a program with errors, INT-026.)
+    let typed_ast = lowered_beside(
         "class A {\n  get p(): number {\n    return 1;\n  }\n  set p(v: number) {}\n}\nclass B extends A {\n  get p(): number {\n    return 2;\n  }\n}\nclass C extends B {\n  get p(): number {\n    return 3;\n  }\n}\nfunction main(): number { return new C().p; }\n",
+        &[("TS2415", "B", "readonly-member-view")],
     );
     assert!(exprs(&typed_ast).iter().any(|e| matches!(&e.kind,
         TypedExprKind::String(text) if text == "Cannot set property p of #<C> which has only a getter")));
@@ -781,7 +839,10 @@ fn the_round_two_forms_lower() {
             .iter()
             .any(|field| field.name.name == "constructor")
     );
+    // (`D`'s `extra` is optional, as the intersection's: a required one
+    // relates invariantly to it, row `writable-member-invariance`, O-21,
+    // PRF-020.)
     lowered(
-        "class C {\n  n: number = 1;\n}\nclass D extends C {\n  extra: number = 7;\n}\nfunction f(x: C & { extra?: number }): number {\n  x.extra = 3;\n  return (x.extra ?? -1) + x.n;\n}\nfunction main(): number { return f(new D()); }\n",
+        "class C {\n  n: number = 1;\n}\nclass D extends C {\n  extra?: number = 7;\n}\nfunction f(x: C & { extra?: number }): number {\n  x.extra = 3;\n  return (x.extra ?? -1) + x.n;\n}\nfunction main(): number { return f(new D()); }\n",
     );
 }

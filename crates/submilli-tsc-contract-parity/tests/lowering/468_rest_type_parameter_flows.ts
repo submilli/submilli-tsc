@@ -16,16 +16,19 @@ function first<T extends [(x: number) => number]>(...a: T): number {
 function inc(x: number): number {
   return x;
 }
-function call<T extends unknown[]>(f: (...args: T) => number, ...args: T): number {
+// (PRF-020, D-933) readonly bounds on `call`, `apply` and `wrap`: `T` escapes
+// (into `f`, or the result), and the tuple inferred for it fails a mutable
+// `unknown[]` bound (`array-invariance`).
+function call<T extends readonly unknown[]>(f: (...args: T) => number, ...args: T): number {
   return f(...args);
 }
-function apply<T extends unknown[], R>(f: (...args: T) => R, ...args: T): R {
+function apply<T extends readonly unknown[], R>(f: (...args: T) => R, ...args: T): R {
   return f(...args);
 }
 function add(a: number, b: number): number {
   return a + b;
 }
-function wrap<T extends unknown[]>(...args: T): () => T {
+function wrap<T extends readonly unknown[]>(...args: T): () => T {
   return () => args;
 }
 function take(k: (...a: [number, number]) => number): number {

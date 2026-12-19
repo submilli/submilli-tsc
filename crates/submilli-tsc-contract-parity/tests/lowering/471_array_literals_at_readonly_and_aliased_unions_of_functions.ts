@@ -23,6 +23,9 @@ function field<F extends (x: number) => number>(o: { m: F & { tag?: 1 } }): numb
 }
 function main(): string {
   const c: boolean = true;
+  // (PRF-020, D-933) the field's arrow is declared at the tagged type: an
+  // arrow nested in an object literal lacks the optional member `tag`.
+  const double: ((x: number) => number) & { tag?: 1 } = (x: number): number => x * 2;
   const a: readonly GH[] = [g, h];
   const b: L = [g, h];
   const r: ReadonlyArray<GH> = [h, g];
@@ -34,6 +37,6 @@ function main(): string {
     len([g, h]),
     make().length,
     t[0] === g ? 1 : 0,
-    field({ m: (x: number): number => x * 2 }),
+    field({ m: double }),
   ].join("|");
 }

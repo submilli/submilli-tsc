@@ -6,7 +6,9 @@
 // dispatch or a call's `?.`, `CallClosure.receiver`); upstream's back end
 // at `d9907470` threw `TypeError: Invalid method argument` (SUB-2452,
 // fixed at `465e9495`).
-type H = { push: (x: number) => number };
+// (PRF-020, D-933) `push` is `readonly`: the array's method does not hold at
+// a writable function-typed property, which a write could replace.
+type H = { readonly push: (x: number) => number };
 function main(): string {
   const xs: number[] = [1];
   const h: H = xs;

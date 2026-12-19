@@ -9,4 +9,6 @@ line 72: n
   ours: Disjunction | Pattern | undefined
 
 errors:
+line 62: ours: Interface 'Disjunction' incorrectly extends interface 'NodeBase'. (tsc accepts)
+line 67: ours: Interface 'Pattern' incorrectly extends interface 'NodeBase'. (tsc accepts)
 line 72: ours: A definite assignment assertion on a variable is excluded from this language profile. (tsc accepts)

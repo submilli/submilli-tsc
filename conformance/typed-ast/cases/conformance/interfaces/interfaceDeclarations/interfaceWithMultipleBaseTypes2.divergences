@@ -1,1 +1,5 @@
 types: 0 of 14 tsc entries compared, 0 differ
+
+errors:
+line 13: ours: Interface 'Derived' incorrectly extends interface 'Base'. (tsc accepts)
+line 21: ours: Interface 'Derived3' incorrectly extends interface 'Base'. (tsc accepts)

@@ -7,3 +7,4 @@ line 26: ours: The type 'any' is excluded from this language profile. (tsc accep
 line 45: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 48: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 59: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 66: ours: Type 'MyInfo' does not satisfy the constraint 'NeededInfo<{}>'. (tsc accepts)

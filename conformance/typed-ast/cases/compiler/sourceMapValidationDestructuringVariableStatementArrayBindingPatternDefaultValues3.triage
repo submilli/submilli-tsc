@@ -1,1 +1,2 @@
 line 36 type: artifact tsc types an element of an assignment pattern with a default (`primarySkillB = "noSkill"`) by the default's type, of which the tree has no expression there; the comparison pairs the read of the held element the tree writes at that span, which may be `undefined` (the default applies after it)
+line 40, 41, 42 extra: row array-invariance a mutable array, tuple or prelude container held at one of a wider element, whose writes the source would hold (O-20, PRF-020)

@@ -921,8 +921,10 @@ fn a_base_classs_member_read_through_a_refused_subclass_is_rooted_at_its_refusal
 
 #[test]
 fn a_class_that_implements_a_refused_interface_is_refused_with_no_error_of_its_own() {
-    // `I` names `B` (refused, generic), and `A` implements `I`.
-    let source = "interface I {\n  x: number;\n  b?: B<number>;\n}\nclass B<T> {\n  [k: string]: unknown;\n  i: I | null = null;\n}\nclass A implements I {\n  x = 1;\n}\nfunction main(): number {\n  return 0;\n}\n";
+    // `I` names `B` (refused, generic), and `A` implements `I`. (In a
+    // method's parameter: `A` declares no optional member `I` declares, row
+    // `optional-member-width`, O-33, PRF-020.)
+    let source = "interface I {\n  x: number;\n  f(b: B<number>): void;\n}\nclass B<T> {\n  [k: string]: unknown;\n  i: I | null = null;\n}\nclass A implements I {\n  x = 1;\n  f(): void {}\n}\nfunction main(): number {\n  return 0;\n}\n";
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(
         at_texts(source, &diagnostics),

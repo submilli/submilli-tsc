@@ -6,7 +6,9 @@ function run<T extends number[]>(...xs: T): number {
   const f = (...ys: T): number => ys.length;
   return f(...xs);
 }
-function call<T extends number[]>(f: (...args: T) => number, ...args: T): string {
+// (PRF-020, D-933) a readonly bound: `T` escapes into `f`, and the tuple
+// inferred for it fails a mutable `number[]` bound (`array-invariance`).
+function call<T extends readonly number[]>(f: (...args: T) => number, ...args: T): string {
   const n = f(...args);
   return n + "|" + args.length;
 }

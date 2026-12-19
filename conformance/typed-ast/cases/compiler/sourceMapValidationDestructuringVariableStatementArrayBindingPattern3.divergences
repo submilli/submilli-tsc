@@ -1,4 +1,4 @@
-types: 61 of 206 tsc entries compared, 1 differ
+types: 57 of 206 tsc entries compared, 1 differ
 
 line 44: ...multiRobotAInfo
   tsc:  string | [string, string]
@@ -14,3 +14,6 @@ line 12: ours: A module-level 'let' whose type excludes 'undefined' requires an 
 line 13: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
 line 15: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
 line 16: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 39: ours: Type '[string, string]' is not assignable to type '(string | number)[]'. (tsc accepts)
+line 40: ours: Type '[string, string]' is not assignable to type '(string | number)[]'. (tsc accepts)
+line 41: ours: Type '[string, string]' is not assignable to type '(string | number)[]'. (tsc accepts)

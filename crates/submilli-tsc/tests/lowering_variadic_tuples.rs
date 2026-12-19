@@ -166,7 +166,7 @@ fn a_pattern_of_a_variadic_tuple_reads_past_its_prefix_as_an_array() {
 // Calls of a rest parameter of a variadic tuple's type
 // ---------------------------------------------------------------------
 
-const REST: &str = "function f<U extends unknown[]>(...args: [string, ...U, boolean]): number { return args.length; }\n";
+const REST: &str = "function f<U extends readonly unknown[]>(...args: [string, ...U, boolean]): number { return args.length; }\n";
 
 #[test]
 fn a_call_passes_the_fixed_elements_and_any_number_between() {
@@ -192,9 +192,9 @@ fn a_call_passes_the_fixed_elements_and_any_number_between() {
 fn a_spread_of_no_tuple_may_fill_the_suffix() {
     // (The pin's `getMinArgumentCount`: the required elements before the
     // variadic one.)
-    let source = "function g<U extends unknown[]>(...args: [...U, number]): number { return args.length; }\nfunction main(xs: string[], ns: number[]): number { return g(...xs, 7) + g(...ns, 1); }\n";
+    let source = "function g<U extends readonly unknown[]>(...args: [...U, number]): number { return args.length; }\nfunction main(xs: string[], ns: number[]): number { return g(...xs, 7) + g(...ns, 1); }\n";
     lowers_with_and_without_an_error(source);
-    let prefix = "function h<U extends unknown[]>(...args: [string, ...U]): number { return args.length; }\nfunction main(xs: string[]): number { return h(\"a\", ...xs); }\n";
+    let prefix = "function h<U extends readonly unknown[]>(...args: [string, ...U]): number { return args.length; }\nfunction main(xs: string[]): number { return h(\"a\", ...xs); }\n";
     lowers_with_and_without_an_error(prefix);
 }
 
@@ -214,7 +214,7 @@ fn a_call_of_too_few_arguments_is_the_checkers_error_alone() {
         let found = located(&source);
         assert_eq!(found, vec![(at.to_string(), message.to_string())], "{call}");
     }
-    let spread = "function h<U extends unknown[]>(...args: [string, ...U]): number { return args.length; }\nfunction main(xs: string[]): number { return h(...xs); }\n";
+    let spread = "function h<U extends readonly unknown[]>(...args: [string, ...U]): number { return args.length; }\nfunction main(xs: string[]): number { return h(...xs); }\n";
     let found = located(spread);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].1.contains("spread argument"), "{found:#?}");
@@ -225,7 +225,7 @@ fn a_rest_of_a_union_with_a_variadic_member_is_of_one_member_or_viewed() {
     // Of one member at the instance (`[string, ...U]` at `U = [number,
     // number]` is `[string, number, number]`, the declared member's
     // normalized instance): packed with no view.
-    let one = "function u<U extends unknown[]>(...args: [string, ...U] | [number]): number { return args.length; }\nfunction main(): number { return u(\"a\", 1, 2) + u(3); }\n";
+    let one = "function u<U extends readonly unknown[]>(...args: [string, ...U] | [number]): number { return args.length; }\nfunction main(): number { return u(\"a\", 1, 2) + u(3); }\n";
     let typed_ast = lowers_with_and_without_an_error(one);
     assert!(
         !expressions(&typed_ast).iter().any(|e| matches!(
@@ -239,7 +239,7 @@ fn a_rest_of_a_union_with_a_variadic_member_is_of_one_member_or_viewed() {
         "no view"
     );
     // Of no one member: viewed as the union.
-    let viewed = "function t<U extends unknown[]>(...args: [\"a\", ...U] | [\"b\", number]): number { return args.length; }\nfunction pick(): \"a\" | \"b\" { return \"b\"; }\nfunction main(): number { const k = pick(); return t(k, 1); }\n";
+    let viewed = "function t<U extends readonly unknown[]>(...args: [\"a\", ...U] | [\"b\", number]): number { return args.length; }\nfunction pick(): \"a\" | \"b\" { return \"b\"; }\nfunction main(): number { const k = pick(); return t(k, 1); }\n";
     let typed_ast = lowers_with_and_without_an_error(viewed);
     assert!(
         expressions(&typed_ast).iter().any(|e| matches!(
@@ -262,7 +262,7 @@ fn a_union_rests_instances_are_normalized_in_bounded_time() {
     let source = |count: usize| {
         let members: Vec<String> = (0..count).map(|n| format!("[{n}]")).collect();
         format!(
-            "type Many = {};\nfunction u<U extends unknown[]>(...args: [string, ...U] | [boolean]): number {{ return args.length; }}\nfunction main(m: Many): number {{ return u<Many>(\"a\", ...m); }}\n",
+            "type Many = {};\nfunction u<U extends readonly unknown[]>(...args: [string, ...U] | [boolean]): number {{ return args.length; }}\nfunction main(m: Many): number {{ return u<Many>(\"a\", ...m); }}\n",
             members.join(" | ")
         )
     };
@@ -290,12 +290,12 @@ fn a_union_rests_instances_are_normalized_in_bounded_time() {
 fn two_variadic_elements_and_a_rest_element_are_refused_with_their_notes() {
     for (source, ty, note) in [
         (
-            "function f<T extends unknown[], U extends unknown[]>(t: T, u: U): number { const v: [...T, ...U] = [...t, ...u]; return v.length; }\nfunction main(): void {}\n",
+            "function f<T extends readonly unknown[], U extends readonly unknown[]>(t: T, u: U): number { const v: [...T, ...U] = [...t, ...u]; return v.length; }\nfunction main(): void {}\n",
             "[...T, ...U]",
             "CD-034, owner INT-124",
         ),
         (
-            "function f<U extends unknown[]>(...args: [...U, ...number[]]): number { return args.length; }\nfunction main(): void {}\n",
+            "function f<U extends readonly unknown[]>(...args: [...U, ...number[]]): number { return args.length; }\nfunction main(): void {}\n",
             "[...U, ...number[]]",
             "row `tuple-rest`, the operator's O-65: its contract form is EXT-001's",
         ),
@@ -344,7 +344,7 @@ fn a_union_rests_instance_counts_what_its_normalization_adds_against_the_limit()
         let strings = vec!["string"; prefix].join(", ");
         let arguments = vec!["\"a\""; prefix].join(", ");
         format!(
-            "type Many = {};\nfunction u<U extends unknown[]>(...args: [{strings}, ...U] | [boolean]): number {{ return args.length; }}\nfunction main(m: Many): number {{ return u<Many>({arguments}, ...m); }}\n",
+            "type Many = {};\nfunction u<U extends readonly unknown[]>(...args: [{strings}, ...U] | [boolean]): number {{ return args.length; }}\nfunction main(m: Many): number {{ return u<Many>({arguments}, ...m); }}\n",
             members.join(" | ")
         )
     };
@@ -374,11 +374,11 @@ fn a_default_inside_the_prefix_is_read_and_one_past_it_may_miss() {
         })
     };
     let inside = lowers_with_and_without_an_error(
-        "function p<U extends string[]>(t: [number, ...U]): number { const [a = 9] = t; return a; }\nfunction main(): number { return p<[]>([1]); }\n",
+        "function p<U extends readonly string[]>(t: [number, ...U]): number { const [a = 9] = t; return a; }\nfunction main(): number { return p<[]>([1]); }\n",
     );
     assert!(!read_length(&inside));
     let past = lowers_with_and_without_an_error(
-        "function p<U extends string[]>(t: [number, ...U]): string { const [, b = \"z\"] = t; return b; }\nfunction main(): string { return p<[]>([1]); }\n",
+        "function p<U extends readonly string[]>(t: [number, ...U]): string { const [, b = \"z\"] = t; return b; }\nfunction main(): string { return p<[]>([1]); }\n",
     );
     assert!(read_length(&past));
 }
@@ -388,7 +388,7 @@ fn a_generic_function_slot_of_a_viewed_union_rest_is_refused_as_without_a_variad
     // I-412's refusal (row `generic-value-conversions`, owner INT-047) for
     // a union rest with a variadic member too: the view's tuple holds the
     // declared slots, no converted instance.
-    let source = "function id<T>(x: T): T { return x; }\nfunction tv<U extends unknown[]>(...args: [\"a\", <T>(x: T) => T, ...U] | [\"b\", <T>(x: T) => T]): number { return args.length; }\nfunction pick(): \"a\" | \"b\" { return \"b\"; }\nfunction main(): number { const k = pick(); return tv(k, id); }\n";
+    let source = "function id<T>(x: T): T { return x; }\nfunction tv<U extends readonly unknown[]>(...args: [\"a\", <T>(x: T) => T, ...U] | [\"b\", <T>(x: T) => T]): number { return args.length; }\nfunction pick(): \"a\" | \"b\" { return \"b\"; }\nfunction main(): number { const k = pick(); return tv(k, id); }\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert!(
@@ -407,7 +407,7 @@ fn a_generic_function_slot_of_a_viewed_union_rest_is_refused_as_without_a_variad
 fn a_union_rest_with_variadic_members_is_viewed_from_a_spread_or_past_the_fixed_ones() {
     // Of a spread of no fixed positions, viewed as the union (an array).
     let spread = lowers_with_and_without_an_error(
-        "function tagged<U extends unknown[]>(...args: [\"a\", ...U] | [\"b\", number]): number { return args.length; }\nfunction main(v: [\"a\", 1] | [\"b\", 2]): number { return tagged(...v); }\n",
+        "function tagged<U extends readonly unknown[]>(...args: [\"a\", ...U] | [\"b\", number]): number { return args.length; }\nfunction main(v: [\"a\", 1] | [\"b\", 2]): number { return tagged(...v); }\n",
     );
     assert!(
         expressions(&spread).iter().any(|e| matches!(
@@ -422,7 +422,7 @@ fn a_union_rest_with_variadic_members_is_viewed_from_a_spread_or_past_the_fixed_
     );
     // Three arguments, which only a variadic member fits.
     let past = lowers_with_and_without_an_error(
-        "function t2<U extends unknown[]>(...args: [\"a\", ...U] | [\"b\", ...U]): number { return args.length; }\nfunction pick(): \"a\" | \"b\" { return \"b\"; }\nfunction main(): number { const k = pick(); return t2(k, 1, 2); }\n",
+        "function t2<U extends readonly unknown[]>(...args: [\"a\", ...U] | [\"b\", ...U]): number { return args.length; }\nfunction pick(): \"a\" | \"b\" { return \"b\"; }\nfunction main(): number { const k = pick(); return t2(k, 1, 2); }\n",
     );
     assert!(
         expressions(&past).iter().any(|e| matches!(
@@ -437,7 +437,7 @@ fn a_union_rest_with_variadic_members_is_viewed_from_a_spread_or_past_the_fixed_
 
 #[test]
 fn a_function_types_rest_of_a_variadic_and_a_rest_element_is_refused_with_the_rows_note() {
-    let source = "function g<A extends unknown[]>(x: (...rest: [...A, ...number[]]) => void): void {}\nfunction main(): void {}\n";
+    let source = "function g<A extends readonly unknown[]>(x: (...rest: [...A, ...number[]]) => void): void {}\nfunction main(): void {}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert_eq!(
@@ -472,21 +472,21 @@ fn an_instance_of_a_variadic_tuple_at_an_array_is_refused_where_a_value_holds_it
     // parameters TypeScript reads it as (`(s, ...xs: number[])`) is not
     // called as: row `tuple-rest`'s, wherever the instance is a value's
     // type (D-693).
-    let f = "function f<U extends unknown[]>(...args: [string, ...U]): number { return args.length; }\n";
-    let ap = "function ap<A extends unknown[]>(g: (...a: [string, ...A]) => number, ...a: A): number { return g(\"t\", ...a); }\n";
+    let f = "function f<U extends readonly unknown[]>(...args: [string, ...U]): number { return args.length; }\n";
+    let ap = "function ap<A extends readonly unknown[]>(g: (...a: [string, ...A]) => number, ...a: A): number { return g(\"t\", ...a); }\n";
     for source in [
         // A call's type argument for a parameter's function type, and
         // for its result's.
         format!("{ap}function main(): string {{ return String(ap<number[]>((...a: (string | number)[]) => a.length, 1, 2)); }}\n"),
-        "function mk<A extends unknown[]>(): (...a: [string, ...A]) => number { return (...all) => all.length; }\nfunction main(): string { const g = mk<number[]>(); return String(g(\"t\", 1)); }\n".to_string(),
+        "function mk<A extends readonly unknown[]>(): (...a: [string, ...A]) => number { return (...all) => all.length; }\nfunction main(): string { const g = mk<number[]>(); return String(g(\"t\", 1)); }\n".to_string(),
         // Through an object type, an interface, a class and an alias.
-        "function run<A extends unknown[]>(o: { f: (...a: [string, ...A]) => number }, ...a: A): number { return o.f(\"t\", ...a); }\nfunction main(): string { return String(run<number[]>({ f: (...a: (string | number)[]) => a.length }, 1)); }\n".to_string(),
-        "interface Box<A extends unknown[]> { f: (...a: [string, ...A]) => number }\nfunction main(): string { const b: Box<number[]> = { f: (...a: (string | number)[]) => a.length }; return String(b.f(\"t\", 1)); }\n".to_string(),
-        "class Box<A extends unknown[]> { f: (...a: [string, ...A]) => number; constructor(f: (...a: [string, ...A]) => number) { this.f = f; } }\nfunction main(): string { const b = new Box<number[]>((...a: (string | number)[]) => a.length); return String(b.f(\"t\", 1)); }\n".to_string(),
-        "type Fn<A extends unknown[]> = (...a: [string, ...A]) => number;\nfunction ap<A extends unknown[]>(g: Fn<A>, ...a: A): number { return g(\"t\", ...a); }\nfunction main(): string { return String(ap<number[]>((...a: (string | number)[]) => a.length, 1)); }\n".to_string(),
+        "function run<A extends readonly unknown[]>(o: { f: (...a: [string, ...A]) => number }, ...a: A): number { return o.f(\"t\", ...a); }\nfunction main(): string { return String(run<number[]>({ f: (...a: (string | number)[]) => a.length }, 1)); }\n".to_string(),
+        "interface Box<A extends readonly unknown[]> { f: (...a: [string, ...A]) => number }\nfunction main(): string { const b: Box<number[]> = { f: (...a: (string | number)[]) => a.length }; return String(b.f(\"t\", 1)); }\n".to_string(),
+        "class Box<A extends readonly unknown[]> { f: (...a: [string, ...A]) => number; constructor(f: (...a: [string, ...A]) => number) { this.f = f; } }\nfunction main(): string { const b = new Box<number[]>((...a: (string | number)[]) => a.length); return String(b.f(\"t\", 1)); }\n".to_string(),
+        "type Fn<A extends readonly unknown[]> = (...a: [string, ...A]) => number;\nfunction ap<A extends readonly unknown[]>(g: Fn<A>, ...a: A): number { return g(\"t\", ...a); }\nfunction main(): string { return String(ap<number[]>((...a: (string | number)[]) => a.length, 1)); }\n".to_string(),
         // A conditional over the parameter whose branch holds a variadic
         // element (an `infer` it gives may be one: fail-safe).
-        "type C<A extends unknown[]> = A extends [...infer R] ? (...a: [string, ...R]) => number : never;\nfunction ap<A extends unknown[]>(g: C<A>, ...a: A): number { return 1; }\nfunction main(): string { return String(ap<number[]>((...a: (string | number)[]) => a.length, 1)); }\n".to_string(),
+        "type C<A extends readonly unknown[]> = A extends [...infer R] ? (...a: [string, ...R]) => number : never;\nfunction ap<A extends readonly unknown[]>(g: C<A>, ...a: A): number { return 1; }\nfunction main(): string { return String(ap<number[]>((...a: (string | number)[]) => a.length, 1)); }\n".to_string(),
         // The instance's type written by a type query of an
         // instantiation expression (no type argument of the tree's).
         format!("{f}function main(): string {{ let h: typeof f<number[]> | undefined = undefined; return String(h); }}\n"),
@@ -502,13 +502,13 @@ fn an_instance_of_a_variadic_tuple_at_an_array_is_refused_where_a_value_holds_it
             format!(
                 "{f}function main(): string {{ const h: (s: string, ...n: number[]) => number = f; return String(h(\"a\", 1, 2)); }}\n"
             ),
-            "Type '<U extends unknown[]>(args_0: string, ...args: U) => number'",
+            "Type '<U extends readonly unknown[]>(args_0: string, ...args: U) => number'",
         ),
         (
             format!(
                 "{f}function call(g: (s: string, ...n: number[]) => number): number {{ return g(\"a\", 1); }}\nfunction main(): string {{ return String(call(f)); }}\n"
             ),
-            "Argument of type '<U extends unknown[]>(args_0: string, ...args: U) => number'",
+            "Argument of type '<U extends readonly unknown[]>(args_0: string, ...args: U) => number'",
         ),
         (
             format!(
@@ -527,8 +527,8 @@ fn an_instance_of_a_variadic_tuple_at_an_array_is_refused_where_a_value_holds_it
 
 #[test]
 fn a_call_of_a_variadic_rest_at_an_array_and_instances_at_tuples_are_lowered() {
-    let f = "function f<U extends unknown[]>(...args: [string, ...U]): number { return args.length; }\n";
-    let ap = "function ap<A extends unknown[]>(g: (...a: [string, ...A]) => number, ...a: A): number { return g(\"t\", ...a); }\n";
+    let f = "function f<U extends readonly unknown[]>(...args: [string, ...U]): number { return args.length; }\n";
+    let ap = "function ap<A extends readonly unknown[]>(g: (...a: [string, ...A]) => number, ...a: A): number { return g(\"t\", ...a); }\n";
     for source in [
         // A call packs its own rest's tuple as the instance does.
         format!("{f}function main(): string {{ const xs: number[] = [1, 2]; return String(f<number[]>(\"a\", ...xs)) + String(f<number[]>(\"a\", 1, 2)); }}\n"),
@@ -536,11 +536,11 @@ fn a_call_of_a_variadic_rest_at_an_array_and_instances_at_tuples_are_lowered() {
         format!("{ap}function main(): string {{ return String(ap((...a: [string, number, number]) => a.length, 1, 2)); }}\n"),
         format!("{f}function main(): string {{ const h: (...a: [string, number]) => number = f; return String(h(\"a\", 1)); }}\n"),
         // A type variable stays variadic.
-        format!("{ap}function outer<B extends unknown[]>(...b: B): number {{ return ap((...a: [string, ...B]) => a.length, ...b); }}\nfunction main(): string {{ return String(outer(1, 2)); }}\n"),
+        format!("{ap}function outer<B extends readonly unknown[]>(...b: B): number {{ return ap((...a: [string, ...B]) => a.length, ...b); }}\nfunction main(): string {{ return String(outer(1, 2)); }}\n"),
         // An array at a type parameter that is no variadic element beside
         // fixed ones, alone (`[...A]` is `A`) or not variadic at all.
-        "function g<A extends unknown[]>(h: (...a: [...A]) => number, ...a: A): number { return h(...a); }\nfunction main(): string { return String(g<number[]>((...xs: number[]) => xs.length, 1, 2)); }\n".to_string(),
-        "interface Box<A extends unknown[]> { items: A }\nfunction main(): string { const b: Box<number[]> = { items: [1, 2] }; return String(b.items.length); }\n".to_string(),
+        "function g<A extends readonly unknown[]>(h: (...a: [...A]) => number, ...a: A): number { return h(...a); }\nfunction main(): string { return String(g<number[]>((...xs: number[]) => xs.length, 1, 2)); }\n".to_string(),
+        "interface Box<A extends readonly unknown[]> { items: A }\nfunction main(): string { const b: Box<number[]> = { items: [1, 2] }; return String(b.items.length); }\n".to_string(),
     ] {
         lowers_with_and_without_an_error(&source);
     }
@@ -552,13 +552,18 @@ fn a_type_parameter_passed_through_declarations_is_read_in_bounded_time() {
     // before; the first a variadic element beside a fixed one or not.
     let source = |count: usize, variadic: bool| {
         let first = if variadic {
-            "type A0<X extends unknown[]> = (...a: [string, ...X]) => number;\n"
+            "type A0<X extends readonly unknown[]> = (...a: [string, ...X]) => number;\n"
         } else {
-            "type A0<X extends unknown[]> = (...a: X) => number;\n"
+            "type A0<X extends readonly unknown[]> = (...a: X) => number;\n"
         };
         let mut text = first.to_string();
         for n in 1..=count {
-            writeln!(text, "type A{n}<X extends unknown[]> = A{}<X>;", n - 1).unwrap();
+            writeln!(
+                text,
+                "type A{n}<X extends readonly unknown[]> = A{}<X>;",
+                n - 1
+            )
+            .unwrap();
         }
         let argument = if variadic {
             "(...a: (string | number)[]) => a.length"
@@ -567,7 +572,7 @@ fn a_type_parameter_passed_through_declarations_is_read_in_bounded_time() {
         };
         write!(
             text,
-            "function ap<X extends unknown[]>(g: A{count}<X>, ...x: X): number {{ return 1; }}\nfunction main(): string {{ return String(ap<number[]>({argument}, 1)); }}\n"
+            "function ap<X extends readonly unknown[]>(g: A{count}<X>, ...x: X): number {{ return 1; }}\nfunction main(): string {{ return String(ap<number[]>({argument}, 1)); }}\n"
         )
         .unwrap();
         text
@@ -593,7 +598,7 @@ fn many_type_parameters_of_one_declaration_are_read_in_bounded_time() {
     // the declaration is read once for all of them.
     let source = |count: usize| {
         let parameters: Vec<String> = (0..count)
-            .map(|n| format!("X{n} extends unknown[]"))
+            .map(|n| format!("X{n} extends readonly unknown[]"))
             .collect();
         let fields: Vec<String> = (0..count)
             .map(|n| format!("f{n}: (...a: X{n}) => number; g{n}: [number, X{n}];"))
@@ -627,10 +632,10 @@ fn many_type_parameters_of_one_declaration_are_read_in_bounded_time() {
 #[test]
 fn an_intersection_or_a_union_generic_through_its_tuples_is_read_by_index() {
     for source in [
-        "function f<U extends string[]>(t: [number, ...U] & { tag?: string }, i: number): string { return String(t[i]) + String(t[0]) + t.length; }\nfunction main(): string { return f<[\"a\"]>([1, \"a\"], 1); }\n",
-        "type Tagged<U extends string[]> = [number, ...U] & { tag?: string };\nfunction f<U extends string[]>(t: Tagged<U>): number { return t[0] + 1; }\nfunction main(): string { return String(f<[\"a\"]>([1, \"a\"])); }\n",
-        "function f<U extends string[]>(t: [...U] & { tag?: string }): string { return String(t[0]); }\nfunction main(): string { return f<[\"a\"]>([\"a\"]); }\n",
-        "function f<U extends string[], V extends number[]>(t: [number, ...U] | [string, ...V]): string { return String(t[1]); }\nfunction main(): string { return f<[\"a\"], [2]>([1, \"a\"]); }\n",
+        "function f<U extends readonly string[]>(t: [number, ...U] & { tag?: string }, i: number): string { return String(t[i]) + String(t[0]) + t.length; }\nfunction main(): string { return f<[\"a\"]>([1, \"a\"], 1); }\n",
+        "type Tagged<U extends readonly string[]> = [number, ...U] & { tag?: string };\nfunction f<U extends readonly string[]>(t: Tagged<U>): number { return t[0] + 1; }\nfunction main(): string { return String(f<[\"a\"]>([1, \"a\"])); }\n",
+        "function f<U extends readonly string[]>(t: [...U] & { tag?: string }): string { return String(t[0]); }\nfunction main(): string { return f<[\"a\"]>([\"a\"]); }\n",
+        "function f<U extends readonly string[], V extends readonly number[]>(t: [number, ...U] | [string, ...V]): string { return String(t[1]); }\nfunction main(): string { return f<[\"a\"], [2]>([1, \"a\"]); }\n",
     ] {
         let typed_ast = lowers_with_and_without_an_error(source);
         // Every element read is by a number index.
@@ -652,7 +657,7 @@ fn an_intersection_or_a_union_generic_through_its_tuples_is_read_by_index() {
         }
     }
     // A part of a type parameter keeps the generic route, by name.
-    let by_name = "function f<U extends string[]>(t: U & { tag?: string }): string { return String(t[0]); }\nfunction main(): string { return f<[\"a\"]>([\"a\"]); }\n";
+    let by_name = "function f<U extends readonly string[]>(t: U & { tag?: string }): string { return String(t[0]); }\nfunction main(): string { return f<[\"a\"]>([\"a\"]); }\n";
     let typed_ast = lowered(by_name);
     assert!(
         expressions(&typed_ast).iter().any(|expr| match &expr.kind {
@@ -692,12 +697,12 @@ fn a_spread_of_a_variadic_tuple_into_an_array_literal_is_its_elements() {
 fn a_cycle_of_declarations_is_read_whole() {
     // `B`'s `U` reaches `A`'s `T` and back: the use of `T` in a variadic
     // element is found from either side, wherever the read starts.
-    let with_use = "interface A<T extends unknown[]> { x: (...a: [string, ...T]) => number; b?: B<T> }\ninterface B<U extends unknown[]> { a: A<U> }\n";
-    let without_use = "interface A<T extends unknown[]> { x: (...a: T) => number; b?: B<T> }\ninterface B<U extends unknown[]> { a: A<U> }\n";
+    let with_use = "interface A<T extends readonly unknown[]> { x: (...a: [string, ...T]) => number; b?: B<T> }\ninterface B<U extends readonly unknown[]> { a: A<U> }\n";
+    let without_use = "interface A<T extends readonly unknown[]> { x: (...a: T) => number; b?: B<T> }\ninterface B<U extends readonly unknown[]> { a: A<U> }\n";
     for (declarations, refused) in [(with_use, true), (without_use, false)] {
         for main in [
-            "function run<U extends unknown[]>(o: B<U>): number { return 1; }\nfunction main(): string { return String(run<number[]>({ a: { x: (...a: (string | number)[]) => a.length } })); }\n",
-            "function run<U extends unknown[]>(o: A<U>): number { return 1; }\nfunction main(): string { return String(run<number[]>({ x: (...a: (string | number)[]) => a.length })); }\n",
+            "function run<U extends readonly unknown[]>(o: B<U>): number { return 1; }\nfunction main(): string { return String(run<number[]>({ a: { x: (...a: (string | number)[]) => a.length } })); }\n",
+            "function run<U extends readonly unknown[]>(o: A<U>): number { return 1; }\nfunction main(): string { return String(run<number[]>({ x: (...a: (string | number)[]) => a.length })); }\n",
         ] {
             let main = if refused {
                 main.to_string()
@@ -717,10 +722,10 @@ fn a_cycle_of_declarations_is_read_whole() {
     }
     // A declaration passing its parameter to itself.
     lowered(
-        "interface L<T extends unknown[]> { next?: L<T>; f: (...a: T) => number }\nfunction main(l: L<number[]>): number { return l.f(1, 2); }\n",
+        "interface L<T extends readonly unknown[]> { next?: L<T>; f: (...a: T) => number }\nfunction main(l: L<number[]>): number { return l.f(1, 2); }\n",
     );
     assert!(refused_as_a_rest_tuple(
-        "interface L<T extends unknown[]> { next?: L<T>; f: (...a: [string, ...T]) => number }\nfunction main(l: L<number[]>): number { return l.f(\"t\", 2); }\n"
+        "interface L<T extends readonly unknown[]> { next?: L<T>; f: (...a: [string, ...T]) => number }\nfunction main(l: L<number[]>): number { return l.f(\"t\", 2); }\n"
     ));
 }
 
@@ -729,8 +734,8 @@ fn a_bodys_variadic_tuples_are_its_instances() {
     // A body's types are of the instance it runs as: no use of the
     // signature's type parameter, in a block or an expression body.
     for source in [
-        "function f<T extends unknown[]>(x: T): number { const y: [string, ...T] = [\"a\", ...x]; return y.length; }\nfunction main(): string { return String(f<number[]>([1, 2])); }\n",
-        "const f = <T extends unknown[]>(x: T): number => ([\"a\", ...x] as [string, ...T]).length;\nfunction main(): string { return String(f<number[]>([1, 2])); }\n",
+        "function f<T extends readonly unknown[]>(x: T): number { const y: [string, ...T] = [\"a\", ...x]; return y.length; }\nfunction main(): string { return String(f<number[]>([1, 2])); }\n",
+        "const f = <T extends readonly unknown[]>(x: T): number => ([\"a\", ...x] as [string, ...T]).length;\nfunction main(): string { return String(f<number[]>([1, 2])); }\n",
     ] {
         lowers_with_and_without_an_error(source);
     }
@@ -748,7 +753,7 @@ fn a_reads_work_past_its_allowance_refuses_in_bounded_time() {
             nested = format!("W<{nested}>");
         }
         format!(
-            "type W<X> = X;\ntype F<T extends unknown[]> = (...a: {nested}) => number;\nfunction ap<T extends unknown[]>(g: F<T>, ...x: T): number {{ return 1; }}\nfunction main(): string {{ return String(ap<number[]>((...xs: number[]) => xs.length, 1)); }}\n"
+            "type W<X> = X;\ntype F<T extends readonly unknown[]> = (...a: {nested}) => number;\nfunction ap<T extends readonly unknown[]>(g: F<T>, ...x: T): number {{ return 1; }}\nfunction main(): string {{ return String(ap<number[]>((...xs: number[]) => xs.length, 1)); }}\n"
         )
     };
     lowered(&source(40));
@@ -790,7 +795,7 @@ fn diagnostics_text(source: &str) -> Vec<String> {
 fn the_refusal_of_a_rest_element_instance_names_its_argument_and_parameter() {
     // A call's or an instantiation's type argument: the argument, its
     // parameter and the repair at the site (D-695).
-    let call = "function ap<A extends unknown[]>(g: (...a: [string, ...A]) => number, ...a: A): number { return g(\"t\", ...a); }\nfunction main(): string { return String(ap<number[]>((...a: (string | number)[]) => a.length, 1, 2)); }\n";
+    let call = "function ap<A extends readonly unknown[]>(g: (...a: [string, ...A]) => number, ...a: A): number { return g(\"t\", ...a); }\nfunction main(): string { return String(ap<number[]>((...a: (string | number)[]) => a.length, 1, 2)); }\n";
     let found = located(call);
     assert!(
         found
@@ -804,7 +809,7 @@ fn the_refusal_of_a_rest_element_instance_names_its_argument_and_parameter() {
         "{text}"
     );
     // A generic reference: the instance, with its own note.
-    let reference = "interface Box<A extends unknown[]> { f: (...a: [string, ...A]) => number }\nfunction main(): string { const b: Box<number[]> = { f: (...a: (string | number)[]) => a.length }; return String(b.f(\"t\", 1)); }\n";
+    let reference = "interface Box<A extends readonly unknown[]> { f: (...a: [string, ...A]) => number }\nfunction main(): string { const b: Box<number[]> = { f: (...a: (string | number)[]) => a.length }; return String(b.f(\"t\", 1)); }\n";
     let found = located(reference);
     assert!(
         found
@@ -828,15 +833,15 @@ fn a_cast_to_a_variadic_tuple_of_a_type_variable_is_refused_as_erased() {
     // its operand's own type is lowered.
     for (source, target) in [
         (
-            "function c<U extends number[]>(x: unknown): number { const y = x as [string, ...U]; return y.length; }\nfunction main(): string { return String(c<[2]>([\"s\", 2])); }\n",
+            "function c<U extends readonly number[]>(x: unknown): number { const y = x as [string, ...U]; return y.length; }\nfunction main(): string { return String(c<[2]>([\"s\", 2])); }\n",
             "[string, ...U]",
         ),
         (
-            "function c<U extends number[]>(x: unknown): number { const y = x as [...U]; return y.length; }\nfunction main(): string { return String(c<[2]>([2])); }\n",
+            "function c<U extends readonly number[]>(x: unknown): number { const y = x as [...U]; return y.length; }\nfunction main(): string { return String(c<[2]>([2])); }\n",
             "[...U]",
         ),
         (
-            "function c<U extends number[]>(x: unknown): number { const y = x as [string, ...U, boolean]; return y.length; }\nfunction main(): string { return String(c<[2]>([\"s\", 2, true])); }\n",
+            "function c<U extends readonly number[]>(x: unknown): number { const y = x as [string, ...U, boolean]; return y.length; }\nfunction main(): string { return String(c<[2]>([\"s\", 2, true])); }\n",
             "[string, ...U, boolean]",
         ),
     ] {
@@ -852,7 +857,7 @@ fn a_cast_to_a_variadic_tuple_of_a_type_variable_is_refused_as_erased() {
         stays_beside_an_error(source, &format!("a cast to `{target}`"));
     }
     lowers_with_and_without_an_error(
-        "function c<U extends number[]>(u: U): number { const t = [1, ...u] as [number, ...U]; return t.length; }\nfunction main(): string { return String(c<[2]>([2])); }\n",
+        "function c<U extends readonly number[]>(u: U): number { const t = [1, ...u] as [number, ...U]; return t.length; }\nfunction main(): string { return String(c<[2]>([2])); }\n",
     );
 }
 
@@ -862,13 +867,13 @@ fn a_spread_of_a_variadic_tuple_into_split_parameters_names_its_owner() {
     // (The callback's rest parameter is of the type's arity: a function
     // of fixed parameters there is row `rest-and-overrides`' error, O-35,
     // D-918.)
-    let source = "function apply<A extends unknown[]>(fn: (s: string, ...rest: A) => number, ...args: [string, ...A]): number { return fn(...args); }\nfunction main(): string { return String(apply((s: string, ...rest: [number]) => s.length + rest[0], \"a\", 1)); }\n";
+    let source = "function apply<A extends readonly unknown[]>(fn: (s: string, ...rest: A) => number, ...args: [string, ...A]): number { return fn(...args); }\nfunction main(): string { return String(apply((s: string, ...rest: [number]) => s.length + rest[0], \"a\", 1)); }\n";
     let text = diagnostics_text(source).join("\n");
     assert!(text.contains("owner INT-126"), "{text}");
     stays_beside_an_error(source, "a call that packs its arguments into `A`");
     // A spread of the rest's own type is the generic route, lowered.
     lowers_with_and_without_an_error(
-        "function apply<A extends unknown[]>(fn: (s: string, ...rest: A) => number, s: string, ...args: A): number { return fn(s, ...args); }\nfunction main(): string { return String(apply((s: string, ...rest: [number]) => s.length + rest[0], \"a\", 1)); }\n",
+        "function apply<A extends readonly unknown[]>(fn: (s: string, ...rest: A) => number, s: string, ...args: A): number { return fn(s, ...args); }\nfunction main(): string { return String(apply((s: string, ...rest: [number]) => s.length + rest[0], \"a\", 1)); }\n",
     );
 }
 
@@ -886,20 +891,21 @@ const UNDECIDED: &str = "this compiler could not decide whether";
 
 #[test]
 fn each_way_a_declaration_passes_a_type_parameter_is_read() {
-    let base = "class Base<A extends unknown[]> { f?: (...a: [string, ...A]) => number }\n";
-    let plain = "class Base<A extends unknown[]> { f?: (...a: A) => number }\n";
+    let base =
+        "class Base<A extends readonly unknown[]> { f?: (...a: [string, ...A]) => number }\n";
+    let plain = "class Base<A extends readonly unknown[]> { f?: (...a: A) => number }\n";
     let use_ = |declaration: &str| {
         format!(
-            "{declaration}function run<T extends unknown[]>(d: Derived<T>): number {{ return 1; }}\nfunction main(): string {{ return String(run<number[]>(new Derived<number[]>())); }}\n"
+            "{declaration}function run<T extends readonly unknown[]>(d: Derived<T>): number {{ return 1; }}\nfunction main(): string {{ return String(run<number[]>(new Derived<number[]>())); }}\n"
         )
     };
     // A class's heritage (`extends Base<T>`), an interface's.
-    let derived = "class Derived<T extends unknown[]> extends Base<T> {}\n";
+    let derived = "class Derived<T extends readonly unknown[]> extends Base<T> {}\n";
     assert!(refused_with(&use_(&format!("{base}{derived}")), DECIDED));
     lowers_with_and_without_an_error(&use_(&format!("{plain}{derived}")));
     let interfaces = |body: &str| {
         format!(
-            "interface Box<A extends unknown[]> {{ f?: {body} }}\ninterface Sub<T extends unknown[]> extends Box<T> {{}}\nfunction main(s: Sub<number[]>): number {{ return 1; }}\n"
+            "interface Box<A extends readonly unknown[]> {{ f?: {body} }}\ninterface Sub<T extends readonly unknown[]> extends Box<T> {{}}\nfunction main(s: Sub<number[]>): number {{ return 1; }}\n"
         )
     };
     assert!(refused_with(
@@ -911,7 +917,7 @@ fn each_way_a_declaration_passes_a_type_parameter_is_read() {
     // lowered at a tuple of fixed elements.
     let named = |argument: &str, written: &str| {
         format!(
-            "function ap<A extends unknown[]>(g: (...a: [s: string, ...rest: A]) => number, ...a: A): number {{ return g(\"t\", ...a); }}\nfunction main(): string {{ return String(ap<{argument}>((...all: {written}) => all.length, 1, 2)); }}\n"
+            "function ap<A extends readonly unknown[]>(g: (...a: [s: string, ...rest: A]) => number, ...a: A): number {{ return g(\"t\", ...a); }}\nfunction main(): string {{ return String(ap<{argument}>((...all: {written}) => all.length, 1, 2)); }}\n"
         )
     };
     assert!(refused_with(
@@ -925,7 +931,7 @@ fn each_way_a_declaration_passes_a_type_parameter_is_read() {
     // none does (a lone `[...R]` is all variadic).
     let conditional = |branch: &str, other: &str, written: &str| {
         format!(
-            "type C<A extends unknown[]> = A extends [...infer R] ? {branch} : {other};\nfunction ap<A extends unknown[]>(g: C<A>, ...a: A): number {{ return 1; }}\nfunction main(): string {{ return String(ap<number[]>(({written}) => xs.length, 1)); }}\n"
+            "type C<A extends readonly unknown[]> = A extends [...infer R] ? {branch} : {other};\nfunction ap<A extends readonly unknown[]>(g: C<A>, ...a: A): number {{ return 1; }}\nfunction main(): string {{ return String(ap<number[]>(({written}) => xs.length, 1)); }}\n"
         )
     };
     // (A closure of a rest parameter alone: a fixed one before it is row
@@ -968,22 +974,23 @@ fn a_parameter_passed_where_no_declaration_is_read_is_undecided() {
     // expression (`f<T>` of a field's initializer): the instance is not
     // read, so an array argument is refused as undecided (fail-safe),
     // and a parameter they do not name is lowered.
-    let f = "function f<U extends unknown[]>(...args: [string, ...U]): number { return args.length; }\n";
+    let f = "function f<U extends readonly unknown[]>(...args: [string, ...U]): number { return args.length; }\n";
     let query = format!(
-        "{f}function run<T extends unknown[]>(g: typeof f<T>, ...xs: T): number {{ return g(\"t\", ...xs); }}\nfunction main(): string {{ return String(run<number[]>((...a: (string | number)[]) => a.length, 1, 2)); }}\n"
+        "{f}function run<T extends readonly unknown[]>(g: typeof f<T>, ...xs: T): number {{ return g(\"t\", ...xs); }}\nfunction main(): string {{ return String(run<number[]>((...a: (string | number)[]) => a.length, 1, 2)); }}\n"
     );
     assert!(refused_with(&query, UNDECIDED), "{query}");
     let fixed_query = format!(
-        "{f}function run<T extends unknown[]>(g: typeof f<[number]>, ...xs: T): number {{ return g(\"t\", 1) + xs.length; }}\nfunction main(): string {{ return String(run<number[]>(f, 1, 2)); }}\n"
+        "{f}function run<T extends readonly unknown[]>(g: typeof f<[number]>, ...xs: T): number {{ return g(\"t\", 1) + xs.length; }}\nfunction main(): string {{ return String(run<number[]>(f, 1, 2)); }}\n"
     );
     lowers_with_and_without_an_error(&fixed_query);
-    let g = "function g<U extends unknown[]>(...args: U): number { return args.length; }\n";
+    let g =
+        "function g<U extends readonly unknown[]>(...args: U): number { return args.length; }\n";
     let instantiation = format!(
-        "{g}class Box<T extends unknown[]> {{ h = g<T>; }}\nfunction main(): string {{ return String(new Box<number[]>().h(1, 2)); }}\n"
+        "{g}class Box<T extends readonly unknown[]> {{ h = g<T>; }}\nfunction main(): string {{ return String(new Box<number[]>().h(1, 2)); }}\n"
     );
     assert!(refused_with(&instantiation, UNDECIDED), "{instantiation}");
     let unnamed = format!(
-        "{g}class Box<T extends unknown[]> {{ h = g<[number]>; items?: T }}\nfunction main(): string {{ return String(new Box<number[]>().h(1)); }}\n"
+        "{g}class Box<T extends readonly unknown[]> {{ h = g<[number]>; items?: T }}\nfunction main(): string {{ return String(new Box<number[]>().h(1)); }}\n"
     );
     lowers_with_and_without_an_error(&unnamed);
 }
@@ -993,12 +1000,12 @@ fn a_parameter_named_in_a_part_of_a_variadic_element_counts_whatever_its_argumen
     // `...P["a"]`: no shape of `P`'s argument tells the instance, refused
     // (fail-safe) where `P` is not the whole element; lowered where it is
     // named outside a variadic element.
-    let part = "function run<P extends { a: unknown[] }>(g: (...a: [string, ...P[\"a\"]]) => number, ...xs: P[\"a\"]): number { return g(\"t\", ...xs); }\nfunction main(): string { return String(run<{ a: number[] }>((...a: (string | number)[]) => a.length, 1, 2)); }\n";
+    let part = "function run<P extends { readonly a: readonly unknown[] }>(g: (...a: [string, ...P[\"a\"]]) => number, ...xs: P[\"a\"]): number { return g(\"t\", ...xs); }\nfunction main(): string { return String(run<{ a: number[] }>((...a: (string | number)[]) => a.length, 1, 2)); }\n";
     assert!(refused_with(part, PART), "{part}");
-    let indexed = "function run<P extends unknown[][]>(g: (...a: [string, ...P[0]]) => number, ...xs: P[0]): number { return g(\"t\", ...xs); }\nfunction main(): string { return String(run<[number[]]>((...a: (string | number)[]) => a.length, 1, 2)); }\n";
+    let indexed = "function run<P extends readonly (readonly unknown[])[]>(g: (...a: [string, ...P[0]]) => number, ...xs: P[0]): number { return g(\"t\", ...xs); }\nfunction main(): string { return String(run<[number[]]>((...a: (string | number)[]) => a.length, 1, 2)); }\n";
     assert!(refused_with(indexed, PART), "{indexed}");
     lowers_with_and_without_an_error(
-        "function run<P extends { a: unknown }>(t: [string, P[\"a\"]]): number { return t.length; }\nfunction main(): string { return String(run<{ a: number[] }>([\"t\", [1]])); }\n",
+        "function run<P extends { readonly a: unknown }>(t: [string, P[\"a\"]]): number { return t.length; }\nfunction main(): string { return String(run<{ a: number[] }>([\"t\", [1]])); }\n",
     );
 }
 
@@ -1007,9 +1014,9 @@ fn a_call_of_each_signature_form_packs_its_own_variadic_rest() {
     // The own rest of an arrow, a function expression and a function
     // type's value: a call packs it as the instance does (D-693).
     for source in [
-        "const f = <A extends unknown[]>(...a: [string, ...A]): number => a.length;\nfunction main(): string { const xs: number[] = [1, 2]; return String(f<number[]>(\"a\", ...xs)); }\n",
-        "const f = function <A extends unknown[]>(...a: [string, ...A]): number { return a.length; };\nfunction main(): string { const xs: number[] = [1, 2]; return String(f<number[]>(\"a\", ...xs)); }\n",
-        "function h<A extends unknown[]>(...a: [string, ...A]): number { return a.length; }\nfunction main(): string { const g: <A extends unknown[]>(...a: [string, ...A]) => number = h; const xs: number[] = [1, 2]; return String(g<number[]>(\"a\", ...xs)); }\n",
+        "const f = <A extends readonly unknown[]>(...a: [string, ...A]): number => a.length;\nfunction main(): string { const xs: number[] = [1, 2]; return String(f<number[]>(\"a\", ...xs)); }\n",
+        "const f = function <A extends readonly unknown[]>(...a: [string, ...A]): number { return a.length; };\nfunction main(): string { const xs: number[] = [1, 2]; return String(f<number[]>(\"a\", ...xs)); }\n",
+        "function h<A extends readonly unknown[]>(...a: [string, ...A]): number { return a.length; }\nfunction main(): string { const g: <A extends readonly unknown[]>(...a: [string, ...A]) => number = h; const xs: number[] = [1, 2]; return String(g<number[]>(\"a\", ...xs)); }\n",
     ] {
         lowers_with_and_without_an_error(source);
     }
@@ -1024,7 +1031,7 @@ fn a_read_past_its_allowance_is_undecided_for_its_own_declaration_alone() {
         nested = format!("W<{nested}>");
     }
     let source = format!(
-        "type W<X> = X;\ntype F<T extends unknown[]> = (...a: {nested}) => number;\nfunction ap<T extends unknown[]>(g: F<T>, ...x: T): number {{ return 1; }}\nfunction g<A extends unknown[]>(...a: A): number {{ return a.length; }}\nfunction later(): string {{ const xs: number[] = [1, 2]; return String(g<number[]>(...xs)); }}\nfunction main(): string {{ return String(ap<number[]>((...xs: number[]) => xs.length, 1)) + later(); }}\n"
+        "type W<X> = X;\ntype F<T extends readonly unknown[]> = (...a: {nested}) => number;\nfunction ap<T extends readonly unknown[]>(g: F<T>, ...x: T): number {{ return 1; }}\nfunction g<A extends readonly unknown[]>(...a: A): number {{ return a.length; }}\nfunction later(): string {{ const xs: number[] = [1, 2]; return String(g<number[]>(...xs)); }}\nfunction main(): string {{ return String(ap<number[]>((...xs: number[]) => xs.length, 1)) + later(); }}\n"
     );
     let found = located(&source);
     assert!(
@@ -1048,29 +1055,27 @@ fn a_rest_tuples_note_gives_its_own_elements_array() {
 
 #[test]
 fn an_argument_and_a_pass_are_read_by_what_they_are() {
-    let ap = "function ap<A extends unknown[]>(g: (...a: [string, ...A]) => number, ...a: A): number { return g(\"t\", ...a); }\n";
+    let ap = "function ap<A extends readonly unknown[]>(g: (...a: [string, ...A]) => number, ...a: A): number { return g(\"t\", ...a); }\n";
     // A read-only array makes a rest element too.
     let source = format!(
-        "{}function main(): string {{ return String(ap<readonly number[]>((...a: readonly (string | number)[]) => a.length, 1, 2)); }}\n",
-        ap.replace("A extends unknown[]", "A extends readonly unknown[]")
+        "{ap}function main(): string {{ return String(ap<readonly number[]>((...a: readonly (string | number)[]) => a.length, 1, 2)); }}\n"
     );
     assert!(refused_with(&source, DECIDED), "{source}");
     // So does a tuple of a rest element: a generic reference's instance is
     // read before its arguments are lowered (a call lowers them first, and
     // the tuple is refused for itself there).
-    let reference = "interface Box<A extends unknown[]> { f?: (...a: [string, ...A]) => number }\nfunction main(b: Box<[number, ...number[]]>): number { return 1; }\n";
+    let reference = "interface Box<A extends readonly unknown[]> { f?: (...a: [string, ...A]) => number }\nfunction main(b: Box<[number, ...number[]]>): number { return 1; }\n";
     assert!(refused_with(reference, "binds a type parameter"));
     lowers_with_and_without_an_error(
-        "interface Box<A extends unknown[]> { f?: (...a: [string, ...A]) => number }\nfunction main(b: Box<[number, number]>): number { return 1; }\n",
+        "interface Box<A extends readonly unknown[]> { f?: (...a: [string, ...A]) => number }\nfunction main(b: Box<[number, number]>): number { return 1; }\n",
     );
     // Passed on whole (`Inner<A>`), the argument's shape decides: a tuple
     // of fixed elements is lowered. Passed as a part (`Inner<Wrap<A>>`),
     // no shape does: refused at that tuple too.
-    let inner =
-        "type Inner<X extends unknown[]> = (...a: [string, ...X]) => number;\ntype Wrap<Y> = Y;\n";
+    let inner = "type Inner<X extends readonly unknown[]> = (...a: [string, ...X]) => number;\ntype Wrap<Y> = Y;\n";
     let pass = |ty: &str| {
         format!(
-            "{inner}function ap<A extends unknown[]>(g: {ty}, ...a: A): number {{ return 1; }}\nfunction main(): string {{ return String(ap<[number]>((...a) => a[1], 1)); }}\n"
+            "{inner}function ap<A extends readonly unknown[]>(g: {ty}, ...a: A): number {{ return 1; }}\nfunction main(): string {{ return String(ap<[number]>((...a) => a[1], 1)); }}\n"
         )
     };
     lowers_with_and_without_an_error(&pass("Inner<A>"));
@@ -1079,7 +1084,7 @@ fn an_argument_and_a_pass_are_read_by_what_they_are() {
     // lowered at a tuple of fixed elements.
     let alias = |argument: &str, value: &str| {
         format!(
-            "type Fn<A extends unknown[]> = (...a: [string, ...A]) => number;\nfunction main(): string {{ const h: Fn<{argument}> = {value}; return String(h(\"t\", 1)); }}\n"
+            "type Fn<A extends readonly unknown[]> = (...a: [string, ...A]) => number;\nfunction main(): string {{ const h: Fn<{argument}> = {value}; return String(h(\"t\", 1)); }}\n"
         )
     };
     assert!(refused_with(
@@ -1095,7 +1100,7 @@ fn a_type_variable_argument_keeps_a_part_use_generic() {
     // generic, so `run<Q>` is lowered; the caller's own call at an object
     // type is refused (a part use counts whatever such an argument is,
     // D-698).
-    let source = "function run<P extends { a: unknown[] }>(g: (...a: [string, ...P[\"a\"]]) => number, ...xs: P[\"a\"]): number { return g(\"t\", ...xs); }\nfunction outer<Q extends { a: unknown[] }>(g: (...a: [string, ...Q[\"a\"]]) => number, ...xs: Q[\"a\"]): number { return run<Q>(g, ...xs); }\nfunction main(): string { return String(outer<{ a: [number] }>((...a) => a[1], 1)); }\n";
+    let source = "function run<P extends { readonly a: readonly unknown[] }>(g: (...a: [string, ...P[\"a\"]]) => number, ...xs: P[\"a\"]): number { return g(\"t\", ...xs); }\nfunction outer<Q extends { readonly a: readonly unknown[] }>(g: (...a: [string, ...Q[\"a\"]]) => number, ...xs: Q[\"a\"]): number { return run<Q>(g, ...xs); }\nfunction main(): string { return String(outer<{ a: [number] }>((...a) => a[1], 1)); }\n";
     let found = located(source);
     assert!(
         !found.iter().any(|(at, _)| at.starts_with("run<Q>")),
@@ -1121,7 +1126,7 @@ fn an_undecided_parameter_counts_a_part_use_whatever_its_argument() {
     }
     let run = |pad: &str| {
         format!(
-            "type W<X> = X;\nfunction run<P extends {{ a: unknown[] }}>(g: (...a: [string, ...P[\"a\"]]) => number, pad: {pad}, ...xs: P[\"a\"]): number {{ return g(\"t\", ...xs) + pad; }}\nfunction main(): string {{ return String(run<{{ a: number[] }}>((...a: (string | number)[]) => a.length, 1, 1, 2)); }}\n"
+            "type W<X> = X;\nfunction run<P extends {{ readonly a: readonly unknown[] }}>(g: (...a: [string, ...P[\"a\"]]) => number, pad: {pad}, ...xs: P[\"a\"]): number {{ return g(\"t\", ...xs) + pad; }}\nfunction main(): string {{ return String(run<{{ a: number[] }}>((...a: (string | number)[]) => a.length, 1, 1, 2)); }}\n"
         )
     };
     assert!(refused_with(&run("number"), PART));
@@ -1135,16 +1140,16 @@ fn a_reference_the_checker_gives_the_error_type_passes_nothing() {
     // alone, no refusal of the lowering's beside it.
     for (declaration, error) in [
         (
-            "type F<T extends unknown[]> = Missing<T>;\n",
+            "type F<T extends readonly unknown[]> = Missing<T>;\n",
             "Cannot find name 'Missing'.",
         ),
         (
-            "interface Box<A> { a?: A }\ntype F<T extends unknown[]> = Box<T, T>;\n",
+            "interface Box<A> { a?: A }\ntype F<T extends readonly unknown[]> = Box<T, T>;\n",
             "Generic type 'Box<A>' requires 1 type argument(s).",
         ),
     ] {
         let source = format!(
-            "{declaration}function ap<T extends unknown[]>(g: F<T>, ...x: T): number {{ return 1; }}\nfunction main(): string {{ return String(ap<number[]>(1, 1)); }}\n"
+            "{declaration}function ap<T extends readonly unknown[]>(g: F<T>, ...x: T): number {{ return 1; }}\nfunction main(): string {{ return String(ap<number[]>(1, 1)); }}\n"
         );
         let found = located(&source);
         assert!(
@@ -1175,7 +1180,7 @@ fn a_tuple_that_spreads_a_parameter_whole_passes_it_by_shape() {
     // it as one, makes a tuple refused for itself, CD-034.)
     let chain = |pass: &str| {
         format!(
-            "type Wrap<Y> = Y;\ntype T1<A extends unknown[]> = [string, ...A];\ntype T2<A extends unknown[]> = T1<{pass}>;\nfunction f<A extends unknown[]>(t: T2<A>): number {{ return t.length; }}\nfunction main(): string {{ return String(f<[number]>([\"a\", true, 1])); }}\n"
+            "type Wrap<Y> = Y;\ntype T1<A extends readonly unknown[]> = [string, ...A];\ntype T2<A extends readonly unknown[]> = T1<{pass}>;\nfunction f<A extends readonly unknown[]>(t: T2<A>): number {{ return t.length; }}\nfunction main(): string {{ return String(f<[number]>([\"a\", true, 1])); }}\n"
         )
     };
     lowers_with_and_without_an_error(&chain("[boolean, ...A]"));
@@ -1189,7 +1194,7 @@ fn a_tuple_that_spreads_a_parameter_whole_passes_it_by_shape() {
     // An interface passing its own parameter so to itself.
     let own = |argument: &str| {
         format!(
-            "interface I<T extends unknown[]> {{ f?: (...a: [string, ...T]) => number; next?: I<[number, ...T]> }}\nfunction main(i: I<{argument}>): number {{ return 1; }}\n"
+            "interface I<T extends readonly unknown[]> {{ f?: (...a: [string, ...T]) => number; next?: I<[number, ...T]> }}\nfunction main(i: I<{argument}>): number {{ return 1; }}\n"
         )
     };
     lowers_with_and_without_an_error(&own("[]"));
@@ -1210,7 +1215,7 @@ fn ring(count: usize, pass: &str, argument: &str) -> String {
         let next = (n + 1) % count;
         writeln!(
             text,
-            "interface I{n}<U extends unknown[]> {{ {own}n?: I{next}<{pass}> }}"
+            "interface I{n}<U extends readonly unknown[]> {{ {own}n?: I{next}<{pass}> }}"
         )
         .unwrap();
     }
@@ -1260,7 +1265,7 @@ fn a_large_declarations_allowance_is_of_all_its_nodes() {
         .join(" | ");
     let source = |argument: &str| {
         format!(
-            "type Wrap<Y> = Y;\ninterface B<X> {{ x?: X }}\ninterface I<T extends unknown[]> {{ f?: B<Wrap<T | {members}>>; g?: (...a: [string, ...T]) => number }}\nfunction main(i: I<{argument}>): string {{ return \"ok\"; }}\n"
+            "type Wrap<Y> = Y;\ninterface B<X> {{ x?: X }}\ninterface I<T extends readonly unknown[]> {{ f?: B<Wrap<T | {members}>>; g?: (...a: [string, ...T]) => number }}\nfunction main(i: I<{argument}>): string {{ return \"ok\"; }}\n"
         )
     };
     lowered(&source("[number]"));

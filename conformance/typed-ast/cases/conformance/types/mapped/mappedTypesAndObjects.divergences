@@ -5,3 +5,5 @@ line 8: ours: The type 'any' is excluded from this language profile. (tsc accept
 line 20: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 21: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 22: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 30: ours: Interface 'E2' incorrectly extends interface 'Base'. (tsc accepts)
+line 34: ours: Interface 'E3<T>' incorrectly extends interface 'Base'. (tsc accepts)

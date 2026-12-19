@@ -364,8 +364,10 @@ fn a_member_a_union_of_subclasses_inherits_is_read_through_their_bases_view() {
 
 #[test]
 fn a_narrowed_this_and_an_intersection_with_an_instance_read_their_members() {
+    // (`N` declares the optional `extra` its instance is held at, row
+    // `optional-member-width`, O-33, PRF-020.)
     let typed_ast = lowered(
-        "class A {\n  kind(): number {\n    if (this instanceof B) {\n      return this.b + this.only();\n    }\n    return 0;\n  }\n}\nclass B extends A {\n  b: number = 2;\n  only(): number {\n    return 1;\n  }\n}\nclass N {\n  n: number = 4;\n}\nfunction main(): number {\n  const x: N & { extra?: number } = new N();\n  x.n = 5;\n  return new B().kind() + x.n;\n}\n",
+        "class A {\n  kind(): number {\n    if (this instanceof B) {\n      return this.b + this.only();\n    }\n    return 0;\n  }\n}\nclass B extends A {\n  b: number = 2;\n  only(): number {\n    return 1;\n  }\n}\nclass N {\n  n: number = 4;\n  extra?: number;\n}\nfunction main(): number {\n  const x: N & { extra?: number } = new N();\n  x.n = 5;\n  return new B().kind() + x.n;\n}\n",
     );
     // The narrowed `this` is held and its read narrowed.
     assert!(
@@ -653,9 +655,11 @@ fn a_static_read_in_an_optional_chain_is_of_its_own_type() {
 fn a_call_through_a_mapped_type_of_a_class_tests_its_method_and_a_static_blocks_this_may_be_asserted()
  {
     // `Partial<C>`'s `m` may be absent: its `?.` tests it, and `!` asserts
-    // it, as of any value's member (the base's forms).
+    // it, as of any value's member (the base's forms). (Read-only: a
+    // writable `v?` relates `C`'s `v` invariantly, row
+    // `writable-member-invariance`, O-21, PRF-020.)
     let typed_ast = lowered(
-        "class C {\n  v: number = 1;\n  m(): number {\n    return 5;\n  }\n}\nfunction main(): number {\n  const p: Partial<C> = Math.random() < 2 ? {} : new C();\n  const q: Partial<C> = new C();\n  return (p.m?.() ?? 0) + q.m!();\n}\n",
+        "class C {\n  v: number = 1;\n  m(): number {\n    return 5;\n  }\n}\nfunction main(): number {\n  const p: Readonly<Partial<C>> = Math.random() < 2 ? {} : new C();\n  const q: Readonly<Partial<C>> = new C();\n  return (p.m?.() ?? 0) + q.m!();\n}\n",
     );
     assert!(!exprs(&typed_ast).iter().any(
         |e| matches!(&e.kind, TypedExprKind::MethodCall { iface, .. } if *iface == main_of("C"))

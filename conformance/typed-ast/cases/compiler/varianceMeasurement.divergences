@@ -1,9 +1,11 @@
-types: 8 of 59 tsc entries compared, 0 differ
+types: 10 of 59 tsc entries compared, 0 differ
 
 errors:
 line 9: ours: `declare` is not allowed in a script (tsc accepts)
+line 11: ours: Type 'Foo1<string>' is not assignable to type 'Foo1<unknown>'. (tsc accepts)
 line 20: ours: `declare` is not allowed in a script (tsc accepts)
 line 32: ours: `declare` is not allowed in a script (tsc accepts)
+line 34: ours: Type 'Foo3<string>' is not assignable to type 'Foo3<unknown>'. (tsc accepts)
 line 43: ours: `declare` is not allowed in a script (tsc accepts)
 line 54: ours: `declare` is not allowed in a script (tsc accepts)
 line 71: ours: `declare` is not allowed in a script (tsc accepts)

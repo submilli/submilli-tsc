@@ -13,7 +13,12 @@ interface Table {
 function size(t: Table): number {
   return Object.keys(t).length;
 }
-function text(t: { [name: string]: string | number | boolean | undefined; [index: number]: string | undefined }): string {
+// (PRF-020, D-933) the wider index signatures are `readonly`: a `Table` holds
+// at a read-only wider index, not at a writable one.
+function text(t: {
+  readonly [name: string]: string | number | boolean | undefined;
+  readonly [index: number]: string | undefined;
+}): string {
   return JSON.stringify(t);
 }
 function keep(t: Table): Table {

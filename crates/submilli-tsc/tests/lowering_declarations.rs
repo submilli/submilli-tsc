@@ -690,8 +690,10 @@ fn an_own_member_overrides_an_inherited_one_and_two_bases_give_one() {
     // base's; a member both bases declare (TypeScript requires them to
     // agree, TS2320) is the interface's once; an index signature and a
     // generic method are inherited (the method of its generic function
-    // type in the test, INT-049).
-    let source = "interface A {\n  a: number;\n  m<U>(x: U): U;\n  [k: string]: unknown;\n}\ninterface Over extends A {\n  a: 1;\n}\ninterface O1 {\n  x: number;\n  f(): void;\n}\ninterface O2 {\n  x: number;\n  f(): void;\n}\ninterface Two extends O1, O2 {\n  y: number;\n}\nfunction f(o: Over, t: Two): Two {\n  return t;\n}\nfunction g(o: Over): Over {\n  return o;\n}\n";
+    // type in the test, INT-049). (`A`'s `a` is read-only: a writable
+    // one relates `Over`'s invariantly, row `writable-member-invariance`,
+    // O-21, PRF-020.)
+    let source = "interface A {\n  readonly a: number;\n  m<U>(x: U): U;\n  [k: string]: unknown;\n}\ninterface Over extends A {\n  a: 1;\n}\ninterface O1 {\n  x: number;\n  f(): void;\n}\ninterface O2 {\n  x: number;\n  f(): void;\n}\ninterface Two extends O1, O2 {\n  y: number;\n}\nfunction f(o: Over, t: Two): Two {\n  return t;\n}\nfunction g(o: Over): Over {\n  return o;\n}\n";
     let typed_ast = lowered(source);
     let over = interface_test(&typed_ast, &interface("Over", Vec::new()));
     let types = member_types(over);

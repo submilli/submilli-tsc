@@ -1,4 +1,4 @@
-types: 63 of 267 tsc entries compared, 2 differ
+types: 59 of 267 tsc entries compared, 2 differ
 
 line 36: primarySkillB = "noSkill"
   tsc:  "noSkill"
@@ -18,3 +18,6 @@ line 12: ours: A module-level 'let' whose type excludes 'undefined' requires an 
 line 13: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
 line 15: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
 line 16: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 40: ours: Type '[string, string]' is not assignable to type '(string | number)[]'. (tsc accepts)
+line 41: ours: Type '[string, string]' is not assignable to type '(string | number)[]'. (tsc accepts)
+line 42: ours: Type '[string, string]' is not assignable to type '(string | number)[]'. (tsc accepts)

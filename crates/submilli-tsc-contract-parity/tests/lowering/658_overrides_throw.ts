@@ -16,7 +16,9 @@ class D extends B {
   m = (): number => 2;
 }
 abstract class Shape {
-  abstract size: number;
+  // (PRF-020, D-933) readonly: `Lazy` implements it by a getter alone, which
+  // a writable property's view rejects (`readonly-member-view`).
+  abstract readonly size: number;
   area(): number {
     return this.size * this.size;
   }

@@ -373,7 +373,7 @@ fn a_flow_deeper_than_the_rules_walk_is_refused_not_passed() {
     let mut value = String::from("id");
     for _ in 0..depth {
         generic = format!("{{ a: {generic} }}");
-        plain = format!("{{ a: {plain} }}");
+        plain = format!("{{ readonly a: {plain} }}");
         value = format!("{{ a: {value} }}");
     }
     let source = format!(
@@ -835,7 +835,7 @@ fn a_spread_arguments_elements_are_received_at_their_positions() {
     for body in [
         "function call(g: P): number {\n  return 0;\n}\nfunction main(): number {\n  const t: [typeof load] = [load];\n  return call(...t);\n}\n",
         "function call(...gs: P[]): number {\n  return gs.length;\n}\nfunction main(): number {\n  const a = [load];\n  return call(...a);\n}\n",
-        "function call(o: { g: P }): number {\n  return 0;\n}\nfunction main(): number {\n  const t: [{ g: typeof load }] = [{ g: load }];\n  return call(...t);\n}\n",
+        "function call(o: { readonly g: P }): number {\n  return 0;\n}\nfunction main(): number {\n  const t: [{ g: typeof load }] = [{ g: load }];\n  return call(...t);\n}\n",
         "function f<F extends P>(g: F): number {\n  return 0;\n}\nfunction main(): number {\n  const t: [typeof load] = [load];\n  return f(...t);\n}\n",
     ] {
         let source = format!("{load}{body}");
@@ -914,12 +914,15 @@ fn unions_of_generic_members_paired_each_with_each_lower() {
     // A union of functions whose parameters hold generic members, held at
     // a function type of a union parameter of such members: each member
     // with each (as the relation pairs them), within the check's budget.
+    // (Each parameter is told apart by a readonly member `n` the slot's
+    // members declare: an optional member they lack would be row
+    // `optional-member-width`'s error, O-33, PRF-020, D-933.)
     let union = |count: usize| {
         let held: Vec<String> = (0..count)
-            .map(|index| format!("((p: {{ g: G; h{index}?: 1 }}) => {index})"))
+            .map(|index| format!("((p: {{ g: G; readonly n: number | 'h{index}' }}) => {index})"))
             .collect();
         let slot: Vec<String> = (0..count)
-            .map(|index| format!("{{ g: G; k{index}: 1 }}"))
+            .map(|index| format!("{{ g: G; n: number; k{index}: 1 }}"))
             .collect();
         format!(
             "type G = <T>(x: T) => T;\ntype H = {};\ntype S = (p: {}) => number;\nfunction f(h: H): number {{\n  const s: S = h;\n  return 0;\n}}\n",
@@ -983,6 +986,18 @@ fn nested_in(depth: usize, inner: &str) -> String {
     ty
 }
 
+/// `inner` nested `depth` times in `{ readonly a: … }`: a slot whose
+/// members relate covariantly, as the pin's (row
+/// `writable-member-invariance`, O-21, would reject a writable one before
+/// the rule speaks; PRF-020, D-933).
+fn readonly_nested_in(depth: usize, inner: &str) -> String {
+    let mut ty = inner.to_string();
+    for _ in 0..depth {
+        ty = format!("{{ readonly a: {ty} }}");
+    }
+    ty
+}
+
 #[test]
 fn every_form_the_tree_check_pairs_is_refused_past_the_rules_walk() {
     // Past the rule's 64 levels, the tree's own check pairs what the
@@ -999,29 +1014,29 @@ fn every_form_the_tree_check_pairs_is_refused_past_the_rules_walk() {
     let forms: Vec<(String, String, String)> = vec![
         (
             nested_in(depth, g),
-            nested_in(depth, &format!("({p}) | null")),
+            readonly_nested_in(depth, &format!("({p}) | null")),
             nested_in(depth, "id"),
         ),
         (
             nested_in(depth, &format!("[{g}]")),
-            nested_in(depth, &format!("({p})[]")),
+            readonly_nested_in(depth, &format!("readonly ({p})[]")),
             nested_in(depth, "[id]"),
         ),
         (
             nested_in(depth, &format!("{{ f: {g} }}")),
-            nested_in(depth, &format!("{{ [k: string]: {p} }}")),
+            readonly_nested_in(depth, &format!("{{ readonly [k: string]: {p} }}")),
             nested_in(depth, "{ f: id }"),
         ),
         // (A rest at a rest of its arity: a function of fixed parameters
         // there is row `rest-and-overrides`' error, O-35, D-918.)
         (
             nested_in(depth, &format!("(...f: ({p})[]) => number")),
-            nested_in(depth, &format!("(...fs: ({g})[]) => number")),
+            readonly_nested_in(depth, &format!("(...fs: ({g})[]) => number")),
             nested_in(depth, "(...f) => 0"),
         ),
         (
             nested_in(depth, &format!("(f: {p}) => number")),
-            nested_in(depth, &format!("(f: {g}) => number")),
+            readonly_nested_in(depth, &format!("(f: {g}) => number")),
             nested_in(depth, "(f) => 0"),
         ),
     ];
@@ -1041,7 +1056,7 @@ fn every_form_the_tree_check_pairs_is_refused_past_the_rules_walk() {
         boxes = format!("Box<{boxes}>");
     }
     let source = format!(
-        "{ID}interface Box<X> {{\n  a: X;\n}}\ntype G = <T>(x: T) => T;\ntype P = (x: number) => number;\nfunction f(v: {}): number {{\n  const w: {} = v;\n  return 0;\n}}\n",
+        "{ID}interface Box<X> {{\n  readonly a: X;\n}}\ntype G = <T>(x: T) => T;\ntype P = (x: number) => number;\nfunction f(v: {}): number {{\n  const w: {} = v;\n  return 0;\n}}\n",
         boxes.replace('X', "G"),
         boxes.replace('X', "P")
     );
@@ -1105,22 +1120,22 @@ fn a_flow_of_an_interface_that_holds_a_generic_function_is_read_past_the_rules_w
         (
             "interface Box {\n  a: <T>(x: T) => T;\n}\n",
             nested_in(depth, "Box"),
-            nested_in(depth, &format!("{{ a: {plain} }}")),
+            readonly_nested_in(depth, &format!("{{ readonly a: {plain} }}")),
         ),
         (
-            "interface Box {\n  a: <T>(x: T) => T;\n}\ninterface Pox {\n  a: (x: number) => number;\n}\n",
+            "interface Box {\n  a: <T>(x: T) => T;\n}\ninterface Pox {\n  readonly a: (x: number) => number;\n}\n",
             nested_in(depth, "Box"),
-            nested_in(depth, "Pox"),
+            readonly_nested_in(depth, "Pox"),
         ),
         (
             "interface G1 {\n  <T>(x: T): T;\n}\n",
             nested_in(depth, "G1"),
-            nested_in(depth, plain),
+            readonly_nested_in(depth, plain),
         ),
         (
-            "interface Pox {\n  a: (x: number) => number;\n}\n",
+            "interface Pox {\n  readonly a: (x: number) => number;\n}\n",
             nested_in(depth, "{ a: <T>(x: T) => T }"),
-            nested_in(depth, "Pox"),
+            readonly_nested_in(depth, "Pox"),
         ),
     ] {
         let source = format!(
@@ -1229,6 +1244,15 @@ fn interface_chain(prefix: &str, depth: usize, leaf: &str) -> String {
     declarations
 }
 
+/// [`interface_chain`] of `readonly` members: a slot whose members relate
+/// covariantly, as the pin's (row `writable-member-invariance`, O-21,
+/// would reject a writable one before the rule speaks; PRF-020, D-933).
+fn readonly_chain(prefix: &str, depth: usize, leaf: &str) -> String {
+    interface_chain(prefix, depth, leaf)
+        .replace("\n  a: ", "\n  readonly a: ")
+        .replace("\n  f: ", "\n  readonly f: ")
+}
+
 #[test]
 fn a_generic_values_parameters_past_the_rules_walk_are_refused_at_every_root_flow() {
     // A generic function whose parameter's interfaces end, 70 levels down,
@@ -1243,7 +1267,7 @@ fn a_generic_values_parameters_past_the_rules_walk_are_refused_at_every_root_flo
         let declarations = format!(
             "{}{}",
             interface_chain("A", depth, "<U>(key: string) => U | undefined"),
-            interface_chain("B", depth, "(key: string) => number | undefined")
+            readonly_chain("B", depth, "(key: string) => number | undefined")
         );
         let header = format!(
             "{declarations}function g<T>(p: B0, t: T): T {{\n  return t;\n}}\nfunction call(h: (p: A0, t: number) => number): number {{\n  return 0;\n}}\n"
@@ -1299,7 +1323,7 @@ fn every_spread_argument_past_the_rules_walk_is_refused() {
     let declarations = format!(
         "{}{}",
         interface_chain("A", depth, "<U>(x: U) => U"),
-        interface_chain("B", depth, "(x: number) => number")
+        readonly_chain("B", depth, "(x: number) => number")
     );
     let source = format!(
         "{declarations}type G = <T>(p: B0, t: T) => T;\ntype S = <T>(p: A0, t: T) => T;\nfunction f(a: S, b: S): number {{\n  return 0;\n}}\nfunction one(t: [G, G]): number {{\n  return f(...t);\n}}\nfunction two(t: [G, G]): number {{\n  return f(...t);\n}}\n"
@@ -1328,7 +1352,7 @@ fn thousands_of_distinct_ordinary_flows_lower_with_no_refusal() {
         .unwrap();
     }
     source.push_str(
-        "interface P {\n  s: 'zz';\n  f: (x: 'q') => 'r';\n}\ninterface Q {\n  s: 'zz';\n  f: (x: 'q') => 'r';\n  m?: number;\n}\nfunction tail(p: P): number {\n  const q: Q = p;\n  return 0;\n}\n",
+        "interface P {\n  s: 'zz';\n  f: (x: 'q') => 'r';\n  m?: number;\n}\ninterface Q {\n  s: 'zz';\n  f: (x: 'q') => 'r';\n  m?: number;\n}\nfunction tail(p: P): number {\n  const q: Q = p;\n  return 0;\n}\n",
     );
     lowered(&source);
 }
@@ -1346,7 +1370,7 @@ fn a_type_parameters_value_past_the_rules_walk_is_refused_in_every_position() {
     let g = "<T>(x: T) => T";
     let p = "(x: number) => number";
     let deep_g = nested_in(depth, g);
-    let deep_p = nested_in(depth, p);
+    let deep_p = readonly_nested_in(depth, p);
     let refused = "this compiler cannot lower a value of the type `";
     let programs = [
         format!(
@@ -1362,12 +1386,12 @@ fn a_type_parameters_value_past_the_rules_walk_is_refused_in_every_position() {
         format!(
             "function f<V extends {}>(v: V): number {{\n  const w: {} = v;\n  return 0;\n}}\n",
             nested_in(depth, &format!("(g: {p}) => number")),
-            nested_in(depth, &format!("(g: {g}) => number"))
+            readonly_nested_in(depth, &format!("(g: {g}) => number"))
         ),
         format!(
             "{}{}function f<V extends A0>(v: V): number {{\n  const w: B0 = v;\n  return 0;\n}}\n",
             interface_chain("A", depth, g),
-            interface_chain("B", depth, p)
+            readonly_chain("B", depth, p)
         ),
     ];
     for program in &programs {
@@ -1378,7 +1402,7 @@ fn a_type_parameters_value_past_the_rules_walk_is_refused_in_every_position() {
     let shallow = format!(
         "function f<V extends {}>(v: V): number {{\n  const w: {} = v;\n  return 0;\n}}\n",
         nested_in(1, g),
-        nested_in(1, p)
+        readonly_nested_in(1, p)
     );
     let found = messages(&shallow);
     assert_eq!(found.len(), 1, "{found:#?}");
@@ -1451,7 +1475,7 @@ fn a_generic_member_through_nullish_and_falsy_operators_is_received_as_the_check
         let declarations = format!(
             "{}{}",
             interface_chain("A", depth, "<T>(x: T) => T"),
-            interface_chain("B", depth, "(x: number) => number")
+            readonly_chain("B", depth, "(x: number) => number")
         );
         for (parameters, expression) in flows {
             for body in [
@@ -1501,15 +1525,24 @@ fn deep_flows_after_a_spent_budget_are_each_refused() {
     // with no type arguments).
     let depth = 70;
     let mut source = String::new();
-    for (prefix, leaf) in [("A", "<T>(x: T) => T"), ("B", "(x: number) => number")] {
+    // (`B`'s members are readonly: a writable one would be row
+    // `writable-member-invariance`'s error, O-21, PRF-020, D-933.)
+    for (prefix, leaf, modifier) in [
+        ("A", "<T>(x: T) => T", ""),
+        ("B", "(x: number) => number", "readonly "),
+    ] {
         for index in 0..depth {
             if index + 1 == depth {
-                writeln!(source, "interface {prefix}{index} {{ f: {leaf}; }}").unwrap();
+                writeln!(
+                    source,
+                    "interface {prefix}{index} {{ {modifier}f: {leaf}; }}"
+                )
+                .unwrap();
             } else {
                 let next = index + 1;
                 writeln!(
                     source,
-                    "interface {prefix}{index} {{ m0: {prefix}{next}; m1: {prefix}{next}; }}"
+                    "interface {prefix}{index} {{ {modifier}m0: {prefix}{next}; {modifier}m1: {prefix}{next}; }}"
                 )
                 .unwrap();
             }
@@ -1583,7 +1616,7 @@ fn spread_elements_and_bounds_past_the_rules_walk_are_refused() {
             "take(...t)",
         ),
         (
-            "function take(b: { p: B0 }): number {\n  return 0;\n}",
+            "function take(b: { readonly p: B0 }): number {\n  return 0;\n}",
             "t: [{ p: A0 }]",
             "take(...t)",
         ),
@@ -1607,7 +1640,7 @@ fn spread_elements_and_bounds_past_the_rules_walk_are_refused() {
         let declarations = format!(
             "{}{}",
             interface_chain("A", depth, "<T>(x: T) => T"),
-            interface_chain("B", depth, "(x: number) => number")
+            readonly_chain("B", depth, "(x: number) => number")
         );
         for (callee, parameter, call) in forms {
             let source = format!(
@@ -1662,6 +1695,13 @@ fn alias_chain(prefix: &str, depth: usize, leaf: &str) -> String {
     declarations
 }
 
+/// [`alias_chain`] of `readonly` members (as [`readonly_chain`]).
+fn readonly_alias_chain(prefix: &str, depth: usize, leaf: &str) -> String {
+    alias_chain(prefix, depth, leaf)
+        .replace("\n  a: ", "\n  readonly a: ")
+        .replace("\n  f: ", "\n  readonly f: ")
+}
+
 #[test]
 fn a_slot_that_passes_a_generic_function_into_a_plain_parameter_is_read_on_both_sides() {
     // The value is a plain function whose parameter is plain where the
@@ -1692,7 +1732,7 @@ fn a_slot_that_passes_a_generic_function_into_a_plain_parameter_is_read_on_both_
         let declarations = format!(
             "{}{}",
             interface_chain("A", depth, "<T>(x: T) => T"),
-            alias_chain("D", depth, "(x: number) => number")
+            readonly_alias_chain("D", depth, "(x: number) => number")
         );
         for (callee, call) in forms {
             let source = format!(
@@ -1748,7 +1788,7 @@ fn a_spread_of_an_operand_in_parentheses_is_a_spread() {
         let declarations = format!(
             "{}{}function take(b: B0): number {{\n  return 0;\n}}\nfunction rest(...bs: B0[]): number {{\n  return 0;\n}}\n",
             interface_chain("A", depth, "<T>(x: T) => T"),
-            interface_chain("B", depth, "(x: number) => number")
+            readonly_chain("B", depth, "(x: number) => number")
         );
         for (parameter, body) in forms {
             let source =
@@ -1782,8 +1822,8 @@ fn an_interface_value_at_a_slot_that_passes_it_a_generic_function_is_read_on_the
         "function f(p: P): number {\n  const q: Q0 = p;\n  return 0;\n}",
         "function take(q: Q0): number {\n  return 0;\n}\nfunction f(p: P): number {\n  return take(p);\n}",
         "function bounded<X extends Q0>(x: X): number {\n  return 0;\n}\nfunction f(p: P): number {\n  return bounded(p);\n}",
-        "function f(ps: P[]): number {\n  const qs: Q0[] = ps;\n  return 0;\n}",
-        "function f(o: { q: P }): number {\n  const r: { q: Q0 } = o;\n  return 0;\n}",
+        "function f(ps: P[]): number {\n  const qs: readonly Q0[] = ps;\n  return 0;\n}",
+        "function f(o: { q: P }): number {\n  const r: { readonly q: Q0 } = o;\n  return 0;\n}",
         "function f(p: P): Q0 {\n  return p;\n}",
     ];
     let p = "interface P {\n  a: () => P;\n  f: (t: (x: number) => number) => number;\n}\n";
@@ -1793,13 +1833,13 @@ fn an_interface_value_at_a_slot_that_passes_it_a_generic_function_is_read_on_the
             if index + 1 == depth {
                 writeln!(
                     declarations,
-                    "interface Q{index} {{\n  f: (t: <T>(x: T) => T) => number;\n}}"
+                    "interface Q{index} {{\n  readonly f: (t: <T>(x: T) => T) => number;\n}}"
                 )
                 .unwrap();
             } else {
                 writeln!(
                     declarations,
-                    "interface Q{index} {{\n  a: () => Q{};\n}}",
+                    "interface Q{index} {{\n  readonly a: () => Q{};\n}}",
                     index + 1
                 )
                 .unwrap();
@@ -1869,7 +1909,7 @@ fn an_operator_whose_type_is_its_left_operands_is_read_at_that_operand() {
         let declarations = format!(
             "{}{}",
             interface_chain("A", depth, "<T>(x: T) => T"),
-            interface_chain("B", depth, "(x: number) => number")
+            readonly_chain("B", depth, "(x: number) => number")
         );
         for form in forms {
             let source = format!("{declarations}{form}\n");
@@ -1962,7 +2002,7 @@ fn a_spread_of_an_iterable_gives_its_iterated_elements_to_their_slot() {
         ),
         (
             "m: Map<string, A0>",
-            "const es: [string, B0][] = [...m];\n  return es.length;",
+            "const es: (readonly [string, B0])[] = [...m];\n  return es.length;",
         ),
         ("s: Set<A0>", "return take(...s);"),
     ];
@@ -1970,7 +2010,7 @@ fn a_spread_of_an_iterable_gives_its_iterated_elements_to_their_slot() {
         let declarations = format!(
             "{}{}function take(...bs: B0[]): number {{\n  return 0;\n}}\n",
             interface_chain("A", depth, "<T>(x: T) => T"),
-            interface_chain("B", depth, "(x: number) => number")
+            readonly_chain("B", depth, "(x: number) => number")
         );
         for (parameter, body) in forms {
             let source =
@@ -2348,7 +2388,7 @@ fn a_tuple_literal_spread_argument_is_received_element_by_element() {
         let declarations = format!(
             "{}{}{}",
             interface_chain("A", depth, "<T>(key: string) => T | undefined"),
-            interface_chain("B", depth, "(key: string) => number | undefined"),
+            readonly_chain("B", depth, "(key: string) => number | undefined"),
             interface_chain("G", depth, "<U>(key: string) => U | undefined"),
         );
         let source = format!(
@@ -2398,7 +2438,7 @@ fn a_literal_of_no_contextual_type_is_walked_where_it_flows() {
             let source = format!(
                 "{}{}function f(a: A0): number {{\n  {form}\n  return 0;\n}}\n",
                 interface_chain("A", 1, "<T>(key: string) => T | undefined"),
-                interface_chain("B", 1, leaf),
+                readonly_chain("B", 1, leaf),
             );
             let found = messages(&source);
             assert_eq!(!found.is_empty(), refused, "{form} {leaf}\n{found:#?}");
@@ -2614,8 +2654,11 @@ fn a_callers_interface_that_holds_a_generic_member_is_read_past_the_rules_walk()
         for depth in [1, 70] {
             let open = "{ p: ".repeat(depth);
             let close = " }".repeat(depth);
+            // (`VB`'s members are readonly: a writable one would be row
+            // `writable-member-invariance`'s error, O-21, PRF-020, D-933.)
+            let open_readonly = "{ readonly p: ".repeat(depth);
             let source = format!(
-                "import {{ get }} from \"submilli:session\";\nimport * as gen from \"@acme/gen\";\nfunction load<T>(key: string): T | undefined {{\n  return get<T>(key);\n}}\ntype VA = {open}gen.{interface}{close};\ntype VB = {open}{{ run: (key: string) => number | undefined }}{close};\nfunction f(va: VA): number {{\n  const vb: VB = va;\n  return 0;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+                "import {{ get }} from \"submilli:session\";\nimport * as gen from \"@acme/gen\";\nfunction load<T>(key: string): T | undefined {{\n  return get<T>(key);\n}}\ntype VA = {open}gen.{interface}{close};\ntype VB = {open_readonly}{{ readonly run: (key: string) => number | undefined }}{close};\nfunction f(va: VA): number {{\n  const vb: VB = va;\n  return 0;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
             );
             let (tree, diagnostics) = submilli_tsc::SyntaxTree::parse(&source, FILE).unwrap();
             assert_eq!(diagnostics, []);

@@ -5,5 +5,6 @@ line 3: ours: Interfaces with a call signature and fields are excluded from this
 line 10: ours: Properties on functions are excluded from this language profile. (tsc accepts)
 line 14: ours: Interfaces with a call signature and fields are excluded from this language profile. (tsc accepts)
 line 21: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 22: ours: Type '{ (): void; prop: null; }' is not assignable to type 'TestNull2'. (tsc accepts)
 line 25: ours: Interfaces with a call signature and fields are excluded from this language profile. (tsc accepts)
 line 32: ours: Properties on functions are excluded from this language profile. (tsc accepts)

@@ -664,40 +664,42 @@ fn a_class_value_is_refused_where_its_place_names_a_member() {
         // contract has none of: an argument, an initializer, a union's
         // member, a parameter property, an optional member, a result, an
         // intersection, and `Object`, whose members every object has.
+        // (`prototype` is read-only, as the constructor's is: a writable
+        // one is row `readonly-member-view`'s error, O-22, PRF-020.)
         (
-            "function f(o: { prototype: unknown }): boolean {\n  return o.prototype !== undefined;\n}\n",
+            "function f(o: { readonly prototype: unknown }): boolean {\n  return o.prototype !== undefined;\n}\n",
             "f(Map);",
-            "the class `Map` read as a value at the type `{ prototype: unknown; }`",
+            "the class `Map` read as a value at the type `{ readonly prototype: unknown; }`",
         ),
         (
-            "interface HasProto {\n  prototype: unknown;\n}\n",
+            "interface HasProto {\n  readonly prototype: unknown;\n}\n",
             "const h: HasProto = Map;",
             "the class `Map` read as a value at the type `HasProto`",
         ),
         (
-            "function f(o: string | { prototype: unknown }): boolean {\n  return typeof o !== \"string\";\n}\n",
+            "function f(o: string | { readonly prototype: unknown }): boolean {\n  return typeof o !== \"string\";\n}\n",
             "f(Map);",
-            "the class `Map` read as a value at the type `string | { prototype: unknown; }`",
+            "the class `Map` read as a value at the type `string | { readonly prototype: unknown; }`",
         ),
         (
-            "class K {\n  constructor(public v: { prototype: unknown }) {}\n}\n",
+            "class K {\n  constructor(public v: { readonly prototype: unknown }) {}\n}\n",
             "new K(Map);",
-            "the class `Map` read as a value at the type `{ prototype: unknown; }`",
+            "the class `Map` read as a value at the type `{ readonly prototype: unknown; }`",
         ),
         (
-            "function f(o: { prototype?: unknown }): boolean {\n  return o.prototype !== undefined;\n}\n",
+            "function f(o: { readonly prototype?: unknown }): boolean {\n  return o.prototype !== undefined;\n}\n",
             "f(Set);",
-            "the class `Set` read as a value at the type `{ prototype?: unknown; }`",
+            "the class `Set` read as a value at the type `{ readonly prototype?: unknown; }`",
         ),
         (
-            "function r(): { prototype: unknown } {\n  return Map;\n}\n",
+            "function r(): { readonly prototype: unknown } {\n  return Map;\n}\n",
             "r();",
-            "the class `Map` read as a value at the type `{ prototype: unknown; }`",
+            "the class `Map` read as a value at the type `{ readonly prototype: unknown; }`",
         ),
         (
-            "interface Empty {}\nfunction f(o: Empty & { prototype: unknown }): boolean {\n  return o.prototype !== undefined;\n}\n",
+            "interface Empty {}\nfunction f(o: Empty & { readonly prototype: unknown }): boolean {\n  return o.prototype !== undefined;\n}\n",
             "f(Map);",
-            "the class `Map` read as a value at the type `Empty & { prototype: unknown; }`",
+            "the class `Map` read as a value at the type `Empty & { readonly prototype: unknown; }`",
         ),
         (
             "function f(o: Object): string {\n  return typeof o;\n}\n",
@@ -1220,12 +1222,12 @@ fn a_class_value_left_of_and_flows_nowhere() {
     );
     for (declared, body, construct) in [
         (
-            "interface HasProto {\n  prototype: unknown;\n}\n",
+            "interface HasProto {\n  readonly prototype: unknown;\n}\n",
             "const x: HasProto | number = 1 && Map;",
             "the class `Map` read as a value at the type `number | HasProto`",
         ),
         (
-            "interface HasProto {\n  prototype: unknown;\n}\n",
+            "interface HasProto {\n  readonly prototype: unknown;\n}\n",
             "const x: HasProto | number = Map || 1;",
             "the class `Map` read as a value at the type `number | HasProto`",
         ),

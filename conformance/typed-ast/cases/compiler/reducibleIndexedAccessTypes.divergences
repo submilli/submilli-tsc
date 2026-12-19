@@ -3,3 +3,8 @@ types: 6 of 42 tsc entries compared, 1 differ
 line 34: { [Type.A]: data => { console.log(data) } }
   tsc:  { [Type.A]: (data: string) => void; }
   ours: { "0": (arg0: string) => void }
+
+errors:
+line 10: ours: Interface 'PayloadA' incorrectly extends interface 'PayloadStructure'. (tsc accepts)
+line 15: ours: Interface 'PayloadB' incorrectly extends interface 'PayloadStructure'. (tsc accepts)
+line 20: ours: Interface 'PayloadC' incorrectly extends interface 'PayloadStructure'. (tsc accepts)

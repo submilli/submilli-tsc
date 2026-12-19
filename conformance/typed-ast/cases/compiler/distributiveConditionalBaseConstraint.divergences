@@ -1,1 +1,5 @@
 types: 0 of 23 tsc entries compared, 0 differ
+
+errors:
+line 7: ours: Type '{ [Key in keyof Props]: Wrapped<FromSchema<Context, Props[Key]>>; }' does not satisfy the constraint 'Record<keyof Props, Type>'. (tsc accepts)
+line 51: ours: Type 'RemoveInvalidAdditionalProperties<RemoveInvalidAdditionalItems<SUB_SCHEMA>>' does not satisfy the constraint 'JSONSchema'. (tsc accepts)

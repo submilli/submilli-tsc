@@ -3,7 +3,10 @@ types: 0 of 50 tsc entries compared, 0 differ
 errors:
 line 11: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 12: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 13: ours: Type '{ [x: number]: Derived; }' is not assignable to type 'A'. (tsc accepts)
 line 16: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 17: ours: Type '{ [x: number]: Derived2; }' is not assignable to type 'A'. (tsc accepts)
+line 25: ours: Interface 'B' incorrectly extends interface 'A<Base>'. (tsc accepts)
 line 30: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 31: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 35: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

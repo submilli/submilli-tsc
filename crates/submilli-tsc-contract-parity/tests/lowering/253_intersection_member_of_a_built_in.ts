@@ -11,7 +11,9 @@ function g(x: number[] & { tag?: string }): string | undefined {
   return x.tag;
 }
 function main(): number {
-  const a = [1, 2, 3];
+  // (PRF-020, D-933) declared at the intersection: a `number[]` value lacks
+  // the optional member it would be held at.
+  const a: number[] & { tag?: string } = [1, 2, 3];
   if (g(a) !== undefined) return 1;
   f(a);
   if (g(a) !== "t") return 2;

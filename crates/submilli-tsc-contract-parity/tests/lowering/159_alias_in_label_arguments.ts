@@ -12,7 +12,9 @@ function check(ok: boolean, id: number): void {
   }
 }
 type A = { k: number; m: Pick<Partial<A>, "k"> };
-type Json = number | string | Json[];
+// (PRF-020, D-933) the array member is `readonly`: a `string[]` holds at a
+// read-only `Json` array, not at a mutable one.
+type Json = number | string | readonly Json[];
 function id<U>(x: U): U {
   return x;
 }

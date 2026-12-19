@@ -1,0 +1,1 @@
+line 6, 7 extra: row index-variance a mutable index signature held at a wider one, which a write through it would put in the source (O-47, PRF-020)

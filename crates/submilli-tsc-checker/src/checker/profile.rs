@@ -104,8 +104,10 @@
 
 mod absorbed;
 mod held_arrays;
+mod member_variance;
 mod relations;
 
+pub(crate) use member_variance::ReadonlyHeld;
 pub(crate) use relations::{
     CastValue, Generic, IndexConstrained, IndexConstraintSite, MeasuredVariances, PairPlace,
     StaticSide, StrictCheck, Variances,

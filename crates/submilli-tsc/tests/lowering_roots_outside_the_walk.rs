@@ -362,12 +362,14 @@ fn a_member_of_no_written_type_is_a_part_of_its_own() {
 fn a_circular_type_query_ends() {
     // `typeof a` in `a`'s own annotation: the walk meets the annotation
     // again inside itself, which adds nothing to it; the type TypeScript
-    // makes of it (`{ k: symbol; r: ...; }`, recursive) is refused for
-    // itself, as once the alias is fixed.
+    // makes of it (`{ k: symbol; readonly r: ...; }`, recursive) is
+    // refused for itself, as once the alias is fixed. (`r` is readonly: the
+    // cast's `never` at a writable `r` would be row
+    // `writable-member-invariance`'s error, O-21, PRF-020, D-933.)
     rooted_at_alias_and_use(
-        "const a: { k: S; r: typeof a } = 1 as unknown as { k: S; r: never };",
-        "{ k: S; r: typeof a }",
-        "{ k: symbol; r: ...; }",
+        "const a: { k: S; readonly r: typeof a } = 1 as unknown as { k: S; r: never };",
+        "{ k: S; readonly r: typeof a }",
+        "{ k: symbol; readonly r: ...; }",
     );
 }
 
@@ -433,7 +435,7 @@ fn the_walks_before_the_types_are_declared_and_through_a_cycle_are_bounded() {
         let _ = write!(members, " b{i}: number;");
     }
     let mut body = format!(
-        "const a: {{ k: S; r: typeof a;{members} }} = 1 as unknown as {{ k: S; r: never;{members} }};\n"
+        "const a: {{ k: S; readonly r: typeof a;{members} }} = 1 as unknown as {{ k: S; r: never;{members} }};\n"
     );
     for i in 0..n {
         let _ = writeln!(body, "const v{i} = [a];");
@@ -461,7 +463,7 @@ fn the_walks_reads_of_members_are_charged_and_past_its_budget_the_base_rule_deci
         let _ = write!(members, "p{i}: 1, ");
     }
     let mut body = format!(
-        "const big = {{ {members}m() {{\n  return 1;\n}} }};\nconst a: {{ k: S; r: typeof a; c: typeof big }} = 1 as unknown as {{ k: S; r: never; c: typeof big }};\n"
+        "const big = {{ {members}m() {{\n  return 1;\n}} }};\nconst a: {{ k: S; readonly r: typeof a; c: typeof big }} = 1 as unknown as {{ k: S; r: never; c: typeof big }};\n"
     );
     for i in 0..n {
         let _ = writeln!(body, "const v{i} = [a];");
@@ -523,7 +525,7 @@ fn the_walks_questions_of_large_types_where_nothing_is_kept_are_bounded() {
             "type Big = {{{fields} }};\nconst a: {{ k: S; c: Big }} = 1 as unknown as {{ k: S; c: Big }};\nconst g = <T,>(x: T): number => {{\n{uses}  return 1;\n}};"
         ),
         format!(
-            "type Big = {{{fields} }};\nconst a: {{ k: S; r: typeof a; c: Big }} = 1 as unknown as {{ k: S; r: never; c: Big }};\n{uses}"
+            "type Big = {{{fields} }};\nconst a: {{ k: S; readonly r: typeof a; c: Big }} = 1 as unknown as {{ k: S; r: never; c: Big }};\n{uses}"
         ),
         format!(
             "type Big = {literals};\nconst a: {{ k: S; c: {{ toString: Big }} }} = 1 as unknown as {{ k: S; c: {{ toString: Big }} }};\nconst g = <T,>(x: T): number => {{\n{uses}  return 1;\n}};"
@@ -1038,9 +1040,11 @@ fn a_generic_call_of_an_excess_property_is_the_checkers_error_alone() {
     let found = located(&source);
     assert_eq!(found.len(), 1, "{source}\n{found:#?}");
     assert!(found[0].1.starts_with(EXCESS_W), "{source}\n{found:#?}");
-    // The fixed form lowers.
+    // The fixed form lowers. (`t` at the constraint's own type: an
+    // inferred `{}` fails it strictly, O-33, and the fallback aliases the
+    // first argument, PRF-020, D-933 (9).)
     let source = program(&format!(
-        "{header}function g(): number {{\n  let n = 0;\n  return f({{ a: (x: {{ w?: number }}): void => {{ n = 7; }} }}, {{}});\n}}"
+        "{header}function g(): number {{\n  let n = 0;\n  const t: {{ w?: number }} = {{}};\n  return f({{ a: (x: {{ w?: number }}): void => {{ n = 7; }} }}, t);\n}}"
     ));
     assert_eq!(located(&source), []);
 }

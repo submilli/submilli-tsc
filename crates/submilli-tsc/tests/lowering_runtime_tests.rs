@@ -2726,10 +2726,12 @@ fn a_member_every_object_has_from_object_is_no_member_a_test_requires() {
     // not assignable to, it is required. An object type with such a member
     // has its test, though no carrier sets it apart.
     let typed_ast = lowered(
-        "interface Printable {\n  toString(): string;\n  size: number;\n}\ninterface Odd {\n  toString(): number;\n  size: number;\n}\nclass Base {\n  p: unknown = 0;\n  o: unknown = 0;\n  s: unknown = 0;\n}\nclass Sub extends Base {\n  p: Printable;\n  o: Odd;\n  s: { toString(): string; size: number };\n  constructor(p: Printable, o: Odd, s: { toString(): string; size: number }) {\n    super();\n    this.p = p;\n    this.o = o;\n    this.s = s;\n  }\n}\nfunction g(p: Printable, o: Odd, s: { toString(): string; size: number }): void {}\n",
+        "interface Printable {\n  toString(): string;\n  size: number;\n}\ninterface Odd {\n  toString(): number;\n  size: number;\n}\nclass Base {\n  readonly p: unknown = 0;\n  readonly o: unknown = 0;\n  readonly s: unknown = 0;\n}\nclass Sub extends Base {\n  p: Printable;\n  o: Odd;\n  s: { toString(): string; size: number };\n  constructor(p: Printable, o: Odd, s: { toString(): string; size: number }) {\n    super();\n    this.p = p;\n    this.o = o;\n    this.s = s;\n  }\n}\nfunction g(p: Printable, o: Odd, s: { toString(): string; size: number }): void {}\n",
     );
     // (The subclass's fields, redeclared narrower, are checked where the
-    // base's are written.)
+    // base's are written; the base's are read-only, as a writable one
+    // relates invariantly, row `writable-member-invariance`, O-21,
+    // PRF-020.)
     let params = &typed_ast.functions[0].params;
     let printable = interface_test(&typed_ast, &params[0].ty);
     assert!(printable.members["toString"].optional, "{printable:?}");

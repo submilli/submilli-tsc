@@ -2,7 +2,7 @@
 // A falsy primitive held at an object type that is no interface (an object
 // type literal, an alias of one, a mapped type of `Number`): TypeScript
 // assigns a `number` to `{ toFixed(d?: number): string }` and to
-// `Readonly<Number>`, and a `string` to `{ length: number }`; row
+// `Readonly<Number>`, and a `string` to `{ readonly length: number }`; row
 // `object-type-truthiness` (O-131) gives such a type `{}`'s facts, so the
 // tree is the plain condition and both operands of `||` and `&&`. The
 // value's truth is JavaScript's (found by PRF-016's round-2 behavior
@@ -32,10 +32,12 @@ function not(o: { toFixed(d?: number): string }): string {
 function alias(o: Fixed): string {
   return o ? "t" : "f";
 }
-function or(o: { length: number }, d: string): string {
+// (PRF-020, D-933: `length` is readonly, O-22 rejects a string at a
+// writable `length`.)
+function or(o: { readonly length: number }, d: string): string {
   return String(o || d);
 }
-function and(o: { length: number }, y: number): string {
+function and(o: { readonly length: number }, y: number): string {
   return String(o && y);
 }
 function readonlyCond(o: Readonly<Number>): string {

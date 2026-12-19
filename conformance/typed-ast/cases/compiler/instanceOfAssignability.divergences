@@ -7,3 +7,7 @@ line 58: y
 line 58: x
   tsc:  Derived1 & Derived2
   ours: { foo: never; optional: number }
+
+errors:
+line 7: ours: Class 'Derived1' incorrectly implements interface 'Base'. (tsc accepts)
+line 11: ours: Class 'Derived2' incorrectly implements interface 'Base'. (tsc accepts)

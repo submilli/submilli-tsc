@@ -9,3 +9,4 @@ line 14: ours: The type 'any' is excluded from this language profile. (tsc accep
 line 22: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 25: ours: `declare` is not allowed in a script (tsc accepts)
 line 31: ours: `declare` is not allowed in a script (tsc accepts)
+line 33: ours: Argument of type '{ as: "select"; }' is not assignable to parameter of type 'Partial<BaseProps> & { [others: string]: any; }'. (tsc accepts)

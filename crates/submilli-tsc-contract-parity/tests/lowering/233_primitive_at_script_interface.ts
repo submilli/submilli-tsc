@@ -2,8 +2,10 @@
 // A primitive held at the script's interface (D-234): its property read
 // and its method called through the primitive's own interface, an object's
 // through the interface's vtable (INT-030).
+// (PRF-020, D-933: `length` is readonly, O-22 rejects a string at a
+// writable `length`.)
 interface HasLength {
-  length: number;
+  readonly length: number;
 }
 interface HasUpper {
   toUpperCase(): string;

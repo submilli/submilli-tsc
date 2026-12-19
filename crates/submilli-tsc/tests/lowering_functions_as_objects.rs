@@ -557,9 +557,11 @@ fn a_dispatch_groups_interface_call_holds_its_arguments() {
 fn a_closure_at_a_bound_intersection_with_a_tested_object_part_lowers() {
     // I-275 (D-219: the parity script waits for its upstream issue): the
     // tree lowers and the validator accepts it; the back end throws where
-    // the tree tests `{ tag?: 1 }` alone too.
+    // the tree tests `{ tag?: 1 }` alone too. (The closure is asserted to
+    // the bound: a closure declares no `tag`, and at the bound it is row
+    // `optional-member-width`'s error, O-33, PRF-020, D-933.)
     lowered(
-        "function f<F extends (x: number) => number>(o: { m: F; a: 1 } | { m: F & { tag?: 1 }; b: 2 }): number { return o.m(9); }\nfunction g<G extends ((x: number) => number) & { tag?: 1 }>(o: { g: G; a: 1 } | { g: G; b: 2 }): number { return o.g(4); }\nfunction main(): number { const double = (x: number): number => x * 2; return g({ g: double, a: 1 }) + g({ g: double, b: 2 }); }",
+        "function f<F extends (x: number) => number>(o: { m: F; a: 1 } | { m: F & { tag?: 1 }; b: 2 }): number { return o.m(9); }\nfunction g<G extends ((x: number) => number) & { tag?: 1 }>(o: { g: G; a: 1 } | { g: G; b: 2 }): number { return o.g(4); }\nfunction main(): number { const double = ((x: number): number => x * 2) as ((x: number) => number) & { tag?: 1 }; return g({ g: double, a: 1 }) + g({ g: double, b: 2 }); }",
     );
 }
 
@@ -920,7 +922,10 @@ fn height_threshold(prelude: &str, statement: &str) -> usize {
 
 #[test]
 fn each_node_the_lowering_makes_counts_to_the_trees_height() {
-    const VALUES: &str = "const p: (x: number) => number = (x: number) => x;\nconst k: ((x: number) => number) & { tag?: 1 } = (x: number) => x;";
+    // (`k`'s closure is asserted to its type: a closure declares no `tag`,
+    // and at the type it is row `optional-member-width`'s error, O-33,
+    // PRF-020, D-933.)
+    const VALUES: &str = "const p: (x: number) => number = (x: number) => x;\nconst k = ((x: number) => x) as ((x: number) => number) & { tag?: 1 };";
     // The intersection's view is a level above its value.
     let plain = height_threshold(VALUES, " const v = p(1); ");
     let viewed = height_threshold(VALUES, " const v = k(1); ");

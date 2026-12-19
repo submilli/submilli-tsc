@@ -1,1 +1,2 @@
 line 173, 185 extra: row nominal-method-interfaces a plain object type held at an interface with a method (O-32)
+line 171, 183 extra: row array-invariance a mutable array, tuple or prelude container held at one of a wider element, whose writes the source would hold (O-20, PRF-020)

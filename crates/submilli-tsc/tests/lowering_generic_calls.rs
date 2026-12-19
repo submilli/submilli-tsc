@@ -641,7 +641,10 @@ fn a_package_functions_variadic_tuple_rest_is_rendered_and_checked_as_declared()
             "spread",
             bounded(),
             vec![rest(variadic(Vec::new(), 0))],
-            var(),
+            // (PRF-020, D-933 (10): of no result of `T`, which an inferred
+            // tuple failing `unknown[]` strictly would alias the packed
+            // arguments to.)
+            Type::Number,
             None,
         ),
         // `[...T, number]`: a suffix after the variadic element at 0.
@@ -679,7 +682,7 @@ fn a_package_functions_variadic_tuple_rest_is_rendered_and_checked_as_declared()
             None,
         ),
     ]);
-    let source = "import * as dep from \"@acme/dep\";\nfunction main(): number {\n  const t: [number, string] = dep.spread(1, \"a\");\n  return dep.framed(\"a\", true) + dep.framed(\"b\", 1, 2, false) + t[0] + dep.last(1) + dep.last(\"a\", true, 1) + dep.head(\"a\") + dep.head(\"a\", 1, 2) + dep.opt() + dep.opt(\"a\") + dep.opt(undefined, 1);\n}\n";
+    let source = "import * as dep from \"@acme/dep\";\nfunction main(): number {\n  const t: number = dep.spread(1, \"a\");\n  return dep.framed(\"a\", true) + dep.framed(\"b\", 1, 2, false) + t + dep.last(1) + dep.last(\"a\", true, 1) + dep.head(\"a\") + dep.head(\"a\", 1, 2) + dep.opt() + dep.opt(\"a\") + dep.opt(undefined, 1);\n}\n";
     let (_, diagnostics) = inferred_with(source, &[dep.clone()], &[]);
     assert_eq!(diagnostics, []);
     let wrong = "import * as dep from \"@acme/dep\";\nexport const a = dep.framed(\"a\", 1);\nexport const b = dep.framed();\nexport const c = dep.last(\"a\");\nexport const d = dep.head();\nexport const e = dep.opt(1);\n";
@@ -2164,10 +2167,18 @@ fn an_imported_interfaces_variadic_type_parameter_is_read_from_its_declaration()
     // interface by its imported name resolves to the declaration, whose
     // rendered syntax tells whether its parameter is a variadic element
     // beside fixed ones: `Box<number[]>` of one is refused (D-693), of
-    // one whose rest is the parameter alone lowered.
+    // one whose rest is the parameter alone lowered. (The bound is
+    // `readonly unknown[]`: `number[]` at a mutable `unknown[]` is row
+    // `array-invariance`'s TS2344, O-20, PRF-020, D-933.)
     let bounded = || GenericParameters {
         names: vec!["T".to_string()],
-        constraints: Box::new([("T".to_string(), array_of(Type::Unknown))].into()),
+        constraints: Box::new(
+            [(
+                "T".to_string(),
+                Type::Readonly(Box::new(array_of(Type::Unknown))),
+            )]
+            .into(),
+        ),
         defaults: Box::default(),
     };
     let rest = |ty: Type| Param {

@@ -1,7 +1,8 @@
-types: 0 of 63 tsc entries compared, 0 differ
+types: 4 of 63 tsc entries compared, 0 differ
 
 errors:
 line 3: ours: `declare` is not allowed in a script (tsc accepts)
 line 8: ours: `declare` is not allowed in a script (tsc accepts)
 line 17: ours: `declare` is not allowed in a script (tsc accepts)
+line 19: ours: Argument of type '{ a: () => number; b: [() => string]; }' is not assignable to parameter of type 'Definition<Schema>'. (tsc accepts)
 line 32: ours: `declare` is not allowed in a script (tsc accepts)

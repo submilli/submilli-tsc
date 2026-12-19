@@ -2,3 +2,4 @@ types: 0 of 13 tsc entries compared, 0 differ
 
 errors:
 line 16: ours: `declare` is not allowed in a script (tsc accepts)
+line 23: ours: Type 'Values<{ [K in keyof TActors as K & string]: { src: K; logic: TActors[K]; }; }>' does not satisfy the constraint 'ProvidedActor'. (tsc accepts)

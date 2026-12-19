@@ -36,7 +36,7 @@ function main(): number {
   const parts = "a,b".split(",");
   check(key(parts, "length") === "length", 1);
   check(String(pick<number | string>(1, "a")) === "1", 2);
-  check(JSON.stringify(partial<string[]>(parts)) === "[\"a\",\"b\"]", 3);
+  check(JSON.stringify(partial<string[]>([...parts])) === "[\"a\",\"b\"]", 3);
   check(present<string | undefined>("x") === "x", 4);
   check(sized("abc") === "abc", 5);
   check(sized(parts).length === 2, 6);

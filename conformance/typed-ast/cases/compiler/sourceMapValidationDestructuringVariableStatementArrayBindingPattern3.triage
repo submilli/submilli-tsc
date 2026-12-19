@@ -1,1 +1,2 @@
 line 44 type: artifact tsc types the spread element of an assignment pattern's rest (`...multiRobotAInfo`) by the element type, of which the tree has no expression; the comparison pairs a read of the held value the tree writes at that span (here the whole array)
+line 39, 40, 41 extra: row array-invariance a mutable array, tuple or prelude container held at one of a wider element, whose writes the source would hold (O-20, PRF-020)

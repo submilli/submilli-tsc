@@ -1,1 +1,5 @@
-types: 18 of 90 tsc entries compared, 0 differ
+types: 17 of 90 tsc entries compared, 0 differ
+
+errors:
+line 99: ours: Type 'PerformQuery<U, Combine<L1Fragment<Q>, Q>>' does not satisfy the constraint 'Update'. (tsc accepts)
+line 101: ours: Type 'PerformQuery<U, Combine<L1Fragment<Q>, Q>>' does not satisfy the constraint 'Update'. (tsc accepts)

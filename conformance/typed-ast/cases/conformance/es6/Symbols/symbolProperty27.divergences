@@ -1,1 +1,4 @@
 types: 1 of 13 tsc entries compared, 0 differ
+
+errors:
+line 7: ours: Class 'C2' incorrectly extends base class 'C1'. (tsc accepts)

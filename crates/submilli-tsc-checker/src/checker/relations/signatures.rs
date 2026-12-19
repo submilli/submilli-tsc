@@ -430,8 +430,14 @@ impl<'a> Checker<'a> {
                     self.flip_cast_value();
                 }
                 if related == Ternary::FALSE {
+                    // SUBMILLI INTERVENTION (D-933): a function whose
+                    // returns are literals written there returns a value
+                    // held by the call alone (`enter_held_return`); Go:
+                    // checker/relater.go:compareSignaturesRelated.
+                    let held = self.enter_held_return(hooks, source, source_return_type);
                     related =
                         compare_types(self, source_return_type, target_return_type, report_errors);
+                    self.leave_held_regular(held);
                 }
                 // SUBMILLI INTERVENTION (O-24): a failure the pin's try from
                 // target to source would have held is the row's

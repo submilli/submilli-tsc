@@ -12,7 +12,9 @@ function g1(): number { log += "g"; return 1; }
 interface H { m(): number }
 class D implements H { v = 3; m(): number { return this.v; } }
 const km = "m";
-interface S { slice(a: number): { length: number } }
+// (PRF-020, D-933: `length` is readonly, O-22 rejects a string's `slice`
+// result at a writable `length`.)
+interface S { slice(a: number): { readonly length: number } }
 const ks = "slice";
 class A { v = 1; m(): number { return this.v; } }
 class B { w = 2; m(): number { return this.w * 10; } }

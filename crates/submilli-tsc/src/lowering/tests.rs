@@ -13217,8 +13217,10 @@ fn a_class_s_element_by_a_generic_key_and_a_refined_this_are_valid_and_each_defe
         "an element read of a value no element is read of"
     );
     // A member of a value of `this & { … }` (I-341): the class's or the
-    // refinement's, no other.
-    let source = "class P {\n  v = 1;\n  c(): number {\n    const u: this & { extra?: number } = this;\n    return u.v + (u.extra ?? 0);\n  }\n}\nfunction main(): number {\n  return new P().c();\n}\n";
+    // refinement's, no other. (The class declares the refinement's
+    // optional member, which O-33 asks of `this` at the refinement,
+    // PRF-020, D-933.)
+    let source = "class P {\n  v = 1;\n  extra?: number;\n  c(): number {\n    const u: this & { extra?: number } = this;\n    return u.v + (u.extra ?? 0);\n  }\n}\nfunction main(): number {\n  return new P().c();\n}\n";
     assert_eq!(
         defect_after(source, |t| {
             let read = expression_ids(
@@ -14214,14 +14216,16 @@ fn a_patterns_setter_store_is_a_setters_call() {
 fn a_redeclared_statics_view_is_a_declaration_the_validator_takes() {
     // `Sequence { const #redeclared_n: T = <read> } #redeclared_n` (I-352):
     // a union's member, an object of more fields, an array, a function, a
-    // literal's primitive, a subclass's instance, a method's result.
+    // literal's primitive, a subclass's instance, a method's result. (The
+    // fields, their members and the arrays are `readonly`: a writable one
+    // narrowed is invariant, O-20 and O-21, PRF-020, D-933.)
     for source in [
-        "class U {\n  static v: string | number = \"a\";\n  static t(): string {\n    return this.v.toString();\n  }\n}\nclass N extends U {\n  static v: number = 2;\n}\nfunction main(): string { return N.t(); }\n",
-        "class B {\n  static o: { a: number; b?: string } = { a: 1 };\n  static m(): number {\n    return this.o.a;\n  }\n}\nclass D extends B {\n  static o: { a: number; b: string } = { a: 2, b: \"x\" };\n}\nfunction main(): number { return D.m(); }\n",
-        "class B {\n  static xs: (string | number)[] = [\"a\"];\n  static m(): number {\n    return this.xs.length;\n  }\n}\nclass D extends B {\n  static xs: number[] = [1];\n}\nfunction main(): number { return D.m(); }\n",
-        "class B {\n  static k: () => string | number = (): string | number => \"x\";\n  static m(): string | number {\n    return this.k();\n  }\n}\nclass D extends B {\n  static k = (): number => 2;\n}\nfunction main(): number {\n  D.m();\n  return 0;\n}\n",
+        "class U {\n  static readonly v: string | number = \"a\";\n  static t(): string {\n    return this.v.toString();\n  }\n}\nclass N extends U {\n  static readonly v: number = 2;\n}\nfunction main(): string { return N.t(); }\n",
+        "class B {\n  static readonly o: { readonly a: number; readonly b?: string } = { a: 1 };\n  static m(): number {\n    return this.o.a;\n  }\n}\nclass D extends B {\n  static readonly o: { readonly a: number; readonly b: string } = { a: 2, b: \"x\" };\n}\nfunction main(): number { return D.m(); }\n",
+        "class B {\n  static readonly xs: readonly (string | number)[] = [\"a\"];\n  static m(): number {\n    return this.xs.length;\n  }\n}\nclass D extends B {\n  static readonly xs: readonly number[] = [1];\n}\nfunction main(): number { return D.m(); }\n",
+        "class B {\n  static readonly k: () => string | number = (): string | number => \"x\";\n  static m(): string | number {\n    return this.k();\n  }\n}\nclass D extends B {\n  static readonly k = (): number => 2;\n}\nfunction main(): number {\n  D.m();\n  return 0;\n}\n",
         "class A {\n  static readonly k: string = \"a\";\n  static t(): number {\n    return this.k.length;\n  }\n}\nclass B extends A {\n  static readonly k = \"bb\";\n}\nfunction main(): number { return B.t(); }\n",
-        "class S {\n  static one: S = new S();\n  static get(): S {\n    return this.one;\n  }\n}\nclass Q extends S {\n  static one: Q = new Q();\n}\nfunction main(): number { return Q.get() instanceof Q ? 1 : 0; }\n",
+        "class S {\n  static readonly one: S = new S();\n  static get(): S {\n    return this.one;\n  }\n}\nclass Q extends S {\n  static readonly one: Q = new Q();\n}\nfunction main(): number { return Q.get() instanceof Q ? 1 : 0; }\n",
         "class B {\n  static k(): string | number {\n    return \"x\";\n  }\n  static m(): string | number {\n    return this.k();\n  }\n}\nclass D extends B {\n  static k(): number {\n    return 2;\n  }\n}\nfunction main(): number {\n  D.m();\n  return 0;\n}\n",
     ] {
         let (typed_ast, externals) = lowered_tree(source);
@@ -14234,7 +14238,7 @@ fn a_redeclared_statics_view_is_a_declaration_the_validator_takes() {
     }
     // Its declaration renamed to no temporary's role (its read too): no
     // temporary of a sequence.
-    let source = "class U {\n  static v: string | number = \"a\";\n  static t(): string {\n    return this.v.toString();\n  }\n}\nclass N extends U {\n  static v: number = 2;\n}\nfunction main(): string { return N.t(); }\n";
+    let source = "class U {\n  static readonly v: string | number = \"a\";\n  static t(): string {\n    return this.v.toString();\n  }\n}\nclass N extends U {\n  static readonly v: number = 2;\n}\nfunction main(): string { return N.t(); }\n";
     assert_eq!(
         defect_after(source, |t| {
             let held = statement_ids(t, |kind| {
@@ -17813,8 +17817,9 @@ fn the_validators_guards_of_the_dispatch_by_kind_hold() {
 /// A static field redeclared at a narrower type and read before its
 /// initializer has run (I-422, INT-121): its own property's getter checks
 /// the inherited value (`Cast` of the held `#narrowed_n`, at the field's
-/// type, checked).
-const NARROWED_STATIC: &str = "class B {\n  static s: number | string = \"b\";\n}\nclass D extends B {\n  static x: number = D.k();\n  static s: number = 5;\n  static k(): number {\n    return D.s;\n  }\n}\nfunction main(): number {\n  return D.x;\n}\n";
+/// type, checked). (The field is `readonly`: a writable one narrowed is
+/// invariant, O-21, PRF-020, D-933.)
+const NARROWED_STATIC: &str = "class B {\n  static readonly s: number | string = \"b\";\n}\nclass D extends B {\n  static x: number = D.k();\n  static readonly s: number = 5;\n  static k(): number {\n    return D.s;\n  }\n}\nfunction main(): number {\n  return D.x;\n}\n";
 
 #[test]
 fn a_narrowed_statics_check_is_valid_and_each_defect_found() {

@@ -13,10 +13,12 @@ function first(x: P & { e?: number }): number { return x[0]; }
 function put(x: L<number> & { e?: number }, k: `${number}`): void { x[k] = 9; }
 function either(x: (A & { e?: number }) | string): number { return x.length; }
 function main(): number {
-  const xs: number[] = [4, 5];
+  // (PRF-020, D-933) declared at the intersection: a `number[]` value lacks
+  // the optional member it would be held at.
+  const xs: number[] & { e?: number } = [4, 5];
   if (len(xs) !== 4) return 1;
   if (at(xs, 1) !== 5) return 2;
-  const p: [number, number] = [6, 7];
+  const p: [number, number] & { e?: number } = [6, 7];
   if (first(p) !== 6) return 3;
   put(xs, "0");
   if (xs[0] !== 9) return 4;

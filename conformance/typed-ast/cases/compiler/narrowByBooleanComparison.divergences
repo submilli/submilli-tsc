@@ -9,6 +9,7 @@ line 67: err
   ours: Error
 
 errors:
+line 77: ours: Interface 'Actor' incorrectly extends interface 'Entity'. (tsc accepts)
 line 99: ours: `Function` is not available in Submilli (tsc accepts)
 line 105: ours: TypeScript narrows 'x' here to 'Function', and this language profile has no 'Function' type: a 'typeof' test of "function" narrows a value of no function type to nothing. (tsc accepts)
 line 108: ours: TypeScript narrows 'x' here to 'Function', and this language profile has no 'Function' type: a 'typeof' test of "function" narrows a value of no function type to nothing. (tsc accepts)

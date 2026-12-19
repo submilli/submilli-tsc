@@ -5,3 +5,4 @@ line 5: ours: 'var' declarations are excluded from this language profile. (tsc a
 line 6: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 13: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 17: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 21: ours: Type 'Object' is not assignable to type '{ toString: () => void; }'. (tsc accepts)

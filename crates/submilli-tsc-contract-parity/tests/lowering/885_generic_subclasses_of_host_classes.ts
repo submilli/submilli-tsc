@@ -59,7 +59,9 @@ class Real extends Named {
   }
 }
 interface Sized {
-  size: number;
+  // (PRF-020, D-933) readonly: a `Map`'s `size` is a getter alone
+  // (`readonly-member-view`).
+  readonly size: number;
 }
 class Day extends Temporal.PlainDate {
   next(): number {

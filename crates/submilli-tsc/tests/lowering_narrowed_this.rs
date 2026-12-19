@@ -145,9 +145,11 @@ fn a_generic_subclass_s_member_of_a_narrowed_this_is_read_at_unknown_arguments()
 fn the_rest_of_a_narrowed_this_reads_its_own_property() {
     // An instance of `C` that no subclass declaring `z` is reads the own
     // property a write gave it, or `undefined` (JavaScript's `1` here),
-    // by name on the value held at `{ z?: unknown }`.
+    // by name on the value held at `{ z?: unknown }`. (Cast there: held
+    // at it by an assignment, `C`, which declares no `z`, is row
+    // `optional-member-width`'s error, O-33, PRF-020.)
     let typed_ast = lowered(
-        "class C {\n  t(): unknown {\n    if (\"z\" in this) {\n      return this.z;\n    }\n    return \"none\";\n  }\n}\nclass D extends C {\n  z = 4;\n}\nfunction main(): number {\n  const c = new C();\n  const o: { z?: number; t(): unknown } = c;\n  o.z = 1;\n  return c.t() === 1 ? 0 : 1;\n}\n",
+        "class C {\n  t(): unknown {\n    if (\"z\" in this) {\n      return this.z;\n    }\n    return \"none\";\n  }\n}\nclass D extends C {\n  z = 4;\n}\nfunction main(): number {\n  const c = new C();\n  const o = c as { z?: number; t(): unknown };\n  o.z = 1;\n  return c.t() === 1 ? 0 : 1;\n}\n",
     );
     assert_eq!(own_views(&typed_ast), [["z"]]);
     let own_read = exprs(&typed_ast).into_iter().any(|e| match &e.kind {
@@ -465,10 +467,12 @@ fn new_this_of_a_generic_subclass_of_no_instance_of_the_new_s_type_is_rejected()
     });
     assert_eq!(constructed, Some(vec![Type::Unknown, Type::String]));
     // Its constraint at the arguments decided, where it names another type
-    // parameter or is an object literal (the fix check of round 2).
+    // parameter or is an object literal (the fix check of round 2; read-only,
+    // as the default `{ n: 1 }` is held at it, row
+    // `writable-member-invariance`, O-21, PRF-020).
     for source in [
         "class Box<T> {\n  constructor(public v?: T) {}\n  static make(): Box<number> {\n    return new this(1);\n  }\n}\nclass G<U, V extends U = U> extends Box<U> {\n  vs: V[] = [];\n}\nfunction main(): number {\n  return G.make().v ?? 0;\n}\n",
-        "class Box<T> {\n  constructor(public v?: T) {}\n  static make(): Box<number> {\n    return new this(1);\n  }\n}\nclass G<U, V extends { n: number } = { n: 1 }> extends Box<U> {\n  vs: V[] = [];\n}\nfunction main(): number {\n  return G.make().v ?? 0;\n}\n",
+        "class Box<T> {\n  constructor(public v?: T) {}\n  static make(): Box<number> {\n    return new this(1);\n  }\n}\nclass G<U, V extends { readonly n: number } = { n: 1 }> extends Box<U> {\n  vs: V[] = [];\n}\nfunction main(): number {\n  return G.make().v ?? 0;\n}\n",
         // A constraint naming a parameter declared after it (the third fix
         // check).
         "class Box<T> {\n  constructor(public v?: T) {}\n  static make(): Box<number> {\n    return new this(1);\n  }\n}\nclass G<U, W extends V = never, V extends string = \"a\"> extends Box<U> {\n  ws: W[] = [];\n}\nfunction main(): number {\n  return G.make().v ?? 0;\n}\n",

@@ -10,7 +10,10 @@ type O = ((x: number) => number) & { tag?: 1 } & ((x: string) => string);
 type K = ((x: number) => number) & StrFn;
 function attempt(f: () => unknown): string { try { return String(f()); } catch (e) { return String(e); } }
 function main(): string {
-  const thrower = (p: string) => (x: number | string): never => { throw new Error(p + String(x)); };
+  // (PRF-020, D-933) `thrower`'s result is declared at the tagged type, so
+  // that `o` (at `O`, whose `tag` is optional) is given a value that declares
+  // `tag` (`optional-member-width`).
+  const thrower = (p: string): ((x: number | string) => never) & { tag?: 1 } => (x: number | string): never => { throw new Error(p + String(x)); };
   const f: F = thrower("n");
   const g: F = thrower("s");
   const o: O = thrower("o");

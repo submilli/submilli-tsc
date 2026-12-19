@@ -12,14 +12,17 @@ function check(ok: boolean, id: number): void {
     }
   }
 }
-function tagged<U extends string[]>(t: [number, ...U] & { tag?: string }, i: number): string {
+// (PRF-020, D-933) readonly constraints: `tagged`, `first` and `second` are
+// instantiated with tuples, which a mutable array constraint rejects
+// (`array-invariance`).
+function tagged<U extends readonly string[]>(t: [number, ...U] & { tag?: string }, i: number): string {
   return String(t[i]) + String(t[0]) + t.length;
 }
-type Tagged<U extends string[]> = [number, ...U] & { tag?: string };
-function first<U extends string[]>(t: Tagged<U>): number {
+type Tagged<U extends readonly string[]> = [number, ...U] & { tag?: string };
+function first<U extends readonly string[]>(t: Tagged<U>): number {
   return t[0] + 1;
 }
-function second<U extends string[], V extends number[]>(t: [number, ...U] | [string, ...V]): string {
+function second<U extends readonly string[], V extends readonly number[]>(t: [number, ...U] | [string, ...V]): string {
   return String(t[1]);
 }
 function appended<V extends number[]>(a: [string, ...V]): number {

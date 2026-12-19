@@ -1,8 +1,8 @@
 // result: 0
 // Mapped and utility types over the built-in interfaces and classes
 // (`Map` a class since SUB-489, INT-123): each is the object type of the
-// members, in a script's signatures, and `Partial<Console>` holds
-// `console`.
+// members, in a script's signatures, and `Readonly<Partial<Console>>`
+// holds `console`.
 import { decodeQuery } from "submilli:url";
 let failed = 0;
 function check(ok: boolean, id: number): void {
@@ -22,7 +22,9 @@ function size(of: Pick<String, "length"> | undefined): number {
 function view(of: Readonly<Map<string, string>> | undefined, query: Map<string, string>): number {
   return query.size;
 }
-function keep(of: Partial<Console>): Partial<Console> {
+// (PRF-020, D-933) restated at `Readonly<Partial<Console>>`: `console`'s
+// required writable members do not hold at writable optional ones.
+function keep(of: Readonly<Partial<Console>>): Readonly<Partial<Console>> {
   return of;
 }
 function mapped(of: { [K in "length" | "at"]: string[][K] } | undefined): number {

@@ -1285,14 +1285,15 @@ fn a_narrowed_read_decided_by_the_value_is_a_narrowed_read_of_its_dispatch() {
 
 #[test]
 fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_property() {
-    // A string is a value of `HasLength` (D-234): its `length` is
+    // A string is a value of `HasLength` (D-234; read-only, as `String`'s
+    // `length` is, row `readonly-member-view`, O-22, PRF-020): its `length` is
     // `String`'s getter, an object's a field read by name (the script's
     // interface has no getter); a property of the script's interface that
     // holds a function is called as the field's value (INT-030); a method
     // that two built-in objects declare is refused, `typeof` tells no two
     // objects apart (INT-131's test of a value's interface, D-248, D-729).
     let typed_ast = lowered(
-        "interface HasLength { length: number }\n\
+        "interface HasLength { readonly length: number }\n\
          interface Holder { f: (n: number) => number }\n\
          function twice(n: number): number { return n * 2; }\n\
          function b(o: HasLength): number { return o.length; }\n\
@@ -1783,22 +1784,24 @@ fn a_field_a_primitive_value_reads_as_a_method_is_lowered_where_it_is_tested() {
     // the function that throws if called (INT-052), and the objects' field
     // is read by name; where its value is kept, the read is refused as a
     // method read as a value, not read as the objects' field (INT-030,
-    // review round 6).
+    // review round 6). (The fields are read-only: a writable one relates
+    // invariantly to the prototype's method, row
+    // `writable-member-invariance`, O-21, PRF-020.)
     for (source, construct) in [
         (
-            "interface HasFixed { toFixed: (d: number) => string }\nfunction f(h: HasFixed): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
+            "interface HasFixed { readonly toFixed: (d: number) => string }\nfunction f(h: HasFixed): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
             "the method `h.toFixed` read as a value",
         ),
         (
-            "function f(h: { toFixed: (d: number) => string }): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
+            "function f(h: { readonly toFixed: (d: number) => string }): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
             "the method `h.toFixed` read as a value",
         ),
         (
-            "interface HasAt { at: (i: number) => string | undefined }\nfunction f(h: HasAt): number { return typeof h[\"at\"] === \"function\" ? 1 : 0; }\nfunction main(): number { return f(\"abc\"); }",
+            "interface HasAt { readonly at: (i: number) => string | undefined }\nfunction f(h: HasAt): number { return typeof h[\"at\"] === \"function\" ? 1 : 0; }\nfunction main(): number { return f(\"abc\"); }",
             "the method `h[\"at\"]` read as a value",
         ),
         (
-            "function f(h: { toFixed: (d: number) => string } & { k?: number }): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
+            "function f(h: { readonly toFixed: (d: number) => string } & { k?: number }): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
             "the method `h.toFixed` read as a value",
         ),
     ] {

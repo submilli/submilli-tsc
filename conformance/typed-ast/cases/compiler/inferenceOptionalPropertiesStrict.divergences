@@ -1,9 +1,11 @@
-types: 0 of 53 tsc entries compared, 0 differ
+types: 2 of 53 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 3: ours: `declare` is not allowed in a script (tsc accepts)
 line 4: ours: `declare` is not allowed in a script (tsc accepts)
+line 6: ours: Argument of type '{ a?: string | undefined; b?: number | undefined; }' is not assignable to parameter of type '{ [key: string]: string | number; }'. (tsc accepts)
+line 7: ours: Argument of type '{ a?: string | undefined; b?: number | undefined; }' is not assignable to parameter of type '{ [key: string]: string | number; }'. (tsc accepts)
 line 9: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 12: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

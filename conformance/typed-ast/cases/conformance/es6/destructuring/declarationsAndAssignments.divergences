@@ -1,4 +1,4 @@
-types: 48 of 538 tsc entries compared, 18 differ
+types: 46 of 538 tsc entries compared, 18 differ
 
 line 144: a
   tsc:  any
@@ -128,6 +128,7 @@ line 113: ours: 'var' declarations are excluded from this language profile. (tsc
 line 114: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 115: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 120: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 129: ours: Argument of type '{ a: string; b: number; c: boolean; }' is not assignable to parameter of type '{ a?: string | undefined; b?: number | undefined; c?: boolean | undefined; }'. (tsc accepts)
 line 132: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 133: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 134: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

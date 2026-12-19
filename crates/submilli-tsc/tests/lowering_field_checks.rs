@@ -64,10 +64,13 @@ fn check_of<'t>(
 }
 
 /// The check of `N.v` of a class `N` that redeclares `v: <narrow>` over a
-/// base `B`'s `v: <wide>`, written through the base.
+/// base `B`'s `v: <wide>`, written through the base. (The value `N`
+/// passes to `B`'s constructor is cast to the base's type: an array of the
+/// narrower type held at the wider one is row `array-invariance`'s error,
+/// O-20, PRF-020.)
 fn narrowing_of(wide: &str, narrow: &str, extra: &str) -> Option<FieldNarrowingCheck> {
     let source = format!(
-        "{extra}\nclass B {{\n  v: {wide};\n  constructor(v: {wide}) {{\n    this.v = v;\n  }}\n}}\nclass N extends B {{\n  v: {narrow};\n  constructor(v: {narrow}) {{\n    super(v);\n    this.v = v;\n  }}\n}}\nfunction make(v: {narrow}): number {{\n  const n = new N(v);\n  return n.v === undefined ? 0 : 1;\n}}\nfunction main(): number {{\n  return make === undefined ? 0 : 1;\n}}\n"
+        "{extra}\nclass B {{\n  v: {wide};\n  constructor(v: {wide}) {{\n    this.v = v;\n  }}\n}}\nclass N extends B {{\n  v: {narrow};\n  constructor(v: {narrow}) {{\n    super(v as {wide});\n    this.v = v;\n  }}\n}}\nfunction make(v: {narrow}): number {{\n  const n = new N(v);\n  return n.v === undefined ? 0 : 1;\n}}\nfunction main(): number {{\n  return make === undefined ? 0 : 1;\n}}\n"
     );
     check_of(&lowered(&source), "N", "v").cloned()
 }
@@ -903,22 +906,30 @@ fn an_accessor_s_property_takes_no_check() {
     // is no storage: a write through the declaration above calls its
     // setter, and the back end has no slot to guard (a guard of one is its
     // internal failure). A concrete accessor that implements an abstract
-    // property at a narrower type:
-    let typed_ast = lowered(
+    // property at a narrower type, and one that implements an abstract
+    // accessor (INT-071, D-736): row `writable-member-invariance`'s error
+    // (O-21, PRF-020, D-933: O-163 checks a field, no accessor), and no
+    // guard in the tree lowered with it (INT-026).
+    for source in [
         "abstract class A {\n  abstract v: string | number;\n  put(): void {\n    this.v = 5;\n  }\n}\nclass B extends A {\n  calls: number = 0;\n  get v(): string {\n    return \"g\";\n  }\n  set v(x: string) {\n    this.calls += 1;\n  }\n}\nfunction main(): number {\n  const b = new B();\n  b.put();\n  return b.calls;\n}\n",
-    );
-    assert_eq!(guards_of(&typed_ast, "B"), []);
-    // One that implements an abstract accessor (INT-071, D-736):
-    let typed_ast = lowered(
         "abstract class A {\n  abstract get v(): string | number;\n  abstract set v(x: string | number);\n  put(): void {\n    this.v = 5;\n  }\n}\nclass B extends A {\n  calls: number = 0;\n  get v(): string {\n    return \"g\";\n  }\n  set v(x: string) {\n    this.calls += 1;\n  }\n}\nfunction main(): number {\n  const b = new B();\n  b.put();\n  return b.calls;\n}\n",
-    );
-    assert_eq!(guards_of(&typed_ast, "B"), []);
-    // An abstract accessor that a class in the middle declares again at
-    // a narrower type: the field below is the storage, checked once,
+    ] {
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["Class 'B' incorrectly extends base class 'A'."],
+            "{source}"
+        );
+        assert_eq!(guards_of(&typed_ast, "B"), []);
+    }
+    // An abstract accessor that a class in the middle declares again (at
+    // its type: at a narrower one it is row `writable-member-invariance`'s
+    // error, O-21, PRF-020): the field below is the storage, checked once,
     // against the topmost declaration; a class below it that declares
     // the field again at a narrower type has its own check too.
     let typed_ast = lowered(
-        "abstract class A {\n  abstract get v(): string | number;\n  abstract set v(x: string | number);\n}\nabstract class B extends A {\n  abstract get v(): string;\n  abstract set v(x: string);\n}\nclass N extends B {\n  v: string = \"n\";\n}\nclass M extends N {\n  v: \"m\" = \"m\";\n}\nfunction main(): number {\n  return new N().v.length + new M().v.length;\n}\n",
+        "abstract class A {\n  abstract get v(): string | number;\n  abstract set v(x: string | number);\n}\nabstract class B extends A {\n  abstract get v(): string | number;\n  abstract set v(x: string | number);\n}\nclass N extends B {\n  v: string = \"n\";\n}\nclass M extends N {\n  v: \"m\" = \"m\";\n}\nfunction main(): number {\n  return new N().v.length + new M().v.length;\n}\n",
     );
     assert_eq!(
         guards_of(&typed_ast, "N"),
@@ -1043,28 +1054,25 @@ fn an_optional_field_s_check_brings_its_shapes() {
 fn an_accessor_above_an_abstract_one_is_no_inherited_declaration_of_a_field() {
     // A concrete accessor above the abstract one is no storage of the
     // field's and no declaration the check names: the abstract accessor
-    // is the widest, whatever the concrete one takes.
+    // is the widest, whatever the concrete one takes. (The abstract
+    // accessor takes the concrete one's type: at a narrower one it is row
+    // `writable-member-invariance`'s error, O-21, PRF-020.)
     const ABOVE: &str = "class A {\n  s: number | string | boolean = 0;\n  get v(): number | string | boolean {\n    return this.s;\n  }\n  set v(x: number | string | boolean) {\n    this.s = x;\n  }\n}";
-    let check = over_accessor(
-        ABOVE,
-        "  abstract get v(): number | string;\n  abstract set v(x: number | string);",
-        "  v: number = 1;",
-        "new N()",
-    )
-    .unwrap();
+    const WIDE: &str = "  abstract get v(): number | string | boolean;\n  abstract set v(x: number | string | boolean);";
+    let check = over_accessor(ABOVE, WIDE, "  v: number = 1;", "new N()").unwrap();
     assert!(
         check
             .message
-            .contains("narrows the inherited `B.v: string | number`"),
+            .contains("narrows the inherited `B.v: string | number | boolean`"),
         "{}",
         check.message
     );
     assert_eq!(
         over_accessor(
             ABOVE,
-            "  abstract get v(): number;\n  abstract set v(x: number);",
-            "  v: number = 1;",
-            "new N()",
+            WIDE,
+            "  v: number | string | boolean = 1;",
+            "new N()"
         ),
         None
     );

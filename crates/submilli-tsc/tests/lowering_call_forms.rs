@@ -160,8 +160,10 @@ fn a_global_scope_interface_method_or_a_generic_one_beside_others_keeps_its_refu
     // A method some interface declares generic, whose call passes its type
     // arguments, which a read by name cannot: a call of a union-typed value
     // with a generic member, refused naming row `generic-value-conversions`
-    // (O-141) and its owner (I-453).
-    let source = "interface Err<T> {\n  f<U>(a: (err: T) => U): U[];\n}\ninterface Ok<T> {\n  f(a: (err: T) => unknown): unknown[];\n}\nfunction g(e: Err<0> | Err<1> | Ok<2>): number {\n  return e.f((x) => x).length;\n}\n";
+    // (O-141) and its owner (I-453). (`Ok`'s result is a readonly array:
+    // the union of the results holds `Err`'s `U[]` at it, a mutable
+    // `unknown[]` being row `array-invariance`'s error, O-20, PRF-020.)
+    let source = "interface Err<T> {\n  f<U>(a: (err: T) => U): U[];\n}\ninterface Ok<T> {\n  f(a: (err: T) => unknown): readonly unknown[];\n}\nfunction g(e: Err<0> | Err<1> | Ok<2>): number {\n  return e.f((x) => x).length;\n}\n";
     let found = diagnostics_of(source);
     assert_eq!(
         found

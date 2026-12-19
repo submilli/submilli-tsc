@@ -17,7 +17,9 @@ function check(ok: boolean, id: number): void {
     }
   }
 }
-function ap<A extends unknown[]>(f: (...a: [string, ...A]) => number, ...a: A): number {
+// (PRF-020, D-933) a readonly bound: `A` escapes into `f`, and the tuple
+// inferred for it fails a mutable `unknown[]` bound (`array-invariance`).
+function ap<A extends readonly unknown[]>(f: (...a: [string, ...A]) => number, ...a: A): number {
   return f("t", ...a);
 }
 function main(): number {

@@ -76,7 +76,10 @@ function main(): number {
   check(new E().read() === 4 && new E().call() === "no", 3);
   const c = new C();
   check(c.read() === "none" && c.call() === "no", 4);
-  const o: { z?: number; greet?: () => string; name: string } = c;
+  // (PRF-020, D-933) a cast, not an annotation: `C` declares no `z` or
+  // `greet`, which a view with the optional members rejects
+  // (`optional-member-width`); the instance's own property is the subject.
+  const o = c as { z?: number; greet?: () => string; name: string };
   o.z = 1;
   check(c.read() === 1 && c.key() === 1, 5);
   o.greet = (): string => "own " + o.name;

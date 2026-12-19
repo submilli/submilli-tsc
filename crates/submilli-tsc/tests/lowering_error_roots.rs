@@ -747,8 +747,10 @@ fn a_circular_pattern_read_that_reaches_a_place_of_another_type_is_rejected() {
         assert!(located(&source).is_empty(), "{source}");
     }
     // Annotated, the pattern's names have their types: nothing circular.
+    // (Read-only: a mutable tuple relates `id`'s `[string]` invariantly,
+    // rows `array-invariance`, O-20, and `index-variance`, O-47, PRF-020.)
     let source = format!(
-        "{id}const [s, t = id<number>(s.length)]: [string, number?] = id([\"x\"]);\nfunction main(): void {{}}\n"
+        "{id}const [s, t = id<number>(s.length)]: readonly [string, number?] = id([\"x\"]);\nfunction main(): void {{}}\n"
     );
     assert!(located(&source).is_empty(), "{source}");
 }

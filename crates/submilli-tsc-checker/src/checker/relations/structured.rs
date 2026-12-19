@@ -23,7 +23,7 @@ fn relate_variances(
     r: &Rc<RefCell<Relater>>,
     source_type_arguments: &[TypeId],
     target_type_arguments: &[TypeId],
-    variances: &[VarianceFlags],
+    (variances, elaborates): (&[VarianceFlags], bool),
     intersection_state: IntersectionState,
     report_errors: bool,
     save_error_state: &ErrorState,
@@ -72,8 +72,17 @@ fn relate_variances(
         // reveal the reason).
         // We can switch on `reportErrors` here, since varianceCheckFailed guarantees we return `False`,
         // we can return `False` early here to skip calculating the structural error message we don't need.
+        // SUBMILLI INTERVENTION (O-21): a strict measure of the generic
+        // that a hook decided (`hook_variances`' row, `elaborates` false)
+        // elaborates its failure by the type arguments, as the pin
+        // elaborates a covariant parameter's, not structurally: each
+        // nested level would relate again structurally, exponential in
+        // the nesting, where the pin's measure (a writable member's
+        // parameter, covariant there, D-933) relates by the variances
+        // alone; Go: checker/relater.go:structuredTypeRelatedToWorker.
         if *variance_check_failed
             && !(report_errors
+                && elaborates
                 && variances
                     .iter()
                     .any(|v| (*v & VarianceFlags::VARIANCE_MASK) == VarianceFlags::INVARIANT))
@@ -134,7 +143,7 @@ impl<'a> Checker<'a> {
         // SUBMILLI INTERVENTION (D-907): a strict relater holds the pair by
         // a key of its cast orientation (`oriented_key`); Go:
         // checker/relater.go:recursiveTypeRelatedTo.
-        let id = self.oriented_key(strictness, id);
+        let id = self.oriented_key(strictness, id, source);
         // SUBMILLI INTERVENTION (D-906): a strict check's relater reads its
         // own cache (`profile::relations`); Go: checker/relater.go:recursiveTypeRelatedTo.
         let entry = self.relater_relation(kind, strictness).borrow().get(id);
@@ -201,7 +210,8 @@ impl<'a> Checker<'a> {
             );
             // SUBMILLI INTERVENTION (D-907): as `id`; Go:
             // checker/relater.go:recursiveTypeRelatedTo.
-            let broadest_equivalent_id = self.oriented_key(strictness, broadest_equivalent_id);
+            let broadest_equivalent_id =
+                self.oriented_key(strictness, broadest_equivalent_id, source);
             if r.borrow().maybe_keys_contain(&broadest_equivalent_id) {
                 return Ternary::MAYBE;
             }
@@ -782,7 +792,7 @@ impl<'a> Checker<'a> {
                         r,
                         &source_types,
                         &target_types,
-                        &variances,
+                        (&variances, strict_row.is_none()),
                         intersection_state,
                         report_errors,
                         &save_error_state,
@@ -1632,7 +1642,12 @@ impl<'a> Checker<'a> {
             {
                 // When strictNullChecks is disabled, the element type of the empty array literal is undefinedWideningType,
                 // and an empty array literal wouldn't be assignable to a `never[]` without this check.
-                if self.is_empty_array_literal_type(source) {
+                // SUBMILLI INTERVENTION (O-20): in the strict check's run of a
+                // value an assignment's value is part of (I-766, D-933), the
+                // empty array literal is held at another place too, and
+                // relates by its element type (`hook_aliased_empty_array`);
+                // Go: checker/relater.go:structuredTypeRelatedToWorker.
+                if self.is_empty_array_literal_type(source) && !self.hook_aliased_empty_array(r) {
                     return Ternary::TRUE;
                 }
                 // We have type references to the same generic type, and the type references are not marker
@@ -1667,7 +1682,7 @@ impl<'a> Checker<'a> {
                         r,
                         &source_type_arguments,
                         &target_type_arguments,
-                        &variances,
+                        (&variances, strict_row.is_none()),
                         intersection_state,
                         report_errors,
                         &save_error_state,
@@ -1678,8 +1693,21 @@ impl<'a> Checker<'a> {
                     if ok {
                         if variance_result == Ternary::FALSE {
                             self.note_variances_failed(strict_row, source, target, report_errors);
+                            return variance_result;
                         }
-                        return variance_result;
+                        // SUBMILLI INTERVENTION (O-20): the strict check's
+                        // assignability relates a mutable array's, or a
+                        // prelude container's, type arguments back too
+                        // (`hook_container_invariance`, D-933); Go:
+                        // checker/relater.go:structuredTypeRelatedToWorker.
+                        return self.hook_container_invariance(
+                            r,
+                            (source, target),
+                            source_target,
+                            variance_result,
+                            report_errors,
+                            intersection_state,
+                        );
                     }
                 }
             } else if self.is_array_type(target)
@@ -1696,7 +1724,18 @@ impl<'a> Checker<'a> {
                     let any_type = self.any_type;
                     let s = self.get_index_type_of_type_ex(source, number_type, any_type);
                     let t = self.get_index_type_of_type_ex(target, number_type, any_type);
-                    return self.is_related_to(r, s, t, RecursionFlags::BOTH, report_errors);
+                    let related = self.is_related_to(r, s, t, RecursionFlags::BOTH, report_errors);
+                    // SUBMILLI INTERVENTION (O-20): the strict check's
+                    // assignability relates a mutable array's element type
+                    // back to the tuples' (`hook_array_of_tuples_invariance`,
+                    // D-933); Go: checker/relater.go:structuredTypeRelatedToWorker.
+                    return self.hook_array_of_tuples_invariance(
+                        r,
+                        (source, target),
+                        (s, t),
+                        related,
+                        report_errors,
+                    );
                 }
                 // By flags alone, we know that the `target` is a readonly array while the source is a normal array or tuple
                 // or `target` is an array and source is a tuple - in both cases the types cannot be identical, by construction
@@ -1736,6 +1775,34 @@ impl<'a> Checker<'a> {
             // `hook_nominal_relation` turns the structural comparison false
             // (`profile::relations`, D-924); Go:
             // checker/relater.go:structuredTypeRelatedToWorker.
+            // SUBMILLI INTERVENTION (I-788): a relation the strict check
+            // relates back (`relate_back`, D-933) compares no members the
+            // pin's relation has not resolved, outside a deferred site's
+            // check: its run is undecided (`hook_unresolved_members`); Go:
+            // checker/relater.go:structuredTypeRelatedToWorker.
+            if source_flags.intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION)
+                && target_flags.intersects(TypeFlags::OBJECT)
+                && self.hook_unresolved_members(
+                    r.try_borrow()
+                        .map_or(Strictness::Pin, |relater| relater.strictness),
+                    source,
+                    target,
+                )
+            {
+                return Ternary::FALSE;
+            }
+            // SUBMILLI INTERVENTION (O-20): the strict check's assignability
+            // relates a prelude container to its readonly view by their
+            // type arguments, covariantly (`hook_readonly_container_view`,
+            // D-933); Go: checker/relater.go:structuredTypeRelatedToWorker.
+            if let Some(related) = self.hook_readonly_container_view(
+                r,
+                (source, target),
+                report_errors,
+                intersection_state,
+            ) {
+                return related;
+            }
             if source_flags.intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION)
                 && target_flags.intersects(TypeFlags::OBJECT)
                 && !self.hook_nominal_relation(r, source, target, report_errors)

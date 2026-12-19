@@ -23,6 +23,7 @@ const CALLBACK_RETURN_VARIANCE: &str = "callback-return-variance";
 const REST_AND_OVERRIDES: &str = "rest-and-overrides";
 const CAST_CALL_MISSING_ARGUMENT: &str = "cast-call-missing-argument";
 const NOMINAL_ENUMS: &str = "nominal-enums";
+const ARRAY_INVARIANCE: &str = "array-invariance";
 
 const ANIMALS: &str = "interface Animal {\n  name: string;\n}\ninterface Dog extends Animal {\n  bark(): string;\n}\n";
 
@@ -177,9 +178,11 @@ fn a_generic_type_the_program_declares_is_related_by_its_members() {
     // The pin relates `Box<Dog>` to `Box<Animal>` by `Box`'s variances,
     // which it measured with the method's parameter both ways: the strict
     // check relates the members, a class's, an interface's and an alias's.
+    // (`Box`'s field is a read-only array: a mutable one is invariant,
+    // O-20, PRF-020, D-933.)
     for (declaration, ty) in [
         (
-            "class Box<T> {\n  items: T[] = [];\n  put(x: T): void {\n    this.items.push(x);\n  }\n}\n",
+            "class Box<T> {\n  readonly items: readonly T[] = [];\n  put(x: T): void {\n    console.log(this.items.length, x);\n  }\n}\n",
             "Box",
         ),
         ("interface Sink<T> {\n  put(x: T): void;\n}\n", "Sink"),
@@ -204,11 +207,18 @@ fn a_generic_type_the_program_declares_is_related_by_its_members() {
 
 #[test]
 fn a_method_the_global_scope_declares_keeps_typescripts_comparison() {
-    // The prelude's containers keep the pin's variances and its methods'
-    // parameters both ways (row `array-invariance`, O-20, PRF-020).
+    // The prelude's read-only containers keep the pin's variances and
+    // their methods' parameters both ways (`ReadonlySet`'s `has(value:
+    // T)`); its mutable ones relate their elements invariantly, row
+    // `array-invariance` (O-20, PRF-020, D-933), not this row.
     accepted(&format!(
-        "{ANIMALS}export function f(a: Dog[]): Animal[] {{\n  return a;\n}}\nexport function g(m: Map<string, Dog>): Map<string, Animal> {{\n  return m;\n}}\nexport function h(s: Set<Dog>): Set<Animal> {{\n  return s;\n}}\n"
+        "{ANIMALS}export function f(a: readonly Dog[]): readonly Animal[] {{\n  return a;\n}}\nexport function g(m: ReadonlyMap<string, Dog>): ReadonlyMap<string, Animal> {{\n  return m;\n}}\nexport function h(s: ReadonlySet<Dog>): ReadonlySet<Animal> {{\n  return s;\n}}\n"
     ));
+    let program = format!(
+        "{ANIMALS}export function f(a: Dog[]): Animal[] {{\n  return a;\n}}\nexport function g(m: Map<string, Dog>): Map<string, Animal> {{\n  return m;\n}}\nexport function h(s: Set<Dog>): Set<Animal> {{\n  return s;\n}}\n"
+    );
+    let at = error("TS2322", "return", ARRAY_INVARIANCE);
+    assert_eq!(sites(&program).0, [at.clone(), at.clone(), at], "{program}");
 }
 
 // ---------------------------------------------------------------------
@@ -412,9 +422,11 @@ fn found_at(program: &str) -> &str {
 #[test]
 fn a_function_of_a_rest_parameter_of_the_same_arity_is_accepted() {
     // As many declared parameters, the last a rest, of whatever type: an
-    // array's, a tuple's, a type parameter's instance.
+    // array's, a tuple's, a type parameter's instance. (`B`'s constraint
+    // is a read-only array: `number[]` at `unknown[]` is invariant, O-20,
+    // PRF-020, D-933.)
     accepted(
-        "const r = (x: number, ...xs: number[]): number => x + xs.length;\nexport const h: (x: number, ...ys: number[]) => number = r;\nconst s = (...xs: number[]): number => xs.length;\nexport const fixed: (x: number) => number = s;\nexport const plain: (x: number) => number = (x: number): number => x;\nconst q = (...args: [number, number]): number => args[0];\nexport const w: (...xs: number[]) => number = q;\nexport const t: (...args: [number, number]) => number = s;\nfunction outer<B extends unknown[]>(g: (s: string, ...xs: B) => number, s: string, ...args: B): number {\n  return g(s, ...args);\n}\nexport const o = outer((s: string, ...xs: number[]): number => xs.length, \"a\", 1, 2);\nexport const n = outer<number[]>((s: string, ...xs: number[]): number => xs.length, \"a\", 1);\n",
+        "const r = (x: number, ...xs: number[]): number => x + xs.length;\nexport const h: (x: number, ...ys: number[]) => number = r;\nconst s = (...xs: number[]): number => xs.length;\nexport const fixed: (x: number) => number = s;\nexport const plain: (x: number) => number = (x: number): number => x;\nconst q = (...args: [number, number]): number => args[0];\nexport const w: (...xs: number[]) => number = q;\nexport const t: (...args: [number, number]) => number = s;\nfunction outer<B extends readonly unknown[]>(g: (s: string, ...xs: B) => number, s: string, ...args: B): number {\n  return g(s, ...args);\n}\nexport const o = outer((s: string, ...xs: number[]): number => xs.length, \"a\", 1, 2);\nexport const n = outer<number[]>((s: string, ...xs: number[]): number => xs.length, \"a\", 1);\n",
     );
 }
 
@@ -482,8 +494,9 @@ fn an_override_of_fewer_parameters_is_rejected() {
         ]
     );
     // An implementation of overloads is the method; a static over a base's
-    // static field of a function's type.
-    let source = "class B {\n  m(x: number, y: number): number {\n    return x + y;\n  }\n  static f: (x: number, y: number) => number = (x: number, y: number): number => x;\n}\nclass D extends B {\n  override m(x: number): number;\n  override m(x: number, y?: number): number;\n  override m(x: number): number {\n    return x;\n  }\n  static override f(x: number): number {\n    return x;\n  }\n}\n";
+    // static field of a function's type (`readonly`: a writable one is
+    // invariant, O-21, PRF-020, D-933).
+    let source = "class B {\n  m(x: number, y: number): number {\n    return x + y;\n  }\n  static readonly f: (x: number, y: number) => number = (x: number, y: number): number => x;\n}\nclass D extends B {\n  override m(x: number): number;\n  override m(x: number, y?: number): number;\n  override m(x: number): number {\n    return x;\n  }\n  static override f(x: number): number {\n    return x;\n  }\n}\n";
     let found: Vec<Seen> = sites(source)
         .0
         .into_iter()
@@ -526,7 +539,9 @@ fn an_override_that_declares_every_parameter_is_accepted() {
     accepted(
         "class B {\n  m(x: number, y: number): number {\n    return x + y;\n  }\n  n(x: number): number {\n    return x;\n  }\n  p(x: number, y: number): number {\n    return x;\n  }\n  #h(x: number): number {\n    return x;\n  }\n}\ninterface B {\n  g(x: number, y: number): number;\n}\nclass D extends B {\n  override m(a: number, b: number): number {\n    return a;\n  }\n  override n(x: number, y?: number): number {\n    return x;\n  }\n  override p(...xs: number[]): number {\n    return xs.length;\n  }\n  #h(): number {\n    return 1;\n  }\n  g(): number {\n    return 1;\n  }\n  own(): number {\n    return 2;\n  }\n}\n",
     );
-    let source = "class B {\n  f: (x: number) => number = (x: number): number => x;\n}\nclass D extends B {\n  f(): number {\n    return 1;\n  }\n}\n";
+    // (`f` is `readonly`: a writable one is invariant, O-21, PRF-020,
+    // D-933.)
+    let source = "class B {\n  readonly f: (x: number) => number = (x: number): number => x;\n}\nclass D extends B {\n  f(): number {\n    return 1;\n  }\n}\n";
     let (ours, pin) = both(source);
     assert_eq!(seen(source, &ours), seen(source, &pin), "{source}");
     assert!(ours.iter().all(|d| d.rule.is_none()), "{ours:#?}");
@@ -668,7 +683,8 @@ fn a_cast_of_a_rest_constrained_by_a_tuple_counts_its_elements() {
 // ---------------------------------------------------------------------
 
 /// `Box<Box<…<Dog>>>` at `Box<Box<…<Animal>>>`, `levels` deep, of a
-/// `Box` whose `put` is `member`.
+/// `Box` whose `put` is `member`. (Its field is a read-only array: a
+/// mutable one is invariant, O-20, PRF-020, D-933.)
 fn nested_boxes(levels: usize, member: &str) -> String {
     let nest = |inner: &str| {
         let mut ty = inner.to_string();
@@ -678,7 +694,7 @@ fn nested_boxes(levels: usize, member: &str) -> String {
         ty
     };
     format!(
-        "{ANIMALS}class Box<T> {{\n  items: T[] = [];\n  {member}\n}}\nexport function f(b: {}): {} {{\n  return b;\n}}\n",
+        "{ANIMALS}class Box<T> {{\n  readonly items: readonly T[] = [];\n  {member}\n}}\nexport function f(b: {}): {} {{\n  return b;\n}}\n",
         nest("Dog"),
         nest("Animal")
     )
@@ -692,7 +708,10 @@ fn nested_generic_types_the_program_declares_cost_what_the_pins_invariant_ones_c
     // invariant (a field of a function's type), whose cost grows with the
     // levels until the pin's limit of its complexity (TS2859).
     let levels = 14;
-    let method = nested_boxes(levels, "put(x: T): void {\n    this.items.push(x);\n  }");
+    let method = nested_boxes(
+        levels,
+        "put(x: T): void {\n    console.log(this.items.length, x);\n  }",
+    );
     let ((ours, ours_time), (pin, _)) = timed(&method);
     assert_eq!(seen(&method, &pin), []);
     assert_eq!(
@@ -704,7 +723,7 @@ fn nested_generic_types_the_program_declares_cost_what_the_pins_invariant_ones_c
     );
     let field = nested_boxes(
         levels,
-        "put: (x: T) => void = (x: T): void => {\n    this.items.push(x);\n  };",
+        "put: (x: T) => void = (x: T): void => {\n    console.log(this.items.length, x);\n  };",
     );
     let (_, (pin, pin_time)) = timed(&field);
     assert_eq!(seen(&field, &pin).len(), 1, "{field}");
@@ -800,8 +819,8 @@ fn a_function_the_program_writes_at_a_method_type_the_prelude_declares_is_the_ro
     );
     // A method the program writes, overriding or implementing one the
     // prelude declares, is the row's too; the prelude's own methods, one
-    // at another (`Map<string, Dog>` at `Map<string, Animal>`), keep
-    // TypeScript's comparison (row `array-invariance`, PRF-020).
+    // at another (`Map<string, Dog>` at `Map<string, Animal>`), are not
+    // (that is row `array-invariance`'s, O-20, PRF-020, D-933).
     let program = format!(
         "{ANIMALS}export class M extends Map<string, Animal> {{\n  set(k: string, v: Dog): this {{\n    super.set(k, v);\n    return this;\n  }}\n}}\nexport class S extends Set<Animal> {{\n  add(v: Dog): this {{\n    super.add(v);\n    return this;\n  }}\n}}\nexport function g(m: M): Map<string, Animal> {{\n  return m;\n}}\n"
     );
@@ -814,9 +833,14 @@ fn a_function_the_program_writes_at_a_method_type_the_prelude_declares_is_the_ro
         ],
         "{program}"
     );
-    accepted(&format!(
+    let program = format!(
         "{ANIMALS}export class M extends Map<string, Animal> {{\n  set(k: string, v: Animal): this {{\n    super.set(k, v);\n    return this;\n  }}\n}}\nexport function g(m: M): Map<string, Animal> {{\n  return m;\n}}\nexport function h(m: Map<string, Dog>): Map<string, Animal> {{\n  return m;\n}}\n"
-    ));
+    );
+    assert_eq!(
+        sites(&program).0,
+        [error("TS2322", "return", ARRAY_INVARIANCE)],
+        "{program}"
+    );
     let program = "interface MyMap {\n  get(k: string): number;\n}\nexport const g: MyMap[\"get\"] = (k: \"a\") => 1;\n";
     assert_eq!(
         sites(program).0,
@@ -831,11 +855,18 @@ fn a_function_the_program_writes_at_a_method_type_the_prelude_declares_is_the_ro
         [error("TS2322", "xs.push", REST_AND_OVERRIDES)],
         "{program}"
     );
-    // Read-only arrays and tuples keep TypeScript's covariance (row
-    // `array-invariance`, PRF-020).
+    // Read-only arrays and tuples keep TypeScript's covariance; a mutable
+    // tuple relates its elements invariantly (row `array-invariance`,
+    // O-20, PRF-020, D-933).
     accepted(&format!(
-        "{ANIMALS}export function r(v: readonly Dog[]): readonly Animal[] {{\n  return v;\n}}\nexport function t(v: [Dog]): [Animal] {{\n  return v;\n}}\n"
+        "{ANIMALS}export function r(v: readonly Dog[]): readonly Animal[] {{\n  return v;\n}}\nexport function t(v: readonly [Dog]): readonly [Animal] {{\n  return v;\n}}\n"
     ));
+    let program = format!("{ANIMALS}export function t(v: [Dog]): [Animal] {{\n  return v;\n}}\n");
+    assert_eq!(
+        sites(&program).0,
+        [error("TS2322", "return", ARRAY_INVARIANCE)],
+        "{program}"
+    );
 }
 
 #[test]
@@ -867,9 +898,10 @@ fn a_generic_whose_strict_variances_are_unreliable_or_circular_is_related_by_its
         "{ANIMALS}interface L<T> {{\n  next: L<T[]> | null;\n  get(): T;\n}}\nexport function a(b: L<Dog>): L<Animal> {{\n  return b;\n}}\n"
     ));
     // A parameter no member reads is independent; a mapped alias's
-    // variances are unmeasurable, so it relates by its members.
+    // variances are unmeasurable, so it relates by its members (`readonly`
+    // ones: a writable one is invariant, O-21, PRF-020, D-933).
     accepted(&format!(
-        "{ANIMALS}interface Ind<T> {{\n  x: number;\n}}\nexport function b(v: Ind<string>): Ind<number> {{\n  return v;\n}}\ntype Mp<T> = {{ [K in keyof T]: T[K] }};\nexport function d(v: Mp<{{ a: Dog }}>): Mp<{{ a: Animal }}> {{\n  return v;\n}}\n"
+        "{ANIMALS}interface Ind<T> {{\n  x: number;\n}}\nexport function b(v: Ind<string>): Ind<number> {{\n  return v;\n}}\ntype Mp<T> = {{ readonly [K in keyof T]: T[K] }};\nexport function d(v: Mp<{{ a: Dog }}>): Mp<{{ a: Animal }}> {{\n  return v;\n}}\n"
     ));
     // A union alias holding a method.
     let program = format!(

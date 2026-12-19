@@ -14140,6 +14140,13 @@ said:
 - Row `array-invariance` (O-20) makes mutable arrays invariant.
 - Owner: PRF-020 (row `array-invariance`).
 
+- Fixed by PRF-020 (2026-12-18, D-933): a site whose value is an
+  assignment's relates the assignment's target type to its own, and any
+  other value an assignment's value is part of relates with no literal
+  exempt; the program is TS2322 naming `array-invariance` at `b`
+  (`member_variance_hooks.rs`,
+  `an_empty_array_an_assignment_also_holds_is_related_by_its_elements`).
+
 ## I-767 — An `unknown[]` fallback array joined with another array's type absorbs it
 
 - Program (found by PRF-015's behavior fix check, round 11, 2026-12-15),
@@ -14165,6 +14172,11 @@ said:
   Row `no-evolving-any`'s fallback is the operator's (O-05, O-177); its
   over-approximation states the hole.
 - Owner: PRF-020 (row `array-invariance`), with I-766.
+
+- Fixed by PRF-020 (2026-12-18, D-933): the conditional's absorbed
+  `boolean[]` (PRF-019's absorbed site) is TS2322 naming
+  `array-invariance` (`member_variance_hooks.rs`,
+  `a_joined_array_is_related_where_the_join_absorbs_it`).
 
 ## I-768 — Row `any-ban`'s finding beside, or in place of, another diagnostic
 
@@ -14695,6 +14707,14 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   hook over unresolved members is decided there for O-26 and them. Pick
   up with PRF-020.
 
+- Decided by PRF-020 (2026-12-18, D-933): O-26's emptiness over a
+  source whose members are unresolved, and a relation a hook relates
+  back over unresolved members, outside a deferred site's check, are
+  undecided whether or not a resolution is in progress, and checked
+  again as the file's check ends. The program has the pin's four errors
+  and no TS2310 (`member_variance_hooks.rs`,
+  `a_class_whose_members_no_resolution_reached_has_the_pin_s_errors`).
+
 ## I-789 — A cast's strict check assumes a pair related across cast orientations
 
 - Program (PRF-004's round-10 rust review, 2026-12-16):
@@ -14859,3 +14879,297 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: keep a reduction's members of one key in a chain of their own,
   passed whole, or cut a passed member once its key's own check met it.
 - Owner: HRD-002 (budgets and adversarial closure). Pick up there.
+
+## I-797 — A fresh literal with a spread holds members its type does not list
+
+- Program (PRF-020, 2026-12-18): `const wide = { x: 1, y: 5 }; const c:
+  { x: number } = wide; const o: { x: number; y?: string } = { ...c };`
+  in `submilli` mode.
+- TypeScript: accepts it; `o.y` is `string | undefined`. JavaScript:
+  `typeof o.y` is `"number"`.
+- Ours: accepted too. Row `optional-member-width` (O-33) exempts a fresh
+  literal (as the row words it), and a spread copies every member the
+  value holds at run time, not only those its type lists.
+- Proposed row `optional-width-of-spread-literals` (`docs/divergences.md`
+  §6, D-933): no exemption for a fresh literal with a spread. The
+  operator's to decide; TypeScript's behavior holds until then.
+- Owner: PRF-020 recorded it; the row's owner builds it once approved
+  (a hook condition in `hook_optional_member_width`).
+
+## I-798 — A prelude interface keeps TypeScript's variances in the member hooks' runs
+
+- Program (PRF-020's guard audit, 2026-12-18): `const r:
+  IteratorYieldResult<Dog> = { done: false, value: new Dog() }; const it:
+  Iterator<Dog> = { next: () => r }; const ia: Iterator<Animal> = it;`
+  then `step.value = new Animal()` through `ia.next()`, in `submilli` mode.
+- TypeScript: accepts it. JavaScript: `r.value.bark()` then throws a
+  `TypeError` (an `Animal` has no `bark`).
+- Ours: accepted too. D-933 keeps the pin's measured variances for a
+  generic interface the prelude declares (`Iterator<T>` is covariant),
+  so `IteratorYieldResult<T>`'s writable `value` is not related back
+  through it; `IteratorYieldResult<Dog>` at `IteratorYieldResult<Animal>`
+  itself is rejected.
+- Proposed row `prelude-interface-variances` (`docs/divergences.md` §6,
+  D-933 (8)): relate a prelude interface's references structurally in the
+  member hooks' runs. The operator's to decide; TypeScript's behavior
+  holds until then.
+- Owner: PRF-020 recorded it; the row's owner builds it once approved
+  (`hook_variances`'s prelude branch).
+
+## I-799 — A function expression inside an object literal is not held at the site
+
+- Program (PRF-020, 2026-12-18): `function field<F extends (x: number) =>
+  number>(o: { m: F & { tag?: 1 } }): number` called as `field({ m: (x:
+  number): number => x * 2 })`, in `submilli` mode.
+- TypeScript: accepts it. Ours: row `optional-member-width` (O-33):
+  the arrow's type lacks `tag`. The arrow written as the site's value
+  itself is held there (D-933 (8)); one written as a property of a fresh
+  literal is related by its type alone, which a variable may hold too.
+  Sound, but stricter than it needs to be (a literal's property written
+  there is held by the literal alone).
+- Fix: hold a member's function expression where the member's source is
+  a held fresh literal whose property's initializer it is
+  (`enter_member_hooks`).
+- Owner: PRF-021 (the next profile row of the strict check); pick up
+  when a program of an LLM user meets it.
+
+## I-800 — An assigned value's pair names the assignment's target type as the source
+
+- Program (PRF-020's guard audit, 2026-12-18): `let a: unknown[] = [];
+  function f(xs: number[]): void {} f((a = []));` in `submilli` mode.
+- Ours: `Argument of type 'number[]' is not assignable to parameter of
+  type 'unknown[]'` (row `array-invariance`): `decided_hold` relates the
+  pair the pin relates (the parameter's type at the assigned type), and
+  the message names that pair, which reads backwards at the argument.
+- A second form (PRF-020's review round 6, 2026-12-19): `function f(s:
+  { p: number | string }): void { let v: unknown; v = (s = { p: 1 });
+  const w: { p: number } = (s = { p: 1 }); }`. Each error is placed at
+  `v` and at `w` (right: the value's own type is held at the assignment's
+  target, D-933 (13)) but reads `Type '{ p: number; }' is not assignable
+  to type '{ p: string | number; }'`, `s`'s type and not the site's, and
+  the first carries the hint `help: extra: \`p\``, which is wrong (`p`
+  is no extra member).
+- Fix: a head message of the assigned place (`Type of the assigned value
+  ...`) or a note naming the assignment's target; the member hints
+  computed for the pair the message names.
+- Owner: DIA-004 (profile repair hints: the strict check's rows say what
+  to write instead); pick up there.
+
+## I-801 — Upstream note: the runtime's declarations type read-only inputs as mutable arrays
+
+- Program (PRF-020, 2026-12-18, upstream's own fixture
+  `packages/upstream/imports/llm_package_typed_caller_generic`):
+  `function each<T>(model: string, tickets: string[]) { return
+  llm.batch<T>(model, tickets); }`, in `submilli` mode.
+- TypeScript: accepts it. Ours since PRF-020: row `array-invariance`
+  (O-20): `Argument of type 'string[]' is not assignable to parameter of
+  type '(string | Prompt)[]'`, as `submilli:llm`'s declaration types
+  `batch`'s and `texts`' `prompts` as a mutable `(string | Prompt)[]`. The
+  host reads the array and writes nothing into it, so a read-only array
+  type (`Type::Readonly`, which the contract has) states it, and every
+  caller's `string[]` relates.
+- Proposed fix (a declaration change upstream): declare each array the
+  host only reads as `readonly T[]` (`submilli:llm`'s `batch` and
+  `texts`, and any other host parameter of an array of a union or of a
+  wider element than callers hold).
+- Upstream issue: to file (the Submilli team's `interpreter` project).
+- The curated packages (`rules/curated-outcomes.tsv`) meet the rows too,
+  in programs of their own: an options object built in a variable and
+  passed at a type of more optional members (`optional-member-width`,
+  O-33: `browserbase-stagehand`'s `exchange(..., options)`, the Slack
+  packages' `HistoryRequest` at `PageRequest`), a `Record<string,
+  unknown>` parameter given a typed object (`index-variance`, O-47:
+  `salesforce`), a host class at a type of a writable member (`URL` in
+  `google-docs`). Each is the row's rejection as the operator approved
+  it; recorded so the rows' cost to LLM-written code is visible.
+- Owner: PRF-020 recorded it; the upstream filing routine files it.
+
+## I-802 — Upstream note: a write through an object view to a getter alone writes a field
+
+- Program (PRF-020, 2026-12-18, found restating parity
+  `616_class_getter_over_a_pair.ts`): `class A { _g = 0; get g(): number {
+  return this._g; } } class R extends A { get g(): number { return 7; } }`
+  and `try { (new R() as { g: number }).g = 1; return "wrote"; } catch (e)
+  { return e instanceof TypeError ? e.message : "other"; }`.
+- JavaScript (strict, as a module): `Cannot set property g of #<R> which
+  has only a getter`.
+- The back end (at `19268bf9`): `"wrote"`: a write through the cast's
+  object type writes the field `g` on the instance, where the class's
+  getter alone is the property.
+- Proposed fix (a runtime change): a structural write of a member that an
+  instance's class declares as a getter alone throws JavaScript's
+  `TypeError`.
+- Upstream issue: to file (the Submilli team's `interpreter` project).
+  The script was restated to write through a class's pair only (row
+  `readonly-member-view` rejects the base-typed write since PRF-020), so
+  no parity script holds the program yet; its script and ledger entry
+  wait for the issue's id (D-219).
+- Owner: PRF-020 recorded it; the upstream filing routine files it.
+
+## I-803 — A corpus case the rows reject now refuses its object-literal getters
+
+- Program (PRF-020, 2026-12-18): the corpus's
+  `compiler/recursiveTypeInference.ts`,
+  `compiler/recursiveTypeInference2.ts` and (after review round 1)
+  `compiler/recursiveTypeInferenceReturnTypeConstraint.ts` (zod-like schemas: `interface
+  $ZodTypeInternals<out O, out I> { output: O; input: I }`, interfaces
+  that narrow the writable `def: unknown`, and `z.object({ name:
+  z.string(), get children() { return z.array(Node); } })`).
+- TypeScript: accepted. Ours (`submilli` mode, PRF-020): rejected by
+  `writable-member-invariance` (O-21): TS2636 at the `out` annotations of
+  writable members, TS2430 at the interfaces that narrow `def`. The pin's
+  run is unchanged.
+- The TypedAst runner counted both cases `compared` at the base (no
+  diagnostic); with the rows' errors the lowering now refuses the object
+  literals' getters (STC0025, `a GetAccessor`, EXT-001), so both count
+  `refused` (`conformance/typed-ast/counts.tsv`: compared 2495 → 2493,
+  refused 2480 → 2482, `a GetAccessor` 47 → 49).
+- Nothing is wrong in the rejection (a writable member under `out` is the
+  unsoundness O-21 closes). Whether an erroneous program should refuse a
+  getter it lowered without the error is the covering's question.
+- Owner: EXT-001 (object-literal accessors). Pick it up when that row
+  lowers them.
+
+## I-804 — The pin's expanding-type assumption hides an invariant pair 3 levels deep
+
+- Program (PRF-020's performance review, round 1, 2026-12-19):
+  `interface Box<T> { v: T } type A1 = Box<number>; type A2 = Box<A1>;
+  type A3 = Box<A2>;` and the same `B`s of `number | string`; `declare
+  const v: A3; const w: B3 = v; w.v.v.v = "s";`, in `submilli` mode.
+- TypeScript: accepts it, and accepts `{ v: T; f: (x: T) => void }` (a
+  generic the pin measures invariant) the same way: its relation assumes
+  the pair related where both sides are 3 levels deep in expanding
+  instantiations of `Box` (`isDeeplyNestedType`). The inline
+  `Box<Box<Box<number>>>` and the 2-level alias are rejected.
+- Ours: accepted too: the strict check relates by the pin's relater and
+  its heuristic. JavaScript: `v.v.v.v` then holds a `string`.
+- Proposed row `expanding-relation-assumption` (`docs/divergences.md`
+  §6): fail the assumption in the strict check. The operator's to decide;
+  TypeScript's behavior holds until then.
+- Owner: PRF-020 recorded it; the row's owner builds it once approved
+  (`recursive_type_related_to`'s deeply-nested branch, a strict hook).
+
+## I-805 — A subclass of a prelude container at its readonly view relates by its members
+
+- Programs (PRF-020's behavior review, round 1, 2026-12-19): `class MyMap
+  extends Map<string, number> {} const r: ReadonlyMap<string, number |
+  string> = new MyMap();` and `const m = new Map<string, number>(); const
+  i: Iterable<[string, number | string]> = m;`, in `submilli` mode.
+- TypeScript: accepts both. Ours: TS2322 naming `array-invariance`: the
+  subclass is no reference to `Map`, so `hook_readonly_container_view`
+  does not relate it by its type arguments and the structural comparison
+  relates the entries' tuples invariantly, which the runtime makes fresh
+  at each step; `Map<string, number>` at the view itself is accepted. The
+  `Iterable` case relates the iterator's results the same way.
+- The rejection is over-strict (no place holds the entries' tuples), not
+  unsound. Fix: relate a class whose base chain reaches a prelude
+  container, and an iterable's fresh entry tuples, as the view hook does.
+- Owner: PRF-021 (the remaining relation rows), whose member hooks over
+  the prelude's iterators it shares.
+
+## I-806 — A binding default in a contextually typed function is reported twice
+
+- Program (PRF-020's behavior review, round 2, 2026-12-19): `const nums:
+  number[] = [1]; const f: (o: { xs?: (number | string)[] }) => void =
+  ({ xs = nums }) => { xs.push("s"); };` in `submilli` mode (and the
+  function expression form `function ({ xs = nums }) { ... }`).
+- TypeScript: accepts it. Ours: two TS2322 errors naming `array-invariance`.
+  The right one is at `xs`, the binding element's site. The second, `Type
+  'number[]' is not assignable to type '(string | number)[]'`, is at the
+  arrow (or at `f`). It is PRF-019's absorbed-member report (D-929): the
+  union of the element's declared type and its initializer's type absorbs
+  `number[]`, and the declaration's site reports that member's strict
+  relation. One cause gives two diagnostics, the second at a place that
+  names neither declared type.
+- The program is rightly rejected; only the second report is wrong.
+- Fix: an absorbed member whose value is a binding element's initializer is
+  that element's site's, not reported again where the union is related.
+- Owner: DIA-004 (profile diagnostics: one cause, one diagnostic at its
+  place); pick it up there.
+
+## I-807 — A call held at the constraint's instance names neither the type argument nor the constraint
+
+- Program (PRF-020's behavior review, round 2, 2026-12-19): the corpus case
+  `typePredicateFreshLiteralWidening`, `satisfies<Item>()({ value: "1" })`,
+  in `submilli` mode.
+- Ours: TS2345 `Argument of type '{ value: "1"; }' is not assignable to
+  parameter of type '{ value: Narrow<string | null>; }'` (row
+  `writable-member-invariance`), with a reversed chain. This is D-933 (9):
+  the inferred `TNarrow` fails its constraint strictly, so the argument is
+  related at the constraint's instance. The parameter type shown is that
+  instance's, which the program never wrote. Nothing names `TNarrow`, its
+  inferred type or the constraint `Item` whose writable `value` fails.
+- Fix: a note naming the type argument, its inferred type and its
+  constraint, and a repair (`TNarrow extends Readonly<TWide>`, or a
+  `readonly` member in the constraint).
+- Owner: DIA-004 (profile repair hints); pick it up there.
+
+## I-808 — Literals at two parameters of a type argument that fails its constraint alias each other
+
+- Program (PRF-020's review round 2, 2026-12-19): `function pair<T extends
+  unknown[]>(a: T, b: T): void {} pair([1], [2]);` in `submilli` mode.
+- TypeScript: accepts it. Ours: TS2345 naming `array-invariance` at `[1]`.
+  The inferred `number[]` fails the constraint strictly, and D-933 (9)
+  aliases an argument wherever another parameter's type changes too. But
+  the other parameter keeps a view only of its own value. Here both are
+  literals that no other place holds, so the body's `unknown[]` view is
+  the only one.
+- The rejection is over-strict, not unsound.
+- Fix: alias an argument only where another parameter's value can hold
+  it at the pin's type and the caller holds that value (not a literal
+  written there), or where a callback receives it.
+- Owner: PRF-021 (the strict check's remaining relation rows).
+
+## I-809 — A literal whose element or member is an assignment is aliased as a whole
+
+- Program (PRF-020's review round 3, 2026-12-19), in `submilli` mode:
+  `let a: unknown[] = []; export const b: unknown[] = [(a = [])];` and
+  `let o: { p: number } = { p: 1 }; export const c: { q: unknown } = { q:
+  (o = { p: 2 }) };` (also `type O = { p?: O }; let o0: O, o1: O, o2: O,
+  o3: O; o0 = { p: (o1 = { p: (o2 = { p: (o3 = {}) }) }) };`, which gets
+  one `optional-member-width` error per assignment, `o3 = {}` included).
+- TypeScript: accepts them. Ours: TS2322 naming `array-invariance` at
+  `[(a = [])]`, `writable-member-invariance` at `{ q: (o = { p: 2 }) }`
+  and `optional-member-width` at each nested object.
+- Cause: D-933 (2) and (6) alias the site's whole value once its spine
+  passes through an assignment, so the outer literal is held as if
+  another name held it. A write through `b[0]` or `c.q` replaces the
+  outer literal's slot and never reaches `a` or `o`: only the assigned
+  value is held elsewhere. Every place holding `o0`'s values is typed
+  `O`.
+- The rejection is over-strict, not unsound (the fail-safe of D-339).
+  1000 nested `[b_i = …]` give one error per site, bounded by the
+  parser's depth limit.
+- Fix: alias only the part of the spine below the assignment (the
+  assigned value), keep the enclosing literal held at its site.
+- Owner: PRF-021 (the strict check's remaining relation rows).
+
+## I-810 — The lowering of a deep nest of literals takes minutes before its type nesting limit
+
+- Program (PRF-020's review round 4, 2026-12-19), in `submilli` mode
+  through `oracle::check_submilli` (the API's path, with the lowering):
+  1000 levels of `{ g: () => k, w: [0, …500 zeros], n: (… satisfies
+  object) }`, the outer one `(…) satisfies object;` (about 1 MB).
+- TypeScript: accepts it. Ours: `CompilerFailure::Limit` ("type nesting
+  exceeds the compiler limit of 512 levels"), right, but after 244 s;
+  `submilli-tsc check`, the type check alone, takes 0.7 s.
+- Cause: not traced. The time is the lowering's and the typed AST's
+  before the limit stops them, which PRF-020 does not change.
+- Fix: charge the lowering's walk of nested values to the type nesting
+  budget before the work, so a nest past the limit stops in linear time.
+- Owner: HRD-002 (budgets and adversarial closure; the lowering's work).
+
+## I-811 — An assigned literal a union absorbs is reported twice
+
+- Program (PRF-020's review round 6, 2026-12-19): `type S = { p: number;
+  e?: number }; function g(s: S, n: S | undefined): void { n ?? (s = {
+  p: 1 }); }` (`||` of the same operands too), in `submilli` mode.
+- TypeScript: accepts it. Ours: two TS2322 errors of row
+  `optional-member-width` (O-33), one at `s` (the assignment's site,
+  whose value is used on, D-933 (13)) and one at the literal (the operand
+  the union `S | { p: number }` absorbs, D-924). Both rejections are the
+  row's: the literal is held at `S` by `s` and by the expression's value.
+  They are one fault said twice.
+- Fix: where an absorbed operand is the value of an assignment whose
+  site reported the same row, keep the assignment's report alone.
+- Owner: DIA-004 (profile repair hints); pick up there.

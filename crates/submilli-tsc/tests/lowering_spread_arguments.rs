@@ -539,7 +539,7 @@ fn a_rest_parameter_of_a_type_parameters_type_holds_what_the_call_instantiates_i
     // tuple, the array of them where an array, and a spread of a value of
     // `T` where the call is in `T`'s scope (a copy, as JavaScript packs
     // it); a function type of such a rest parameter is one of `T`.
-    let source = "function f<T extends unknown[]>(...xs: T): number {\n  return xs.length;\n}\nfunction g<T extends number[]>(n: number, ...xs: T): number {\n  const h = (...ys: T): number => ys.length;\n  return h(...xs) + n;\n}\nfunction main(a: number[]): number {\n  return f(1, \"a\") + f() + f<[string]>(\"b\") + g(1, ...a) + g(2, 3, 4);\n}\n";
+    let source = "function f<T extends readonly unknown[]>(...xs: T): number {\n  return xs.length;\n}\nfunction g<T extends number[]>(n: number, ...xs: T): number {\n  const h = (...ys: T): number => ys.length;\n  return h(...xs) + n;\n}\nfunction main(a: number[]): number {\n  return f(1, \"a\") + f() + f<[string]>(\"b\") + g(1, ...a) + g(2, 3, 4);\n}\n";
     let t = lowered(source);
     let f = t
         .functions
@@ -583,8 +583,10 @@ fn a_call_through_a_function_type_of_a_rest_parameter_of_t() {
     // INT-050: a function type of such a rest parameter has it last, of
     // `T`; a call through it spreads a value of `T`; a generic function
     // value of one is called at the call's type arguments, its written
-    // arguments packed into the tuple of them.
-    let source = "function call<T extends unknown[]>(f: (...args: T) => number, ...args: T): number {\n  return f(...args);\n}\nfunction main(): number {\n  const g: <T extends unknown[]>(...a: T) => number = (...a) => a.length;\n  return call((...xs: [number]): number => xs[0], 1) + g(1, \"x\");\n}\n";
+    // arguments packed into the tuple of them. (`call`'s bound is
+    // readonly: the packed `[number]` at a mutable `unknown[]` is O-20's,
+    // as `f` is given it, PRF-020, D-933 (10).)
+    let source = "function call<T extends readonly unknown[]>(f: (...args: T) => number, ...args: T): number {\n  return f(...args);\n}\nfunction main(): number {\n  const g: <T extends unknown[]>(...a: T) => number = (...a) => a.length;\n  return call((...xs: [number]): number => xs[0], 1) + g(1, \"x\");\n}\n";
     let t = lowered(source);
     let call = t
         .functions
@@ -950,7 +952,7 @@ fn a_generic_function_packed_into_a_rest_whose_bound_holds_a_function_is_refused
             "first(load)",
         ),
         (
-            "function first<T extends P[]>(...a: T): number {\n  return a.length;\n}\n",
+            "function first<T extends readonly P[]>(...a: T): number {\n  return a.length;\n}\n",
             "first<[typeof load]>(load)",
         ),
     ] {

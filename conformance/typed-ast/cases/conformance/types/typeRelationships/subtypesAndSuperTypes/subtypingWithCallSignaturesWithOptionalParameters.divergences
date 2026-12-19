@@ -1,1 +1,7 @@
 types: 0 of 47 tsc entries compared, 0 differ
+
+errors:
+line 37: ours: Interface 'I7' incorrectly extends interface 'Base'. (tsc accepts)
+line 41: ours: Interface 'I8' incorrectly extends interface 'Base'. (tsc accepts)
+line 54: ours: Interface 'I11' incorrectly extends interface 'Base'. (tsc accepts)
+line 58: ours: Interface 'I12' incorrectly extends interface 'Base'. (tsc accepts)

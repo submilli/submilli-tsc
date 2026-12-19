@@ -324,3 +324,4 @@ errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 131: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 182: ours: `declare` is not allowed in a script (tsc accepts)
+line 186: ours: Argument of type '{ val: number; bar: number; }[]' is not assignable to parameter of type '{ val: number; }[]'. (tsc accepts)

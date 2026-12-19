@@ -65,7 +65,9 @@ class Same extends Sized {
 }
 // An abstract accessor that a class in the middle declares again is no
 // storage either: the field below is checked against the topmost
-// declaration.
+// declaration. (PRF-020, D-933) The middle class declares it again at the
+// topmost's type: an accessor pair narrowed below a writable one is
+// rejected (`writable-member-invariance`).
 abstract class Top {
   abstract get t(): string | number;
   abstract set t(x: string | number);
@@ -74,8 +76,8 @@ abstract class Top {
   }
 }
 abstract class Middle extends Top {
-  abstract get t(): string;
-  abstract set t(x: string);
+  abstract get t(): string | number;
+  abstract set t(x: string | number);
 }
 class Bottom extends Middle {
   t: string = "b";

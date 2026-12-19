@@ -2,3 +2,4 @@ types: 4 of 17 tsc entries compared, 0 differ
 
 errors:
 line 2: ours: `declare` is not allowed in a script (tsc accepts)
+line 4: ours: Argument of type '{ method: (string | { id: number; })[]; }' is not assignable to parameter of type '{ method: readonly [string, ...unknown[]]; } | Attributes'. (tsc accepts)

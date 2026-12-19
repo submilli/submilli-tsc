@@ -175,7 +175,10 @@ function main(): number {
   if (firstOfTuples<[number]>([5]) !== 5) return 26;
   if (byKeyOfUnion<{ a: number }>({ a: 3 }, "a") !== 3) return 27;
   if (byKeyOfUnion<{ a: number }>({}, "a") !== 0) return 28;
-  const w1 = { a: 1, b: "x" };
+  // (Each written value is declared at the utility it is written
+  // through: a value of a required member held at an optional writable
+  // one is row `writable-member-invariance`'s error, O-21, PRF-020.)
+  const w1: Partial<{ a: number; b: string }> = { a: 1, b: "x" };
   if (writeByKey(w1, "a") !== 6 || w1.a !== 6) return 29;
   const w4 = { a: 1 };
   if (writeUnionByKey<{ a: number; b: string }, { a: number }>(w4, "a") !== 4 || w4.a !== 4) return 30;
@@ -183,11 +186,11 @@ function main(): number {
   if (writeParameterOrUtility<{ a: number }, { a: number }>(w10, "a") !== 10 || w10.a !== 10) return 31;
   const w16 = { a: 1 };
   if (writeUtilityOrObject<{ a: number }>(w16, "a") !== 16 || w16.a !== 16) return 32;
-  const w7 = { a: 1 };
+  const w7: Partial<{ a: number }> = { a: 1 };
   if (writeUtilities<{ a: number }, { a: number }>(w7, "a") !== 5 || w7.a !== 5) return 33;
   const b1 = { a: 1 };
   if (addOmitOrRequired<{ a: number; b: string }, { a: number }>(b1, "a") !== 4 || b1.a !== 4) return 34;
-  const t5: [number] = [1];
+  const t5: Partial<[number]> = [1];
   if (writeTupleIndex<[number]>(t5, 0) !== 5 || t5[0] !== 5) return 35;
   return 0;
 }

@@ -8,8 +8,10 @@ function tagged<U extends unknown[]>(...args: ["a", ...U] | ["b", number]): numb
 function t2<U extends unknown[]>(...args: ["a", ...U] | ["b", ...U]): number { return args.length; }
 function pick(): "a" | "b" { return "b"; }
 function spread(v: ["a", 1] | ["b", 2]): number { return tagged(...v); }
-function inside<U extends string[]>(t: [number, ...U]): number { const [a = 9] = t; return a; }
-function past<U extends string[]>(t: [number, ...U]): string { const [, b = "z"] = t; return b; }
+// (PRF-020, D-933) readonly constraints: `inside` and `past` are instantiated
+// with tuples, which a mutable array constraint rejects (`array-invariance`).
+function inside<U extends readonly string[]>(t: [number, ...U]): number { const [a = 9] = t; return a; }
+function past<U extends readonly string[]>(t: [number, ...U]): string { const [, b = "z"] = t; return b; }
 function main(): string {
   const k = pick();
   return [

@@ -10,7 +10,9 @@ class A {
   }
 }
 abstract class B extends A {
-  abstract m: () => number;
+  // (PRF-020, D-933) readonly: `D` implements it by a getter alone, which a
+  // writable property's view rejects (`readonly-member-view`).
+  abstract readonly m: () => number;
 }
 class D extends B {
   get m(): () => number {

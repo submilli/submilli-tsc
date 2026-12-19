@@ -1,7 +1,8 @@
 // result: 0
 // SUB-971's program (INT-035's deferral, D-310): `delete` of a class's
-// required field through an optional view of it, which TypeScript
-// accepts (the view's property is optional); the field is gone after:
+// initialized field through an optional view of it (the field is
+// optional: its required form, which TypeScript accepts, is an error by
+// `writable-member-invariance` since PRF-020); the field is gone after:
 // `in` is false, `Object.keys` leaves it out and a read of it through the
 // view is `undefined`.
 let failed = 0;
@@ -13,8 +14,10 @@ function check(ok: boolean, id: number): void {
     }
   }
 }
+// (PRF-020, D-933) `p` is declared optional (still initialized): a
+// required writable field no longer holds at the view's optional `p`.
 class R {
-  p: number = 1;
+  p?: number = 1;
   q: string = "q";
 }
 function remove(o: { p?: number }): boolean {

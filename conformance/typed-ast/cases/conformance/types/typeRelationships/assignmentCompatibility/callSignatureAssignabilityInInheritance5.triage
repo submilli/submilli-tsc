@@ -1,1 +1,2 @@
 line 32 extra: row nominal-classes a value of no subclass held at a class's instance type (O-30)
+line 27 extra: row writable-member-invariance a writable property held at a wider type, which a write through it would put in the source (O-21, PRF-020)

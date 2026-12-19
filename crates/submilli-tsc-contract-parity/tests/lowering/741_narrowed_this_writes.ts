@@ -72,7 +72,10 @@ function main(): number {
   const d = new D();
   check(d.set() === 1 && d.z === 2, 1);
   const c = new C();
-  const o: { z?: number; set(): number } = c;
+  // (PRF-020, D-933) a cast, not an annotation: `C` declares no `z`, which a
+  // view with the optional member rejects (`optional-member-width`); the
+  // instance's own property is the subject.
+  const o = c as { z?: number; set(): number };
   o.z = 5;
   check(c.set() === 1 && o.z === 2, 2);
   const e = new E();

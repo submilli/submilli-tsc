@@ -1,0 +1,1 @@
+line 10, 11 extra: row readonly-member-view a readonly member held at a writable one (O-22, PRF-020)

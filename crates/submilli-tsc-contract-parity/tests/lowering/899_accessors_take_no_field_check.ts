@@ -4,6 +4,9 @@
 // accessor that implements an abstract property or an abstract accessor
 // at a narrower type is called by a write through the declaration above,
 // as JavaScript's is, and a read gives what its getter returns.
+// (PRF-020, D-933) The accessors are restated at the declaration's type
+// above: an accessor narrowed below a writable property or accessor is
+// rejected (`writable-member-invariance`).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -21,10 +24,10 @@ abstract class Property {
 }
 class OverProperty extends Property {
   calls: number = 0;
-  get v(): string {
+  get v(): string | number {
     return "g" + this.calls;
   }
-  set v(x: string) {
+  set v(x: string | number) {
     this.calls += 1;
   }
 }
@@ -37,17 +40,17 @@ abstract class Pair {
 }
 class OverPair extends Pair {
   calls: number = 0;
-  get v(): string {
+  get v(): string | number {
     return "h" + this.calls;
   }
-  set v(x: string) {
+  set v(x: string | number) {
     this.calls += 1;
   }
 }
 // A class below the accessor inherits it, and declares no field.
 class Below extends OverPair {
   twice(): string {
-    return this.v + this.v;
+    return String(this.v) + String(this.v);
   }
 }
 function main(): number {

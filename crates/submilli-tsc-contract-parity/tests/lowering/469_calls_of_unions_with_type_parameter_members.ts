@@ -25,9 +25,12 @@ function getField<R, F extends () => R>(o: { get: F } | { get: () => R; k: 1 }):
   return o.get();
 }
 function main(): string {
+  // (PRF-020, D-933) the field's arrow is declared at the tagged type: an
+  // arrow nested in an object literal lacks the optional member `tag`.
+  const trimY: (() => string) & { tag?: 1 } = (): string => "Y";
   return [
     trimTagged("  ab  "),
-    trimTagged({ trim: (): string => "Y" }),
+    trimTagged({ trim: trimY }),
     trimEither(" ab "),
     trimEither({ trim: (): string => "X" }),
     trimEither({ trim: (): string => "Z", k: 1 }),

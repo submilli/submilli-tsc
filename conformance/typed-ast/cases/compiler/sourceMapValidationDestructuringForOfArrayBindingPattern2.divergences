@@ -6,3 +6,6 @@ line 21: ours: A module-level 'let' whose type excludes 'undefined' requires an 
 line 22: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
 line 23: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
 line 24: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)
+line 83: ours: Type '[string, string]' is not assignable to type '(string | number)[]'. (tsc accepts)
+line 86: ours: Type '[string, string]' is not assignable to type '(string | number)[]'. (tsc accepts)
+line 89: ours: Type '[string, string]' is not assignable to type '(string | number)[]'. (tsc accepts)

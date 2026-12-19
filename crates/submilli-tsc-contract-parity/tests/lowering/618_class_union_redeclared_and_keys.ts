@@ -50,11 +50,15 @@ class B2 extends A2 {
 function f2(u: B2 | C): number {
   return u.m();
 }
+// (PRF-020, D-933) `extra` is declared optional on both classes (in `Q`
+// with no initializer, `undefined`): a class lacking the target's optional member,
+// or declaring it required and writable, no longer holds at `{ extra?: number }`.
 class Q {
   n: number = 1;
+  extra?: number;
 }
 class R extends Q {
-  extra: number = 7;
+  extra?: number = 7;
 }
 function extra(x: Q & { extra?: number }): number {
   return (x.extra ?? -1) * 10 + x.n;

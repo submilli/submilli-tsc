@@ -1,14 +1,16 @@
 // result: true false TE false TE TE false false
 // A brand check (`#x in o`, `#s in o`) of a value TypeScript types as an
-// object (`{ length: number }`, and `object`, which TypeScript lets such
+// object (`{ readonly length: number }`, and `object`, which TypeScript lets such
 // an interface holding a primitive be assigned to) that holds a primitive
 // (D-234): JavaScript throws a `TypeError` where the value is a primitive
 // and tests the brand otherwise, a function's and a byte array's too
 // (INT-130, the behavior review's round 2 and its fix check). (A `{}` and
 // a `T extends {}` operand are no `object` since PRF-004, row
 // `empty-object-type`, O-26: their programs are rejected.)
+// (PRF-020, D-933: `length` is readonly, O-22 rejects a string at a
+// writable `length`.)
 interface HasLen {
-  length: number;
+  readonly length: number;
 }
 class A {
   #x = 1;

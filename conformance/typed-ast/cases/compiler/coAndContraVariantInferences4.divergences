@@ -1,7 +1,11 @@
 types: 0 of 26 tsc entries compared, 0 differ
 
 errors:
+line 10: ours: Interface 'Modifier' incorrectly extends interface 'Node'. (tsc accepts)
+line 11: ours: Interface 'Decorator' incorrectly extends interface 'Node'. (tsc accepts)
 line 13: ours: `declare` is not allowed in a script (tsc accepts)
 line 14: ours: `declare` is not allowed in a script (tsc accepts)
 line 16: ours: `declare` is not allowed in a script (tsc accepts)
 line 18: ours: `declare` is not allowed in a script (tsc accepts)
+line 21: ours: Argument of type 'readonly Decorator[] | readonly Modifier[]' is not assignable to parameter of type 'readonly Node[]'. (tsc accepts)
+line 22: ours: Argument of type 'readonly Decorator[] | readonly Modifier[]' is not assignable to parameter of type 'readonly Node[]'. (tsc accepts)

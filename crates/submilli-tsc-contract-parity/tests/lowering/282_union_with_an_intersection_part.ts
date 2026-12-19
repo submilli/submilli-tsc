@@ -7,6 +7,8 @@
 // `union-built-in-field`).
 function f(x: (number[] & { e?: number }) | string[]): number { return x.length; }
 function main(): number {
-  const xs: number[] = [1, 2];
+  // (PRF-020, D-933) declared at the intersection: a `number[]` value lacks
+  // the optional member it would be held at.
+  const xs: number[] & { e?: number } = [1, 2];
   return f(xs) === 2 ? 0 : 1;
 }

@@ -10,7 +10,9 @@ function g(x: number[] & I): string | undefined {
   return x.tag ?? x["tag"];
 }
 function main(): number {
-  const a = [1, 2, 3];
+  // (PRF-020, D-933) declared at the intersection: a `number[]` value lacks
+  // the optional member it would be held at.
+  const a: number[] & I = [1, 2, 3];
   if (g(a) !== undefined) return 1;
   return 0;
 }

@@ -1,1 +1,4 @@
 types: 0 of 9 tsc entries compared, 0 differ
+
+errors:
+line 13: ours: 'number' index type 'string' is not assignable to 'string' index type '{ length: number; }'. (tsc accepts)

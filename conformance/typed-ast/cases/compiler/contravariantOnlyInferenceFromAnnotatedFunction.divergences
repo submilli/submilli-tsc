@@ -1,4 +1,5 @@
-types: 0 of 18 tsc entries compared, 0 differ
+types: 3 of 18 tsc entries compared, 0 differ
 
 errors:
 line 10: ours: `declare` is not allowed in a script (tsc accepts)
+line 12: ours: Argument of type '{ bar: { fn: (a: string) => void; thing: string; }; }' is not assignable to parameter of type 'Funcs<string, Record<string, unknown>>'. (tsc accepts)

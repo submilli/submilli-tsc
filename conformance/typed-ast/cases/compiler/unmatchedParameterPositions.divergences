@@ -1,4 +1,6 @@
-types: 0 of 7 tsc entries compared, 0 differ
+types: 2 of 7 tsc entries compared, 0 differ
 
 errors:
 line 3: ours: `declare` is not allowed in a script (tsc accepts)
+line 4: ours: Type '(...items: never[]) => never[]' is not assignable to type '() => unknown[]'. (tsc accepts)
+line 5: ours: Type '(...items: never[]) => never[]' is not assignable to type '() => unknown[]'. (tsc accepts)

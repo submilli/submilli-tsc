@@ -5,4 +5,6 @@ line 18: ours: Interfaces with a call signature and fields are excluded from thi
 line 23: ours: Interfaces with a call signature and fields are excluded from this language profile. (tsc accepts)
 line 32: ours: `declare` is not allowed in a script (tsc accepts)
 line 44: ours: `declare` is not allowed in a script (tsc accepts)
-line 56: ours: `declare` is not allowed in a script (tsc accepts)
+line 50: ours: Type 'ToProvidedActor<TActors>' does not satisfy the constraint 'ProvidedActor'. (tsc accepts)
+line 56: ours: Type '{ type: "INCREMENT"; }' does not satisfy the constraint 'EventObject'. (tsc accepts)
+line 59: ours: Argument of type '{ actors: { counter: ActorLogic<{ type: "INCREMENT"; }>; }; }' is not assignable to parameter of type '{ actors?: { [x: string]: UnknownActorLogic; } | undefined; }'. (tsc accepts)

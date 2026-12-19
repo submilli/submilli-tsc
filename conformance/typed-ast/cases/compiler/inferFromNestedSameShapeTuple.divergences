@@ -22,5 +22,6 @@ line 31: []
 
 errors:
 line 14: ours: `declare` is not allowed in a script (tsc accepts)
-line 24: ours: the generic function type `<U>(callback: (arg0: number | Recursive<"a" | "b">, arg1: number, arg2: (number | Recursive<"a" | "b">)[]) => U[]) => U[]` is used as the generic function type `<U>(callback: (arg0: number, arg1: number, arg2: number[]) => U[]) => U[]`, whose type parameters differ by position (tsc accepts)
+line 24: ours: Argument of type 'readonly [{ readonly id: "a"; readonly children: readonly [{ readonly id: "b"; readonly children: readonly []; }]; }]' is not assignable to parameter of type 'readonly Recursive<"a" | "b">[]'. (tsc accepts)
 line 27: ours: the generic function type `<U>(callback: (arg0: number | Recursive<"a" | "b">, arg1: number, arg2: (number | Recursive<"a" | "b">)[]) => U[]) => U[]` is used as the generic function type `<U>(callback: (arg0: number, arg1: number, arg2: number[]) => U[]) => U[]`, whose type parameters differ by position (tsc accepts)
+line 41: ours: Type 'T2<U>' is not assignable to type 'T1<U>'. (tsc accepts)

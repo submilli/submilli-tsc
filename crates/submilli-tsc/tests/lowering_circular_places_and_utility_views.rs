@@ -876,9 +876,11 @@ const AUDITED_GUARDS: [(&str, &str, &str, Expected); 40] = [
     // (Round 12) A required parameter past the arguments that takes
     // `void` (as a type argument, TypeScript's: a union written with `void`
     // is STC0064's, PRF-022); arguments moved into a rest of a union of
-    // tuples after fixed parameters (TS2345 at the resolved key).
+    // tuples after fixed parameters (TS2345 at the resolved key). (The
+    // index signature is read-only: a mutable one relates `a`'s `[number]`
+    // invariantly, row `array-invariance`, O-20, PRF-020.)
     (
-        "type Or<T> = number | T;\nfunction f(a: number, b: Or<void>): number {\n  return a;\n}\nconst o: { a: [number]; [k: string]: [number, Or<void>?] } = { a: [1] };",
+        "type Or<T> = number | T;\nfunction f(a: number, b: Or<void>): number {\n  return a;\n}\nconst o: { a: [number]; [k: string]: readonly [number, Or<void>?] } = { a: [1] };",
         "const [s, t = id(f(...o[s]))]",
         "[\"a\" as const]",
         Expected::Lowered,

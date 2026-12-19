@@ -14,7 +14,9 @@ function check(ok: boolean, id: number): void {
     }
   }
 }
-function unions(w: string | string[], t: { length: number }): string {
+// (PRF-020, D-933: `length` is readonly, O-22 rejects a string at a
+// writable `length`.)
+function unions(w: string | string[], t: { readonly length: number }): string {
   const { length } = w;
   const { length: n } = t;
   let m = 0;

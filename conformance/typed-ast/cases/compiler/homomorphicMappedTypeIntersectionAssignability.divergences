@@ -19,3 +19,7 @@ line 5: a
 line 6: a
   tsc:  { weak?: string; } & Readonly<TType> & { name: "ok"; }
   ours: { name: "ok"; weak?: string }
+
+errors:
+line 5: ours: Type '{ weak?: string | undefined; } & Readonly<TType> & { name: "ok"; }' is not assignable to type 'Readonly<TType> & { name: string; }'. (tsc accepts)
+line 6: ours: Type '{ weak?: string | undefined; } & Readonly<TType> & { name: "ok"; }' is not assignable to type 'Readonly<TType & { name: string; }>'. (tsc accepts)

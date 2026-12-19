@@ -261,8 +261,10 @@ fn a_value_of_no_subclass_at_a_nullable_place_of_a_class_is_rejected() {
 
 #[test]
 fn an_instance_of_the_class_or_a_subclass_is_accepted() {
+    // (`e`'s refinement is a member `S` declares: an optional one it does
+    // not is O-33's, PRF-020, D-933.)
     accepted(&format!(
-        "{K}class S extends K {{\n  y = 3;\n}}\nclass T extends S {{}}\nclass Box<U> {{\n  v?: U;\n}}\nclass NumBox extends Box<number> {{}}\ninterface IK extends K {{\n  z: number;\n}}\ninterface Same extends K {{}}\nexport function main(c: boolean, tagged: S & {{ tag: 1 }}, same: Same): number {{\n  const a: K = new K();\n  const b: K = new S();\n  const d: K = new T();\n  const e: K & {{ tag?: 1 }} = new S();\n  const f: K = tagged;\n  const g: Box<number> = new NumBox();\n  const h: K | null = c ? new T() : null;\n  const i: K = same;\n  const ks: K[] = [new S(), new T()];\n  return a.x + b.x + d.x + e.x + f.x + (g.v ?? 0) + (h?.x ?? 0) + i.x + ks.length;\n}}\n"
+        "{K}class S extends K {{\n  y = 3;\n}}\nclass T extends S {{}}\nclass Box<U> {{\n  v?: U;\n}}\nclass NumBox extends Box<number> {{}}\ninterface IK extends K {{\n  z: number;\n}}\ninterface Same extends K {{}}\nexport function main(c: boolean, tagged: S & {{ tag: 1 }}, same: Same): number {{\n  const a: K = new K();\n  const b: K = new S();\n  const d: K = new T();\n  const e: K & {{ y: number }} = new S();\n  const f: K = tagged;\n  const g: Box<number> = new NumBox();\n  const h: K | null = c ? new T() : null;\n  const i: K = same;\n  const ks: K[] = [new S(), new T()];\n  return a.x + b.x + d.x + e.x + f.x + (g.v ?? 0) + (h?.x ?? 0) + i.x + ks.length;\n}}\n"
     ));
     // An interface that extends the class declares a type: its heritage
     // is left alone, and so is an interface that adds nothing, which the
@@ -671,7 +673,9 @@ fn a_union_an_inference_makes_holds_no_value() {
     // there; the arguments are related to the instantiated signature.
     for body in [
         "type Elem<T> = T extends [infer U, infer U] ? U : never;\nexport type Y = Elem<[K, { x: number }]>;\n",
-        "function mk<T>(): [T, T] {\n  throw new Error(\"none\");\n}\nexport const t: [K, { x: number }] = mk();\n",
+        // (A read-only tuple: a mutable one relates its elements invariantly,
+        // O-20, PRF-020, D-933.)
+        "function mk<T>(): [T, T] {\n  throw new Error(\"none\");\n}\nexport const t: readonly [K, { x: number }] = mk();\n",
     ] {
         accepted(&format!("{K}{body}"));
     }

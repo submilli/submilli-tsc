@@ -3,10 +3,12 @@
 // (D-234): a member of such a type is read by the value (INT-030).
 // Until `00c48549` (SUB-2263, INT-041's re-pin) the back end trapped
 // where the value entered the place, row `built-in-object-slot`.
+// (PRF-020, D-933: `length` is readonly, O-22 rejects a string at a
+// writable `length`.)
 interface HasLength {
-  length: number;
+  readonly length: number;
 }
-function a(o: { length: number }): number {
+function a(o: { readonly length: number }): number {
   return o.length;
 }
 function b(o: HasLength): number {

@@ -116,16 +116,43 @@ fn statement(typed_ast: &TypedAst, id: StmtId) -> String {
 /// The forms of the `DeleteField`s of `source`, which must lower, in the
 /// order of their spans.
 fn deletes(source: &str) -> Vec<String> {
-    let typed_ast = lowered(source);
-    let mut found: Vec<(u32, String)> = ids(&typed_ast)
-        .into_iter()
-        .filter(|id| {
-            matches!(
-                expr(&typed_ast, *id).kind,
-                TypedExprKind::DeleteField { .. }
+    deletes_in(&lowered(source))
+}
+
+/// The product's checker diagnostics of `source` (`submilli` mode), each
+/// as its code, the source text it is at and its row of
+/// `docs/divergences.md` (PRF-020, D-933).
+fn rows(source: &str) -> Vec<(String, String, Option<&'static str>)> {
+    let [prelude, host, stdlib] = common::runtime_groups();
+    let prelude: Vec<&submilli_front_end::PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&submilli_front_end::PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&submilli_front_end::PackageDeclaration> = stdlib.iter().collect();
+    let request = submilli_front_end::ScriptRequest {
+        stdlib: &stdlib,
+        ..submilli_front_end::ScriptRequest::new(&prelude, &host)
+    };
+    submilli_tsc::oracle::check_submilli(source, &request)
+        .unwrap()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            (
+                diagnostic.code.to_string(),
+                source[start..end].to_string(),
+                diagnostic.rule,
             )
         })
-        .map(|id| (expr(&typed_ast, id).span.start, render(&typed_ast, id)))
+        .collect()
+}
+
+/// The `delete`s of `typed_ast`, rendered, in source order.
+fn deletes_in(typed_ast: &TypedAst) -> Vec<String> {
+    let mut found: Vec<(u32, String)> = ids(typed_ast)
+        .into_iter()
+        .filter(|id| matches!(expr(typed_ast, *id).kind, TypedExprKind::DeleteField { .. }))
+        .map(|id| (expr(typed_ast, id).span.start, render(typed_ast, id)))
         .collect();
     found.sort();
     found.into_iter().map(|(_, form)| form).collect()
@@ -374,11 +401,28 @@ fn an_array_through_an_object_view_is_deleted_by_name() {
     // TypeScript holds an array at an object type that declares `0`
     // optional; JavaScript's `delete o[0]` removes the element (a hole):
     // the tree is the property's removal by its name (the back end leaves
-    // the element, row `delete-builtin-element`, I-225; rows
-    // `writable-member-invariance` and `array-invariance` reject the
-    // assignment once PRF-020 builds them).
+    // the element, row `delete-builtin-element`, I-225). Row
+    // `optional-member-width` (O-33) rejects the argument since PRF-020
+    // (D-933), an array declaring no `0`: the tree is the one of a program
+    // with errors (INT-026).
     let source = "function rm(o: { 0?: number; length: number }): boolean {\n  return delete o[0];\n}\nfunction main(): boolean {\n  const xs: number[] = [1, 2, 3];\n  return rm(xs);\n}\n";
-    assert_eq!(deletes(source), ["delete o.0: boolean"]);
+    assert_eq!(
+        rows(source),
+        [(
+            "TS2345".to_string(),
+            "xs".to_string(),
+            Some("optional-member-width")
+        )]
+    );
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(
+        at_texts(source, &diagnostics),
+        [(
+            "xs".to_string(),
+            "Argument of type 'number[]' is not assignable to parameter of type '{ 0?: number | undefined; length: number; }'.".to_string()
+        )]
+    );
+    assert_eq!(deletes_in(&typed_ast), ["delete o.0: boolean"]);
 }
 
 #[test]

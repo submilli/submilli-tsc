@@ -10,7 +10,9 @@ function one(xs: number[][]): Flat[] {
 function generic<T>(xs: T[][]): FlatArray<T[][], 1>[] {
   return xs.flat();
 }
-function bounded<A extends unknown[]>(a: A): FlatArray<A, 1>[] {
+// (PRF-020, D-933: the bound is readonly, O-20 rejects the inferred
+// `number[][]` at a mutable `unknown[]`.)
+function bounded<A extends readonly unknown[]>(a: A): FlatArray<A, 1>[] {
   return a.flat();
 }
 function main(): number {

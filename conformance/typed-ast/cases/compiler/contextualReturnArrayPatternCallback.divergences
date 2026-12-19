@@ -4,3 +4,5 @@ errors:
 line 6: ours: `declare` is not allowed in a script (tsc accepts)
 line 7: ours: `declare` is not allowed in a script (tsc accepts)
 line 8: ours: `declare` is not allowed in a script (tsc accepts)
+line 10: ours: Argument of type '{ list: Matcher<{ prop: string; }[], { prop: Matcher<string, unknown>; }>; }' is not assignable to parameter of type 'Pattern<{ list: { prop: string; }[]; }>'. (tsc accepts)
+line 11: ours: Argument of type '{ prop: Matcher<string, unknown>; }' is not assignable to parameter of type 'Pattern<{ prop: string; }>'. (tsc accepts)

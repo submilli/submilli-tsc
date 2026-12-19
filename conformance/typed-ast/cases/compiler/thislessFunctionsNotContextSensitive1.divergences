@@ -1,10 +1,11 @@
-types: 40 of 282 tsc entries compared, 0 differ
+types: 41 of 282 tsc entries compared, 0 differ
 
 errors:
 line 3: ours: `declare` is not allowed in a script (tsc accepts)
+line 9: ours: Argument of type '{ a: "hello"; b: () => 123; }' is not assignable to parameter of type '{ a?: any; b?: any; c?: any; }'. (tsc accepts)
 line 34: ours: `declare` is not allowed in a script (tsc accepts)
 line 54: ours: The type 'any' is excluded from this language profile. (tsc accepts)
-line 69: ours: Argument of type '{ state(): { bar2: number; }; mutations: { inc: (state123: { bar2: number; }) => number; }; modules: { foo: { state(): { bar2: number; }; mutations: { inc: (state: { bar2: number; }) => number; }; }; }; }' is not assignable to parameter of type 'VuexStoreOptions<{ bar2: number; }, { foo: { bar2: number; }; }>'. (tsc accepts)
+line 69: ours: Argument of type '{ state(): { bar2: number; }; mutations: { inc: (state123: { bar2: number; }) => number; }; modules: { foo: { state(): { bar2: number; }; mutations: { inc: (state: { bar2: number; }) => number; }; }; }; }' is not assignable to parameter of type 'VuexStoreOptions<Record<string, unknown>, Record<string, Record<string, unknown>>>'. (tsc accepts)
 line 89: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 91: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 113: ours: `declare` is not allowed in a script (tsc accepts)

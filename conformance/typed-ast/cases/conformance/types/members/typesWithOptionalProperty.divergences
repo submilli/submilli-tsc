@@ -9,4 +9,7 @@ line 19: ours: 'var' declarations are excluded from this language profile. (tsc 
 line 21: ours: Type '{ foo: string; }' is not assignable to type 'I'. (tsc accepts)
 line 22: ours: Type '{ foo: string; bar: number; }' is not assignable to type 'I'. (tsc accepts)
 line 23: ours: Type '{ foo: string; bar: number; baz: () => string; }' is not assignable to type 'I'. (tsc accepts)
+line 25: ours: Type '{ foo: string; }' is not assignable to type '{ foo: string; bar?: number | undefined; baz?(): string; }'. (tsc accepts)
+line 26: ours: Type '{ foo: string; bar: number; }' is not assignable to type '{ foo: string; bar?: number | undefined; baz?(): string; }'. (tsc accepts)
+line 27: ours: Type '{ foo: string; bar: number; baz: () => string; }' is not assignable to type '{ foo: string; bar?: number | undefined; baz?(): string; }'. (tsc accepts)
 line 29: ours: Type '{ foo: string; bar?: number | undefined; baz?(): string; }' is not assignable to type 'I'. (tsc accepts)

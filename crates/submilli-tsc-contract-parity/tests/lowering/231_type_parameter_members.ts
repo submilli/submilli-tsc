@@ -8,7 +8,9 @@ function shout(): string {
 function up<T extends Pick<String, "toUpperCase">>(x: T): string {
   return x.toUpperCase();
 }
-function size<T extends { length: number }>(x: T): number {
+// (PRF-020, D-933: the bound's `length` is readonly, O-22 rejects a string
+// at a writable `length`.)
+function size<T extends { readonly length: number }>(x: T): number {
   return x.length;
 }
 function main(): number {

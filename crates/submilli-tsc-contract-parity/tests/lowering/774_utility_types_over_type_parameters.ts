@@ -46,7 +46,10 @@ function maybe<T extends R>(o: Partial<T> | undefined): number {
 function byKey<T extends R>(o: Readonly<T>, k: "s"): string {
   return o[k] + o["s"];
 }
-function defaulted<T extends P>(o: Partial<T>): number {
+// (PRF-020, D-933) `Readonly<…>`: a `P`, whose members are required, is
+// passed, and a writable optional member takes no required one
+// (`writable-member-invariance`).
+function defaulted<T extends P>(o: Readonly<Partial<T>>): number {
   const { w = 5 } = o;
   return w;
 }

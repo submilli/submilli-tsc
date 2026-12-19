@@ -1,4 +1,4 @@
-types: 34 of 364 tsc entries compared, 5 differ
+types: 32 of 364 tsc entries compared, 5 differ
 
 line 170: t1
   tsc:  "1foo" | `foo${string}`
@@ -29,8 +29,8 @@ line 133: ours: The type 'any' is excluded from this language profile. (tsc acce
 line 135: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 136: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 137: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
-line 154: ours: The type 'any' is excluded from this language profile. (tsc accepts)
-line 155: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 154: ours: Type 'AGen<"yes">' is not assignable to type 'AGen<string>'. (tsc accepts)
+line 155: ours: Type 'AGen<number>' is not assignable to type 'AGen<string>'. (tsc accepts)
 line 165: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 166: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 170: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)

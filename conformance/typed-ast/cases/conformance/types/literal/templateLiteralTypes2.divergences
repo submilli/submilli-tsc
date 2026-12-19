@@ -3,6 +3,7 @@ types: 140 of 237 tsc entries compared, 0 differ
 errors:
 line 53: ours: `declare` is not allowed in a script (tsc accepts)
 line 54: ours: `declare` is not allowed in a script (tsc accepts)
+line 70: ours: Type '`foo${number}`' is not assignable to type '{ length: number; }'. (tsc accepts)
 line 73: ours: `declare` is not allowed in a script (tsc accepts)
 line 74: ours: `declare` is not allowed in a script (tsc accepts)
 line 83: ours: `declare` is not allowed in a script (tsc accepts)

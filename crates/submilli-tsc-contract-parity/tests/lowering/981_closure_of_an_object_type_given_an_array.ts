@@ -5,9 +5,11 @@
 // TypeScript relates to it.
 function main(): number {
   let failures = 0;
-  const f = (x: { length: number }): number => x.length;
+  // (PRF-020, D-933: `length` is readonly, O-22 rejects a string at a
+  // writable `length`.)
+  const f = (x: { readonly length: number }): number => x.length;
   if (f([1, 2]) !== 2) failures++;
-  const g = <T extends { length: number }>(x: T): number => x.length;
+  const g = <T extends { readonly length: number }>(x: T): number => x.length;
   if (g([3, 4]) !== 2) failures++;
   if (f("abc") !== 3 || g("de") !== 2) failures++;
   return failures;

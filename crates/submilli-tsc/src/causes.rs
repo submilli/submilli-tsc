@@ -19,7 +19,8 @@
 //! `and-falsy-operand` and `object-type-truthiness` are types in `submilli`
 //! mode since PRF-016 (D-888), and their programs run as JavaScript;
 //! `nominal-enums` is the checker's strict check since PRF-004 (D-906),
-//! which rejects its programs.
+//! and `array-invariance` since PRF-020 (D-933), which reject their
+//! programs.
 
 #![deny(
     clippy::unwrap_used,
@@ -40,7 +41,6 @@
 )]
 
 mod flat;
-mod flows;
 mod loops;
 mod narrowing;
 mod predicates;
@@ -91,9 +91,6 @@ pub enum Cause {
     /// `loop-incomplete-narrowing` (O-130): a narrowed read whose type the
     /// flow walk took from an analysis it had not finished.
     LoopIncompleteNarrowing,
-    /// `array-invariance` (O-20): an array held at a mutable array type of
-    /// another element type.
-    ArrayInvariance,
     /// `assertion-predicates` (`Proposed`): a function of the script
     /// whose signature is an assertion, which nothing holds its body to
     /// (INT-036).
@@ -112,14 +109,13 @@ pub enum Cause {
 
 impl Cause {
     /// Every cause, in the order of `docs/divergences.md` §7.
-    pub const ALL: [Cause; 10] = [
+    pub const ALL: [Cause; 9] = [
         Cause::NarrowingAcrossCalls,
         Cause::NarrowingAcrossOwnCalls,
         Cause::PathNarrowingAcrossCalls,
         Cause::DeleteElementNarrowing,
         Cause::CoalesceConditionNarrowing,
         Cause::LoopIncompleteNarrowing,
-        Cause::ArrayInvariance,
         Cause::AssertionPredicates,
         Cause::GuardFalseBranch,
         Cause::FlatStaticType,
@@ -135,7 +131,6 @@ impl Cause {
             Cause::DeleteElementNarrowing => "delete-element-narrowing",
             Cause::CoalesceConditionNarrowing => "coalesce-condition-narrowing",
             Cause::LoopIncompleteNarrowing => "loop-incomplete-narrowing",
-            Cause::ArrayInvariance => "array-invariance",
             Cause::AssertionPredicates => "assertion-predicates",
             Cause::GuardFalseBranch => "guard-false-branch",
             Cause::FlatStaticType => "flat-static-type",
@@ -284,7 +279,6 @@ impl<'s, 'a> Scan<'s, 'a> {
         self.path_narrowing_across_calls()?;
         self.delete_element_narrowing()?;
         self.loop_incomplete_narrowing()?;
-        self.flows()?;
         self.written_predicates()?;
         self.guards_taken_at_another_type()?;
         self.flat_static_type()?;

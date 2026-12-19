@@ -26,7 +26,8 @@ function main(): number {
   assert(p([1, 2], 1) === 5 && p(b, 1) === 5, "pattern target");
   assert(o(["a"], 0) === "z" && o({ 0: "q" }, 0) === "z", "object pattern target");
   let threw = false;
-  try { o("str", 0); } catch (e) { threw = e instanceof TypeError; }
+  // (PRF-020, D-933: O-22 rejects the implicit view; the cast keeps the run)
+  try { o("str" as unknown as { [k: number]: string }, 0); } catch (e) { threw = e instanceof TypeError; }
   assert(threw, "string pattern target throws");
   assert(fo([0]) === 2 && fo(new Uint8Array([0])) === 2, "for-of target");
   assert(l([0], 0) === 7 && l(new Uint8Array([0]), 0) === 7, "||=");

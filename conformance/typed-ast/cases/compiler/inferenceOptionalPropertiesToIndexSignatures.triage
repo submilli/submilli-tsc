@@ -1,1 +1,2 @@
 line 19 type: artifact a shorthand property: tsc types the name by the property's widened type, the tree by the read
+line 8, 9, 10, 11 extra: row index-variance a mutable index signature held at a wider one, which a write through it would put in the source (O-47, PRF-020)

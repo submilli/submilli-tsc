@@ -17,6 +17,10 @@ function check(ok: boolean, id: number): void {
 class Count implements Iterator<number> {
   n: number;
   limit: number;
+  // (PRF-020, D-933) declares `Iterator`'s optional `close`, which a class
+  // implementing it must (`optional-member-width`); it holds no function, so
+  // nothing is called at a `break`.
+  readonly close?: () => void;
   constructor(limit: number) {
     this.n = 0;
     this.limit = limit;

@@ -17,6 +17,9 @@ function main(): string {
   const m = /(\d+)/.exec("a12");
   const u: unknown = m;
   const p = u as Patch;
-  const q: Patch = m === null ? {} : m;
+  // (PRF-020, D-933) a cast, not an annotation: a match array declares no
+  // `title`, which `Patch`'s optional member asks of a value held at it
+  // (`optional-member-width`).
+  const q = (m === null ? {} : m) as Patch;
   return `${p.index} ${m === null ? "" : m[0]} ${q.index}`;
 }

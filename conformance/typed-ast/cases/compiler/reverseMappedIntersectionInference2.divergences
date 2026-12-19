@@ -1,4 +1,5 @@
-types: 0 of 42 tsc entries compared, 0 differ
+types: 11 of 42 tsc entries compared, 0 differ
 
 errors:
 line 15: ours: `declare` is not allowed in a script (tsc accepts)
+line 19: ours: Argument of type '[{ data: string; onSuccess: (dataArg: string) => void; error: number; onError: (errorArg: number) => void; }, { data: true; onSuccess: (dataArg: boolean) => void; error: number; onError: (errorArg: number) => void; }]' is not assignable to parameter of type 'Results<{ 0: unknown; }> & Errors<{ 0: unknown; }>'. (tsc accepts)

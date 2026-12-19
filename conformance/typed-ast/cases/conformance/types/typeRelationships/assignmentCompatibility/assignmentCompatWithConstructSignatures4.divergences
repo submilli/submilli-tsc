@@ -17,6 +17,7 @@ line 51: ours: 'var' declarations are excluded from this language profile. (tsc 
 line 56: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 60: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 64: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 65: ours: Type 'new <T extends Array<Derived2>>(x: Base[], y: Base[]) => T' is not assignable to type 'new (x: Base[], y: Derived2[]) => Derived[]'. (tsc accepts)
 line 68: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 72: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 76: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

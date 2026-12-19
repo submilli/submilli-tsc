@@ -1,0 +1,2 @@
+line 23, 33 extra: row array-invariance a mutable array, tuple or prelude container held at one of a wider element, whose writes the source would hold (O-20, PRF-020)
+line 32 extra: row writable-member-invariance a writable property held at a wider type, which a write through it would put in the source (O-21, PRF-020)

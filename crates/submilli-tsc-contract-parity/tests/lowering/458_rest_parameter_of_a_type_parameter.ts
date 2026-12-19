@@ -11,7 +11,9 @@ function first<T extends [number, string]>(...args: T): number {
 function tail<T extends string[]>(head: number, ...rest: T): string {
   return head + "|" + rest.length;
 }
-function same<T extends unknown[]>(...args: T): T {
+// (PRF-020, D-933) the constraint is `readonly unknown[]`: the written
+// mutable tuple `[string, number]` does not satisfy a mutable `unknown[]`.
+function same<T extends readonly unknown[]>(...args: T): T {
   return args;
 }
 function numbers<T extends number[]>(...args: T): T {

@@ -3,3 +3,4 @@ types: 0 of 8 tsc entries compared, 0 differ
 errors:
 line 3: ours: `declare` is not allowed in a script (tsc accepts)
 line 4: ours: `declare` is not allowed in a script (tsc accepts)
+line 6: ours: Argument of type '() => any' is not assignable to parameter of type 'Initializer'. (tsc accepts)

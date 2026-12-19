@@ -1,1 +1,2 @@
 line 12, 16 extra: row suppression-directives no directive hides an error in Submilli: the error the directive names is reported (STC0022, PRF-002)
+line 10, 14 extra: row method-parameter-variance a method's parameter compared contravariantly in the strict relation, which tsc compares bivariantly (O-23)

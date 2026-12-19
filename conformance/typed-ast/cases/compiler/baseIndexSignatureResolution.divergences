@@ -1,4 +1,5 @@
 types: 0 of 12 tsc entries compared, 0 differ
 
 errors:
+line 8: ours: Interface 'FooOf<TBase>' incorrectly extends interface 'Foo'. (tsc accepts)
 line 12: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

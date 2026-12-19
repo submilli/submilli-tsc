@@ -1,4 +1,4 @@
-types: 16 of 66 tsc entries compared, 0 differ
+types: 14 of 66 tsc entries compared, 0 differ
 
 errors:
 line 6: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
@@ -6,3 +6,4 @@ line 7: ours: 'var' declarations are excluded from this language profile. (tsc a
 line 15: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 16: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 19: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 23: ours: Argument of type '{ length: number; }' is not assignable to parameter of type '{ length: {}; }'. (tsc accepts)

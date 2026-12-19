@@ -9,16 +9,21 @@
 // member (of one member, and viewed as the union).
 class C { m<U extends unknown[]>(...args: [string, ...U]): string { return args[0] + args.length; } }
 const cl = <U extends unknown[]>(...args: [string, ...U]): number => args.length;
-function f<U extends unknown[]>(...args: [string, ...U]): number { return args.length; }
+// (PRF-020, D-933) a readonly constraint: `f` is instantiated with a tuple,
+// which a mutable array constraint rejects (`array-invariance`).
+function f<U extends readonly unknown[]>(...args: [string, ...U]): number { return args.length; }
 function g<U extends unknown[]>(...args: [...U, number]): number { return args.length * 100 + (args[args.length - 1] as number); }
 function opt<U extends unknown[]>(...args: [string?, ...U]): number { return args.length; }
 function mid<U extends unknown[]>(n: number, ...args: [string, ...U, boolean]): string { return n + ":" + args.length + ":" + String(args[args.length - 1]); }
 interface I { m<U extends unknown[]>(...args: [string, ...U]): number }
 const o: I = { m: (...args) => args.length };
 function joined<U extends unknown[]>(...args: [string, ...U]): string { return args.join(","); }
-function rest<T extends unknown[]>(...xs: [number, ...T]): T { return xs.slice(1) as unknown as T; }
+// (PRF-020, D-933) readonly bounds on `rest`, `tail` and `apply`: `T`/`U`
+// escapes (the result, or `fn`), and the tuple inferred for it fails a
+// mutable `unknown[]` bound (`array-invariance`).
+function rest<T extends readonly unknown[]>(...xs: [number, ...T]): T { return xs.slice(1) as unknown as T; }
 function last<U extends unknown[]>(...args: [...U, number]): number { return args[args.length - 1] as number; }
-function tail<T extends unknown[]>(...xs: [unknown, ...T]): T { const [, ...r] = xs; return r; }
+function tail<T extends readonly unknown[]>(...xs: [unknown, ...T]): T { const [, ...r] = xs; return r; }
 function inner(...xs: unknown[]): number { return xs.length; }
 function outer<U extends unknown[]>(...args: [string, ...U]): number { return inner(...args); }
 function fixedFirst(a: string, ...xs: unknown[]): string { return a + xs.length; }
@@ -26,7 +31,7 @@ function intoFixed<U extends unknown[]>(...args: [string, ...U]): string { retur
 function forward<V extends unknown[]>(...args: [string, ...V]): number { return f(...args); }
 function inner2<U extends unknown[]>(n: number, ...args: [string, ...U]): number { return n + args.length; }
 function outer2<V extends unknown[]>(...args: V): number { return inner2(10, "s", ...args); }
-function apply<U extends unknown[]>(fn: (...a: [string, ...U]) => number, ...args: [string, ...U]): number { return fn(...args); }
+function apply<U extends readonly unknown[]>(fn: (...a: [string, ...U]) => number, ...args: [string, ...U]): number { return fn(...args); }
 function union<U extends unknown[]>(...args: [string, ...U] | [number]): number { return args.length; }
 function tagged<U extends unknown[]>(...args: ["a", ...U] | ["b", number]): number { return args.length; }
 function pick(): "a" | "b" { return "b"; }

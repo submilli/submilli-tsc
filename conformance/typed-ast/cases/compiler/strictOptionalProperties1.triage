@@ -1,2 +1,5 @@
 line 79 type: owner INT-127 I-607 a literal under `as const` is typed without `readonly` (only its cast is)
 line 168 type: artifact an intersection tsc keeps the tree folds into one object type or distributes over a union
+line 136, 150 extra: row writable-member-invariance a writable property held at a wider type, which a write through it would put in the source (O-21, PRF-020)
+line 143, 155 extra: row array-invariance a mutable array, tuple or prelude container held at one of a wider element, whose writes the source would hold (O-20, PRF-020)
+line 208, 209 extra: row index-variance a mutable index signature held at a wider one, which a write through it would put in the source (O-47, PRF-020)

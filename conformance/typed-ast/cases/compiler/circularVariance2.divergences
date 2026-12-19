@@ -3,5 +3,7 @@ types: 0 of 23 tsc entries compared, 0 differ
 errors:
 line 14: ours: `declare` is not allowed in a script (tsc accepts)
 line 15: ours: `declare` is not allowed in a script (tsc accepts)
+line 18: ours: Type 'Bar<unknown>' is not assignable to type 'Bar<string>'. (tsc accepts)
 line 20: ours: `declare` is not allowed in a script (tsc accepts)
 line 21: ours: `declare` is not allowed in a script (tsc accepts)
+line 23: ours: Type 'Foo<string>' is not assignable to type 'Foo<unknown>'. (tsc accepts)

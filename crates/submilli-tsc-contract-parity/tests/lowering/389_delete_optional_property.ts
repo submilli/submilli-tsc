@@ -6,7 +6,9 @@
 // it, a sibling of the same shape does not, and a write adds it again.
 // The receiver is an object literal's value, an interface's, a union's,
 // an intersection's, a type parameter's, a `Partial`'s, a parsed value,
-// a spread copy and a literal whose type was widened (SUB-971's evidence).
+// a spread copy and a literal declared at the interface beside one of the
+// same shape (SUB-971's evidence; its widened literal type is restated,
+// PRF-020).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -57,8 +59,10 @@ function main(): number {
   optional.p = 9;
   check(present(optional, 9), 6);
   check(removeByKey(optional) && absent(optional), 7);
-  // A literal whose type TypeScript widened, beside one of the same shape.
-  const required = { p: 1, keep: 2 };
+  // A literal beside one of the same shape. (PRF-020, D-933: restated at
+  // `Optional`; the literal's own widened type, whose `p` is required, no
+  // longer holds at `Optional`'s optional writable `p`.)
+  const required: Optional = { p: 1, keep: 2 };
   const other = { p: 1, keep: 2 };
   check(remove(required) && absent(required) && other.p === 1, 8);
   // A parsed value.

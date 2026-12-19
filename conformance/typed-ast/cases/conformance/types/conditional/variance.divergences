@@ -1,1 +1,5 @@
 types: 12 of 27 tsc entries compared, 0 differ
+
+errors:
+line 10: ours: Type '{ readonly prop: true; }' is not assignable to type 'Foo<1>'. (tsc accepts)
+line 11: ours: Type '{ readonly prop: true; }' is not assignable to type 'Foo<number>'. (tsc accepts)

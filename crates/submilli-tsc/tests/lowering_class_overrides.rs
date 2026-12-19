@@ -40,6 +40,34 @@ fn lowered_beside(source: &str, expected: &[(&str, &str)]) -> TypedAst {
     typed_ast
 }
 
+/// The product's checker diagnostics of `source` (`submilli` mode), each
+/// as its code, the source text it is at and its row of
+/// `docs/divergences.md` (PRF-020, D-933).
+fn rows(source: &str) -> Vec<(String, String, Option<&'static str>)> {
+    let [prelude, host, stdlib] = common::runtime_groups();
+    let prelude: Vec<&submilli_front_end::PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&submilli_front_end::PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&submilli_front_end::PackageDeclaration> = stdlib.iter().collect();
+    let request = submilli_front_end::ScriptRequest {
+        stdlib: &stdlib,
+        ..submilli_front_end::ScriptRequest::new(&prelude, &host)
+    };
+    submilli_tsc::oracle::check_submilli(source, &request)
+        .unwrap()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            (
+                diagnostic.code.to_string(),
+                source[start..end].to_string(),
+                diagnostic.rule,
+            )
+        })
+        .collect()
+}
+
 fn texts(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs
         .iter()
@@ -190,8 +218,10 @@ fn super_s_accessor_is_a_pattern_s_and_a_loop_s_target() {
 
 #[test]
 fn super_s_owner_is_the_nearest_class_whose_prototype_has_the_property() {
-    // `C`'s `super.x` is `A`'s (`B` declares none); `D`'s is `C`'s.
-    let source = "class A {\n  get x(): number {\n    return 1;\n  }\n  set x(v: number) {}\n}\nclass B extends A {\n  y = 0;\n}\nclass C extends B {\n  override get x(): number {\n    return super.x + 100;\n  }\n  override set x(v: number) {\n    super.x = v;\n  }\n}\nclass D extends C {\n  override get x(): number {\n    return super.x + 1000;\n  }\n}\nfunction main(): number {\n  return new D().x;\n}\n";
+    // `C`'s `super.x` is `A`'s (`B` declares none); `D`'s is `C`'s. (`D`
+    // declares a setter too: a getter alone over `C`'s pair is row
+    // `readonly-member-view`'s error, O-22, PRF-020.)
+    let source = "class A {\n  get x(): number {\n    return 1;\n  }\n  set x(v: number) {}\n}\nclass B extends A {\n  y = 0;\n}\nclass C extends B {\n  override get x(): number {\n    return super.x + 100;\n  }\n  override set x(v: number) {\n    super.x = v;\n  }\n}\nclass D extends C {\n  override get x(): number {\n    return super.x + 1000;\n  }\n  override set x(v: number) {}\n}\nfunction main(): number {\n  return new D().x;\n}\n";
     let typed_ast = lowered(source);
     let gets = super_gets(&typed_ast);
     assert!(gets.contains(&(main_of("A"), "x".to_string())), "{gets:?}");
@@ -320,8 +350,10 @@ fn a_method_written_is_the_write_of_its_name() {
 fn an_abstract_property_defines_no_storage() {
     // An abstract property (optional and `readonly` too) is a field of no
     // initializer, flagged; a subclass's field over it is the subclass's
-    // own, and so is an accessor over it.
-    let source = "abstract class S {\n  abstract x: number;\n  abstract y?: number;\n  abstract readonly z: string;\n  read(): number {\n    return this.x + (this.y ?? 0);\n  }\n}\nclass C extends S {\n  x = 1;\n  y?: number;\n  readonly z: string = \"z\";\n}\nclass G extends S {\n  get x(): number {\n    return 7;\n  }\n  set x(v: number) {}\n  y = 2;\n  constructor(public readonly z: string) {\n    super();\n  }\n}\nfunction main(): number {\n  return new C().read() + new G(\"g\").read();\n}\n";
+    // own, and so is an accessor over it. (`G`'s `y` is optional, as
+    // the abstract one: a required one relates invariantly to it, row
+    // `writable-member-invariance`, O-21, PRF-020.)
+    let source = "abstract class S {\n  abstract x: number;\n  abstract y?: number;\n  abstract readonly z: string;\n  read(): number {\n    return this.x + (this.y ?? 0);\n  }\n}\nclass C extends S {\n  x = 1;\n  y?: number;\n  readonly z: string = \"z\";\n}\nclass G extends S {\n  get x(): number {\n    return 7;\n  }\n  set x(v: number) {}\n  y?: number = 2;\n  constructor(public readonly z: string) {\n    super();\n  }\n}\nfunction main(): number {\n  return new C().read() + new G(\"g\").read();\n}\n";
     let typed_ast = lowered(source);
     for field in ["x", "y", "z"] {
         assert_eq!(
@@ -550,7 +582,9 @@ const PINS_ERRORS: [(&str, &[(&str, &str)]); 20] = [
         ],
     ),
     (
-        "class A {\n  x = 1;\n}\nclass B extends A {\n  // @ts-ignore\n  get x(): number {\n    return 2;\n  }\n}\nfunction main(): number { return 0; }",
+        // (An accessor pair: a getter alone over the writable field is row
+        // `readonly-member-view`'s error too, O-22, PRF-020.)
+        "class A {\n  x = 1;\n}\nclass B extends A {\n  // @ts-ignore\n  get x(): number {\n    return 2;\n  }\n  set x(v: number) {}\n}\nfunction main(): number { return 0; }",
         &[
             (
                 "x",
@@ -980,9 +1014,23 @@ fn an_abstract_member_declared_again_over_a_base_s_is_flagged_and_implemented_be
     // TypeScript accepts): flagged, so the base's stays the prototype's
     // until a subclass implements it; a field that does is over the
     // prototype's member, and a getter alone that does has the setter
-    // that throws, as one over a base's pair has.
+    // that throws, as one over a base's pair has. (`B`'s abstract getter
+    // alone over `A`'s pair is row `readonly-member-view`'s error, O-22,
+    // PRF-020, D-933: the tree is the one of a program with errors,
+    // INT-026.)
     let source = "class A {\n  v = 1;\n  get x(): number {\n    return this.v;\n  }\n  set x(n: number) {\n    this.v = n;\n  }\n  m(): string {\n    return \"A\";\n  }\n}\nabstract class B extends A {\n  abstract get x(): number;\n  abstract m(): string;\n}\nclass C extends B {\n  get x(): number {\n    return 7;\n  }\n  m(): string {\n    return \"C\";\n  }\n}\nclass D extends B {\n  x: number = 3;\n  m = (): string => \"D\";\n}\nfunction main(): number {\n  return new C().x + new D().x;\n}\n";
-    let typed_ast = lowered(source);
+    assert_eq!(
+        rows(source),
+        [(
+            "TS2415".to_string(),
+            "B".to_string(),
+            Some("readonly-member-view")
+        )]
+    );
+    let typed_ast = lowered_beside(
+        source,
+        &[("B", "Class 'B' incorrectly extends base class 'A'.")],
+    );
     let b = class(&typed_ast, "B");
     assert!(b.methods.iter().all(|method| method.abstract_member));
     assert_eq!(field_flags(&typed_ast, "D", "x"), (true, false));

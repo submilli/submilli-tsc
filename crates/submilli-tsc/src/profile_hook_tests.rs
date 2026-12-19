@@ -267,7 +267,9 @@ fn each_clause_is_reached_from_the_trys_start_and_ends_at_its_end() {
     assert_eq!(submilli(returns).diagnostics, Vec::<String>::new());
 }
 
-const COUNTS: &str = "class Count implements Iterator<number> {\n  n = 0;\n  next(): IteratorResult<number> { this.n += 1; return this.n > 3 ? { done: true, value: undefined } : { done: false, value: this.n }; }\n}\nclass Counts implements Iterable<number> {\n  iterator(): Iterator<number> { return new Count(); }\n}\n";
+// `Count` declares the optional `close` of `Iterator` (O-33, PRF-020,
+// D-933).
+const COUNTS: &str = "class Count implements Iterator<number> {\n  n = 0;\n  readonly close?: () => void;\n  next(): IteratorResult<number> { this.n += 1; return this.n > 3 ? { done: true, value: undefined } : { done: false, value: this.n }; }\n}\nclass Counts implements Iterable<number> {\n  iterator(): Iterator<number> { return new Count(); }\n}\n";
 
 #[test]
 fn a_for_of_and_a_spread_iterate_by_the_named_protocol() {

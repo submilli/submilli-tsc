@@ -118,7 +118,13 @@ fn outcomes() -> Result<BTreeMap<String, Outcome>, String> {
         if why.trim().is_empty() {
             return Err(format!("the outcome of `{case}` says why"));
         }
-        let messages = || detail.split(" | ").map(str::to_string).collect::<Vec<_>>();
+        // (A message's own `|` is written `\|`.)
+        let messages = || {
+            detail
+                .split(" | ")
+                .map(|message| message.replace("\\|", "|"))
+                .collect::<Vec<_>>()
+        };
         let text = || {
             if detail.trim().is_empty() {
                 Err(format!("the outcome of `{case}` names its text"))

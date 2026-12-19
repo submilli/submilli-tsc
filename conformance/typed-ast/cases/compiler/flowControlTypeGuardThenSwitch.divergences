@@ -1,5 +1,7 @@
 types: 4 of 32 tsc entries compared, 0 differ
 
 errors:
+line 10: ours: Interface 'A' incorrectly extends interface 'Base'. (tsc accepts)
 line 12: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 15: ours: Interface 'B' incorrectly extends interface 'Base'. (tsc accepts)
 line 17: ours: The type 'any' is excluded from this language profile. (tsc accepts)

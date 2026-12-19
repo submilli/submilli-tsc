@@ -1,1 +1,2 @@
 line 34 type: artifact tsc spells a computed key by its expression (an enum member, a symbol, a negative number), the tree by its value
+line 10, 15, 20 extra: row writable-member-invariance a writable property held at a wider type, which a write through it would put in the source (O-21, PRF-020)

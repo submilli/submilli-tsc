@@ -2,3 +2,4 @@ types: 0 of 32 tsc entries compared, 0 differ
 
 errors:
 line 11: ours: `Symbol` is not available in Submilli (tsc accepts)
+line 17: ours: Argument of type 'Foo[]' is not assignable to parameter of type 'Bar[]'. (tsc accepts)

@@ -48,6 +48,32 @@ fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
 
+/// Asserts that `diagnostics` are row `readonly-member-view`'s TS2417
+/// alone (O-22, PRF-020, D-933): the static getter alone of `class` over
+/// the writable static `s` or `k` of `base`.
+fn assert_getter_alone_rejected(
+    diagnostics: &[submilli_front_end::Diagnostic],
+    class: &str,
+    base: &str,
+) {
+    let found: Vec<(&str, &[String])> = diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.message.as_str(), diagnostic.help.as_slice()))
+        .collect();
+    let side = format!(
+        "Class static side 'typeof {class}' incorrectly extends base class static side 'typeof {base}'."
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, side, "{found:?}");
+    assert!(
+        found[0]
+            .1
+            .iter()
+            .any(|help| help.ends_with("because it is a read-only property.")),
+        "{found:?}"
+    );
+}
+
 fn exprs(typed_ast: &TypedAst) -> Vec<&TypedExpr> {
     (0..typed_ast.exprs_len())
         .map(|index| {
@@ -1596,10 +1622,12 @@ fn a_copys_write_of_a_getter_alone_throws() {
     // (Round 1, I-352.) A copy's write of a static the running class
     // redeclares as a getter alone: JavaScript's `TypeError`, after the
     // value; a write of it by its name stays refused (TS2540 under a
-    // directive).
-    let typed_ast = lowered(
-        "class A {\n  static s: number = 1;\n  static setThis(v: number): void {\n    this.s = v;\n  }\n}\nclass C extends A {\n  static get s(): number {\n    return 2;\n  }\n}\nfunction main(): number {\n  C.setThis(5);\n  return 0;\n}\n",
-    );
+    // directive). (The getter alone over `A`'s writable static is now row
+    // `readonly-member-view`'s TS2417, O-22, PRF-020, D-933; the program
+    // with the error still lowers, INT-026.)
+    let source = "class A {\n  static s: number = 1;\n  static setThis(v: number): void {\n    this.s = v;\n  }\n}\nclass C extends A {\n  static get s(): number {\n    return 2;\n  }\n}\nfunction main(): number {\n  C.setThis(5);\n  return 0;\n}\n";
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_getter_alone_rejected(&diagnostics, "C", "A");
     let throws = (0..typed_ast.stmts_len())
         .filter(|index| {
             matches!(
@@ -1686,12 +1714,21 @@ fn throwing_and_defining_writes_lower_in_keyed_and_pattern_forms() {
     // accessor through `super`) or defines an own property over an
     // inherited accessor; a static setter in a pattern used as a value too
     // (the base's internal failure).
+    // (A getter alone over the base's writable static, the keyed writes and
+    // the pattern of `this.k`, is now row `readonly-member-view`'s TS2417,
+    // O-22, PRF-020, D-933; the program with the error still lowers,
+    // INT-026.)
     for source in [
         "class B {\n  static s: number = 1;\n  static t: number = 2;\n  static w(k: \"s\" | \"t\"): void {\n    this[k] = 5;\n  }\n}\nclass D extends B {\n  static get s(): number {\n    return 7;\n  }\n}\nfunction main(): number {\n  D.w(\"t\");\n  return D.t;\n}\n",
         "class B {\n  static s: number = 1;\n  static t: number = 2;\n  static w(k: \"s\" | \"t\"): number {\n    const r = (this[k] = 5);\n    return r;\n  }\n}\nclass D extends B {\n  static get s(): number {\n    return 7;\n  }\n}\nfunction main(): number {\n  return D.w(\"t\");\n}\n",
+        "class B {\n  static k: number = 1;\n  static w(): number[] {\n    const r = ([this.k] = [5]);\n    return r;\n  }\n}\nclass D extends B {\n  static get k(): number {\n    return 2;\n  }\n}\nfunction main(): number {\n  return D.w().length;\n}\n",
+    ] {
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        assert_getter_alone_rejected(&diagnostics, "D", "B");
+    }
+    for source in [
         "class A {\n  static s: number = 1;\n}\nclass B extends A {\n  static w(): number[] {\n    const r = ([super.s] = [7]);\n    return r;\n  }\n}\nclass C extends B {\n  static get s(): number {\n    return 2;\n  }\n  static set s(v: number) {}\n}\nclass E extends C {}\nfunction main(): number {\n  return C.w().length + E.w().length;\n}\n",
         "class A {\n  static s: number = 1;\n}\nclass B extends A {\n  static w(): { a: number } {\n    const r = ({ a: super.s } = { a: 8 });\n    return r;\n  }\n}\nclass C extends B {\n  static get s(): number {\n    return 2;\n  }\n  static set s(v: number) {}\n}\nclass E extends C {}\nfunction main(): number {\n  return E.w().a;\n}\n",
-        "class B {\n  static k: number = 1;\n  static w(): number[] {\n    const r = ([this.k] = [5]);\n    return r;\n  }\n}\nclass D extends B {\n  static get k(): number {\n    return 2;\n  }\n}\nfunction main(): number {\n  return D.w().length;\n}\n",
         "class C {\n  static n: number = 0;\n  static get s(): number {\n    return C.n;\n  }\n  static set s(v: number) {\n    C.n = v;\n  }\n}\nfunction main(): number {\n  const r = ([C.s] = [5]);\n  return r.length + C.n;\n}\n",
     ] {
         lowered(source);
@@ -1757,7 +1794,10 @@ fn generic_redeclarations_lower_where_identical_and_are_refused_otherwise() {
     for source in [
         "class K {\n  static s<U>(x: U): U {\n    return x;\n  }\n  static run(): number {\n    return this.s(5);\n  }\n}\nclass L extends K {\n  static s<V>(x: V): V {\n    return x;\n  }\n}\nfunction main(): number {\n  return L.run() + K.run();\n}\n",
         "class B {\n  static k: <T>(x: T) => T = <T>(x: T): T => x;\n  static m(): number {\n    return this.k(3);\n  }\n}\nclass D extends B {\n  static k<U>(x: U): U {\n    return x;\n  }\n}\nfunction main(): number {\n  return D.m() + B.m();\n}\n",
-        "class B {\n  static k: ((x: number) => number) & { tag?: string } = (x: number): number => x;\n  static m(): number {\n    return this.k(3);\n  }\n}\nclass D extends B {\n  static k(x: number): number {\n    return x + 1;\n  }\n}\nfunction main(): number {\n  return B.m() * 10 + D.m();\n}\n",
+        // (The intersection's object part is `readonly length`, which a
+        // function declares: an optional `tag?` no function declares would be
+        // row `optional-member-width`'s error, O-33, PRF-020, D-933.)
+        "class B {\n  static k: ((x: number) => number) & { readonly length: number } = (x: number): number => x;\n  static m(): number {\n    return this.k(3);\n  }\n}\nclass D extends B {\n  static k(x: number): number {\n    return x + 1;\n  }\n}\nfunction main(): number {\n  return B.m() * 10 + D.m();\n}\n",
     ] {
         lowered(source);
     }

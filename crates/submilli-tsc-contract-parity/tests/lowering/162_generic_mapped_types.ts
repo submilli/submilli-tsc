@@ -14,7 +14,9 @@ function check(ok: boolean, id: number): void {
   }
 }
 type Optional<T> = { [K in keyof T]?: T[K] };
-function keep<T>(base: T, change: { [K in keyof T]?: T[K] }): T {
+// (PRF-020, D-933) `change` is a read-only view too: a `string[]` holds at
+// `readonly (string | undefined)[]`, not at the mutable mapped array.
+function keep<T>(base: T, change: { readonly [K in keyof T]?: T[K] }): T {
   return base;
 }
 function choose<T>(base: T, change: Optional<T>, useChange: boolean): Optional<T> {

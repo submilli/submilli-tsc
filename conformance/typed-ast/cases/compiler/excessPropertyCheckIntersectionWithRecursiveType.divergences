@@ -28,5 +28,5 @@ errors:
 line 60: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 61: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 65: ours: The type 'any' is excluded from this language profile. (tsc accepts)
-line 67: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 67: ours: Type '[]' does not satisfy the constraint 'any[]'. (tsc accepts)
 line 69: ours: The type 'any' is excluded from this language profile. (tsc accepts)

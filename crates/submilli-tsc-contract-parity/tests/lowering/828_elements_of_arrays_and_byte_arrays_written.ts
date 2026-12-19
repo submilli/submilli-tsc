@@ -2,6 +2,8 @@
 // The writes of the elements of unions whose objects write them two ways
 // (`=`, compound, updates, as a value), each after `instanceof Uint8Array`
 // or `Array.isArray` (INT-120): a byte array's wraps as JavaScript's does.
+// A string reaches the record by a cast (PRF-020, D-933: O-22 rejects the
+// implicit view; the cast keeps the run).
 function w0(x: number[] | Uint8Array): void { x[0] = 1; }
 function wi(x: number[] | Uint8Array, i: number): void { x[i] = 9; }
 function ci(x: number[] | Uint8Array, i: number): void { x[i] += 1; }
@@ -41,7 +43,8 @@ function main(): number {
   const held: { [k: number]: string }[] = [["h"]];
   dw(held[0], 0); if (held[0][0] !== "a") { return 18; }
   let threw = false;
-  try { dw("str", 0); } catch (e) { threw = e instanceof TypeError; }
+  // (PRF-020, D-933: O-22 rejects the implicit view; the cast keeps the run)
+  try { dw("str" as unknown as { [k: number]: string }, 0); } catch (e) { threw = e instanceof TypeError; }
   if (!threw) { return 19; }
   const m = "ab".match(/(a)(b)/)!;
   mw(m, 1); if (m[1] !== "w") { return 20; }

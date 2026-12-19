@@ -42,6 +42,9 @@ class C extends A {
 }
 class N {
   n: number = 4;
+  // (PRF-020, D-933) declared so that `N` meets the optional member of the
+  // intersection it is held at (`optional-member-width`).
+  extra?: number;
   twice(): number {
     return this.n * 2;
   }

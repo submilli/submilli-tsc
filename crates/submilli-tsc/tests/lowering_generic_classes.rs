@@ -468,7 +468,9 @@ fn an_element_of_this_by_a_key_of_a_type_parameter_is_written_by_name() {
 fn a_value_of_this_and_an_object_type_reads_the_class_s_members() {
     // I-341: a member of `this & { … }`, called and read, in a class and
     // a generic one, and `in` over a union with it.
-    let source = "class P {\n  v = 1;\n  m(): number {\n    return 2;\n  }\n  c(): number {\n    const u: this & { extra?: number } = this;\n    return u.m() + u.v + (u.extra ?? 0);\n  }\n  d(): number {\n    const u: (this & { extra?: number }) | { w: string } = this;\n    return \"m\" in u ? u.m() : 0;\n  }\n}\nclass B<T> {\n  constructor(public v: T) {}\n  c(): T {\n    const u: this & { extra?: number } = this;\n    return u.v;\n  }\n}\nfunction main(): number {\n  return new P().c() + new P().d() + new B(1).c();\n}\n";
+    // (Each class declares the optional `extra` its `this` is held at, row
+    // `optional-member-width`, O-33, PRF-020.)
+    let source = "class P {\n  v = 1;\n  extra?: number;\n  m(): number {\n    return 2;\n  }\n  c(): number {\n    const u: this & { extra?: number } = this;\n    return u.m() + u.v + (u.extra ?? 0);\n  }\n  d(): number {\n    const u: (this & { extra?: number }) | { w: string } = this;\n    return \"m\" in u ? u.m() : 0;\n  }\n}\nclass B<T> {\n  extra?: number;\n  constructor(public v: T) {}\n  c(): T {\n    const u: this & { extra?: number } = this;\n    return u.v;\n  }\n}\nfunction main(): number {\n  return new P().c() + new P().d() + new B(1).c();\n}\n";
     lowered(source);
 }
 
@@ -909,7 +911,9 @@ fn a_static_by_a_key_of_a_circular_bound_is_no_internal_failure() {
 fn a_pattern_of_this_and_an_object_type_reads_the_class_s_fields_by_name() {
     // I-341's value taken apart: an own and an inherited field, the
     // refinement's, and in a loop.
-    let source = "class A {\n  a = 3;\n}\nclass P extends A {\n  v = 1;\n  c(): number {\n    const u: this & { extra?: number } = this;\n    const { v, a, extra } = u;\n    let s = 0;\n    for (const { v: w } of [u, u]) {\n      s += w;\n    }\n    return v + a + (extra ?? 0) + s;\n  }\n}\nfunction main(): number {\n  return new P().c();\n}\n";
+    // (Each class declares the optional `extra` its `this` is held at, row
+    // `optional-member-width`, O-33, PRF-020.)
+    let source = "class A {\n  a = 3;\n}\nclass P extends A {\n  v = 1;\n  extra?: number;\n  c(): number {\n    const u: this & { extra?: number } = this;\n    const { v, a, extra } = u;\n    let s = 0;\n    for (const { v: w } of [u, u]) {\n      s += w;\n    }\n    return v + a + (extra ?? 0) + s;\n  }\n}\nfunction main(): number {\n  return new P().c();\n}\n";
     let typed_ast = lowered(source);
     let reads: Vec<&str> = exprs(&typed_ast)
         .into_iter()
@@ -925,7 +929,9 @@ fn a_pattern_of_this_and_an_object_type_reads_the_class_s_fields_by_name() {
 fn a_field_of_a_global_base_read_through_a_refined_instance_lowers() {
     // `u.message` of a `this & { … }` of a class extending `Error`, of a
     // class and of a generic one: the global class's field, by name.
-    let source = "class E extends Error {\n  c(): number {\n    const u: this & { extra?: number } = this;\n    return u.message.length;\n  }\n}\nclass G<T> extends Error {\n  constructor(public v: T) {\n    super(\"g\");\n  }\n  c(): number {\n    const u: this & { extra?: number } = this;\n    return u.message.length;\n  }\n}\nfunction main(): number {\n  return new E(\"abc\").c() + new G(1).c();\n}\n";
+    // (Each class declares the optional `extra` its `this` is held at, row
+    // `optional-member-width`, O-33, PRF-020.)
+    let source = "class E extends Error {\n  extra?: number;\n  c(): number {\n    const u: this & { extra?: number } = this;\n    return u.message.length;\n  }\n}\nclass G<T> extends Error {\n  extra?: number;\n  constructor(public v: T) {\n    super(\"g\");\n  }\n  c(): number {\n    const u: this & { extra?: number } = this;\n    return u.message.length;\n  }\n}\nfunction main(): number {\n  return new E(\"abc\").c() + new G(1).c();\n}\n";
     lowered(source);
 }
 
@@ -948,9 +954,11 @@ fn a_method_a_key_of_a_bound_of_no_literal_may_name_is_refused() {
 fn a_field_of_a_global_base_written_through_a_refined_instance_lowers() {
     // The write and the compound write of `u.message`, the only uses of
     // the field through the class: each notes the field of the class.
+    // (Each class declares the optional `extra` its `this` is held at, row
+    // `optional-member-width`, O-33, PRF-020.)
     for write in ["u.message = \"zz\";", "u.message += \"!\";"] {
         let source = format!(
-            "class P extends Error {{\n  c(): number {{\n    const u: this & {{ extra?: number }} = this;\n    {write}\n    return 0;\n  }}\n}}\nfunction show(e: Error): string {{\n  return e.message;\n}}\nfunction main(): number {{\n  const p = new P(\"abc\");\n  p.c();\n  return show(p).length;\n}}\n"
+            "class P extends Error {{\n  extra?: number;\n  c(): number {{\n    const u: this & {{ extra?: number }} = this;\n    {write}\n    return 0;\n  }}\n}}\nfunction show(e: Error): string {{\n  return e.message;\n}}\nfunction main(): number {{\n  const p = new P(\"abc\");\n  p.c();\n  return show(p).length;\n}}\n"
         );
         lowered(&source);
     }

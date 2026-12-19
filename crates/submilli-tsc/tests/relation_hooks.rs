@@ -544,9 +544,10 @@ fn a_relation_the_strict_caches_hold_failed_is_rejected_each_time() {
     let at = error("TS2322", "return", NOMINAL_ENUMS);
     assert_eq!(sites(&source), [at.clone(), at.clone(), at]);
     // A pair failed within a relation another member relates: the next
-    // site of the pair alone reports.
+    // site of the pair alone reports. (`S` declares `U`'s optional `b`,
+    // O-33, PRF-020, D-933.)
     let source = format!(
-        "{ENUM}interface S {{\n  a: number;\n}}\ninterface T {{\n  a: E;\n}}\ninterface U {{\n  a: number;\n  b?: string;\n}}\nexport function f(x: S): T | U {{\n  return x;\n}}\nexport function g(x: S): T {{\n  return x;\n}}\n"
+        "{ENUM}interface S {{\n  a: number;\n  b?: string;\n}}\ninterface T {{\n  a: E;\n}}\ninterface U {{\n  a: number;\n  b?: string;\n}}\nexport function f(x: S): T | U {{\n  return x;\n}}\nexport function g(x: S): T {{\n  return x;\n}}\n"
     );
     assert_eq!(sites(&source), [error("TS2322", "return", NOMINAL_ENUMS)]);
     // The depth's, twice.
@@ -904,9 +905,11 @@ fn a_call_the_applicability_check_resolves_first_is_checked() {
 #[test]
 fn the_row_named_is_the_one_whose_hook_fails_the_relation() {
     // `a: 1` fails `E` by its hook but holds at `Number`; the relation fails
-    // at `b`, row `empty-object-type`'s (round 3's rust review).
+    // at `b`, row `empty-object-type`'s (round 3's rust review). (The
+    // target's members are `readonly`: a writable one is invariant, O-21,
+    // PRF-020, D-933.)
     let source = format!(
-        "{ENUM}const v: {{ a: number; b: {{}} }} = {{ a: 1, b: 1 }};\nexport const w: {{ a: E | Number; b: object }} = v;\n"
+        "{ENUM}const v: {{ a: number; b: {{}} }} = {{ a: 1, b: 1 }};\nexport const w: {{ readonly a: E | Number; readonly b: object }} = v;\n"
     );
     assert_eq!(sites(&source), [error("TS2322", "w", EMPTY_OBJECT_TYPE)]);
 }
@@ -966,16 +969,17 @@ fn a_class_of_no_rejected_member_of_its_own_is_rejected_as_a_whole() {
 fn many_sites_over_shared_unions_cost_what_the_pins_cost() {
     // A failure the strict cache holds names its hook (round 3): a later
     // site relates nothing again, where relating each cached failure again
-    // was exponential over the union's alternatives.
+    // was exponential over the union's alternatives. (`S{k}` declares
+    // `C{k}`'s optional `w`, O-33, PRF-020, D-933.)
     let source = |levels: usize| {
         let mut source = format!(
-            "{ENUM}interface B0 {{\n  v: E;\n}}\ninterface C0 {{\n  v: E;\n  w?: string;\n}}\ninterface S0 {{\n  v: number;\n}}\n"
+            "{ENUM}interface B0 {{\n  v: E;\n}}\ninterface C0 {{\n  v: E;\n  w?: string;\n}}\ninterface S0 {{\n  v: number;\n  w?: string;\n}}\n"
         );
         for k in 1..=levels {
             let below = k - 1;
             write!(
                 source,
-                "interface B{k} {{\n  p: B{below} | C{below};\n}}\ninterface C{k} {{\n  p: B{below} | C{below};\n  w?: string;\n}}\ninterface S{k} {{\n  p: S{below};\n}}\n"
+                "interface B{k} {{\n  p: B{below} | C{below};\n}}\ninterface C{k} {{\n  p: B{below} | C{below};\n  w?: string;\n}}\ninterface S{k} {{\n  p: S{below};\n  w?: string;\n}}\n"
             )
             .unwrap();
         }
@@ -1144,13 +1148,15 @@ fn a_type_parameter_of_no_constraint_before_one_of_a_constraint_is_skipped() {
 /// `U{k-1}`), and `sites` classes whose base expression relates
 /// `S{levels}<C{i}>` (a tree of `C{i}`s) to `U{levels}`: while each base
 /// resolves, the emptiness of its class is undecided at every leaf.
+// (The alternatives' members are `readonly`: a writable one is invariant,
+// O-21, PRF-020, D-933.)
 fn class_bases_over_shared_unions(levels: usize, sites: usize) -> String {
     let mut source = String::from("type U0 = object;\ntype S0<T> = T;\n");
     for k in 1..=levels {
         let below = k - 1;
         writeln!(
             source,
-            "interface A{k} {{ a: U{below} }}\ninterface B{k} {{ b: U{below} }}\ntype U{k} = A{k} | B{k};\ninterface S{k}<T> {{ a: S{below}<T>; b: S{below}<T> }}"
+            "interface A{k} {{ readonly a: U{below} }}\ninterface B{k} {{ readonly b: U{below} }}\ntype U{k} = A{k} | B{k};\ninterface S{k}<T> {{ a: S{below}<T>; b: S{below}<T> }}"
         )
         .unwrap();
     }
@@ -1217,13 +1223,15 @@ fn a_relation_a_hook_cannot_decide_in_a_base_expression_is_checked_when_the_file
     let source = "function mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk((null as unknown as C) satisfies object) {}\nexport const kk: number = new C().k;\n";
     assert_eq!(checked_sites(source), [], "{source}");
     // A heritage clause: a class expression's member of the class's type.
-    let source = "class B {\n  o: object = { a: 1 };\n}\nfunction mk(x: unknown) {\n  return class {};\n}\nclass C extends mk(class extends B { o: Partial<C> = new C(); }) {}\nexport const c = new C();\n";
+    // (`o` is `readonly` at the base: a writable one is invariant, O-21,
+    // PRF-020, D-933.)
+    let source = "class B {\n  readonly o: object = { a: 1 };\n}\nfunction mk(x: unknown) {\n  return class {};\n}\nclass C extends mk(class extends B { o: Partial<C> = new C(); }) {}\nexport const c = new C();\n";
     assert_eq!(
         checked_sites(source),
         [error("TS2416", "o", EMPTY_OBJECT_TYPE)],
         "{source}"
     );
-    let source = "class B {\n  o: object = { a: 1 };\n}\nfunction mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(class extends B { o: C = new C(); }) {}\nexport const kk: number = new C().k;\n";
+    let source = "class B {\n  readonly o: object = { a: 1 };\n}\nfunction mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(class extends B { o: C = new C(); }) {}\nexport const kk: number = new C().k;\n";
     assert_eq!(checked_sites(source), [], "{source}");
     // A written type argument at its constraint.
     let source = "function id<T extends object>(t: T): T {\n  return t;\n}\nfunction mk(x: unknown) {\n  return class {};\n}\nclass C extends mk(id<Partial<C>>(null as unknown as Partial<C>)) {}\nexport const c = new C();\n";
@@ -1266,14 +1274,16 @@ fn a_type_past_the_instantiation_depth_in_an_alias_is_reported_once_at_it() {
 /// Shared unions whose alternatives `S{k}<T>` fails by a member of no
 /// hook (`x`), and a class base relating `S{levels}<C>` to them or to
 /// `escape`: the first check is undecided at the leaf `C`, the deciding
-/// check fails each alternative again with no hook.
+/// check fails each alternative again with no hook. (The alternatives'
+/// `a` and `b` and `W`'s `c` are `readonly`: a writable one is invariant,
+/// O-21, PRF-020, D-933.)
 fn class_base_failing_alternatives(levels: usize, escape: &str) -> String {
     let mut source = String::from("type U0 = object;\ntype S0<T> = T;\n");
     for k in 1..=levels {
         let below = k - 1;
         writeln!(
             source,
-            "interface A{k} {{ a: U{below}; x: string }}\ninterface B{k} {{ b: U{below}; x: string }}\ntype U{k} = A{k} | B{k};\ninterface S{k}<T> {{ a: S{below}<T>; b: S{below}<T>; x: number; c: T }}"
+            "interface A{k} {{ readonly a: U{below}; x: string }}\ninterface B{k} {{ readonly b: U{below}; x: string }}\ntype U{k} = A{k} | B{k};\ninterface S{k}<T> {{ a: S{below}<T>; b: S{below}<T>; x: number; c: T }}"
         )
         .unwrap();
     }
@@ -1320,14 +1330,16 @@ fn a_deciding_check_whose_alternatives_fail_costs_what_the_pins_costs() {
             .collect::<Vec<Seen>>()
     };
     // The pin relates through `W`, and so does the strict check.
-    let source =
-        class_base_failing_alternatives(20, "interface W {\n  x: number;\n  c: object;\n}\n");
+    let source = class_base_failing_alternatives(
+        20,
+        "interface W {\n  x: number;\n  readonly c: object;\n}\n",
+    );
     assert_eq!(timed(&source), []);
     // Through `W`, which O-31 rejects: its error is reported (the budget
     // the exponential check spent lost it).
     let source = class_base_failing_alternatives(
         20,
-        &format!("{ENUM}interface W {{\n  x: number;\n  c: object;\n  n: E;\n}}\n"),
+        &format!("{ENUM}interface W {{\n  x: number;\n  readonly c: object;\n  n: E;\n}}\n"),
     )
     .replace("x: number; c: T }", "x: number; c: T; n: number }");
     assert_eq!(
@@ -1347,8 +1359,10 @@ fn an_inferred_type_argument_a_hook_cannot_decide_is_checked_when_the_file_ends(
     // relation, which resolves nothing, so whether `D` is empty is
     // undecided; the call is checked when the file's check ends, its type
     // argument taken as its constraint and its argument rejected (with
-    // `T` as `{ p: D }` the argument would relate to itself).
-    let source = "function id<T extends { p: object }>(t: T): T {\n  return t;\n}\nfunction mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(id(null as unknown as { p: D })) {}\nclass D0 {}\ntype D = Partial<D0>;\nexport const kk: number = new C().k;\n";
+    // `T` as `{ p: D }` the argument would relate to itself). (The
+    // constraint's `p` is `readonly`: a writable one is invariant, O-21,
+    // PRF-020, D-933.)
+    let source = "function id<T extends { readonly p: object }>(t: T): T {\n  return t;\n}\nfunction mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(id(null as unknown as { p: D })) {}\nclass D0 {}\ntype D = Partial<D0>;\nexport const kk: number = new C().k;\n";
     assert_eq!(
         checked_sites(source),
         [error(
@@ -1358,7 +1372,7 @@ fn an_inferred_type_argument_a_hook_cannot_decide_is_checked_when_the_file_ends(
         )],
         "{source}"
     );
-    let source = "function id<T extends { p: object }>(t: T): T {\n  return t;\n}\nfunction mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(id(null as unknown as { p: D })) {}\nclass D {\n  own = 1;\n}\nexport const kk: number = new C().k;\n";
+    let source = "function id<T extends { readonly p: object }>(t: T): T {\n  return t;\n}\nfunction mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(id(null as unknown as { p: D })) {}\nclass D {\n  own = 1;\n}\nexport const kk: number = new C().k;\n";
     assert_eq!(checked_sites(source), [], "{source}");
 }
 
@@ -1428,7 +1442,9 @@ fn a_reported_relation_names_the_row_of_the_alternative_it_elaborates() {
     // cause of the failure, which is `b`'s. (Its parameters relate `S` and
     // `T` again, so `f` holds under an assumption, is not cached, and the
     // reported run relates it again.)
-    let source = "enum E {\n  A = 1,\n}\ninterface S {\n  f: { (x: S): number; (x: S): E };\n  b: {};\n}\ninterface T {\n  f: (x: T) => E;\n  b: object;\n}\nconst s = null as unknown as S;\nexport const w: T = s;\n";
+    // (The members are `readonly`: a writable one is invariant, O-21, and a
+    // readonly one at a writable one is O-22's, PRF-020, D-933.)
+    let source = "enum E {\n  A = 1,\n}\ninterface S {\n  readonly f: { (x: S): number; (x: S): E };\n  readonly b: {};\n}\ninterface T {\n  readonly f: (x: T) => E;\n  readonly b: object;\n}\nconst s = null as unknown as S;\nexport const w: T = s;\n";
     assert_eq!(
         checked_sites(source),
         [error("TS2322", "w", EMPTY_OBJECT_TYPE)],
@@ -1454,10 +1470,11 @@ fn a_deferred_class_base_reports_one_sides_error() {
     // `C`'s base expression relates `C` (an undecided emptiness, D-907
     // (22)): the class expression's instance side is checked when the file
     // ends, and rejected at `o`; its static side, then, is not checked by
-    // the rows (no TS2417 beside it).
+    // the rows (no TS2417 beside it). (`o` is `readonly` at the base: a
+    // writable one is invariant, O-21, PRF-020, D-933.)
     let classes = |own: &str| {
         format!(
-            "enum E {{\n  A = 1,\n}}\nclass B {{\n  o: object = {{ a: 1 }};\n  static s: E = E.A;\n}}\nfunction mk(x: unknown) {{\n  return class {{}};\n}}\nclass C extends mk(class extends B {{\n  o: Partial<C> = new C();\n  static s: number = 1;\n}}) {{{own}}}\nexport const c = new C();\n"
+            "enum E {{\n  A = 1,\n}}\nclass B {{\n  readonly o: object = {{ a: 1 }};\n  static s: E = E.A;\n}}\nfunction mk(x: unknown) {{\n  return class {{}};\n}}\nclass C extends mk(class extends B {{\n  o: Partial<C> = new C();\n  static s: number = 1;\n}}) {{{own}}}\nexport const c = new C();\n"
         )
     };
     let source = classes("");
@@ -1467,8 +1484,9 @@ fn a_deferred_class_base_reports_one_sides_error() {
         "{source}"
     );
     // Where the deferred instance side holds (`C` has a member), the static
-    // side is checked with it.
-    let source = classes("\n  own = 1;\n");
+    // side is checked with it. (`own` is optional: `new C()` at
+    // `Partial<C>`'s writable `own?` is invariant, O-21, PRF-020, D-933.)
+    let source = classes("\n  own?: number = 1;\n");
     let static_side = checked_sites(&source);
     assert_eq!(static_side.len(), 1, "{source}");
     assert!(
@@ -1483,15 +1501,16 @@ fn a_deferred_class_base_reports_one_sides_error() {
 fn a_deferred_implements_clause_is_checked_when_the_file_ends() {
     // The class expression's `implements I` relates `C` while `C`'s base
     // is resolved (an undecided emptiness, D-907 (22)): the clause is
-    // checked when the file ends, and rejected at `o`.
-    let source = "interface I {\n  o: object;\n}\nfunction mk(x: unknown) {\n  return class {};\n}\nclass C extends mk(class implements I {\n  o: Partial<C> = new C();\n}) {}\nexport const c = new C();\n";
+    // checked when the file ends, and rejected at `o`. (`I`'s `o` is
+    // `readonly`: a writable one is invariant, O-21, PRF-020, D-933.)
+    let source = "interface I {\n  readonly o: object;\n}\nfunction mk(x: unknown) {\n  return class {};\n}\nclass C extends mk(class implements I {\n  o: Partial<C> = new C();\n}) {}\nexport const c = new C();\n";
     assert_eq!(
         checked_sites(source),
         [error("TS2416", "o", EMPTY_OBJECT_TYPE)],
         "{source}"
     );
     // Where `C` has a member, the deferred clause holds.
-    let source = "interface I {\n  o: object;\n}\nfunction mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(class implements I {\n  o: C = new C();\n}) {}\nexport const c = new C();\nexport const kk: number = new C().k;\n";
+    let source = "interface I {\n  readonly o: object;\n}\nfunction mk(x: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(class implements I {\n  o: C = new C();\n}) {}\nexport const c = new C();\nexport const kk: number = new C().k;\n";
     assert_eq!(checked_sites(source), [], "{source}");
 }
 
@@ -1500,14 +1519,17 @@ fn a_deferred_class_base_whose_static_side_the_pin_rejects_reports_the_pins_erro
     // The class expression's instance side is deferred; its static side
     // fails the pin's relation at `t` (TS2417, of no row): the deferred
     // check does not relate the static side again, where `s` would fire
-    // O-31 (a second TS2417).
+    // O-31 (a second TS2417). (`o` is `readonly` at the base: a writable
+    // one is invariant, O-21, PRF-020, D-933.)
     let classes = |own: &str| {
         format!(
-            "enum E {{\n  A = 1,\n}}\nclass B {{\n  o: object = {{ a: 1 }};\n  static s: E = E.A;\n  static t: number = 1;\n}}\nfunction mk(x: unknown) {{\n  return class {{}};\n}}\nclass C extends mk(class extends B {{\n  o: Partial<C> = new C();\n  static s: number = 1;\n  static t: string = \"\";\n}}) {{{own}}}\nexport const c = new C();\n"
+            "enum E {{\n  A = 1,\n}}\nclass B {{\n  readonly o: object = {{ a: 1 }};\n  static s: E = E.A;\n  static t: number = 1;\n}}\nfunction mk(x: unknown) {{\n  return class {{}};\n}}\nclass C extends mk(class extends B {{\n  o: Partial<C> = new C();\n  static s: number = 1;\n  static t: string = \"\";\n}}) {{{own}}}\nexport const c = new C();\n"
         )
     };
-    // The deferred instance side holds (`C` has a member).
-    let source = classes("\n  own = 1;\n");
+    // The deferred instance side holds (`C` has a member; optional:
+    // `new C()` at `Partial<C>`'s writable `own?` is invariant, O-21,
+    // PRF-020, D-933).
+    let source = classes("\n  own?: number = 1;\n");
     let (ours, pin) = both(&source);
     let pin = seen(&source, &pin);
     assert_eq!(pin.len(), 1, "pin: {source}");
@@ -1977,8 +1999,9 @@ fn a_cached_undecided_failure_relates_no_other_alternative() {
     // meets it in its first alternative, and is abandoned too, so its
     // second does not resolve `C`'s members (which would re-enter its
     // base: TS2310, TS2506, TS2339). Checked when the file ends, `C` is
-    // not empty: accepted.
-    let source = "type U = object | { j: number };\ntype P = { p: C };\nfunction f1(x: U): number {\n  return 1;\n}\nfunction f2(x: { p: U } | { p: { k: number } }): number {\n  return 1;\n}\nfunction mk(x: unknown, y: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(f1(null as unknown as C), f2(null as unknown as P)) {}\nexport const kk: number = new C().k;\n";
+    // not empty: accepted. (`f2`'s `p` is `readonly`: a writable one is
+    // invariant, O-21, PRF-020, D-933.)
+    let source = "type U = object | { j: number };\ntype P = { p: C };\nfunction f1(x: U): number {\n  return 1;\n}\nfunction f2(x: { readonly p: U } | { readonly p: { k: number } }): number {\n  return 1;\n}\nfunction mk(x: unknown, y: unknown) {\n  return class {\n    k = 1;\n  };\n}\nclass C extends mk(f1(null as unknown as C), f2(null as unknown as P)) {}\nexport const kk: number = new C().k;\n";
     assert_eq!(checked_sites(source), [], "{source}");
 }
 

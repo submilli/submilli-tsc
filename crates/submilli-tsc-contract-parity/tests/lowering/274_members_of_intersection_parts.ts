@@ -8,9 +8,11 @@ function at(x: number[] & { extra?: number }, i: number): number { return x[i]; 
 function put(x: number[] & { extra?: number }, i: number): void { x[i] = 5; }
 function either(x: (number[] & { extra?: number }) | string): number { return x.length; }
 function main(): number {
-  const words: string[] = ["a", "b"];
+  // (PRF-020, D-933) declared at the intersections: an array value lacks
+  // the optional member it would be held at.
+  const words: string[] & { extra?: number } = ["a", "b"];
   if (len(words) !== 6) return 1;
-  const xs: number[] = [1];
+  const xs: number[] & { extra?: number } = [1];
   if (push(xs) !== 1) return 2;
   put(xs, 0);
   if (at(xs, 0) !== 5 || at(xs, 1) !== 7) return 3;

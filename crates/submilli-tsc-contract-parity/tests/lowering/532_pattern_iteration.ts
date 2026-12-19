@@ -98,7 +98,9 @@ function main(): number {
   check(nested() === "a1y915", 3);
   check(holesAndRest() === "7[3,4,9]b", 4);
   check(targets() === "130152[3]xd1", 5);
-  check(params(new Set([undefined])) + params(new Set([5, 6])) === "1256", 6);
+  // (PRF-020, D-933) the sets are made at the parameter's element type: a
+  // `Set<undefined>` or `Set<number>` does not hold at `Set<number | undefined>`.
+  check(params(new Set<number | undefined>([undefined])) + params(new Set<number | undefined>([5, 6])) === "1256", 6);
   check(heads() === "15;05;19;89;", 7);
   check(generic(new Set([7])) === "72", 8);
   check(keyBetween() === "1,3", 9);

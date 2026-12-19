@@ -1,5 +1,6 @@
 types: 0 of 37 tsc entries compared, 0 differ
 
 errors:
-line 4: ours: `Function` is not available in Submilli (tsc accepts)
+line 4: ours: Type 'S' does not satisfy the constraint '{ length: number; }'. (tsc accepts)
 line 5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 8: ours: Argument of type 'S' is not assignable to parameter of type '{ length: number; }'. (tsc accepts)

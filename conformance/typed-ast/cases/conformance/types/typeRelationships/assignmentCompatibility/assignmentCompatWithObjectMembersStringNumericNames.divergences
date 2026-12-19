@@ -21,3 +21,7 @@ line 60: ours: 'var' declarations are excluded from this language profile. (tsc 
 line 62: ours: Type 'T' is not assignable to type 'S'. (tsc accepts)
 line 63: ours: Type 'S' is not assignable to type 'T'. (tsc accepts)
 line 64: ours: Type 'S2' is not assignable to type 'S'. (tsc accepts)
+line 67: ours: Type 'T2' is not assignable to type 'S2'. (tsc accepts)
+line 68: ours: Type 'S2' is not assignable to type 'T2'. (tsc accepts)
+line 69: ours: Type 'T' is not assignable to type 'S2'. (tsc accepts)
+line 70: ours: Type '{ 1: string; baz?: string | undefined; }' is not assignable to type 'S2'. (tsc accepts)

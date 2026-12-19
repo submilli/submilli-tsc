@@ -71,7 +71,10 @@ function patternParameter({ a }: { a?: number }, xs: number[]): number {
 function literalDefault(xs: number[], { a }: { a: number | undefined } = { a: xs[5] }): number {
   return a ?? 24;
 }
-function patternParameterStore(xs: number[], [p]: (number | undefined)[] = xs): number {
+// (PRF-020, D-933) `xs` is declared at the pattern's element type: a mutable
+// array of `number` held at `(number | undefined)[]` is rejected
+// (`array-invariance`).
+function patternParameterStore(xs: (number | undefined)[], [p]: (number | undefined)[] = xs): number {
   return p ?? 12;
 }
 function localShorthandDefault(xs: number[], o: { v?: number }): number {
@@ -149,12 +152,15 @@ function restShorthand(os: { G?: number }[], xs: number[]): number {
   [...[{ G = xs[5] }]] = os;
   return G ?? 9;
 }
-const BR: Record<string, number> = { k: 3 };
-const BXS: number[] = [];
+// (PRF-020, D-933) the sources are declared at the patterns' types: a
+// mutable index signature or array of `number` held at one of
+// `number | undefined` is rejected (`index-variance`, `array-invariance`).
+const BR: Record<string, number | undefined> = { k: 3 };
+const BXS: (number | undefined)[] = [];
 let { k: boundK }: Record<string, number | undefined> = BR;
 let { z: boundZ }: Record<string, number | undefined> = BR;
 let [boundFirst]: (number | undefined)[] = BXS;
-function boundPlaces(r: Record<string, number>): number {
+function boundPlaces(r: Record<string, number | undefined>): number {
   let { k: a }: Record<string, number | undefined> = r;
   const g = (): number => 1;
   return (boundK ?? 7) * 1000 + (boundZ ?? 7) * 100 + (boundFirst ?? 7) * 10 + (a ?? 6) + g() - 1;

@@ -1,6 +1,7 @@
-types: 0 of 25 tsc entries compared, 0 differ
+types: 5 of 25 tsc entries compared, 0 differ
 
 errors:
 line 3: ours: `declare` is not allowed in a script (tsc accepts)
 line 4: ours: `declare` is not allowed in a script (tsc accepts)
 line 5: ours: `declare` is not allowed in a script (tsc accepts)
+line 6: ours: Argument of type '{ style: { description: (text: string) => string; }; }' is not assignable to parameter of type '{ style?: { message?: {} | undefined; description?: {} | undefined; } | undefined; }'. (tsc accepts)

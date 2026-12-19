@@ -15,7 +15,9 @@ function check(ok: boolean, id: number): void {
     }
   }
 }
-type Branch = { name: string }[];
+// (PRF-020, D-933) readonly: `Repository`'s `branches()` gives a mutable array
+// of a wider element, absorbed into this one in the union (`array-invariance`).
+type Branch = readonly { name: string }[];
 type B = { branches?: () => Branch; remotes?: () => Branch };
 function tested(u: Repository | B): number {
   return u.branches?.()?.length ?? -1;

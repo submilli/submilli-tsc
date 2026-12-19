@@ -422,10 +422,19 @@ fn an_accessor_of_both_halves_or_over_no_getter_lowers() {
     lowered(&format!(
         "{base_pair}class S extends A {{\n  override get g(): number {{\n    return this.v + 1;\n  }}\n  override set g(n: number) {{\n    this.v = n * 10;\n  }}\n}}\nfunction main(): number {{\n  const s = new S();\n  s.g = 2;\n  return s.g;\n}}"
     ));
-    // A getter alone over a pair: its write throws, as JavaScript's (D-428).
-    lowered(&format!(
-        "{base_pair}class S extends A {{\n  override get g(): number {{\n    return this.v + 1;\n  }}\n}}\nfunction main(): number {{ return new S().g; }}"
-    ));
+    // A getter alone over a pair: a readonly member at the base's
+    // writable one, row `readonly-member-view` (O-22, PRF-020, D-933;
+    // its write throws in JavaScript, D-428).
+    rejected(
+        &format!(
+            "{base_pair}class S extends A {{\n  override get g(): number {{\n    return this.v + 1;\n  }}\n}}\nfunction main(): number {{ return new S().g; }}"
+        ),
+        &[(
+            "S",
+            "Class 'S' incorrectly extends base class 'A'.",
+            "Cannot assign to 'g' because it is a read-only property.",
+        )],
+    );
     // A setter alone with no base, of an instance and of a static, and
     // over a base that declares no member of its name.
     lowered(
@@ -661,8 +670,10 @@ fn a_spread_of_a_union_with_this_or_an_error_inside_is_rejected() {
         source,
         &[("...(b ? this : o)", THIS_SPREAD, THIS_SPREAD_HELP)],
     );
-    // An intersection with `this` in a union.
-    let source = "class P {\n  v = 1;\n  m(): number {\n    return 2;\n  }\n  c(b: boolean, o: { w: string }): number {\n    const u: (this & { extra?: number }) | { w: string } = b ? this : o;\n    const r = { ...u };\n    return Object.keys(r).length;\n  }\n}\nfunction main(): number { return 0; }";
+    // An intersection with `this` in a union. (The class declares the
+    // refinement's optional member, which O-33 asks of `this` at it,
+    // PRF-020, D-933.)
+    let source = "class P {\n  v = 1;\n  extra?: number;\n  m(): number {\n    return 2;\n  }\n  c(b: boolean, o: { w: string }): number {\n    const u: (this & { extra?: number }) | { w: string } = b ? this : o;\n    const r = { ...u };\n    return Object.keys(r).length;\n  }\n}\nfunction main(): number { return 0; }";
     rejected(source, &[("...u", THIS_SPREAD, THIS_SPREAD_HELP)]);
     // An error inside the literal: the checker's and the rule's, and no
     // internal failure of the lowering (a view of the covered literal).
@@ -2106,8 +2117,9 @@ fn a_spread_of_a_mapped_type_over_this_that_keeps_a_method_is_rejected() {
         // A template that leads to another mapped type over `this`.
         "{ [K in \"m\"]: { [J in \"m\"]: this[J] }[K] }",
         "{ [K in \"m\"]: Readonly<this>[K] }",
-        // A property the member is assignable to.
-        "{ [K in \"m\"]: this[K] | null }",
+        // A property the member is assignable to (`readonly`: a writable
+        // one is invariant, O-21, PRF-020, D-933).
+        "{ readonly [K in \"m\"]: this[K] | null }",
     ] {
         let source = format!(
             "class P {{\n  v = 1;\n  w = 2;\n  m(): number {{\n    return 2;\n  }}\n  get g(): number {{\n    return 3;\n  }}\n  a(): number {{\n    const s: {ty} = this;\n    const r = {{ ...s }};\n    return Object.keys(r).length;\n  }}\n}}\nfunction main(): number {{ return new P().a(); }}"

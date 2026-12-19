@@ -2,7 +2,9 @@
 // A generic function value whose rest parameter is of its type
 // parameter's type, called at the call's type arguments (INT-050), and a
 // function of a tuple's rest parameter passed where one of `T` is taken.
-function call<T extends unknown[]>(f: (...args: T) => number, ...args: T): number {
+// (PRF-020, D-933) a readonly bound: `T` escapes into `f`, and the tuple
+// inferred for it fails a mutable `unknown[]` bound (`array-invariance`).
+function call<T extends readonly unknown[]>(f: (...args: T) => number, ...args: T): number {
   return f(...args);
 }
 function main(): number | string {

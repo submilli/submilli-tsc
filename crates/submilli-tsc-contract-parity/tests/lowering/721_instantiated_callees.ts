@@ -12,9 +12,11 @@ function A(x: number): number { log += "a"; return x; }
 class K { k = 5; g<T>(x: T): number { return this.k; } }
 function p(o: { f: typeof id }): number { return (o.f<number>)(4); }
 function q(g: typeof id): number { return (g<number>)(4); }
-function r(o: { f?: typeof id }): number { return (O(o).f<number>)?.(A(4)) ?? 0; }
+// (PRF-020, D-933) `r`'s and `v`'s parameters declare both of `O`'s optional
+// members, so that they are passed on to `O` (`optional-member-width`).
+function r(o: { f?: typeof id; h?: typeof id }): number { return (O(o).f<number>)?.(A(4)) ?? 0; }
 function s(o: K | undefined): number { return (o?.g<string>)?.("s") ?? 0; }
-function v(o: { h?: typeof id }): number { const g = O(o).h<number>; return g === undefined ? -1 : g(4); }
+function v(o: { f?: typeof id; h?: typeof id }): number { const g = O(o).h<number>; return g === undefined ? -1 : g(4); }
 function w(h?: typeof id): string { const g = h<string>; return g ? g("s") : "none"; }
 type Both = ((x: number) => number) & ((x: string) => number);
 function call<F extends Both>(f: F): number { return f(1) + f("ab"); }

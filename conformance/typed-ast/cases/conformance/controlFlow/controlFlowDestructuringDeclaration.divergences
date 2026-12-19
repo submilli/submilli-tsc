@@ -1,1 +1,4 @@
 types: 48 of 99 tsc entries compared, 0 differ
+
+errors:
+line 55: ours: Type '{ [x: string]: number; }' is not assignable to type '{ [x: string]: string | number; }'. (tsc accepts)

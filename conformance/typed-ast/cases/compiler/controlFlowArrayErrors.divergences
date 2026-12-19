@@ -1,4 +1,4 @@
-types: 56 of 116 tsc entries compared, 34 differ
+types: 54 of 116 tsc entries compared, 32 differ
 
 line 4: x
   tsc:  any[]
@@ -92,14 +92,6 @@ line 45: x
   tsc:  any
   ours: unknown
 
-line 47: x
-  tsc:  (string | number)[] | boolean[]
-  ours: unknown[]
-
-line 48: x
-  tsc:  (string | number)[] | boolean[]
-  ours: unknown[]
-
 line 52: x
   tsc:  any[]
   ours: unknown[]
@@ -143,8 +135,8 @@ line 11: tsc TS7034: Variable 'x' implicitly has type 'any[]' in some locations 
 line 13: tsc TS7005: Variable 'x' implicitly has an 'any[]' type. (we accept)
 line 19: tsc TS7034: Variable 'x' implicitly has type 'any[]' in some locations where its type cannot be determined. (we accept)
 line 22: tsc TS7005: Variable 'x' implicitly has an 'any[]' type. (we accept)
-line 48: tsc TS2345: Argument of type '99' is not assignable to parameter of type 'never'. (we accept)
 line 56: tsc TS2345: Argument of type 'string' is not assignable to parameter of type 'number'. (we accept)
 line 60: tsc TS7034: Variable 'x' implicitly has type 'any[]' in some locations where its type cannot be determined. (we accept)
 line 63: tsc TS7005: Variable 'x' implicitly has an 'any[]' type. (we accept)
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 47: ours: Type 'boolean[]' is not assignable to type 'unknown[]'. (tsc accepts)

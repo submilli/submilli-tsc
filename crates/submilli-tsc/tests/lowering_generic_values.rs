@@ -693,12 +693,15 @@ fn a_generic_value_at_an_interface_of_one_call_signature_is_its_signatures_insta
     // The instance is of the signature's function type, which the
     // interface holds as it holds a closure of it, with an optional member
     // or not (INT-048; with one, beside O-46's error at the interface,
-    // PRF-013).
+    // PRF-013, and, at each flow, row `optional-member-width`'s TS2322,
+    // O-33, as the function declares no `tag`: PRF-020, D-933).
     for (interface, expected) in [
         ("interface NumFn {\n  (x: number): number;\n}\n", vec![]),
         (
             "interface NumFn {\n  (x: number): number;\n  tag?: string;\n}\n",
             vec![
+                "Type '<T>(x: T) => T' is not assignable to type 'NumFn'.",
+                "Type '<T>(x: T) => T' is not assignable to type 'NumFn'.",
                 "Interfaces with a call signature and fields are excluded from this language profile.",
             ],
         ),

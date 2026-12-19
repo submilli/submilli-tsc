@@ -5,7 +5,9 @@
 // or implements it by an accessor (the prototype's, found); optional, and
 // generic.
 abstract class S {
-  abstract x: number;
+  // (PRF-020, D-933) readonly: `G` implements it by a getter alone, which a
+  // writable property's view rejects (`readonly-member-view`).
+  abstract readonly x: number;
   inBase: boolean;
   constructor() {
     this.inBase = "x" in this;

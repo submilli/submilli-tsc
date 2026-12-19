@@ -105,17 +105,6 @@ const NAMED: &[(&str, &[&str])] = &[
             "786_narrowed_this_delete_prototype_members.ts",
         ],
     ),
-    // (INT-119's `never` values: a `number[]` viewed as `never[]`, whose
-    // reads each operator and template takes as JavaScript does, D-665;
-    // INT-091's variadic tuple held as `unknown[]` and only read.)
-    (
-        "array-invariance",
-        &[
-            "121_generic_operators.ts",
-            "817_never_values.ts",
-            "861_variadic_tuple_values.ts",
-        ],
-    ),
     // (A `never` path or element of the false branch, the left operand of
     // an `||` that keeps both operands, D-665: they run as JavaScript.)
     (

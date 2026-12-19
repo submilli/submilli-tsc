@@ -1,5 +1,6 @@
 //! Relations of properties, signatures and index signatures.
 
+use crate::checker::profile::ReadonlyHeld;
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
@@ -198,6 +199,17 @@ impl<'a> Checker<'a> {
                         None, /*headMessage*/
                         intersection_state,
                     );
+                    // SUBMILLI INTERVENTION (O-20): the strict check's
+                    // assignability relates a mutable tuple's element back
+                    // to the source's (`hook_tuple_element_invariance`,
+                    // D-933); Go: checker/relater.go:propertiesRelatedTo.
+                    let related = self.hook_tuple_element_invariance(
+                        r,
+                        (source, target),
+                        (source_type, target_check_type),
+                        related,
+                        (report_errors, intersection_state),
+                    );
                     if related == Ternary::FALSE {
                         if report_errors && (target_arity > 1 || source_arity > 1) {
                             if target_has_rest_element
@@ -253,6 +265,15 @@ impl<'a> Checker<'a> {
                     require_optional_properties,
                 );
             }
+            return Ternary::FALSE;
+        }
+        // SUBMILLI INTERVENTION (O-33): the strict check's assignability
+        // requires the target's optional members of a source but a fresh
+        // literal (`hook_optional_member_width`, D-933); Go:
+        // checker/relater.go:propertiesRelatedTo.
+        if !require_optional_properties
+            && self.hook_optional_member_width(r, source, target, report_errors)
+        {
             return Ternary::FALSE;
         }
         if self.is_object_literal_type(target) {
@@ -410,6 +431,15 @@ impl<'a> Checker<'a> {
         {
             return Ternary::FALSE;
         }
+        // SUBMILLI INTERVENTION (O-20): a method of an array literal
+        // held at its site alone relates as the pin's, its elements
+        // related at its index signature (`enter_member_hooks`, D-933);
+        // Go: checker/relater.go:propertyRelatedTo.
+        // SUBMILLI INTERVENTION (O-21): so does a member a class
+        // redeclares over a base class's, which O-163 checks
+        // (`is_checked_redeclaration`, D-933); Go:
+        // checker/relater.go:propertyRelatedTo.
+        let member_hooks = self.enter_member_hooks(r, source, (source_prop, target_prop));
         // If the target comes from a partial union prop, allow `undefined` in the target type
         let related = self.is_property_symbol_type_related(
             r,
@@ -419,6 +449,7 @@ impl<'a> Checker<'a> {
             report_errors,
             intersection_state,
         );
+        self.leave_member_hooks(member_hooks);
         if related == Ternary::FALSE {
             if report_errors {
                 let prop_str = self.symbol_to_string(target_prop);
@@ -457,7 +488,19 @@ impl<'a> Checker<'a> {
             }
             return Ternary::FALSE;
         }
-        related
+        // SUBMILLI INTERVENTION (O-21): the strict check's
+        // assignability relates a writable property's type back to the
+        // source's, and no readonly source property to it
+        // (`hook_member_variance`, D-933); Go:
+        // checker/relater.go:propertyRelatedTo.
+        self.hook_member_variance(
+            r,
+            source,
+            (source_prop, target_prop),
+            get_type_of_source_property,
+            (related, member_hooks),
+            (report_errors, intersection_state),
+        )
     }
 
     // Go: checker/relater.go:4367 isPropertySymbolTypeRelated
@@ -1011,12 +1054,24 @@ impl<'a> Checker<'a> {
                 related = Ternary::TRUE;
             } else if self.is_generic_mapped_type(source) && target_has_string_index {
                 let template = self.get_template_type_from_mapped_type(source);
-                related = self.is_related_to(
+                let pin = self.is_related_to(
                     r,
                     template,
                     target_value_type,
                     RecursionFlags::BOTH,
                     report_errors,
+                );
+                // SUBMILLI INTERVENTION (O-47): the strict check's
+                // assignability relates a mutable index signature's type
+                // back to the mapped type's template, and none of a
+                // readonly mapped type (`hook_index_variance`, D-933); Go:
+                // checker/relater.go:indexSignaturesRelatedTo.
+                related = self.hook_mapped_index_variance(
+                    r,
+                    (source, template),
+                    target_info,
+                    pin,
+                    (report_errors, intersection_state),
                 );
             } else {
                 related = self.type_related_to_index_info(
@@ -1050,6 +1105,7 @@ impl<'a> Checker<'a> {
         if source_info.is_some() {
             return self.index_info_related_to(
                 r,
+                source,
                 source_info,
                 target_info,
                 report_errors,
@@ -1162,6 +1218,22 @@ impl<'a> Checker<'a> {
                     None, /*headMessage*/
                     intersection_state,
                 );
+                // SUBMILLI INTERVENTION (O-47): the strict check's
+                // assignability relates a mutable index signature's type
+                // back to each member's it takes, and none of a readonly
+                // member (`hook_index_variance`, D-933); Go:
+                // checker/relater.go:membersRelatedToIndexInfo.
+                let readonly = self
+                    .is_readonly_symbol(prop)
+                    .then_some(ReadonlyHeld::Property(prop));
+                let related = self.hook_index_variance(
+                    r,
+                    source,
+                    (t, readonly),
+                    target_info,
+                    related,
+                    (report_errors, intersection_state),
+                );
                 if related == Ternary::FALSE {
                     if report_errors {
                         let prop_str = self.symbol_to_string(prop);
@@ -1181,6 +1253,7 @@ impl<'a> Checker<'a> {
             if self.is_applicable_index_type(info_key_type, key_type) {
                 let related = self.index_info_related_to(
                     r,
+                    source,
                     info,
                     target_info,
                     report_errors,
@@ -1196,9 +1269,12 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/relater.go:4711 indexInfoRelatedTo
+    // PORT: `source`, the type of `source_info`, is the strict check's
+    // (D-933).
     pub fn index_info_related_to(
         &mut self,
         r: &Rc<RefCell<Relater>>,
+        source: TypeId,
         source_info: IndexInfoId,
         target_info: IndexInfoId,
         report_errors: bool,
@@ -1214,6 +1290,23 @@ impl<'a> Checker<'a> {
             report_errors,
             None, /*headMessage*/
             intersection_state,
+        );
+        // SUBMILLI INTERVENTION (O-47): the strict check's
+        // assignability relates a mutable index signature's type back to
+        // the source signature's, and none of a readonly one
+        // (`hook_index_variance`, D-933); Go:
+        // checker/relater.go:indexInfoRelatedTo.
+        let readonly = self
+            .index_info(source_info)
+            .is_readonly
+            .then_some(ReadonlyHeld::IndexSignature);
+        let related = self.hook_index_variance(
+            r,
+            source,
+            (source_value_type, readonly),
+            target_info,
+            related,
+            (report_errors, intersection_state),
         );
         if related == Ternary::FALSE && report_errors {
             let source_key_type = self.index_info(source_info).key_type;

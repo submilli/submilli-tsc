@@ -1,1 +1,4 @@
 types: 18 of 35 tsc entries compared, 0 differ
+
+errors:
+line 30: ours: Interface 'IEntity<T>' incorrectly extends interface 'IBaseEntity'. (tsc accepts)

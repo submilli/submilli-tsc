@@ -30,7 +30,11 @@ function mk(): S {
 function main(): number {
   check(asserted({ h: { at: (i: number): number => i * 2 } }, 21) === 42, 1);
   let n = 0;
-  check(viaClosure({ a: (x: { w?: number }): void => { n = 7; } }, {}) === 2 && n === 7, 2);
+  // (PRF-020, D-933: the second argument is declared at the constraint's
+  // own type: `T` inferred `{}` fails `{ w?: number }` strictly, which
+  // rejects the object literal by O-21.)
+  const blank: { w?: number } = {};
+  check(viaClosure({ a: (x: { w?: number }): void => { n = 7; } }, blank) === 2 && n === 7, 2);
   const t = mk();
   const o = { t, k: 1 as unknown as S };
   check(o.t + o.k === 5, 3);

@@ -1008,13 +1008,16 @@ fn an_interface_of_a_generic_call_signature_beside_a_property_is_refused_where_c
     // with no type arguments: at a view of a generic intersection, through
     // a plain bound, at a plain slot, at a rest of `T`, as a union callee's
     // member. Each is an error (STC0025 or the rule's STC0036), beside
-    // O-46's at the interface (PRF-013).
+    // O-46's at the interface (PRF-013). (The value is a parameter's, and
+    // the intersection's optional member one `Tagged` declares: a function
+    // value at `Tagged`, or a `Tagged` at `{ tag?: 1 }`, lacks an optional
+    // member, row `optional-member-width`'s error, O-33, PRF-020, D-933.)
     let header = "function load<T>(key: string): T | undefined {\n  return undefined;\n}\ninterface Tagged {\n  <T>(key: string): T | undefined;\n  t?: 1;\n}\ntype P = (k: string) => number | undefined;\n";
     for body in [
-        "function tagged<F extends P>(g: F & { tag?: 1 }): number {\n  return g(\"s\") ?? -1;\n}\nfunction main(): number {\n  const t: Tagged = load;\n  return tagged(t);\n}\n",
-        "function call<F extends P>(g: F): number {\n  return g(\"s\") ?? -1;\n}\nfunction main(): number {\n  const t: Tagged = load;\n  return call(t);\n}\n",
-        "function main(): number {\n  const t: Tagged = load;\n  const f: P = t;\n  return f(\"s\") ?? -1;\n}\n",
-        "function first<T extends [P]>(...a: T): number {\n  return a[0](\"s\") ?? -1;\n}\nfunction main(): number {\n  const t: Tagged = load;\n  return first(t);\n}\n",
+        "function tagged<F extends P>(g: F & { t?: 1 }): number {\n  return g(\"s\") ?? -1;\n}\nfunction main(t: Tagged): number {\n  return tagged(t);\n}\n",
+        "function call<F extends P>(g: F): number {\n  return g(\"s\") ?? -1;\n}\nfunction main(t: Tagged): number {\n  return call(t);\n}\n",
+        "function main(t: Tagged): number {\n  const f: P = t;\n  return f(\"s\") ?? -1;\n}\n",
+        "function first<T extends [P]>(...a: T): number {\n  return a[0](\"s\") ?? -1;\n}\nfunction main(t: Tagged): number {\n  return first(t);\n}\n",
         "function use(f: Tagged | P): number {\n  return f(\"s\") ?? -1;\n}\n",
     ] {
         let source = format!("{header}{body}");

@@ -128,13 +128,13 @@ class PlainC extends Plain {
     return 3;
   }
 }
+// (PRF-020, D-933) `A1`'s `x` is a getter alone (its setter, which nothing
+// ran, is removed): a getter alone below a writable accessor is rejected
+// (`readonly-member-view`). The write that throws is made through a cast.
 class A1 {
   v: number = 1;
   get x(): number {
     return this.v;
-  }
-  set x(n: number) {
-    this.v = n;
   }
   m(): string {
     return "A.m";
@@ -219,7 +219,7 @@ function main(): number {
   check(c1.x === 7 && c1.m() === "C.m", 17);
   let threw = false;
   try {
-    const a: A1 = c1;
+    const a = c1 as { x: number };
     a.x = 5;
   } catch (e) {
     threw = e instanceof TypeError;

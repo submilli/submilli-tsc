@@ -1,1 +1,2 @@
 line 8 extra: row nominal-classes a value of no subclass held at a class's instance type (O-30)
+line 7 extra: row optional-member-width a value held at a type of an optional member its own type leaves out (O-33, PRF-020)

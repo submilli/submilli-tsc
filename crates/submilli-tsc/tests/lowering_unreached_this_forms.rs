@@ -609,8 +609,15 @@ fn a_field_typed_by_its_class_s_this_reads_through_an_optional_chain() {
 fn the_constructs_lower_in_a_program_with_errors() {
     // The checker's error alone (INT-026): the lowering adds none.
     for construct in [
+        // (`both` reads its members: a writable one would relate this
+        // `a`, `never` here, invariantly, row `writable-member-invariance`,
+        // O-21, PRF-020.)
         twice(
             "return String(this.a) + String(this[k]) + this.f(3) + both(this) + String(\"a\" in this);",
+        )
+        .replace(
+            "function both(o: { a: number; c: number })",
+            "function both(o: { readonly a: number; readonly c: number })",
         ),
         once("const { j, k, ...rest } = this;\n      return j + k + rest.z;"),
         guarded(

@@ -1,1 +1,2 @@
 line 70, 76 extra: row nominal-classes a value of no subclass held at a class's instance type (O-30)
+line 79 extra: row array-invariance a mutable array, tuple or prelude container held at one of a wider element, whose writes the source would hold (O-20, PRF-020)

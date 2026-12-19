@@ -1,1 +1,3 @@
 line 21-23, 29 extra: row nominal-method-interfaces a plain object type held at an interface with a method (O-32)
+line 25, 26 extra: row optional-member-width a value held at a type of an optional member its own type leaves out (O-33, PRF-020)
+line 27 extra: row writable-member-invariance a writable property held at a wider type, which a write through it would put in the source (O-21, PRF-020)

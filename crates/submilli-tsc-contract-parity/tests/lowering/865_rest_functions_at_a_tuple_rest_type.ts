@@ -20,7 +20,9 @@ function check(ok: boolean, id: number): void {
 function fixed(f: (...a: [string, number, number]) => number): number {
   return f("t", 1, 2);
 }
-function ap<A extends unknown[]>(f: (...a: [string, ...A]) => number, ...a: A): number {
+// (PRF-020, D-933) a readonly bound: `A` escapes into `f`, and the tuple
+// inferred for it fails a mutable `unknown[]` bound (`array-invariance`).
+function ap<A extends readonly unknown[]>(f: (...a: [string, ...A]) => number, ...a: A): number {
   return f("t", ...a);
 }
 const h = (...a: (string | number)[]): number => a.length;

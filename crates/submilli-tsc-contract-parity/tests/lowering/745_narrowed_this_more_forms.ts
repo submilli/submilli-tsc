@@ -117,7 +117,10 @@ function main(): number {
   check(d.asserted() === "ok" && d.z === 2 && "z" in q, 3);
   const l = new L();
   check(l.call() === "no", 4);
-  const o: { greet?: () => string; call(): string } = l;
+  // (PRF-020, D-933) a cast, not an annotation: `L` declares no `greet`, which a
+  // view with the optional member rejects (`optional-member-width`); the
+  // instance's own property is the subject.
+  const o = l as { greet?: () => string; call(): string };
   o.greet = (): string => "own";
   check(l.call() === "ownown", 5);
   const e = new E<string>("q");

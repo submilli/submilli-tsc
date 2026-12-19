@@ -19,7 +19,9 @@ function readBound<T extends Uint8Array>(u: T & { x?: 1 }, i: number): number {
   return u[i] + u.length;
 }
 function main(): number {
-  const u = new Uint8Array(3);
+  // (PRF-020, D-933) held at the intersection by an assertion: a byte
+  // array value lacks the optional member `x` it would be held at.
+  const u = new Uint8Array(3) as Uint8Array & { x?: 1 };
   u[1] = 7;
   check(read(u, 1) === 10, 1);
   check(readBound(u, 1) === 10, 2);

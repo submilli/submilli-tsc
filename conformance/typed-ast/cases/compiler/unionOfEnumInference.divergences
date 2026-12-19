@@ -1,1 +1,4 @@
-types: 4 of 15 tsc entries compared, 0 differ
+types: 2 of 15 tsc entries compared, 0 differ
+
+errors:
+line 12: ours: Argument of type 'Interface<Enum.C> | Interface<Enum.A | Enum.B>' is not assignable to parameter of type 'Interface<Enum>'. (tsc accepts)

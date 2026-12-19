@@ -2,7 +2,11 @@ types: 0 of 29 tsc entries compared, 0 differ
 
 errors:
 line 5: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 8: ours: Interface 'ZodString' incorrectly extends interface 'ZodType'. (tsc accepts)
 line 13: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 26: ours: Interface 'ZodObject<T>' incorrectly extends interface 'ZodType'. (tsc accepts)
+line 31: ours: Interface 'ZodOptional<T>' incorrectly extends interface 'ZodType'. (tsc accepts)
 line 36: ours: `declare` is not allowed in a script (tsc accepts)
 line 37: ours: `declare` is not allowed in a script (tsc accepts)
 line 38: ours: `declare` is not allowed in a script (tsc accepts)
+line 43: ours: Argument of type 'ZodObject<{ name: ZodString; readonly parent: ZodOptional<ZodObject<any>>; }>' is not assignable to parameter of type 'ZodType'. (tsc accepts)

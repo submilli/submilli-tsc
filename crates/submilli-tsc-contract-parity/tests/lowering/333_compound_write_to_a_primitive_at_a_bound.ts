@@ -4,11 +4,14 @@
 // JavaScript (a module, in strict mode) throws a `TypeError`, as the
 // property is read-only. Until `00c48549` (SUB-2263, INT-041's re-pin)
 // the back end stopped with `cast failure` at the write, row
-// `built-in-object-slot`.
+// `built-in-object-slot`. The string reaches the bound by a cast
+// (PRF-020, D-933: O-22 rejects the implicit view; the cast keeps the
+// run).
 function f<T extends { length: number }>(o: T): number {
   o.length += 5;
   return o.length;
 }
 function main(): number {
-  return f("abc");
+  // (PRF-020, D-933: O-22 rejects the implicit view; the cast keeps the run)
+  return f("abc" as unknown as { length: number });
 }

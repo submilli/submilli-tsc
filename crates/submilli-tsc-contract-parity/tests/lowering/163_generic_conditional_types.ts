@@ -20,7 +20,9 @@ function tagged<T>(x: T, y: IsText<T>): IsText<T> {
   return y;
 }
 type Element<T> = T extends (infer U)[] ? U : never;
-function element<T extends unknown[]>(xs: T, e: Element<T>): Element<T> {
+// (PRF-020, D-933) the constraint is `readonly unknown[]`: a mutable
+// `string[]` does not satisfy a mutable `unknown[]`.
+function element<T extends readonly unknown[]>(xs: T, e: Element<T>): Element<T> {
   return e;
 }
 function main(): number {

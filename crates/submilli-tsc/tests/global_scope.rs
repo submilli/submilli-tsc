@@ -340,8 +340,10 @@ fn iterating_by_the_named_iterator_protocol() {
     checks(
         "const m = new Map<string, number>();\nfor (const key of m.keys()) { console.log(key); }",
     );
+    // (`Count` declares the optional `close` of `Iterator`, O-33, PRF-020,
+    // D-933.)
     checks(
-        "class Count implements Iterator<number> {\n    n = 0;\n    next(): IteratorResult<number> { this.n += 1; return this.n > 3 ? { done: true, value: undefined } : { done: false, value: this.n }; }\n}\nclass Counts implements Iterable<number> {\n    iterator(): Iterator<number> { return new Count(); }\n}\nconst it: Iterator<number> = new Count();\nfor (const n of it) { console.log(n); }\nfor (const n of new Counts()) { console.log(n); }\nconsole.log([...new Counts()], Math.max(...it));\n",
+        "class Count implements Iterator<number> {\n    n = 0;\n    readonly close?: () => void;\n    next(): IteratorResult<number> { this.n += 1; return this.n > 3 ? { done: true, value: undefined } : { done: false, value: this.n }; }\n}\nclass Counts implements Iterable<number> {\n    iterator(): Iterator<number> { return new Count(); }\n}\nconst it: Iterator<number> = new Count();\nfor (const n of it) { console.log(n); }\nfor (const n of new Counts()) { console.log(n); }\nconsole.log([...new Counts()], Math.max(...it));\n",
     );
     // An instance of a class that implements `Iterator` is no `Iterator`
     // value: upstream iterates the interface's own (`classify_for_of_source`).

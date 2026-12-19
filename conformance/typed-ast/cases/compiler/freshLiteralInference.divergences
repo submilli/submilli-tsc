@@ -1,6 +1,7 @@
-types: 0 of 35 tsc entries compared, 0 differ
+types: 4 of 35 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 6: ours: `declare` is not allowed in a script (tsc accepts)
 line 11: ours: `declare` is not allowed in a script (tsc accepts)
+line 13: ours: Argument of type '{ value: "1"; }' is not assignable to parameter of type '{ value: "1" | "2" | "3"; }'. (tsc accepts)

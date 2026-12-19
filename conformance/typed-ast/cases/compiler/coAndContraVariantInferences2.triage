@@ -1,0 +1,2 @@
+line 49, 50, 51, 52, 61, 70, 88, 92 extra: row writable-member-invariance a writable property held at a wider type, which a write through it would put in the source (O-21, PRF-020)
+line 102 extra: row writable-member-invariance a writable property held at a wider type, which a write through it would put in the source (O-21, PRF-020)

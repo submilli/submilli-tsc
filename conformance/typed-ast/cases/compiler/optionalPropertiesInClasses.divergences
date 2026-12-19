@@ -1,1 +1,5 @@
 types: 0 of 9 tsc entries compared, 0 differ
+
+errors:
+line 6: ours: Class 'C1' incorrectly implements interface 'ifoo'. (tsc accepts)
+line 14: ours: Class 'C3' incorrectly implements interface 'ifoo'. (tsc accepts)

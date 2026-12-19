@@ -182,13 +182,20 @@ impl<'a> Checker<'a> {
             let report = report_errors
                 && !self.ty(source).flags.intersects(TypeFlags::PRIMITIVE)
                 && !self.ty(target).flags.intersects(TypeFlags::PRIMITIVE);
-            return self.type_related_to_some_type(
+            // SUBMILLI INTERVENTION (O-33): a fresh literal held at its
+            // site alone is held so as the regular type the pin relates
+            // in its place (`enter_held_regular`, D-933); Go:
+            // checker/relater.go:unionOrIntersectionRelatedTo.
+            let held = self.enter_held_regular(r, source, regular_source);
+            let related = self.type_related_to_some_type(
                 r,
                 regular_source,
                 target,
                 report,
                 intersection_state,
             );
+            self.leave_held_regular(held);
+            return related;
         }
         if self.ty(target).flags.intersects(TypeFlags::INTERSECTION) {
             return self.type_related_to_each_type(

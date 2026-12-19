@@ -1,6 +1,7 @@
-types: 0 of 18 tsc entries compared, 0 differ
+types: 1 of 18 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 2: ours: `declare` is not allowed in a script (tsc accepts)
 line 7: ours: `declare` is not allowed in a script (tsc accepts)
+line 11: ours: Argument of type 'typeof E' is not assignable to parameter of type 'Record<"A" | "B", E>'. (tsc accepts)

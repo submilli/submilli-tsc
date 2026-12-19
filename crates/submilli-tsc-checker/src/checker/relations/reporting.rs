@@ -90,10 +90,10 @@ impl<'a> Checker<'a> {
         );
         if related {
             self.strict_check_related(
-                source,
-                target,
+                (source, target),
                 relation,
                 error_node,
+                Node::NIL,
                 head_message,
                 diagnostic_output,
             );
@@ -159,7 +159,7 @@ impl<'a> Checker<'a> {
             // SUBMILLI INTERVENTION (D-907): a strict relater's key of its
             // cast orientation (`oriented_key`); Go:
             // checker/relater.go:checkTypeRelatedToEx.
-            let id = self.oriented_key(strictness, id);
+            let id = self.oriented_key(strictness, id, source);
             relation.borrow_mut().set(
                 id,
                 RelationComparisonResult::FAILED | RelationComparisonResult::COMPLEXITY_OVERFLOW,
@@ -329,10 +329,10 @@ impl<'a> Checker<'a> {
             // may add its error; the pin's answer stands; Go:
             // checker/relater.go:checkTypeRelatedToAndOptionallyElaborate.
             self.strict_check_related(
-                source,
-                target,
+                (source, target),
                 relation,
                 error_node,
+                expr,
                 head_message,
                 diagnostic_output,
             );

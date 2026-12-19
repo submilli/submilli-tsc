@@ -5,8 +5,8 @@
 // from then on, and before which the accessor's halves run on it; a write
 // through its name defines a subclass's own once one along the chain is
 // present; a compound write reads the base's field; on the class that
-// declares the accessor, JavaScript throws a `TypeError`, as it does for a
-// copy's write through `this` of a getter alone the running class declares.
+// declares the accessor, JavaScript throws a `TypeError`; a copy's write
+// through `this` of an accessor the running class declares runs its setter.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -44,10 +44,14 @@ class G {
     this.s = v;
   }
 }
+// (PRF-020, D-933) `H`'s getter has its setter: a getter alone over the
+// base's writable static field is row `readonly-member-view`'s error since
+// PRF-020, so the copy's write through `this` reaches the setter.
 class H extends G {
   static get s(): number {
     return 2;
   }
+  static set s(v: number) {}
 }
 function main(): number {
   check(E.s === 7, 1);
@@ -75,6 +79,6 @@ function main(): number {
     getterOnly = e instanceof TypeError;
   }
   G.setThis(4);
-  check(getterOnly && H.s === 2 && G.s === 4, 8);
+  check(!getterOnly && H.s === 2 && G.s === 4, 8);
   return failed;
 }

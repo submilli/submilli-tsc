@@ -9,3 +9,4 @@ line 34: ours: Argument of type '{ booleanFlag: { type: BooleanConstructor; }; b
 line 44: ours: `declare` is not allowed in a script (tsc accepts)
 line 48: ours: Argument of type '{ booleanFlag: { type: BooleanConstructor; }; booleanFlagDefault: { type: BooleanConstructor; default: false; }; }' is not assignable to parameter of type 'Readonly<Flags>'. (tsc accepts)
 line 56: ours: `declare` is not allowed in a script (tsc accepts)
+line 57: ours: Argument of type '{ type: BooleanConstructor; default: boolean; }' is not assignable to parameter of type '{ type: unknown; }'. (tsc accepts)

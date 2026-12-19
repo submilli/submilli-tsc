@@ -13,6 +13,9 @@ function check(ok: boolean, id: number): void {
 }
 class P {
   v = 1;
+  // (PRF-020, D-933) declared so that `this` meets the refinement's optional
+  // member (`optional-member-width`).
+  extra?: number;
   m(): number {
     return 2;
   }
@@ -26,6 +29,8 @@ class P {
   }
 }
 class B<T> {
+  // (PRF-020, D-933) as in `P`.
+  extra?: number;
   constructor(public v: T) {}
   self(): this {
     return this;

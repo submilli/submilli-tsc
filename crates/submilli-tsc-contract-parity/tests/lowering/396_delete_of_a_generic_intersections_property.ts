@@ -27,7 +27,9 @@ function has(o: A): boolean {
   return "a" in o;
 }
 function main(): number {
-  const x = { a: 1, b: 2 };
+  // (PRF-020, D-933) declared with optional members: a literal's widened
+  // type, whose `a` and `b` are required, no longer holds at optional ones.
+  const x: { a?: number; b?: number } = { a: 1, b: 2 };
   check(left(x) && !has(x) && x.b === 2, 1);
   const y: { a?: number; c: 1 } = { a: 1, c: 1 };
   check(right(y) && !has(y), 2);

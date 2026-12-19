@@ -33,7 +33,9 @@ function unions(w: string | string[]): string {
   const { "0": z = "d" } = w;
   return z;
 }
-function holders(o: { [n: number]: string }, i: number): string {
+// (PRF-020, D-933: the index signature is readonly, O-22 rejects a string
+// at a writable one.)
+function holders(o: { readonly [n: number]: string }, i: number): string {
   const { [i]: c = "d" } = o;
   let e = "";
   ({ [i]: e = "e" } = o);
@@ -65,7 +67,8 @@ function circular(xs: number[]): number {
   const [a, d = a + 1] = id(xs);
   return d;
 }
-function holderName(o: { [n: number]: string }): string {
+// (PRF-020, D-933: the index signature is readonly, as `holders`'.)
+function holderName(o: { readonly [n: number]: string }): string {
   const { 2: c = "C" } = o;
   let d = "";
   ({ 2: d = "D" } = o);
