@@ -6,4 +6,4 @@ line 11: max
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
-line 10: ours: Argument of type '{ checkLimit: (ctx: { count: number; }, max?: number) => void; }' is not assignable to parameter of type 'Record<string, (ctx: { count: number; }, ...args: (1 | 2)[]) => unknown>'. (tsc accepts)
+line 11: ours: Type '(ctx: { count: number; }, max?: number) => void' is not assignable to type '(ctx: { count: number; }, ...args: (1 | 2)[]) => unknown'. (tsc accepts)

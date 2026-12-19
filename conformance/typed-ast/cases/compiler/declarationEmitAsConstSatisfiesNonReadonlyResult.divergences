@@ -2,4 +2,4 @@ types: 9 of 30 tsc entries compared, 0 differ
 
 errors:
 line 8: ours: `declare` is not allowed in a script (tsc accepts)
-line 10: ours: Argument of type '{ array: [{ n: 1; }, { n: 2; }]; }' is not assignable to parameter of type '{ array?: Readonly<{ n: unknown; }>[] | undefined; }'. (tsc accepts)
+line 11: ours: Type '[{ n: 1; }, { n: 2; }]' is not assignable to type 'Readonly<{ n: unknown; }>[]'. (tsc accepts)

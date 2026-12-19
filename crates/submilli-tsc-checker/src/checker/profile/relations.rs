@@ -127,6 +127,7 @@
 )]
 
 use super::member_variance::{SpineEntry, ValueHold};
+use super::shared_type_parameters::SHARED_TYPE_PARAMETER_ASSIGNMENT;
 use crate::diagnostics::Message;
 use crate::prelude::*;
 
@@ -183,6 +184,14 @@ const ALIASED_VALUE: OrientationMark = OrientationMark {
 const FLOWING_VALUE: OrientationMark = OrientationMark {
     state: 1 << 26,
     hash: 0x082e_fa98_ec4e_6c89,
+};
+
+/// A pair of a run whose value has an assignment's value below it
+/// (I-809, `StrictCheck::below`): its literals are held by where they are
+/// written, so no answer for another run.
+const BELOW_ASSIGNMENT: OrientationMark = OrientationMark {
+    state: 1 << 21,
+    hash: 0x3f84_d5b5_b547_0917,
 };
 
 /// A pair related with no member or container hook (D-933,
@@ -292,6 +301,7 @@ pub(crate) enum PairPlace {
 struct SavedSite {
     aliased: bool,
     flowing: bool,
+    below: bool,
     unhooked: bool,
     pin_signatures: bool,
     in_fresh_instance: bool,
@@ -385,6 +395,13 @@ pub struct StrictCheck {
     /// While a cast's proof runs (and no other run of the strict check
     /// inside it): only the hooks of O-23 and O-24 run.
     pub(super) proving_cast: bool,
+    /// While an overload's compatibility with its implementation is
+    /// related (`profile::overloads`), the pair of signatures: row O-35
+    /// does not hold at the pair itself, as a call through the overload
+    /// runs the implementation by its own signature's slots, with the
+    /// arguments the overload's parameters take (D-936); a callback's
+    /// signatures below it keep the row.
+    pub(super) overload_pair: Option<(SignatureId, SignatureId)>,
     /// What the running strict check found so far (all clear outside
     /// one).
     run: RunState,
@@ -433,6 +450,29 @@ pub struct StrictCheck {
     /// literal's shortcut is taken, as the larger value's site relates
     /// the literal without it.
     pub(super) flowing: bool,
+    /// While a site's value has an assignment's value as a part below it
+    /// (`[(a = [])]`, I-809): the enclosing literals are held at the site
+    /// alone, the literals below an assignment are held at its target
+    /// too ([`Checker::is_below_assignment`]); the run's pairs are held by
+    /// keys of their own (`oriented_key`).
+    pub(super) below: bool,
+    /// The nearest assignment whose value each literal met is part of
+    /// ([`Checker::nearest_assignment`]), none for one of no assignment
+    /// above it on its spine.
+    pub(super) nearest_assignments: FxHashMap<Node, Option<Node>>,
+    /// While a strict error is elaborated in its value (I-783): the pin's
+    /// elaboration checks the value's parts again, for their types in the
+    /// target's context; a site those checks meet that the program's
+    /// check met is not checked again ([`Checker::skips_elaborated_site`]).
+    pub(super) elaborating: bool,
+    /// The sites (their nodes) the program's check met, outside an
+    /// elaboration: the relations, calls, casts and comparisons.
+    pub(super) program_sites: FxHashSet<Node>,
+    /// The sites an elaboration met first (an arrow's body, which the
+    /// program checks after its site; a return expression its inference
+    /// reaches, checked once): checked there, deferred while a run is in
+    /// progress, and dropped where the program's check meets them later.
+    pub(super) elaboration_sites: FxHashSet<Node>,
     /// While a member's types are related with no member or container
     /// hook (D-933, `enter_member_hooks`): a method of an array literal
     /// held at its site alone, or a member a class redeclares over a base
@@ -474,7 +514,7 @@ pub struct StrictCheck {
     pub(super) spine_facts: FxHashMap<Node, SpineEntry>,
     /// Whether the spine below each site's value holds a part held
     /// elsewhere too (`value_hold`).
-    pub(super) spine_holds: FxHashMap<Node, bool>,
+    pub(super) spine_holds: FxHashMap<Node, super::member_variance::SpineHold>,
     /// Whether the site's value writes the empty array literal (`[]`).
     pub(super) wrote_empty_array: bool,
     /// Whether each function declaration's returns are all literals
@@ -487,6 +527,11 @@ pub struct StrictCheck {
     /// Whether each generic type met as a container is a mutable one of
     /// the prelude, invariant (O-20, `is_invariant_container`).
     pub(super) containers: FxHashMap<TypeId, bool>,
+    /// Whether each class met on a base chain to a prelude container
+    /// declares an instance member of a name the container's declarations
+    /// hold (I-805, `prelude_container_base`): an override, which may make
+    /// what the container's members give otherwise. Kept per class.
+    pub(super) container_overrides: FxHashMap<SymbolId, bool>,
     /// The unions and intersections each of whose members' base types the
     /// strict check found resolved (`hook_unresolved_bases`), which stay
     /// resolved.
@@ -563,6 +608,15 @@ pub struct StrictCheck {
     /// type parameters, which a source of none of its own is related to
     /// (O-185, `hook_shared_type_parameters`).
     pub(super) fresh_instances: FxHashMap<SignatureId, SignatureId>,
+    /// The expressions of the value of the site whose strict check runs
+    /// (D-933): an assignment's, an argument's.
+    pub(super) site_values: Vec<Node>,
+    /// The values (through parentheses) of each site where row
+    /// `shared-type-parameter-assignment` (O-185) reported its error to
+    /// the checker's diagnostics: row `generic-value-conversions` leaves
+    /// a call there to it (I-814,
+    /// [`Checker::is_shared_type_parameter_value`]).
+    pub(super) shared_type_parameter_values: FxHashSet<Node>,
     /// The parts of each intersection met that is a brand, none of one
     /// that is not (O-28, `brand_parts`).
     pub(super) brands: FxHashMap<TypeId, Option<super::primitive_views::Brand>>,
@@ -677,9 +731,13 @@ pub(super) enum DeferredSite {
         kind: RelationKind,
         cast: Option<CastValue>,
         error_node: Node,
+        /// The value the pin's error elaborates (none: no elaboration).
+        expr: Node,
         head_message: Option<&'static Message>,
         /// The expressions of the relation's value (D-933).
         values: Vec<Node>,
+        /// Whether an elaboration met it first (`elaboration_sites`).
+        elaborated: bool,
     },
     /// A call ([`Checker::strict_check_applicable`]).
     Call {
@@ -688,6 +746,8 @@ pub(super) enum DeferredSite {
         type_arguments: Vec<Node>,
         signature: SignatureId,
         pairs: Vec<ApplicablePair>,
+        /// Whether an elaboration met it first (`elaboration_sites`).
+        elaborated: bool,
     },
     /// A heritage clause ([`Checker::strict_check_heritage_at`]), and its
     /// class's static side where the pin's relation of it holds, which
@@ -704,7 +764,18 @@ pub(super) enum DeferredSite {
     IndexConstraint(IndexConstraintSite),
     /// A comparison the pin accepts ([`Checker::strict_check_comparison`],
     /// O-29).
-    Comparison(super::primitive_views::Comparison),
+    Comparison {
+        comparison: super::primitive_views::Comparison,
+        /// Whether an elaboration met it first (`elaboration_sites`).
+        elaborated: bool,
+    },
+    /// The overloads of an implementation the pin finds compatible with it
+    /// ([`Checker::strict_check_overloads_at`], I-793).
+    Overloads {
+        body: Node,
+        implementation: SignatureId,
+        overloads: Vec<SignatureId>,
+    },
 }
 
 /// A generic type ([`Checker::hook_variances`]): the target of a
@@ -792,6 +863,7 @@ impl Default for StrictCheck {
             comparable: Rc::new(RefCell::new(Relation::default())),
             cast_proof: Rc::new(RefCell::new(Relation::default())),
             proving_cast: false,
+            overload_pair: None,
             run: RunState::default(),
             cast_value: None,
             cast_node: None,
@@ -802,6 +874,11 @@ impl Default for StrictCheck {
             relating_back: 0,
             aliased: false,
             flowing: false,
+            below: false,
+            nearest_assignments: FxHashMap::default(),
+            elaborating: false,
+            program_sites: FxHashSet::default(),
+            elaboration_sites: FxHashSet::default(),
             unhooked: false,
             pin_signatures: false,
             in_fresh_instance: false,
@@ -814,6 +891,7 @@ impl Default for StrictCheck {
             literal_returns: FxHashMap::default(),
             assignment_targets: FxHashMap::default(),
             containers: FxHashMap::default(),
+            container_overrides: FxHashMap::default(),
             bases_resolved: FxHashSet::default(),
             deferred: Vec::new(),
             redeferred: FxHashSet::default(),
@@ -833,6 +911,8 @@ impl Default for StrictCheck {
             dropped_lists: FxHashMap::default(),
             absorbed: super::absorbed::Shared::default(),
             fresh_instances: FxHashMap::default(),
+            site_values: Vec::new(),
+            shared_type_parameter_values: FxHashSet::default(),
             brands: FxHashMap::default(),
             weak_comparisons: FxHashMap::default(),
         }
@@ -881,6 +961,12 @@ fn holds_undefined(checker: &Checker<'_>, t: TypeId) -> bool {
 }
 
 impl Checker<'_> {
+    /// Whether a strict error is being elaborated in its value (I-783,
+    /// [`StrictCheck::elaborating`]).
+    pub(crate) fn is_strict_check_elaborating(&self) -> bool {
+        self.strict_check.elaborating
+    }
+
     /// Whether `relation` is one of the strict check's (D-906).
     pub(crate) fn strictness_of(&self, relation: &Rc<RefCell<Relation>>) -> Strictness {
         if Rc::ptr_eq(relation, &self.strict_check.assignable)
@@ -950,6 +1036,16 @@ impl Checker<'_> {
     /// The texts of the arguments of `fired`'s message.
     fn fired_args(&mut self, fired: &Fired) -> Vec<String> {
         self.fired_texts(&fired.args)
+    }
+
+    /// The link of an error's chain that says why `fired`'s hook turned
+    /// its relation false.
+    pub(super) fn fired_reason(&mut self, fired: &Fired) -> ErrorChain {
+        ErrorChain {
+            next: None,
+            message: fired.message,
+            args: self.fired_args(fired),
+        }
     }
 
     /// The texts of `args`.
@@ -1030,6 +1126,11 @@ impl Checker<'_> {
         };
         let key = if self.strict_check.flowing {
             Self::marked_key(key, FLOWING_VALUE)
+        } else {
+            key
+        };
+        let key = if self.strict_check.below {
+            Self::marked_key(key, BELOW_ASSIGNMENT)
         } else {
             key
         };
@@ -1177,6 +1278,27 @@ impl Checker<'_> {
         head_message: Option<&'static Message>,
         output: Option<&mut Vec<Diagnostic>>,
     ) -> StrictRun {
+        let relation = self.relater_relation(kind, Strictness::Strict).clone();
+        self.run_strict_by(of, |c| {
+            c.check_type_related_to_hooked(
+                source,
+                target,
+                &relation,
+                // (The pin's relation takes a nil node as unreported.)
+                error_node.unwrap_or(Node::NIL),
+                head_message,
+                output,
+            )
+        })
+    }
+
+    /// A run of the strict check for `of`, whose relation `relate` relates
+    /// (by a strict relater): as [`Checker::run_strict`].
+    pub(super) fn run_strict_by(
+        &mut self,
+        of: RunOf,
+        relate: impl FnOnce(&mut Self) -> bool,
+    ) -> StrictRun {
         let (cast, proving_cast) = match of {
             RunOf::Plain => (None, false),
             RunOf::Cast(value) => (Some(value), false),
@@ -1185,17 +1307,8 @@ impl Checker<'_> {
         let saved_run = std::mem::take(&mut self.strict_check.run);
         let saved_cast = std::mem::replace(&mut self.strict_check.cast_value, cast);
         let saved_proving = std::mem::replace(&mut self.strict_check.proving_cast, proving_cast);
-        let relation = self.relater_relation(kind, Strictness::Strict).clone();
         self.strict_check.running = self.strict_check.running.saturating_add(1);
-        let related = self.check_type_related_to_hooked(
-            source,
-            target,
-            &relation,
-            // (The pin's relation takes a nil node as unreported.)
-            error_node.unwrap_or(Node::NIL),
-            head_message,
-            output,
-        );
+        let related = relate(self);
         self.strict_check.running = self.strict_check.running.saturating_sub(1);
         self.strict_check.cast_value = saved_cast;
         self.strict_check.proving_cast = saved_proving;
@@ -1426,14 +1539,19 @@ impl Checker<'_> {
                         kind,
                         cast,
                         error_node,
+                        expr,
                         head_message,
                         values,
+                        elaborated,
                     } => {
+                        if self.met_by_the_program_since(elaborated, error_node) {
+                            continue;
+                        }
                         self.strict_check_held_at(
                             (source, target),
                             kind,
                             cast,
-                            (error_node, head_message),
+                            (error_node, expr, head_message),
                             None,
                             &values,
                         );
@@ -1444,7 +1562,11 @@ impl Checker<'_> {
                         type_arguments,
                         signature,
                         pairs,
+                        elaborated,
                     } => {
+                        if self.met_by_the_program_since(elaborated, node) {
+                            continue;
+                        }
                         self.strict_check_applicable(
                             node,
                             &args,
@@ -1456,8 +1578,21 @@ impl Checker<'_> {
                     DeferredSite::IndexConstraint(site) => {
                         self.strict_check_index_constraint_at(site);
                     }
-                    DeferredSite::Comparison(comparison) => {
+                    DeferredSite::Comparison {
+                        comparison,
+                        elaborated,
+                    } => {
+                        if self.met_by_the_program_since(elaborated, comparison.node()) {
+                            continue;
+                        }
                         self.strict_check_comparison(comparison);
+                    }
+                    DeferredSite::Overloads {
+                        body,
+                        implementation,
+                        overloads,
+                    } => {
+                        self.strict_check_overloads_at(body, implementation, &overloads);
                     }
                     DeferredSite::Heritage {
                         node,
@@ -1480,8 +1615,7 @@ impl Checker<'_> {
                                 side.target,
                                 RelationKind::Assignable,
                                 None,
-                                side.error_node,
-                                Some(side.head_message),
+                                (side.error_node, Node::NIL, Some(side.head_message)),
                                 None,
                             );
                         }
@@ -1490,6 +1624,31 @@ impl Checker<'_> {
             }
         }
         self.strict_check.deciding = saved;
+    }
+
+    /// I-783: whether the site of `node`, met now, is not checked: in an
+    /// error's elaboration, where the program's check met it (the
+    /// elaboration checks the value's parts again, and their sites were
+    /// checked where the program was); a site the elaboration meets first
+    /// is checked, and noted (`elaboration_sites`). Outside one, the site
+    /// is noted as the program's (`program_sites`).
+    pub(super) fn skips_elaborated_site(&mut self, node: Node) -> bool {
+        if !self.strict_check.elaborating {
+            self.strict_check.program_sites.insert(node);
+            return false;
+        }
+        if self.strict_check.program_sites.contains(&node) {
+            return true;
+        }
+        self.strict_check.elaboration_sites.insert(node);
+        false
+    }
+
+    /// Whether a deferred site of `node` that an elaboration met first
+    /// (`elaborated`) was met by the program's check since: that check
+    /// is the site's, and the elaboration's is dropped.
+    fn met_by_the_program_since(&self, elaborated: bool, node: Node) -> bool {
+        elaborated && self.strict_check.program_sites.contains(&node)
     }
 
     /// I-786: whether the site of `node` is met by a run of the strict
@@ -1552,6 +1711,7 @@ impl Checker<'_> {
     ) {
         if self.compiler_options.submilli_scope().is_none()
             || error_node.is_nil()
+            || self.skips_elaborated_site(error_node)
             || Some(error_node) == self.strict_check.applicability_node
             || self.strictness_of(relation) == Strictness::Strict
             || self.is_alias_type_argument_constraint(error_node, head_message)
@@ -1578,7 +1738,7 @@ impl Checker<'_> {
             (source, target),
             kind,
             cast,
-            (error_node, head_message),
+            (error_node, expr, head_message),
             output,
             &values,
         );
@@ -1589,8 +1749,10 @@ impl Checker<'_> {
                 kind,
                 cast,
                 error_node,
+                expr,
                 head_message,
                 values: values.to_vec(),
+                elaborated: self.strict_check.elaborating,
             });
         }
     }
@@ -1615,7 +1777,7 @@ impl Checker<'_> {
             (source, target),
             kind,
             None,
-            (error_node, None),
+            (error_node, Node::NIL, None),
             None,
             &values,
         );
@@ -1626,8 +1788,10 @@ impl Checker<'_> {
                 kind,
                 cast: None,
                 error_node,
+                expr: Node::NIL,
                 head_message: None,
                 values: values.to_vec(),
+                elaborated: self.strict_check.elaborating,
             });
         }
         outcome
@@ -1643,7 +1807,7 @@ impl Checker<'_> {
         (source, target): (TypeId, TypeId),
         kind: RelationKind,
         cast: Option<CastValue>,
-        (error_node, head_message): (Node, Option<&'static Message>),
+        (error_node, expr, head_message): (Node, Node, Option<&'static Message>),
         output: Option<&mut Vec<Diagnostic>>,
         values: &[Node],
     ) -> Outcome {
@@ -1657,12 +1821,14 @@ impl Checker<'_> {
         // value, as an element, is held at both, I-766: its run is an
         // aliased one, but for the empty array literal's shortcut.)
         let mut flowing = false;
+        let mut below = false;
         let (aliased, source, target) = if kind == RelationKind::Assignable {
             let mut hold = self.value_hold(values);
             if matches!(hold, ValueHold::Here) && self.is_flowing_assignment_value(values) {
                 hold = ValueHold::Aliased;
                 flowing = true;
             }
+            below = hold == ValueHold::Below;
             match self.decided_hold(source, target, hold) {
                 Ok(decided) => decided,
                 Err(Undecided) => return Outcome::Undecided,
@@ -1670,11 +1836,16 @@ impl Checker<'_> {
         } else {
             (false, source, target)
         };
-        let saved = self.enter_value_hold(aliased, aliased && flowing);
+        let below = below && !aliased;
+        let saved = self.enter_value_hold(aliased, aliased && flowing, below);
         let held = if aliased || kind != RelationKind::Assignable {
             None
         } else {
-            self.held_literal_source(values, source)
+            self.held_literal_source(values, source).or_else(|| {
+                below
+                    .then(|| self.held_array_literal_source(values, source))
+                    .flatten()
+            })
         };
         let saved_held = std::mem::replace(&mut self.strict_check.held_source, held);
         let (saved_written, decided) = self.enter_written(values);
@@ -1684,12 +1855,15 @@ impl Checker<'_> {
             && (self.is_widening_site(error_node) || self.is_satisfies_site(error_node));
         let saved_unhooked = self.strict_check.unhooked;
         self.strict_check.unhooked |= unheld;
+        let saved_values = std::mem::replace(&mut self.strict_check.site_values, values.to_vec());
         let outcome = match decided {
             Ok(()) => {
-                self.strict_check_at(source, target, kind, cast, error_node, head_message, output)
+                let place = (error_node, expr, head_message);
+                self.strict_check_at(source, target, kind, cast, place, output)
             }
             Err(Undecided) => Outcome::Undecided,
         };
+        self.strict_check.site_values = saved_values;
         self.strict_check.unhooked = saved_unhooked;
         self.leave_written(saved_written);
         self.strict_check.held_source = saved_held;
@@ -1699,18 +1873,20 @@ impl Checker<'_> {
 
     /// The strict check of `kind`, oriented as a cast's by `cast`, of a
     /// relation from `source` to `target` that the pin's holds, reported
-    /// at `error_node` by `head_message`, into `output` (else the checker's
-    /// diagnostics), where a hook turned it false.
+    /// at `place`'s error node by its head message, elaborated in its value
+    /// where it has one (as `checkTypeRelatedToAndOptionallyElaborate`
+    /// elaborates, I-783), into `output` (else the checker's diagnostics),
+    /// where a hook turned it false.
     fn strict_check_at(
         &mut self,
         source: TypeId,
         target: TypeId,
         kind: RelationKind,
         cast: Option<CastValue>,
-        error_node: Node,
-        head_message: Option<&'static Message>,
+        place: (Node, Node, Option<&'static Message>),
         output: Option<&mut Vec<Diagnostic>>,
     ) -> Outcome {
+        let (error_node, _, head_message) = place;
         if self.defers_nested(error_node) {
             return Outcome::Undecided;
         }
@@ -1722,22 +1898,21 @@ impl Checker<'_> {
             })
             .then_some((source, target));
         let saved = std::mem::replace(&mut self.strict_check.interface_heritage, heritage);
-        let outcome =
-            self.strict_check_runs(source, target, kind, cast, error_node, head_message, output);
+        let outcome = self.strict_check_runs(source, target, kind, cast, place, output);
         self.strict_check.interface_heritage = saved;
         outcome
     }
 
-    /// [`Checker::strict_check_at`]'s runs: unreported, then reported
-    /// where a hook turned the relation false.
+    /// [`Checker::strict_check_at`]'s runs: unreported, then, where a hook
+    /// turned the relation false, the pin's elaboration of its value, else
+    /// a reported run.
     fn strict_check_runs(
         &mut self,
         source: TypeId,
         target: TypeId,
         kind: RelationKind,
         cast: Option<CastValue>,
-        error_node: Node,
-        head_message: Option<&'static Message>,
+        (error_node, expr, head_message): (Node, Node, Option<&'static Message>),
         output: Option<&mut Vec<Diagnostic>>,
     ) -> Outcome {
         // Unreported first, as most hold: a reported run writes out the
@@ -1758,30 +1933,56 @@ impl Checker<'_> {
             // A reported run would elaborate a link per level of the
             // relation, each with the types of its level: the error is its
             // head and the depth's reason.
-            let head = head_message.unwrap_or(if kind == RelationKind::Comparable {
-                diag::Type_0_is_not_comparable_to_type_1
-            } else {
-                diag::Type_0_is_not_assignable_to_type_1
-            });
-            let source_text = self.type_to_string_exported(source);
-            let target_text = self.type_to_string_exported(target);
-            let chain = ErrorChain {
-                next: Some(Rc::new(ErrorChain {
-                    next: None,
-                    message: fired.message,
-                    args: self.fired_args(&fired),
-                })),
-                message: head,
-                args: args![source_text, target_text],
-            };
-            let reported =
-                create_diagnostic_chain_from_error_chain(self.ast, Some(&chain), error_node, &[]);
-            self.report_strict(reported.into_iter().collect(), fired.row, output);
+            self.report_fired_reason(
+                (source, target),
+                kind,
+                (error_node, head_message),
+                &fired,
+                output,
+            );
             return Outcome::Reported;
+        }
+        // I-783: the pin's elaboration of the value (an object literal's
+        // member, an array literal's element, an arrow's result) by the
+        // strict relation, where it reports an error on a path a hook
+        // fired on; else the relation's own error. Not of row
+        // `shared-type-parameter-assignment` (O-185), first or at a part:
+        // its error is of the value the target's own type parameters
+        // typed, which its site reports, and the lowering covers whole.
+        if expr.is_some() && fired.row != SHARED_TYPE_PARAMETER_ASSIGNMENT {
+            let mut elaborated = Vec::new();
+            let relation = self.relater_relation(kind, Strictness::Strict).clone();
+            let saved = std::mem::replace(&mut self.strict_check.elaborating, true);
+            let run_elaborated = self.run_strict_by(cast.into(), |c| {
+                c.elaborating_quietly(|c| {
+                    c.elaborate_error(
+                        expr,
+                        source,
+                        target,
+                        &relation,
+                        head_message,
+                        Some(&mut elaborated),
+                    )
+                })
+            });
+            self.strict_check.elaborating = saved;
+            // (Only the parts a hook fired on: a part whose path met none
+            // fails by another's failure, the strict inference's fallback
+            // to a constraint, which is no error of its own.)
+            elaborated.retain(|diagnostic| diagnostic.submilli_rule.is_some());
+            if run_elaborated.related
+                && !elaborated.is_empty()
+                && elaborated.iter().all(|diagnostic| {
+                    diagnostic.submilli_rule != Some(SHARED_TYPE_PARAMETER_ASSIGNMENT)
+                })
+            {
+                self.report_strict_parts(elaborated, output);
+                return Outcome::Reported;
+            }
         }
         // (A reported run relates again each pair whose failure the caches
         // hold, so its hooks fire again; the row is of the first that fired
-        // on the path its error elaborates, else the unreported run's.)
+        // on the path its error elaborates.)
         let mut reported = Vec::new();
         let run_reported = self.run_strict(
             source,
@@ -1798,9 +1999,62 @@ impl Checker<'_> {
         if run_reported.undecided {
             return Outcome::Undecided;
         }
-        let row = run_reported.reported_row.unwrap_or(fired.row);
-        self.report_strict(reported, row, output);
+        match run_reported.reported_row {
+            Some(row) => self.report_strict(reported, row, output),
+            // I-783: no hook fired on the path the reported error
+            // elaborates (a union's last member, a source's first
+            // signature, where the pin's elaboration goes and the hook's
+            // pair is not): the error is its head and the hook's reason.
+            None => self.report_fired_reason(
+                (source, target),
+                kind,
+                (error_node, head_message),
+                &fired,
+                output,
+            ),
+        }
         Outcome::Reported
+    }
+
+    /// Reports the strict check's error of the relation from `source` to
+    /// `target` of `kind` at `error_node`: `head_message` (else the
+    /// relation's own head) over the reason `fired`'s hook gave, naming its
+    /// row. A literal source at a target of no literal is named by its
+    /// base type, as the pin's `reportRelationError` names it.
+    fn report_fired_reason(
+        &mut self,
+        (source, target): (TypeId, TypeId),
+        kind: RelationKind,
+        (error_node, head_message): (Node, Option<&'static Message>),
+        fired: &Fired,
+        output: Option<&mut Vec<Diagnostic>>,
+    ) {
+        let head = head_message.unwrap_or(if kind == RelationKind::Comparable {
+            diag::Type_0_is_not_comparable_to_type_1
+        } else {
+            diag::Type_0_is_not_assignable_to_type_1
+        });
+        // (Not `getTypeNamesForErrorDisplay`'s second, fully qualified
+        // rendering of types that read alike: the depth's types are
+        // hundreds of levels deep, and that rendering is not truncated.)
+        let shown = if !self.ty(target).flags.intersects(TypeFlags::NEVER)
+            && self.is_literal_type(source)
+            && !self.type_could_have_top_level_singleton_types(target)
+        {
+            self.get_base_type_of_literal_type(source)
+        } else {
+            source
+        };
+        let source_text = self.type_to_string_exported(shown);
+        let target_text = self.type_to_string_exported(target);
+        let chain = ErrorChain {
+            next: Some(Rc::new(self.fired_reason(fired))),
+            message: head,
+            args: args![source_text, target_text],
+        };
+        let reported =
+            create_diagnostic_chain_from_error_chain(self.ast, Some(&chain), error_node, &[]);
+        self.report_strict(reported.into_iter().collect(), fired.row, output);
     }
 
     /// The heritage clause of the class `node` (D-907): its instance type
@@ -1935,8 +2189,7 @@ impl Checker<'_> {
                 base_prop_type,
                 RelationKind::Assignable,
                 None,
-                or_else_node(member.name(self.ast), member),
-                None,
+                (or_else_node(member.name(self.ast), member), Node::NIL, None),
                 Some(&mut diags),
             ) {
                 Outcome::Held => continue,
@@ -1965,8 +2218,11 @@ impl Checker<'_> {
                 base_with_this,
                 RelationKind::Assignable,
                 None,
-                or_else_node(node.name(self.ast), node),
-                Some(broad_diag),
+                (
+                    or_else_node(node.name(self.ast), node),
+                    Node::NIL,
+                    Some(broad_diag),
+                ),
                 None,
             );
         }
@@ -2004,8 +2260,7 @@ impl Checker<'_> {
             site.value_type,
             RelationKind::Assignable,
             None,
-            site.error_node,
-            None,
+            (site.error_node, Node::NIL, None),
             Some(&mut reported),
         );
         if outcome != Outcome::Reported {
@@ -2055,6 +2310,57 @@ impl Checker<'_> {
         outcome
     }
 
+    /// Reports the strict check's elaborated errors `reported` (I-783),
+    /// each naming the row of the hook that fired on its own path
+    /// ([`Checker::leave_elaborated_part`]). (None is O-185's, whose
+    /// errors are not elaborated, so no site value is noted.)
+    fn report_strict_parts(
+        &mut self,
+        reported: Vec<Diagnostic>,
+        mut output: Option<&mut Vec<Diagnostic>>,
+    ) {
+        for diagnostic in reported {
+            self.report_diagnostic(diagnostic, output.as_deref_mut());
+        }
+    }
+
+    /// I-783: a part's relation of the strict check's elaboration starts
+    /// (`checkTypeRelatedToEx` of the strict relation while
+    /// [`StrictCheck::elaborating`], its errors into `output`): its path's
+    /// row starts unset, and the count of `output`'s errors before it is
+    /// kept.
+    pub(crate) fn enter_elaborated_part(
+        &mut self,
+        relation: &Rc<RefCell<Relation>>,
+        output: Option<&Vec<Diagnostic>>,
+    ) -> Option<usize> {
+        if !self.strict_check.elaborating || self.strictness_of(relation) != Strictness::Strict {
+            return None;
+        }
+        let start = output?.len();
+        self.strict_check.run.reported_row = None;
+        Some(start)
+    }
+
+    /// I-783: the part's relation of [`Checker::enter_elaborated_part`]
+    /// ends: the errors it added to `output` name the row of the first
+    /// hook that fired on its reported path, where one did.
+    pub(crate) fn leave_elaborated_part(
+        &mut self,
+        part: Option<usize>,
+        output: Option<&mut Vec<Diagnostic>>,
+    ) {
+        let (Some(start), Some(output)) = (part, output) else {
+            return;
+        };
+        let Some(row) = self.strict_check.run.reported_row.take() else {
+            return;
+        };
+        for diagnostic in output.iter_mut().skip(start) {
+            diagnostic.submilli_rule.get_or_insert(row);
+        }
+    }
+
     /// Reports each of `reported`, the strict check's errors, naming `row`,
     /// into `output`, else the checker's diagnostics.
     pub(super) fn report_strict(
@@ -2063,6 +2369,9 @@ impl Checker<'_> {
         row: &'static str,
         mut output: Option<&mut Vec<Diagnostic>>,
     ) {
+        if output.is_none() && !reported.is_empty() {
+            self.note_shared_type_parameter_values(row);
+        }
         for mut diagnostic in reported {
             diagnostic.submilli_rule = Some(row);
             self.report_diagnostic(diagnostic, output.as_deref_mut());
@@ -2154,7 +2463,10 @@ impl Checker<'_> {
         signature: SignatureId,
     ) {
         let applicable = self.strict_check.applicable.take();
-        if self.compiler_options.submilli_scope().is_none() || signature.is_nil() {
+        if self.compiler_options.submilli_scope().is_none()
+            || signature.is_nil()
+            || self.skips_elaborated_site(node)
+        {
             return;
         }
         let Some(applicable) =
@@ -2171,6 +2483,7 @@ impl Checker<'_> {
                 type_arguments: type_arguments.to_vec(),
                 signature,
                 pairs: applicable.pairs,
+                elaborated: self.strict_check.elaborating,
             });
         }
     }
@@ -2226,15 +2539,24 @@ impl Checker<'_> {
         }
         // (Where an inferred type argument fails its constraint, an
         // argument of a parameter of its type is held at the constraint,
-        // as the body sees it, and at the pin's inferred type, where the
-        // call's result or another parameter keeps that type: aliased, as
-        // at an assignment's two places, D-933 (9). Where the parameter
-        // alone has it, the body's view is the only one. A rest's
-        // arguments are one parameter's.)
+        // as the body sees it, and at the pin's inferred type where the
+        // call's result keeps that type, or where a parameter the pin's
+        // relation does not relate to the instance (a callback's, which
+        // the body calls with values of the type) gives it back: aliased,
+        // as at an assignment's two places, D-933 (9). Where neither, the
+        // body's view is the only one: another parameter's value that the
+        // pin relates to the instance is held there by its own pair, its
+        // own strict check (I-808). A rest's arguments are one
+        // parameter's.)
+        let receives = targets.iter().any(|&(pair, target)| {
+            target.is_some()
+                && target != pair.target
+                && !self.is_type_assignable_to(pair.source, target)
+        });
         let escapes = at != signature
-            && (self.get_return_type_of_signature(at)
-                != self.get_return_type_of_signature(signature)
-                || self.differing_parameters(signature, &targets) > 1);
+            && (receives
+                || self.get_return_type_of_signature(at)
+                    != self.get_return_type_of_signature(signature));
         // (A rest parameter of a type parameter's type, which the pin
         // instantiated to a tuple of fixed length or to an array, is
         // related argument by argument, `isSignatureApplicable`: the array
@@ -2260,10 +2582,9 @@ impl Checker<'_> {
             let mut hold = self.value_hold(&values);
             // (An argument the pin's relation does not relate to the
             // instance is held by the parameter at the pin's inferred type
-            // too, as a callback the parameter gives it: aliased.)
-            if target != pair.target
-                && (escapes || !self.is_type_assignable_to(pair.source, target))
-            {
+            // too, as a callback the parameter gives it: aliased, as each
+            // argument of a differing parameter, `escapes`.)
+            if target != pair.target && escapes {
                 hold = ValueHold::Aliased;
             }
             let mut source = pair.source;
@@ -2275,24 +2596,32 @@ impl Checker<'_> {
                 // is the call's own array.)
                 source = self.map_type(source, &mut |c, t| c.create_array_literal_type(t));
             }
+            let below = hold == ValueHold::Below;
             let (aliased, source, target) = match self.decided_hold(source, target, hold) {
                 Ok(decided) => decided,
                 Err(Undecided) => return Outcome::Undecided,
             };
-            let saved = self.enter_value_hold(aliased, false);
+            let below = below && !aliased;
+            let saved = self.enter_value_hold(aliased, false, below);
             // (An argument written as an object literal or a function
             // expression is held there alone, as at any site.)
             let held = if aliased {
                 None
             } else {
-                self.held_literal_source(&values, source)
+                self.held_literal_source(&values, source).or_else(|| {
+                    below
+                        .then(|| self.held_array_literal_source(&values, source))
+                        .flatten()
+                })
             };
             let saved_held = std::mem::replace(&mut self.strict_check.held_source, held);
             let (saved_written, decided) = self.enter_written(&values);
+            let saved_values = std::mem::replace(&mut self.strict_check.site_values, values);
             let outcome = match decided {
                 Ok(()) => self.strict_check_pair(node, args, pair, source, target),
                 Err(Undecided) => Outcome::Undecided,
             };
+            self.strict_check.site_values = saved_values;
             self.leave_written(saved_written);
             self.strict_check.held_source = saved_held;
             self.leave_value_hold(saved);
@@ -2301,38 +2630,6 @@ impl Checker<'_> {
             }
         }
         Outcome::Held
-    }
-
-    /// How many parameters of `signature` the relations `targets` of a
-    /// call relate at another type than the pin's (D-933 (9)): an argument
-    /// at or past the rest parameter's position is the rest's.
-    fn differing_parameters(
-        &self,
-        signature: SignatureId,
-        targets: &[(ApplicablePair, TypeId)],
-    ) -> usize {
-        let rest = if self.signature_has_rest_parameter(signature) {
-            self.sig(signature)
-                .parameters
-                .len()
-                .checked_sub(1)
-                .and_then(|index| i32::try_from(index).ok())
-        } else {
-            None
-        };
-        let mut places: Vec<Option<i32>> = targets
-            .iter()
-            .filter(|(pair, target)| *target != pair.target)
-            .map(|(pair, _)| match pair.place {
-                PairPlace::This => None,
-                PairPlace::Argument(position) | PairPlace::Rest(position) => {
-                    Some(rest.map_or(position, |rest| position.min(rest)))
-                }
-            })
-            .collect();
-        places.sort_unstable();
-        places.dedup();
-        places.len()
     }
 
     /// The relation of the array a call packs its rest arguments into, at
@@ -2402,6 +2699,7 @@ impl Checker<'_> {
                 return Ok((false, source, target));
             }
             ValueHold::Aliased => return Ok((true, source, target)),
+            ValueHold::Below => return Ok((false, source, target)),
             ValueHold::Assigned(assigned) => assigned,
         };
         // (Where neither type relates to the other, or the site's place
@@ -2414,7 +2712,7 @@ impl Checker<'_> {
         let narrows = self.ty(target).flags.intersects(TypeFlags::UNKNOWN);
         let mut decided = None;
         for (held, view) in [(assigned, target), (target, assigned)] {
-            let saved = self.enter_value_hold(false, false);
+            let saved = self.enter_value_hold(false, false, false);
             let run = self.run_strict(
                 held,
                 view,
@@ -2434,7 +2732,7 @@ impl Checker<'_> {
             }
         }
         if decided.is_none() || narrows {
-            let saved = self.enter_value_hold(true, false);
+            let saved = self.enter_value_hold(true, false, false);
             let run = self.run_strict(
                 source,
                 assigned,
@@ -2486,13 +2784,19 @@ impl Checker<'_> {
         if Some(error_node) == self.strict_check.applicability_node {
             return Outcome::Held;
         }
+        // (The pin elaborates an argument's error in the argument,
+        // `getSignatureApplicabilityError`; a rest's spread or `this`, no.)
+        let expr = if matches!(pair.place, PairPlace::Argument(_)) {
+            error_node
+        } else {
+            Node::NIL
+        };
         self.strict_check_at(
             source,
             target,
             RelationKind::Assignable,
             None,
-            error_node,
-            Some(pair.head),
+            (error_node, expr, Some(pair.head)),
             None,
         )
     }
@@ -2580,8 +2884,11 @@ impl Checker<'_> {
                 target,
                 RelationKind::Assignable,
                 None,
-                written,
-                Some(diag::Type_0_does_not_satisfy_the_constraint_1),
+                (
+                    written,
+                    Node::NIL,
+                    Some(diag::Type_0_does_not_satisfy_the_constraint_1),
+                ),
                 None,
             );
             if outcome != Outcome::Held {
@@ -2667,7 +2974,7 @@ impl Checker<'_> {
     /// inferred type argument that fails its constraint
     /// (`getInferredType`); `None` where each relates; `Undecided` where
     /// a hook is.
-    fn strict_inferred_instance(
+    pub(super) fn strict_inferred_instance(
         &mut self,
         generic: SignatureId,
         mapper: MapperId,
@@ -2715,7 +3022,13 @@ impl Checker<'_> {
         widened_type: TypeId,
         target_type: TypeId,
     ) {
-        if self.compiler_options.submilli_scope().is_none() {
+        if self.compiler_options.submilli_scope().is_none() || self.skips_elaborated_site(node) {
+            return;
+        }
+        // (A cast is checked at once, deferred by no run: one an
+        // elaboration met first is not checked again where the program's
+        // check meets it.)
+        if !self.strict_check.elaborating && self.strict_check.elaboration_sites.contains(&node) {
             return;
         }
         // (No hook of a comparability is undecided: the undecided one,
@@ -2772,11 +3085,7 @@ impl Checker<'_> {
         let expr_text = self.type_to_string_exported(expr_type);
         let target_text = self.type_to_string_exported(target_type);
         let chain = ErrorChain {
-            next: Some(Rc::new(ErrorChain {
-                next: None,
-                message: fired.message,
-                args: self.fired_args(&fired),
-            })),
+            next: Some(Rc::new(self.fired_reason(&fired))),
             message: head,
             args: args![expr_text, target_text],
         };
@@ -3432,6 +3741,7 @@ impl Checker<'_> {
         // through the cast's type that a check at run time could guard.)
         if hooks == SignatureHooks::Pin
             || self.strict_check.proving_cast
+            || self.strict_check.overload_pair == Some((source, target))
             || !self.signature_has_rest_parameter(target)
         {
             return None;
@@ -3690,6 +4000,7 @@ impl Checker<'_> {
         SavedSite {
             aliased: std::mem::take(&mut check.aliased),
             flowing: std::mem::take(&mut check.flowing),
+            below: std::mem::take(&mut check.below),
             unhooked: std::mem::take(&mut check.unhooked),
             pin_signatures: std::mem::take(&mut check.pin_signatures),
             in_fresh_instance: std::mem::take(&mut check.in_fresh_instance),
@@ -3704,6 +4015,7 @@ impl Checker<'_> {
         let check = &mut self.strict_check;
         check.aliased = saved.aliased;
         check.flowing = saved.flowing;
+        check.below = saved.below;
         check.unhooked = saved.unhooked;
         check.pin_signatures = saved.pin_signatures;
         check.in_fresh_instance = saved.in_fresh_instance;

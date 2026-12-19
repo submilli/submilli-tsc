@@ -2,8 +2,8 @@ types: 24 of 110 tsc entries compared, 0 differ
 
 errors:
 line 32: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
-line 33: ours: Argument of type '{ x: number; }' is not assignable to parameter of type '{ x: Class; }'. (tsc accepts)
-line 34: ours: Argument of type '{ x: {}; }' is not assignable to parameter of type '{ x: Class; }'. (tsc accepts)
-line 35: ours: Argument of type '{ x: string; }' is not assignable to parameter of type '{ x: Class; }'. (tsc accepts)
-line 42: ours: Argument of type '{ x: {}; }' is not assignable to parameter of type '{ x: Class; }'. (tsc accepts)
-line 45: ours: Argument of type '{ y: SubClass; }' is not assignable to parameter of type '{ y: D; }'. (tsc accepts)
+line 33: ours: Type 'number' is not assignable to type 'Class'. (tsc accepts)
+line 34: ours: Type '{}' is not assignable to type 'Class'. (tsc accepts)
+line 35: ours: Type 'string' is not assignable to type 'Class'. (tsc accepts)
+line 42: ours: Type '{}' is not assignable to type 'Class'. (tsc accepts)
+line 45: ours: Type 'SubClass' is not assignable to type 'D'. (tsc accepts)

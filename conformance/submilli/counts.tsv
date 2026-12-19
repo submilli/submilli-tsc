@@ -39,7 +39,7 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1594
+pass		1593
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
 strict	any-ban	197
@@ -47,7 +47,7 @@ strict	array-invariance	1
 strict	definite-assignment-assertion	1
 strict	empty-object-type	1
 strict	eq-null	2
-strict	generic-limits	2
+strict	generic-limits	3
 strict	index-variance	4
 strict	method-parameter-variance	5
 strict	new-target-function	1
@@ -93,12 +93,12 @@ row	feature:symbols	381
 row	feature:tuple-rest	39
 row	feature:using	89
 row	function-expando	83
-row	generic-limits	68
+row	generic-limits	70
 row	generic-value-conversions	53
 row	import-equals	186
 row	index-variance	38
 row	loose-eq-as-strict	3
-row	method-parameter-variance	15
+row	method-parameter-variance	16
 row	named-iterator-protocol	3
 row	new-target-function	4
 row	no-evolving-any	12
@@ -115,7 +115,7 @@ row	relational-same-type	10
 row	require	12
 row	required-initializer	137
 row	reserved-namespace	3
-row	rest-and-overrides	93
+row	rest-and-overrides	94
 row	runtime-evaluation	25
 row	shared-contextual-type-parameters	1
 row	static-method-value-this	8
@@ -130,4 +130,4 @@ row	union-member-write	7
 row	update-write-soundness	5
 row	var	3854
 row	void-position	6
-row	writable-member-invariance	154
+row	writable-member-invariance	159

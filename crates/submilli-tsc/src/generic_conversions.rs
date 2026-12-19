@@ -731,8 +731,41 @@ impl Rule<'_, '_, '_> {
         }
         // (An undecided walk is the lowering's refusal, `higher_order::Held`.)
         match higher_order::free_contextual_type(self.checker, ast, node, &mut self.held_walks)? {
+            // (Where the target has a body, the strict check's row
+            // `shared-type-parameter-assignment` rejects the site the call
+            // is the value of, by its error alone: one cause, I-814.)
+            higher_order::Held::Named(_) if self.is_shared_type_parameter_site(node) => None,
             higher_order::Held::Named(generic) => Some(Finding::HeldAtGeneric { generic }),
             higher_order::Held::Undecided => None,
+        }
+    }
+
+    /// Whether the call `node` is, through parentheses and a conditional's
+    /// branches (which pass its contextual type on), the value of a site
+    /// where the checker's row `shared-type-parameter-assignment` (O-185)
+    /// reported its error (I-814). (Not through a literal's element or
+    /// member: there the call is the rule's to report, as the lowering
+    /// covers a site's value whole only where the call is that value,
+    /// I-821.)
+    fn is_shared_type_parameter_site(&self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut value = node;
+        loop {
+            if self.checker.is_shared_type_parameter_value(value) {
+                return true;
+            }
+            let parent = value.parent(ast);
+            let passes_on = match parent.kind(ast) {
+                SyntaxKind::ParenthesizedExpression => true,
+                SyntaxKind::ConditionalExpression => {
+                    parent.when_true(ast) == value || parent.when_false(ast) == value
+                }
+                _ => false,
+            };
+            if !passes_on {
+                return false;
+            }
+            value = parent;
         }
     }
 

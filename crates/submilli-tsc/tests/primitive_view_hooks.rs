@@ -119,7 +119,7 @@ fn a_brand_at_an_object_type_is_rejected() {
         (
             "export function f(u: UserId): void {\n  const o: { p: { __brand: \"UserId\" } } = { p: u };\n}\n",
             "TS2322",
-            "o",
+            "p",
         ),
         // As an argument.
         (

@@ -420,3 +420,150 @@ fn many_queries_and_type_arguments_are_checked_in_linear_time() {
     let (ours, _, _) = timed(&source);
     assert_eq!(ours.iter().filter(|d| d.rule == Some(ROW)).count(), 1_000);
 }
+
+// ---------------------------------------------------------------------
+// A tuple's element read by a computed key of a destructuring pattern
+// (I-813)
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_tuple_destructured_by_a_computed_number_is_rejected() {
+    let pair = "[number, string]";
+    for (source, at) in [
+        (
+            format!(
+                "export function f(t: {pair}, i: number): number | string {{\n  const {{ [i]: x }} = t;\n  return x;\n}}\n"
+            ),
+            "i",
+        ),
+        (
+            format!(
+                "export function f(t: {pair}, i: number): number | string {{\n  let x: number | string = 0;\n  ({{ [i]: x }} = t);\n  return x;\n}}\n"
+            ),
+            "i",
+        ),
+        (
+            format!(
+                "export function f({{ [0 + 1]: x }}: {pair}): number | string {{\n  return x;\n}}\n"
+            ),
+            "0 + 1",
+        ),
+        // Nested in an array pattern, an object pattern, a default.
+        (
+            format!(
+                "export function f(t: [{pair}], i: number): number | string {{\n  const [{{ [i]: x }}] = t;\n  return x;\n}}\n"
+            ),
+            "i",
+        ),
+        (
+            format!(
+                "export function f(t: {{ a: {pair} }}, i: number): number | string {{\n  let x: number | string = 0;\n  ({{ a: {{ [i]: x }} }} = t);\n  return x;\n}}\n"
+            ),
+            "i",
+        ),
+        (
+            format!(
+                "export function f(t: [{pair}], i: number): unknown {{\n  let x: unknown = 0;\n  [{{ [i]: x }}] = t;\n  return x;\n}}\n"
+            ),
+            "i",
+        ),
+        // Below a computed key of an array, whose pattern the pin's
+        // `getAssignedType` gives the error type.
+        (
+            format!(
+                "export function f(ts: {pair}[], i: number, j: number): unknown {{\n  let x: unknown = 0;\n  ({{ [i]: {{ [j]: x }} }} = ts);\n  return x;\n}}\n"
+            ),
+            "j",
+        ),
+        (
+            format!(
+                "export function f(ts: {pair}[], i: number, j: number, d: {pair}): unknown {{\n  let x: unknown = 0;\n  ({{ [i]: {{ [j]: x }} = d }} = ts);\n  return x;\n}}\n"
+            ),
+            "j",
+        ),
+        (
+            format!(
+                "export function f(ts: {pair}[], i: number, j: number): unknown {{\n  const {{ [i]: {{ [j]: x }} }} = ts;\n  return x;\n}}\n"
+            ),
+            "j",
+        ),
+    ] {
+        assert_eq!(errors(&source), [tuple(at, pair)], "{source}");
+    }
+}
+
+#[test]
+fn a_tuple_destructured_by_a_literal_or_an_array_by_any_key_is_accepted() {
+    for source in [
+        "export function f(t: [number, string]): number {\n  const { [0]: x } = t;\n  return x;\n}\n",
+        // A negative literal names a property, as `"-1"` does.
+        "export function f(t: [number, string]): unknown {\n  const { [-1]: b = 0 } = t;\n  return b;\n}\n",
+        "export function f(t: [number, string], k: \"length\"): number {\n  const { [k]: n } = t;\n  return n;\n}\n",
+        "export function f(t: number[], i: number): number {\n  const { [i]: x } = t;\n  return x;\n}\n",
+        "export function f(ts: number[][], i: number, j: number): unknown {\n  let x: unknown = 0;\n  ({ [i]: { [j]: x } } = ts);\n  return x;\n}\n",
+        // A rest element is an array.
+        "export function f(t: [number, string], j: number): unknown {\n  let x: unknown = 0;\n  [...{ [j]: x }] = t;\n  return x;\n}\n",
+        // A literal of a computed key is no pattern.
+        "export function f(t: [number, string], i: number): unknown {\n  return { [i]: t };\n}\n",
+        // A pattern of a literal key is no read by a computed one.
+        "export function f(t: [number, string]): unknown {\n  let x: unknown = 0;\n  ({ 1: x } = t);\n  return x;\n}\n",
+    ] {
+        assert_eq!(errors(source), [], "{source}");
+    }
+}
+
+#[test]
+fn a_pattern_below_a_key_of_no_type_reads_no_tuple() {
+    // `o[i]` of an object of no index signature has no type to destructure
+    // (the pin's error): the parts below it, of each kind, read no tuple.
+    for part in [
+        "{ a: { [j]: x } }",
+        "[{ [j]: x }]",
+        "[...{ [j]: x }]",
+        "{ [j]: x } = d",
+    ] {
+        for key in ["number", "boolean"] {
+            let source = format!(
+                "export function f(o: {{ k: {{ a: [number, string] }} }}, d: [number, string], i: {key}, j: number): unknown {{\n  let x: unknown = 0;\n  ({{ [i]: {part} }} = o);\n  void d;\n  return x;\n}}\n"
+            );
+            let (ours, _, _) = timed(&source);
+            for diagnostic in &ours {
+                assert_ne!(diagnostic.rule, Some(ROW), "{source}\n{diagnostic:#?}");
+                assert!(
+                    !diagnostic.message.contains("internal"),
+                    "{source}\n{diagnostic:#?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_assignment_patterns_are_typed_in_linear_time() {
+    // Each level's computed key reads an array, the last a tuple: each
+    // pattern's type is taken from its holder's, once.
+    let time = |depth: usize| {
+        let ty = format!("[number, string]{}", "[]".repeat(depth));
+        let pattern = (0..depth).fold("{ [j]: x }".to_string(), |inner, _| {
+            format!("{{ [i]: {inner} }}")
+        });
+        let source = format!(
+            "export function f(ts: {ty}, i: number, j: number): unknown {{\n  let x: unknown = 0;\n  ({pattern} = ts);\n  return x;\n}}\n"
+        );
+        let (ours, elapsed, pin) = timed(&source);
+        assert_eq!(found(&source, &pin), [], "pin");
+        assert_eq!(
+            ours.iter().filter(|d| d.rule == Some(ROW)).count(),
+            1,
+            "{:#?}",
+            ours.first()
+        );
+        elapsed
+    };
+    let small = time(25);
+    let large = time(200);
+    assert!(
+        large < small * 16 + Duration::from_millis(200),
+        "{small:?} {large:?}"
+    );
+}

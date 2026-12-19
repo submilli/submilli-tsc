@@ -1,1 +1,2 @@
 line 61, 62, 63, 64, 65 extra: row writable-member-invariance a writable property held at a wider type, which a write through it would put in the source (O-21, PRF-020)
+line 88, 92 extra: row rest-and-overrides a function type of a rest parameter held by a function of other declared parameters or no rest (O-35(b))

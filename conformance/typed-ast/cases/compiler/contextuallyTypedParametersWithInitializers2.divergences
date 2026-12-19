@@ -6,5 +6,6 @@ line 11: max
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
-line 10: ours: Argument of type '{ checkLimit: (ctx: { count: number; }, max?: number) => void; hasAccess: (ctx: { count: number; }, user: { name: string; }) => void; }' is not assignable to parameter of type 'Record<string, (ctx: { count: number; }, ...args: never[]) => unknown>'. (tsc accepts)
+line 11: ours: Type '(ctx: { count: number; }, max?: number) => void' is not assignable to type '(ctx: { count: number; }, ...args: never[]) => unknown'. (tsc accepts)
+line 12: ours: Type '(ctx: { count: number; }, user: { name: string; }) => void' is not assignable to type '(ctx: { count: number; }, ...args: never[]) => unknown'. (tsc accepts)
 line 16: ours: `declare` is not allowed in a script (tsc accepts)

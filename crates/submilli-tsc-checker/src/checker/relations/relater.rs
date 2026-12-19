@@ -321,6 +321,13 @@ impl<'a> Checker<'a> {
         intersection_state: IntersectionState,
     ) -> Ternary {
         let scope = self.enter_fired_scope();
+        // SUBMILLI INTERVENTION (I-809): in a strict run whose value has an
+        // assignment's value below a literal, an object literal written
+        // there as an assignment's value is held by the assignment's target
+        // and by its slot: at one type where they are one, else related at
+        // the target's type too (`enter_assigned_hold`,
+        // `profile::member_variance`); Go: checker/relater.go:isRelatedToEx.
+        let held = self.enter_assigned_hold(r, original_source, original_target);
         let result = self.is_related_to_ex_unscoped(
             r,
             original_source,
@@ -329,6 +336,13 @@ impl<'a> Checker<'a> {
             report_errors,
             head_message,
             intersection_state,
+        );
+        let result = self.leave_assigned_hold(
+            r,
+            held,
+            original_source,
+            result,
+            (report_errors, intersection_state),
         );
         self.leave_fired_scope(scope, result != Ternary::FALSE);
         result

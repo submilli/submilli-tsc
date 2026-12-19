@@ -1,0 +1,3 @@
+line 70, 76 extra: row index-variance a mutable index signature held at a wider one, which a write through it would put in the source (O-47, PRF-020)
+line 230, 234 extra: owner PRF-010 row index-variance at the fresh object an arrow returns, which an aliased run does not hold at its site alone (over-refused at the base too, I-825)
+line 73, 79 extra: row rest-and-overrides a function type of a rest parameter held by a function of other declared parameters or no rest (O-35(b))

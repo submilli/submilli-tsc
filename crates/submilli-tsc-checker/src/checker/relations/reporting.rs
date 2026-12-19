@@ -80,6 +80,11 @@ impl<'a> Checker<'a> {
         // where the pin's relation holds and reports at `error_node`, the
         // strict check runs too and may add its error, and the pin's answer
         // stands (`profile::relations`); Go: checker/relater.go:checkTypeRelatedToEx.
+        // SUBMILLI INTERVENTION (I-783): in the strict check's elaboration
+        // of an error, each part's error names the row of the hook that
+        // fired on its own path (`profile::relations`); Go:
+        // checker/relater.go:checkTypeRelatedToEx.
+        let part = self.enter_elaborated_part(relation, diagnostic_output.as_deref());
         let related = self.check_type_related_to_hooked(
             source,
             target,
@@ -88,6 +93,7 @@ impl<'a> Checker<'a> {
             head_message,
             diagnostic_output.as_deref_mut(),
         );
+        self.leave_elaborated_part(part, diagnostic_output.as_deref_mut());
         if related {
             self.strict_check_related(
                 (source, target),
@@ -338,15 +344,20 @@ impl<'a> Checker<'a> {
             );
             return true;
         }
+        // SUBMILLI INTERVENTION (I-820): the elaboration's checks of the
+        // value's parts again replace no record (`elaborating_quietly`); Go:
+        // checker/relater.go:checkTypeRelatedToAndOptionallyElaborate.
         if error_node.is_some()
-            && !self.elaborate_error(
-                expr,
-                source,
-                target,
-                relation,
-                head_message,
-                diagnostic_output.as_deref_mut(),
-            )
+            && !self.elaborating_quietly(|c| {
+                c.elaborate_error(
+                    expr,
+                    source,
+                    target,
+                    relation,
+                    head_message,
+                    diagnostic_output.as_deref_mut(),
+                )
+            })
         {
             return self.check_type_related_to_ex(
                 source,

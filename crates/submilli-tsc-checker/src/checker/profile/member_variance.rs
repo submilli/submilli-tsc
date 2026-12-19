@@ -70,6 +70,21 @@ const OPTIONAL_MEMBER_WIDTH: &str = "optional-member-width";
 /// `ReadonlySet`, `ReadonlyArray`) keep the pin's variances.
 const CONTAINERS: [&str; 4] = ["Map", "Set", "WeakMap", "WeakSet"];
 
+/// The prelude's iteration protocol interface, `Iterable<T>`, whose one
+/// member is `iterator(): Iterator<T>`.
+const ITERABLE: &str = "Iterable";
+
+/// How many base classes [`Checker::prelude_container_base`] follows from
+/// a class to the prelude container it extends; past them the class
+/// relates structurally.
+const MAX_BASE_CHAIN: usize = 64;
+
+/// The flags of a class's instance member that may override a prelude
+/// container's (I-805): a property, a method or an accessor.
+const MEMBER_FLAGS: SymbolFlags = SymbolFlags::PROPERTY
+    .union(SymbolFlags::METHOD)
+    .union(SymbolFlags::ACCESSOR);
+
 /// How a site's value is held besides at the site (D-933, I-766).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ValueHold {
@@ -78,9 +93,29 @@ pub(super) enum ValueHold {
     /// It is an assignment's value, also held at the assignment's target,
     /// of this type: the site relates that type.
     Assigned(TypeId),
-    /// An assignment's value is part of it (an element, a property, a
-    /// branch): no literal the run relates is held at the site alone.
+    /// An assignment's value is part of it (a branch, an operand), or a
+    /// read of a variable of the pin's automatic type: no literal the run
+    /// relates is held at the site alone.
     Aliased,
+    /// An assignment's value is a part below a literal it is written in
+    /// (an element, a property's value; `[(a = [])]`, I-809): the
+    /// enclosing literals are held at the site alone, those below the
+    /// assignment at its target too.
+    Below,
+}
+
+/// What a value's spine holds besides at its site
+/// ([`Checker::spine_holds_elsewhere`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpineHold {
+    /// Nothing.
+    Here,
+    /// An assignment's value written as a part of a literal there (an
+    /// element, a property's value).
+    Assignment,
+    /// An assignment's value elsewhere on the spine (a branch, an
+    /// operand), or a read of a variable of the pin's automatic type.
+    Automatic,
 }
 
 /// What of a source an index signature takes is readonly (O-22): a
@@ -100,6 +135,23 @@ pub(crate) enum MemberHooks {
     HeldMethod,
     /// A member a class redeclares over a base class's (O-163).
     CheckedRedeclaration,
+    /// A function expression written as a property of an object literal
+    /// held at its site alone, held there as the literal is (I-799): the
+    /// type held before, to give back.
+    HeldFunction(Option<TypeId>),
+}
+
+/// How [`Checker::enter_assigned_hold`] holds an object literal written
+/// as an assignment's value below a literal (I-809).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum AssignedHold {
+    /// As any type of the run.
+    None,
+    /// At one type, the assignment target's and the slot's: the type held
+    /// before, to give back.
+    OneType(SavedHeld),
+    /// At the slot's and at the assignment target's, this type.
+    Views(TypeId),
 }
 
 /// What a site's run of the strict check held before
@@ -109,6 +161,7 @@ pub(crate) enum MemberHooks {
 pub(super) struct SavedHold {
     aliased: bool,
     flowing: bool,
+    below: bool,
 }
 
 /// What a site's spine holds ([`Checker::site_spine`]): each value with
@@ -214,11 +267,60 @@ impl Checker<'_> {
             MemberHooks::HeldMethod
         } else if self.is_checked_redeclaration(source_prop, target_prop) {
             MemberHooks::CheckedRedeclaration
+        } else if let Some(function) = self.held_member_function(source, source_prop) {
+            let saved = self.strict_check.held_source.replace(function);
+            return MemberHooks::HeldFunction(saved);
         } else {
             return MemberHooks::Run;
         };
         self.strict_check.unhooked = true;
         hooks
+    }
+
+    /// The type of the function expression or arrow that the property
+    /// `source_prop` of `source`, an object literal held at its site alone,
+    /// is initialized with (through parentheses), where the property is of
+    /// that type, or of the method the literal declares as `source_prop`:
+    /// no other place holds its value, which lists the members
+    /// it has, as a function written as the site's value does
+    /// (`held_literal_source`, I-799).
+    fn held_member_function(&mut self, source: TypeId, source_prop: SymbolId) -> Option<TypeId> {
+        if !self
+            .ty(source)
+            .object_flags
+            .intersects(ObjectFlags::OBJECT_LITERAL)
+            || !self.is_held_here(source)
+        {
+            return None;
+        }
+        let declaration = self.sym(source_prop).value_declaration;
+        // (A member the literal writes itself: a spread's copies the
+        // value another literal holds, `{ ...lit }`.)
+        let literal = self.ty(source).symbol;
+        if declaration.is_nil()
+            || literal.is_nil()
+            || declaration.parent(self.ast) != self.sym(literal).value_declaration
+        {
+            return None;
+        }
+        match declaration.kind(self.ast) {
+            SyntaxKind::PropertyAssignment => {
+                let initializer = skip_parentheses(self.ast, declaration.initializer(self.ast));
+                if !is_function_expression_or_arrow_function(self.ast, initializer) {
+                    return None;
+                }
+                let ty = self.get_type_of_symbol(source_prop);
+                (self.function_expression_of(ty) == Some(initializer)).then_some(ty)
+            }
+            // (A method the literal declares is its own function too.)
+            SyntaxKind::MethodDeclaration => {
+                let ty = self.get_type_of_symbol(source_prop);
+                let symbol = self.ty(ty).symbol;
+                (symbol.is_some() && self.sym(symbol).value_declaration == declaration)
+                    .then_some(ty)
+            }
+            _ => None,
+        }
     }
 
     /// Whether the site reported at `error_node` relates a declaration's
@@ -279,21 +381,217 @@ impl Checker<'_> {
 
     /// After [`Checker::enter_member_hooks`].
     pub(crate) fn leave_member_hooks(&mut self, hooks: MemberHooks) {
-        if hooks != MemberHooks::Run {
-            self.strict_check.unhooked = false;
+        match hooks {
+            MemberHooks::Run => {}
+            MemberHooks::HeldFunction(saved) => self.strict_check.held_source = saved,
+            MemberHooks::HeldMethod | MemberHooks::CheckedRedeclaration => {
+                self.strict_check.unhooked = false;
+            }
         }
     }
 
     /// Whether a value of `source` is held only where the relation holds
     /// it (D-933): an object literal's fresh type, an array literal's (a
     /// call's packed rest arguments are one), outside an aliased run.
-    pub(super) fn is_held_here(&self, source: TypeId) -> bool {
+    pub(super) fn is_held_here(&mut self, source: TypeId) -> bool {
         !self.strict_check.aliased
-            && (self
-                .ty(source)
-                .object_flags
-                .intersects(ObjectFlags::FRESH_LITERAL | ObjectFlags::ARRAY_LITERAL)
-                || self.strict_check.held_source == Some(source))
+            && (self.strict_check.held_source == Some(source)
+                || self
+                    .ty(source)
+                    .object_flags
+                    .intersects(ObjectFlags::FRESH_LITERAL | ObjectFlags::ARRAY_LITERAL)
+                    && !self.is_below_assignment(source))
+    }
+
+    /// Whether, in a run whose value has an assignment's value below a
+    /// literal (`StrictCheck::below`, I-809), `source` is a literal's type
+    /// held at the assignment's target too: an object literal's written
+    /// in the site's value below an assignment there (its nearest above it
+    /// on the spine, [`Checker::nearest_assignment`], within the value);
+    /// an array literal's, which no node names (the empty one's is
+    /// shared), but the site's own value's (`StrictCheck::held_source`).
+    fn is_below_assignment(&mut self, source: TypeId) -> bool {
+        if !self.strict_check.below {
+            return false;
+        }
+        let Some(literal) = self.object_literal_of(source) else {
+            return true;
+        };
+        if !self.is_written_literal(literal) {
+            return false;
+        }
+        let Some(assignment) = self.nearest_assignment(literal) else {
+            return false;
+        };
+        let ast = self.ast;
+        let (pos, end) = (assignment.pos(ast), assignment.end(ast));
+        self.strict_check
+            .written
+            .iter()
+            .any(|&(value, _)| value.pos(ast) <= pos && end <= value.end(ast))
+    }
+
+    /// The nearest aliasing assignment above `node` on its spine
+    /// ([`Checker::spine_parent`]) whose value `node` is part of; none
+    /// where the spine has none above it. Kept for each node the walk up
+    /// meets below the assignment, so each is walked once.
+    fn nearest_assignment(&mut self, node: Node) -> Option<Node> {
+        let mut path = Vec::new();
+        let mut current = node;
+        let found = loop {
+            if let Some(&known) = self.strict_check.nearest_assignments.get(&current) {
+                break known;
+            }
+            path.push(current);
+            let Some(parent) = self.spine_parent(current) else {
+                break None;
+            };
+            if self.is_aliasing_assignment(parent) && parent.right(self.ast) == current {
+                break Some(parent);
+            }
+            current = parent;
+        };
+        for visited in path {
+            self.strict_check.nearest_assignments.insert(visited, found);
+        }
+        found
+    }
+
+    /// The type of the array literal a site's value is (through
+    /// parentheses), held at the site alone where an assignment's value is
+    /// below it (I-809, `StrictCheck::below`); none where the value is no
+    /// array literal.
+    pub(super) fn held_array_literal_source(
+        &self,
+        values: &[Node],
+        source: TypeId,
+    ) -> Option<TypeId> {
+        let [only] = values else {
+            return None;
+        };
+        (only.is_some()
+            && skip_parentheses(self.ast, *only).kind(self.ast)
+                == SyntaxKind::ArrayLiteralExpression)
+            .then_some(source)
+    }
+
+    /// Before a relation of `source` to `target` in a run whose value has
+    /// an assignment's value below a literal (I-809): where `source` is
+    /// the type of an object literal written in the site's value as the
+    /// value of an assignment (through parentheses) whose target's type
+    /// the check noted, the literal is held by that target and by the
+    /// slot it is written in, `target`. The assignment's own site holds
+    /// it there alone, as the literal's site relates it here
+    /// ([`Checker::is_flowing_assignment_value`]): where the two types are
+    /// one but for `undefined` and `null` (values the slot holds in the
+    /// literal's place), the literal is held at one type, as at its site alone
+    /// (`StrictCheck::held_source`); else it is related here as held at
+    /// both, and at the target's type too, as the assignment's value
+    /// whose own value flows on (aliased, flowing:
+    /// [`Checker::relate_assigned_view`]). To give back to
+    /// [`Checker::leave_assigned_hold`].
+    pub(crate) fn enter_assigned_hold(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        source: TypeId,
+        target: TypeId,
+    ) -> AssignedHold {
+        if !self.strict_check.below
+            || self.strict_check.aliased
+            || self.strict_check.held_source == Some(source)
+            || !self.member_hooks_run(r)
+        {
+            return AssignedHold::None;
+        }
+        let Some(literal) = self.object_literal_of(source) else {
+            return AssignedHold::None;
+        };
+        if !self.is_written_literal(literal) {
+            return AssignedHold::None;
+        }
+        let Some(assignment) = self.assignment_of_value(literal) else {
+            return AssignedHold::None;
+        };
+        let Some(&assigned) = self.strict_check.assignment_targets.get(&assignment) else {
+            return AssignedHold::None;
+        };
+        // (An optional member's or a nullable slot's `undefined` and `null`
+        // are values the slot holds in the literal's place, which views
+        // the literal at the rest.)
+        if self.get_non_nullable_type(assigned) == self.get_non_nullable_type(target) {
+            return AssignedHold::OneType(SavedHeld(self.strict_check.held_source.replace(source)));
+        }
+        AssignedHold::Views(assigned)
+    }
+
+    /// After [`Checker::enter_assigned_hold`], the relation of `source`,
+    /// `related`: where the literal is held at another type by the
+    /// assignment's target, `source` related to it too.
+    pub(crate) fn leave_assigned_hold(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        hold: AssignedHold,
+        source: TypeId,
+        related: Ternary,
+        (report_errors, intersection_state): (bool, IntersectionState),
+    ) -> Ternary {
+        match hold {
+            AssignedHold::None => related,
+            AssignedHold::OneType(saved) => {
+                self.leave_held_regular(Some(saved));
+                related
+            }
+            AssignedHold::Views(_) if related == Ternary::FALSE => related,
+            AssignedHold::Views(assigned) => {
+                related
+                    & self.relate_assigned_view(
+                        r,
+                        source,
+                        assigned,
+                        report_errors,
+                        intersection_state,
+                    )
+            }
+        }
+    }
+
+    /// The relation of `source`, an assignment's value written below a
+    /// literal, at `assigned`, its target's type, as the assignment's site
+    /// relates a value whose own value flows on (aliased, flowing, D-933):
+    /// its pairs held by those keys.
+    fn relate_assigned_view(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        source: TypeId,
+        assigned: TypeId,
+        report_errors: bool,
+        intersection_state: IntersectionState,
+    ) -> Ternary {
+        let saved = self.enter_value_hold(true, true, false);
+        let related = self.is_related_to_ex(
+            r,
+            source,
+            assigned,
+            RecursionFlags::BOTH,
+            report_errors,
+            None,
+            intersection_state,
+        );
+        self.leave_value_hold(saved);
+        related
+    }
+
+    /// The aliasing assignment whose value `value` is, through parentheses.
+    fn assignment_of_value(&self, value: Node) -> Option<Node> {
+        let ast = self.ast;
+        let mut child = value;
+        let mut parent = child.parent(ast);
+        while parent.is_some() && parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            child = parent;
+            parent = parent.parent(ast);
+        }
+        (parent.is_some() && self.is_aliasing_assignment(parent) && parent.right(ast) == child)
+            .then_some(parent)
     }
 
     /// Whether `prop`, readonly, is a property an object literal writes
@@ -323,8 +621,9 @@ impl Checker<'_> {
     /// adds the others as optional `undefined`, `getWidenedTypeWithContext`),
     /// so it declares every optional member of row `optional-member-width`
     /// (O-33, D-933). A declared type, a widened one, has neither flag.
-    fn is_literal_value_type(&self, source: TypeId) -> bool {
+    fn is_literal_value_type(&mut self, source: TypeId) -> bool {
         !self.strict_check.aliased
+            && (self.strict_check.held_source == Some(source) || !self.is_below_assignment(source))
             && self.ty(source).object_flags.contains(
                 ObjectFlags::OBJECT_LITERAL | ObjectFlags::CONTAINS_OBJECT_OR_ARRAY_LITERAL,
             )
@@ -893,7 +1192,14 @@ impl Checker<'_> {
     /// to `ReadonlyArray` (the pin's array path) and as the row words it,
     /// in place of the structural comparison, whose iterators' results
     /// (the entries' tuples, which the runtime makes at each step) would
-    /// relate invariantly (D-933). `None` for any other pair.
+    /// relate invariantly (D-933). So it relates a `Map` to the prelude's
+    /// `Iterable`, whose one member `iterator(): Iterator<T>` gives those
+    /// entries: `[K, V]`, made at each step and held nowhere else, at `T`
+    /// as an array literal's type is (I-805). A class whose base chain
+    /// reaches such a container (`class M extends Map<string, number>`)
+    /// relates by that base, as its members are the container's, their
+    /// types the same (the pin checks an override's). `None` for any
+    /// other pair.
     pub(crate) fn hook_readonly_container_view(
         &mut self,
         r: &Rc<RefCell<Relater>>,
@@ -902,49 +1208,49 @@ impl Checker<'_> {
         intersection_state: IntersectionState,
     ) -> Option<Ternary> {
         const VIEWS: [(&str, &str); 2] = [("Map", "ReadonlyMap"), ("Set", "ReadonlySet")];
-        let reference = ObjectFlags::REFERENCE;
         if !self.member_hooks_run(r)
-            || !self.ty(source).object_flags.intersects(reference)
-            || !self.ty(target).object_flags.intersects(reference)
+            || !self.ty(source).flags.intersects(TypeFlags::OBJECT)
+            || !self
+                .ty(target)
+                .object_flags
+                .intersects(ObjectFlags::REFERENCE)
         {
             return None;
         }
-        let reference_target = |checker: &Self, t: TypeId| {
-            checker
-                .ty(t)
-                .data
-                .as_type_reference()
-                .map(|reference| reference.object.target)
-                .filter(|target| target.is_some())
+        let view = self.reference_target(target)?;
+        let view_symbol = self.ty(view).symbol;
+        if view_symbol.is_nil() {
+            return None;
+        }
+        // (By the name's text, with no copy: the hook runs at each strict
+        // relation of an object type to a reference.)
+        let (container_name, view_name) = {
+            let view_name = self.ast.names.text(&self.sym(view_symbol).name);
+            if view_name == ITERABLE {
+                ("Map", ITERABLE)
+            } else {
+                *VIEWS.iter().find(|&&(_, read)| read == view_name)?
+            }
         };
-        let (container, view) = (
-            reference_target(self, source)?,
-            reference_target(self, target)?,
-        );
-        let (container_symbol, view_symbol) = (self.ty(container).symbol, self.ty(view).symbol);
-        if container_symbol.is_nil() || view_symbol.is_nil() {
-            return None;
-        }
-        // (By the names' text, with no copy: the hook runs at each strict
-        // relation of two references.)
-        let names = &self.ast.names;
-        let (container_name, view_name) = (
-            names.text(&self.sym(container_symbol).name),
-            names.text(&self.sym(view_symbol).name),
-        );
-        let (_, view_name) = *VIEWS
-            .iter()
-            .find(|&&(held, read)| held == container_name && read == view_name)?;
-        if !self.is_invariant_container(container) {
-            return None;
-        }
         if self.get_global_symbol(view_name, SymbolFlags::TYPE, None) != view_symbol
             || !self.declared_by_the_prelude(view_symbol)
         {
             return None;
         }
-        let source_arguments = self.get_type_arguments(source);
-        let target_arguments = self.get_type_arguments(target);
+        let container = self.prelude_container_base(source, container_name)?;
+        // (A base class's reference holds the class's `this` too, past
+        // the container's own type parameters.)
+        let source_arguments = self.own_type_arguments(container)?;
+        let target_arguments = self.own_type_arguments(target)?;
+        if view_name == ITERABLE {
+            return self.relate_fresh_entries(
+                r,
+                (&source_arguments, &target_arguments),
+                target,
+                report_errors,
+                intersection_state,
+            );
+        }
         if source_arguments.len() != target_arguments.len() {
             return None;
         }
@@ -964,6 +1270,176 @@ impl Checker<'_> {
             }
         }
         Some(result)
+    }
+
+    /// [`Checker::hook_readonly_container_view`] of a `Map`, of the type
+    /// arguments `[K, V]`, at the prelude's `Iterable` `target`, of the
+    /// type arguments `[T, ...]` (the two the pin adds are unused): the
+    /// entry `[K, V]`, as an array literal's type, related to `T`. `None`
+    /// where `Iterable` has another member than `iterator`, which the
+    /// structural comparison then relates.
+    fn relate_fresh_entries(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        (source_arguments, target_arguments): (&[TypeId], &[TypeId]),
+        target: TypeId,
+        report_errors: bool,
+        intersection_state: IntersectionState,
+    ) -> Option<Ternary> {
+        let (&[key, value], Some(&iterated)) = (source_arguments, target_arguments.first()) else {
+            return None;
+        };
+        let iterator = self.ast.names.intern("iterator");
+        let members = self.get_properties_of_type(target);
+        if !matches!(members.as_ref(), [only] if self.sym(*only).name == iterator) {
+            return None;
+        }
+        let tuple = self.create_tuple_type(&[key, value]);
+        let entry = self.create_array_literal_type(tuple);
+        Some(self.is_related_to_ex(
+            r,
+            entry,
+            iterated,
+            RecursionFlags::BOTH,
+            report_errors,
+            None,
+            intersection_state,
+        ))
+    }
+
+    /// The reference a relation of `source` to a container's view reads
+    /// (I-805): `source` itself where it is a reference to the prelude's
+    /// container `name` ([`Checker::is_invariant_container`]); else, where
+    /// `source` is a class's instance type (or a reference to a generic
+    /// class) whose base types are resolved, the base its one base class
+    /// gives, instantiated as the pin's `resolveTypeReferenceMembers`
+    /// instantiates it, and so on along the chain, at most
+    /// [`MAX_BASE_CHAIN`] steps. `None` where the chain reaches none, or
+    /// where a class of it declares an instance member of a name the
+    /// container declares ([`Checker::overrides_container_member`]): an
+    /// override's results are its own (an `iterator()` that gives a
+    /// stored tuple), not the container's.
+    fn prelude_container_base(&mut self, source: TypeId, name: &str) -> Option<TypeId> {
+        let mut current = source;
+        let mut classes: Vec<SymbolId> = Vec::new();
+        for _ in 0..MAX_BASE_CHAIN {
+            let object_flags = self.ty(current).object_flags;
+            let is_reference = object_flags.intersects(ObjectFlags::REFERENCE);
+            let generic = if is_reference {
+                self.reference_target(current)?
+            } else {
+                current
+            };
+            if self.is_invariant_container(generic) && generic != self.global_array_type {
+                let symbol = self.ty(generic).symbol;
+                if symbol.is_nil() || self.ast.names.text(&self.sym(symbol).name) != name {
+                    return None;
+                }
+                for class in classes {
+                    if self.overrides_container_member(class, symbol) {
+                        return None;
+                    }
+                }
+                return Some(current);
+            }
+            // (A class's base types are resolved before the pin relates
+            // its instances, through its members; the strict check
+            // resolves none, I-788. An instantiated base of a base is a
+            // reference whose own members nothing resolved: its class's
+            // base types are read.)
+            let resolved = self
+                .ty(generic)
+                .data
+                .as_interface_type()
+                .is_some_and(|interface| interface.base_types_resolved);
+            if !self.ty(generic).object_flags.intersects(ObjectFlags::CLASS) || !resolved {
+                return None;
+            }
+            let class = self.ty(generic).symbol;
+            if class.is_nil() {
+                return None;
+            }
+            classes.push(class);
+            let bases = self.get_base_types_shared(generic);
+            let &[base] = bases.as_ref() else {
+                return None;
+            };
+            current = if is_reference {
+                let parameters = self
+                    .ty(generic)
+                    .data
+                    .as_interface_type()?
+                    .all_type_parameters
+                    .clone();
+                let mut arguments = self.type_arguments_of(current).into_owned();
+                if arguments.len() == parameters.len().saturating_sub(1) {
+                    arguments.push(current);
+                }
+                let mapper = self.new_type_mapper(&parameters, &arguments);
+                let instantiated = self.instantiate_type(base, mapper);
+                self.get_type_with_this_argument(instantiated, current, false)
+            } else {
+                base
+            };
+        }
+        None
+    }
+
+    /// Whether the class `class` declares an instance member of a name the
+    /// prelude's container `container` declares one of (I-805): by the
+    /// binder's tables, which nothing resolves. A class that declares a
+    /// member of a computed name (bound late, past the tables) is taken
+    /// to declare one. Kept per class.
+    fn overrides_container_member(&mut self, class: SymbolId, container: SymbolId) -> bool {
+        if let Some(&known) = self.strict_check.container_overrides.get(&class) {
+            return known;
+        }
+        let ast = self.ast;
+        let late = self.sym(class).declarations.iter().any(|&declaration| {
+            is_class_like(ast, declaration)
+                && declaration.members(ast).iter().any(|member| {
+                    let name = member.name(ast);
+                    name.is_some() && name.kind(ast) == SyntaxKind::ComputedPropertyName
+                })
+        });
+        let overrides = late || {
+            // (A member's own, not a type parameter's or the
+            // constructor's, which the tables hold too.)
+            let declared = self.sym(container).members;
+            self.symbols
+                .iter(self.sym(class).members)
+                .any(|(name, member)| {
+                    self.sym(member).flags.intersects(MEMBER_FLAGS)
+                        && self.symbols.get(declared, &name).is_some()
+                })
+        };
+        self.strict_check
+            .container_overrides
+            .insert(class, overrides);
+        overrides
+    }
+
+    /// The type arguments of the reference `t` for its generic type's own
+    /// type parameters, without the `this` argument a base type's
+    /// reference holds past them.
+    fn own_type_arguments(&mut self, t: TypeId) -> Option<Vec<TypeId>> {
+        let generic = self.reference_target(t)?;
+        let interface = self.ty(generic).data.as_interface_type()?;
+        let count = interface
+            .all_type_parameters
+            .len()
+            .saturating_sub(usize::from(interface.this_type.is_some()));
+        let arguments = self.get_type_arguments(t);
+        arguments.get(..count).map(<[TypeId]>::to_vec)
+    }
+
+    /// The generic type the reference `t` instantiates.
+    fn reference_target(&self, t: TypeId) -> Option<TypeId> {
+        self.ty(t)
+            .data
+            .as_type_reference()
+            .map(|reference| reference.object.target)
+            .filter(|target| target.is_some())
     }
 
     /// Whether the generic type `generic` is a mutable container whose
@@ -1095,15 +1571,12 @@ impl Checker<'_> {
 
     /// Whether `source`, or each member of a union `source`, is held only
     /// where the relation holds it ([`Checker::is_held_here`]).
-    fn every_held_here(&self, source: TypeId) -> bool {
-        match &self.ty(source).data {
-            TypeData::Union(union) => union
-                .union_or_intersection
-                .types
-                .iter()
-                .all(|&member| self.is_held_here(member)),
-            _ => self.is_held_here(source),
-        }
+    fn every_held_here(&mut self, source: TypeId) -> bool {
+        let members = match &self.ty(source).data {
+            TypeData::Union(union) => union.union_or_intersection.types.clone(),
+            _ => return self.is_held_here(source),
+        };
+        members.iter().all(|&member| self.is_held_here(member))
     }
 
     /// Rows `readonly-member-view` (O-22) and `writable-member-invariance`
@@ -1373,7 +1846,9 @@ impl Checker<'_> {
             || self.is_held_here(source)
             || self.is_literal_value_type(source)
             || (self.strict_check.flowing
-                || !self.strict_check.aliased && self.strict_check.wrote_empty_array)
+                || !self.strict_check.aliased
+                    && !self.strict_check.below
+                    && self.strict_check.wrote_empty_array)
                 && self.is_empty_array_literal_type(source)
         {
             return false;
@@ -1407,7 +1882,9 @@ impl Checker<'_> {
     /// an aliased run of the strict assignability (D-933, I-766), where
     /// the literal is held at another place too.
     pub(crate) fn hook_aliased_empty_array(&self, r: &Rc<RefCell<Relater>>) -> bool {
-        self.strict_check.aliased && !self.strict_check.flowing && self.member_hooks_run(r)
+        (self.strict_check.aliased || self.strict_check.below)
+            && !self.strict_check.flowing
+            && self.member_hooks_run(r)
     }
 
     /// I-788 (D-933): whether a relation of the strict relater
@@ -1524,14 +2001,18 @@ impl Checker<'_> {
     /// ([`Checker::note_assignment_target`]), is held at that type; a
     /// value an assignment's value is part of (through parentheses, a
     /// conditional's branches, a logical operator's operands, a comma's
-    /// last, an array literal's elements and spreads, an object literal's
-    /// property values and spreads, an assertion's operand), or of an
-    /// assignment whose target the check did not note, is aliased; so is
-    /// one that reads a variable of the pin's automatic type (an evolving
-    /// array, `let x;`), whose flow gives it the type of a literal written
-    /// at its assignment, fresh, that the variable holds too
-    /// ([`Checker::reads_automatic_variable`]). The walk visits each node
-    /// of the value's literal structure once, and stops at an assignment.
+    /// last, an assertion's operand, a spread), or of an assignment whose
+    /// target the check did not note, is aliased; so is one that reads a
+    /// variable of the pin's automatic type (an evolving array, `let
+    /// x;`), whose flow gives it the type of a literal written at its
+    /// assignment, fresh, that the variable holds too
+    /// ([`Checker::reads_automatic_variable`]). A value of which an
+    /// assignment's value is only an element or a property's value of a
+    /// literal written there (`[(a = [])]`, `{ q: (o = { p: 2 }) }`), is
+    /// held below the assignment alone (I-809): the enclosing literal is
+    /// the site's, as a write through its slot replaces the slot and
+    /// never reaches the assignment's target. The walk visits each node of
+    /// the value's literal structure once, and stops at an assignment.
     pub(super) fn value_hold(&mut self, values: &[Node]) -> ValueHold {
         let ast = self.ast;
         // (A call's `this` of no argument, as `g()` of a `g(this: T)`,
@@ -1547,82 +2028,108 @@ impl Checker<'_> {
                     .map_or(ValueHold::Aliased, |&target| ValueHold::Assigned(target));
             }
         }
+        let mut hold = ValueHold::Here;
         for value in values {
-            if self.spine_holds_elsewhere(value) {
-                return ValueHold::Aliased;
+            match self.spine_holds_elsewhere(value) {
+                SpineHold::Here => {}
+                SpineHold::Assignment => hold = ValueHold::Below,
+                SpineHold::Automatic => return ValueHold::Aliased,
             }
         }
-        ValueHold::Here
+        hold
     }
 
-    /// Whether the spine below `root` has a part an assignment's value is,
-    /// or a read of a variable of the pin's automatic type
-    /// ([`Checker::value_hold`]), kept by the node: a site met inside
-    /// another's value gives the enclosing one its answer, so each node is
-    /// walked once.
-    fn spine_holds_elsewhere(&mut self, root: Node) -> bool {
+    /// What the spine below `root` holds besides at its site
+    /// ([`Checker::value_hold`]): an assignment's value written as a part
+    /// of a literal (an element, a property's value, through parentheses)
+    /// that no member read of the value may select, or one elsewhere or a
+    /// read of a variable of the pin's automatic
+    /// type; kept by the node: a site met inside another's value gives the
+    /// enclosing one its answer, so each node is walked once.
+    fn spine_holds_elsewhere(&mut self, root: Node) -> SpineHold {
         if let Some(&known) = self.strict_check.spine_holds.get(&root) {
             return known;
         }
         let ast = self.ast;
-        let mut pending = vec![root];
-        let mut held = false;
-        while let Some(node) = pending.pop() {
+        // (Each node with whether it is a literal's part, an element of an
+        // array literal or a property's value, through parentheses; and
+        // whether a member read of the value holds it, which may read that
+        // part, `[(o = { p: 1 })][0]`: a part's assignment there is the
+        // value's own.)
+        let mut pending = vec![(root, false, false)];
+        let mut held = SpineHold::Here;
+        while let Some((node, part, read)) = pending.pop() {
             if node != root
                 && let Some(&known) = self.strict_check.spine_holds.get(&node)
             {
-                if known {
-                    held = true;
-                    break;
+                match known {
+                    SpineHold::Here => continue,
+                    SpineHold::Assignment if !read => {
+                        held = SpineHold::Assignment;
+                        continue;
+                    }
+                    SpineHold::Assignment | SpineHold::Automatic => {
+                        held = SpineHold::Automatic;
+                        break;
+                    }
                 }
-                continue;
             }
             match node.kind(ast) {
-                SyntaxKind::ParenthesizedExpression
-                | SyntaxKind::AsExpression
+                SyntaxKind::ParenthesizedExpression => {
+                    pending.push((node.expression(ast), part, read));
+                }
+                SyntaxKind::AsExpression
                 | SyntaxKind::SatisfiesExpression
                 | SyntaxKind::TypeAssertionExpression
                 | SyntaxKind::NonNullExpression
                 | SyntaxKind::SpreadElement
-                | SyntaxKind::SpreadAssignment => pending.push(node.expression(ast)),
+                | SyntaxKind::SpreadAssignment => pending.push((node.expression(ast), false, read)),
                 // (A member read of a value is part of it: of a literal an
                 // assignment's value is, or one is part of, `(o = { q: {
                 // p: 1 } }).q`, held there too.)
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
-                    pending.push(node.expression(ast));
+                    pending.push((node.expression(ast), false, true));
                 }
                 SyntaxKind::ConditionalExpression => {
-                    pending.push(node.when_true(ast));
-                    pending.push(node.when_false(ast));
+                    pending.push((node.when_true(ast), false, read));
+                    pending.push((node.when_false(ast), false, read));
                 }
                 SyntaxKind::BinaryExpression => {
                     if self.is_aliasing_assignment(node) {
-                        held = true;
+                        if part && !read {
+                            held = SpineHold::Assignment;
+                            continue;
+                        }
+                        held = SpineHold::Automatic;
                         break;
                     }
                     match node.operator_token(ast).kind(ast) {
                         SyntaxKind::AmpersandAmpersandToken
                         | SyntaxKind::BarBarToken
                         | SyntaxKind::QuestionQuestionToken => {
-                            pending.push(node.left(ast));
-                            pending.push(node.right(ast));
+                            pending.push((node.left(ast), false, read));
+                            pending.push((node.right(ast), false, read));
                         }
-                        SyntaxKind::CommaToken => pending.push(node.right(ast)),
+                        SyntaxKind::CommaToken => pending.push((node.right(ast), false, read)),
                         _ => {}
                     }
                 }
                 SyntaxKind::ArrayLiteralExpression => {
-                    pending.extend(node.elements(ast).iter());
+                    pending.extend(
+                        node.elements(ast)
+                            .iter()
+                            .map(|element| (element, true, read)),
+                    );
                 }
                 SyntaxKind::ObjectLiteralExpression => {
                     for property in node.properties(ast).iter() {
                         match property.kind(ast) {
                             SyntaxKind::PropertyAssignment => {
-                                pending.push(property.initializer(ast));
+                                pending.push((property.initializer(ast), true, read));
                             }
-                            SyntaxKind::SpreadAssignment => pending.push(property),
+                            SyntaxKind::SpreadAssignment => pending.push((property, false, read)),
                             SyntaxKind::ShorthandPropertyAssignment => {
-                                pending.push(property.name(ast));
+                                pending.push((property.name(ast), false, read));
                             }
                             _ => {}
                         }
@@ -1630,7 +2137,7 @@ impl Checker<'_> {
                 }
                 _ => {
                     if self.reads_automatic_variable(node) {
-                        held = true;
+                        held = SpineHold::Automatic;
                         break;
                     }
                 }
@@ -1726,13 +2233,20 @@ impl Checker<'_> {
     /// A site's runs of the strict check begin: an aliased value's run
     /// (`aliased`) holds no literal's exemption. The state to give back to
     /// [`Checker::leave_value_hold`].
-    pub(super) fn enter_value_hold(&mut self, aliased: bool, flowing: bool) -> SavedHold {
+    pub(super) fn enter_value_hold(
+        &mut self,
+        aliased: bool,
+        flowing: bool,
+        below: bool,
+    ) -> SavedHold {
         let saved = SavedHold {
             aliased: self.strict_check.aliased,
             flowing: self.strict_check.flowing,
+            below: self.strict_check.below,
         };
         self.strict_check.aliased = aliased;
         self.strict_check.flowing = flowing;
+        self.strict_check.below = below;
         saved
     }
 
@@ -1740,6 +2254,7 @@ impl Checker<'_> {
     pub(super) fn leave_value_hold(&mut self, saved: SavedHold) {
         self.strict_check.aliased = saved.aliased;
         self.strict_check.flowing = saved.flowing;
+        self.strict_check.below = saved.below;
     }
 
     /// Whether `values`, a site's, is the value of an assignment whose
@@ -1773,6 +2288,8 @@ impl Checker<'_> {
         if parent.is_nil() || !self.is_aliasing_assignment(parent) || parent.right(ast) != child {
             return false;
         }
+        let object_value =
+            skip_parentheses(ast, child).kind(ast) == SyntaxKind::ObjectLiteralExpression;
         child = parent;
         loop {
             let parent = child.parent(ast);
@@ -1821,6 +2338,26 @@ impl Checker<'_> {
                 }
                 SyntaxKind::ArrowFunction => {
                     parent.body(ast) != child || parent.type_(ast).is_nil()
+                }
+                // (An object literal written as an element of an array
+                // literal, or as a property's value of an object literal, is
+                // held as the enclosing literal is: the use is its, whose
+                // own site relates the object literal below the assignment
+                // at its slot and at its target's type, as here,
+                // `enter_assigned_hold`, I-809. An array literal's type
+                // names no node there: its site is aliased.)
+                SyntaxKind::ArrayLiteralExpression if object_value => {
+                    child = parent;
+                    continue;
+                }
+                SyntaxKind::PropertyAssignment
+                    if object_value && parent.initializer(ast) == child =>
+                {
+                    child = parent.parent(ast);
+                    if child.is_nil() {
+                        return true;
+                    }
+                    continue;
                 }
                 _ => true,
             };

@@ -1157,3 +1157,97 @@ fn the_walk_of_a_held_calls_type_arguments_stops_at_an_expanding_alias() {
         assert_eq!(found, [], "{alias}");
     }
 }
+
+// ---------------------------------------------------------------------
+// One inference, one error (I-814)
+// ---------------------------------------------------------------------
+
+const ID_PIPE: &str = "export function id<T>(x: T): T {\n  return x;\n}\nfunction pipe<A, B>(f: (a: A) => B): (a: A) => B {\n  return f;\n}\n";
+
+/// The messages of `source`'s diagnostics, each with the text it is at.
+fn messages(source: &str) -> Vec<(String, String)> {
+    located(source)
+        .into_iter()
+        .map(|(at, diagnostic)| (at, diagnostic.message))
+        .collect()
+}
+
+#[test]
+fn a_call_row_shared_type_parameter_assignment_reports_is_no_conversion_too() {
+    // `pipe(id)` infers `A` and `B` from `id`'s own `T`: row
+    // `shared-type-parameter-assignment` (O-185) reports its TS2322 at the
+    // value the call is; the rule's STC0036 at the call, of the same
+    // inference, is not reported beside it.
+    for (body, at, message) in [
+        (
+            "export const g: typeof id = pipe(id);\n",
+            "g",
+            "Type '(a: T) => T' is not assignable to type '<T>(x: T) => T'.",
+        ),
+        (
+            // (The branch a union absorbed is a site of its own, D-924.)
+            "export const g: typeof id = Math.random() > 0.5 ? (pipe(id)) : id;\n",
+            "(pipe(id))",
+            "Type '(a: T) => T' is not assignable to type '<T>(x: T) => T'.",
+        ),
+        (
+            "export function use(h: typeof id): number {\n  return h(1);\n}\nuse(pipe(id));\n",
+            "pipe(id)",
+            "Argument of type '(a: T) => T' is not assignable to parameter of type '<T>(x: T) => T'.",
+        ),
+    ] {
+        let source = format!("{ID_PIPE}{body}");
+        assert_eq!(
+            messages(&source),
+            [(at.to_string(), message.to_string())],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_free_inference_row_shared_type_parameter_assignment_does_not_report_is_a_conversion() {
+    // Held at a generic function of a type parameter of its own, the
+    // instance holds no type parameter of `id`'s: O-185 reports nothing,
+    // and the rule rejects the call, whose type arguments are free.
+    let source = format!("{ID_PIPE}export const g: <U>(u: U) => U = pipe(id);\n");
+    let found = rejected(&source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0, "pipe(id)", "{found:#?}");
+    // And a call no row reports at stays the rule's.
+    let source =
+        format!("{ID_PIPE}const p = pipe(id);\nexport const n: number = p(1) as number;\n");
+    assert_eq!(rejected(&source).len(), 1, "{source}");
+}
+
+#[test]
+fn a_row_shared_type_parameter_assignment_error_in_a_literal_is_the_values() {
+    // The value is a literal whose element or member the call is: O-185's
+    // error is the literal's, at its site (not elaborated into the part,
+    // whose type the target's own type parameters reach), and the program
+    // publishes its errors. The rule's error at the call stays beside it
+    // (I-821).
+    for (body, at) in [
+        ("export const gs: (typeof id)[] = [pipe(id)];\n", "gs"),
+        ("export const o: { f: typeof id } = { f: pipe(id) };\n", "o"),
+        (
+            "export const o: { f: typeof id; n: number } = { f: pipe(id), n: 1 };\n",
+            "o",
+        ),
+        (
+            "export function use(h: { f: typeof id }): number {\n  return h.f(1);\n}\nuse({ f: pipe(id) });\n",
+            "{ f: pipe(id) }",
+        ),
+    ] {
+        let source = format!("{ID_PIPE}{body}");
+        let found = messages(&source);
+        let places: Vec<&str> = found.iter().map(|(place, _)| place.as_str()).collect();
+        assert_eq!(places, [at, "pipe(id)"], "{source}\n{found:#?}");
+        assert!(
+            found
+                .iter()
+                .all(|(_, message)| !message.contains("internal")),
+            "{source}\n{found:#?}"
+        );
+    }
+}

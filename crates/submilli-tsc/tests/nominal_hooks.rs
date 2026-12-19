@@ -144,7 +144,7 @@ fn a_value_of_no_subclass_at_a_class_is_rejected() {
             "return",
         ),
         ("let k = new K();\nk = { x: 2 };\n", "TS2322", "k"),
-        ("const h: { k: K } = { k: { x: 1 } };\n", "TS2322", "h"),
+        ("const h: { k: K } = { k: { x: 1 } };\n", "TS2322", "k"),
         // Another class of its shape.
         (
             "class L {\n  x = 2;\n}\nconst k: K = new L();\n",
@@ -242,7 +242,7 @@ fn a_value_of_no_subclass_at_a_nullable_place_of_a_class_is_rejected() {
         (
             "class C extends K {}\nconst o: { c?: C } = { c: new K() };\n",
             "TS2322",
-            "o",
+            "c",
         ),
         (
             "class C extends K {}\nclass D extends K {}\nconst d: D | undefined = new C();\n",
@@ -685,8 +685,8 @@ fn a_union_an_inference_makes_holds_no_value() {
         &format!(
             "{K}function pick<T>(a: T, b: T): T {{\n  return a;\n}}\nexport const v = pick([new K()], [{{ x: 1 }}]);\n"
         ),
-        "TS2345",
-        "[{ x: 1 }]",
+        "TS2322",
+        "{ x: 1 }",
         NOMINAL_CLASSES,
     );
     // An overload's candidate inferred and failed (its inferred `T` would

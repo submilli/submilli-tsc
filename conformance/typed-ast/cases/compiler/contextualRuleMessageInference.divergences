@@ -2,4 +2,4 @@ types: 6 of 25 tsc entries compared, 0 differ
 
 errors:
 line 3: ours: `declare` is not allowed in a script (tsc accepts)
-line 8: ours: Argument of type '{ invalid: { errors: { messageId: "forbiddenAct"; }[]; }[]; }' is not assignable to parameter of type '{ invalid: readonly { errors: readonly { messageId: "forbiddenAct"; }[]; }[]; }'. (tsc accepts)
+line 9: ours: Type '{ errors: { messageId: "forbiddenAct"; }[]; }[]' is not assignable to type 'readonly { errors: readonly { messageId: "forbiddenAct"; }[]; }[]'. (tsc accepts)

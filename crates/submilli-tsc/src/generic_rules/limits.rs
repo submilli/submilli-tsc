@@ -21,7 +21,10 @@
 //!   a number (`t[i]` of an `i: number`, a key of a number literal type or
 //!   a union of them, an enum member): "Index must be a numeric literal";
 //!   TypeScript types `t[i]` the union of the elements, though `i` may be
-//!   past them (at the key). A key of a string type (`t["length"]`) reads
+//!   past them (at the key); so too a property of a destructuring
+//!   pattern of such a key (`const { [i]: x } = t`, `({ [i]: x } = t)`,
+//!   nested, a parameter's; I-813), whose value the pattern reads alike.
+//!   A key of a string type (`t["length"]`) reads
 //!   a member by name, and is none; a tuple of a rest element
 //!   (`[number, ...string[]]`) is read by any index, as the runtime reads
 //!   it.
@@ -53,9 +56,11 @@
 use rustc_hash::FxHashMap;
 use submilli_front_end::compiler_error::CompilerFailure;
 
-use crate::ast::{Ast, is_function_like, skip_parentheses};
+use crate::ast::{Ast, is_assignment_target, is_function_like, skip_parentheses};
 use crate::diagnostic::{Diagnostic, Stc};
-use crate::prelude::{Checker, ElementFlags, Node, SyntaxKind, TypeData, TypeFlags, TypeId};
+use crate::prelude::{
+    AccessFlags, CheckMode, Checker, ElementFlags, Node, SyntaxKind, TypeData, TypeFlags, TypeId,
+};
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
@@ -86,6 +91,17 @@ enum Step {
 /// scopes around that close it, and whether it is a parameter's (of a
 /// signature) rather than a variable's (of its type).
 type Closed = FxHashMap<Node, (u32, bool)>;
+
+/// The assigned type of each assignment pattern met (an object or an
+/// array literal that is an assignment's target, or a part of one).
+#[derive(Default)]
+struct Assigned {
+    /// Each pattern's assigned type.
+    types: FxHashMap<Node, TypeId>,
+    /// The index of each element of an array pattern met, found by one
+    /// pass over its elements.
+    indices: FxHashMap<Node, usize>,
+}
 
 /// What a finding is.
 enum Finding {
@@ -118,6 +134,8 @@ pub(crate) fn check(
     let mut diagnostics = Vec::new();
     // Each tuple's type printed once, however many reads it has.
     let mut printed: FxHashMap<TypeId, String> = FxHashMap::default();
+    // Each assignment pattern's assigned type, once.
+    let mut assigned = Assigned::default();
     for root in files.roots() {
         let mut found: Vec<(i32, i32, Node, Finding)> = Vec::new();
         // The declarations a type query here may not name, each by the
@@ -141,7 +159,7 @@ pub(crate) fn check(
                 }
             };
             enter(ast, node, &mut stack, &mut closed);
-            let Some((at, finding)) = finding(ast, checker, node, &closed) else {
+            let Some((at, finding)) = finding(ast, checker, node, &closed, &mut assigned) else {
                 continue;
             };
             let start = get_token_pos_of_node(ast, at, root, false);
@@ -282,18 +300,23 @@ fn bindings(ast: &Ast, declaration: Node) -> Vec<Node> {
 }
 
 /// The finding at `node`, with the node it is at; `closed` holds the
-/// declarations a type query here may not name.
+/// declarations a type query here may not name, `assigned` the assignment
+/// patterns' types met.
 fn finding(
     ast: &Ast,
     checker: &mut Checker<'_>,
     node: Node,
     closed: &Closed,
+    assigned: &mut Assigned,
 ) -> Option<(Node, Finding)> {
     match node.kind(ast) {
         SyntaxKind::TypeQuery if !closed.is_empty() => {
             self_query(ast, checker, node, closed).or_else(|| never_argument(ast, checker, node))
         }
         SyntaxKind::ElementAccessExpression => tuple_key(ast, checker, node),
+        SyntaxKind::BindingElement | SyntaxKind::PropertyAssignment => {
+            pattern_tuple_key(ast, checker, node, assigned)
+        }
         _ => never_argument(ast, checker, node),
     }
 }
@@ -332,14 +355,205 @@ fn self_query(
 /// key that is no numeric literal and may be a number.
 fn tuple_key(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> Option<(Node, Finding)> {
     let key = skip_parentheses(ast, node.argument_expression(ast));
+    let receiver = checker
+        .typed_facts()
+        .expression(skip_parentheses(ast, node.expression(ast)))?
+        .ty;
+    tuple_read(ast, checker, receiver, key)
+}
+
+/// The finding of `node`, a binding element of an object binding pattern
+/// or a property of an object assignment pattern, where its computed
+/// property name reads a tuple by a key that is no numeric literal and
+/// may be a number (`const { [i]: x } = t`, `({ [i]: x } = t)`, I-813):
+/// the pattern's value is read as `t[i]` is. Its type is the checker's,
+/// as TypeScript types the element (`getTypeForBindingElementParent`,
+/// `getAssignedType`), each found once after the check.
+fn pattern_tuple_key(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    node: Node,
+    assigned: &mut Assigned,
+) -> Option<(Node, Finding)> {
+    let pattern = node.parent(ast);
+    let binding = node.kind(ast) == SyntaxKind::BindingElement;
+    let name = if binding {
+        if pattern.kind(ast) != SyntaxKind::ObjectBindingPattern {
+            return None;
+        }
+        node.property_name(ast)
+    } else {
+        if pattern.kind(ast) != SyntaxKind::ObjectLiteralExpression {
+            return None;
+        }
+        node.name(ast)
+    };
+    // (The name first: whether a literal is a pattern climbs its parents.)
+    if name.is_nil()
+        || name.kind(ast) != SyntaxKind::ComputedPropertyName
+        || (!binding && !is_assignment_target(ast, pattern))
+    {
+        return None;
+    }
+    let key = skip_parentheses(ast, name.expression(ast));
+    // (A negative literal names its property, `{ [-1]: b = 0 }`, as
+    // `{ "-1": b = 0 }` does: TypeScript reads either by name, the
+    // pattern's default where the tuple has none.)
+    let literal = match key.kind(ast) {
+        SyntaxKind::NumericLiteral => true,
+        SyntaxKind::PrefixUnaryExpression => {
+            key.operator(ast) == SyntaxKind::MinusToken
+                && skip_parentheses(ast, key.operand(ast)).kind(ast) == SyntaxKind::NumericLiteral
+        }
+        _ => false,
+    };
+    if literal {
+        return None;
+    }
+    let value = if binding {
+        checker.get_type_for_binding_element_parent(pattern.parent(ast), CheckMode::NORMAL)
+    } else {
+        assigned_type(ast, checker, pattern, assigned)
+    };
+    if value.is_nil() {
+        return None;
+    }
+    tuple_read(ast, checker, value, key)
+}
+
+/// A part of an assignment pattern between it and the pattern that holds
+/// it ([`assigned_type`]).
+enum Part {
+    /// The value of the property assignment (of the pattern's object
+    /// literal).
+    Property(Node),
+    /// The element of the array literal.
+    Element(Node, Node),
+    /// The spread element's (of the array literal holding it).
+    Spread,
+    /// The target of the destructuring default, the binary expression.
+    Default(Node),
+}
+
+/// The type the pin's destructuring check relates the assignment pattern
+/// `pattern` to: `getAssignedType`'s, but at the value of a property of a
+/// computed key that is no property name (`({ [i]: { [j]: x } } = ts)`),
+/// where `getAssignedType` gives the error type, the indexed access of
+/// the property's pattern's type by the key's, as the pin's
+/// `checkObjectLiteralDestructuringPropertyAssignment` types it. Each
+/// pattern's is kept in `assigned`, so the patterns of one assignment take
+/// one walk up.
+fn assigned_type(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    pattern: Node,
+    assigned: &mut Assigned,
+) -> TypeId {
+    let mut parts = Vec::new();
+    let mut current = pattern;
+    let mut ty = loop {
+        if let Some(&ty) = assigned.types.get(&current) {
+            break ty;
+        }
+        let parent = current.parent(ast);
+        let (part, holder) = match parent.kind(ast) {
+            SyntaxKind::PropertyAssignment if parent.initializer(ast) == current => {
+                (Part::Property(parent), parent.parent(ast))
+            }
+            SyntaxKind::ArrayLiteralExpression => (Part::Element(parent, current), parent),
+            SyntaxKind::SpreadElement => (Part::Spread, parent.parent(ast)),
+            // (As `getAssignedTypeOfBinaryExpression` tells a default.)
+            SyntaxKind::BinaryExpression
+                if parent.left(ast) == current
+                    && is_destructuring_default(ast, checker, parent) =>
+            {
+                (Part::Default(parent), parent)
+            }
+            _ => break checker.get_assigned_type(current),
+        };
+        parts.push((current, part));
+        current = holder;
+    };
+    assigned.types.insert(current, ty);
+    while let Some((node, part)) = parts.pop() {
+        // (A part of no type, a computed key the check did not type or an
+        // index no type has, types nothing below it.)
+        if ty.is_nil() {
+            assigned.types.insert(node, ty);
+            continue;
+        }
+        ty = match part {
+            Part::Property(property) => {
+                let name = property.name(ast);
+                let name_type = checker.get_literal_type_from_property_name(name);
+                if checker.is_type_usable_as_property_name(name_type) {
+                    checker.get_type_of_destructured_property(ty, name)
+                } else {
+                    // (The key's type, of a computed name the check typed.)
+                    let key = checker
+                        .typed_facts()
+                        .expression(name.expression(ast))
+                        .map(|fact| fact.ty);
+                    key.map_or(TypeId::NIL, |key| {
+                        checker.get_indexed_access_type_or_undefined(
+                            ty,
+                            key,
+                            AccessFlags::NONE,
+                            Node::NIL,
+                            None,
+                        )
+                    })
+                }
+            }
+            Part::Element(array, element) => {
+                if !assigned.indices.contains_key(&element) {
+                    for (index, e) in array.elements(ast).iter().enumerate() {
+                        assigned.indices.insert(e, index);
+                    }
+                }
+                let index = assigned
+                    .indices
+                    .get(&element)
+                    .and_then(|&index| i32::try_from(index).ok());
+                index.map_or(TypeId::NIL, |index| {
+                    checker.get_type_of_destructured_array_element(ty, index)
+                })
+            }
+            Part::Spread => checker.get_type_of_destructured_spread_expression(ty),
+            Part::Default(binary) => checker.get_type_with_default(ty, binary.right(ast)),
+        };
+        assigned.types.insert(node, ty);
+    }
+    ty
+}
+
+/// Whether the binary expression `node` is a destructuring default
+/// (`{ a: { b } = d }`, `[{ b } = d]`), as `getAssignedTypeOfBinaryExpression`
+/// tells.
+fn is_destructuring_default(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> bool {
+    let parent = node.parent(ast);
+    match parent.kind(ast) {
+        SyntaxKind::ArrayLiteralExpression => checker.is_destructuring_assignment_target(parent),
+        SyntaxKind::PropertyAssignment => {
+            checker.is_destructuring_assignment_target(parent.parent(ast))
+        }
+        _ => false,
+    }
+}
+
+/// The finding of a read of a value of `receiver` by the key expression
+/// `key`, where `receiver` is a tuple of fixed length and the key is no
+/// numeric literal and may be a number.
+fn tuple_read(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    receiver: TypeId,
+    key: Node,
+) -> Option<(Node, Finding)> {
     if key.kind(ast) == SyntaxKind::NumericLiteral {
         return None;
     }
-    let facts = checker.typed_facts();
-    let receiver = facts
-        .expression(skip_parentheses(ast, node.expression(ast)))?
-        .ty;
-    let key_type = facts.expression(key)?.ty;
+    let key_type = checker.typed_facts().expression(key)?.ty;
     if checker.ty(key_type).flags.intersects(TypeFlags::ANY) {
         return None;
     }

@@ -443,8 +443,10 @@ impl<'a> Checker<'a> {
             if body_declaration.is_some() {
                 let signatures = self.get_signatures_of_symbol(symbol);
                 let body_signature = self.get_signature_from_declaration(body_declaration);
+                let mut compatible = true;
                 for &signature in &signatures {
                     if !self.is_implementation_compatible_with_overload(body_signature, signature) {
+                        compatible = false;
                         let error_node = self.sig(signature).declaration;
                         // PORT: Go `c.error(...).AddRelatedInfo(...)`; see the
                         // SetRelatedInfo note above.
@@ -462,6 +464,14 @@ impl<'a> Checker<'a> {
                         self.add_diagnostic(d);
                         break;
                     }
+                }
+                // SUBMILLI INTERVENTION (I-793): where every overload is
+                // compatible with the implementation, the strict check of
+                // their relation, its error the pin's TS2394 naming the row
+                // (`profile::overloads`); Go:
+                // checker/checker.go:checkFunctionOrConstructorSymbol.
+                if compatible {
+                    self.strict_check_overloads(body_declaration, body_signature, &signatures);
                 }
             }
         }

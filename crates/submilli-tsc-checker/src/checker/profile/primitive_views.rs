@@ -106,7 +106,7 @@ pub(crate) enum Comparison {
 }
 
 impl Comparison {
-    fn node(self) -> Node {
+    pub(super) fn node(self) -> Node {
         match self {
             Self::Equality { node, .. } | Self::Case { node, .. } => node,
         }
@@ -460,13 +460,16 @@ impl Checker<'_> {
     /// are this row's sites. Where a hook is undecided, the site is
     /// checked again as the source file's check ends.
     pub(crate) fn strict_check_comparison(&mut self, comparison: Comparison) {
-        if self.compiler_options.submilli_scope().is_none() {
+        if self.compiler_options.submilli_scope().is_none()
+            || self.skips_elaborated_site(comparison.node())
+        {
             return;
         }
         if self.defers_nested(comparison.node()) {
-            self.strict_check
-                .deferred
-                .push(DeferredSite::Comparison(comparison));
+            self.strict_check.deferred.push(DeferredSite::Comparison {
+                comparison,
+                elaborated: self.strict_check.elaborating,
+            });
             return;
         }
         let ways = match comparison {
@@ -487,9 +490,10 @@ impl Checker<'_> {
                     // check decides it, it is no site to defer again, so
                     // the rounds end, as the other sites' re-checks.)
                     if !self.strict_check.deciding {
-                        self.strict_check
-                            .deferred
-                            .push(DeferredSite::Comparison(comparison));
+                        self.strict_check.deferred.push(DeferredSite::Comparison {
+                            comparison,
+                            elaborated: self.strict_check.elaborating,
+                        });
                     }
                     return;
                 }

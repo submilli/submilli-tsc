@@ -105,6 +105,7 @@
 mod absorbed;
 mod held_arrays;
 mod member_variance;
+mod overloads;
 mod primitive_views;
 mod relations;
 mod shared_type_parameters;

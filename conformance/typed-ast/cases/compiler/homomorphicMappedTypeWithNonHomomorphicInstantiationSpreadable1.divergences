@@ -2,4 +2,5 @@ types: 9 of 34 tsc entries compared, 0 differ
 
 errors:
 line 7: ours: `declare` is not allowed in a script (tsc accepts)
-line 16: ours: Argument of type '{ prop: { label: string; options: [{ value: number; }, { value: string; }]; }; other: { label: string; options: [{ value: string; }, { value: true; }]; }; }' is not assignable to parameter of type '{ [x: string]: { label: string; options: { value: any; }[]; }; }'. (tsc accepts)
+line 17: ours: Type '{ label: string; options: [{ value: number; }, { value: string; }]; }' is not assignable to type '{ label: string; options: { value: any; }[]; }'. (tsc accepts)
+line 28: ours: Type '{ label: string; options: [{ value: string; }, { value: true; }]; }' is not assignable to type '{ label: string; options: { value: any; }[]; }'. (tsc accepts)

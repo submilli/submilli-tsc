@@ -343,6 +343,15 @@ fixes an entry removes it in the same change. IDs are never reused.
   own error, which no construct of the gate's causes (owner DIA-005, whose
   check that every error has a location finds it).
 
+- PRF-023 (2026-12-19, D-937): the strict check now elaborates its errors
+  as the pin does (I-783), which met the probe too; in that elaboration
+  the `async` hint's probe of `Promise` runs only where the global scope
+  declares it (an I-030 intervention in `relations/elaboration.rs`), so a
+  strict error adds no unlocated TS2318 the pin did not give. The pin's
+  own elaboration keeps its probe and its TS2318 (D-852's inclusion
+  invariant: the 26 corpus cases whose pin result has it keep it), which
+  stays DIA-005's as above.
+
 ## I-034 — Upstream note: inference does not register `runtime_types`
 
 - Repro: a dependency whose function returns a type found only in another
@@ -14558,6 +14567,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Moved to PRF-023 by PRF-021's split (2026-12-19, D-934). Pick up with
   PRF-023.
 
+- Fixed by PRF-023 (2026-12-19, D-937): at a site the pin elaborates (a
+  value of `checkTypeRelatedToAndOptionallyElaborate`, a call's argument),
+  the pin's `elaborate_error` runs with the strict relation; its error is
+  at the literal's member, element or arrow result (`{ a: e }` at `a`).
+  Where the reported run's path met no hook (forms 2 and 3), the error is
+  its head and the hook's reason ("Type 'number' is not assignable to type
+  'E'"). Tests: `strict_check_sites.rs`.
 ## I-784 — Rows `nominal-enums` and `empty-object-type` give their TS2322 no repair
 
 - Program (PRF-004's round-1 behavior review, 2026-12-16): `enum E { A, B
@@ -14837,6 +14853,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: PRF-023 (the strict check's remaining sites, split from PRF-021
   by D-934). Pick up there, and before overloads are lowered.
 
+- Fixed by PRF-023 (2026-12-19, D-936): where the pin finds every
+  overload compatible, the strict check relates each overload's base
+  signature (at its constraints, D-946) from the implementation's (a
+  generic one at the type arguments the overload infers for it) with the strict assignability's
+  signature hooks (`profile::overloads`); both programs get the pin's
+  TS2394 naming `method-parameter-variance` and `rest-and-overrides`, with
+  the hook's reason. Tests: `strict_check_sites.rs`.
 ## I-794 — The lowering's checked view of `this` at a class no candidate is has no error-free program since O-30
 
 - Program (PRF-019's round-2 rust review, 2026-12-18):
@@ -14940,6 +14963,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: PRF-023 (the strict check's over-refusals, split from PRF-021
   by D-934); pick up when a program of an LLM user meets it.
 
+- Fixed by PRF-023 (2026-12-19, D-941): a function expression or arrow
+  written as a member of a literal held at its site alone is held there
+  too (`MemberHooks::HeldFunction`); `field({ m: (x) => x * 2 })` is
+  accepted, `field({ m: fn })` of a bound `fn` still rejected. Tests:
+  `strict_check_sites.rs`.
 ## I-800 — An assigned value's pair names the assignment's target type as the source
 
 - Program (PRF-020's guard audit, 2026-12-18): `let a: unknown[] = [];
@@ -15074,6 +15102,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: PRF-023 (the strict check's over-refusals, split from PRF-021
   by D-934), whose member hooks over the prelude's iterators it shares.
 
+- Fixed by PRF-023 (2026-12-19, D-938): a class whose base chain
+  reaches `Map` or `Set` is viewed at the container through the chain's
+  type arguments, and a map's fresh entry tuples relate covariantly at
+  `Iterable<[K, V]>`. Left, recorded as I-818: an `entries()` iterator,
+  an aliased run's views, an `Array` subclass at `ReadonlyArray`. Tests:
+  `strict_check_sites.rs`.
 ## I-806 — A binding default in a contextually typed function is reported twice
 
 - Program (PRF-020's behavior review, round 2, 2026-12-19): `const nums:
@@ -15128,6 +15162,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: PRF-023 (the strict check's over-refusals, split from PRF-021
   by D-934).
 
+- Fixed by PRF-023 (2026-12-19, D-939): a literal at a parameter of a
+  type argument taken as its constraint is aliased only where the call's
+  result keeps the pin's type or a callback parameter receives it;
+  `pair([1], [2])` is accepted, `pair(xs, [2])` still rejects `xs`.
+  Tests: `strict_check_sites.rs`.
 ## I-809 — A literal whose element or member is an assignment is aliased as a whole
 
 - Program (PRF-020's review round 3, 2026-12-19), in `submilli` mode:
@@ -15153,6 +15192,14 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: PRF-023 (the strict check's over-refusals, split from PRF-021
   by D-934).
 
+- Fixed by PRF-023 (2026-12-19, D-940): a value with an assignment
+  written as a literal's part, which no member read selects, is held
+  `Below`: the enclosing literals at the site alone, an object literal
+  below the assignment at one type where its target's and its slot's are
+  one but for `undefined` and `null`, else related at both; all three
+  programs are accepted, the neighbours (`[(a = [])]` at `number[][]`,
+  `[(o = { p: 1 })][0]` at a wider member) still rejected. Tests:
+  `strict_check_sites.rs`, `member_variance_hooks.rs`.
 ## I-810 — The lowering of a deep nest of literals takes minutes before its type nesting limit
 
 - Program (PRF-020's review round 4, 2026-12-19), in `submilli` mode
@@ -15217,6 +15264,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: PRF-023 (the strict check's remaining sites and over-refusals);
   pick up there.
 
+- Fixed by PRF-023 (2026-12-19, D-942): `pattern_tuple_key` in
+  `limits`: a binding element or an assignment pattern's property of a
+  computed key that is no (negative) numeric literal, whose pattern's
+  value is a tuple, gets STC0077 at the key; below a computed key of an
+  array the assignment pattern's type is the indexed access of its
+  holder's (`assigned_type`). Tests: `generic_limits.rs`.
 ## I-814 — One inference gets two rows' errors where the generic target has a body
 
 - Program (PRF-021's rust review, round 2, 2026-12-19): `export function
@@ -15235,6 +15288,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: PRF-023 (the strict check's remaining sites and over-refusals);
   pick up there.
 
+- Fixed by PRF-023 (2026-12-19, D-943): the layer drops STC0036's
+  `HeldAtGeneric` finding at a call that is the value of an error O-185
+  reported (through parentheses and a conditional's branches); `g` gets
+  O-185's TS2322 alone, `<U>(u: U) => U = pipe(id)` keeps STC0036. Left,
+  recorded as I-819: a call inside the generic target's own body. Tests:
+  `generic_conversions.rs`.
 ## I-815 — Writes through a union of many interfaces are quadratic in `submilli` mode
 
 - Program (PRF-021's rust review, round 2, 2026-12-19, a base defect):
@@ -15281,3 +15340,200 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: bound the elaboration's printing by HRD-002's mechanism (D-842),
   or elaborate the row's error against the target as written.
 - Owner: HRD-002 (the diagnostics' work and memory, D-842).
+
+## I-818 — Prelude-container views PRF-023 left over-refused
+
+- Program (PRF-023, I-805's residue, 2026-12-19): `const m = new Map<string,
+  number>(); const e: Iterable<[string, number | string]> = m.entries();`;
+  `class A extends Array<number> {} const r: ReadonlyArray<number | string>
+  = new A();`; and a map at `ReadonlyMap<string, number | string>` in an
+  aliased run (an assignment's value that flows on).
+- TypeScript: accepts each.
+- Ours (`submilli`): row `array-invariance`'s TS2322: the iterator's
+  `IteratorObject` is no prelude container, an `Array` subclass's base
+  chain is not read, and an aliased run relates the container
+  invariantly.
+- Fix: the entries iterator's fresh tuples as `Iterable`'s
+  (`relate_fresh_entries` for `MapIterator`), and `Array` in
+  `prelude_container_base`'s chain; an aliased readonly view is
+  covariant only where no other view writes.
+- Owner: PRF-009 (runtime-semantic modeling and the prelude rules, whose
+  area the prelude's containers and iterators are); pick up there.
+
+## I-819 — One inference inside a generic target's own body gets two rows' errors
+
+- Program (PRF-023, I-814's residue, 2026-12-19): `export function
+  id2<T>(x: T): T { const p = pipe((y: T): T => y); const b: typeof id2 =
+  p; return x; }` with `pipe` of I-814.
+- TypeScript: accepts it.
+- Ours (`submilli`): O-185's TS2322 at `b` and STC0036 at the call, at
+  different values: the layer's drop reads O-185's error at the call's own
+  value only.
+- Fix: relate STC0036's finding to the O-185 error whose source the call's
+  inference made (by the inferred type), or report one with the other as
+  a note.
+- Owner: DIA-004 (diagnostic repairs and duplicates); pick up there.
+
+## I-820 — The pin's elaboration of an error recorded its re-checks as the program's facts (fixed by PRF-023)
+
+- Program (PRF-023 round 1, 2026-12-19): `export const x: { c: string }[]
+  = [...[{ c: 1 }]];` in `submilli` mode, and the strict check's
+  `[...[{ c: n }]]` of an `n: (1 | 2)[]` at `{ c: number[] }[]`.
+- TypeScript: TS2322 at the spread's member.
+- Ours before: the pin's `elaborateError` checks the spread's literal
+  again in the target's context (`checkExpressionForMutableLocation`), and
+  the typed facts kept those checks' records over the program's own
+  check: the lowering's audit found a read record "of another check than
+  its operand's", an internal failure that published nothing.
+- Fix (PRF-023, D-944): an error's elaboration records nothing
+  (`elaborating_quietly`, intervention I-820); tests
+  `an_elaborated_spread_of_an_array_literal_publishes_its_errors`.
+
+## I-821 — Row `shared-type-parameter-assignment`'s error at a literal keeps the rule's STC0036 beside it
+
+- Program (PRF-023, I-814's residue, 2026-12-19): `export const gs:
+  (typeof id)[] = [pipe(id)];` and `export const o: { f: typeof id } = {
+  f: pipe(id) };` with `pipe` and `id` of I-814.
+- TypeScript: accepts each.
+- Ours (`submilli`): O-185's TS2322 at the whole value (the strict check
+  does not elaborate O-185's error, D-937) and STC0036 at the call: the
+  layer's drop (`is_shared_type_parameter_site`) reads a value that is
+  the call, through parentheses and branches, not a literal's part, as
+  the lowering covers a site's value whole only where the call is that
+  value (extending the drop through a literal made a `not-lowered`
+  refusal).
+- Fix: elaborate O-185's error into the literal's part where the
+  lowering covers that part, then drop STC0036 there; or report one with
+  the other as a note.
+- Owner: DIA-004 (diagnostic repairs and duplicates); pick up there.
+  Tests: `a_row_shared_type_parameter_assignment_error_in_a_literal_is_the_values`.
+
+## I-822 — A fresh array beside an assignment in a held literal is over-refused
+
+- Program (PRF-023 round 1, 2026-12-19): `let o: { p: number } = { p: 0
+  }; export const v: { q: unknown; r: unknown[] } = { q: (o = { p: 2 }),
+  r: [1] };`
+- TypeScript: accepts it; it is sound (the fresh `[1]` is held by `v.r`
+  alone).
+- Ours (`submilli`): row `array-invariance`'s TS2322 at `r`:
+  `is_below_assignment` blocks every array literal of a `Below` run, not
+  only those below the assignment (D-940). Not a regression: the base
+  rejected the whole value.
+- Fix: block only an array literal on the assignment's own spine (its
+  value or a part of it).
+- Owner: PRF-010 (profile closure, which classifies the corpus's
+  over-refusals); pick up there.
+
+## I-823 — A generic overload escaped the strict check's overload site
+
+- Program (PRF-023 round 1, 2026-12-19): `export function f<T extends
+  number>(x: T[]): void; export function f(x: (number | string)[]): void
+  { x.push("s"); } const xs: number[] = [1]; f(xs);`
+- TypeScript: accepts it (`isImplementationCompatibleWithOverload` relates
+  erased signatures, each type parameter `any`); the body pushes a string
+  into `xs`.
+- Ours before: accepted, as the strict check related the erased
+  signatures too.
+- Round 2 (2026-12-19): a generic implementation escaped too: `export
+  function f(x: number[]): void; export function f<U extends
+  unknown[]>(x: U): void { x.push("s"); }`.
+- Fix (PRF-023, D-946): the strict check relates the overload's base
+  signature (at its constraints) from the implementation's, a generic one
+  at the type arguments the overload infers for it, each the strict
+  check rejects at its constraint taken as the constraint: row
+  `array-invariance`'s TS2394 for both. A failure no hook explains (`h<T
+  extends string | number>(x: T)` at `h(x: string)` or `h<U extends
+  string>(x: U)`, functions, whose parameters the pin relates strictly)
+  keeps the pin's answer: `Proposed` row
+  `overload-type-parameter-erasure`, the operator's to decide. Tests:
+  `an_overload_a_member_or_container_row_rejects_is_rejected`.
+
+## I-824 — A write to a method member breaks a view of wider methods
+
+- Programs (PRF-023 round 1, 2026-12-19): `class A { m(): number { return
+  1; } } const a = new A(); const b: { m(): number | string } = a; b.m =
+  () => "s"; export const n: number = a.m();`; and through I-805's views:
+  `const st: [string, number] = ["a", 1]; const m = new Map<string,
+  number>(); m.entries = (): Iterator<[string, number]> => ({ next: ():
+  IteratorResult<[string, number]> => ({ done: false, value: st }) });
+  const r: ReadonlyMap<string, number | string> = m; const e =
+  r.entries().next(); if (!e.done) { e.value[1] = "s"; }` (the same with
+  `m.iterator` at `Iterable<[string, number | string]>`).
+- TypeScript: accepts each; `n` holds `"s"`, `st[1]` a string.
+- Ours (`submilli`): accepted, at the base too: the variance rows exempt
+  methods (D-933), whose slot a write replaces.
+- Fix: `Proposed` row `method-slot-write` (D-945): reject a write to a
+  method member, or relate methods invariantly where writable.
+- Owner: the operator's decision of the row; then PRF-020's rows (a
+  follow-up row in `docs/plan.md` once decided).
+
+## I-825 — An aliased run does not hold the fresh literal a function returns at its site alone
+
+- Program (PRF-023 round 2, 2026-12-19): `declare function monitor<T
+  extends (...args: any) => any>(extractor: (...args: Parameters<T>) =>
+  Record<string, unknown>, executor: T): (...args: Parameters<T>) =>
+  ReturnType<T>; monitor((...p) => ({ p }), (p: number) => p);`
+- TypeScript: accepts it; it is sound (each call makes a fresh object
+  nothing else holds).
+- Ours (`submilli`): row `index-variance`'s TS2322 at `{ p }`, at the base
+  too: the run is aliased (the inferred type argument fails its
+  constraint strictly, D-933 (9)), and an aliased run relates a fresh
+  literal a function returns as held elsewhere. PRF-023's elaboration
+  now reports it at the arrow's result
+  (`thislessFunctionsNotContextSensitive1`, lines 230 and 234).
+- Fix: hold a fresh literal an arrow returns at each call at its site
+  alone in an aliased run too, as D-933 does in a held one.
+- Owner: PRF-010 (profile closure, which classifies the corpus's
+  over-refusals); pick up there.
+
+## I-826 — An overload's TS2394 of the strict check names no parameter or member
+
+- Program (PRF-023 round 2, 2026-12-19): `function f2(x: { b: number }):
+  void; function f2(x: { b?: number }) {}`.
+- TypeScript: accepts it.
+- Ours (`submilli`): TS2394 naming `writable-member-invariance`, its
+  chain only the hook's reason ("Type 'number | undefined' is not
+  assignable to type 'number'."): no "Types of parameters 'x' and 'x'
+  are incompatible", no property `b`; the same for `this` and methods.
+  The relation is unreported (`strict_signature_assignable`), so only the
+  fired reason is kept.
+- Fix: run the overload's relation reported where it fails, and keep its
+  chain (the parameter's and the member's), as the pin's reported
+  relations do.
+- Owner: DIA-004 (diagnostic repairs); pick up there.
+
+## I-827 — The strict elaboration of nested assignments in literals is superlinear
+
+- Program (PRF-023 round 2, 2026-12-19): `type A = A[]; let a0: A; let
+  a1: A; …; const o: A = [(a0 = [(a1 = [ … ]), []]), []];` (n nested
+  assignments, each a failing strict site).
+- TypeScript: accepts it.
+- Ours (`submilli`): n = 800 takes 3.1 s (base 0.31 s), about cubic: each
+  site's elaboration descends the whole chain through `=`'s right
+  operand, each level checked again by `checkExpressionForMutableLocation`.
+  The pin's own elaboration of the same shape with a pin error at each
+  level is costlier (7.3 s at n = 200, base and candidate). The work ends
+  (D-842: diagnostics' cost is no finding until HRD-002).
+- Fix: in the strict check's elaboration, do not descend into a part
+  that is itself a site whose own error is reported (an assignment's
+  value), or memoize the elaboration per node and target.
+- Owner: HRD-002 (the diagnostics' work and memory, D-842); pick up
+  there.
+
+## I-828 — The overload site infers a generic implementation's instance once per overload
+
+- Program (PRF-023 round 3, 2026-12-19): an implementation of n type
+  parameters, each in its parameters, under n overloads (n = 400: 16 MB
+  of source at n = 800).
+- TypeScript: relates erased signatures, its erased implementation
+  cached once.
+- Ours (`submilli`): `implementation_at` runs the pin's inference
+  (`instantiateSignatureInContextOf`, then `strict_inferred_instance`)
+  for each overload, O(type parameters × parameters) each: about n³ for
+  n² of source (n = 400: 0.30 s, base 0.15 s; n = 800: 1.35 s, base
+  0.50 s). The pin's own generic calls of the same shape cost more.
+  The work ends.
+- Fix: skip the inference where no implementation type parameter occurs
+  in its parameters, and share the inference among overloads of one
+  parameter list; or bound the overloads the strict check relates.
+- Owner: HRD-002 (budgets and adversarial closure); pick up there.

@@ -1,12 +1,12 @@
-types: 31 of 163 tsc entries compared, 0 differ
+types: 27 of 163 tsc entries compared, 0 differ
 
 errors:
 line 16: ours: `declare` is not allowed in a script (tsc accepts)
-line 20: ours: Argument of type '{ schema: { events: { type: "FOO"; } | { type: "BAR"; }; }; on: { FOO: (ev: { type: "FOO"; }) => void; }; }' is not assignable to parameter of type 'MachineConfig<{ type: string; }>'. (tsc accepts)
-line 31: ours: Argument of type '{ schema: { events: { type: "FOO"; } | { type: "BAR"; }; }; on: { "*": (ev: { type: "FOO"; } | { type: "BAR"; }) => void; }; }' is not assignable to parameter of type 'MachineConfig<{ type: string; }>'. (tsc accepts)
+line 22: ours: Type '{ type: "FOO"; } | { type: "BAR"; }' is not assignable to type '{ type: string; }'. (tsc accepts)
+line 33: ours: Type '{ type: "FOO"; } | { type: "BAR"; }' is not assignable to type '{ type: string; }'. (tsc accepts)
 line 53: ours: `declare` is not allowed in a script (tsc accepts)
-line 57: ours: Argument of type '{ schema: { events: { type: "FOO"; } | { type: "bar"; }; }; on: { FOO: (ev: { type: "FOO"; }) => void; }; }' is not assignable to parameter of type 'MachineConfig2<{ type: string; }>'. (tsc accepts)
-line 68: ours: Argument of type '{ schema: { events: { type: "FOO"; } | { type: "bar"; }; }; on: { "*": (ev: { type: "FOO"; } | { type: "bar"; }) => void; }; }' is not assignable to parameter of type 'MachineConfig2<{ type: string; }>'. (tsc accepts)
+line 59: ours: Type '{ type: "FOO"; } | { type: "bar"; }' is not assignable to type '{ type: string; }'. (tsc accepts)
+line 70: ours: Type '{ type: "FOO"; } | { type: "bar"; }' is not assignable to type '{ type: string; }'. (tsc accepts)
 line 92: ours: `declare` is not allowed in a script (tsc accepts)
 line 105: ours: `declare` is not allowed in a script (tsc accepts)
 line 117: ours: The type 'any' is excluded from this language profile. (tsc accepts)

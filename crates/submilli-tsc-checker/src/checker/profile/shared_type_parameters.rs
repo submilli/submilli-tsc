@@ -51,7 +51,7 @@ use super::relations::FiredArgs;
 use crate::prelude::*;
 
 /// Row `shared-type-parameter-assignment` (O-185).
-const SHARED_TYPE_PARAMETER_ASSIGNMENT: &str = "shared-type-parameter-assignment";
+pub(super) const SHARED_TYPE_PARAMETER_ASSIGNMENT: &str = "shared-type-parameter-assignment";
 
 impl Checker<'_> {
     /// The signature the strict assignability, of `hooks`, relates the
@@ -135,6 +135,36 @@ impl Checker<'_> {
     /// After [`Checker::enter_fresh_instance`].
     pub(crate) fn leave_fresh_instance(&mut self, saved: bool) {
         self.strict_check.in_fresh_instance = saved;
+    }
+
+    /// A site's error naming `row` is reported to the checker's
+    /// diagnostics: where the row is this one's, the site's values are
+    /// noted (I-814, [`Checker::is_shared_type_parameter_value`]).
+    pub(super) fn note_shared_type_parameter_values(&mut self, row: &'static str) {
+        if row != SHARED_TYPE_PARAMETER_ASSIGNMENT {
+            return;
+        }
+        let ast = self.ast;
+        let check = &mut self.strict_check;
+        for &value in &check.site_values {
+            if value.is_some() {
+                check
+                    .shared_type_parameter_values
+                    .insert(skip_parentheses(ast, value));
+            }
+        }
+    }
+
+    /// Whether `node` (through parentheses) is the value of a site where
+    /// row `shared-type-parameter-assignment` reported its error, as the
+    /// check of its source file ends: a call TypeScript infers there from
+    /// the target's own type parameters (`const g: typeof id = pipe(id)`)
+    /// is that error's cause, which row `generic-value-conversions`
+    /// (STC0036) leaves to it, one error of one cause (I-814).
+    pub fn is_shared_type_parameter_value(&self, node: Node) -> bool {
+        self.strict_check
+            .shared_type_parameter_values
+            .contains(&skip_parentheses(self.ast, node))
     }
 
     /// The relation of `source` to `fresh`, the fresh instance of `target`

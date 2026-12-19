@@ -1,0 +1,1 @@
+line 21, 23, 35, 37, 49, 51 extra: row rest-and-overrides a function type of a rest parameter held by a function of other declared parameters or no rest (O-35(b))

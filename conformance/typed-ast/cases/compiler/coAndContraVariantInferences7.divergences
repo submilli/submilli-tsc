@@ -2,4 +2,5 @@ types: 8 of 33 tsc entries compared, 0 differ
 
 errors:
 line 7: ours: `declare` is not allowed in a script (tsc accepts)
-line 15: ours: Argument of type '{ pre: (_: { query?: unknown; body?: unknown; }) => void; schema: { query: string; }; handle: (req: Request<{ query: string; }>) => void; }' is not assignable to parameter of type '{ pre: (a: Schema) => void; schema: Schema; handle: (req: Request<Schema>) => void; }'. (tsc accepts)
+line 17: ours: Type '{ query: string; }' is not assignable to type 'Schema'. (tsc accepts)
+line 20: ours: Type '(req: Request<{ query: string; }>) => void' is not assignable to type '(req: Request<Schema>) => void'. (tsc accepts)

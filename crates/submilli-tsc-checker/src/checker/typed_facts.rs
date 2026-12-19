@@ -111,6 +111,30 @@ pub struct ExpressionFacts {
     pub signature: Option<SignatureId>,
 }
 
+/// The records of an outermost check in progress, not in the table yet.
+#[derive(Debug, Default)]
+struct Pending {
+    /// The last record of each node checked as part of it.
+    records: FxHashMap<Node, Recorded>,
+    // SUBMILLI INTERVENTION (I-820): an elaboration's check that met a
+    // record; Go: checker/relater.go:elaborateError
+    /// Whether it is an error's elaboration's check that met a node with a
+    /// record: its records then reach no table, as they would replace or
+    /// sit above a record of another check.
+    spoiled: bool,
+}
+
+// SUBMILLI INTERVENTION (I-820): the state of an error's elaboration in
+// progress; Go: checker/relater.go:elaborateError
+/// Where an error's elaboration began ([`Checker::elaborating_quietly`]).
+#[derive(Clone, Copy, Debug)]
+struct Elaboration {
+    /// How many checks were in progress.
+    frames: usize,
+    /// How many outermost checks in progress recorded.
+    pending: usize,
+}
+
 /// The recorded facts by expression node (D-156).
 #[derive(Debug, Default)]
 pub struct TypedFacts {
@@ -124,7 +148,7 @@ pub struct TypedFacts {
     /// The records of the checks in progress that are not in the table
     /// yet: for each outermost check in progress that records, innermost
     /// last, the last record of each node checked as part of it.
-    pending: Vec<FxHashMap<Node, Recorded>>,
+    pending: Vec<Pending>,
     /// The expression whose check, when it comes, is pinned
     /// ([`Checker::pinning`]).
     to_pin: Option<Node>,
@@ -134,6 +158,14 @@ pub struct TypedFacts {
     /// it runs (the lowering's, the rules') records only what nothing
     /// recorded, and replaces no record of the program's check.
     check_over: bool,
+    // SUBMILLI INTERVENTION (I-820): whether an error is being elaborated
+    // (`Checker::elaborating_quietly`); Go: checker.go:checkExpressionEx
+    /// Where an error's elaboration runs, how many checks were in progress
+    /// and how many outermost checks recorded as it began: its checks of
+    /// the value's parts again, in the target's context, are checks from
+    /// outside (none is part of a check that began before it), and one
+    /// that meets a node with a record records nothing.
+    elaborating: Option<Elaboration>,
     // SUBMILLI INTERVENTION (D-907): the instantiation limit a question
     // after the check reached (`Checker::note_instantiation_limit`);
     // Go: checker.go:instantiateTypeWithAlias
@@ -261,6 +293,7 @@ impl TypedFacts {
             pending: Vec::new(),
             to_pin: None,
             check_over: false,
+            elaborating: None,
             limit_after_check: None,
             #[cfg(any(test, feature = "test-support"))]
             walks: FxHashMap::default(),
@@ -280,33 +313,51 @@ impl TypedFacts {
     /// ([`Self::leave`]).
     fn enter(&mut self, node: Node, parents: [Node; 2]) -> usize {
         let depth = self.frames.len();
+        // (In an error's elaboration, I-820, a check is part of no check
+        // that began before the elaboration.)
         let parent = self
             .frames
             .last()
-            .filter(|below| parents.contains(&below.node));
+            .filter(|below| parents.contains(&below.node))
+            .filter(|_| self.elaborating.is_none_or(|start| depth > start.frames));
         let standing = self
             .expressions
             .get(&node)
             .map(|recorded| recorded.standing);
         let pinned = self.to_pin == Some(node);
-        let discarded = match parent {
-            // Part of its parent's check, and nothing if that records
-            // nothing: on its own account only where its record is
-            // pinned.
-            Some(parent) => parent.discarded || standing == Some(Standing::Pinned),
-            // A check from outside its parent's: of a node whose record
-            // is held or pinned it records nothing, unless it is the
-            // check to pin; nor, once the program's check is over, of a
-            // node with any record (D-392).
-            None => {
-                !pinned
-                    && (matches!(standing, Some(Standing::Held | Standing::Pinned))
-                        || (self.check_over && standing.is_some()))
+        // (An elaboration's check of a node with a record records nothing,
+        // and neither does the outermost check of the elaboration it is
+        // part of, I-820: its records would replace the program's, or hold
+        // a node above a record of another check.)
+        if let Some(elaboration) = self.elaborating
+            && standing.is_some()
+        {
+            if self.pending.len() > elaboration.pending
+                && let Some(pending) = self.pending.last_mut()
+            {
+                pending.spoiled = true;
             }
-        };
+        }
+        let meets_record = self.elaborating.is_some() && standing.is_some();
+        let discarded = meets_record
+            || match parent {
+                // Part of its parent's check, and nothing if that records
+                // nothing: on its own account only where its record is
+                // pinned.
+                Some(parent) => parent.discarded || standing == Some(Standing::Pinned),
+                // A check from outside its parent's: of a node whose record
+                // is held or pinned it records nothing, unless it is the
+                // check to pin; nor, once the program's check is over, of a
+                // node with any record (D-392).
+                None => {
+                    !pinned
+                        && (matches!(standing, Some(Standing::Held | Standing::Pinned))
+                            || (self.check_over && standing.is_some()))
+                }
+            };
         let under_parent = parent.is_some();
         if !under_parent && !discarded {
-            self.pending.push(FxHashMap::default());
+            self.pending.push(Pending::default());
         }
         self.frames.push(Frame {
             node,
@@ -357,8 +408,8 @@ impl TypedFacts {
         } else {
             Standing::Open
         };
-        if let (Some(facts), Some(records)) = (facts, self.pending.last_mut()) {
-            records.insert(
+        if let (Some(facts), Some(pending)) = (facts, self.pending.last_mut()) {
+            pending.records.insert(
                 frame.node,
                 Recorded {
                     facts,
@@ -368,9 +419,10 @@ impl TypedFacts {
             );
         }
         if !frame.under_parent
-            && let Some(records) = self.pending.pop()
+            && let Some(pending) = self.pending.pop()
+            && !pending.spoiled
         {
-            self.expressions.extend(records);
+            self.expressions.extend(pending.records);
         }
     }
 
@@ -765,6 +817,32 @@ impl Checker<'_> {
         self.typed_facts.check_over = true;
     }
 
+    // SUBMILLI INTERVENTION (I-820): new; called around an error's
+    // elaboration (`checkTypeRelatedToAndOptionallyElaborate`'s and the
+    // strict check's); Go: checker/relater.go:elaborateError
+    /// Runs `elaborate`, an error's elaboration, whose checks of the
+    /// value's parts again (`checkExpressionForMutableLocation` in the
+    /// target's context, a spread's literal checked whole) are checks from
+    /// outside, which replace no record: each record stays its program
+    /// check's, one tree with its operands', and the parts no check
+    /// recorded (first checked here, as an arrow's body is checked after
+    /// its site) are recorded where none of them sits above a record. In
+    /// `pin` mode it only runs `elaborate`.
+    pub(crate) fn elaborating_quietly<T>(&mut self, elaborate: impl FnOnce(&mut Self) -> T) -> T {
+        if !self.typed_facts.recording {
+            return elaborate(self);
+        }
+        // (A nested elaboration keeps the outer one's start.)
+        let start = self.typed_facts.elaborating.unwrap_or(Elaboration {
+            frames: self.typed_facts.frames.len(),
+            pending: self.typed_facts.pending.len(),
+        });
+        let saved = self.typed_facts.elaborating.replace(start);
+        let result = elaborate(self);
+        self.typed_facts.elaborating = saved;
+        result
+    }
+
     // SUBMILLI INTERVENTION (D-907): new; called where the checker reports
     // its instantiation limit; Go: checker.go:instantiateTypeWithAlias
     /// The checker reported `reported`, its instantiation limit's error: a
@@ -927,7 +1005,11 @@ mod tests {
     }
 
     fn waiting(table: &TypedFacts) -> usize {
-        table.pending.iter().map(FxHashMap::len).sum()
+        table
+            .pending
+            .iter()
+            .map(|pending| pending.records.len())
+            .sum()
     }
 
     fn recorded_type(table: &TypedFacts, node: Node) -> Option<TypeId> {

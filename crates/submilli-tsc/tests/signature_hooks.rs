@@ -1028,7 +1028,7 @@ fn a_dependencys_declarations_are_the_programs_not_the_preludes() {
     assert_eq!(
         messages,
         [
-            "Type '{ handle(x: Dog): void; }' is not assignable to type 'Handler'.",
+            "Type '(x: Dog) => void' is not assignable to type '(x: Animal) => void'.",
             "Argument of type '() => number' is not assignable to parameter of type '(...arg0: never[]) => unknown'."
         ]
     );

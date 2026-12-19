@@ -342,7 +342,7 @@ fn a_literal_inside_an_aliased_value_is_related_by_its_own_type() {
     rejected(
         "let o1: { p: unknown } = { p: 1 };\nconst arr: { p: number }[] = [(o1 = { p: 1 })];\n",
         "TS2322",
-        "o1",
+        "o1 = { p: 1 }",
         WRITABLE_MEMBER_INVARIANCE,
     );
     for value in [
@@ -740,7 +740,7 @@ fn a_literal_type_a_variable_holds_declares_every_optional_member_it_leaves_out(
         &[
             error("TS2322", "v", ARRAY_INVARIANCE),
             error("TS2322", "p", WRITABLE_MEMBER_INVARIANCE),
-            error("TS2322", "q", WRITABLE_MEMBER_INVARIANCE),
+            error("TS2322", "o", WRITABLE_MEMBER_INVARIANCE),
             error("TS2322", "w", ARRAY_INVARIANCE),
         ],
     );
@@ -748,7 +748,7 @@ fn a_literal_type_a_variable_holds_declares_every_optional_member_it_leaves_out(
     rejected(
         "let o;\no = { a: 1 };\nconst p: { o: { a: number | string } } = { o };\n",
         "TS2322",
-        "p",
+        "o",
         WRITABLE_MEMBER_INVARIANCE,
     );
     // A variable read in its own initializer's default: the read resolves
@@ -889,7 +889,7 @@ fn a_fresh_literal_at_a_union_is_held_at_the_site_alone() {
     rejected(
         "const inner: { p: number } = { p: 1 };\nconst x: number | { q: { p: unknown } } = { q: inner };\n",
         "TS2322",
-        "x",
+        "q",
         WRITABLE_MEMBER_INVARIANCE,
     );
     // A value of the literal's type held elsewhere is no literal.
@@ -910,7 +910,7 @@ fn a_function_whose_returns_are_literals_returns_a_value_held_by_the_call() {
     rejected(
         "const o = { a: 1 };\nconst make: () => { a: unknown } = () => o;\n",
         "TS2322",
-        "make",
+        "o",
         WRITABLE_MEMBER_INVARIANCE,
     );
     rejected(
@@ -936,7 +936,7 @@ fn a_function_whose_returns_are_literals_returns_a_value_held_by_the_call() {
     rejected(
         "const arrow: () => { b?: string } = (): {} => ({ b: 5 });\n",
         "TS2322",
-        "arrow",
+        "({ b: 5 })",
         OPTIONAL_MEMBER_WIDTH,
     );
     // A written type of an array literal that is no mutable array's hides
@@ -944,13 +944,13 @@ fn a_function_whose_returns_are_literals_returns_a_value_held_by_the_call() {
     rejected(
         "const view: () => { length: number; push?: string } = (): { length: number } => [1];\n",
         "TS2322",
-        "view",
+        "[1]",
         OPTIONAL_MEMBER_WIDTH,
     );
     rejected(
         "const view: () => { length: number; push?: string } = (): readonly number[] => [1];\n",
         "TS2322",
-        "view",
+        "[1]",
         OPTIONAL_MEMBER_WIDTH,
     );
     // The same function of no written return type returns its literals'
@@ -1003,7 +1003,7 @@ fn a_held_array_literal_s_methods_relate_as_the_pin_s() {
     rejected(
         "const inner: number[] = [1];\nconst a: unknown[][] & { tag?: 1 } = [inner];\n",
         "TS2322",
-        "a",
+        "inner",
         ARRAY_INVARIANCE,
     );
 }
@@ -1088,7 +1088,7 @@ fn a_return_through_a_comma_is_its_last_operand_s() {
     rejected(
         "function g(): number {\n  return 1;\n}\nconst o = { a: 1 };\nconst make: () => { a: unknown } = () => (g(), o);\n",
         "TS2322",
-        "make",
+        "(g(), o)",
         WRITABLE_MEMBER_INVARIANCE,
     );
 }
@@ -1132,7 +1132,7 @@ fn an_object_literal_s_method_is_related_with_the_hooks() {
     rejected(
         "const nums: number[] = [1];\nconst o: { m(): unknown[] } = {\n  m() {\n    return nums;\n  },\n};\nconst k = o.m().length;\n",
         "TS2322",
-        "o",
+        "m",
         ARRAY_INVARIANCE,
     );
     accepted(
@@ -1147,7 +1147,7 @@ fn a_tuple_literal_s_element_is_related_with_the_hooks() {
     rejected(
         "const inner: number[] = [1];\nconst a: { 0: unknown[] } = [inner];\nconst k = a[0].length;\n",
         "TS2322",
-        "a",
+        "inner",
         ARRAY_INVARIANCE,
     );
 }
@@ -1306,19 +1306,20 @@ fn an_assignment_inside_each_value_form_aliases_the_value() {
         ARRAY_INVARIANCE,
     );
     // An element, a spread's element, a property's value, a spread
-    // object's property: the larger value's site relates the array.
-    for (declared, value) in [
-        ("number[][]", "[(a = [])]"),
-        ("number[][]", "[...[(a = [])]]"),
-        ("{ q: number[] }", "{ q: (a = []) }"),
-        ("{ q: number[] }", "{ ...{ q: (a = []) } }"),
+    // object's property: the larger value's site relates the array (its
+    // error elaborated in the literal, I-783).
+    for (declared, value, at) in [
+        ("number[][]", "[(a = [])]", "a = []"),
+        ("number[][]", "[...[(a = [])]]", "...[(a = [])]"),
+        ("{ q: number[] }", "{ q: (a = []) }", "q"),
+        ("{ q: number[] }", "{ ...{ q: (a = []) } }", "b"),
     ] {
         rejected(
             &format!(
                 "function g(): number {{\n  let a: unknown[] = [1];\n  const b: {declared} = {value};\n  return a.length;\n}}\ng();\n"
             ),
             "TS2322",
-            "b",
+            at,
             ARRAY_INVARIANCE,
         );
     }
@@ -1624,12 +1625,13 @@ fn a_tuple_at_a_longer_tuple_names_array_invariance() {
 
 #[test]
 fn a_strict_run_resolves_no_function_return_type_the_pin_has_not() {
-    // `T` is inferred from the literal and fails its constraint (`c`, O-33):
+    // `T` is inferred from the literal and fails its constraint (`c`, O-33),
+    // and the call's result holds the literal at the pin's `T` (I-808):
     // the strict check's runs make no type's text unreported, and a site
     // whose written function's return type the pin has not resolved is
     // checked as the file's check ends, so `b` keeps the pin's `() => 123`
     // (a `const` type parameter's context), not `() => number`.
-    let source = "function TestConfig<const T extends { a?: unknown; b?: unknown; c?: unknown }>(config: T, k: keyof T): void {}\nTestConfig({ a: \"hello\", b: function () { return 123; } }, \"a\");\n";
+    let source = "function TestConfig<const T extends { a?: unknown; b?: unknown; c?: unknown }>(config: T, k: keyof T): T {\n  return config;\n}\nTestConfig({ a: \"hello\", b: function () { return 123; } }, \"a\");\n";
     let error = rejected(
         source,
         "TS2345",
@@ -1672,11 +1674,12 @@ fn a_contextually_typed_parameter_s_default_is_held_at_its_type() {
 fn a_callback_given_the_inferred_type_argument_aliases_its_parameter_s_value() {
     // The parameter's callback receives the pin's inferred `number[]`,
     // which the body may give it after writing a string through `unknown[]`.
-    rejected(
+    // (Elaborated in the literal, at the member a hook fired on, I-783;
+    // `cb` fails only as the strict inference falls back to the
+    // constraint, no error of its own, D-937.)
+    rejected_with(
         "function f<T extends unknown[]>(x: { arr: T; cb: (t: T) => number }): number {\n  x.arr.push(\"s\");\n  return x.cb(x.arr);\n}\nconst r: number = f({ arr: [1], cb: (t) => t.length });\n",
-        "TS2345",
-        "{ arr: [1], cb: (t) => t.length }",
-        ARRAY_INVARIANCE,
+        &[error("TS2322", "arr", ARRAY_INVARIANCE)],
     );
     // No other view: the body's is the only one.
     accepted(
@@ -1716,7 +1719,7 @@ fn an_empty_array_s_exemption_is_its_site_s_alone() {
     rejected_with(
         first,
         &[
-            error("TS2322", "y", OPTIONAL_MEMBER_WIDTH),
+            error("TS2322", "f()", OPTIONAL_MEMBER_WIDTH),
             error("TS2322", "z", OPTIONAL_MEMBER_WIDTH),
         ],
     );
@@ -1725,7 +1728,7 @@ fn an_empty_array_s_exemption_is_its_site_s_alone() {
         second,
         &[
             error("TS2322", "z", OPTIONAL_MEMBER_WIDTH),
-            error("TS2322", "y", OPTIONAL_MEMBER_WIDTH),
+            error("TS2322", "f()", OPTIONAL_MEMBER_WIDTH),
         ],
     );
     // Written alone, or with literals only, it is exempt, and the site's
@@ -2015,7 +2018,7 @@ fn a_member_read_of_an_assigned_value_is_held_by_the_assignment_s_target() {
         "function f(store: { q: { p: number; e?: number } }): void {\n  const v: { p: number; e?: string } = (store = { q: { p: 1 } }).q;\n}\n",
         &[
             error("TS2322", "v", OPTIONAL_MEMBER_WIDTH),
-            error("TS2322", "store", OPTIONAL_MEMBER_WIDTH),
+            error("TS2322", "q", OPTIONAL_MEMBER_WIDTH),
         ],
     );
     // A member read of a literal no other place holds is held at the site

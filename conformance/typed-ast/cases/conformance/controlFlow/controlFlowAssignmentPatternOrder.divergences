@@ -74,3 +74,15 @@ line 74: [8, 9]
 
 errors:
 line 2: ours: `declare` is not allowed in a script (tsc accepts)
+line 6: ours: A tuple of type 'readonly [9, 0]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)
+line 12: ours: A tuple of type 'readonly [9, 0]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)
+line 18: ours: A tuple of type 'readonly [9, 0] | readonly [9, 8]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)
+line 24: ours: A tuple of type 'readonly [0, 9] | readonly [8, 9]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)
+line 31: ours: A tuple of type 'readonly [9, 0]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)
+line 37: ours: A tuple of type 'readonly [9, 0]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)
+line 43: ours: A tuple of type 'readonly [9, 0] | readonly [9, 8]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)
+line 49: ours: A tuple of type 'readonly [0, 9] | readonly [8, 9]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)
+line 56: ours: A tuple of type 'readonly [9, 0]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)
+line 62: ours: A tuple of type 'readonly [9, 0]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)
+line 68: ours: A tuple of type 'readonly [9, 0] | readonly [9, 8]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)
+line 74: ours: A tuple of type 'readonly [0, 9] | readonly [8, 9]' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal. (tsc accepts)

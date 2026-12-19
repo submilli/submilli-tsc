@@ -612,10 +612,18 @@ impl<'a> Checker<'a> {
                     args![],
                 )));
             }
+            // SUBMILLI INTERVENTION (I-030): in the strict check's
+            // elaboration of an error (I-783), the probe of a promise of
+            // the result runs only where the global scope declares
+            // `Promise` (the runtime's has none), so the strict error adds
+            // no unlocated TS2318 the pin did not give; Go:
+            // checker/relater.go:elaborateArrowFunction.
             if !get_function_flags(self.ast, node).intersects(FunctionFlags::ASYNC)
                 && self
                     .get_type_of_property_of_type(source_return, &Name::THEN)
                     .is_nil()
+                && (!self.is_strict_check_elaborating()
+                    || self.get_global_promise_type() != self.empty_generic_type)
             {
                 let promise_type = self.create_promise_type(source_return);
                 if self.check_type_related_to(

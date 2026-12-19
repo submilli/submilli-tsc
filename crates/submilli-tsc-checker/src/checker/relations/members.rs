@@ -439,6 +439,10 @@ impl<'a> Checker<'a> {
         // redeclares over a base class's, which O-163 checks
         // (`is_checked_redeclaration`, D-933); Go:
         // checker/relater.go:propertyRelatedTo.
+        // SUBMILLI INTERVENTION (I-799): and a function expression, arrow
+        // or method an object literal held at its site alone writes as
+        // the member is the held source of the member's relation
+        // (`held_member_function`); Go: checker/relater.go:propertyRelatedTo.
         let member_hooks = self.enter_member_hooks(r, source, (source_prop, target_prop));
         // If the target comes from a partial union prop, allow `undefined` in the target type
         let related = self.is_property_symbol_type_related(
