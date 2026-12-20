@@ -15447,6 +15447,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   keeps the pin's answer: `Proposed` row
   `overload-type-parameter-erasure`, the operator's to decide. Tests:
   `an_overload_a_member_or_container_row_rejects_is_rejected`.
+- Owner: PRF-024. The operator approved the row as O-193 on 2026-12-20
+  (D-948): the hook-free failures are rejected too.
 
 ## I-824 — A write to a method member breaks a view of wider methods
 
@@ -15464,8 +15466,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   methods (D-933), whose slot a write replaces.
 - Fix: `Proposed` row `method-slot-write` (D-945): reject a write to a
   method member, or relate methods invariantly where writable.
-- Owner: the operator's decision of the row; then PRF-020's rows (a
-  follow-up row in `docs/plan.md` once decided).
+- Owner: PRF-024. The operator approved the row's first form as O-192
+  on 2026-12-20 (D-948): a write to a method member is rejected.
 
 ## I-825 — An aliased run does not hold the fresh literal a function returns at its site alone
 
