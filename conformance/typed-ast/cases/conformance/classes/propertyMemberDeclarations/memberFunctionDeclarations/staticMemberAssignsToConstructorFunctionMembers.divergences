@@ -1,1 +1,6 @@
 types: 12 of 29 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: 'C.foo' writes the method 'foo'; a write to a method is excluded from this language profile. (tsc accepts)
+line 8: ours: 'C.bar' writes the method 'bar'; a write to a method is excluded from this language profile. (tsc accepts)
+line 9: ours: 'C.bar' writes the method 'bar'; a write to a method is excluded from this language profile. (tsc accepts)

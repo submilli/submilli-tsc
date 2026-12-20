@@ -381,83 +381,15 @@ impl Rules<'_, '_, '_> {
         }
     }
 
-    /// The members the written access `node` writes: the symbol the checker
-    /// resolved it to, or, of an element access by a key of a union of
-    /// literal types (`Math[k]` of a `k: "floor" | "ceil"`, which resolves
-    /// no single symbol), the receiver's property each literal names;
-    /// `None` where one names none (the pin's TS7053).
+    /// The members the written access `node` writes ([`written_members`]).
     fn written_members(&mut self, node: Node) -> Option<(Vec<SymbolId>, bool)> {
-        let ast = self.ast;
-        if let Some(member) = self.symbol_of(node) {
-            return Some((vec![member], false));
-        }
-        if node.kind(ast) != SyntaxKind::ElementAccessExpression {
-            return None;
-        }
-        let facts = self.checker.typed_facts();
-        // (A defence: the checker records an element access's key and
-        // receiver, each with a type.)
-        let key = facts.expression(node.argument_expression(ast))?.ty;
-        let receiver = facts.expression(node.expression(ast))?.ty;
-        self.checker.begin_query();
-        // A key of a type parameter is read through its base constraint
-        // (`k: K` of a `K extends "floor" | "ceil"`).
-        let generic = self
-            .checker
-            .ty(key)
-            .flags
-            .intersects(TypeFlags::TYPE_PARAMETER);
-        let key = if generic {
-            let constraint = self.checker.get_base_constraint_of_type_exported(key);
-            if constraint.is_nil() {
-                return None;
-            }
-            constraint
-        } else {
-            key
-        };
-        let data = self.checker.ty(key);
-        let parts = if data.flags.intersects(TypeFlags::UNION) {
-            data.types().to_vec()
-        } else {
-            vec![key]
-        };
-        self.checker.begin_query();
-        let apparent = self.checker.get_apparent_type_exported(receiver);
-        let mut members = Vec::with_capacity(parts.len());
-        for part in parts {
-            if !self
-                .checker
-                .ty(part)
-                .flags
-                .intersects(TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL)
-            {
-                return None;
-            }
-            let name = self.checker.get_property_name_from_type_exported(part);
-            let member = self.checker.get_property_of_type_exported(apparent, &name);
-            if member.is_nil() {
-                return None;
-            }
-            members.push(member);
-        }
-        Some((members, generic))
+        written_members(self.checker, self.ast, node, Missing::Stops)
     }
 
-    /// The symbol the checker resolved the expression `node` to: of a
-    /// reference to an exported declaration, the declaration's (the
-    /// recorded symbol is its local one, as `checkIdentifier` reads it
-    /// through `getExportSymbolOfValueSymbolIfExported`; INT-025, I-197).
+    /// The symbol the checker resolved the expression `node` to
+    /// ([`resolved_symbol`]).
     fn symbol_of(&mut self, node: Node) -> Option<SymbolId> {
-        self.checker
-            .typed_facts()
-            .expression(node)
-            .and_then(|facts| facts.symbol)
-            .filter(|symbol| !symbol.is_nil())
-            .map(|symbol| {
-                self.checker
-                    .get_export_symbol_of_value_symbol_if_exported(symbol)
-            })
+        resolved_symbol(self.checker, node)
     }
 
     /// Whether `callee` is the global `Object`'s `assign`: the member
@@ -708,4 +640,146 @@ fn member_name(ast: &Ast, node: Node) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// What [`written_members`] does where a part of the key is no literal or
+/// a literal names no property of the receiver.
+#[derive(Clone, Copy)]
+pub(crate) enum Missing {
+    /// No members: a namespace's write by it is the pin's TS7053.
+    Stops,
+    /// The part is left out: the receiver's index signature may take it
+    /// (`o[k]` of a `k: "m" | "x"`, or of a `k: "m" | number`, and an `o`
+    /// of a method `m` and an index signature writes `m` where `k` is
+    /// `"m"`); a type parameter among a union's parts is read through its
+    /// base constraint.
+    Skipped,
+}
+
+/// The members the written access `node` writes: the symbol the checker
+/// resolved it to, or, of an element access by a key of a union of
+/// literal types (`Math[k]` of a `k: "floor" | "ceil"`, which resolves
+/// no single symbol), the receiver's property each literal names; where
+/// a part is no literal or names none, by `missing`.
+pub(crate) fn written_members(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    node: Node,
+    missing: Missing,
+) -> Option<(Vec<SymbolId>, bool)> {
+    if let Some(member) = resolved_symbol(checker, node) {
+        return Some((vec![member], false));
+    }
+    if node.kind(ast) != SyntaxKind::ElementAccessExpression {
+        return None;
+    }
+    let facts = checker.typed_facts();
+    // (A defence: the checker records an element access's key and
+    // receiver, each with a type.)
+    let key = facts.expression(node.argument_expression(ast))?.ty;
+    let receiver = facts.expression(node.expression(ast))?.ty;
+    keyed_members(checker, receiver, key, missing)
+}
+
+/// The members of `receiver` a key of type `key` names, of
+/// [`written_members`]: each literal of a union of literal types, a type
+/// parameter's read through its base constraint (`k: K` of a `K extends
+/// "floor" | "ceil"`, the second of the pair `true`); where a part is no
+/// literal or names none, by `missing`.
+pub(crate) fn keyed_members(
+    checker: &mut Checker<'_>,
+    receiver: TypeId,
+    key: TypeId,
+    missing: Missing,
+) -> Option<(Vec<SymbolId>, bool)> {
+    checker.begin_query();
+    let generic = checker.ty(key).flags.intersects(TypeFlags::TYPE_PARAMETER);
+    let key = if generic {
+        let constraint = checker.get_base_constraint_of_type_exported(key);
+        if constraint.is_nil() {
+            return None;
+        }
+        constraint
+    } else {
+        key
+    };
+    let data = checker.ty(key);
+    let mut parts = if data.flags.intersects(TypeFlags::UNION) {
+        data.types().to_vec()
+    } else {
+        vec![key]
+    };
+    if matches!(missing, Missing::Skipped) {
+        parts = constrained_parts(checker, parts);
+    }
+    checker.begin_query();
+    let apparent = checker.get_apparent_type_exported(receiver);
+    let mut members = Vec::with_capacity(parts.len());
+    for part in parts {
+        if !checker
+            .ty(part)
+            .flags
+            .intersects(TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL)
+        {
+            match missing {
+                Missing::Stops => return None,
+                Missing::Skipped => continue,
+            }
+        }
+        let name = checker.get_property_name_from_type_exported(part);
+        let member = checker.get_property_of_type_exported(apparent, &name);
+        if member.is_nil() {
+            match missing {
+                Missing::Stops => return None,
+                Missing::Skipped => continue,
+            }
+        }
+        members.push(member);
+    }
+    Some((members, generic))
+}
+
+/// The parts of a union key `parts` with each type parameter among them
+/// read through its base constraint, a union's members each a part (`k:
+/// K | "f"` of a `K extends "m"` names `m` and `f`): a base constraint
+/// holds no type parameter, so one pass reads them all.
+fn constrained_parts(checker: &mut Checker<'_>, parts: Vec<TypeId>) -> Vec<TypeId> {
+    if !parts
+        .iter()
+        .any(|&part| checker.ty(part).flags.intersects(TypeFlags::TYPE_PARAMETER))
+    {
+        return parts;
+    }
+    let mut read = Vec::with_capacity(parts.len());
+    for part in parts {
+        if !checker.ty(part).flags.intersects(TypeFlags::TYPE_PARAMETER) {
+            read.push(part);
+            continue;
+        }
+        checker.begin_query();
+        let constraint = checker.get_base_constraint_of_type_exported(part);
+        if constraint.is_nil() {
+            continue;
+        }
+        let data = checker.ty(constraint);
+        if data.flags.intersects(TypeFlags::UNION) {
+            read.extend_from_slice(data.types());
+        } else {
+            read.push(constraint);
+        }
+    }
+    read
+}
+
+/// The symbol the checker resolved the expression `node` to: of a
+/// reference to an exported declaration, the declaration's (the
+/// recorded symbol is its local one, as `checkIdentifier` reads it
+/// through `getExportSymbolOfValueSymbolIfExported`; INT-025, I-197).
+pub(crate) fn resolved_symbol(checker: &mut Checker<'_>, node: Node) -> Option<SymbolId> {
+    checker
+        .typed_facts()
+        .expression(node)
+        .and_then(|facts| facts.symbol)
+        .filter(|symbol| !symbol.is_nil())
+        .map(|symbol| checker.get_export_symbol_of_value_symbol_if_exported(symbol))
 }

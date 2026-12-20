@@ -1,6 +1,7 @@
 //! The writes of members the layer after the check rejects (PRF-021,
 //! D-935): rows `union-member-write` (the operator's O-25, STC0075) and
-//! `branded-primitive-object-view`'s writes (O-28, STC0076), rules of the
+//! `branded-primitive-object-view`'s writes (O-28, STC0076), and row
+//! `method-slot-write` (O-192, STC0078; PRF-024, D-949), rules of the
 //! layer (D-231), which only add their errors in `submilli` mode, each with
 //! its repair.
 //!
@@ -27,13 +28,35 @@
 //!   object type's members are phantom; TypeScript accepts `u.__brand =
 //!   …`, which writes a member of a string.
 //!
+//! And by the member a write (not a `delete`, which removes an optional
+//! member and leaves no value of another type in it) names: a method
+//! (O-192), a member some declaration of which is a method or a method
+//! signature (a class's, an interface's, an object literal's, the
+//! prelude's; through a mapped type, `Partial<A>`, or a union's or an
+//! intersection's synthetic member, whose declarations are its members'),
+//! the symbol the checker resolved the target to, or each member a key of
+//! a union of literal types names (`o[k]` of a `k: "m" | "n"`, at a type
+//! parameter's base constraint; `namespace_rules::written_members`).
+//! TypeScript relates methods bivariantly and keeps them writable, and the
+//! variance rows exempt methods (their calls dispatch, D-933), so `b.m =
+//! () => "s"` through a `b: { m(): number | string }` that holds an `A`
+//! whose `m(): number` makes `a.m()` return a string. The repair declares a
+//! field of a function type where the member must be replaceable; a method
+//! no caller's source declares (the prelude's, a package's) has none, so
+//! its repair keeps the function elsewhere. A write through a union whose
+//! members' member is a method gets both rows' errors: narrowing the
+//! receiver leaves the method's.
+//!
 //! What it does not own: a write the pin reports an error at or inside (a
 //! member no member declares, a readonly one, a value of the wrong type);
 //! a receiver typed `any` (row `any-ban`'s); a write of a variable (no
 //! receiver); a brand's relation to an object type (the strict check's
 //! hooks of the row, `profile/primitive_views.rs` of the checker); a
 //! `delete` the row `delete` rejects besides (STC0008, `delete_rules`),
-//! whose two errors name each its row.
+//! whose two errors name each its row; a method written by a call
+//! (`Object.assign(a, { m })`) or through a key
+//! of no literal type (a generic setter's `o[k] = v` of a `K extends keyof
+//! T`), which name no member (I-829, `Proposed` beside O-192).
 
 #![deny(
     clippy::unwrap_used,
@@ -58,9 +81,14 @@ use std::collections::hash_map::Entry;
 use rustc_hash::FxHashMap;
 use submilli_front_end::compiler_error::CompilerFailure;
 
-use crate::ast::{Ast, is_assignment_operator, skip_outer_expressions, skip_parentheses};
+use crate::ast::{
+    Ast, get_source_file_of_node, is_assignment_operator, skip_outer_expressions, skip_parentheses,
+};
 use crate::diagnostic::{Diagnostic, Stc};
-use crate::prelude::{Checker, Node, OuterExpressionKinds, SyntaxKind, TypeFlags, TypeId};
+use crate::namespace_rules::{Missing, keyed_members};
+use crate::prelude::{
+    Checker, Node, OuterExpressionKinds, SymbolFlags, SymbolId, SyntaxKind, TypeFlags, TypeId,
+};
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
@@ -72,6 +100,18 @@ const UNION_REPAIR: &str = "narrow the value to one member of the union first (a
 /// The repair of a write through a brand.
 const BRAND_REPAIR: &str = "a brand's object members are phantom and hold no value: keep the data in an object of its own (`{ id: UserId; label: string }`) and write that";
 
+/// The repair of a write to a method a caller's source declares, of the
+/// member's field as declared (`get: () => T`, `m?: () => number`).
+fn method_repair(field: &str) -> String {
+    format!(
+        "declare it as a field of a function type where it must be replaceable (`{field}`, with an initializer in a class), and write the field; a method is not replaced"
+    )
+}
+
+/// The repair of a write to a method no caller's source declares (the
+/// prelude's, a package's).
+const FOREIGN_METHOD_REPAIR: &str = "the method is declared outside this program and is not replaced: keep the function in a variable or in a field of a function type of your own, and call that";
+
 /// What a write's receiver is that the rules reject, with the type it is
 /// read as: its own, or its base constraint or apparent type.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +120,33 @@ enum Receiver {
     Union(TypeId),
     /// A brand (O-28).
     Brand(TypeId),
+}
+
+/// How a target is reached: written (an assignment's, an update's, a
+/// loop's), or removed (a `delete`'s operand).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Write,
+    Delete,
+}
+
+/// What a rule found at a target: a receiver it rejects (with the
+/// receiver's type as recorded), or a method a write replaces (O-192).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Finding {
+    Receiver(Receiver, TypeId),
+    Method(SymbolId),
+}
+
+impl Finding {
+    /// The finding's code, which orders two findings at one target.
+    fn code(self) -> Stc {
+        match self {
+            Finding::Receiver(Receiver::Union(_), _) => Stc::UnionMemberWrite,
+            Finding::Receiver(Receiver::Brand(_), _) => Stc::BrandedMemberWrite,
+            Finding::Method(_) => Stc::MethodSlotWrite,
+        }
+    }
 }
 
 /// The kinds of expression TypeScript's `checkReferenceExpression` sees a
@@ -91,8 +158,9 @@ fn reference_kinds() -> OuterExpressionKinds {
         | OuterExpressionKinds::OEK_SATISFIES
 }
 
-/// The STC0075 and STC0076 errors of the caller's sources, in the caller's
-/// order and by position in each.
+/// The STC0075, STC0076 and STC0078 errors of the caller's sources, in
+/// the caller's order and by position in each (two at one target in code
+/// order).
 ///
 /// # Errors
 ///
@@ -106,10 +174,16 @@ pub(crate) fn check(
     let ast = program.ast();
     let checker = pool.checker();
     checker.begin_query();
-    // Each receiver's type decided once, and printed once (its type's
-    // text and its repair) however many writes go through it.
-    let mut decided: FxHashMap<TypeId, Option<Receiver>> = FxHashMap::default();
-    let mut printed: FxHashMap<TypeId, Printed> = FxHashMap::default();
+    let mut rules = Rules {
+        checker,
+        ast,
+        files,
+        decided: FxHashMap::default(),
+        printed: FxHashMap::default(),
+        methods: FxHashMap::default(),
+        keyed: FxHashMap::default(),
+        printed_methods: FxHashMap::default(),
+    };
     let mut diagnostics = Vec::new();
     for root in files.roots() {
         let mut targets = Vec::new();
@@ -122,8 +196,8 @@ pub(crate) fn check(
             });
             written(ast, node, &mut targets);
         }
-        let mut found: Vec<(i32, i32, Node, Receiver, TypeId)> = Vec::new();
-        for target in targets {
+        let mut found: Vec<(i32, i32, Stc, Node, Finding)> = Vec::new();
+        for (target, access) in targets {
             let target = skip_outer_expressions(ast, target, reference_kinds());
             if !matches!(
                 target.kind(ast),
@@ -135,56 +209,206 @@ pub(crate) fn check(
             if pin_errors.any_within(files.span(root, start, target.end(ast))?) {
                 continue;
             }
-            let receiver = skip_parentheses(ast, target.expression(ast));
-            let Some(ty) = checker
-                .typed_facts()
-                .expression(receiver)
-                .map(|facts| facts.ty)
-            else {
-                continue;
-            };
-            let kind = match decided.get(&ty) {
-                Some(&kind) => kind,
-                None => {
-                    let kind = receiver_kind(checker, ty);
-                    decided.insert(ty, kind);
-                    kind
-                }
-            };
-            if let Some(kind) = kind {
-                found.push((start, target.end(ast), target, kind, ty));
+            for finding in rules.findings(target, access) {
+                found.push((start, target.end(ast), finding.code(), target, finding));
             }
         }
-        found.sort_unstable_by_key(|(start, end, ..)| (*start, *end));
-        // (A target reached twice, a defence: each is one error.)
-        found.dedup_by_key(|(start, end, ..)| (*start, *end));
-        for (start, end, target, kind, ty) in found {
+        found.sort_unstable_by_key(|(start, end, code, ..)| (*start, *end, *code));
+        // (A target reached twice, a defence: each finding is one error.)
+        found.dedup_by_key(|(start, end, code, ..)| (*start, *end, *code));
+        for (start, end, code, target, finding) in found {
             let text = crate::quoting::quoted_source(ast, root, target);
-            let Printed { typed, repair } = match printed.entry(ty) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(print_receiver(checker, ty, kind)),
-            };
-            let (code, message) = match kind {
-                Receiver::Union(_) => (
-                    Stc::UnionMemberWrite,
-                    format!(
-                        "'{text}' writes a member of a value of {typed}; a write through a union is excluded from this language profile."
-                    ),
-                ),
-                Receiver::Brand(_) => (
-                    Stc::BrandedMemberWrite,
-                    format!(
-                        "'{text}' writes a member of a value of {typed}, whose values are primitives with no such member; a write through a brand is excluded from this language profile."
-                    ),
-                ),
-            };
+            let (message, repair) = rules.message(&text, finding);
             diagnostics.push(
-                Diagnostic::stc(code, files.span(root, start, end)?, message)
-                    .with_note(repair.clone()),
+                Diagnostic::stc(code, files.span(root, start, end)?, message).with_note(repair),
             );
         }
     }
     Ok(diagnostics)
+}
+
+/// The rules over one program's check, with what they decided and printed
+/// once however many writes meet it.
+struct Rules<'c, 'a, 's> {
+    checker: &'c mut Checker<'a>,
+    ast: &'s Ast,
+    files: &'s Files<'s>,
+    /// Each receiver's type, decided once.
+    decided: FxHashMap<TypeId, Option<Receiver>>,
+    /// Each rejected receiver's type, printed once (its text and repair).
+    printed: FxHashMap<TypeId, Printed>,
+    /// Whether each written member is a method, decided once (a union's
+    /// synthetic member has a declaration per member).
+    methods: FxHashMap<SymbolId, bool>,
+    /// The method an element access by a key of no one member writes, of
+    /// each receiver's and key's types, decided once (a key of a wide
+    /// union names a member per literal).
+    keyed: FxHashMap<(TypeId, TypeId), Option<SymbolId>>,
+    /// Each written method's name and repair, printed once.
+    printed_methods: FxHashMap<SymbolId, (String, String)>,
+}
+
+impl Rules<'_, '_, '_> {
+    /// What the rules find at the target `target`, reached by `access`:
+    /// its receiver's kind, and the method a write replaces.
+    fn findings(&mut self, target: Node, access: Access) -> Vec<Finding> {
+        let ast = self.ast;
+        let mut findings = Vec::new();
+        let receiver = skip_parentheses(ast, target.expression(ast));
+        if let Some(ty) = self
+            .checker
+            .typed_facts()
+            .expression(receiver)
+            .map(|facts| facts.ty)
+        {
+            let kind = match self.decided.get(&ty) {
+                Some(&kind) => kind,
+                None => {
+                    let kind = receiver_kind(self.checker, ty);
+                    self.decided.insert(ty, kind);
+                    kind
+                }
+            };
+            if let Some(kind) = kind {
+                findings.push(Finding::Receiver(kind, ty));
+            }
+        }
+        if access == Access::Write
+            && let Some(method) = self.written_method(target)
+        {
+            findings.push(Finding::Method(method));
+        }
+        findings
+    }
+
+    /// The first method among the members the write target `target` names
+    /// (as `written_members` reads them, by `keyed_members`): the symbol the checker resolved it to, or each
+    /// member a key of a union of literal types names, in the key's order
+    /// (a part that is no literal or names none, which the receiver's
+    /// index signature takes, left out).
+    fn written_method(&mut self, target: Node) -> Option<SymbolId> {
+        let ast = self.ast;
+        if let Some(member) = crate::namespace_rules::resolved_symbol(self.checker, target) {
+            return self.is_method(member).then_some(member);
+        }
+        if target.kind(ast) != SyntaxKind::ElementAccessExpression {
+            return None;
+        }
+        let facts = self.checker.typed_facts();
+        // (A defence: the checker records an element access's key and
+        // receiver, each with a type.)
+        let key = facts.expression(target.argument_expression(ast))?.ty;
+        let receiver = facts.expression(target.expression(ast))?.ty;
+        if let Some(&method) = self.keyed.get(&(receiver, key)) {
+            return method;
+        }
+        let method = keyed_members(self.checker, receiver, key, Missing::Skipped)
+            .and_then(|(members, _)| members.into_iter().find(|&member| self.is_method(member)));
+        self.keyed.insert((receiver, key), method);
+        method
+    }
+
+    /// Whether the member `member` is a method: of the flag, or a
+    /// declaration that is a method or a method signature (a union's,
+    /// an intersection's or a mapped type's member, whose declarations
+    /// are its members').
+    fn is_method(&mut self, member: SymbolId) -> bool {
+        if let Some(&method) = self.methods.get(&member) {
+            return method;
+        }
+        let ast = self.ast;
+        let data = self.checker.sym(member);
+        let method = data.flags.intersects(SymbolFlags::METHOD)
+            || data.declarations.iter().any(|declaration| {
+                matches!(
+                    declaration.kind(ast),
+                    SyntaxKind::MethodDeclaration | SyntaxKind::MethodSignature
+                )
+            });
+        self.methods.insert(member, method);
+        method
+    }
+
+    /// The message and the repair of `finding` at the target whose text is
+    /// `text`.
+    fn message(&mut self, text: &str, finding: Finding) -> (String, String) {
+        match finding {
+            Finding::Receiver(kind, ty) => {
+                let Printed { typed, repair } = match self.printed.entry(ty) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(print_receiver(self.checker, ty, kind)),
+                };
+                let message = match kind {
+                    Receiver::Union(_) => format!(
+                        "'{text}' writes a member of a value of {typed}; a write through a union is excluded from this language profile."
+                    ),
+                    Receiver::Brand(_) => format!(
+                        "'{text}' writes a member of a value of {typed}, whose values are primitives with no such member; a write through a brand is excluded from this language profile."
+                    ),
+                };
+                (message, repair.clone())
+            }
+            Finding::Method(method) => {
+                let (name, repair) = match self.printed_methods.entry(method) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        entry.insert(print_method(self.checker, self.ast, self.files, method))
+                    }
+                };
+                (
+                    format!(
+                        "'{text}' writes the method '{name}'; a write to a method is excluded from this language profile."
+                    ),
+                    repair.clone(),
+                )
+            }
+        }
+    }
+}
+
+/// The name of the method `method` in its errors (as the checker prints
+/// a symbol), and their repair: a field of a function type where a
+/// caller's source declares the method, else the function kept elsewhere.
+fn print_method(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    files: &Files<'_>,
+    method: SymbolId,
+) -> (String, String) {
+    let name = checker.symbol_to_string(method);
+    let own = checker
+        .sym(method)
+        .declarations
+        .iter()
+        .any(|&declaration| files.is_source(get_source_file_of_node(ast, declaration)));
+    let repair = if own {
+        // The member's own type (of an optional method, out of the
+        // `undefined` its optionality adds), as the field declares it.
+        let optional = checker.sym(method).flags.intersects(SymbolFlags::OPTIONAL);
+        let ty = checker.get_type_of_symbol_exported(method);
+        let ty = if optional {
+            checker.remove_missing_or_undefined_type_exported(ty)
+        } else {
+            ty
+        };
+        let printed = checker.type_to_string_exported(ty);
+        let mark = if optional { "?" } else { "" };
+        method_repair(&format!("{}{mark}: {printed}", member_name(&name)))
+    } else {
+        FOREIGN_METHOD_REPAIR.to_string()
+    };
+    (name, repair)
+}
+
+/// The member's name as a repair writes it: its printed name where that
+/// is an identifier, else `m` (a computed, quoted or symbol name).
+fn member_name(name: &str) -> &str {
+    let mut chars = name.chars();
+    let identifier = chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_' || first == '$')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    if identifier { name } else { "m" }
 }
 
 /// A receiver type's texts in its errors.
@@ -307,7 +531,7 @@ fn of_one_primitive(checker: &Checker<'_>, ty: TypeId) -> bool {
 /// Adds to `targets` what `node` writes: an assignment's target (of `=`,
 /// each target of its pattern, [`pattern_targets`]), the operand of `++`,
 /// `--` or `delete`, a `for…in` or `for…of` loop's target.
-fn written(ast: &Ast, node: Node, targets: &mut Vec<Node>) {
+fn written(ast: &Ast, node: Node, targets: &mut Vec<(Node, Access)>) {
     match node.kind(ast) {
         SyntaxKind::BinaryExpression => {
             let operator = node.operator_token(ast).kind(ast);
@@ -318,7 +542,7 @@ fn written(ast: &Ast, node: Node, targets: &mut Vec<Node>) {
             if operator == SyntaxKind::EqualsToken {
                 pattern_targets(ast, left, targets);
             } else {
-                targets.push(left);
+                targets.push((left, Access::Write));
             }
         }
         SyntaxKind::PrefixUnaryExpression | SyntaxKind::PostfixUnaryExpression => {
@@ -326,10 +550,10 @@ fn written(ast: &Ast, node: Node, targets: &mut Vec<Node>) {
                 node.operator(ast),
                 SyntaxKind::PlusPlusToken | SyntaxKind::MinusMinusToken
             ) {
-                targets.push(node.operand(ast));
+                targets.push((node.operand(ast), Access::Write));
             }
         }
-        SyntaxKind::DeleteExpression => targets.push(node.expression(ast)),
+        SyntaxKind::DeleteExpression => targets.push((node.expression(ast), Access::Delete)),
         SyntaxKind::ForInStatement | SyntaxKind::ForOfStatement => {
             let initializer = node.initializer(ast);
             if initializer.is_some() && initializer.kind(ast) != SyntaxKind::VariableDeclarationList
@@ -346,7 +570,7 @@ fn written(ast: &Ast, node: Node, targets: &mut Vec<Node>) {
 /// its elements', but an element that is itself an assignment (`[o.p = 1]`,
 /// a default), whose target the walk of that assignment adds ([`written`]):
 /// each pattern is walked once.
-fn pattern_targets(ast: &Ast, target: Node, targets: &mut Vec<Node>) {
+fn pattern_targets(ast: &Ast, target: Node, targets: &mut Vec<(Node, Access)>) {
     let mut stack = vec![target];
     while let Some(node) = stack.pop() {
         let node = skip_outer_expressions(ast, node, reference_kinds());
@@ -381,7 +605,7 @@ fn pattern_targets(ast: &Ast, target: Node, targets: &mut Vec<Node>) {
                     }
                 }
             }
-            _ => targets.push(node),
+            _ => targets.push((node, Access::Write)),
         }
     }
 }

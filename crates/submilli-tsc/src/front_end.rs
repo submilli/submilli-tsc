@@ -300,7 +300,7 @@ pub type Checked = (
 /// of the length form of the `Array` constructor (`array_rules`) and of
 /// the exceptions, a thrown value of no `Error` class and a catch clause no
 /// error reaches (`exception_rules`), in that order, with the others of
-/// the layer: the writes through a union or a brand (`member_rules`,
+/// the layer: the writes through a union or a brand and of a method (`member_rules`,
 /// after a `delete`'s, `delete_rules`), and of a module-level `let`'s initializer, a variable's definite
 /// assignment assertion and a union with `void` outside a return type
 /// among them (`declaration_rules`); then a read narrowed to the type
@@ -414,12 +414,14 @@ pub(crate) fn submilli_checks(
 /// The Submilli codes whose errors cover nothing of the lowering's (PRF-021,
 /// D-935): rules after the check that reject a construct the lowering
 /// lowers as TypeScript means it (a write through a union or a brand, the
-/// runtime's limits of the generic forms), so that the lowering runs as
-/// without them, as it runs without the gate's errors (D-859).
-const UNCOVERING: [crate::diagnostic::Stc; 3] = [
+/// runtime's limits of the generic forms, a write to a method, D-949), so
+/// that the lowering runs as without them, as it runs without the gate's
+/// errors (D-859).
+const UNCOVERING: [crate::diagnostic::Stc; 4] = [
     crate::diagnostic::Stc::UnionMemberWrite,
     crate::diagnostic::Stc::BrandedMemberWrite,
     crate::diagnostic::Stc::GenericLimits,
+    crate::diagnostic::Stc::MethodSlotWrite,
 ];
 
 /// `covering` without the errors of [`UNCOVERING`]'s codes.

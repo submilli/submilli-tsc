@@ -59,7 +59,9 @@ function main(): number {
   check(sh.area?.() === 4, 5);
   check(sh.hook === undefined && !("hook" in sh) && Object.keys(sh).join() === "name", 6);
   check(sh.hook?.() === undefined, 7);
-  sh.hook = () => "h";
+  // ((PRF-024, D-949) method-slot-write: an assignment of the method is
+  // rejected; `Object.assign` writes the instance's own property alike.)
+  Object.assign(sh, { hook: () => "h" });
   check(sh.hook?.() === "h" && "hook" in sh && sh.name === "s", 8);
   const k = new Keys();
   check(k.comp === 1 && k["comp"] === 1 && k[1]() === 7 && k.tmpl === "t", 9);

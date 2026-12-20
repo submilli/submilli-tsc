@@ -596,10 +596,14 @@ fn a_static_method_that_reads_this_read_by_a_pattern_is_rejected() {
 
 #[test]
 fn a_static_method_that_reads_this_written_or_read_through_this_of_a_static() {
-    // Written: no value read (INT-067 holds a written static method).
-    lowered(&format!(
+    // Written: no value read (INT-067 holds a written static method);
+    // the write is row `method-slot-write`'s error (O-192, PRF-024), the
+    // program lowered beside it.
+    let source = format!(
         "{STATIC_THIS}function main(): number {{\n  C.m = (): number => 5;\n  return C.m();\n}}"
-    ));
+    );
+    let (_, others) = common::typecheck_writing_methods(&source, FILE, &["C.m"]);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
     // Read through `this` of a static method: the receiver as written.
     let source = "class C {\n  static s = 2;\n  static m(): number {\n    return this.s;\n  }\n  static k(): number {\n    const f = this.m;\n    return f();\n  }\n}\nfunction main(): number { return 0; }";
     let (message, help) = static_this("this.m");

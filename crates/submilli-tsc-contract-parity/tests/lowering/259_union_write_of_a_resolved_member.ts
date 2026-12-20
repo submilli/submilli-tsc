@@ -7,10 +7,13 @@ function custom(): string { return "c"; }
 function other(i: number): string | undefined { return "o"; }
 type F = { at: (i: number) => string | undefined; v: number };
 // (PRF-021, D-935) union-member-write: the writes are made on each member,
-// narrowed by `typeof`.
-function w(x: number | { toFixed(): string }): number { if (typeof x === "number") x.toFixed = custom; else x.toFixed = custom; return 0; }
-function k(x: number | { toFixed(): string }): number { if (typeof x === "number") x["toFixed"] = custom; else x["toFixed"] = custom; return 0; }
-function a(x: string | F): number { if (typeof x === "string") x.at = other; else x.at = other; return 0; }
+// narrowed by `typeof`. (PRF-024, D-949) method-slot-write: an assignment
+// of a method is rejected since; `Object.assign` writes the object's own
+// property alike, a field (`F`'s `at`) is written as before, and the
+// primitive's arms, which no run reaches, have no accepted form.
+function w(x: number | { toFixed(): string }): number { if (typeof x !== "number") Object.assign(x, { toFixed: custom }); return 0; }
+function k(x: number | { toFixed(): string }): number { if (typeof x !== "number") Object.assign(x, { ["toFixed"]: custom }); return 0; }
+function a(x: string | F): number { if (typeof x !== "string") x.at = other; return 0; }
 function tee(): string { return "t"; }
 function main(): number {
   const o = { toFixed: tee };

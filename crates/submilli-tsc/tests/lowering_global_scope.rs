@@ -43,6 +43,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes a method at each of `writes`
+/// (row `method-slot-write`'s error, STC0078, O-192, PRF-024, D-949) and
+/// must lower with no other diagnostic, as without it (D-235).
+fn lowered_writing_methods(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_methods(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The typed AST of `source`, which writes through a union at each of
 /// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
 /// and must lower with no other diagnostic (D-235).
@@ -733,13 +742,24 @@ fn a_write_of_a_built_in_classs_method_is_the_fields_write() {
     // property over the prototype's; the tree writes it as a script
     // class's (CD-022 (2)), and the pinned back end throws ("Cannot assign
     // to the method"): an upstream defect, I-603, row
-    // `builtin-class-method-write`.
-    for source in [
-        "function f(r: RegExp): void {\n  r.test = () => true;\n}\n",
-        "function f(s: Set<number>): void {\n  s.has = () => true;\n}\n",
-        "function f<K extends \"has\">(s: Set<number>, k: K, h: Set<number>[\"has\"]): void {\n  s[k] = h;\n}\n",
+    // `builtin-class-method-write`. Each writes a method: row
+    // `method-slot-write`'s error (O-192, PRF-024), beside which it lowers
+    // as without it.
+    for (source, writes) in [
+        (
+            "function f(r: RegExp): void {\n  r.test = () => true;\n}\n",
+            ["r.test"],
+        ),
+        (
+            "function f(s: Set<number>): void {\n  s.has = () => true;\n}\n",
+            ["s.has"],
+        ),
+        (
+            "function f<K extends \"has\">(s: Set<number>, k: K, h: Set<number>[\"has\"]): void {\n  s[k] = h;\n}\n",
+            ["s[k]"],
+        ),
     ] {
-        lowered(source);
+        lowered_writing_methods(source, &writes);
     }
 }
 
@@ -819,9 +839,14 @@ fn a_write_by_a_key_of_several_names_off_a_type_parameter_bounded_by_a_built_in_
             "Temporal.Duration[\"add\"] & Temporal.Duration[\"subtract\"]",
         ),
     ] {
-        lowered(&format!(
-            "function f<T extends {bound}>(r: T, k: {keys}, h: {value}): void {{\n  r[k] = h;\n  [r[k]] = [h];\n}}\n"
-        ));
+        // Each key names a method: row `method-slot-write`'s error at both
+        // writes (O-192, PRF-024).
+        lowered_writing_methods(
+            &format!(
+                "function f<T extends {bound}>(r: T, k: {keys}, h: {value}): void {{\n  r[k] = h;\n  [r[k]] = [h];\n}}\n"
+            ),
+            &["r[k]", "r[k]"],
+        );
     }
     // A type parameter beside a script class of another bound reads no
     // field so (the other edge): refused, I-600; it writes through the

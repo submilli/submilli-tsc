@@ -1,10 +1,11 @@
 // result: 0
-// console: 57
+// console: 56
 // Documented signatures whose parameters are patterns (INT-118, D-664
 // (7)): an interface's method and call signature take a destructured
 // parameter, a class and a literal implement them, and a closure reads
-// a documented local declared after it; a documented static method a
-// write names runs as its function.
+// a documented local declared after it; a documented static method runs
+// as its function. (A write of it, which held it in a field, is a
+// method's, rejected since: PRF-024, D-949, row `method-slot-write`.)
 let failed = 0;
 /**
  * Records the check `id` that fails.
@@ -54,7 +55,7 @@ class K implements Q {
     return a * 10 + b;
   }
   /**
-   * The static one, rebound below.
+   * The static one.
    *
    * @returns One.
    */
@@ -98,8 +99,6 @@ function main(): number {
   const later = 5;
   check(read() === 5, 4);
   check(K.s() === 1, 5);
-  K.s = (): number => 2;
-  check(K.s() === 2, 6);
   console.log(use(new K()) + call(add) + read() + K.s() + 1);
   return failed;
 }

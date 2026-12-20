@@ -2,7 +2,8 @@
 //! `member_rules`): row `union-member-write` (the operator's O-25,
 //! STC0075), a write through a receiver of a union type, and row
 //! `branded-primitive-object-view`'s writes (O-28, STC0076), a write
-//! through a brand. TypeScript accepts each rejected program (`tsc
+//! through a brand; and row `method-slot-write` (O-192, STC0078; PRF-024),
+//! a write to a method. TypeScript accepts each rejected program (`tsc
 //! --strict`); `pin` mode is unchanged.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
@@ -287,9 +288,6 @@ fn a_write_through_one_object_type_is_accepted() {
         "export function f(u: U): void {\n  let kind: string;\n  ({ kind } = u);\n}\n",
         // A union in a default's value is read, not written.
         "export function f(u: U, o: { k: string }): void {\n  [o.k = u.kind] = [];\n}\n",
-        // A union of one primitive's values (`boolean`, literals): no
-        // layout to tell apart; the write is TypeScript's (it throws).
-        "export function f(b: boolean, s: \"a\" | \"b\"): void {\n  b.toString = () => \"x\";\n  s.toString = () => \"x\";\n}\n",
         // A mapped type over a type parameter of one object type.
         "export function f<T extends A>(u: Partial<T>): void {\n  u.p = undefined;\n}\n",
         // A loop's declared variable.
@@ -298,6 +296,17 @@ fn a_write_through_one_object_type_is_accepted() {
         let source = typed(body);
         assert_eq!(sites(&source), [], "{source}");
     }
+    // A union of one primitive's values (`boolean`, literals): no layout
+    // to tell apart, so no write through a union; its member is a method,
+    // whose write is row `method-slot-write`'s (O-192).
+    let source = typed(
+        "export function f(b: boolean, s: \"a\" | \"b\"): void {\n  b.toString = () => \"x\";\n  s.toString = () => \"x\";\n}\n",
+    );
+    assert_eq!(
+        sites(&source),
+        [method("b.toString"), method("s.toString")],
+        "{source}"
+    );
 }
 
 #[test]
@@ -444,5 +453,371 @@ fn writes_through_a_wide_union_print_it_once() {
     assert!(
         wide < narrow * 2 + Duration::from_millis(50),
         "{narrow:?} {wide:?}"
+    );
+}
+
+// ---------------------------------------------------------------------
+// O-192: a write to a method (row `method-slot-write`, STC0078)
+// ---------------------------------------------------------------------
+
+const METHOD: &str = "method-slot-write";
+
+fn method(at: &str) -> Seen {
+    ("STC0078".to_string(), at.to_string(), Some(METHOD))
+}
+
+const CLASS: &str =
+    "class A {\n  m(): number {\n    return 1;\n  }\n  f: () => number = () => 1;\n}\n";
+
+#[test]
+fn the_recorded_method_writes_are_rejected() {
+    // I-824: a view of wider methods writes the method its source's
+    // calls read (`n` would hold `"s"`).
+    let source = "class A {\n  m(): number {\n    return 1;\n  }\n}\nconst a = new A();\nconst b: { m(): number | string } = a;\nb.m = () => \"s\";\nexport const n: number = a.m();\n";
+    assert_eq!(sites(source), [method("b.m")], "{source}");
+    // I-824 through I-805's views: a map's `entries`, then the map at a
+    // readonly view of wider values, which writes a string into the held
+    // tuple.
+    let source = "const st: [string, number] = [\"a\", 1];\nconst m = new Map<string, number>();\nm.entries = (): Iterator<[string, number]> => ({ next: (): IteratorResult<[string, number]> => ({ done: false, value: st }) });\nconst r: ReadonlyMap<string, number | string> = m;\nconst e = r.entries().next();\nif (!e.done) {\n  e.value[1] = \"s\";\n}\nexport {};\n";
+    assert_eq!(sites(source), [method("m.entries")], "{source}");
+}
+
+#[test]
+fn every_write_to_a_method_is_rejected() {
+    for (body, at) in [
+        // An assignment, of a property and of an element by a literal.
+        (
+            "export function w(a: A): void {\n  a.m = () => 2;\n}\n",
+            "a.m",
+        ),
+        (
+            "export function w(a: A): void {\n  a[\"m\"] = () => 2;\n}\n",
+            "a[\"m\"]",
+        ),
+        // A logical assignment, a destructuring's target, a loop's.
+        (
+            "export function w(a: A): void {\n  a.m ||= () => 2;\n}\n",
+            "a.m",
+        ),
+        (
+            "export function w(a: A): void {\n  [a.m] = [() => 2];\n}\n",
+            "a.m",
+        ),
+        (
+            "export function w(a: A): void {\n  ({ k: a.m } = { k: () => 2 });\n}\n",
+            "a.m",
+        ),
+        (
+            "export function w(a: A): void {\n  for (a.m of [() => 2]) {\n  }\n}\n",
+            "a.m",
+        ),
+        // Through parentheses, `!` and a cast.
+        (
+            "export function w(a: A | undefined): void {\n  a!.m = () => 2;\n}\n",
+            "a!.m",
+        ),
+        (
+            "export function w(a: A): void {\n  (a.m as () => number) = () => 2;\n}\n",
+            "a.m",
+        ),
+        // `this`, the prototype, a static method.
+        (
+            "export class B {\n  m(): number {\n    return 1;\n  }\n  reset(): void {\n    this.m = () => 2;\n  }\n}\n",
+            "this.m",
+        ),
+        ("A.prototype.m = () => 2;\nexport {};\n", "A.prototype.m"),
+        (
+            "export class S {\n  static make(): number {\n    return 1;\n  }\n}\nS.make = () => 2;\n",
+            "S.make",
+        ),
+        // An interface's method, an object literal's, an optional one, a
+        // generic class's instance.
+        (
+            "interface I {\n  m(): number;\n}\nexport function w(i: I): void {\n  i.m = () => 2;\n}\n",
+            "i.m",
+        ),
+        (
+            "export const o = {\n  m(): number {\n    return 1;\n  },\n};\no.m = () => 2;\n",
+            "o.m",
+        ),
+        (
+            "interface J {\n  m?(): number;\n}\nexport function w(j: J): void {\n  j.m = () => 2;\n}\n",
+            "j.m",
+        ),
+        (
+            "class Box<T> {\n  constructor(readonly v: T) {}\n  get(): T {\n    return this.v;\n  }\n}\nexport function w(b: Box<number>): void {\n  b.get = () => 2;\n}\n",
+            "b.get",
+        ),
+        // Through a mapped type and an intersection.
+        (
+            "export function w(p: Partial<A>): void {\n  p.m = () => 2;\n}\n",
+            "p.m",
+        ),
+        (
+            "export function w(x: A & { y: number }): void {\n  x.m = () => 2;\n}\n",
+            "x.m",
+        ),
+        (
+            "export function w(x: A & { m(): number }): void {\n  x.m = () => 2;\n}\n",
+            "x.m",
+        ),
+        // A built-in's method (the prelude's), and `toString`.
+        (
+            "export function w(m: Map<string, number>): void {\n  m.clear = () => {};\n}\n",
+            "m.clear",
+        ),
+        (
+            "export function w(xs: number[]): void {\n  xs.push = (...items: number[]) => items.length;\n}\n",
+            "xs.push",
+        ),
+    ] {
+        let source = format!("{CLASS}{body}");
+        assert_eq!(sites(&source), [method(at)], "{source}");
+    }
+}
+
+#[test]
+fn every_write_by_a_key_naming_a_method_is_rejected() {
+    for (body, at) in [
+        // By a key of a union of literals (one names a method, another only
+        // an index signature takes: rust review round 1), at a type
+        // parameter's base constraint too.
+        (
+            "type O = { [k: string]: () => number; m(): number };\nexport function w(o: O, k: \"m\" | \"x\"): void {\n  o[k] = () => 2;\n}\n",
+            "o[k]",
+        ),
+        (
+            "class C {\n  [k: string]: () => number;\n  m(): number {\n    return 1;\n  }\n}\nexport function w(c: C, k: \"zz\" | \"m\"): void {\n  c[k] = () => 2;\n}\n",
+            "c[k]",
+        ),
+        // A part of the key that is no literal (a `number`, a template's
+        // `x${string}`, a `string & {}`), which an index signature takes,
+        // left out too (behavior and rust review round 2).
+        (
+            "type O = { [i: number]: () => number; m(): number };\nexport function w(o: O, k: \"m\" | number): void {\n  o[k] = () => 2;\n}\n",
+            "o[k]",
+        ),
+        (
+            "type O = { [k: `x${string}`]: () => number; m(): number };\nexport function w(o: O, k: \"m\" | `x${string}`): void {\n  o[k] = () => 2;\n}\n",
+            "o[k]",
+        ),
+        (
+            "type O = { [k: string]: () => number; m(): number };\nexport function w(o: O, k: \"m\" | (string & {})): void {\n  o[k] = () => 2;\n}\n",
+            "o[k]",
+        ),
+        (
+            "export function w(a: A, k: \"m\" | \"f\"): void {\n  a[k] = () => 2;\n}\n",
+            "a[k]",
+        ),
+        // A type parameter among a union key's parts, at its base
+        // constraint (rust review round 3).
+        (
+            "export function w<K extends \"m\">(a: A, k: K | \"f\"): void {\n  a[k] = (() => 2) as A[K | \"f\"];\n}\n",
+            "a[k]",
+        ),
+        (
+            "export function w<K extends \"f\" | \"m\">(a: A, k: K): void {\n  a[k] = (() => 2) as A[K];\n}\n",
+            "a[k]",
+        ),
+    ] {
+        let source = format!("{CLASS}{body}");
+        assert_eq!(sites(&source), [method(at)], "{source}");
+    }
+}
+
+#[test]
+fn a_methods_write_error_names_the_method_and_the_repair() {
+    let source = format!("{CLASS}export function w(a: A): void {{\n  a.m = () => 2;\n}}\n");
+    let (ours, _, _) = timed(&source);
+    assert_eq!(ours.len(), 1, "{ours:#?}");
+    assert_eq!(
+        ours[0].message,
+        "'a.m' writes the method 'm'; a write to a method is excluded from this language profile."
+    );
+    assert_eq!(
+        notes(&ours[0]),
+        [
+            "declare it as a field of a function type where it must be replaceable (`m: () => number`, with an initializer in a class), and write the field; a method is not replaced"
+        ]
+    );
+    // The field of the method's own type (a generic class's, an optional
+    // method's, out of the `undefined` its optionality adds): behavior
+    // review round 1.
+    for (source, field) in [
+        (
+            "class Box<T> {\n  constructor(private v: T) {}\n  get(): T {\n    return this.v;\n  }\n  swap(g: () => T): void {\n    this.get = g;\n  }\n}\n",
+            "`get: () => T`",
+        ),
+        (
+            "class O {\n  m?(x: string): number {\n    return x.length;\n  }\n}\nexport function w(o: O): void {\n  o.m = undefined;\n}\n",
+            "`m?: (x: string) => number`",
+        ),
+    ] {
+        let (ours, _, _) = timed(source);
+        let diagnostic = ours.iter().find(|d| d.rule == Some(METHOD)).unwrap();
+        assert!(
+            notes(diagnostic)[0].contains(field),
+            "{source}\n{diagnostic:#?}"
+        );
+    }
+    // A method no caller's source declares (the prelude's) has no field
+    // to declare.
+    let source = "export function w(m: Map<string, number>): void {\n  m.clear = () => {};\n}\n";
+    let (ours, _, _) = timed(source);
+    assert_eq!(ours.len(), 1, "{ours:#?}");
+    assert_eq!(
+        notes(&ours[0]),
+        [
+            "the method is declared outside this program and is not replaced: keep the function in a variable or in a field of a function type of your own, and call that"
+        ]
+    );
+    // A method of a computed name: the repair's example name.
+    let source = "const key = \"k-1\";\nclass C {\n  [key](): number {\n    return 1;\n  }\n}\nexport function w(c: C): void {\n  c[key] = () => 2;\n}\n";
+    let (ours, _, _) = timed(source);
+    let diagnostic = ours.iter().find(|d| d.rule == Some(METHOD)).unwrap();
+    assert!(
+        notes(diagnostic)[0].contains("(`m: () => number`,"),
+        "{diagnostic:#?}"
+    );
+    // A name of leading underscores is an identifier, its own.
+    let source = "class D {\n  __x(): number {\n    return 1;\n  }\n}\nexport function w(d: D): void {\n  d.__x = () => 2;\n}\n";
+    let (ours, _, _) = timed(source);
+    assert_eq!(ours.len(), 1, "{ours:#?}");
+    assert_eq!(
+        ours[0].message,
+        "'d.__x' writes the method '__x'; a write to a method is excluded from this language profile."
+    );
+    assert!(
+        notes(&ours[0])[0].contains("(`__x: () => number`,"),
+        "{:#?}",
+        ours[0]
+    );
+    // A write through a union of methods: both rows' errors, the union's
+    // first (narrowing the receiver leaves the method's).
+    let source = format!(
+        "{CLASS}class B {{\n  m(): number {{\n    return 2;\n  }}\n}}\nexport function w(u: A | B): void {{\n  u.m = () => 3;\n}}\n"
+    );
+    assert_eq!(sites(&source), [union("u.m"), method("u.m")], "{source}");
+    // A built-in namespace's method: both rows' errors (D-949), the
+    // namespace's first; a namespace's function, no method, its alone.
+    let source = "export function w(): void {\n  console.log = (...data: unknown[]) => {};\n}\n";
+    let found: Vec<(String, String)> = seen(source, &timed(source).0)
+        .into_iter()
+        .map(|(code, at, _)| (code, at))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("STC0038".to_string(), "console.log".to_string()),
+            ("STC0078".to_string(), "console.log".to_string())
+        ],
+        "{source}"
+    );
+    let source = "export function w(): void {\n  Math.floor = (x: number) => x;\n}\n";
+    let codes: Vec<String> = seen(source, &timed(source).0)
+        .into_iter()
+        .map(|(code, _, _)| code)
+        .collect();
+    assert_eq!(codes, ["STC0038"], "{source}");
+}
+
+#[test]
+fn a_write_to_a_field_of_a_function_type_is_accepted() {
+    for body in [
+        // A class's field, a type's, an interface's, an index signature's.
+        "export function w(a: A): void {\n  a.f = () => 2;\n}\n",
+        "export function w(t: { f: () => number }): void {\n  t.f = () => 2;\n}\n",
+        "interface I {\n  f: () => number;\n}\nexport function w(i: I): void {\n  i.f = () => 2;\n}\n",
+        "export function w(r: Record<string, () => number>): void {\n  r.k = () => 2;\n  r[\"j\"] = () => 3;\n}\n",
+        // A method read, called, or its result's member written.
+        "class C {\n  p = { n: 0 };\n  m(): { n: number } {\n    return this.p;\n  }\n}\nexport function w(a: A, c: C): number {\n  const g = a.m;\n  c.m().n = 1;\n  return g() + a.m();\n}\n",
+        // A variable that holds a method, written.
+        "export function w(a: A): number {\n  let g = a.m;\n  g = () => 2;\n  return g();\n}\n",
+        // A shorthand in a destructuring writes a variable.
+        "export function w(a: A): void {\n  let m: () => number;\n  ({ m } = a);\n  void m;\n}\n",
+        // A method in a default's value is read.
+        "export function w(a: A, o: { g: () => number }): void {\n  [o.g = a.m] = [];\n}\n",
+        // A key of no literal type, through an index signature.
+        "export function w(r: Record<string, () => number>, s: string): void {\n  r[s] = () => 2;\n}\n",
+        // A key of a union naming fields and an index signature's names only.
+        "type R = { [k: string]: () => number; f: () => number };\nexport function w(r: R, k: \"f\" | \"x\"): void {\n  r[k] = () => 2;\n}\n",
+        "type R = { [i: number]: () => number; f: () => number };\nexport function w(r: R, k: \"f\" | number): void {\n  r[k] = () => 2;\n}\n",
+        "class F2 {\n  f: () => number = () => 1;\n  g: () => number = () => 2;\n}\nexport function w<K extends \"g\" | \"f\">(x: F2, k: K | \"f\"): void {\n  x[k] = () => 3;\n}\n",
+        // A key of a union naming fields only.
+        "class F {\n  f: () => number = () => 1;\n  g: () => number = () => 2;\n}\nexport function w(x: F, k: \"f\" | \"g\"): void {\n  x[k] = () => 3;\n}\n",
+    ] {
+        let source = format!("{CLASS}{body}");
+        assert_eq!(sites(&source), [], "{source}");
+    }
+}
+
+#[test]
+fn a_delete_or_a_write_the_pin_rejects_is_no_methods_write() {
+    // A `delete` of an optional method removes it: no value of another
+    // type is left in its slot (row `delete`'s to judge).
+    let source =
+        "interface J {\n  m?(): number;\n}\nexport function w(j: J): void {\n  delete j.m;\n}\n";
+    let (ours, _, pin) = timed(source);
+    assert_eq!(seen(source, &pin), [], "{source}");
+    assert!(ours.iter().all(|d| d.rule != Some(METHOD)), "{ours:#?}");
+    // A readonly method (TS2540, at the member): the pin's error alone.
+    let source =
+        format!("{CLASS}export function w(a: Readonly<A>): void {{\n  a.m = () => 2;\n}}\n");
+    let (ours, _, pin) = timed(&source);
+    assert_eq!(
+        seen(&source, &pin),
+        [("TS2540".to_string(), "m".to_string(), None)],
+        "{source}"
+    );
+    assert!(ours.iter().all(|d| d.rule != Some(METHOD)), "{ours:#?}");
+    // A value of another type, which the pin elaborates at the arrow's
+    // result, outside the target: both errors, as of a union's write.
+    let source = format!("{CLASS}export function w(a: A): void {{\n  a.m = () => \"s\";\n}}\n");
+    let (ours, _, _) = timed(&source);
+    let ours: Vec<Seen> = seen(&source, &ours)
+        .into_iter()
+        .filter(|(code, ..)| code != "TS2318")
+        .collect();
+    assert_eq!(
+        ours,
+        [
+            ("TS2322".to_string(), "\"s\"".to_string(), None),
+            method("a.m")
+        ],
+        "{source}"
+    );
+}
+
+#[test]
+fn many_method_writes_are_checked_in_linear_time() {
+    // Writes by a key of a wide union of literals naming one method each:
+    // the method is found once per receiver and key type, not per write.
+    let time = |n: usize| {
+        let mut source = String::from("export class W {\n");
+        for i in 0..500 {
+            let _ = writeln!(source, "  m{i}(): number {{\n    return {i};\n  }}");
+        }
+        source.push_str("}\ntype K = ");
+        let keys: Vec<String> = (0..500).map(|i| format!("\"m{i}\"")).collect();
+        source.push_str(&keys.join(" | "));
+        source.push_str(";\nexport function w(x: W, k: K): void {\n");
+        for _ in 0..n {
+            source.push_str("  x[k] = () => 1;\n  x.m0 = () => 2;\n");
+        }
+        source.push_str("}\n");
+        let (ours, elapsed, _) = timed(&source);
+        assert_eq!(
+            ours.iter().filter(|d| d.rule == Some(METHOD)).count(),
+            2 * n,
+            "{:#?}",
+            ours.first()
+        );
+        elapsed
+    };
+    let small = time(250);
+    let large = time(1_000);
+    assert!(
+        large < small * 8 + Duration::from_millis(500),
+        "{small:?} {large:?}"
     );
 }

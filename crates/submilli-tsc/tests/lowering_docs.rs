@@ -30,6 +30,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes a method at each of `writes`
+/// (row `method-slot-write`'s error, STC0078, O-192, PRF-024, D-949) and
+/// must lower with no other diagnostic, as without it (D-235).
+fn lowered_writing_methods(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_methods(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The doc upstream's parser gives the comment `comment`, the `nth`
 /// (from 0) of its occurrences in `source`.
 fn nth_doc(source: &str, comment: &str, nth: usize) -> DocComment {
@@ -459,7 +468,7 @@ fn a_class_and_its_members_lower_with_their_docs() {
 #[test]
 fn a_static_method_a_write_names_keeps_its_doc_on_its_function() {
     let source = "class C {\n  /** The method. */\n  static m(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  C.m = (): number => 2;\n  return C.m();\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_writing_methods(source, &["C.m"]);
     assert_eq!(
         function_doc(&typed_ast, "C.m"),
         Some(doc(source, "/** The method. */"))

@@ -129,7 +129,9 @@ function main(): number {
   check(opt(new F()) === 2, 3);
   check(opt({}) === 9, 4);
   check(opt({ m: () => 4 }) === 4, 5);
-  b.m = () => 7;
+  // ((PRF-024, D-949) method-slot-write: an assignment of the method is
+  // rejected; `Object.assign` writes the instance's own property alike.)
+  Object.assign(b, { m: () => 7 });
   check(opt(b) === 7, 6);
   check(asserted(new A()) === 1, 7);
   check(asserted(new F()) === 2, 8);

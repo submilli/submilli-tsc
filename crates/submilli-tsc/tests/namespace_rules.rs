@@ -23,10 +23,22 @@ const FILE: FileId = FileId(4);
 const F: &str = "function f(x: number): number {\n  return x;\n}\n";
 
 /// Each diagnostic of `source`: the text it is at, its message and its
-/// help.
+/// help; but row `method-slot-write`'s errors, which a write of a
+/// namespace's method (`console.log`) gets beside this rule's (O-192,
+/// PRF-024, D-949; tested in `tests/member_rules.rs`), each asserted at
+/// the span of another diagnostic, the namespace's.
 fn found(source: &str) -> Vec<(String, String, Vec<String>)> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    located(source, &diagnostics)
+    let (methods, others): (Vec<Diagnostic>, Vec<Diagnostic>) = diagnostics
+        .into_iter()
+        .partition(|diagnostic| diagnostic.message.ends_with(common::METHOD_WRITE));
+    for method in &methods {
+        assert!(
+            others.iter().any(|other| other.span == method.span),
+            "{source}\n{method:#?}"
+        );
+    }
+    located(source, &others)
 }
 
 fn located(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String, Vec<String>)> {

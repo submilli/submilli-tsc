@@ -429,12 +429,17 @@ fn a_write_by_a_key_that_may_name_a_member_chooses_the_write_by_the_keys_name() 
 fn a_write_by_a_key_that_names_a_method_is_written_by_its_name() {
     // A method of the script's interface is written by name since INT-039
     // (D-246 refused it until then), as `=` of it is; one of the global
-    // scope's too, as `=` writes it.
+    // scope's too, as `=` writes it. (Row `method-slot-write`'s error since
+    // PRF-024, O-192: the key's `"m"` names the method, its `0` the
+    // array's index signature; beside it the program lowers as without it.)
     assert_eq!(
         messages(
             "interface I { m(): unknown }\nfunction w(x: unknown[] & I, k: \"m\" | 0, f: () => unknown): void { x[k] = f; }"
         ),
-        Vec::<String>::new()
+        [format!(
+            "'x[k]' writes the method 'm'; {}",
+            common::METHOD_WRITE
+        )]
     );
     // A key's name the receiver has no property of: the checker's error
     // (TS7015), which a suppression directive does not hide (row

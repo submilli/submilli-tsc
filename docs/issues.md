@@ -2177,6 +2177,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   `array-method-write` (§12); parity script
   `tests/lowering/236_array_method_write.ts`, in the ledger with the
   rejection.
+- Unreached since PRF-024 (O-192, D-949): the write of a method is row
+  `method-slot-write`'s error in `submilli` mode, as the engine's rule
+  rejects it, so no accepted program meets the defect. Script 236 replaces
+  the method through `Object.assign` since, which the back end throws at
+  (SUB-2391's form, I-161), and is in the ledger under SUB-2391.
 - A `Uint8Array`'s method written (`u.toString = f`) gives the same
   module that does not load (INT-030's review, round 6).
 
@@ -2322,7 +2327,10 @@ fixes an entry removes it in the same change. IDs are never reused.
   value` (the read alone runs, `1,2`). The same defect and fix as above
   (SUB-2357). Records: the row above; parity script
   `tests/lowering/485_written_method_of_a_built_in_at_the_script_interface.ts`,
-  in the ledger.
+  in the ledger. Since PRF-024 (row `method-slot-write`, O-192, D-949)
+  a method's write is rejected, so the script's interfaces declare fields
+  of function types (`join: (separator?: string) => string`), which hold
+  the built-ins' methods; the write and the failure are the same.
 
 ## I-165 — Members of an intersection with a built-in part, and keys that are names, refused for INT-031
 
@@ -6408,7 +6416,10 @@ INT-030.
 - Program (found by INT-070's rust review, round 2, 2026-11-26): `class E
   extends Error { toString = (): string => "own"; s(): string { return
   super.toString(); } } function main(): string { return new E("x").s();
-  }`; also a write, `e.toString = () => "own"` before `e.s()`.
+  }`; also a write, `e.toString = () => "own"` before `e.s()`, which row
+  `method-slot-write` rejects since PRF-024 (O-192, D-949; the script
+  writes it through `Object.assign` since, which the back end runs alike,
+  `own|own|own`).
 - JavaScript: `Error: x` (`Error.prototype.toString` on the instance).
 - The back end (`a9c910fb`): `own`.
 - Our tree: `SuperMethodCall { owner: submilli:prelude#Error, name:
@@ -15449,6 +15460,25 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `an_overload_a_member_or_container_row_rejects_is_rejected`.
 - Owner: PRF-024. The operator approved the row as O-193 on 2026-12-20
   (D-948): the hook-free failures are rejected too.
+- Fixed (PRF-024, D-950): a hook-free failure of a generic pair at the
+  site is the pin's TS2394 naming row `overload-type-parameter-erasure`,
+  its chain the relation's own elaboration. Tests:
+  `an_overload_whose_constraint_the_implementation_does_not_take_is_rejected`
+  and its neighbours (`tests/strict_check_sites.rs`). The return types,
+  related either way, are I-830's.
+- PRF-024's review (rounds 1 and 2, D-952): the base signature took
+  `K extends keyof T` at `never` and proved only a covariant position
+  (`f<T extends string>(cb: (v: T) => void)` over `f(cb: (v: string) =>
+  void) { cb("a"); }`, `f<T extends number>(x: T[])` over `f(x:
+  number[]) { x.push(2); }` were accepted). Fixed: the site relates the
+  overload with its type parameters kept (its canonical signature), from
+  a generic implementation at its inferred instance or else its base
+  signature. Tests:
+  `an_overload_whose_type_parameter_a_body_can_misuse_in_any_position_is_rejected`,
+  `an_overload_whose_implementation_takes_its_constraint_is_accepted`
+  (outer type parameters, `f(x: string, y: number)` over `f<T extends
+  string | number>(x: T, y: T)`),
+  `an_overload_of_a_circular_constraint_keeps_the_pins_errors_alone`.
 
 ## I-824 — A write to a method member breaks a view of wider methods
 
@@ -15468,6 +15498,42 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   method member, or relate methods invariantly where writable.
 - Owner: PRF-024. The operator approved the row's first form as O-192
   on 2026-12-20 (D-948): a write to a method member is rejected.
+- Fixed (PRF-024, D-949): STC0078 at each write target naming a method
+  (`member_rules`); both programs rejected at `b.m` and `m.entries`
+  (`the_recorded_method_writes_are_rejected`, `tests/member_rules.rs`).
+  The forms the first form leaves (a call's write, a key of no literal
+  type) are I-829's.
+
+## I-829 — A method written by a call or a generic key escapes row `method-slot-write`
+
+- Program (PRF-024, 2026-12-20): `class A { m(): number { return 1; } }
+  const a = new A(); const b: { m(): number | string } = a;
+  Object.assign(b, { m: () => "s" }); export const n: number = a.m();`;
+  and `function set<T, K extends keyof T>(o: T, k: K, v: T[K]): void {
+  o[k] = v; } set(b, "m", () => "s");`.
+- TypeScript: accepts both; `n` holds `"s"`.
+- Ours (`submilli`): accepted: STC0078 (O-192, its first form) is at a
+  write target that names a method; `Object.assign` writes by a call, and
+  the setter's `o[k]` names no member (`K` of a generic `T`).
+- Fix: `Proposed` row `method-write-by-call` (`docs/divergences.md`, the
+  operator's to decide): STC0078 at an `Object.assign` whose target's type
+  has a method a source's property names; a generic setter reaches only by
+  a rule at its calls.
+- Owner: PRF-010 (profile closure), once the operator decides the row.
+
+## I-830 — An overload's return type is related to its implementation's either way
+
+- Program (PRF-024, 2026-12-20): `function f(): string; function f():
+  string | number { return 1; } export const s: string = f();`.
+- TypeScript: accepts it (`isImplementationCompatibleWithOverload`
+  relates the return types either way); `s` holds `1`.
+- Ours (`submilli`): accepted: the strict check's overload site keeps the
+  pin's answer for return types (D-936, D-950).
+- Fix: `Proposed` row `overload-return-either-way`, recommended against:
+  a strict return check rejects the common implementation that returns
+  the union of its overloads' results, which no static check tells from a
+  wrong one.
+- Owner: PRF-010 (profile closure), once the operator decides the row.
 
 ## I-825 — An aliased run does not hold the fresh literal a function returns at its site alone
 

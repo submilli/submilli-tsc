@@ -284,7 +284,10 @@ fn a_member_of_a_union_of_classes_is_written_by_its_class() {
     let source = format!(
         "{TWO_CLASSES}function f(u: A | B): void {{\n  u.m = (n: number): number => n;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
     );
-    let typed_ast = lowered_writing(&source, &["u.m"]);
+    // (And row `method-slot-write`'s error, O-192, PRF-024.)
+    let (typed_ast, others) =
+        common::typecheck_writing_methods_through_unions(&source, FILE, &["u.m"], &["u.m"]);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
     let written = stmts(&typed_ast)
         .into_iter()
         .filter(|s| matches!(s, TypedStmtKind::AssignField { name, .. } if name.name == "m"))
@@ -292,10 +295,10 @@ fn a_member_of_a_union_of_classes_is_written_by_its_class() {
     assert!(written >= 1, "{source}");
     // A field of one class beside another's method, written: each class's
     // own write, told apart by `instanceof` (CD-022 (2) for the method's).
-    let typed_ast = lowered_writing(
-        "class A {\n  x: () => number = () => 1;\n}\nclass B {\n  x(): number {\n    return 2;\n  }\n}\nfunction f(u: A | B): void {\n  u.x = () => 5;\n}\nfunction main(): number { return 0; }",
-        &["u.x"],
-    );
+    let source = "class A {\n  x: () => number = () => 1;\n}\nclass B {\n  x(): number {\n    return 2;\n  }\n}\nfunction f(u: A | B): void {\n  u.x = () => 5;\n}\nfunction main(): number { return 0; }";
+    let (typed_ast, others) =
+        common::typecheck_writing_methods_through_unions(source, FILE, &["u.x"], &["u.x"]);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
     assert_eq!(tested(&typed_ast).len(), 1);
     let viewed = stmts(&typed_ast)
         .into_iter()

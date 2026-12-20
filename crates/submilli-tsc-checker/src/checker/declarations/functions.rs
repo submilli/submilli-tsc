@@ -470,6 +470,11 @@ impl<'a> Checker<'a> {
                 // their relation, its error the pin's TS2394 naming the row
                 // (`profile::overloads`); Go:
                 // checker/checker.go:checkFunctionOrConstructorSymbol.
+                // SUBMILLI INTERVENTION (O-193): that check relates a
+                // generic overload at its constraints, where the pin's erasure
+                // takes each type parameter as `any`, and a failure no hook
+                // explains is row `overload-type-parameter-erasure`'s TS2394
+                // (D-950); Go: checker/checker.go:checkFunctionOrConstructorSymbol.
                 if compatible {
                     self.strict_check_overloads(body_declaration, body_signature, &signatures);
                 }

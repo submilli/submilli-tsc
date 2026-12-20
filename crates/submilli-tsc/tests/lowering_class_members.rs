@@ -33,6 +33,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes a method at each of `writes`
+/// (row `method-slot-write`'s error, STC0078, O-192, PRF-024, D-949) and
+/// must lower with no other diagnostic, as without it (D-235).
+fn lowered_writing_methods(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_methods(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The typed AST of `source`, which writes through a union at each of
 /// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
 /// and must lower with no other diagnostic (D-235).
@@ -230,8 +239,9 @@ fn a_static_method_read_as_a_value_is_its_function() {
 
 #[test]
 fn an_optional_method_is_called_and_a_bodyless_one_is_a_field_no_initializer_sets() {
-    let typed_ast = lowered(
+    let typed_ast = lowered_writing_methods(
         "class S {\n  area?(): number {\n    return 4;\n  }\n  hook?(): string;\n  name: string = \"s\";\n}\nfunction main(): number {\n  const s = new S();\n  s.hook = (): string => \"h\";\n  return (s.area?.() ?? 0) + (s.area!() ?? 0) + (s.hook?.() ?? \"\").length;\n}\n",
+        &["s.hook"],
     );
     let s = class(&typed_ast, "S");
     let hook = s.fields.iter().find(|f| f.name.name == "hook").unwrap();
@@ -429,49 +439,59 @@ fn super_written_of_a_field_is_the_pins_error_and_super_in_a_loops_head_runs() {
 /// member its class does not declare, lowers since INT-065:
 /// `lowering_class_dispatch.rs`; `super`'s accessor, an own property over
 /// the prototype's member and an abstract property since INT-070:
-/// `lowering_class_overrides.rs`.)
-const REFUSED: [(&str, &str, &str); 7] = [
+/// `lowering_class_overrides.rs`.) And the writes of a method among them
+/// (row `method-slot-write`'s errors, O-192, PRF-024).
+const REFUSED: [(&str, &str, &str, &[&str]); 7] = [
     (
         "class C {\n  m?(): void;\n  m?(): void {}\n}\nfunction main(): number { return 0; }",
         "m?(): void;",
         "the overloads of `m` of the class `C`",
+        &[],
     ),
     (
         "class C {\n  static set w(v: number) {}\n}\nfunction main(): number {\n  const r = C.w;\n  return 0;\n}",
         "C.w",
         "the static accessor `C.w` of no getter, read",
+        &[],
     ),
     (
         "class C {\n  static {\n    const k = this;\n  }\n}\nfunction main(): number { return 0; }",
         "this",
         "the class `C` read as a value",
+        &[],
     ),
     (
         "class P {\n  x: number = 1;\n  m(): number {\n    return 2;\n  }\n}\nfunction f(p: P, k: \"x\" | \"m\"): unknown {\n  return p[k];\n}\nfunction main(): number { return 0; }",
         "p[k]",
         "the method `m` of the class `P` read as a value",
+        &[],
     ),
     (
         "class B {\n  static s: number = 1;\n  static m(): number {\n    return this.s;\n  }\n}\nclass D extends B {\n  static s: number = 2;\n}\nfunction main(): number {\n  B.m = (): number => 7;\n  return D.m();\n}",
         "this",
         "`this` in a static member of the class `B`",
+        &["B.m"],
     ),
     (
         "class A {\n  set w(v: number) {}\n}\nclass B extends A {\n  f(): number {\n    return super.w;\n  }\n}\nfunction main(): number { return 0; }",
         "super.w",
         "the accessor `super.w` of no getter, read",
+        &[],
     ),
     (
         "class A {\n  n = 1;\n}\nclass B extends A {\n  f(): string {\n    return super.toJson();\n  }\n}\nfunction main(): number { return 0; }",
         "super.toJson",
         "the call of `super.toJson`, a method no class of the chain declares",
+        &[],
     ),
 ];
 
 #[test]
 fn what_waits_for_its_owner_is_refused() {
-    for (source, at, construct) in REFUSED {
-        let found = located(source);
+    for (source, at, construct, writes) in REFUSED {
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        let diagnostics = common::without_method_writes(source, diagnostics, writes);
+        let found = at_texts(source, &diagnostics);
         assert_eq!(
             found,
             [(at.to_string(), not_lowered(construct))],

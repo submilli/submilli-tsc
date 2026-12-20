@@ -5,5 +5,9 @@
 function custom(): string { return "custom"; }
 // (PRF-021, D-935) union-member-write: the write is made on each member,
 // narrowed by `typeof`.
-function w(x: string | { a: number }): number { if (typeof x === "string") x.toString = custom; else x.toString = custom; return 0; }
+// (PRF-024, D-949) method-slot-write: an assignment of the primitive's
+// method is rejected since; a view of it as a field of a function type
+// (row `primitive-object-view`, D-234) is written instead, which
+// JavaScript refuses alike.
+function w(x: string | { a: number }): number { if (typeof x === "string") { const v: { toString: () => string } = x; v.toString = custom; } else Object.assign(x, { toString: custom }); return 0; }
 function main(): number { return w("abc"); }

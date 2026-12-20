@@ -36,11 +36,11 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
-/// The typed AST of `source`, which writes through a union at each of
-/// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
-/// and must lower with no other diagnostic (D-235).
-fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
-    let (typed_ast, others) = common::typecheck_writing_through_unions(source, FILE, writes);
+/// The typed AST of `source`, which writes a method at each of `writes`
+/// (row `method-slot-write`'s error, STC0078, O-192, PRF-024, D-949) and
+/// must lower with no other diagnostic, as without it (D-235).
+fn lowered_writing_methods(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_methods(source, FILE, writes);
     assert!(others.is_empty(), "{source}\n{others:#?}");
     typed_ast
 }
@@ -359,8 +359,11 @@ fn a_generic_method_at_a_type_of_several_call_signatures_is_the_rules_error() {
 
 #[test]
 fn a_method_of_the_script_interface_is_written_by_name() {
-    let typed_ast = lowered(
+    // (Each write is row `method-slot-write`'s error, O-192, PRF-024,
+    // beside which the program lowers as without it.)
+    let typed_ast = lowered_writing_methods(
         "interface I {\n  m(): number;\n  n(): number;\n}\nfunction main(): number {\n  const o: I = { m() { return 1; }, n() { return 2; } };\n  o.m = () => 3;\n  o[\"n\"] = (): number => 4;\n  const k: \"m\" | \"n\" = o.m() > 1 ? \"n\" : \"m\";\n  o[k] = () => 5;\n  const g = (o.m = () => 6);\n  return o.m() + o.n() + g();\n}\n",
+        &["o.m", "o[\"n\"]", "o[k]", "o.m"],
     );
     let written: Vec<String> = (0..typed_ast.stmts_len())
         .filter_map(|index| {
@@ -382,10 +385,17 @@ fn a_method_of_the_script_interface_is_written_by_name() {
     // A method of a union of two interfaces is written by name as any
     // property of a union's objects is (D-248); its call reads it by name
     // off whatever object the value is (I-441's rule, INT-087). (The write
-    // is row `union-member-write`'s error, PRF-021, D-935.)
+    // is row `union-member-write`'s error, PRF-021, D-935, and row
+    // `method-slot-write`'s, O-192, PRF-024.)
     let union = "interface I {\n  m(): number;\n  i: number;\n}\ninterface J {\n  m(): number;\n  j: number;\n}\nfunction pick(b: boolean): I | J {\n  return b ? { i: 1, m() { return 1; } } : { j: 2, m() { return 2; } };\n}\nfunction main(): number {\n  const v = pick(true);\n  v.m = () => 9;\n  return 0;\n}\n";
-    lowered_writing(union, &["v.m"]);
-    lowered_writing(&union.replace("return 0;", "return v.m();"), &["v.m"]);
+    for source in [
+        union.to_string(),
+        union.replace("return 0;", "return v.m();"),
+    ] {
+        let (_, others) =
+            common::typecheck_writing_methods_through_unions(&source, FILE, &["v.m"], &["v.m"]);
+        assert!(others.is_empty(), "{source}\n{others:#?}");
+    }
 }
 
 #[test]

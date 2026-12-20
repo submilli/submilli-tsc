@@ -4,6 +4,9 @@
 // value its own property, which the interface's call then calls, as
 // JavaScript writes and calls it. (The back end throws at the write:
 // SUB-2357, row `built-in-expando-property`, I-161; in the ledger.)
+// (PRF-024, D-949) method-slot-write: a write of a method is rejected
+// since, so the interfaces declare fields of function types of the
+// built-ins' methods' types (the row's repair), which hold the methods.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -14,10 +17,10 @@ function check(ok: boolean, id: number): void {
   }
 }
 interface Joins {
-  join(sep: string): string;
+  join: (separator?: string) => string;
 }
 interface Sized {
-  has(k: string): boolean;
+  has: (key: string) => boolean;
 }
 function main(): number {
   const l: Joins = [1, 2];

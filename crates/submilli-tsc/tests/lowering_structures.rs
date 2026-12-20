@@ -43,6 +43,24 @@ fn union_write(target: &str, ty: &str) -> String {
     )
 }
 
+/// Row `method-slot-write`'s error (STC0078, O-192, PRF-024, D-949) at the
+/// write `target` of the method `name`.
+fn method_write(target: &str, name: &str) -> String {
+    format!(
+        "'{target}' writes the method '{name}'; {}",
+        common::METHOD_WRITE
+    )
+}
+
+/// The typed AST of `source`, which writes a method at each of `writes`
+/// (row `method-slot-write`'s error, STC0078, O-192, PRF-024, D-949) and
+/// must lower with no other diagnostic, as without it (D-235).
+fn lowered_writing_methods(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_methods(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The message's end of row `generic-limits`' error at a tuple's key that
 /// is no numeric literal (STC0077, PRF-021, D-935).
 const TUPLE_KEY: &str = "this language profile reads a tuple's element only by a numeric literal.";
@@ -1066,10 +1084,13 @@ fn a_key_of_a_string_literal_type_that_names_a_number_reads_that_element() {
 #[test]
 fn a_write_of_a_member_every_value_has_is_the_objects_own_property() {
     // `o.toString = f` writes `o`'s own `toString`, as JavaScript does
-    // (INT-030; review round 2 of INT-019 left it).
-    let typed_ast = lowered(
+    // (INT-030; review round 2 of INT-019 left it). (The write is row
+    // `method-slot-write`'s error, O-192, PRF-024, beside which the program
+    // lowers as without it.)
+    let typed_ast = lowered_writing_methods(
         "function f(): string { return \"x\"; }\n\
          function main(): number { const o: { a: number } = { a: 1 }; o.toString = f; return o.a; }",
+        &["o.toString"],
     );
     let written: Vec<&str> = statements(&typed_ast)
         .into_iter()
@@ -1370,13 +1391,13 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
 #[test]
 fn what_int_030_left_of_members_is_lowered_by_its_owner() {
     // A write of the script's interface's method, INT-030's refusal for
-    // INT-039 (D-246), is written by name since (`tests/lowering_methods.rs`).
-    // (A field's function of an optional or a rest parameter binds its
+    // INT-039 (D-246), is written by name since (`tests/lowering_methods.rs`),
+    // and is row `method-slot-write`'s error since PRF-024 (O-192). (A field's function of an optional or a rest parameter binds its
     // arguments since INT-037, `tests/lowering_parameters.rs`.)
     let source = "interface I { m(): number }\n\
              function one(): number { return 1; }\n\
              function main(): number { const i: I = { m: one }; i.m = one; return 0; }";
-    assert_eq!(messages(source), Vec::<String>::new(), "{source}");
+    assert_eq!(messages(source), [method_write("i.m", "m")], "{source}");
     // A property the checker resolved none of is the pin's TS2339, which
     // a suppression directive does not hide (row `suppression-directives`):
     // the error covers the write, and the directive gets its warning.
@@ -2041,7 +2062,8 @@ fn a_member_every_value_has_is_written_by_name_on_a_union_that_holds_a_primitive
     // As on a value of `{}` (INT-030, review round 11): `toString` is
     // `Object`'s, which every value has; a primitive's write throws in
     // strict mode, as JavaScript's does. (Each write is row
-    // `union-member-write`'s error, PRF-021, D-935.)
+    // `union-member-write`'s error, PRF-021, D-935, and row
+    // `method-slot-write`'s, O-192, PRF-024.)
     for (source, target) in [
         (
             "function custom(): string { return \"c\"; }\nfunction w(x: string | { a: number }): number { x.toString = custom; return 0; }\nfunction main(): number { return 0; }",
@@ -2054,7 +2076,10 @@ fn a_member_every_value_has_is_written_by_name_on_a_union_that_holds_a_primitive
     ] {
         assert_eq!(
             messages(source),
-            [union_write(target, "string | { a: number; }")],
+            [
+                union_write(target, "string | { a: number; }"),
+                method_write(target, "toString")
+            ],
             "{source}"
         );
     }
@@ -2081,35 +2106,47 @@ fn a_resolved_member_is_written_by_name_on_any_receiver() {
     // too, in either order of a union (INT-039; D-246 refused it until
     // then). (The brand's write is row `branded-primitive-object-view`'s
     // error, STC0076, and each union's row `union-member-write`'s, STC0075;
-    // PRF-021, D-935.)
+    // PRF-021, D-935; each write of a method, every one here, row
+    // `method-slot-write`'s, STC0078, after them; O-192, PRF-024.)
     let brand_write = "'s.toString' writes a member of a value of the branded type 'string & { __brand: \"id\"; }', whose values are primitives with no such member; a write through a brand is excluded from this language profile.";
     for (source, expected) in [
         (
             "function c(): string { return \"c\"; }\nfunction w(s: string): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
-            vec![],
+            vec![method_write("s.toString", "toString")],
         ),
         (
             "function c(): string { return \"c\"; }\nfunction w(s: string & { __brand: \"id\" }): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
-            vec![brand_write.to_string()],
+            vec![
+                brand_write.to_string(),
+                method_write("s.toString", "toString"),
+            ],
         ),
         (
             "function c(): string { return \"c\"; }\nfunction w<T extends string>(s: T): number { s.toString = c; return 0; }\nfunction main(): number { return 0; }",
-            vec![],
+            vec![method_write("s.toString", "toString")],
         ),
         (
             "function c(): string { return \"c\"; }\nfunction w(x: number | { toFixed(): string }): number { x.toFixed = c; x[\"toFixed\"] = c; return 0; }\nfunction main(): number { return 0; }",
             vec![
                 union_write("x.toFixed", "number | { toFixed(): string; }"),
+                method_write("x.toFixed", "toFixed"),
                 union_write("x[\"toFixed\"]", "number | { toFixed(): string; }"),
+                method_write("x[\"toFixed\"]", "toFixed"),
             ],
         ),
         (
             "interface I { toString(): string; v: number }\nfunction c(): string { return \"c\"; }\nfunction w(x: I | string): number { x.toString = c; return 0; }\nfunction main(): number { return 0; }",
-            vec![union_write("x.toString", "string | I")],
+            vec![
+                union_write("x.toString", "string | I"),
+                method_write("x.toString", "toString"),
+            ],
         ),
         (
             "interface I { toString(): string; v: number }\nfunction c(): string { return \"c\"; }\nfunction w(x: string | I): number { x.toString = c; return 0; }\nfunction main(): number { return 0; }",
-            vec![union_write("x.toString", "string | I")],
+            vec![
+                union_write("x.toString", "string | I"),
+                method_write("x.toString", "toString"),
+            ],
         ),
     ] {
         assert_eq!(messages(source), expected, "{source}");

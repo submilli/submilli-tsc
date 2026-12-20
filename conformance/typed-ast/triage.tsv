@@ -108,6 +108,7 @@ extra	*	The * '*' declares * where '*', which it overrides, declares *; this lan
 #
 # PRF-021 (D-935): the writes and limits rules after the check.
 extra	*	'*' writes a member of a value of *; a write through a union is excluded from this language profile.			row union-member-write a write through a receiver of a union type (O-25, STC0075)
+extra	*	'*' writes the method '*'; a write to a method is excluded from this language profile.			row method-slot-write a write that replaces a method (O-192, STC0078)
 extra	*	The type argument 'never' is excluded from this language profile.			row generic-limits a type argument of the type `never` (O-34, STC0077)
 extra	*	'typeof *' names the parameter '*' inside its own signature; this is excluded from this language profile.			row generic-limits a type query of a parameter inside its own signature (O-34, STC0077)
 extra	*	'typeof *' names '*' inside its own type; this is excluded from this language profile.			row generic-limits a type query of a binding inside its own type (O-34, STC0077)

@@ -20,11 +20,11 @@
 //! callback with more arguments than it declares.
 //!
 //! Where the pin finds every overload compatible, the strict check relates
-//! each overload's base signature again (its type parameters at their
-//! constraints, `getBaseSignature`), from the implementation's (a generic
-//! one at the instance the overload's infers,
-//! [`Checker::implementation_at`]), by the strict assignability's
-//! signature comparison
+//! each overload again with its type parameters kept (its canonical
+//! signature, as the pin's `compareSignaturesRelated` relates a generic
+//! target), from the implementation's (a generic one at the instance the
+//! overload's infers, [`Checker::implementation_at`], or else at its base
+//! signature), by the strict assignability's signature comparison
 //! ([`Checker::strict_check_overloads`]); the first a hook rejects gets the
 //! pin's TS2394 naming the hook's row, with the hook's reason and the
 //! pin's note at the implementation. The return types keep the pin's
@@ -32,8 +32,10 @@
 //! way false does not decide. The pin's erasure takes a type parameter as
 //! `any`, which every hook passes: `f<T extends number[]>(x: T): void;
 //! f(x: (number | string)[]): void { x.push("s"); }` would let the body
-//! push a string into the caller's `number[]`; at its constraint the
-//! overload's parameter is what a call can pass. A generic implementation
+//! push a string into the caller's `number[]`; a type parameter kept is
+//! every value a call can pass, in every position (a callback's `(v: T)
+//! => void` takes no `string` a body passes it, a `T[]` no `number` it
+//! pushes; D-952). A generic implementation
 //! is taken at the type arguments the overload's parameters infer for it,
 //! as the pin's `compareSignaturesRelated` instantiates a generic source
 //! (`instantiateSignatureInContextOf`): its body is parametric in them
@@ -42,10 +44,26 @@
 //! rejects at its constraint is the constraint, as at a call (D-907):
 //! `f<U extends unknown[]>(x: U)` under `f(x: number[])` pushes a string
 //! into the caller's array.
+//!
+//! A failure no hook explains is row `overload-type-parameter-erasure`'s
+//! (the operator's O-193, D-948; PRF-024, D-950, D-952): the pin's own
+//! relation of the generic signatures, which its erasure skips, so a function's parameter at a
+//! wider constraint (`h<T extends string | number>(x: T): void; h(x:
+//! string): void { … }`, whose `h(1)` runs a body that reads a string) gets
+//! the pin's TS2394 too, its chain the relation's own elaboration (`Types
+//! of parameters 'x' and 'x' are incompatible.`). Only a generic pair can
+//! fail so: of no type parameters, the strict relation of the pin's
+//! signatures is the pin's, which held; of a circular constraint, which
+//! the pin reports (TS2313), the pin's answer is kept.
 
 use super::relations::{DeferredSite, Outcome, RunOf, Undecided};
 use super::{SignatureHooks, Strictness};
+use crate::diagnostics::Message;
 use crate::prelude::*;
+use smallvec::SmallVec;
+
+/// Row `overload-type-parameter-erasure` (O-193).
+const OVERLOAD_TYPE_PARAMETER_ERASURE: &str = "overload-type-parameter-erasure";
 
 impl Checker<'_> {
     /// I-793: in `submilli` mode, the strict check of the overloads
@@ -71,11 +89,13 @@ impl Checker<'_> {
     }
 
     /// The strict check of [`Checker::strict_check_overloads`]: the first
-    /// overload a hook rejects gets the pin's TS2394 (its diagnostic of
-    /// `checkFunctionOrConstructorSymbol`, copied over the strict check so
-    /// that the pin's function stays the pin's) naming the hook's row, and
-    /// no other is checked, as the pin reports one; nothing is reported
-    /// where a hook is undecided.
+    /// overload the strict relation rejects gets the pin's TS2394 (its
+    /// diagnostic of `checkFunctionOrConstructorSymbol`, copied over the
+    /// strict check so that the pin's function stays the pin's) naming the
+    /// hook's row, with the hook's reason, or, where no hook explains the
+    /// failure of a generic pair, row O-193's, with the relation's own
+    /// elaboration; no other is checked, as the pin reports one; nothing is
+    /// reported where a hook is undecided.
     pub(super) fn strict_check_overloads_at(
         &mut self,
         body: Node,
@@ -86,12 +106,15 @@ impl Checker<'_> {
             return Outcome::Undecided;
         }
         for &overload in overloads {
-            let base_overload = self.get_base_signature(overload);
-            let Ok(source) = self.implementation_at(implementation, base_overload) else {
+            if self.has_circular_type_parameter(overload) {
+                continue;
+            }
+            let target = self.get_canonical_signature(overload);
+            let Ok(source) = self.implementation_at(implementation, target) else {
                 return Outcome::Undecided;
             };
             let run = self.run_strict_by(RunOf::Plain, |c| {
-                c.strict_signature_assignable(source, base_overload)
+                c.strict_signature_assignable(source, target)
             });
             if run.related {
                 continue;
@@ -99,13 +122,28 @@ impl Checker<'_> {
             if run.undecided {
                 return Outcome::Undecided;
             }
-            // (A failure no hook explains is not reported.)
-            let Some(fired) = run.fired else {
-                continue;
-            };
+            match self.implementation_at_base_relates(implementation, target) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(Undecided) => return Outcome::Undecided,
+            }
             let error_node = self.sig(overload).declaration;
+            let (row, reason) = match run.fired {
+                Some(fired) => (fired.row, Some(Rc::new(self.fired_reason(&fired)))),
+                // (A defence: of no type parameters, the relation is the
+                // pin's, which held.)
+                None if self.sig(overload).type_parameters.is_empty()
+                    && self.sig(implementation).type_parameters.is_empty() =>
+                {
+                    continue;
+                }
+                None => (
+                    OVERLOAD_TYPE_PARAMETER_ERASURE,
+                    self.strict_signature_elaboration(source, target, error_node),
+                ),
+            };
             let chain = ErrorChain {
-                next: Some(Rc::new(self.fired_reason(&fired))),
+                next: reason,
                 message: diag::This_overload_signature_is_not_compatible_with_its_implementation_signature,
                 args: args![],
             };
@@ -121,15 +159,55 @@ impl Checker<'_> {
                 error_node,
                 &[related],
             ) {
-                self.report_strict(vec![diagnostic], fired.row, None);
+                self.report_strict(vec![diagnostic], row, None);
             }
             return Outcome::Reported;
         }
         Outcome::Held
     }
 
-    /// The implementation `implementation` as the overload `overload` (a
-    /// base signature) calls it: a generic one at the type arguments the
+    /// Whether a type parameter of `overload` has a circular constraint
+    /// (`T extends U, U extends T`), which the pin reports (TS2313): the
+    /// site keeps the pin's answer there, no relation of a constraint it
+    /// cannot resolve adding a second error.
+    fn has_circular_type_parameter(&mut self, overload: SignatureId) -> bool {
+        let type_parameters: SmallVec<[TypeId; 8]> =
+            self.sig(overload).type_parameters.iter().copied().collect();
+        type_parameters
+            .into_iter()
+            .any(|type_parameter| !self.has_non_circular_base_constraint(type_parameter))
+    }
+
+    /// Whether a generic implementation at its base signature
+    /// (`getBaseSignature`: each type parameter at its constraint, an
+    /// instance its body is checked for) takes the overload `overload`'s
+    /// parameters by the strict relation, where its instance the overload
+    /// infers does not: `f(x: string, y: number)` over `f<T extends string
+    /// | number>(x: T, y: T)` infers `T` as `string`, though the
+    /// implementation at `string | number` takes every call (behavior and
+    /// rust review round 2). A hook's failure there is no relation, an
+    /// undecided hook `Undecided`; of no type parameters, `false` (the
+    /// implementation is its own base).
+    fn implementation_at_base_relates(
+        &mut self,
+        implementation: SignatureId,
+        overload: SignatureId,
+    ) -> Result<bool, Undecided> {
+        if self.sig(implementation).type_parameters.is_empty() {
+            return Ok(false);
+        }
+        let source = self.get_base_signature(implementation);
+        let run = self.run_strict_by(RunOf::Plain, |c| {
+            c.strict_signature_assignable(source, overload)
+        });
+        if run.undecided {
+            return Err(Undecided);
+        }
+        Ok(run.related)
+    }
+
+    /// The implementation `implementation` as the overload `overload` (its
+    /// canonical signature, its type parameters kept) calls it: a generic one at the type arguments the
     /// overload's parameters (and result) infer for it
     /// (`instantiateSignatureInContextOf`, as the pin's
     /// `compareSignaturesRelated` instantiates a generic source), each that
@@ -166,23 +244,55 @@ impl Checker<'_> {
     /// the relater gave up on (its complexity) holds, as no hook explains
     /// it.
     fn strict_signature_assignable(&mut self, source: SignatureId, target: SignatureId) -> bool {
+        self.strict_signature_related(source, target, None).0
+    }
+
+    /// The elaboration of the failed relation of
+    /// [`Checker::strict_signature_assignable`] from `source` to `target`,
+    /// reported at `error_node`: the chain the relater reports (`Types of
+    /// parameters 'x' and 'x' are incompatible.`, and its parts), in a run
+    /// of the strict check of its own; none where it reports nothing.
+    fn strict_signature_elaboration(
+        &mut self,
+        source: SignatureId,
+        target: SignatureId,
+        error_node: Node,
+    ) -> Option<Rc<ErrorChain>> {
+        let mut chain = None;
+        self.run_strict_by(RunOf::Plain, |c| {
+            let (related, reported) = c.strict_signature_related(source, target, Some(error_node));
+            chain = reported;
+            related
+        });
+        chain
+    }
+
+    /// [`Checker::strict_signature_assignable`], reported at `error_node`
+    /// where it is some: whether `source` is assignable to `target`, and
+    /// the chain of errors the relation reported.
+    fn strict_signature_related(
+        &mut self,
+        source: SignatureId,
+        target: SignatureId,
+        error_node: Option<Node>,
+    ) -> (bool, Option<Rc<ErrorChain>>) {
         let relation = self
             .relater_relation(RelationKind::Assignable, Strictness::Strict)
             .clone();
         // (A relation or a pooled relater borrowed here would be a defect
         // of the caller; the relation then keeps the pin's answer.)
         let Ok(relation_size) = relation.try_borrow().map(|relation| relation.size()) else {
-            return true;
+            return (true, None);
         };
         let r = self.get_relater();
         if let Ok(mut rb) = r.try_borrow_mut() {
             rb.kind = RelationKind::Assignable;
-            rb.error_node = Node::NIL;
+            rb.error_node = error_node.unwrap_or(Node::NIL);
             rb.relation_count = 16_000_000_i32.saturating_sub(relation_size) / 8;
             rb.strictness = Strictness::Strict;
         } else {
             // (Not given back: the pool's `put_relater` borrows it.)
-            return true;
+            return (true, None);
         }
         let relater = r.clone();
         let compare_types: TypeComparer = Rc::new(
@@ -198,20 +308,26 @@ impl Checker<'_> {
                 )
             },
         );
+        let reporting = r.clone();
+        let mut report = |c: &mut Checker, message: &'static Message, args: Vec<String>| {
+            c.report_error(&reporting, message, args);
+        };
         let saved = self.strict_check.overload_pair.replace((source, target));
         let related = self.compare_signatures_related(
             source,
             target,
             SignatureCheckMode::IGNORE_RETURN_TYPES,
-            false, /*reportErrors*/
-            None,
+            error_node.is_some(), /*reportErrors*/
+            error_node.is_some().then_some(&mut report as ErrorReporter),
             compare_types,
             MapperId::NIL,
             SignatureHooks::Assignable,
         ) != Ternary::FALSE;
         self.strict_check.overload_pair = saved;
-        let overflow = r.try_borrow().map_or(true, |rb| rb.overflow);
+        let (overflow, chain) = r
+            .try_borrow_mut()
+            .map_or((true, None), |mut rb| (rb.overflow, rb.error_chain.take()));
         self.put_relater(r);
-        related || overflow
+        (related || overflow, chain)
     }
 }

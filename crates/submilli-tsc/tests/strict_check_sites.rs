@@ -9,7 +9,9 @@
 //! (I-808), and a literal whose element or member is an assignment
 //! (I-809). Each over-refusal's program is accepted in both modes, and the
 //! unsound form it neighbours is still rejected in `submilli` mode, with
-//! no error in `pin` mode.
+//! no error in `pin` mode. And row `overload-type-parameter-erasure` (the
+//! operator's O-193, PRF-024): an overload whose constraint the
+//! implementation's parameter does not take, where no hook explains it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -25,6 +27,7 @@ const ARRAY_INVARIANCE: &str = "array-invariance";
 const EMPTY_OBJECT_TYPE: &str = "empty-object-type";
 const METHOD_PARAMETER_VARIANCE: &str = "method-parameter-variance";
 const NOMINAL_ENUMS: &str = "nominal-enums";
+const OVERLOAD_TYPE_PARAMETER_ERASURE: &str = "overload-type-parameter-erasure";
 const PRIMITIVE_WEAK_COMPARABILITY: &str = "primitive-weak-comparability";
 const OPTIONAL_MEMBER_WIDTH: &str = "optional-member-width";
 const READONLY_MEMBER_VIEW: &str = "readonly-member-view";
@@ -493,11 +496,14 @@ fn an_overload_a_member_or_container_row_rejects_is_rejected() {
         "g",
         ARRAY_INVARIANCE,
     );
+    // A method's type parameter kept fails even the pin's bivariant
+    // relation of its parameter (`T` and `string` neither way), so its
+    // failure is the erasure's, row O-193's, not the bivariance's (D-952).
     rejected(
         "export class C {\n  m<T extends string | number>(x: T): void;\n  m(x: string): void {\n    void x.length;\n  }\n}\n",
         "TS2394",
         "m",
-        METHOD_PARAMETER_VARIANCE,
+        OVERLOAD_TYPE_PARAMETER_ERASURE,
     );
     // A generic implementation, at the type arguments the overload infers
     // for it, each the strict check rejects at its constraint taken as the
@@ -522,28 +528,209 @@ fn an_overload_a_member_or_container_row_rejects_is_rejected() {
         ARRAY_INVARIANCE,
     );
     // A method's generic implementation, its type argument inferred from
-    // `string | number` and taken at its constraint `string` (as the pin's
-    // inference takes one that fails its constraint): `m(1)` runs a body
-    // that reads a string.
+    // `T` and taken at its constraint `string` (as the pin's inference
+    // takes one that fails its constraint): `m(1)` runs a body that reads
+    // a string; `T` kept fails the bivariant relation too (D-952).
     rejected(
         "export class C {\n  m<T extends string | number>(x: T): void;\n  m<U extends string>(x: U): void {\n    void x.length;\n  }\n}\n",
         "TS2394",
         "m",
-        METHOD_PARAMETER_VARIANCE,
-    );
-    // A failure no hook explains (a function's parameter at a wider
-    // constraint, which the pin's strict variance rejects there) keeps the
-    // pin's answer (row `overload-type-parameter-erasure`, Proposed).
-    accepted(
-        "export function h<T extends string | number>(x: T): void;\nexport function h(x: string): void {\n  void x.length;\n}\n",
-    );
-    accepted(
-        "export function h2<T extends string | number>(x: T): void;\nexport function h2<U extends string>(x: U): void {\n  void x.length;\n}\n",
+        OVERLOAD_TYPE_PARAMETER_ERASURE,
     );
     // A body parametric in its type parameter: `V` is inferred as `U`.
     accepted(
         "class List<T> {\n  data: T;\n  constructor(d: T) {\n    this.data = d;\n  }\n}\nexport function other<T extends List<U>, U>(): void {\n  function foo4<V>(x: T): void;\n  function foo4<V>(x: List<V>): void {\n    void x;\n  }\n  void foo4;\n}\n",
     );
+}
+
+#[test]
+fn an_overload_whose_constraint_the_implementation_does_not_take_is_rejected() {
+    // O-193 (I-823): a failure at the constraints no hook explains (a
+    // function's parameter, which the pin's strict variance relates, at a
+    // wider constraint), which the pin's erasure to `any` passes: `h(1)`
+    // runs a body that reads a string's `length` of a number.
+    let error = rejected(
+        "export function h<T extends string | number>(x: T): void;\nexport function h(x: string): void {\n  void x.length;\n}\n",
+        "TS2394",
+        "h",
+        OVERLOAD_TYPE_PARAMETER_ERASURE,
+    );
+    assert_eq!(error.message, IMPLEMENTATION, "{error:#?}");
+    // The relation's own elaboration, and the pin's note.
+    for part in [
+        "Types of parameters 'x' and 'x' are incompatible.",
+        "Type 'string | number' is not assignable to type 'string'.",
+        "The implementation signature is declared here.",
+    ] {
+        assert!(text(&error).contains(part), "{part}: {error:#?}");
+    }
+    // A generic implementation at a narrower constraint (its type argument
+    // inferred from `string | number`, taken at its constraint).
+    rejected(
+        "export function h2<T extends string | number>(x: T): void;\nexport function h2<U extends string>(x: U): void {\n  void x.length;\n}\n",
+        "TS2394",
+        "h2",
+        OVERLOAD_TYPE_PARAMETER_ERASURE,
+    );
+    // A non-generic overload over a generic implementation it fails the
+    // constraint of; an unconstrained type parameter (`unknown`); a
+    // callback's parameter (`(v: T) => void` at `(v: string) => void`
+    // relates `string` to `T`'s constraint, which a call can pass a
+    // number to).
+    rejected(
+        "export function k(x: number): void;\nexport function k<U extends string>(x: U): void {\n  void x.length;\n}\n",
+        "TS2394",
+        "k",
+        OVERLOAD_TYPE_PARAMETER_ERASURE,
+    );
+    rejected(
+        "export function u<T>(x: T): void;\nexport function u(x: string): void {\n  void x.length;\n}\n",
+        "TS2394",
+        "u",
+        OVERLOAD_TYPE_PARAMETER_ERASURE,
+    );
+    rejected(
+        "export function c<T extends string | number>(x: T, f: (v: T) => void): void;\nexport function c(x: string, f: (v: string) => void): void {\n  f(x);\n}\n",
+        "TS2394",
+        "c",
+        OVERLOAD_TYPE_PARAMETER_ERASURE,
+    );
+    // A key of a type parameter, which a call can pass at any key its type
+    // argument has (`get({ 0: "x" }, 0)` passes a number), and a member
+    // of it by such a key: kept, related through `string | number |
+    // symbol` and `unknown`, as `getBaseSignature`'s `keyof unknown` (that
+    // is, `never`) is not (behavior review round 1).
+    for (source, name) in [
+        (
+            "export function get<T, K extends keyof T>(o: T, k: K): T[K];\nexport function get(o: unknown, k: string): unknown {\n  void o;\n  return k.length;\n}\n",
+            "get",
+        ),
+        (
+            "export function get<T extends object, K extends keyof T>(o: T, k: K): T[K];\nexport function get(o: object, k: string): unknown {\n  void o;\n  return k.length;\n}\n",
+            "get",
+        ),
+        (
+            "export function key<T extends { a: number }, K extends keyof T>(o: T, k: K): void;\nexport function key(o: { a: number }, k: \"a\"): void {\n  void o;\n  void k;\n}\n",
+            "key",
+        ),
+        (
+            "export function set<T, K extends keyof T>(o: T, k: K, v: T[K]): void;\nexport function set(o: unknown, k: string | number | symbol, v: string): void {\n  void o;\n  void k;\n  void v.length;\n}\n",
+            "set",
+        ),
+    ] {
+        rejected(source, "TS2394", name, OVERLOAD_TYPE_PARAMETER_ERASURE);
+    }
+    // The second of two overloads, the first compatible: one error, at it.
+    rejected(
+        "export function t(x: string): void;\nexport function t<T extends string | boolean>(x: T): void;\nexport function t(x: string): void {\n  void x.length;\n}\n",
+        "TS2394",
+        "t",
+        OVERLOAD_TYPE_PARAMETER_ERASURE,
+    );
+    // A static method (its type parameter kept fails the pin's bivariant
+    // relation too, D-952) and a nested function: the site is every
+    // overloaded declaration's.
+    rejected(
+        "export class S {\n  static s<T extends string | number>(x: T): void;\n  static s(x: string): void {\n    void x.length;\n  }\n}\n",
+        "TS2394",
+        "s",
+        OVERLOAD_TYPE_PARAMETER_ERASURE,
+    );
+    rejected(
+        "export function outer(): void {\n  function n<T extends string | number>(x: T): void;\n  function n(x: string): void {\n    void x.length;\n  }\n  n(\"a\");\n}\n",
+        "TS2394",
+        "n",
+        OVERLOAD_TYPE_PARAMETER_ERASURE,
+    );
+}
+
+#[test]
+fn an_overload_whose_implementation_takes_its_constraint_is_accepted() {
+    // The neighbours of O-193: an implementation that takes the
+    // constraint, or a wider type; a constraint the implementation's
+    // parameter holds; a generic implementation at the overload's
+    // inferred type argument; a type parameter in the result only (return
+    // types keep the pin's answer).
+    accepted(
+        "export function h<T extends string | number>(x: T): void;\nexport function h(x: string | number): void {\n  void x;\n}\n",
+    );
+    accepted(
+        "export function h<T extends string>(x: T): void;\nexport function h(x: string | number): void {\n  void x;\n}\n",
+    );
+    accepted(
+        "export function g<T extends string>(x: T): T;\nexport function g<U extends string>(x: U): U {\n  return x;\n}\n",
+    );
+    accepted("export function r<T>(): T[];\nexport function r(): unknown[] {\n  return [];\n}\n");
+    accepted(
+        "export function e<K extends \"a\" | \"b\">(k: K): void;\nexport function e(k: string): void {\n  void k.length;\n}\n",
+    );
+    // A key of a type parameter at every key, and its member at
+    // `unknown`; a key of a string's keys only.
+    accepted(
+        "export function get<T, K extends keyof T>(o: T, k: K): T[K];\nexport function get(o: unknown, k: string | number | symbol): unknown {\n  void o;\n  return k;\n}\n",
+    );
+    accepted(
+        "export function set<T, K extends keyof T>(o: T, k: K, v: T[K]): void;\nexport function set(o: unknown, k: string | number | symbol, v: unknown): void {\n  void o;\n  void k;\n  void v;\n}\n",
+    );
+    accepted(
+        "export function s<T, K extends keyof T & string>(o: T, k: K): void;\nexport function s(o: unknown, k: string): void {\n  void o;\n  void k.length;\n}\n",
+    );
+    // A bound that holds an outer type parameter (`U extends T`), kept as
+    // it is, in a function and in a generic class's method (behavior and
+    // rust review round 2: at its base constraint `T` was `unknown`).
+    accepted(
+        "export function outer<T>(t: T): void {\n  function f<U extends T>(x: U): void;\n  function f(x: T): void {\n    void x;\n  }\n  f(t);\n}\n",
+    );
+    accepted(
+        "export function outer<T extends { a: number }>(t: T): void {\n  function f<U extends T>(x: U): void;\n  function f(x: T): void {\n    void x.a;\n  }\n  f(t);\n}\n",
+    );
+    accepted(
+        "export class C<T> {\n  f<U extends T>(x: U): void;\n  f(x: T): void {\n    void x;\n  }\n}\n",
+    );
+    // A generic implementation whose instance the overload infers
+    // (`T = string`) does not take it, but its base signature (`T` at
+    // `string | number`) does: no call can misuse it.
+    accepted(
+        "export function f(x: string, y: number): void;\nexport function f<T extends string | number>(x: T, y: T): void {\n  void x;\n  void y;\n}\n",
+    );
+}
+
+#[test]
+fn an_overload_whose_type_parameter_a_body_can_misuse_in_any_position_is_rejected() {
+    // A type parameter is kept, not taken at its constraint, which proves
+    // only a covariant position (behavior and rust review round 2,
+    // D-952): a callback's parameter takes no `string` the body passes it
+    // (`f<"x">((v: "x") => …)`), an event map's member none of another
+    // event's, and a `T[]` (row `array-invariance`) no `number` the body
+    // pushes into a caller's `1[]`.
+    for source in [
+        "export function f<T extends string>(cb: (v: T) => void): void;\nexport function f(cb: (v: string) => void): void {\n  cb(\"a\");\n}\n",
+        "interface Events {\n  a: number;\n  b: string;\n}\nexport function f<K extends keyof Events>(k: K, cb: (v: Events[K]) => void): void;\nexport function f(k: keyof Events, cb: (v: number | string) => void): void {\n  void k;\n  cb(\"str\");\n}\n",
+    ] {
+        rejected(source, "TS2394", "f", OVERLOAD_TYPE_PARAMETER_ERASURE);
+    }
+    for source in [
+        "export function f<T extends number>(x: T[]): void;\nexport function f(x: number[]): void {\n  x.push(2);\n}\n",
+        "export function f<T extends string, U extends T[]>(x: U): void;\nexport function f(x: string[]): void {\n  x.push(\"b\");\n}\n",
+    ] {
+        rejected(source, "TS2394", "f", ARRAY_INVARIANCE);
+    }
+}
+
+#[test]
+fn an_overload_of_a_circular_constraint_keeps_the_pins_errors_alone() {
+    // The pin's TS2313 at each type parameter; no relation of a constraint
+    // it cannot resolve adds a TS2394 (rust review round 2).
+    let source = "export function f<T extends U, U extends T>(x: T): void;\nexport function f(x: string): void {\n  void x;\n}\n";
+    let pin = checked(source, true);
+    let ours = checked(source, false);
+    assert_eq!(seen(source, &ours), seen(source, &pin), "{source}");
+    assert!(
+        ours.iter()
+            .all(|diagnostic| diagnostic.code.to_string() == "TS2313"),
+        "{ours:#?}"
+    );
+    assert_eq!(ours.len(), 2, "{ours:#?}");
 }
 
 #[test]
@@ -573,7 +760,7 @@ fn overloads_the_implementation_takes_are_accepted() {
     accepted(
         "export function k(x: string): string;\nexport function k(x: string): string | number {\n  return x;\n}\n",
     );
-    // A generic overload is related at its constraints.
+    // A generic overload is related with its type parameters kept.
     accepted(
         "export function p<T>(x: T): T;\nexport function p(x: unknown): unknown {\n  return x;\n}\n",
     );

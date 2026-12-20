@@ -1,7 +1,8 @@
 // result: 0
 // Optional static methods (INT-067, D-428): one of a body is defined, its
 // `?.` and `!` call it, its value is its function; a bodyless one is
-// `undefined` until written. A static method beside an instance's method
+// `undefined` (its write is a method's, rejected since: PRF-024, D-949,
+// row `method-slot-write`). A static method beside an instance's method
 // named `static#<name>` (I-335). A computed name the checker names by one
 // literal (`[k]`, `[o.k]`), evaluated where the class is defined, before
 // the static initializers. `super.toString()` of a chain of the script's
@@ -72,8 +73,6 @@ function main(): number {
   check((C.m?.() ?? 0) === 1 && C.m!() === 1 && (D.m?.() ?? 0) === 1 && f!() === 1, 1);
   check(C.n === undefined, 2);
   check(C.n?.() === undefined && D.n?.() === undefined, 9);
-  C.n = (): number => 5;
-  check(C.n?.() === 5 && D.n?.() === 5, 3);
   const sm = A.sm;
   check(A.sm() === 1 && new A()["static#sm"]() === 2 && sm() === 1, 4);
   const named = new Named();

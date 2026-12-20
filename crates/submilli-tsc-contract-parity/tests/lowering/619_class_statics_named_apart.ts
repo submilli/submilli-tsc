@@ -1,7 +1,8 @@
 // result: 0
 // INT-067 (D-428): the statics the lowering writes for a class keep apart
-// from the statics a class names so: a static method a write names,
-// beside a static `"sm#<held>"`; a subclass's own property, beside statics
+// from the statics a class names so: a static method beside a static
+// `"sm#<held>"` (a write of it, which held it, is a method's, rejected
+// since: PRF-024, D-949, row `method-slot-write`); a subclass's own property, beside statics
 // `"s#<own>"`, `"s#<own>#<get>"` and `"s#<present>"`; a static field
 // written through `this` of a subclass's static method (the subclass's
 // own property), and a static accessor's setter called through `this` of
@@ -54,8 +55,7 @@ class D extends B {
   }
 }
 function main(): number {
-  C.sm = (): number => 2;
-  check(C.sm() === 2 && C["sm#<held>"]() === 7 && C["s#<own>#<get>"]() === 8, 1);
+  check(C.sm() === 1 && C["sm#<held>"]() === 7 && C["s#<own>#<get>"]() === 8, 1);
   check(B["s#<own>"]() === 3 && D["s#<own>#<get>"]() === 4 && D["s#<present>"]() === 5, 2);
   check(D.s === 1, 3);
   D.f();

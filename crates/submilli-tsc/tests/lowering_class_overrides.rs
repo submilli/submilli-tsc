@@ -32,6 +32,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes a method at each of `writes`
+/// (row `method-slot-write`'s error, STC0078, O-192, PRF-024, D-949) and
+/// must lower with no other diagnostic, as without it (D-235).
+fn lowered_writing_methods(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_methods(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The typed AST of `source`, whose diagnostics, each with the source
 /// text it is at, are `expected`: a program with errors lowers (INT-026).
 fn lowered_beside(source: &str, expected: &[(&str, &str)]) -> TypedAst {
@@ -311,7 +320,18 @@ fn a_method_written_is_the_write_of_its_name() {
     // class of the script and of an `Error`: each an `AssignField` of the
     // name.
     let source = "class B {\n  m(): number {\n    return 1;\n  }\n  swap(): void {\n    this.m = (): number => 3;\n  }\n}\nclass D extends B {\n  over(f: () => number): void {\n    super.m = f;\n  }\n}\nfunction main(): number {\n  const b = new B();\n  b.m = (): number => 2;\n  b[\"m\"] = (): number => 4;\n  const f = (b.m = (): number => 5);\n  b.toString = (): string => \"b\";\n  const e = new Error(\"m\");\n  e.toString = (): string => \"e\";\n  return f() + b.m();\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_writing_methods(
+        source,
+        &[
+            "this.m",
+            "super.m",
+            "b.m",
+            "b[\"m\"]",
+            "b.m",
+            "b.toString",
+            "e.toString",
+        ],
+    );
     let written: Vec<(String, bool)> = stmts(&typed_ast)
         .into_iter()
         .filter_map(|s| match s {
@@ -406,13 +426,14 @@ fn an_optional_field_implements_an_abstract_member() {
 /// on the prototype (CD-021 (c), EXT-001), a key of no literal, a
 /// bodyless optional method over a base's optional method (I-386,
 /// EXT-001), an accessor of no getter read through `super` (CD-030).
-const REFUSED: [(&str, &str, &str); 6] = [
+const REFUSED: [(&str, &str, &str, &[&str]); 6] = [
     (
         // A compound write through `super` of a method reads it as a
         // value (D-433, EXT-001).
         "class A {\n  m(): number {\n    return 1;\n  }\n}\nclass C extends A {\n  f(): number {\n    super.m ||= (): number => 4;\n    return this.m();\n  }\n}\nfunction main(): number { return 0; }",
         "super.m",
         "the member `super.m` of a base written through `super`",
+        &["super.m"],
     ),
     (
         // `toString` through `super` in a static member is the base's
@@ -420,6 +441,7 @@ const REFUSED: [(&str, &str, &str); 6] = [
         "class E extends Error {\n  static s(): string {\n    return super.toString();\n  }\n}\nfunction main(): number { return 0; }",
         "super.toString",
         "the call of `super.toString`, a method no class of the chain declares",
+        &[],
     ),
     (
         // A key of no literal in the source (its evaluation would be
@@ -427,21 +449,25 @@ const REFUSED: [(&str, &str, &str); 6] = [
         "class B {\n  get x(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  q(): number {\n    const k = \"x\";\n    return super[k];\n  }\n}\nfunction main(): number { return 0; }",
         "super[k]",
         "the member `super[k]` of a base read through `super`",
+        &[],
     ),
     (
         "class A {\n  m?(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  m?(): number;\n}\nfunction main(): number { return 0; }",
         "m?(): number;",
         "the bodyless optional method `m` of the class `B` over the method `m` of `A`",
+        &[],
     ),
     (
         "class A {\n  set w(v: number) {}\n}\nclass B extends A {\n  f(): number {\n    return super.w;\n  }\n}\nfunction main(): number { return 0; }",
         "super.w",
         "the accessor `super.w` of no getter, read",
+        &[],
     ),
     (
         "class A {\n  n = 1;\n}\nclass B extends A {\n  f(): string {\n    return super.toJson();\n  }\n}\nfunction main(): number { return 0; }",
         "super.toJson",
         "the call of `super.toJson`, a method no class of the chain declares",
+        &[],
     ),
 ];
 
@@ -1055,9 +1081,13 @@ fn an_abstract_member_declared_again_over_a_base_s_is_flagged_and_implemented_be
 
 #[test]
 fn what_the_forms_leave_is_refused_with_its_owner() {
-    for (source, at, construct) in REFUSED {
+    for (source, at, construct, writes) in REFUSED {
+        // (A method's write is row `method-slot-write`'s error too, O-192,
+        // PRF-024.)
+        let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+        let diagnostics = common::without_method_writes(source, diagnostics, writes);
         assert_eq!(
-            located(source),
+            at_texts(source, &diagnostics),
             [(at.to_string(), not_lowered(construct))],
             "{source}"
         );
@@ -1079,6 +1109,8 @@ fn the_forms_lower_in_a_program_with_errors() {
         "{ACCESSORS}class D extends B {{\n  override get x(): number {{\n    return super.x;\n  }}\n  override set x(n: number) {{\n    super.x = n;\n  }}\n  m = (): number => 2;\n}}\nclass M {{\n  m(): number {{\n    return 1;\n  }}\n}}\nabstract class S {{\n  abstract a: number;\n}}\nclass T extends S {{\n  a = 1;\n}}\nfunction main(): number {{\n  const s: string = 1;\n  const k = new M();\n  k.m = (): number => 3;\n  return new D().x + new T().a;\n}}\n"
     );
     let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    // (`k.m`'s write is row `method-slot-write`'s error, O-192, PRF-024.)
+    let diagnostics = common::without_method_writes(&source, diagnostics, &["k.m"]);
     let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(
         messages,
@@ -1169,7 +1201,7 @@ fn a_member_of_every_object_written_through_super_is_the_instance_s_own() {
         let source = format!(
             "{base}\nclass C extends A {{\n  f(): string {{\n    super.toString = (): string => \"s\";\n    return String(this);\n  }}\n}}\nfunction main(): string {{\n  return new C().f();\n}}\n"
         );
-        let typed_ast = lowered(&source);
+        let typed_ast = lowered_writing_methods(&source, &["super.toString"]);
         assert!(
             stmts(&typed_ast).into_iter().any(|s| matches!(s,
                 TypedStmtKind::AssignField { receiver, name, .. }

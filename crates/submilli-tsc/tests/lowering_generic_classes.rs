@@ -35,6 +35,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes a method at each of `writes`
+/// (row `method-slot-write`'s error, STC0078, O-192, PRF-024, D-949) and
+/// must lower with no other diagnostic, as without it (D-235).
+fn lowered_writing_methods(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_methods(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The messages of the diagnostics of `source`.
 fn messages(source: &str) -> Vec<String> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -603,7 +612,7 @@ fn a_method_a_generic_key_may_name_is_called_tested_or_written_but_not_kept() {
         )]
     );
     let source = "class C {\n  x = 1;\n  m(): number {\n    return this.x;\n  }\n}\nfunction put<K extends keyof C>(c: C, k: K, v: C[K]): void {\n  c[k] = v;\n}\nfunction main(): number {\n  return 0;\n}\n";
-    let typed_ast = lowered(source);
+    let typed_ast = lowered_writing_methods(source, &["c[k]"]);
     assert!(
         stmts(&typed_ast)
             .iter()
@@ -832,8 +841,9 @@ fn a_method_by_a_generic_key_is_refused_on_every_route_of_an_element() {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");
     }
     // An assignment pattern's target writes it, as `=` does (CD-022 (2)).
-    lowered(
+    lowered_writing_methods(
         "class C {\n  a = 1;\n  m(): number {\n    return this.a;\n  }\n}\nfunction f<K extends keyof C>(c: C, k: K, v: C[K]) {\n  [c[k]] = [v];\n}\nfunction main(): number { return 0; }",
+        &["c[k]"],
     );
 }
 

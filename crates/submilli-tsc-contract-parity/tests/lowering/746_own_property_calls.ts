@@ -30,8 +30,10 @@ class C {
     return this.m?.() ?? 7;
   }
 }
+// ((PRF-024, D-949) method-slot-write: an assignment of the method is
+// rejected; `Object.assign` writes the instance's own property alike.)
 function clear(c: C): void {
-  c.m = undefined;
+  Object.assign(c, { m: undefined });
 }
 class D extends C {
   override m?: () => number;

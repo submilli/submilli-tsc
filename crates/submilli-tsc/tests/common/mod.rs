@@ -291,6 +291,63 @@ pub fn with_runtime_note(mut diagnostic: Diagnostic, construct: &str, feature: &
     diagnostic
 }
 
+/// The end of row `method-slot-write`'s message (STC0078, PRF-024,
+/// D-949): every write to a method is the row's error.
+pub const METHOD_WRITE: &str = "a write to a method is excluded from this language profile.";
+
+/// `diagnostics` of `source` without row `method-slot-write`'s errors,
+/// which TypeScript does not make and the lowering does not read (the
+/// program is lowered as without them, D-949): asserts that they are at
+/// each write's text of `writes`, in order.
+pub fn without_method_writes(
+    source: &str,
+    diagnostics: Vec<Diagnostic>,
+    writes: &[&str],
+) -> Vec<Diagnostic> {
+    let (methods, others): (Vec<Diagnostic>, Vec<Diagnostic>) = diagnostics
+        .into_iter()
+        .partition(|diagnostic| diagnostic.message.ends_with(METHOD_WRITE));
+    let at: Vec<&str> = methods
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            source.get(start..end).unwrap_or("")
+        })
+        .collect();
+    assert_eq!(at, writes, "{source}");
+    others
+}
+
+/// [`typecheck_to_typed_ast`] of a program that writes a method, which
+/// TypeScript accepts and row `method-slot-write` rejects (the program is
+/// lowered all the same, D-235): its tree and its other diagnostics, the
+/// row's errors asserted at each write's text of `writes`, in order.
+pub fn typecheck_writing_methods(
+    source: &str,
+    file: FileId,
+    writes: &[&str],
+) -> (TypedAst, Vec<Diagnostic>) {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, file);
+    (
+        typed_ast,
+        without_method_writes(source, diagnostics, writes),
+    )
+}
+
+/// [`typecheck_writing_through_unions`] of a program that also writes a
+/// method through a union (rows `union-member-write` and
+/// `method-slot-write`, each error asserted at its writes' texts).
+pub fn typecheck_writing_methods_through_unions(
+    source: &str,
+    file: FileId,
+    unions: &[&str],
+    methods: &[&str],
+) -> (TypedAst, Vec<Diagnostic>) {
+    let (typed_ast, others) = typecheck_writing_through_unions(source, file, unions);
+    (typed_ast, without_method_writes(source, others, methods))
+}
+
 /// The end of row `union-member-write`'s message (STC0075, PRF-021,
 /// D-935): every write through a union is the row's error.
 pub const UNION_WRITE: &str = "a write through a union is excluded from this language profile.";

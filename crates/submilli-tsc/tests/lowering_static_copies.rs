@@ -30,6 +30,23 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes a method at each of `writes`
+/// (row `method-slot-write`'s error, STC0078, O-192, PRF-024, D-949) and
+/// must lower with no other diagnostic, as without it (D-235).
+fn lowered_writing_methods(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_methods(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
+/// The messages of the diagnostics of `source`, which writes a method at
+/// each of `writes` (row `method-slot-write`'s errors, O-192, PRF-024),
+/// but those errors.
+fn messages_writing_methods(source: &str, writes: &[&str]) -> Vec<String> {
+    let (_, others) = common::typecheck_writing_methods(source, FILE, writes);
+    others.into_iter().map(|d| d.message).collect()
+}
+
 /// The messages of the diagnostics of `source`.
 fn messages(source: &str) -> Vec<String> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -341,14 +358,18 @@ fn a_private_static_copy_is_private() {
 fn a_held_static_method_has_no_copy() {
     // One a write names: its field's function runs on the class it is
     // read through; `this` that is one class lowers (D-428), any other is
-    // refused (row `class-values`, EXT-001).
-    let typed_ast = lowered(
+    // refused (row `class-values`, EXT-001). (The write is row
+    // `method-slot-write`'s error, O-192, PRF-024, beside which the program
+    // lowers as without it.)
+    let typed_ast = lowered_writing_methods(
         "class B {\n  static s: number = 1;\n  static m(): number {\n    return B.s;\n  }\n}\nclass D extends B {}\nfunction main(): number {\n  B.m = (): number => 2;\n  return D.m();\n}\n",
+        &["B.m"],
     );
     assert!(class(&typed_ast, "D").static_methods.is_empty());
     assert_eq!(
-        messages(
-            "class B {\n  static s: number = 1;\n  static m(): number {\n    return this.s;\n  }\n}\nclass D extends B {\n  static s: number = 2;\n}\nfunction main(): number {\n  B.m = (): number => 7;\n  return D.m();\n}\n"
+        messages_writing_methods(
+            "class B {\n  static s: number = 1;\n  static m(): number {\n    return this.s;\n  }\n}\nclass D extends B {\n  static s: number = 2;\n}\nfunction main(): number {\n  B.m = (): number => 7;\n  return D.m();\n}\n",
+            &["B.m"],
         ),
         [not_lowered("`this` in a static member of the class `B`")]
     );
@@ -901,6 +922,8 @@ fn a_write_of_a_value_the_redeclaration_takes_is_written() {
 fn super_in_a_held_static_method_is_refused_where_it_depends_on_the_class() {
     // Its field's function runs on the class it is read through (row
     // `class-values`, EXT-001).
+    // (The write of `B.r` is row `method-slot-write`'s error, O-192,
+    // PRF-024, beside which the program lowers as without it.)
     for body in [
         "super.s = 7;\n    return 0;",
         "return super.p;",
@@ -910,7 +933,7 @@ fn super_in_a_held_static_method_is_refused_where_it_depends_on_the_class() {
             "class A {{\n  static s: number = 1;\n  static get p(): number {{\n    return this.s;\n  }}\n  static m(): number {{\n    return this.s;\n  }}\n}}\nclass B extends A {{\n  static r(): number {{\n    {body}\n  }}\n}}\nclass D extends B {{}}\nfunction main(): number {{\n  if (A.s > 5) {{\n    B.r = (): number => 0;\n  }}\n  return D.r();\n}}\n"
         );
         assert_eq!(
-            messages(&source),
+            messages_writing_methods(&source, &["B.r"]),
             [not_lowered(
                 "`super` in the static method `B.r`, which a write replaces, run on a class that extends it"
             )],
@@ -918,8 +941,9 @@ fn super_in_a_held_static_method_is_refused_where_it_depends_on_the_class() {
         );
     }
     // A field read through `super` reads the base, whatever runs it.
-    lowered(
+    lowered_writing_methods(
         "class A {\n  static s: number = 1;\n}\nclass B extends A {\n  static r(): number {\n    return super.s;\n  }\n}\nclass D extends B {}\nfunction main(): number {\n  B.r = (): number => 0;\n  return D.r();\n}\n",
+        &["B.r"],
     );
 }
 
@@ -1247,6 +1271,8 @@ fn a_redeclared_field_its_class_may_read_before_its_initializer_reads_the_base_u
 fn super_writes_in_a_held_static_method_are_refused_by_what_they_write() {
     // Through `super`, a setter that reads `this`, and the running class's
     // own field: each depends on the class the method runs on.
+    // (The write of `B.r` is row `method-slot-write`'s error, O-192,
+    // PRF-024, beside which the program lowers as without it.)
     for (members, body) in [
         (
             "static s: number = 1;\n  static set p(x: number) {\n    this.s = x;\n  }\n  static get p(): number {\n    return 0;\n  }",
@@ -1263,7 +1289,7 @@ fn super_writes_in_a_held_static_method_are_refused_by_what_they_write() {
             "class A {{\n  {members}\n}}\nclass B extends A {{\n  {own}static r(): number {{\n    {body}\n    return 0;\n  }}\n}}\nclass D extends B {{}}\nfunction main(): number {{\n  if (A.s > 5) {{\n    B.r = (): number => 0;\n  }}\n  D.r();\n  return D.s;\n}}\n"
         );
         assert_eq!(
-            messages(&source),
+            messages_writing_methods(&source, &["B.r"]),
             [not_lowered(
                 "`super` in the static method `B.r`, which a write replaces, run on a class that extends it"
             )],
@@ -1271,15 +1297,18 @@ fn super_writes_in_a_held_static_method_are_refused_by_what_they_write() {
         );
     }
     // A base's setter that reads no `this` runs alike on any class.
-    lowered(
+    lowered_writing_methods(
         "class A {\n  static s: number = 1;\n  static set p(x: number) {\n    A.s = x;\n  }\n  static get p(): number {\n    return 0;\n  }\n}\nclass B extends A {\n  static r(): number {\n    super.p = 9;\n    return 0;\n  }\n}\nclass D extends B {}\nfunction main(): number {\n  if (A.s > 5) {\n    B.r = (): number => 0;\n  }\n  D.r();\n  return A.s;\n}\n",
+        &["B.r"],
     );
 }
 
 #[test]
 fn super_in_a_held_static_method_of_a_class_of_no_subclass_lowers() {
-    let typed_ast = lowered(
+    // (The write is row `method-slot-write`'s error, O-192, PRF-024.)
+    let typed_ast = lowered_writing_methods(
         "class A {\n  static s: number = 1;\n  static get p(): number {\n    return this.s;\n  }\n  static m(): number {\n    return this.s;\n  }\n}\nclass B extends A {\n  static r(): number {\n    super.s = 7;\n    return super.p + super.m();\n  }\n}\nfunction main(): number {\n  if (A.s > 5) {\n    B.r = (): number => 0;\n  }\n  return B.r();\n}\n",
+        &["B.r"],
     );
     assert!(has_function(&typed_ast, &static_of("B", "s#<own>#<set>")));
     assert_eq!(calls_of(&typed_ast, &static_of("B", "m#<copy>")), 1);

@@ -154,17 +154,42 @@ fn a_classs_optional_method_is_read_as_its_propertys_value_and_called_with_its_r
     // Whatever writes the script makes, and of a write that may replace
     // it (a function's, an alias's, a key of no literal), by a subclass's
     // field or parameter property over it, a numeric name: the read.
+    // (A write of a class's method, `undefined` too, is row
+    // `method-slot-write`'s error, O-192, PRF-024, beside which the program
+    // lowers as without it.)
     let moved = [
-        "class A {\n  m?(): number {\n    return 1;\n  }\n  a = 0;\n}\nclass B {\n  m?(): number {\n    return 2;\n  }\n  b = 0;\n}\nfunction clear(a: A): void {\n  a.m = undefined;\n}\nfunction f(u: A | B): number {\n  return (u.m?.() ?? 9) + u.m!();\n}\nfunction main(): number { return 0; }",
-        "class C {\n  0?(): number {\n    return 1;\n  }\n}\nfunction put(xs: number[], i: number): void {\n  xs[i] = 1;\n}\nfunction main(): number {\n  return new C()[0]?.() ?? 9;\n}",
-        "class B {\n  m?(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  override m?: () => number;\n}\nfunction main(): number {\n  const b: B = new D();\n  return b.m?.() ?? 9;\n}",
-        "class B {\n  m?(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  constructor(public override m: (() => number) | undefined) {\n    super();\n  }\n}\nfunction main(): number {\n  const b: B = new D(undefined);\n  return b.m?.() ?? 9;\n}",
-        "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction put(r: Record<string, number>, k: string): void {\n  r[k] = 1;\n}\nfunction main(): number {\n  return new C().m?.() ?? 9;\n}",
-        "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction clear(c: C): void {\n  c.m = undefined;\n}\nfunction main(): number {\n  const c = new C();\n  clear(c);\n  return c.m?.() ?? 9;\n}",
-        "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  const i: { m?: () => number } = c;\n  i[\"m\"] = undefined;\n  return c.m!();\n}",
+        (
+            "class A {\n  m?(): number {\n    return 1;\n  }\n  a = 0;\n}\nclass B {\n  m?(): number {\n    return 2;\n  }\n  b = 0;\n}\nfunction clear(a: A): void {\n  a.m = undefined;\n}\nfunction f(u: A | B): number {\n  return (u.m?.() ?? 9) + u.m!();\n}\nfunction main(): number { return 0; }",
+            &["a.m"][..],
+        ),
+        (
+            "class C {\n  0?(): number {\n    return 1;\n  }\n}\nfunction put(xs: number[], i: number): void {\n  xs[i] = 1;\n}\nfunction main(): number {\n  return new C()[0]?.() ?? 9;\n}",
+            &[][..],
+        ),
+        (
+            "class B {\n  m?(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  override m?: () => number;\n}\nfunction main(): number {\n  const b: B = new D();\n  return b.m?.() ?? 9;\n}",
+            &[][..],
+        ),
+        (
+            "class B {\n  m?(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  constructor(public override m: (() => number) | undefined) {\n    super();\n  }\n}\nfunction main(): number {\n  const b: B = new D(undefined);\n  return b.m?.() ?? 9;\n}",
+            &[][..],
+        ),
+        (
+            "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction put(r: Record<string, number>, k: string): void {\n  r[k] = 1;\n}\nfunction main(): number {\n  return new C().m?.() ?? 9;\n}",
+            &[][..],
+        ),
+        (
+            "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction clear(c: C): void {\n  c.m = undefined;\n}\nfunction main(): number {\n  const c = new C();\n  clear(c);\n  return c.m?.() ?? 9;\n}",
+            &["c.m"][..],
+        ),
+        (
+            "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  const i: { m?: () => number } = c;\n  i[\"m\"] = undefined;\n  return c.m!();\n}",
+            &[][..],
+        ),
     ];
-    for source in moved {
-        let typed_ast = lowered(source);
+    for (source, writes) in moved {
+        let (typed_ast, others) = common::typecheck_writing_methods(source, FILE, writes);
+        assert!(others.is_empty(), "{source}\n{others:#?}");
         assert!(
             reads(&typed_ast, "m") + reads(&typed_ast, "0") >= 1,
             "{source}"

@@ -2536,13 +2536,28 @@ fn a_generic_member_the_runtime_calls_on_its_own_is_refused_at_its_type() {
             "{declarations}function main(): number {{\n  {body}\n}}\n"
         ));
         // (A unary operator of an object is row `unary-numeric`'s error
-        // too since PRF-003; the type's refusal stays beside it.)
+        // too since PRF-003; the type's refusal stays beside it. A write by
+        // the name of `Object`'s method `toString`, which the pin resolves
+        // the key to over the index signature, is row `method-slot-write`'s,
+        // O-192, PRF-024; the prelude's `Object` has no `valueOf`, so that
+        // key is the index signature's.)
         let refused = |message: &String| message.starts_with(&not_lowered("the type `")[..34]);
+        let method_writes = found
+            .iter()
+            .filter(|message| message.ends_with(common::METHOD_WRITE))
+            .count();
+        assert_eq!(
+            method_writes,
+            usize::from(body.contains("  r[\"toString\"]")),
+            "{body}\n{found:#?}"
+        );
         assert!(
             found.iter().any(refused)
-                && found
-                    .iter()
-                    .all(|message| refused(message) || message.starts_with("Unary '")),
+                && found.iter().all(|message| {
+                    refused(message)
+                        || message.starts_with("Unary '")
+                        || message.ends_with(common::METHOD_WRITE)
+                }),
             "{body}\n{found:#?}"
         );
     }
@@ -2550,10 +2565,14 @@ fn a_generic_member_the_runtime_calls_on_its_own_is_refused_at_its_type() {
         "{declarations}function main(): number {{\n  const o = {{ toString: pstr }};\n  return `${{o}}`.length;\n}}\n"
     ));
     // A plain function at a string index signature, and a generic one at
-    // a number's, which holds no such name.
-    lowered(&format!(
+    // a number's, which holds no such name. (The first writes `Object`'s
+    // method: row `method-slot-write`'s error, O-192, PRF-024, beside which
+    // the program lowers as without it.)
+    let source = format!(
         "{declarations}function main(): number {{\n  const r: {{ [k: string]: () => string }} = {{}};\n  r[\"toString\"] = pstr;\n  return String(r).length;\n}}\n"
-    ));
+    );
+    let (_, others) = common::typecheck_writing_methods(&source, FILE, &["r[\"toString\"]"]);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
     lowered(&format!(
         "{declarations}function main(): number {{\n  const r: {{ [k: number]: <T>() => string }} = {{}};\n  r[0] = gstr;\n  return 0;\n}}\n"
     ));

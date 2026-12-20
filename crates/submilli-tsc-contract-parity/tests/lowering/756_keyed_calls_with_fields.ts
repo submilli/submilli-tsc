@@ -107,7 +107,9 @@ function main(): number {
   check(call(new P(), "c") === 101 && log === "kga", 3);
   const q = new Q();
   check(optional(q, "a") === undefined && optional(q, "b") === 3, 4);
-  q.a = () => 9;
+  // ((PRF-024, D-949) method-slot-write: an assignment of the method is
+  // rejected; `Object.assign` writes the instance's own property alike.)
+  Object.assign(q, { a: () => 9 });
   check(optional(q, "a") === 9, 5);
   log = "";
   const r = new R();

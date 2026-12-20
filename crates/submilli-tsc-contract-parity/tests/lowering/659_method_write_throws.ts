@@ -1,8 +1,10 @@
 // throws: Error: replaced 2
 // console: 1
-// A failing run through a method written (INT-070, CD-022 (2)): the
+// A failing run through a method replaced (INT-070, CD-022 (2)): the
 // instance's own property replaces the prototype's method, and the base's
-// own call finds it and throws.
+// own call finds it and throws. (PRF-024, D-949) method-slot-write: an
+// assignment of the method is rejected since; `Object.assign` writes the
+// instance's own property alike.
 class Counter {
   n = 0;
   step(): number {
@@ -16,8 +18,10 @@ class Counter {
 function main(): number {
   const c = new Counter();
   console.log(String(c.run()));
-  c.step = (): number => {
-    throw new Error("replaced " + String(c.n + 1));
-  };
+  Object.assign(c, {
+    step: (): number => {
+      throw new Error("replaced " + String(c.n + 1));
+    },
+  });
   return c.run();
 }

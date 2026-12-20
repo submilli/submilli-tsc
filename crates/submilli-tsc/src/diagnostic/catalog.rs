@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0077` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0078` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
 /// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -77,11 +77,12 @@ pub enum Stc {
     UnionMemberWrite,
     BrandedMemberWrite,
     GenericLimits,
+    MethodSlotWrite,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 67] = [
+    pub const ALL: [Stc; 68] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -149,6 +150,7 @@ impl Stc {
         Stc::UnionMemberWrite,
         Stc::BrandedMemberWrite,
         Stc::GenericLimits,
+        Stc::MethodSlotWrite,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -222,6 +224,7 @@ impl Stc {
             Stc::UnionMemberWrite => 75,
             Stc::BrandedMemberWrite => 76,
             Stc::GenericLimits => 77,
+            Stc::MethodSlotWrite => 78,
         }
     }
 
@@ -302,6 +305,7 @@ impl Stc {
             Stc::UnionMemberWrite => "a write through a union",
             Stc::BrandedMemberWrite => "a write through a brand",
             Stc::GenericLimits => "a limit of the generic forms",
+            Stc::MethodSlotWrite => "a write to a method",
         }
     }
 
@@ -392,6 +396,7 @@ impl Stc {
             Stc::UnionMemberWrite => &["union-member-write"],
             Stc::BrandedMemberWrite => &["branded-primitive-object-view"],
             Stc::GenericLimits => &["generic-limits"],
+            Stc::MethodSlotWrite => &["method-slot-write"],
         }
     }
 

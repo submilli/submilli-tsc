@@ -2,7 +2,9 @@
 // Methods (INT-039): a method of the script's interface is written by name
 // (D-246, D-277), by a literal key, by a key of members' names, as a value
 // and on a union of two interfaces' objects; the interface's call then runs
-// the written function.
+// the written function. (PRF-024, D-949) method-slot-write: a write of a
+// method is rejected since, so the interfaces declare fields of function
+// types (the row's repair), which the objects' methods fill.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -13,11 +15,11 @@ function check(ok: boolean, id: number): void {
   }
 }
 interface I {
-  m(): number;
-  n(x: number): number;
+  m: () => number;
+  n: (x: number) => number;
 }
 interface J {
-  m(): number;
+  m: () => number;
   j: number;
 }
 function pick(b: boolean): I | J {

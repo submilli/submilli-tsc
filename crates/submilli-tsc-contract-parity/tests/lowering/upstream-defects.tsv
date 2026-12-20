@@ -41,7 +41,7 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 223_in_inherited_member.ts	SUB-2340	result	1	(nothing)
 246_in_uint8array.ts	SUB-1834	throws	TypeError: property receiver must be an object	(nothing)
 253_intersection_member_of_a_built_in.ts	SUB-2357	throws	TypeError: Cannot set property 'tag' of a built-in value	(nothing)
-236_array_method_write.ts	SUB-2342	codegen	cannot assign to named property `push` on an array
+236_array_method_write.ts	SUB-2391	throws	TypeError: Object.assign cannot add named properties to an array	(nothing)
 241_uint8array_write_out_of_range.ts	SUB-2343	throws	RangeError: index 5 is out of range	(nothing)
 297_match_array_element_through_a_bound.ts	SUB-2296	throws	TypeError: type mismatch: expected string, got number	(nothing)
 320_plus_of_a_string_and_an_object.ts	SUB-2376	load	type mismatch: expected (ref $type)

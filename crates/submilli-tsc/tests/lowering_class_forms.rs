@@ -37,6 +37,15 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, which writes a method at each of `writes`
+/// (row `method-slot-write`'s error, STC0078, O-192, PRF-024, D-949) and
+/// must lower with no other diagnostic, as without it (D-235).
+fn lowered_writing_methods(source: &str, writes: &[&str]) -> TypedAst {
+    let (typed_ast, others) = common::typecheck_writing_methods(source, FILE, writes);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}
+
 /// The typed AST of `source`, which writes through a union at each of
 /// `writes` (row `union-member-write`'s error, STC0075, PRF-021, D-935)
 /// and must lower with no other diagnostic (D-235).
@@ -197,8 +206,9 @@ fn a_static_methods_function_is_named_apart_from_an_instances_method_named_stati
 
 #[test]
 fn an_optional_static_method_is_a_static_method_and_a_bodyless_one_a_static_field() {
-    let typed_ast = lowered(
+    let typed_ast = lowered_writing_methods(
         "class C {\n  static m?(): number {\n    return 1;\n  }\n  static n?(): number;\n}\nclass D extends C {}\nfunction main(): number {\n  const f = C.m;\n  const g = C.n;\n  C.n = (): number => 5;\n  return (C.m?.() ?? 0) + C.m!() + (D.m?.() ?? 0) + (C.n?.() ?? 0) + (g === undefined ? 1 : 0) + f!();\n}\n",
+        &["C.n"],
     );
     let m = mangle::static_member(&main_of("C"), "m");
     assert!(has_function(&typed_ast, &m));
@@ -424,8 +434,9 @@ fn a_static_field_written_through_a_subclass_is_the_subclasss_own_property() {
 
 #[test]
 fn a_static_method_a_write_names_is_held_in_a_static_field() {
-    let typed_ast = lowered(
+    let typed_ast = lowered_writing_methods(
         "class C {\n  static k: number = C.sm();\n  static sm(): number {\n    return 1;\n  }\n}\nclass D extends C {}\nfunction main(): number {\n  const before = C.sm;\n  D.sm = (): number => 3;\n  C.sm = (): number => 2;\n  return C.sm() + D.sm() + before();\n}\n",
+        &["D.sm", "C.sm"],
     );
     let c = main_of("C");
     let field = mangle::static_member(&c, "sm");
@@ -591,8 +602,9 @@ fn the_new_forms_lower_in_programs_with_errors_with_the_checkers_diagnostics_alo
 
 #[test]
 fn the_statics_the_lowering_writes_keep_apart_from_statics_named_so() {
-    let typed_ast = lowered(
+    let typed_ast = lowered_writing_methods(
         "class C {\n  static \"sm#<held>\"(): number {\n    return 7;\n  }\n  static sm(): number {\n    return 1;\n  }\n}\nclass B {\n  static s: number = 1;\n  static \"s#<own>\"(): number {\n    return 3;\n  }\n}\nclass D extends B {\n  static \"s#<own>#<get>\"(): number {\n    return 4;\n  }\n  static \"s#<present>\"(): number {\n    return 5;\n  }\n}\nfunction main(): number {\n  C.sm = (): number => 2;\n  D.s = 6;\n  return C.sm() + C[\"sm#<held>\"]() + B[\"s#<own>\"]() + D[\"s#<own>#<get>\"]() + D[\"s#<present>\"]() + D.s;\n}\n",
+        &["C.sm"],
     );
     // The held method's function past the static of its key.
     assert!(has_function(
@@ -775,14 +787,23 @@ fn every_statics_function_takes_a_key_no_other_does() {
     // (Rust review, round 1.) Static methods whose keys would meet past
     // instances' methods `static#<name>`, and two held methods of which one
     // is named as the other's key.
-    for source in [
-        "class C {\n  \"static#x\"(): number {\n    return 1;\n  }\n  \"static#x#<static>\"(): number {\n    return 2;\n  }\n  static x(): number {\n    return 3;\n  }\n  static \"x#<static>\"(): number {\n    return 4;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  return c[\"static#x\"]() + c[\"static#x#<static>\"]() + C.x() + C[\"x#<static>\"]();\n}\n",
-        "class C {\n  static sm(): number {\n    return 1;\n  }\n  static \"sm#<held>\"(): number {\n    return 2;\n  }\n}\nfunction main(): number {\n  C.sm = (): number => 3;\n  C[\"sm#<held>\"] = (): number => 4;\n  return C.sm() + C[\"sm#<held>\"]();\n}\n",
+    for (source, writes) in [
+        (
+            "class C {\n  \"static#x\"(): number {\n    return 1;\n  }\n  \"static#x#<static>\"(): number {\n    return 2;\n  }\n  static x(): number {\n    return 3;\n  }\n  static \"x#<static>\"(): number {\n    return 4;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  return c[\"static#x\"]() + c[\"static#x#<static>\"]() + C.x() + C[\"x#<static>\"]();\n}\n",
+            &[][..],
+        ),
+        (
+            "class C {\n  static sm(): number {\n    return 1;\n  }\n  static \"sm#<held>\"(): number {\n    return 2;\n  }\n}\nfunction main(): number {\n  C.sm = (): number => 3;\n  C[\"sm#<held>\"] = (): number => 4;\n  return C.sm() + C[\"sm#<held>\"]();\n}\n",
+            &["C.sm", "C[\"sm#<held>\"]"][..],
+        ),
         // A written optional static method of a body: the field holds the
         // function, at the function's own type (behavior review, round 1).
-        "class C {\n  static n?(): number {\n    return 4;\n  }\n}\nclass D extends C {}\nfunction main(): number {\n  D.n = (): number => 9;\n  C.n = (): number => 7;\n  return C.n!() + D.n!();\n}\n",
+        (
+            "class C {\n  static n?(): number {\n    return 4;\n  }\n}\nclass D extends C {}\nfunction main(): number {\n  D.n = (): number => 9;\n  C.n = (): number => 7;\n  return C.n!() + D.n!();\n}\n",
+            &["D.n", "C.n"][..],
+        ),
     ] {
-        let typed_ast = lowered(source);
+        let typed_ast = lowered_writing_methods(source, writes);
         let mut names: Vec<&MangledName> = typed_ast
             .functions
             .iter()
@@ -831,15 +852,17 @@ fn the_round_two_forms_lower() {
     lowered(
         "class A {\n  static s: number = 1;\n  static t: number = 2;\n  static r(k: \"s\" | \"t\"): number {\n    return this[k];\n  }\n}\nclass D extends A {}\nfunction main(): number { return A.r(\"s\") + D.r(\"t\"); }\n",
     );
-    let typed_ast = lowered(
+    let typed_ast = lowered_writing_methods(
         "class C {\n  static sm(): number {\n    return 1;\n  }\n  static x: () => number = (): number => 5;\n}\nfunction w(k: \"sm\" | \"x\"): void {\n  C[k] = (): number => 2;\n}\nfunction main(): number {\n  w(\"sm\");\n  return C.sm() + C.x();\n}\n",
+        &["C[k]"],
     );
     assert!(has_function(
         &typed_ast,
         &mangle::static_member(&main_of("C"), "sm#<held>")
     ));
-    lowered(
+    lowered_writing_methods(
         "class A {\n  static s: number = 1;\n  static sm(): number {\n    return 1;\n  }\n}\nclass D extends A {\n  static r(): number {\n    return super.s + super.sm();\n  }\n}\nfunction main(): number {\n  A.sm = (): number => 2;\n  D.s = 5;\n  return D.r();\n}\n",
+        &["A.sm"],
     );
     let typed_ast = lowered(
         "class A {\n  [\"constructor\"]: number = 1;\n}\nclass B {\n  get [\"constructor\"](): number {\n    return 3;\n  }\n}\nfunction main(): number { return new A().constructor + new B().constructor; }\n",

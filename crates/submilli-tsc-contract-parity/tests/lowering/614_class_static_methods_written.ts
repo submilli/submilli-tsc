@@ -1,9 +1,11 @@
 // result: 0
-// A static method written (INT-067, D-428): JavaScript's class property
-// holds the written value from the write on, through the class and a
-// subclass that has none of its own; written through a subclass, the
-// subclass's own; the method's first value, read before, stays the
-// function it was; a static initializer calls the method before any write.
+// Static methods (INT-067, D-428): a static method's value read through the
+// class and a subclass that has none of its own is its function; a static
+// initializer calls the method before the class's other statics; `super`
+// of a subclass's static method calls the base's. A write of a static
+// method is a method's, rejected since (PRF-024, D-949, row
+// `method-slot-write`): a static field of a function type is written
+// instead, the row's repair, and holds the written value from the write on.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -37,29 +39,15 @@ class K {
   }
   static x: () => number = (): number => 5;
 }
-function writeK(k: "sm" | "x"): void {
-  K[k] = (): number => 2;
-}
-function writeMaybe(): void {
-  D.maybe = (): number => 8;
-}
 function main(): number {
   const before = C.sm;
   check(C.k === 1 && C.sm() === 1 && D.sm() === 1 && before() === 1, 1);
-  D.sm = (): number => 3;
-  check(C.sm() === 1 && D.sm() === 3 && E.sm() === 3, 2);
-  C.sm = (): number => 2;
-  check(C.sm() === 2 && D.sm() === 3 && before() === 1, 3);
   const double = C.twice;
-  C.twice = (n: number): number => n * 3;
-  check(double(5) === 10 && C.twice(5) === 15 && E.twice(5) === 15, 4);
-  [C.sm] = [(): number => 9];
-  check(C.sm() === 9, 5);
-  check(E.viaSuper() === 30, 8);
-  writeK("sm");
-  check(K.sm() === 2 && K.x() === 5, 9);
-  check(C.maybe!() === 4, 6);
-  writeMaybe();
-  check(C.maybe!() === 4 && D.maybe!() === 8 && E.maybe?.() === 8, 7);
+  check(double(5) === 10 && C.twice(5) === 10 && E.twice(5) === 10, 4);
+  check(E.viaSuper() === 10, 8);
+  const x = K.x;
+  K.x = (): number => 6;
+  check(K.sm() === 1 && K.x() === 6 && x() === 5, 9);
+  check(C.maybe!() === 4 && D.maybe!() === 4 && E.maybe?.() === 4, 7);
   return failed;
 }

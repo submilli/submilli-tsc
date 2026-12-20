@@ -75,7 +75,9 @@ function main(): number {
   check(Color.Red === 0 && Color.Blue === 5, 1);
   const o = new Opt();
   check(o.m === undefined, 2);
-  o.m = (): number => 3;
+  // (PRF-024, D-949) method-slot-write: an assignment of the method is
+  // rejected; `Object.assign` writes the instance's own property alike.
+  Object.assign(o, { m: (): number => 3 });
   check(o.m !== undefined && o.m() === 3, 3);
   check(Opt.s === undefined, 4);
   let sum = 0;
