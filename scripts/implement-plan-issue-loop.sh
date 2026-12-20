@@ -30,9 +30,12 @@ Options:
       --stall MIN      Warn when nothing moved for this long (default: 20)
       --min-free-gb N  Stop before a session when the disk holding the
                        repository has less than N GB free (default: 40)
-      --keep-scratch   Keep a finished row's scratch directory (by default
-                       ~/scratch-<row>, e.g. ~/scratch-prf019, is deleted
-                       once the row is committed and verified)
+      --keep-scratch   Keep a finished row's scratch directories and build
+                       artifacts (by default ~/scratch-<row> and its
+                       reviewers' ~/scratch-<row>-*, e.g. ~/scratch-prf019
+                       and ~/scratch-prf019-rev-rust3, are deleted once the
+                       row is committed and verified, with the files of
+                       target/*/deps no build has read for two days)
       --note FILE      The operator's instructions, appended to the first
                        session's prompt (a redesign decided while the loop
                        was stopped); later sessions get the plain prompt
@@ -193,11 +196,21 @@ free_gb() { df -Pk . | awk 'NR == 2 {print int($4 / 1048576)}'; }
 remove_scratch() {
   local id=$1 lower dir size
   lower=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')
-  for dir in "$HOME/scratch-${lower//-/}" "$HOME/scratch-$lower"; do
+  # The row's own directory and its reviewers' (scratch-prf020-rev-rust3).
+  for dir in "$HOME/scratch-${lower//-/}" "$HOME/scratch-$lower" \
+    "$HOME/scratch-${lower//-/}"-* "$HOME/scratch-$lower"-*; do
     [[ -d $dir && ! -L $dir ]] || continue
     size=$(du -sh "$dir" 2>/dev/null | awk '{print $1}')
     rm -rf -- "$dir" && echo "Removed $dir (${size:-?}) after $id."
   done
+  # Compiled artifacts no build has read for two days (old hashes of test
+  # binaries and crates). Only `deps`: cargo rebuilds a missing output there,
+  # unlike a build script's `out` directory.
+  local before after
+  before=$(free_gb)
+  find target -path '*/deps/*' -type f -atime +2 -delete 2>/dev/null || true
+  after=$(free_gb)
+  ((after <= before)) || echo "Pruned target/*/deps of artifacts unread for two days: $((after - before)) GB freed."
 }
 
 tree_is_clean() { [[ -z $(git status --porcelain --untracked-files=all) ]]; }
