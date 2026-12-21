@@ -1,6 +1,6 @@
-//! The detectors of five causes of narrowing (`docs/divergences.md` §7):
-//! `narrowing-across-calls` (O-127), `narrowing-across-own-calls`
-//! (`Proposed`), `coalesce-condition-narrowing` (O-128),
+//! The detectors of four causes of narrowing (`docs/divergences.md` §7):
+//! `narrowing-across-own-calls` (O-132's `Proposed` part),
+//! `coalesce-condition-narrowing` (O-128),
 //! `path-narrowing-across-calls` (O-136, INT-030) and
 //! `delete-element-narrowing` (`Proposed`, INT-035).
 
@@ -52,24 +52,22 @@ struct Guard {
 }
 
 impl Scan<'_, '_> {
-    /// `narrowing-across-calls` (O-127): a read the checker narrowed, of a
-    /// variable that a function other than the reading one assigns. The
-    /// pin's flow walk does not follow a call, so such a variable keeps
-    /// its narrowing across a call that assigns it; the row's rule gives
-    /// the read the declared type. The reading function is the read's
-    /// control flow container (the script's top level for a read there);
-    /// an assignment at the top level is no function's.
-    ///
-    /// `narrowing-across-own-calls` (`Proposed`): such a read of a `let`
-    /// that outlives a call of the reading function (one of the script's
-    /// top level, or, since INT-021, a local of a function around a
-    /// closure that reads it) that only the reading function assigns,
-    /// where the reading function may call itself, directly, through the
-    /// script's functions and closures or through a function value
-    /// (`calls_between_functions`): its own call may assign the variable between the
-    /// test and the read, which O-127's rule, "a function other than the
-    /// reading one", leaves out.
-    pub(super) fn narrowing_across_calls(&mut self) -> Result<(), CompilerFailure> {
+    /// `narrowing-across-own-calls` (O-132's `Proposed` part): a read the
+    /// checker narrowed of a `let` that outlives a call of the reading
+    /// function (one of the script's top level, or, since INT-021, a local
+    /// of a function around a closure that reads it) that only the
+    /// reading function assigns, where the reading function may call
+    /// itself, directly, through the script's functions and closures or
+    /// through a function value (`calls_between_functions`): its own call
+    /// may assign the variable between the test and the read. Since
+    /// PRF-005 (D-955) the checker ends the narrowing of a `let` of the
+    /// top level at such a call, so the read is narrowed no more and the
+    /// detector meets the `let` a closure captures; a variable another
+    /// function assigns holds no narrowing (O-127, D-954). The reading
+    /// function is the read's control flow container (the script's top
+    /// level for a read there); an assignment at the top level is no
+    /// function's.
+    pub(super) fn narrowing_across_own_calls(&mut self) -> Result<(), CompilerFailure> {
         // The functions that assign each variable.
         let mut assigned_in: FxHashMap<SymbolId, FxHashSet<Node>> = FxHashMap::default();
         let identifiers = self.of_kind(SyntaxKind::Identifier);
@@ -95,13 +93,10 @@ impl Scan<'_, '_> {
             };
             let reading = self.checker.get_control_flow_container(node);
             let name = self.text(node);
-            if functions.iter().any(|&function| function != reading) {
-                self.found(
-                    Cause::NarrowingAcrossCalls,
-                    node,
-                    format!("`{name}` is narrowed here and another function assigns it"),
-                )?;
-            } else if self.outlives_a_call_of(symbol, reading) && reaches_itself(&calls, reading) {
+            if functions.iter().all(|&function| function == reading)
+                && self.outlives_a_call_of(symbol, reading)
+                && reaches_itself(&calls, reading)
+            {
                 self.found(
                     Cause::NarrowingAcrossOwnCalls,
                     node,

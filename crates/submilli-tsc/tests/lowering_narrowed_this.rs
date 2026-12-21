@@ -259,7 +259,7 @@ fn a_write_of_a_value_a_subclass_does_not_hold_is_refused_with_its_row() {
             ))
         );
         assert!(
-            found[0].2.contains("narrowed-this-member-write") && found[0].2.contains("PRF-005"),
+            found[0].2.contains("narrowed-this-member-write") && found[0].2.contains("PRF-028"),
             "{found:#?}"
         );
     }

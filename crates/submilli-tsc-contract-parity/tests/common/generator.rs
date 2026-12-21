@@ -1228,7 +1228,8 @@ impl Script {
     /// passed to a method of the global scope, a `const` closure that
     /// calls itself, a function expression of a parameter, and, with
     /// locals, a closure that assigns one, called at once (a call between
-    /// a test and a read: `narrowing-across-calls`).
+    /// a test and a read, where the read has the declared type: row
+    /// `narrowing-across-calls`, PRF-005).
     fn closure_statement(&mut self, indent: &str) -> String {
         let inner = format!("{indent}  ");
         let k = self.closures;

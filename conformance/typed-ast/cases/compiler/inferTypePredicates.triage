@@ -1,1 +1,2 @@
 line 275-276 type: owner INT-127 I-770 an arrow whose return TypeScript infers as a type predicate is written with a `boolean` result, its predicate dropped
+line 104, 106, 189, 191, 230, 239 extra: row narrowing-across-calls a `declare let` or `var` holds no narrowing, its read the declared type (O-127, D-954, PRF-005)

@@ -76,6 +76,18 @@
 //!   `strict_check_call` and `strict_check_assertion` run the check and
 //!   report its errors, each naming its row.
 //!
+//! The narrowing rows of PRF-005 (D-954), from the analysis of which
+//! containers assign a variable and which calls may run a function again
+//! (`stability`):
+//!
+//! - `hook_assigned_elsewhere` (rows `narrowing-across-calls`, O-127, and
+//!   `captured-reassignment`, O-36): a read of a variable another
+//!   container assigns, or a mutable one of an ambient declaration, has
+//!   the declared type, not the flow walk's;
+//! - `hook_call_endings` (row `narrowing-across-own-calls`, O-132): the
+//!   flow walk of a read of a variable of the top level that only the
+//!   reading function assigns ends at a call that may run that function.
+//!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
 //! pin's.
@@ -109,6 +121,7 @@ mod overloads;
 mod primitive_views;
 mod relations;
 mod shared_type_parameters;
+mod stability;
 
 pub(crate) use member_variance::ReadonlyHeld;
 pub(crate) use primitive_views::Comparison;
@@ -117,6 +130,9 @@ pub(crate) use relations::{
     StaticSide, StrictCheck, Variances,
 };
 pub use relations::{SignatureHooks, Strictness};
+pub(crate) use stability::{CallNodeSkips, Stability};
+pub use stability::{RefusedNarrowing, call_node_antecedent};
+pub(crate) use stability::{own_call_in, ran_own_call};
 
 use super::types::iteration::{IterationTypes, IterationTypesResolver};
 use crate::prelude::*;

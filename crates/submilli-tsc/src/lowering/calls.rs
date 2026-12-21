@@ -383,7 +383,7 @@ impl<'l> Lowerer<'l, '_> {
     /// reports no error for it. Where no value reaches the place the code
     /// never runs, and the repair is to remove it; where one does, the
     /// `never` is the type of an unfinished flow analysis of the pin's
-    /// (row `loop-incomplete-narrowing`, whose decision is PRF-005's).
+    /// (row `loop-incomplete-narrowing`, whose decision is PRF-026's).
     /// The note names both, with the repairs that row names.
     pub(super) fn refuse_of_never(&mut self, node: Node, value: Node, what: &str) -> Stop {
         let text = self.source_text(value);

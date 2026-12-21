@@ -1,4 +1,10 @@
-types: 23 of 55 tsc entries compared, 0 differ
+types: 21 of 55 tsc entries compared, 1 differ
+
+line 12: x
+  tsc:  number
+  ours: number | string
 
 errors:
+line 9: ours: Property 'length' does not exist on type 'string | number'. (tsc accepts)
+line 12: ours: An arithmetic operand must be of type 'any', 'number', 'bigint' or an enum type. (tsc accepts)
 line 20: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

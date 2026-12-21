@@ -2560,24 +2560,59 @@ fn a_later_rounds_store_walks_only_the_reads_it_may_reach() {
     ] {
         assert_eq!(rejected(&format!("{prefix}{body}")), ["v"], "{body}");
     }
-    // A store into a parameter a later round finds reaches a closure's
-    // read of it from anywhere (`outer_parameter_store`): here the store
-    // is in one closure, the read in another.
+    // A store into a parameter a later round finds, in one closure, and
+    // a read of it in another: in `submilli` mode the read has the
+    // parameter's declared type, `undefined` included, as `set` assigns
+    // it (row `narrowing-across-calls`, O-127, D-957): the pin's TS18048,
+    // and no store is the rule's there.
     let parameter = |read: &str| {
         format!(
             "{prefix}const xs: number[] = [];\nexport function f(p: number | undefined = 1): number {{\n  const set = () => {{ G = xs[5]; p = G; }};\n  const get = (): number => {read};\n  set();\n  return get();\n}}\n"
         )
     };
-    assert_eq!(rejected(&parameter("p + 1")), ["p"]);
+    let source = parameter("p + 1");
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(rule_errors(&source, &diagnostics), []);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message == "'p' is possibly 'undefined'."),
+        "{diagnostics:#?}"
+    );
     accepted(&parameter("p ?? 2"));
-    for body in [
-        "export function f(xs: number[]): () => number { let v: number | undefined = 0; G = xs[5]; v = G; return () => v ?? 2; }",
-        "export function f(xs: number[]): number { G = xs[5]; K = G; return 0; } export function g(): number { K = 1; return K + 1; }",
-    ] {
-        accepted(&format!("{prefix}{body}"));
-    }
+    // A store into a parameter a later round finds reaches a closure's
+    // read of it from anywhere (`outer_parameter_store`): here the store
+    // is in the parameter's own function, after the closure.
+    let own = |read: &str| {
+        format!(
+            "{prefix}const xs: number[] = [];\nexport function f(p: number | undefined = 1): number {{\n  const get = (): number => {read};\n  G = xs[5]; p = G;\n  return get();\n}}\n"
+        )
+    };
+    assert_eq!(rejected(&own("p + 1")), ["p"]);
+    accepted(&own("p ?? 2"));
+    accepted(&format!(
+        "{prefix}export function f(xs: number[]): () => number {{ let v: number | undefined = 0; G = xs[5]; v = G; return () => v ?? 2; }}"
+    ));
+    // A store into a global another function assigns too: in `submilli`
+    // mode `g`'s read of `K` has the declared type (row
+    // `narrowing-across-calls`, O-127, D-957), the pin's error, and no
+    // store of `f` is the rule's there.
+    let source = format!(
+        "{prefix}export function f(xs: number[]): number {{ G = xs[5]; K = G; return 0; }} export function g(): number {{ K = 1; return K + 1; }}"
+    );
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(rule_errors(&source, &diagnostics), []);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message == "'K' is possibly 'undefined'."),
+        "{diagnostics:#?}"
+    );
     // (Two hundred chains of twelve copies, each copy a round's store
-    // into a place another function reads after four hundred branches.)
+    // into a place another function reads after four hundred branches.
+    // Each read is under `??`: `chains` assigns the place too, so in
+    // `submilli` mode the read in `big` has the declared type, row
+    // `narrowing-across-calls`, O-127, D-957.)
     let (roots, depth, branches) = (200, 12, 400);
     let mut source = String::new();
     for j in 0..roots {
@@ -2604,7 +2639,7 @@ fn a_later_rounds_store_walks_only_the_reads_it_may_reach() {
         writeln!(source, "  if (c) {{ s += {i}; }}").unwrap();
     }
     for j in 0..roots {
-        writeln!(source, "  s += R{j} + 0;").unwrap();
+        writeln!(source, "  s += R{j} ?? 0;").unwrap();
     }
     source.push_str("  return s;\n}\n");
     accepted(&source);
@@ -3333,7 +3368,7 @@ fn a_walk_past_the_rewalk_budget_keeps_the_error_of_a_store_copied_from_it() {
 fn past_the_rewalk_budget_no_local_walk_runs() {
     let program = |n: usize| {
         let mut source = String::from(
-            "let G: number | undefined = 0;\n\
+            "let G: number | undefined = 0;\nlet H: number | undefined = 0;\n\
              export function main(xs: number[], k: number): number {\n  \
              let a = xs[0]; let b = xs[1];\n  if (a === undefined || b === undefined) { return 0; }\n  \
              for (let i = 0; i < k; i++) { const t = a; a = b; b = t; }\n  G = a; return G + 1;\n}\n",
@@ -3347,7 +3382,7 @@ fn past_the_rewalk_budget_no_local_walk_runs() {
             }
             writeln!(
                 source,
-                "  let x{i}: number | undefined = xs[{i}]; let y{i}: number | undefined = 1; do {{ y{i} = x{i}; x{i} = 1; x{i} = y{i}; }} while (c); G = x{i};"
+                "  let x{i}: number | undefined = xs[{i}]; let y{i}: number | undefined = 1; do {{ y{i} = x{i}; x{i} = 1; x{i} = y{i}; }} while (c); H = x{i};"
             )
             .unwrap();
         }

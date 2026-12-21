@@ -377,22 +377,24 @@ fn narrowed_types(typed_ast: &TypedAst, name: &str) -> Vec<Type> {
 }
 
 #[test]
-fn a_read_is_narrowed_as_typescript_narrows_it_whoever_assigns_the_variable() {
-    // A variable that another function assigns: the read after the check
-    // has the type the checker gives it, as any read (the lowering has no
-    // rule of its own about which narrowings hold; row
-    // `narrowing-across-calls`, `Proposed`, records where TypeScript's does
-    // not hold at run time).
+fn a_read_of_a_variable_another_function_assigns_has_the_declared_type() {
+    // Row `narrowing-across-calls` (O-127, D-954): a variable that
+    // another function assigns holds no narrowing, so the read after the
+    // check has the declared type, and a use that needs the narrowing is
+    // an error; the row's repair, the value read into a `const`, narrows
+    // that `const`.
     let source = "let found: string | null = null;\nfunction find(): void {\n  found = \"x\";\n}\nfunction main(): number {\n  if (found !== null) {\n    find();\n    return found.length;\n  }\n  return 0;\n}\n";
-    assert_eq!(narrowed_types(&lowered(source), "found"), [Type::String]);
-    // The lazily filled global and the flag a function sets.
+    assert_eq!(messages(source), ["'found' is possibly 'null'."]);
+    let source = "let found: string | null = null;\nfunction find(): void {\n  found = \"x\";\n}\nfunction main(): number {\n  const value = found;\n  if (value !== null) {\n    find();\n    return value.length;\n  }\n  return 0;\n}\n";
+    assert_eq!(narrowed_types(&lowered(source), "value"), [Type::String]);
+    assert_eq!(narrowed_types(&lowered(source), "found"), []);
+    // The flag a function sets, read at the top level: its declared type.
+    let source = "let done = false;\nfunction finish(): void {\n  done = true;\n}\nfinish();\nconst seen = done;\n";
+    assert_eq!(narrowed_types(&lowered(source), "done"), []);
+    // The lazily filled global its one writer reads, with no call between
+    // that may run it again (O-132): narrowed as TypeScript narrows it.
     let source = "let cache: string | null = null;\nfunction get(): string {\n  if (cache === null) {\n    cache = \"v\";\n  }\n  return cache;\n}\n";
     assert_eq!(narrowed_types(&lowered(source), "cache"), [Type::String]);
-    let source = "let done = false;\nfunction finish(): void {\n  done = true;\n}\nfinish();\nconst seen = done;\n";
-    assert_eq!(
-        narrowed_types(&lowered(source), "done"),
-        [Type::BooleanLiteral(false)]
-    );
     // A variable that only its own function assigns, a parameter too.
     let source = "function main(p: number | null): number {\n  let x: number | null = null;\n  x = 1;\n  if (p === null) {\n    p = 2;\n  }\n  return x + p;\n}\n";
     assert_eq!(narrowed_reads(&lowered(source)).len(), 2);
@@ -1279,8 +1281,9 @@ fn with_state(source: &str) -> (TypedAst, Vec<Diagnostic>) {
 
 #[test]
 fn a_value_of_a_package_is_narrowed_by_its_mangled_name() {
-    // A `const` and a `let`, by a namespace's member and by a named
-    // import.
+    // A `const` by a namespace's member and by a named import, and a
+    // `let` by a namespace's member (a property path, row
+    // `path-narrowing-across-calls`'s, PRF-025).
     for (import, read, value) in [
         (
             "import * as state from \"@acme/state\";\n",
@@ -1293,7 +1296,6 @@ fn a_value_of_a_package_is_narrowed_by_its_mangled_name() {
             "state.level",
             "level",
         ),
-        ("import { level } from \"@acme/state\";\n", "level", "level"),
     ] {
         let source = format!(
             "{import}function f(): number {{\n  if ({read} !== null) {{\n    return {read};\n  }}\n  return 0;\n}}\n"
@@ -1316,6 +1318,29 @@ fn a_value_of_a_package_is_narrowed_by_its_mangled_name() {
         assert_eq!(narrowed.node.ty, Type::Number);
         assert_eq!(narrowed.node.span, last_span(&source, read));
     }
+    // A package's `let` by a named import is a mutable variable of a
+    // declaration, which holds no narrowing (row `narrowing-across-calls`,
+    // D-954): the read has its declared type.
+    let source = "import { level } from \"@acme/state\";\nfunction f(): number {\n  if (level !== null) {\n    return level;\n  }\n  return 0;\n}\n";
+    let (_, diagnostics) = with_state(source);
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        ["Type 'number | null' is not assignable to type 'number'."]
+    );
+    // (At the `return`, as the pin reports TS2322 of a returned value.)
+    let at = u32::try_from(source.rfind("return level").unwrap()).unwrap();
+    assert_eq!(diagnostics[0].span, Span::new(FILE, at, at + 6).unwrap());
+    assert!(
+        diagnostics[0]
+            .help
+            .iter()
+            .any(|help| help.contains("`level` holds no narrowing")),
+        "{diagnostics:?}"
+    );
 }
 
 #[test]

@@ -14,33 +14,38 @@ function check(ok: boolean, id: number): void {
   }
 }
 let G: number | undefined = 0;
+let G_declaredRest: number | undefined = 0;
+let G_forOf: number | undefined = 0;
+let G_forOfMember: number | undefined = 0;
+let G_fromSet: number | undefined = 0;
+let G_swapped: number | undefined = 0;
 function rest(xs: number[]): number {
   [...[G]] = xs;
   return G ?? 9;
 }
 function declaredRest(xs: number[]): number {
   const [...[a]] = xs;
-  G = a;
-  return G ?? 22;
+  G_declaredRest = a;
+  return G_declaredRest ?? 22;
 }
 function forOf(xss: number[][]): number {
   for (const [v] of xss) {
-    G = v;
-    return G ?? 10;
+    G_forOf = v;
+    return G_forOf ?? 10;
   }
   return 0;
 }
 function forOfMember(xss: number[][]): number {
   for (const { length: n, 0: v } of xss) {
-    G = v;
-    return (G ?? 23) + n;
+    G_forOfMember = v;
+    return (G_forOfMember ?? 23) + n;
   }
   return 0;
 }
 function fromSet(xs: number[]): number {
   const ss = new Set<number[]>([xs]);
-  [[G]] = ss;
-  return G ?? 12;
+  [[G_fromSet]] = ss;
+  return G_fromSet ?? 12;
 }
 function swapped(ys: number[]): number {
   let a = ys[0];
@@ -53,8 +58,8 @@ function swapped(ys: number[]): number {
     a = b;
     b = t;
   }
-  G = a;
-  return G + 1;
+  G_swapped = a;
+  return G_swapped + 1;
 }
 function main(): number {
   check(rest([]) === 9, 1);

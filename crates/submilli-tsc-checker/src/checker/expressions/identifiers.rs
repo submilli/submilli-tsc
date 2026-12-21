@@ -254,6 +254,24 @@ impl<'a> Checker<'a> {
             self.is_evolving_array_element_assignment(root, root.parent(self.ast));
             false
         };
+        // SUBMILLI INTERVENTION (O-127): in `submilli` mode a read of a
+        // variable that a container other than the reading one assigns
+        // holds no narrowing (rows `narrowing-across-calls`,
+        // `captured-reassignment`, `hook_assigned_elsewhere`): a variable
+        // TypeScript types by its assignments is then one the walk cannot
+        // type here (its evolving marker), as a read the walk leaves
+        // undetermined; Go: checker.go:checkIdentifier
+        let refused = self.hook_assigned_elsewhere(node, local_or_export_symbol);
+        let walked_type = flow_type;
+        let flow_type = match refused {
+            Some(cause) if type_is_automatic && !is_evolving_array_operation_target => {
+                if walked_type != t {
+                    self.refused_narrowings.insert(node, cause);
+                }
+                t
+            }
+            _ => flow_type,
+        };
         if !is_evolving_array_operation_target && (t == self.auto_type || t == self.auto_array_type)
         {
             if flow_type == self.auto_type || flow_type == self.auto_array_type {
@@ -298,6 +316,20 @@ impl<'a> Checker<'a> {
             // Return the declared type to reduce follow-on errors
             return t;
         }
+        // SUBMILLI INTERVENTION (O-127): such a read (above) of any other
+        // variable has the declared type (of a parameter, with the
+        // `undefined` its default removes at the walk's start: another
+        // container may assign it), after the pin's test of its definite
+        // assignment by the walk; Go: checker.go:checkIdentifier
+        let flow_type = match refused {
+            Some(cause) if !type_is_automatic => {
+                if t != walked_type {
+                    self.refused_narrowings.insert(node, cause);
+                }
+                t
+            }
+            _ => flow_type,
+        };
         if assignment_kind != AssignmentKind::NONE {
             // Identifier is target of a compound assignment
             return self.get_base_type_of_literal_type(flow_type);

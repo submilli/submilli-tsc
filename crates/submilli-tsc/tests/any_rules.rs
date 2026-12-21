@@ -604,8 +604,25 @@ fn a_non_null_read_of_a_variable_typed_by_its_assignments_is_rejected() {
     // variable with `undefined` as its initial type and, where the flow
     // walk does not type it (a closure assigns it), as `any` with no error
     // (`isAutomaticTypeInNonNull`, the pin's `callbackAssignedNonNull`).
+    // In `submilli` mode a read of a variable a closure assigns has the
+    // declared type (row `narrowing-across-calls`, O-127, D-954), which for
+    // a variable typed by its assignments is undetermined: the pin's
+    // TS7034 and TS7005, before the rule (D-957).
     let source = "function initialize(cb: (s: string) => void): void { cb(\"s\"); }\nfunction main(): number { let got; initialize(v => { got = v; }); const n: number = got!; return n; }\nconsole.log(main());\n";
-    assert_eq!(found(source), [made("got", "any")]);
+    assert_eq!(
+        others(source),
+        [
+            (
+                "got".to_string(),
+                "Variable 'got' implicitly has type 'any' in some locations where its type cannot be determined.".to_string()
+            ),
+            (
+                "got".to_string(),
+                "Variable 'got' implicitly has an 'any' type.".to_string()
+            ),
+        ]
+    );
+    assert!(!found(source).iter().any(|(_, message, _)| message.contains("'any' is excluded from this language profile")));
     // Where the walk types it, the read is of its type.
     let source = "function main(): number { let got; got = 1; const n: number = got!; return n; }\nconsole.log(main());\n";
     assert_eq!(found(source), []);

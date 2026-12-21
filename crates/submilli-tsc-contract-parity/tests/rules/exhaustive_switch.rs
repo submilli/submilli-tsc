@@ -98,9 +98,12 @@ function main(): void {{
 "#
         );
         // (On ours, TypeScript's narrowing decides what each `switch`
-        // leaves unmatched: inside `while (k === "a")` and after the
-        // top level's `let k: K = "a"`, `k` is `"a"`, which the `switch`
-        // matches, so lines 9 and 25 are not reported.)
+        // leaves unmatched: inside `while (k === "a")` `k` is `"a"`, which
+        // the `switch` matches, so line 9 is not reported. After the top
+        // level's `let k: K = "a"`, `k` would be `"a"` too, but `loops`
+        // assigns it, so since PRF-005 the top level's read has the
+        // declared type, row `narrowing-across-calls` (O-127), and line
+        // 25 is reported, as the engine's front end reports it.)
         crate::harness::expect_difference(crate::harness::TYPESCRIPT_NARROWS);
         let mut lines: Vec<usize> = non_exhaustive(&source)
             .into_iter()
@@ -108,6 +111,6 @@ function main(): void {{
             .collect();
         lines.sort_unstable();
         // Line 12 holds two: the `try` block's and the `finally` block's.
-        assert_eq!(lines, [4, 5, 8, 12, 12, 15, 23]);
+        assert_eq!(lines, [4, 5, 8, 12, 12, 15, 23, 25]);
     }
 }

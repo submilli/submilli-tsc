@@ -85,6 +85,81 @@ pub struct Binder<'a> {
     /// internal error latched. It is no flow node of the file, so a write to
     /// it writes nothing that the bind hands over.
     pub(crate) no_flow_node: FlowNode,
+    /// SUBMILLI INTERVENTION (O-132): whether each call is a flow node
+    /// (`note_call`): `submilli` mode's, off in `pin` mode; Go:
+    /// binder/binder.go:Binder
+    pub(crate) call_sites: bool,
+    /// SUBMILLI INTERVENTION (O-132): how many call nodes the bind made,
+    /// so a flow the binder takes back keeps its calls
+    /// (`note_calls_of`); Go: binder/binder.go:Binder
+    pub(crate) noted_calls: usize,
+    /// SUBMILLI INTERVENTION (O-132): by call node, its place in its chain
+    /// of call nodes (`CallStep`, kept by `note_call`), which
+    /// `merge_past_calls` passes in a logarithmic number of steps; empty in
+    /// `pin` mode; Go: binder/binder.go:Binder
+    pub(crate) call_steps: FxHashMap<FlowNodeId, CallStep>,
+    /// SUBMILLI INTERVENTION (O-132): by label and node of the list the
+    /// pin's label would have (an antecedent, or the node below its chain of
+    /// call nodes), the place of its entry on the label's list, which
+    /// `add_antecedent` merges an antecedent of that node with; empty in
+    /// `pin` mode; Go: binder/binder.go:Binder
+    pub(crate) label_bases: FxHashMap<(FlowNodeId, FlowNodeId), usize>,
+}
+
+/// SUBMILLI INTERVENTION (O-132): a call node's place in its chain of call
+/// nodes (each the antecedent of the next): the node before it (a call
+/// node, or the chain's base, the first node that is none), the base (the
+/// node the pin's flow has where this call node is), how many call nodes
+/// the chain holds from it to the base, a node further down
+/// (skew-binary jump pointers: a walk to any depth takes a logarithmic
+/// number of jumps) and the calls from it down to that node, exclusive;
+/// Go: binder/binder.go:Binder
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CallStep {
+    pub(crate) below: FlowNodeId,
+    pub(crate) base: FlowNodeId,
+    pub(crate) depth: usize,
+    pub(crate) jump: FlowNodeId,
+    pub(crate) calls: CallSpan,
+}
+
+/// SUBMILLI INTERVENTION (O-132): the ranges of some calls: the smallest
+/// start, the largest end, and the widest call with its width; Go:
+/// binder/binder.go:Binder
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CallSpan {
+    pub(crate) start: i32,
+    pub(crate) end: i32,
+    pub(crate) widest: Node,
+    width: i32,
+}
+
+impl CallSpan {
+    /// The range of the one call `ran`.
+    pub(crate) fn of(ast: &Ast, ran: Node) -> Self {
+        let (start, end) = (ran.pos(ast), ran.end(ast));
+        Self {
+            start,
+            end,
+            widest: ran,
+            width: end.saturating_sub(start),
+        }
+    }
+
+    /// These calls and `other`'s (the widest of `self` on a tie).
+    pub(crate) fn joined(self, other: Self) -> Self {
+        let (widest, width) = if other.width > self.width {
+            (other.widest, other.width)
+        } else {
+            (self.widest, self.width)
+        };
+        Self {
+            start: self.start.min(other.start),
+            end: self.end.max(other.end),
+            widest,
+            width,
+        }
+    }
 }
 
 // Go: binder/binder.go:84 ActiveLabel
@@ -443,10 +518,15 @@ pub struct BoundFile<'a> {
 /// a bind whose flow nodes do not fit a record's `bind` word. A bind that
 /// meets `Bound::BindDepth` (D-072) gives its output: the budget holds the
 /// limit, so the boundary publishes nothing that it reached.
+///
+/// SUBMILLI INTERVENTION (O-132): `call_sites` makes each call a flow node
+/// (`submilli` mode, `Binder::note_call`); `pin` mode passes `false`; Go:
+/// binder/binder.go:BindSourceFile
 pub fn bind_source_file_detached<'a>(
     ast: &'a Ast,
     file: Node,
     symbols: &mut SymbolArena<'static>,
+    call_sites: bool,
 ) -> Option<BoundFile<'a>> {
     let file_index = file.file_index();
     let Some(loaded_file) = crate::ast::try_loaded_file(ast, file_index) else {
@@ -472,6 +552,9 @@ pub fn bind_source_file_detached<'a>(
     );
     let file_symbols = std::mem::replace(symbols, SymbolArena::new_file(ast.names.table_key()));
     let mut b = Binder::new(ast, file, file_symbols, node_bind, flow_nodes);
+    // SUBMILLI INTERVENTION (O-132): the calls are flow nodes where the
+    // caller asks (`submilli` mode); Go: binder/binder.go:BindSourceFile
+    b.call_sites = call_sites;
     b.unreachable_flow = b.new_flow_node(FlowFlags::UNREACHABLE);
     b.bind(file);
     b.bind_deferred_expando_assignments();
@@ -609,6 +692,10 @@ impl<'a> Binder<'a> {
             binary_frames: Default::default(),
             bind_depth: 0,
             no_flow_node: FlowNode::default(),
+            call_sites: false,
+            noted_calls: 0,
+            call_steps: FxHashMap::default(),
+            label_bases: FxHashMap::default(),
         }
     }
     /// Go `symbol` field reads: `self.sym(s).flags`.

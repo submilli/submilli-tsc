@@ -47,7 +47,7 @@ fn bind_text<'a>(ast: &'a Ast, text: &str) -> Option<BoundFile<'a>> {
         .expect("the one publish of a test");
     assert_eq!(ast.budget().failure(), None, "the parse failed");
     let mut symbols = SymbolArena::new_file(ast.names.table_key());
-    bind_source_file_detached(ast, file, &mut symbols)
+    bind_source_file_detached(ast, file, &mut symbols, false)
 }
 
 /// The bound and maximum of the limit the program latched, if one.
@@ -696,7 +696,7 @@ fn the_binder_stops_after_a_failure() {
     let file = publish_parsed_text(ast, "/a.ts", FileText::new(text.to_string())).unwrap();
     let _ = ast.budget().fail(InternalError::new("test"));
     let mut symbols = SymbolArena::new_file(ast.names.table_key());
-    let bound = bind_source_file_detached(ast, file, &mut symbols).unwrap();
+    let bound = bind_source_file_detached(ast, file, &mut symbols, false).unwrap();
     assert_eq!(bound.file_bind.symbol_count, 0);
     assert_eq!(bound.flow_nodes.len(), 1);
 }
@@ -709,10 +709,10 @@ fn a_bound_file_is_not_bound_again() {
     let file =
         publish_parsed_text(ast, "/a.ts", FileText::new("let a = 1;\n".to_string())).unwrap();
     let mut symbols = SymbolArena::new_file(ast.names.table_key());
-    let bound = bind_source_file_detached(ast, file, &mut symbols).unwrap();
+    let bound = bind_source_file_detached(ast, file, &mut symbols, false).unwrap();
     bound.install(ast);
     assert_eq!(ast.budget().failure(), None);
-    assert!(bind_source_file_detached(ast, file, &mut symbols).is_none());
+    assert!(bind_source_file_detached(ast, file, &mut symbols, false).is_none());
     assert!(matches!(ast.budget().failure(), Some(Fatal::Internal(_))));
 }
 
@@ -836,4 +836,200 @@ fn scans_answer_at_once_after_a_failure() {
     assert!(!contains_narrowable_reference(ast, chain));
     assert!(!is_narrowing_expression(ast, chain));
     assert!(!is_narrowable_operand(ast, chain));
+}
+
+/// Parses and publishes `text` as `/a.ts` in `ast` and binds it with call
+/// nodes (`submilli` mode, O-132).
+fn bind_text_with_calls<'a>(ast: &'a Ast, text: &str) -> Option<BoundFile<'a>> {
+    let file = publish_parsed_text(ast, "/a.ts", FileText::new(text.to_string()))
+        .expect("the one publish of a test");
+    assert_eq!(ast.budget().failure(), None, "the parse failed");
+    let mut symbols = SymbolArena::new_file(ast.names.table_key());
+    bind_source_file_detached(ast, file, &mut symbols, true)
+}
+
+// Row `narrowing-across-own-calls` (O-132, `merge_past_calls`): past 16
+// calls, the flow past a label whose antecedents differ by their calls alone
+// is one call node of the nearest node that holds them, found by an ancestor
+// walk charged at 16 units a step: 16 calls each 200 parentheses deep and
+// the `else`'s one (two paths, neither holding the other's calls) walk up
+// about 200 levels from one; 15 and the `else`'s make a call node of each
+// and walk nothing. The bind's last charged work is the label's: the walks
+// down the paths' chains (`common_call_node`), then the ancestor walk; an
+// allowance short of the end stops each (the failure latched).
+#[test]
+fn the_walk_to_the_node_holding_a_labels_calls_is_charged() {
+    let text = |calls: usize| {
+        let call = format!("void {}h(){};\n", "(".repeat(200), ")".repeat(200));
+        format!(
+            "function h(): number {{ return 1; }}\ndeclare const n: number;\nif (n > 0) {{\n{}}} else {{ {call}}}\n",
+            call.repeat(calls)
+        )
+    };
+    let spent = |text: &str, calls: bool| {
+        let ast = &Ast::for_tests();
+        if calls {
+            bind_text_with_calls(ast, text);
+        } else {
+            bind_text(ast, text);
+        }
+        assert_eq!(ast.budget().failure(), None);
+        ast.budget().spent(Counter::BindWork)
+    };
+    let walked = spent(&text(16), true).saturating_sub(spent(&text(16), false));
+    assert!(walked >= 200 * 16, "{walked}");
+    let named = spent(&text(15), true).saturating_sub(spent(&text(15), false));
+    // The chains' walks (`common_call_node`) charge their steps.
+    assert!((64..200 * 16).contains(&named), "{named}");
+    // Short of either total, the bind stops at its allowance.
+    for (calls, short) in [(16, 1_000), (15, 32)] {
+        let allowance = spent(&text(calls), true).saturating_sub(short);
+        let ast = &ast_with(Limits::PRODUCT.with_counter(Counter::BindWork, allowance));
+        bind_text_with_calls(ast, &text(calls));
+        assert_eq!(
+            latched_counter(ast),
+            Some((Counter::BindWork, allowance)),
+            "{calls}"
+        );
+    }
+}
+
+// Row `narrowing-across-own-calls` (O-132, `add_antecedent`): 60,000 jumps
+// past calls to one label (`break`, a constructor's and an immediately
+// invoked function's `return`), each with its own call node: each is tested on the
+// label's list in one comparison (the scan of the list met the bind's work
+// limit past about 46,000, in review round 11).
+#[test]
+fn jumps_past_calls_to_one_label_bind_in_linear_time() {
+    let jumps = 60_000;
+    for (open, jump, close) in [
+        ("b: {\n", "if (gb()) break b;\n", "}\n"),
+        (
+            "class C {\nconstructor() {\n",
+            "if (gb()) return;\n",
+            "}\n}\n",
+        ),
+        ("(() => {\n", "if (gb()) return;\n", "})();\n"),
+    ] {
+        let text = format!(
+            "declare function gb(): boolean;\n{open}{}{close}",
+            jump.repeat(jumps)
+        );
+        let ast = &Ast::for_tests();
+        let start = std::time::Instant::now();
+        assert!(bind_text_with_calls(ast, &text).is_some());
+        let elapsed = start.elapsed();
+        assert_eq!(ast.budget().failure(), None, "{jump}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "{jump}: {elapsed:?}"
+        );
+    }
+}
+
+// Row `narrowing-across-own-calls` (O-132, `add_antecedent`): a `switch`
+// whose clauses end past calls, each end a call node past its own clause
+// where the pin's is the clause: the bind is charged the pin's scan of the
+// label's list, so it meets the bind's work limit where the pin's does
+// (past about 46,000 clauses), with its calls and without.
+#[test]
+fn clause_ends_past_calls_are_charged_the_pins_scan() {
+    for (clauses, fails) in [(20_000, false), (80_000, true)] {
+        let text = format!(
+            "declare function h(): number;\ndeclare const k: number;\nswitch (k) {{\n{}}}\n",
+            (0..clauses)
+                .map(|i| format!("case {i}: void h(); break;\n"))
+                .collect::<String>()
+        );
+        for calls in [true, false] {
+            let ast = &Ast::for_tests();
+            if calls {
+                bind_text_with_calls(ast, &text);
+            } else {
+                bind_text(ast, &text);
+            }
+            assert_eq!(ast.budget().failure().is_some(), fails, "{clauses} {calls}");
+        }
+    }
+}
+
+// Row `narrowing-across-own-calls` (O-132, `add_antecedent`): 100,000
+// jumps past calls to one label, then 20,000 jumps past none: each later
+// jump is charged the pin's scan of the label's list without its call
+// nodes, not of the call nodes too (about 2 billion units, past the bind's
+// work limit, in review round 12).
+#[test]
+fn jumps_past_no_calls_after_jumps_past_calls_bind_as_the_pins() {
+    for (open, jump, close) in [
+        ("b: {\n", "break b;\n", "}\n"),
+        ("while (gb()) {\n", "break;\n", "}\n"),
+        ("class C {\nconstructor() {\n", "return;\n", "}\n}\n"),
+    ] {
+        let text = format!(
+            "declare function gb(): boolean;\nlet y = 0;\n{open}{}{}{close}",
+            format!("if (gb()) {jump}").repeat(100_000),
+            format!("if (+1) {{ y = 0; {jump}}}\n").repeat(20_000)
+        );
+        let ast = &Ast::for_tests();
+        let start = std::time::Instant::now();
+        assert!(bind_text_with_calls(ast, &text).is_some());
+        let elapsed = start.elapsed();
+        assert_eq!(ast.budget().failure(), None, "{jump}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "{jump}: {elapsed:?}"
+        );
+    }
+}
+
+// Row `narrowing-across-own-calls` (O-132, `merge_past_calls`): 3,000
+// nested labeled blocks around 100,000 calls, each label's `break` past
+// them all: each label passes the calls' run in one step (each label
+// walked every call when the walk went node by node: about 300 million
+// steps).
+#[test]
+fn nested_labels_past_many_calls_bind_in_linear_time() {
+    on_stack(DOCUMENTED_STACK_BYTES, || {
+        let depth = 3_000;
+        let labels: String = (0..depth).map(|i| format!("a{i}: ")).collect();
+        let breaks: String = (0..depth)
+            .map(|i| format!("if (gb()) break a{i};\n"))
+            .collect();
+        let text = format!(
+            "function h(): number {{ return 1; }}\ndeclare function gb(): boolean;\n{labels}{{\n{}{breaks}}}\n",
+            "void h();\n".repeat(100_000)
+        );
+        let ast = &Ast::for_tests();
+        let start = std::time::Instant::now();
+        assert!(bind_text_with_calls(ast, &text).is_some());
+        let elapsed = start.elapsed();
+        assert_eq!(ast.budget().failure(), None);
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+    });
+}
+
+// Row `narrowing-across-own-calls` (O-132, `merge_past_calls`): 2,000
+// nested labeled blocks around 40,000 `if (gb()) {}`, whose labels part
+// the chain of call nodes, each label's `break` past them all: each
+// label's walk jumps down the chain (it went call by call, past the bind's
+// work limit, in review round 10).
+#[test]
+fn nested_labels_past_calls_parted_by_labels_bind_in_linear_time() {
+    on_stack(DOCUMENTED_STACK_BYTES, || {
+        let depth = 2_000;
+        let labels: String = (0..depth).map(|i| format!("a{i}: ")).collect();
+        let breaks: String = (0..depth)
+            .map(|i| format!("if (gb()) break a{i};\n"))
+            .collect();
+        let text = format!(
+            "declare function gb(): boolean;\n{labels}{{\n{}{breaks}}}\n",
+            "if (gb()) {}\n".repeat(40_000)
+        );
+        let ast = &Ast::for_tests();
+        let start = std::time::Instant::now();
+        assert!(bind_text_with_calls(ast, &text).is_some());
+        let elapsed = start.elapsed();
+        assert_eq!(ast.budget().failure(), None);
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+    });
 }

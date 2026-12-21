@@ -3991,3 +3991,81 @@ fn a_writable_static_of_a_runtime_class_gets_no_own_property_below_a_package_cla
         ]
     );
 }
+
+#[test]
+fn the_narrowing_analysis_resolves_no_imports_target() {
+    // Row `narrowing-across-own-calls` (O-132, PRF-005 review round 4): the
+    // target of `f`'s alias, an `export default` of a property read, is the
+    // checker's check of `a.b`, whose read of `a` asks for the analysis: the
+    // analysis's lookup passes over the alias, never resolving it (D-954),
+    // so no TS2303 comes of it, and `f()` may run `h` again.
+    let b = "const a = { b(): void {} };\nexport default a.b;\n";
+    let lib = "import f from \"./b\";\nlet g: string | undefined = \"x\";\nexport function h(): number {\n  if (g !== undefined) {\n    f();\n    return g.length;\n  }\n  g = undefined;\n  return 0;\n}\n";
+    // (The lowering's planned refusal of `export default`, STC0025, aside.)
+    let checked = |messages: Vec<String>| -> Vec<String> {
+        messages
+            .into_iter()
+            .filter(|message| !message.starts_with("this compiler cannot lower"))
+            .collect()
+    };
+    assert_eq!(
+        checked(messages_of("@acme/p", &[("lib", lib), ("b", b)])),
+        ["'g' is possibly 'undefined'."]
+    );
+    // 1,600 such modules, each called: one analysis (66 s and 3.1 GB when
+    // each alias's check started another).
+    let count = 1_600;
+    let mut modules: Vec<(String, String)> = (0..count)
+        .map(|i| {
+            (
+                format!("m{i}"),
+                format!("const a{i} = {{ b(): void {{}} }};\nexport default a{i}.b;\n"),
+            )
+        })
+        .collect();
+    let mut imports = String::new();
+    let mut calls = String::new();
+    for i in 0..count {
+        writeln!(imports, "import f{i} from \"./m{i}\";").unwrap();
+        writeln!(calls, "  f{i}();").unwrap();
+    }
+    let main = format!("{imports}export function h(): void {{\n{calls}}}\n");
+    modules.push(("lib".to_string(), main));
+    let modules: Vec<(&str, &str)> = modules
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let start = std::time::Instant::now();
+    let messages = checked(messages_of("@acme/p", &modules));
+    let elapsed = start.elapsed();
+    assert_eq!(messages, Vec::<String>::new());
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+}
+
+#[test]
+fn an_imported_let_another_function_assigns_holds_no_narrowing() {
+    // Row `narrowing-across-calls` (O-127, PRF-005): the import reads the
+    // module's `let`, which its `set` assigns.
+    let main = "import { g, set } from \"./a\";\nexport function main(): number {\n  if (typeof g === \"string\") {\n    set();\n    return g.length;\n  }\n  return 0;\n}\n";
+    assert_eq!(
+        messages_of(
+            "@acme/p",
+            &[
+                ("lib", main),
+                (
+                    "a",
+                    "export let g: string | number = \"a\";\nexport function set(): void {\n  g = 5;\n}\n"
+                ),
+            ]
+        ),
+        ["Property 'length' does not exist on type 'string | number'."]
+    );
+    // A `let` only its module's top level assigns keeps the narrowing.
+    lowered(&[
+        ("lib", main),
+        (
+            "a",
+            "export let g: string | number = \"a\";\ng = 5;\nexport function set(): void {}\n",
+        ),
+    ]);
+}

@@ -3,3 +3,4 @@ line 203-206, 227 type: artifact tsc names an alias or an interface the tree wri
 line 352 type: artifact an intersection tsc keeps the tree folds into one object type or distributes over a union
 line 186, 189 type: row and-falsy-operand `a && b` keeps `a` whole where it may be falsy and the pin gives it no falsy part, and a `number` whole for its `NaN` (O-129, D-888): `x` is of a type parameter
 line 192 type: row and-falsy-operand `a && b` keeps `a` whole where it may be falsy and the pin gives it no falsy part, and a `number` whole for its `NaN` (O-129, D-888): `x` is of a type parameter; and tsc names an alias or an interface the tree writes out (an artifact of the comparison)
+line 134, 135, 137, 138, 141, 142 extra: row narrowing-across-calls a `declare let` or `var` holds no narrowing, its read the declared type (O-127, D-954, PRF-005)

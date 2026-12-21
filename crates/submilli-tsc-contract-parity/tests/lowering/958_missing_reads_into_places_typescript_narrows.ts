@@ -25,24 +25,30 @@ function throwsMissing(f: () => void): boolean {
   return false;
 }
 let G: number | undefined = 0;
+let G_or: number | undefined = 0;
+let G_nullish: number | undefined = 0;
+let G_and: number | undefined = 0;
+let G_argument: number | undefined = 0;
+let G_held: number | undefined = 0;
+let G_not: number | undefined = 0;
 function global(xs: number[]): number {
   G = xs[5];
   return G ?? 1;
 }
 function globalOr(xs: number[]): number {
-  G = 0;
-  G ||= xs[5];
-  return G ?? 2;
+  G_or = 0;
+  G_or ||= xs[5];
+  return G_or ?? 2;
 }
 function globalNullish(xs: number[]): number {
-  G = undefined;
-  G ??= xs[5];
-  return G === undefined ? 3 : G;
+  G_nullish = undefined;
+  G_nullish ??= xs[5];
+  return G_nullish === undefined ? 3 : G_nullish;
 }
 function globalAnd(xs: number[]): number {
-  G = 1;
-  G &&= xs[5];
-  return typeof G === "number" ? G : 4;
+  G_and = 1;
+  G_and &&= xs[5];
+  return typeof G_and === "number" ? G_and : 4;
 }
 function parameter(xs: number[], p: number | undefined): number {
   p = xs[5];
@@ -87,17 +93,17 @@ function passes(v: number | undefined): number {
   return v === undefined ? 8 : v;
 }
 function argument(xs: number[]): number {
-  G = xs[5];
-  return passes(G);
+  G_argument = xs[5];
+  return passes(G_argument);
 }
 function heldLocal(xs: number[]): number {
-  G = xs[5];
-  const v = G;
+  G_held = xs[5];
+  const v = G_held;
   return v ?? 9;
 }
 function notTest(xs: number[]): number {
-  G = xs[5];
-  return !G ? 10 : 11;
+  G_not = xs[5];
+  return !G_not ? 10 : 11;
 }
 function localOr(xs: number[]): number {
   let n: number | undefined = 0;

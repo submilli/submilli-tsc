@@ -2,4 +2,5 @@ types: 0 of 33 tsc entries compared, 0 differ
 
 errors:
 line 5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 8: ours: Property 'narrowed' does not exist on type 'object'. (tsc accepts)
 line 16: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

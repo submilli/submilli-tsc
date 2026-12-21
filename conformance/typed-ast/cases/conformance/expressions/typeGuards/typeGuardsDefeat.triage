@@ -1,0 +1,2 @@
+line 9, 12 extra: row narrowing-across-calls a parameter a nested function assigns holds no narrowing, the row's own program (O-127, D-954, PRF-005)
+line 12 type: row narrowing-across-calls a parameter a nested function assigns has its declared type at the read (O-127, D-954, PRF-005)

@@ -43,9 +43,9 @@ use crate::sources::{Files, text_of};
 /// `"TS<code>: <message>"`, and the types of its declarations named
 /// `probe`, in order.
 #[derive(Debug, PartialEq, Eq)]
-struct Checked {
-    diagnostics: Vec<String>,
-    probes: Vec<String>,
+pub(crate) struct Checked {
+    pub(crate) diagnostics: Vec<String>,
+    pub(crate) probes: Vec<String>,
 }
 
 /// `source` checked as a script with the runtime's global scope in
@@ -131,16 +131,16 @@ fn probes(ast: &Ast, node: Node, found: &mut Vec<Node>) {
     });
 }
 
-fn pin(source: &str) -> Checked {
+pub(crate) fn pin(source: &str) -> Checked {
     checked(source, Profile::Pin)
 }
 
-fn submilli(source: &str) -> Checked {
+pub(crate) fn submilli(source: &str) -> Checked {
     checked(source, Profile::Submilli(Default::default()))
 }
 
 /// Whether `checked` has a diagnostic of the code `code`.
-fn has(checked: &Checked, code: &str) -> bool {
+pub(crate) fn has(checked: &Checked, code: &str) -> bool {
     checked
         .diagnostics
         .iter()

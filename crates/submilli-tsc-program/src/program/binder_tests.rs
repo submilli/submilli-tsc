@@ -50,6 +50,7 @@ fn a_bind_that_is_not_installed_resets_the_node_records() {
             ast,
             file,
             &mut SymbolArena::new_file(crate::core::TableKey::for_tests()),
+            false,
         )
         .expect("a published file that is not bound binds")
     };

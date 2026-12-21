@@ -240,7 +240,7 @@ fn a_delete_of_a_member_a_subclass_declares_otherwise_is_decided_by_its_kind() {
         )
     );
     assert!(
-        found[0].2.contains("narrowed-this-member-write") && found[0].2.contains("PRF-005"),
+        found[0].2.contains("narrowed-this-member-write") && found[0].2.contains("PRF-028"),
         "{found:#?}"
     );
     assert_eq!(

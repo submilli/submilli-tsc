@@ -1300,7 +1300,7 @@ impl<'l> Lowerer<'l, '_> {
     /// The STC0025 error of a read of `name` in a pattern of `held` that
     /// a value reads in no way the lowering knows (as its plain read is
     /// refused: objects that read it as a method and as a field, a
-    /// required brand, INT-131, PRF-005).
+    /// required brand, INT-131, PRF-027).
     /// Of a held `this` narrowed to a class (TypeScript's `this & Other &
     /// …`) whose parts declare the name as methods only, the method read
     /// as a value ([`Self::refuse_kept_method`], I-476).

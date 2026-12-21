@@ -477,6 +477,17 @@ impl<'a> Checker<'a> {
             initial_type,
             flow_container,
         ) {
+            // SUBMILLI INTERVENTION (O-132): a walk that ends at the
+            // reading function's own calls (`FlowState::call_ends`) types
+            // a loop otherwise than one that does not, of the same
+            // reference and container (a closure's read whose walk the
+            // pin extends into the function): its loops' cache entries are
+            // its own (row `narrowing-across-own-calls`); Go:
+            // checker/flow.go:getFlowReferenceKey
+            if let Some((reader, _)) = &f.call_ends {
+                b.write_byte(b'!');
+                b.write_node(self.ast, *reader);
+            }
             return b.hash();
         }
         *NON_DOTTED_NAME_CACHE_KEY // Reference isn't a dotted name

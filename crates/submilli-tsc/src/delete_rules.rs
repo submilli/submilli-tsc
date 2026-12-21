@@ -32,7 +32,7 @@
 //! TS2704, TS18011, an unknown key), one of a receiver typed `any` (the
 //! lowering's: a circular read's slot, or row `any-ban`), and a member of a `this` narrowed to no
 //! subclass that a subclass declares required (row
-//! `narrowed-this-member-write`, PRF-005's, the lowering's refusal).
+//! `narrowed-this-member-write`, PRF-028's, the lowering's refusal).
 
 #![deny(
     clippy::unwrap_used,

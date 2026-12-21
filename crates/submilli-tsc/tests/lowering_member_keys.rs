@@ -290,7 +290,7 @@ fn a_member_of_a_branded_primitives_other_part_is_read_as_javascript_reads_it() 
             .all(|e| matches!(&e.ty, Type::Union(members) if members.contains(&Type::Undefined)))
     );
     // A required brand has no tree of both TypeScript's type and the value
-    // `undefined`: refused for row `brand-member`'s decision (PRF-005,
+    // `undefined`: refused for row `brand-member`'s decision (PRF-027,
     // D-271), of a type parameter and in a union too (review round 2).
     for (source, member) in [
         (

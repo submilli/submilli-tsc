@@ -167,7 +167,7 @@ impl<'l> Lowerer<'l, '_> {
     /// rest's own property (I-377). A value a subclass's declaration does
     /// not hold, which TypeScript lets the write give it (the member of
     /// `"z" in this` is `unknown`), is refused: row
-    /// `narrowed-this-member-write` (`Proposed`, rule 4, owner PRF-005).
+    /// `narrowed-this-member-write` (`Proposed`, rule 4, owner PRF-028).
     /// `None` for any other target.
     pub(super) fn narrowed_this_write(&mut self, node: Node) -> Step<Option<ClassWrite<'l>>> {
         let Some(write) = self.narrowed_this_write_groups(node)? else {
@@ -262,7 +262,7 @@ impl<'l> Lowerer<'l, '_> {
             class.name
         );
         let note = format!(
-            "TypeScript types the member of a `this` narrowed to no subclass by its narrowing (`unknown` after `\"{name}\" in this`) and lets the write give the class `{}`'s instance a value its declaration excludes, which a read of it then gives at the declared type: Submilli's decision on row `narrowed-this-member-write` is pending (owner PRF-005); write through the class's instance after `this instanceof {}`, or a value of the declared type",
+            "TypeScript types the member of a `this` narrowed to no subclass by its narrowing (`unknown` after `\"{name}\" in this`) and lets the write give the class `{}`'s instance a value its declaration excludes, which a read of it then gives at the declared type: Submilli's decision on row `narrowed-this-member-write` is pending (owner PRF-028); write through the class's instance after `this instanceof {}`, or a value of the declared type",
             class.name, class.name
         );
         Err(self.refuse_with_note(node, &construct, note))

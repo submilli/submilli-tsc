@@ -17,13 +17,22 @@ function check(ok: boolean, id: number): void {
   }
 }
 let G: number | undefined = 0;
+let G_anded: number | undefined = 0;
+let G_held: number | undefined = 0;
+let G_widening: number | undefined = 0;
+let G_widened: number | undefined = 0;
+let G_andHeld: number | undefined = 0;
+let G_branch: number | undefined = 0;
+let G_satisfied: number | undefined = 0;
+let G_places: number | undefined = 0;
+let G_ownAnd: number | undefined = 0;
 function ored(xs: number[], c: boolean): number {
   G = (c && xs[5]) || xs[7];
   return G ?? 3;
 }
 function anded(xs: number[], ok: true | undefined): number {
-  G = ok && xs[5];
-  return G === undefined ? 19 : 0;
+  G_anded = ok && xs[5];
+  return G_anded === undefined ? 19 : 0;
 }
 function defaultOred(xs: number[], c: boolean, p: number | undefined = (c && xs[5]) || xs[7]): number {
   return p ?? 17;
@@ -34,20 +43,20 @@ function localOred(a: number | undefined, xs: number[]): number {
 }
 function heldLocal(xs: number[]): number {
   const v = xs[5];
-  G = v;
-  return G ?? 4;
+  G_held = v;
+  return G_held ?? 4;
 }
 function toUnknown(xs: number[]): number {
   return (xs[3] as unknown) === undefined ? 5 : 6;
 }
 function widening(xs: number[]): number {
-  G = xs[5];
-  const r = (G as number | string) ?? 1;
+  G_widening = xs[5];
+  const r = (G_widening as number | string) ?? 1;
   return typeof r === "number" ? r : 0;
 }
 function widenedLocal(xs: number[]): number {
-  G = xs[5];
-  const v = G as number | string;
+  G_widened = xs[5];
+  const v = G_widened as number | string;
   const r = v ?? 4;
   return typeof r === "number" ? r : 0;
 }
@@ -69,17 +78,17 @@ function passedDefault(xs: number[]): number {
   return takesCallback((p = xs[5]) => (p === undefined ? 20 : p));
 }
 function andHeld(xs: number[], h: number | undefined): number {
-  G = xs[5];
-  const r = G && h;
+  G_andHeld = xs[5];
+  const r = G_andHeld && h;
   return r ?? 30;
 }
 function unknownBranch(xs: number[], c: boolean, u: unknown): number {
-  G = xs[5];
-  return (c ? G : u) === undefined ? 31 : 32;
+  G_branch = xs[5];
+  return (c ? G_branch : u) === undefined ? 31 : 32;
 }
 function satisfiedCast(xs: number[]): number {
-  G = xs[5];
-  const r = ((G satisfies number) as number | string) ?? 33;
+  G_satisfied = xs[5];
+  const r = ((G_satisfied satisfies number) as number | string) ?? 33;
   return typeof r === "number" ? r : 0;
 }
 type Into = number | string | undefined;
@@ -94,18 +103,18 @@ class Takes {
   }
 }
 function intoPlaces(xs: number[], hd: { v: Into }[], i: number): number {
-  G = xs[5];
+  G_places = xs[5];
   H2 = 0;
-  const a = taken(G && 1);
-  const b = taken(G as number | string);
-  const c = new Takes(G && 1).n;
-  const o: { a?: Into } = { a: G && 1 };
+  const a = taken(G_places && 1);
+  const b = taken(G_places as number | string);
+  const c = new Takes(G_places && 1).n;
+  const o: { a?: Into } = { a: G_places && 1 };
   const d = o.a === undefined ? 1 : 2;
-  const arr: Into[] = [G as number | string];
+  const arr: Into[] = [G_places as number | string];
   const e = arr[0] === undefined ? 1 : 2;
-  hd[i + 0].v = G && 1;
+  hd[i + 0].v = G_places && 1;
   const g = hd[0].v === undefined ? 1 : 2;
-  const h = taken(H2 || G);
+  const h = taken(H2 || G_places);
   return a * 1000000 + b * 100000 + c * 10000 + d * 1000 + e * 100 + g * 10 + h;
 }
 let Z: 0 | undefined = 0;
@@ -115,8 +124,8 @@ function zeroAnd(zs: 0[]): number {
   return ((Z && 1) ?? 5) + (r === undefined ? 10 : 20);
 }
 function ownAnd(xs: number[]): number {
-  G = xs[5] && 1;
-  return ((xs[5] && 1) ?? 2) + (G ?? 30);
+  G_ownAnd = xs[5] && 1;
+  return ((xs[5] && 1) ?? 2) + (G_ownAnd ?? 30);
 }
 // A chain TypeScript narrows to `never` by a check of the same reference,
 // at a check through `&&` or a cast to `unknown` (I-669): `undefined`.

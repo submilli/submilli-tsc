@@ -1,9 +1,8 @@
-// result: undefined
-// sites: 15
 // A top-level `let` narrowed to a `string`, then a call of the reading function
 // itself, which assigns it a number, then a member of it (INT-027's behavior
 // review, round 1).
-// Row `narrowing-across-own-calls` of docs/divergences.md §7: the back end runs it otherwise.
+// Row `narrowing-across-own-calls` (PRF-005): in `submilli` mode the read holds no
+// narrowing, an error of the pin's; JavaScript gives undefined.
 let g: string | number = "a";
 function f(n: number): number {
   if (n === 0) {

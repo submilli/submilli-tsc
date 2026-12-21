@@ -144,6 +144,273 @@ impl<'a> Binder<'a> {
         self.new_flow_node_ex(FlowFlags::CALL, node, antecedent)
     }
 
+    // SUBMILLI INTERVENTION (O-132): in `submilli` mode each call (a call,
+    // `new`, a tagged template, `super(...)`, not an immediately invoked
+    // function, whose body is the flow itself) is a flow node where it
+    // runs, after its operands: a branch label of the one antecedent with
+    // `ran` as its node, which every walk passes as a label of one
+    // antecedent, so the checker's walk can end there a narrowing that a
+    // call may undo (`narrowing-across-own-calls`): the calls within
+    // `ran`'s range ran there. (A call may throw after it assigned: the
+    // start of a `catch` or `finally` block is a call node of the blocks
+    // that may have thrown there, `bind_try_statement`.) Nothing where
+    // there is no flow (an ambient context) or it is
+    // unreachable, and nothing in `pin` mode (`call_sites` off). Each call
+    // node's place in its chain of call nodes is kept (`CallStep`); Go:
+    // binder/binder.go:bindCallExpressionFlow
+    pub fn note_call(&mut self, ran: Node) {
+        if !self.call_sites {
+            return;
+        }
+        // (No flow in an ambient context.)
+        let antecedent = self.current_flow;
+        if antecedent.is_nil()
+            || self
+                .flow(antecedent)
+                .flags
+                .intersects(FlowFlags::UNREACHABLE)
+        {
+            return;
+        }
+        let label = self.new_flow_node_ex(FlowFlags::BRANCH_LABEL, ran, FlowNodeId::NIL);
+        self.flow_mut(label).antecedents = vec![antecedent];
+        self.set_flow_node_referenced(antecedent);
+        self.noted_calls = self.noted_calls.saturating_add(1);
+        self.current_flow = label;
+        // (Its place in its chain: past its antecedent, a jump past the
+        // antecedent's two jumps where they are as long, else to the
+        // antecedent.)
+        let own = CallSpan::of(self.ast, ran);
+        let step = match self.call_steps.get(&antecedent).copied() {
+            None => CallStep {
+                below: antecedent,
+                base: antecedent,
+                depth: 1,
+                jump: antecedent,
+                calls: own,
+            },
+            Some(below) => {
+                let depth = below.depth.saturating_add(1);
+                match self.call_steps.get(&below.jump).copied() {
+                    Some(jumped)
+                        if below.depth.saturating_sub(jumped.depth)
+                            == jumped.depth.saturating_sub(self.call_depth(jumped.jump)) =>
+                    {
+                        CallStep {
+                            below: antecedent,
+                            base: below.base,
+                            depth,
+                            jump: jumped.jump,
+                            calls: own.joined(below.calls).joined(jumped.calls),
+                        }
+                    }
+                    _ => CallStep {
+                        below: antecedent,
+                        base: below.base,
+                        depth,
+                        jump: antecedent,
+                        calls: own,
+                    },
+                }
+            }
+        };
+        self.call_steps.insert(label, step);
+    }
+
+    // SUBMILLI INTERVENTION (O-132): where the binder takes back the flow
+    // it had before an expression it bound (a top-level `&&`, `||`, `??`
+    // or optional chain with no assignment, whose conditions narrow nothing
+    // after it), the calls `expression` made, if any were noted since
+    // `noted`, stay on the flow after it: one call node of its range;
+    // nothing in `pin` mode (no call is noted); Go:
+    // binder/binder.go:bindBinaryExpressionFlow
+    pub fn note_calls_of(&mut self, expression: Node, noted: usize) {
+        if self.noted_calls != noted {
+            self.note_call(expression);
+        }
+    }
+
+    // SUBMILLI INTERVENTION (O-132): one antecedent for two, `listed` (on a
+    // label's list) and `antecedent` (being added), whose chains of call
+    // nodes end at one node, where the pin's label has that one node
+    // (`add_antecedent`): the flow past their deepest common node with the
+    // calls of both paths since it (taken to have run on each). The one
+    // whose chain holds the other's, where one does; otherwise a call node
+    // of each distinct call the two paths passed since the common node (a
+    // call a merge noted again, a copy, is its call), up to
+    // `PRECISE_CALLS`; past them one call node of the nearest node whose
+    // range holds them all (which may hold calls a jump kept from the label
+    // too). Each walk down the chains takes a logarithmic number of charged
+    // jumps, and the walk naming the calls stops past `PRECISE_CALLS` (a
+    // chain passes each call once, so it meets at most as many calls named
+    // before as are named); `None` where the bind's budget stops it.
+    // Nothing in `pin` mode (no call is noted); Go:
+    // binder/binder.go:addAntecedent
+    fn merge_past_calls(
+        &mut self,
+        listed: FlowNodeId,
+        antecedent: FlowNodeId,
+    ) -> Option<FlowNodeId> {
+        /// The calls the flow past a label names one by one.
+        const PRECISE_CALLS: usize = 16;
+        let common = self.common_call_node(listed, antecedent)?;
+        if common == listed {
+            return Some(antecedent);
+        }
+        if common == antecedent {
+            return Some(listed);
+        }
+        // (The distinct calls passed, one by one, up to one past
+        // `PRECISE_CALLS`.)
+        let mut named: FxHashSet<Node> = FxHashSet::default();
+        let mut ran: Vec<Node> = Vec::new();
+        'walks: for start in [listed, antecedent] {
+            let mut at = start;
+            while let Some(step) = self.call_steps.get(&at) {
+                if at == common {
+                    break;
+                }
+                let call = self.flow(at).node;
+                if named.insert(call) {
+                    if named.len() > PRECISE_CALLS {
+                        break 'walks;
+                    }
+                    ran.push(call);
+                }
+                at = step.below;
+            }
+        }
+        let ran = if named.len() <= PRECISE_CALLS {
+            ran.reverse();
+            ran
+        } else {
+            // (Past them, the node holding them all: the calls of each
+            // chain down to the common node, its own call with them.)
+            let calls = self
+                .calls_down_to(listed, common)?
+                .joined(self.calls_down_to(antecedent, common)?);
+            vec![self.node_holding_calls(calls)?]
+        };
+        let flow = self.current_flow;
+        self.current_flow = common;
+        for node in ran {
+            self.note_call(node);
+        }
+        Some(std::mem::replace(&mut self.current_flow, flow))
+    }
+
+    // SUBMILLI INTERVENTION (O-132): the node of `at`'s chain of call nodes
+    // that holds `depth` of them (`at` where it holds no more), by its jump
+    // pointers in a logarithmic number of jumps, each charged to the bind's
+    // budget (`work::NODE_STEP`); `None` where the budget stops it. Nothing
+    // in `pin` mode (no call is noted); Go: binder/binder.go:addAntecedent
+    fn call_ancestor(&self, mut at: FlowNodeId, depth: usize) -> Option<FlowNodeId> {
+        while let Some(step) = self.call_steps.get(&at) {
+            if step.depth <= depth {
+                break;
+            }
+            if !work::charge(self.ast, work::NODE_STEP) {
+                return None;
+            }
+            at = if self.call_depth(step.jump) >= depth {
+                step.jump
+            } else {
+                step.below
+            };
+        }
+        Some(at)
+    }
+
+    // SUBMILLI INTERVENTION (O-132): the deepest node common to the chains
+    // of call nodes of `a` and `b`, which end at one node (`merge_past_calls`):
+    // `a` and `b` brought to one depth, then both taken down by their jumps
+    // where those differ and else a step, as the jumps of two chains of one
+    // depth are alike (a logarithmic number of steps, each charged to the
+    // bind's budget, `work::NODE_STEP`); `None` where the budget stops it.
+    // Nothing in `pin` mode (no call is noted); Go:
+    // binder/binder.go:addAntecedent
+    fn common_call_node(&self, a: FlowNodeId, b: FlowNodeId) -> Option<FlowNodeId> {
+        let depth = self.call_depth(a).min(self.call_depth(b));
+        let (mut a, mut b) = (self.call_ancestor(a, depth)?, self.call_ancestor(b, depth)?);
+        while let (Some(on_a), Some(on_b)) = (self.call_steps.get(&a), self.call_steps.get(&b)) {
+            if a == b {
+                break;
+            }
+            if !work::charge(self.ast, work::NODE_STEP) {
+                return None;
+            }
+            (a, b) = if on_a.jump == on_b.jump {
+                (on_a.below, on_b.below)
+            } else {
+                (on_a.jump, on_b.jump)
+            };
+        }
+        Some(a)
+    }
+
+    // SUBMILLI INTERVENTION (O-132): the calls of `at`'s chain of call
+    // nodes from `at` down to `floor`, a node of the chain
+    // (`merge_past_calls`): by jumps where they stay above `floor` (ids fall
+    // down a chain), else steps, each charged to the bind's budget
+    // (`work::NODE_STEP`); `None` where the budget stops it. Nothing in
+    // `pin` mode (no call is noted); Go: binder/binder.go:addAntecedent
+    fn calls_down_to(&self, mut at: FlowNodeId, floor: FlowNodeId) -> Option<CallSpan> {
+        let ast = self.ast;
+        let mut calls = CallSpan::of(ast, self.flow(at).node);
+        while let Some(step) = self.call_steps.get(&at) {
+            if at.0 <= floor.0 {
+                break;
+            }
+            if !work::charge(ast, work::NODE_STEP) {
+                return None;
+            }
+            let (to, span) = if step.jump.0 >= floor.0 {
+                (step.jump, step.calls)
+            } else {
+                (step.below, CallSpan::of(ast, self.flow(at).node))
+            };
+            calls = calls.joined(span);
+            at = to;
+        }
+        Some(calls)
+    }
+
+    // SUBMILLI INTERVENTION (O-132): how many call nodes the chain holds
+    // from `at` to its base (none where `at` is no call node); nothing in
+    // `pin` mode (no call is noted); Go: binder/binder.go:addAntecedent
+    fn call_depth(&self, at: FlowNodeId) -> usize {
+        self.call_steps.get(&at).map_or(0, |step| step.depth)
+    }
+
+    // SUBMILLI INTERVENTION (O-132): the newest flow node made, past which
+    // a node `merge_past_calls` gives was made by it; nothing in `pin`
+    // mode (no call is noted); Go: binder/binder.go:addAntecedent
+    fn newest_flow_node(&self) -> FlowNodeId {
+        FlowNodeId::new(self.file_index, self.flow_nodes.len().saturating_sub(1))
+    }
+
+    // SUBMILLI INTERVENTION (O-132): the nearest node whose range holds the
+    // calls `calls` (`merge_past_calls`): their widest call or an ancestor
+    // of it (the source file holds them all), each ancestor charged to the
+    // bind's budget (`work::NODE_STEP`); `None` where the budget stops it,
+    // whose bind publishes nothing. Nothing in `pin` mode (no call is
+    // noted); Go: binder/binder.go:addAntecedent
+    fn node_holding_calls(&self, calls: CallSpan) -> Option<Node> {
+        let ast = self.ast;
+        let mut at = calls.widest;
+        while at.pos(ast) > calls.start || at.end(ast) < calls.end {
+            if !work::charge(ast, work::NODE_STEP) {
+                return None;
+            }
+            let parent = at.parent(ast);
+            if parent.is_nil() {
+                break;
+            }
+            at = parent;
+        }
+        Some(at)
+    }
+
     // Go: binder/binder.go:527 combineFlowLists
     // PORT: `*ast.FlowList` is a `Vec<FlowNodeId>`; nil is empty. Go conses
     // each flow of `head` (`newFlowList`, binder.go:520) onto the combination
@@ -198,6 +465,53 @@ impl<'a> Binder<'a> {
             .flags
             .intersects(FlowFlags::UNREACHABLE)
         {
+            return;
+        }
+        // SUBMILLI INTERVENTION (O-132): in `submilli` mode a label holds
+        // the pin's list: an entry for each node the pin's label would have,
+        // an antecedent or the node below its chain of call nodes (its
+        // `base`), as each jump past a call has its own call node where the
+        // pin's jumps have that one node. An antecedent of a base the label
+        // holds is merged with its entry (`merge_past_calls`), else it is
+        // added; the base's entry is found in one comparison, and each add
+        // is charged the pin's scan of the list. Nothing in `pin` mode
+        // (`call_sites` off); Go: binder/binder.go:addAntecedent
+        if self.call_sites {
+            let base = self
+                .call_steps
+                .get(&antecedent)
+                .map_or(antecedent, |step| step.base);
+            let length = self.flow(label).antecedents.len();
+            work::charge(self.ast, work::units(length, work::COMPARE));
+            let entry = self
+                .label_bases
+                .get(&(label, base))
+                .and_then(|&index| Some((index, *self.flow(label).antecedents.get(index)?)));
+            let Some((index, listed)) = entry else {
+                self.label_bases.insert((label, base), length);
+                self.flow_mut(label).antecedents.push(antecedent);
+                self.set_flow_node_referenced(antecedent);
+                return;
+            };
+            if listed == antecedent {
+                return;
+            }
+            let newest = self.newest_flow_node();
+            let Some(merged) = self.merge_past_calls(listed, antecedent) else {
+                // (The bind's budget stopped the merge: nothing it makes is
+                // published.)
+                return;
+            };
+            if merged != listed {
+                if let Some(slot) = self.flow_mut(label).antecedents.get_mut(index) {
+                    *slot = merged;
+                }
+                // (As an add references the node it adds; one the merge
+                // made is referenced here.)
+                if merged == antecedent || merged.0 > newest.0 {
+                    self.set_flow_node_referenced(merged);
+                }
+            }
             return;
         }
         // If antecedent isn't already on the Antecedents list, add it to the end of the list
@@ -601,11 +915,31 @@ impl<'a> Binder<'a> {
         }
         self.add_antecedent(exception_label, self.current_flow);
         self.current_exception_target = exception_label;
-        self.bind(node.try_block(self.ast));
+        let try_block = node.try_block(self.ast);
+        let noted = self.noted_calls;
+        self.bind(try_block);
         self.add_antecedent(normal_exit_label, self.current_flow);
+        // SUBMILLI INTERVENTION (O-132): in `submilli` mode (`call_sites`)
+        // the blocks whose calls may have thrown into the `catch` or the
+        // `finally` block, each with the calls noted in it: the start of
+        // each is a call node of their ranges (`note_call`), as a call may
+        // throw after it assigned; nothing in `pin` mode (no call is
+        // noted); Go: binder/binder.go:bindTryStatement
+        let mut thrown: Vec<Node> = Vec::new();
+        if self.noted_calls != noted {
+            thrown.push(try_block);
+        }
         if catch_clause.is_some() {
             // Start of catch clause is the target of exceptions from try block.
             self.current_flow = self.finish_flow_label(exception_label);
+            // SUBMILLI INTERVENTION (O-132): the try block's calls at the
+            // start of the catch clause (above); the catch clauses' own
+            // may throw into the finally block; Go:
+            // binder/binder.go:bindTryStatement
+            for &block in &thrown {
+                self.note_call(block);
+            }
+            thrown.clear();
             // The currentExceptionTarget now represents control flows from exceptions in the catch clause.
             // Effectively, in a try-catch-finally, if an exception occurs in the try block, the catch block
             // acts like a second try block.
@@ -613,7 +947,11 @@ impl<'a> Binder<'a> {
             self.add_antecedent(exception_label, self.current_flow);
             self.current_exception_target = exception_label;
             let catch_start = self.current_flow;
+            let noted = self.noted_calls;
             self.bind(catch_clause);
+            if self.noted_calls != noted {
+                thrown.push(catch_clause);
+            }
             self.add_antecedent(normal_exit_label, self.current_flow);
             // SUBMILLI INTERVENTION (O-96): each later catch clause of
             // `submilli` mode's grammar (none in `pin` mode) starts where
@@ -624,7 +962,11 @@ impl<'a> Binder<'a> {
             // Go: binder/binder.go:bindTryStatement
             for clause in node.later_catch_clauses(self.ast).nodes(self.ast) {
                 self.current_flow = catch_start;
+                let noted = self.noted_calls;
                 self.bind(clause);
+                if self.noted_calls != noted {
+                    thrown.push(clause);
+                }
                 self.add_antecedent(normal_exit_label, self.current_flow);
             }
         }
@@ -653,6 +995,12 @@ impl<'a> Binder<'a> {
             let combined = self.combine_flow_lists(&normal_exit_antecedents, &tail);
             self.set_flow_antecedents(finally_label, combined);
             self.current_flow = finally_label;
+            // SUBMILLI INTERVENTION (O-132): the calls of the blocks that
+            // may have thrown into the finally block (above); Go:
+            // binder/binder.go:bindTryStatement
+            for &block in &thrown {
+                self.note_call(block);
+            }
             self.bind(finally_block);
             if self
                 .flow_flags(self.current_flow)
@@ -703,6 +1051,22 @@ impl<'a> Binder<'a> {
     pub fn bind_switch_statement(&mut self, node: Node) {
         let post_switch_label = self.create_branch_label();
         self.bind(node.expression(self.ast));
+        // SUBMILLI INTERVENTION (O-132): the binder binds a `case`'s test
+        // off the flow, from the switch's start, and takes the flow back
+        // after it (`bindCaseOrDefaultClause`), so the tests' calls are on
+        // no path to a clause or past the switch: in `submilli` mode each
+        // test is a call node of its range before the switch's clauses (a
+        // test may run before any clause, as far as a walk asks);
+        // Go: binder/binder.go:bindSwitchStatement
+        if self.call_sites {
+            let case_block = node.case_block(self.ast);
+            for clause in case_block.clauses(self.ast).nodes(self.ast) {
+                let test = clause.expression(self.ast);
+                if test.is_some() {
+                    self.note_call(test);
+                }
+            }
+        }
         let save_break_target = self.current_break_target;
         let save_pre_switch_case_flow = self.pre_switch_case_flow;
         self.current_break_target = post_switch_label;
@@ -914,6 +1278,7 @@ impl<'a> Binder<'a> {
                 let post_expression_label = self.create_branch_label();
                 let save_current_flow = self.current_flow;
                 let save_has_flow_effects = self.has_flow_effects;
+                let save_noted_calls = self.noted_calls;
                 self.has_flow_effects = false;
                 self.bind_logical_like_expression(
                     node,
@@ -925,6 +1290,10 @@ impl<'a> Binder<'a> {
                     self.current_flow = self.finish_flow_label(post_expression_label);
                 } else {
                     self.current_flow = save_current_flow;
+                    // SUBMILLI INTERVENTION (O-132): the operands' calls stay
+                    // on the flow the binder takes back (`note_calls_of`);
+                    // Go: binder/binder.go:bindBinaryExpressionFlow
+                    self.note_calls_of(node, save_noted_calls);
                 }
                 self.has_flow_effects = self.has_flow_effects || save_has_flow_effects;
             } else {
@@ -1046,6 +1415,7 @@ impl<'a> Binder<'a> {
         let post_expression_label = self.create_branch_label();
         let save_current_flow = self.current_flow;
         let save_has_flow_effects = self.has_flow_effects;
+        let save_noted_calls = self.noted_calls;
         self.has_flow_effects = false;
         self.bind_condition(node.condition(self.ast), true_label, false_label);
         self.current_flow = self.finish_flow_label(true_label);
@@ -1060,6 +1430,10 @@ impl<'a> Binder<'a> {
             self.current_flow = self.finish_flow_label(post_expression_label);
         } else {
             self.current_flow = save_current_flow;
+            // SUBMILLI INTERVENTION (O-132): the branches' calls stay on the
+            // flow the binder takes back (`note_calls_of`); Go:
+            // binder/binder.go:bindConditionalExpressionFlow
+            self.note_calls_of(node, save_noted_calls);
         }
         self.has_flow_effects = self.has_flow_effects || save_has_flow_effects;
     }
@@ -1111,11 +1485,16 @@ impl<'a> Binder<'a> {
             let post_expression_label = self.create_branch_label();
             let save_current_flow = self.current_flow;
             let save_has_flow_effects = self.has_flow_effects;
+            let save_noted_calls = self.noted_calls;
             self.bind_optional_chain(node, post_expression_label, post_expression_label);
             if self.has_flow_effects {
                 self.current_flow = self.finish_flow_label(post_expression_label);
             } else {
                 self.current_flow = save_current_flow;
+                // SUBMILLI INTERVENTION (O-132): the chain's calls stay on
+                // the flow the binder takes back (`note_calls_of`); Go:
+                // binder/binder.go:bindOptionalChainFlow
+                self.note_calls_of(node, save_noted_calls);
             }
             self.has_flow_effects = self.has_flow_effects || save_has_flow_effects;
         } else {
@@ -1207,6 +1586,11 @@ impl<'a> Binder<'a> {
                 self.bind(node.question_dot_token(self.ast));
                 self.bind_node_list(node.type_argument_list(self.ast));
                 self.bind_each(&node.arguments(self.ast).to_vec());
+                // SUBMILLI INTERVENTION (O-132): a call of an optional chain
+                // runs here, where its callee is there and its arguments
+                // are bound: a call node in `submilli` mode (`note_call`);
+                // Go: binder/binder.go:bindOptionalChainRest
+                self.note_call(node);
             }
             _ => {}
         }
@@ -1231,6 +1615,10 @@ impl<'a> Binder<'a> {
                 self.bind(call_expression);
             } else {
                 self.bind_each_child(node);
+                // SUBMILLI INTERVENTION (O-132): the call runs here, after
+                // its operands: a call node in `submilli` mode
+                // (`note_call`); Go: binder/binder.go:bindCallExpressionFlow
+                self.note_call(node);
                 if call_expression.kind(self.ast) == SyntaxKind::SuperKeyword {
                     self.current_flow = self.create_flow_call(self.current_flow, node);
                 }
@@ -1378,6 +1766,10 @@ struct TopLevelLogical {
     post_expression_label: FlowNodeId,
     save_current_flow: FlowNodeId,
     save_has_flow_effects: bool,
+    /// SUBMILLI INTERVENTION (O-132): the call nodes made before the
+    /// expression (`Binder::note_calls_of`); Go:
+    /// binder/binder.go:bindBinaryExpressionFlow
+    save_noted_calls: usize,
 }
 
 /// How a frame binds an operand that is a BinaryExpression.
@@ -1458,6 +1850,7 @@ impl<'a, 'b> BindFrames<'a, 'b> {
                     post_expression_label,
                     save_current_flow: b.current_flow,
                     save_has_flow_effects: b.has_flow_effects,
+                    save_noted_calls: b.noted_calls,
                 });
                 b.has_flow_effects = false;
                 frame.true_target = post_expression_label;
@@ -1542,6 +1935,11 @@ impl<'a, 'b> BindFrames<'a, 'b> {
                             b.current_flow = b.finish_flow_label(top_level.post_expression_label);
                         } else {
                             b.current_flow = top_level.save_current_flow;
+                            // SUBMILLI INTERVENTION (O-132): the operands'
+                            // calls stay on the flow the binder takes back
+                            // (`note_calls_of`); Go:
+                            // binder/binder.go:bindBinaryExpressionFlow
+                            b.note_calls_of(frame.node, top_level.save_noted_calls);
                         }
                         b.has_flow_effects = b.has_flow_effects || top_level.save_has_flow_effects;
                     }

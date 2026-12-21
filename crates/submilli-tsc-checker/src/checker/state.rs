@@ -796,6 +796,27 @@ pub struct Checker<'a> {
     /// file, each file's found once (`profile::hook_held_evolving_array`);
     /// empty in `pin` mode; Go: checker.go:Checker.
     pub(crate) held_evolving_arrays: FxHashMap<Node, FxHashSet<Node>>,
+    /// SUBMILLI INTERVENTION (O-127): the program's analysis of which
+    /// containers assign each variable and which calls may run a function
+    /// again (`profile::stability`), made on first use; none in `pin`
+    /// mode; Go: checker.go:Checker.
+    pub(crate) stability: Option<Box<super::profile::Stability>>,
+    /// SUBMILLI INTERVENTION (O-127): the reads whose narrowing rows
+    /// `narrowing-across-calls` and `narrowing-across-own-calls` refused,
+    /// with the cause, for the hints; empty in `pin` mode; Go:
+    /// checker.go:Checker.
+    pub refused_narrowings: FxHashMap<Node, super::profile::RefusedNarrowing>,
+    /// SUBMILLI INTERVENTION (O-132): by call node of the binder and
+    /// reading function (`None`: a walk no call ends), the node a walk goes
+    /// to past the run of call nodes it starts (`past_call_nodes`); empty
+    /// in `pin` mode; Go: checker.go:Checker.
+    pub(crate) call_node_skips: super::profile::CallNodeSkips,
+    /// SUBMILLI INTERVENTION (O-132): by `switch` statement and reading
+    /// function, whether the statement's expression or a `case` test holds
+    /// a call that may run the function again (`tests_past_own_call`), so
+    /// a walk past many clauses tests them once; empty in `pin` mode; Go:
+    /// checker.go:Checker.
+    pub(crate) switch_own_calls: FxHashMap<(Node, Node), bool>,
     /// SUBMILLI INTERVENTION (O-131): by object type whose facts a check
     /// asked for, what it is to a `number`, `string`, `boolean` and
     /// `bigint` (`profile::primitive_fit`, D-893, D-894; while the relation
@@ -1336,6 +1357,14 @@ impl<'a> Checker<'a> {
             untruncated_type_text: 0,
             // SUBMILLI INTERVENTION (O-177): none found yet; Go: checker.go:NewChecker.
             held_evolving_arrays: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-127): not made yet; Go: checker.go:NewChecker.
+            stability: None,
+            // SUBMILLI INTERVENTION (O-127): none refused yet; Go: checker.go:NewChecker.
+            refused_narrowings: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-132): none passed yet; Go: checker.go:NewChecker.
+            call_node_skips: Default::default(),
+            // SUBMILLI INTERVENTION (O-132): none tested yet; Go: checker.go:NewChecker.
+            switch_own_calls: FxHashMap::default(),
             // SUBMILLI INTERVENTION (O-131): none asked yet; Go: checker.go:NewChecker.
             primitive_object_types: FxHashMap::default(),
             // SUBMILLI INTERVENTION (O-131): none in progress; Go: checker.go:NewChecker.

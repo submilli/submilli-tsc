@@ -162,7 +162,14 @@ impl Hinter<'_, '_, '_, '_> {
                 label,
             });
         }
-        let guard = if is_entity_name_expression(ast, skip_parentheses(ast, node)) {
+        // A read whose narrowing a row refused (PRF-005, D-956) is narrowed
+        // by no check of its own: the repair checks a `const`.
+        let narrowable = is_entity_name_expression(ast, skip_parentheses(ast, node))
+            && !self
+                .checker
+                .refused_narrowings
+                .contains_key(&skip_parentheses(ast, node));
+        let guard = if narrowable {
             let test = nullish.test(&text);
             format!("or check it first: inside `if ({test}) {{ … }}` the check narrows `{text}`")
         } else {

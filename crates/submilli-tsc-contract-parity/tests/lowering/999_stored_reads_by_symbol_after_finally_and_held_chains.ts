@@ -15,6 +15,13 @@ function check(ok: boolean, id: number): void {
   }
 }
 let G: number | undefined = 0;
+let G_shadowing: number | undefined = 0;
+let G_finallyStore: number | undefined = 0;
+let G_finallyCheck: number | undefined = 0;
+let G_nestedFinally: number | undefined = 0;
+let G_guarded: number | undefined = 0;
+let G_overwritten: number | undefined = 0;
+let G_reassigned: number | undefined = 0;
 const XS: number[] = [1];
 function holding(xs: number[]): number {
   G = xs[5];
@@ -27,42 +34,42 @@ function closing(): number {
   return g();
 }
 function shadowing(xs: number[]): number {
-  G = xs[5];
-  let Math = G;
+  G_shadowing = xs[5];
+  let Math = G_shadowing;
   return Math ?? 3;
 }
 function finallyStore(): number {
-  G = XS[5];
+  G_finallyStore = XS[5];
   try {
-    G = 1;
+    G_finallyStore = 1;
   } finally {
     XS.length;
   }
-  return G + 1;
+  return G_finallyStore + 1;
 }
 function finallyCheck(): number {
-  G = XS[5];
+  G_finallyCheck = XS[5];
   try {
-    G = 1;
+    G_finallyCheck = 1;
   } finally {
-    if (G === undefined) {
+    if (G_finallyCheck === undefined) {
       XS.length;
     }
   }
   return 3;
 }
 function nestedFinally(xs: number[]): number {
-  G = 1;
+  G_nestedFinally = 1;
   try {
     try {
-      G = xs[5];
+      G_nestedFinally = xs[5];
     } finally {
       XS.length;
     }
   } finally {
     XS.length;
   }
-  return G ?? 7;
+  return G_nestedFinally ?? 7;
 }
 class Acc {
   total: number | undefined = 0;
@@ -80,20 +87,20 @@ function guarded(xs: number[]): number {
   if (v === undefined) {
     return 8;
   }
-  G = v;
-  return G + 1;
+  G_guarded = v;
+  return G_guarded + 1;
 }
 function overwritten(xs: number[]): number {
   let v = xs[5];
   v ??= 0;
-  G = v;
-  return G + 1;
+  G_overwritten = v;
+  return G_overwritten + 1;
 }
 function reassigned(xs: number[]): number {
   let [v] = xs;
   v = 3;
-  G = v;
-  return G + 1;
+  G_reassigned = v;
+  return G_reassigned + 1;
 }
 type Side = "left" | "right";
 function sideOf(arr: { tag: Side }[]): number {

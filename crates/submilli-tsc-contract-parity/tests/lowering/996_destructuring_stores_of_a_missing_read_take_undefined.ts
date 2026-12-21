@@ -21,16 +21,29 @@ function check(ok: boolean, id: number): void {
   }
 }
 let G: number | undefined = 0;
+let G_array: number | undefined = 0;
+let G_object: number | undefined = 0;
+let G_nested: number | undefined = 0;
+let G_second: number | undefined = 0;
+let G_shorthandDefault: number | undefined = 0;
+let G_shorthand: number | undefined = 0;
+let G_computed: number | undefined = 0;
+let G_namedNested: number | undefined = 0;
+let G_computedNested: number | undefined = 0;
+let G_nestedDefault: number | undefined = 0;
+let G_forOf: number | undefined = 0;
+let G_tuple: number | undefined = 0;
+let G_defaulted: number | undefined = 0;
 class Holder {
   v: number | undefined = 0;
 }
 function arrayInto(xs: number[]): number {
-  [G] = xs;
-  return G === undefined ? 1 : G;
+  [G_array] = xs;
+  return G_array === undefined ? 1 : G_array;
 }
 function objectInto(r: Record<string, number>): number {
-  ({ k: G } = r);
-  return G === undefined ? 2 : G;
+  ({ k: G_object } = r);
+  return G_object === undefined ? 2 : G_object;
 }
 function parameterInto(xs: number[], p: number | undefined): number {
   [p] = xs;
@@ -48,8 +61,8 @@ function capturedInto(xs: number[]): number {
 }
 function nestedInto(xss: number[][]): number {
   let got = 0;
-  [[G]] = [xss[0] ?? []];
-  got = G ?? 6;
+  [[G_nested]] = [xss[0] ?? []];
+  got = G_nested ?? 6;
   return got;
 }
 function elementInto(xs: number[], a: (number | undefined)[]): number {
@@ -57,12 +70,12 @@ function elementInto(xs: number[], a: (number | undefined)[]): number {
   return a[0] ?? 8;
 }
 function secondInto(xs: number[]): number {
-  [, G] = xs;
-  return G ?? 9;
+  [, G_second] = xs;
+  return G_second ?? 9;
 }
-function shorthandDefault(o: { G?: number }, xs: number[]): number {
-  ({ G = xs[5] } = o);
-  return G ?? 10;
+function shorthandDefault(o: { G_shorthandDefault?: number }, xs: number[]): number {
+  ({ G_shorthandDefault = xs[5] } = o);
+  return G_shorthandDefault ?? 10;
 }
 function patternParameter({ a }: { a?: number }, xs: number[]): number {
   a = xs[5];
@@ -83,8 +96,8 @@ function localShorthandDefault(xs: number[], o: { v?: number }): number {
   return v ?? 26;
 }
 function shorthandInto(r: Record<string, number>): number {
-  ({ G } = r);
-  return G ?? 27;
+  ({ G_shorthand } = r);
+  return G_shorthand ?? 27;
 }
 function localShorthand(r: Record<string, number>): number {
   let q: number | undefined;
@@ -92,20 +105,20 @@ function localShorthand(r: Record<string, number>): number {
   return q ?? 28;
 }
 function computedInto(r: Record<string, number>, k: string): number {
-  ({ [k]: G } = r);
-  return G ?? 29;
+  ({ [k]: G_computed } = r);
+  return G_computed ?? 29;
 }
 function namedNested(o: { a: number[] }): number {
-  ({ a: [G] } = o);
-  return G ?? 30;
+  ({ a: [G_namedNested] } = o);
+  return G_namedNested ?? 30;
 }
 function computedNested(r: Record<string, number[]>, k: string): number {
-  ({ [k]: [G] } = r);
-  return G ?? 31;
+  ({ [k]: [G_computedNested] } = r);
+  return G_computedNested ?? 31;
 }
 function nestedDefault(o: { a?: number[] }, xs: number[]): number {
-  ({ a: [G] = xs } = o);
-  return G ?? 32;
+  ({ a: [G_nestedDefault] = xs } = o);
+  return G_nestedDefault ?? 32;
 }
 function nestedDefaultLocal(o: { a?: number[] }, xs: number[]): number {
   let q: number | undefined = 0;
@@ -114,8 +127,8 @@ function nestedDefaultLocal(o: { a?: number[] }, xs: number[]): number {
 }
 function forOfInto(xss: number[][]): number {
   let sum = 0;
-  for ([G] of xss) {
-    sum += G ?? 34;
+  for ([G_forOf] of xss) {
+    sum += G_forOf ?? 34;
   }
   return sum;
 }
@@ -141,12 +154,12 @@ function unnarrowedDefault(o: { v?: number }, xs: number[], h: Holder): number {
   return h.v ?? 50;
 }
 function tupleElement(t: [number, number]): number {
-  [G] = t;
-  return G + 1;
+  [G_tuple] = t;
+  return G_tuple + 1;
 }
 function defaulted(xs: number[]): number {
-  [G = 13] = xs;
-  return G + 1;
+  [G_defaulted = 13] = xs;
+  return G_defaulted + 1;
 }
 function restShorthand(os: { G?: number }[], xs: number[]): number {
   [...[{ G = xs[5] }]] = os;
@@ -181,7 +194,7 @@ function main(): number {
   check(secondInto([1]) === 9, 13);
   check(secondInto([1, 2]) === 2, 14);
   check(shorthandDefault({}, []) === 10, 15);
-  check(shorthandDefault({ G: 3 }, []) === 3, 16);
+  check(shorthandDefault({ G_shorthandDefault: 3 }, []) === 3, 16);
   check(patternParameter({}, []) === 11, 17);
   check(patternParameter({ a: 1 }, [0, 0, 0, 0, 0, 2]) === 2, 23);
   check(literalDefault([]) === 24, 24);
@@ -194,7 +207,7 @@ function main(): number {
   check(localShorthandDefault([1], {}) === 26, 26);
   check(localShorthandDefault([], { v: 2 }) === 2, 27);
   check(shorthandInto({}) === 27, 28);
-  check(shorthandInto({ G: 3 }) === 3, 29);
+  check(shorthandInto({ G_shorthand: 3 }) === 3, 29);
   check(localShorthand({}) === 28, 30);
   check(computedInto({}, "a") === 29, 31);
   check(computedInto({ a: 4 }, "a") === 4, 32);

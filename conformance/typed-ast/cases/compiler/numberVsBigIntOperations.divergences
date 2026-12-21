@@ -9,6 +9,8 @@ line 46: ours: '<' compares two numbers, two bigints or two strings in this lang
 line 47: ours: '<=' compares two numbers, two bigints or two strings in this language profile, not 'bigint' and 'number'. (tsc accepts)
 line 58: ours: Unary '-' takes a number or a bigint in this language profile, not 'false'. (tsc accepts)
 line 59: ours: `declare` is not allowed in a script (tsc accepts)
+line 64: ours: Operator '<<' cannot be applied to types 'number | bigint' and 'number | bigint'. (tsc accepts)
+line 68: ours: Operator '<<' cannot be applied to types 'number | bigint' and 'number | bigint'. (tsc accepts)
 line 74: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 86: ours: `declare` is not allowed in a script (tsc accepts)
 line 93: ours: `declare` is not allowed in a script (tsc accepts)

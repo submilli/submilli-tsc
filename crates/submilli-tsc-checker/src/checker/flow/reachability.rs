@@ -72,6 +72,13 @@ impl<'a> Checker<'a> {
                     }
                 }
                 flow = flow_data.antecedent;
+            } else if let Some(antecedent) = call_node_antecedent(flow_data) {
+                // SUBMILLI INTERVENTION (O-132): a call node of the binder
+                // (`submilli` mode only) is as reachable as its antecedent,
+                // walked past its run of call nodes at once, with no frame
+                // per node; Go: checker/flow.go:isReachableFlowNodeWorker
+                flow = self.past_call_nodes(f, antecedent);
+                no_cache_check = false;
             } else if flags.intersects(FlowFlags::BRANCH_LABEL) {
                 // A branching point is reachable if any branch is reachable.
                 let antecedents = get_branch_label_antecedents(flow, flow_data, &f.reduce_labels);
@@ -181,6 +188,13 @@ impl<'a> Checker<'a> {
                     return true;
                 }
                 flow = flow_data.antecedent;
+            } else if let Some(antecedent) = call_node_antecedent(flow_data) {
+                // SUBMILLI INTERVENTION (O-132): a call node of the binder
+                // (`submilli` mode only) is post-super as its antecedent
+                // is, walked past its run of call nodes at once, with no
+                // frame per node; Go: checker/flow.go:isPostSuperFlowNodeWorker
+                flow = self.past_call_nodes(f, antecedent);
+                no_cache_check = false;
             } else if flags.intersects(FlowFlags::BRANCH_LABEL) {
                 let antecedents = get_branch_label_antecedents(flow, flow_data, &f.reduce_labels);
                 for &antecedent in antecedents.iter() {

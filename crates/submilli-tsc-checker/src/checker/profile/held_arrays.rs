@@ -674,7 +674,7 @@ fn is_flow_container(ast: &Ast, node: Node) -> bool {
 /// re-export (`export { xs } from "./m"`, a type-only export, an exported
 /// name `export { a as xs }`), `new.target`'s. (A name not listed is taken
 /// as a reference: held, never missed.)
-fn is_name(ast: &Ast, parent: Node, child: Node) -> bool {
+pub(super) fn is_name(ast: &Ast, parent: Node, child: Node) -> bool {
     match parent.kind(ast) {
         SyntaxKind::MetaProperty => true,
         SyntaxKind::ExportSpecifier => {

@@ -232,15 +232,20 @@ impl Hinter<'_, '_, '_, '_> {
         }
         let lacking = self.union_lacking(receiver, &missing);
         if let Some((lacking, objects)) = lacking {
+            // A receiver whose narrowing a row refused (PRF-005, D-956) is
+            // narrowed by no test of its own: the repair narrows a `const`.
+            let object = skip_parentheses(ast, access.object);
+            let first = if self.checker.refused_narrowings.contains_key(&object) {
+                let name = text_of(object.text(ast));
+                format!("read `{name}` into a `const` and narrow that to one member first")
+            } else {
+                format!("narrow `{receiver_text}` to one member first")
+            };
             // `"x" in value` narrows a union of object types only.
             let text = if objects {
-                format!(
-                    "narrow `{receiver_text}` to one member first: `instanceof`, a discriminant field, or `{missing:?} in value`"
-                )
+                format!("{first}: `instanceof`, a discriminant field, or `{missing:?} in value`")
             } else {
-                format!(
-                    "narrow `{receiver_text}` to one member first: `typeof`, `instanceof` or a discriminant field"
-                )
+                format!("{first}: `typeof`, `instanceof` or a discriminant field")
             };
             helps.push(Help::Note { text });
             if let Some(help) = self.lifted_help(lacking)? {

@@ -452,6 +452,34 @@ fn a_failure_past_its_file_has_no_location() {
     ));
 }
 
+#[test]
+fn a_switchs_clause_ends_past_calls_meet_the_pins_limit() {
+    // Row `narrowing-across-own-calls` (O-132): 160,000 clauses `case i:
+    // void h(); break;` of a narrowing `switch`, then a read. Each clause's
+    // end is a call node past its own clause, where the pin's end is the
+    // clause: the bind is charged the pin's scan of the label's list and
+    // meets the pin's limit (it went on to a quadratic walk of the
+    // clauses, 6.7 s, in PRF-005's review round 12).
+    let clauses: String = (0..160_000)
+        .map(|i| format!("case {i}: void h(); break;\n"))
+        .collect();
+    let dir = source(&format!(
+        "declare function gb(): boolean;\ndeclare function h(): number;\ndeclare const k: number;\nlet y: string | number = gb() ? \"s\" : 1;\nif (typeof y === \"string\") {{\nswitch (k) {{\n{clauses}default: break;\n}}\ny.length;\n}}\nexport {{}};\n"
+    ));
+    let start = std::time::Instant::now();
+    let limit = limit_of(check_on_compile_stack(&dir, Budget::new()));
+    let elapsed = start.elapsed();
+    assert_eq!(
+        limit,
+        limit_of(pin_check_on_compile_stack(&dir, Budget::new()))
+    );
+    assert!(limit.1.contains("declaring names"), "{limit:?}");
+    assert!(
+        elapsed < std::time::Duration::from_millis(2_500),
+        "{elapsed:?}"
+    );
+}
+
 /// The limit of a failed program, or a panic naming what it was.
 fn limit_of<R: std::fmt::Debug>(result: Result<R, ProgramFailure>) -> (CompilerStage, String) {
     match result {

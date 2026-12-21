@@ -1,7 +1,6 @@
-// result: undefined
-// sites: 16
 // The row's program, calling itself through a function it passes itself to.
-// Row `narrowing-across-own-calls` of docs/divergences.md §7: the back end runs it otherwise.
+// Row `narrowing-across-own-calls` (PRF-005): in `submilli` mode the read holds no
+// narrowing, an error of the pin's; JavaScript gives undefined.
 let g: string | number = "a";
 function call(k: (n: number) => number): number {
   return k(0);

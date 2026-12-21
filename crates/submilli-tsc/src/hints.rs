@@ -73,6 +73,7 @@ mod exports;
 mod lift;
 mod members;
 mod names;
+mod narrowing;
 mod nullable;
 mod packages;
 mod rank;
@@ -113,6 +114,15 @@ mod tests_checks;
     clippy::arithmetic_side_effects
 )]
 mod tests_modules;
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::arithmetic_side_effects
+)]
+mod tests_narrowing;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -300,11 +310,15 @@ pub(crate) fn attach(
     projected: &mut [Diagnostic],
 ) -> Result<(), CompilerFailure> {
     let ast = program.ast();
+    // The reads whose narrowing a row refused (`narrowing`).
+    let refused = narrowing::Refused::new(ast, &pool.checker().refused_narrowings);
     // The diagnostics of each file to hint, by index.
     let mut by_file: BTreeMap<Node, Vec<usize>> = BTreeMap::new();
     for (index, diagnostic) in reported.iter().enumerate() {
         let renders = projected.get(index).is_some_and(names_rendered);
-        if (Family::of(diagnostic.code).is_some() || renders) && files.is_source(diagnostic.file) {
+        if (Family::of(diagnostic.code).is_some() || renders || refused.holds(diagnostic.file))
+            && files.is_source(diagnostic.file)
+        {
             by_file.entry(diagnostic.file).or_default().push(index);
         }
     }
@@ -407,6 +421,9 @@ pub(crate) fn attach(
                 (Some(Family::Cast), Some(&node)) => hinter.cast(root, node)?,
                 _ => Vec::new(),
             };
+            if let Some(&node) = nodes.get(&index).or_else(|| enclosing.get(&index)) {
+                helps.extend(hinter.refused_narrowings(&refused, node, &mut related)?);
+            }
             if let Some(target) = projected.get(index)
                 && names_rendered(target)
             {

@@ -451,7 +451,7 @@ impl<'l> Lowerer<'l, '_> {
             // `undefined` (`__brand?: "id"`). One whose type does not (a
             // required brand) has no tree that is both TypeScript's type
             // and the value `undefined`: refused for row `brand-member`'s
-            // decision (PRF-005, D-271).
+            // decision (PRF-027, D-271).
             // A member named by an array index (`x[1]` of a `(string & { 1?:
             // string }) | string[]`) is an element, which the union's element
             // route reads (`keyed`, as the base read it): no brand's reading.

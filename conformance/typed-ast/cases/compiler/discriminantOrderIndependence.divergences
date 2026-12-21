@@ -2,4 +2,12 @@ types: 0 of 52 tsc entries compared, 0 differ
 
 errors:
 line 6: ours: `declare` is not allowed in a script (tsc accepts)
+line 14: ours: 'order1' is possibly 'undefined'. (tsc accepts)
+line 15: ours: 'order1' is possibly 'undefined'. (tsc accepts)
 line 23: ours: `declare` is not allowed in a script (tsc accepts)
+line 31: ours: 'order2' is possibly 'undefined'. (tsc accepts)
+line 32: ours: 'order2' is possibly 'undefined'. (tsc accepts)
+line 36: ours: 'order1' is possibly 'undefined'. (tsc accepts)
+line 37: ours: 'order1' is possibly 'undefined'. (tsc accepts)
+line 39: ours: 'order2' is possibly 'undefined'. (tsc accepts)
+line 40: ours: 'order2' is possibly 'undefined'. (tsc accepts)

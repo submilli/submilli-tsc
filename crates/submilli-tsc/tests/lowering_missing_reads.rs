@@ -697,7 +697,11 @@ fn many_assignments_in_a_file_are_walked_once() {
     grows_linearly(
         |count| {
             // (Closures of 200 assignments and 200 uses each, so that
-            // TypeScript's flow analysis of each use stays short.)
+            // TypeScript's flow analysis of each use stays short. Each
+            // closure reads `v`, which the others assign: in `submilli`
+            // mode the read has the declared type, which holds `undefined`,
+            // and every `??` is kept, row `narrowing-across-calls`, O-127,
+            // D-957.)
             let mut source =
                 String::from("function f(): number {\n  let v: number | undefined = 1;\n");
             for closure in 0..count {
@@ -729,7 +733,7 @@ fn many_assignments_in_a_file_are_walked_once() {
                     )
                 })
                 .count();
-            assert_eq!(kept, 0, "{count}");
+            assert_eq!(kept, count * 200, "{count}");
         },
         10,
     );

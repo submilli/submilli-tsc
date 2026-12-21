@@ -1,0 +1,1 @@
+line 4, 8 extra: row narrowing-across-calls a `let` typed by its assignments that a callback assigns is undetermined at the read, the pin's TS7034 and TS7005 (O-127, D-954, PRF-005)

@@ -15,7 +15,7 @@
 //!
 //! ```text
 //! CAUSES_FUZZ=20000 CAUSES_FUZZ_SEED=7 CAUSES_FUZZ_PROFILE=locals \
-//! CAUSES_FUZZ_WITHOUT=narrowing-across-calls CAUSES_FUZZ_KEEP=/tmp/fuzz \
+//! CAUSES_FUZZ_WITHOUT=loop-incomplete-narrowing CAUSES_FUZZ_KEEP=/tmp/fuzz \
 //!   cargo test --release --test fuzz -- --nocapture
 //! ```
 //!

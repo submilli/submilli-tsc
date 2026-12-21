@@ -1,8 +1,7 @@
-// result: undefined
-// sites: 15
 // The row's program, passing a `const` that holds itself to the global
 // scope's `forEach` (INT-027's Rust review, fix check).
-// Row `narrowing-across-own-calls` of docs/divergences.md §7: the back end runs it otherwise.
+// Row `narrowing-across-own-calls` (PRF-005): in `submilli` mode the read holds no
+// narrowing, an error of the pin's; JavaScript gives undefined.
 let g: string | number = "a";
 function f(s: string): number {
   const k: (s: string) => number = f;

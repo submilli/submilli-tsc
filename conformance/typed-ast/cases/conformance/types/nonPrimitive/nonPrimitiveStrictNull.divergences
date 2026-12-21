@@ -6,5 +6,7 @@ line 2: ours: 'var' declarations are excluded from this language profile. (tsc a
 line 3: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 25: ours: Type 'object | null | undefined' is not assignable to type 'object | null'. (tsc accepts)
 line 31: ours: '==' against 'null' compares like '===' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 34: ours: 'd' is possibly 'null' or 'undefined'. (tsc accepts)
 line 59: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

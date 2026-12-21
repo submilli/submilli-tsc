@@ -1973,7 +1973,7 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-145 — A program of the loop cause reproduces with the runtime's declarations only
 
-- Owner: PRF-005, which builds O-130's fix (`loop-incomplete-narrowing`)
+- Owner: PRF-026 (D-953; was PRF-005), which builds O-130's fix (`loop-incomplete-narrowing`)
   and confirms then that the fixed walk gives this program the finished
   type; found by INT-027's differential fuzz (profile `recipe`).
 - The program: `crates/submilli-tsc-contract-parity/tests/causes/loop-incomplete-narrowing/assignment_between_a_read_and_the_loop.ts`.
@@ -2201,7 +2201,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   loop detector's recall misses this shape (a read in a branch of a test
   no value passes, inside a loop, with no assignment of the variable in
   the loop).
-- Owner: PRF-005 (it builds the loop rule and the detector's criterion
+- Owner: PRF-026 (D-953; was PRF-005) (it builds the loop rule and the detector's criterion
   follows the rule); until then the gate's fuzz seed does not reach it.
 
 ## I-157 — Upstream note: a `Uint8Array` write past its length throws
@@ -2488,7 +2488,7 @@ INT-030.
   tree that is both TypeScript's type and the value `undefined` (the back
   end does not load the module that holds one): it stays refused as "the
   member `x.a` of a branded primitive's brand" for row `brand-member`'s
-  decision (§7, `Proposed`; PRF-005 builds the decided rule, D-271), and
+  decision (§7, `Proposed`; PRF-027 builds the decided rule, D-271), and
   so is such a member named by a key that may name a member (`x[k]`, `k:
   "length" | "__brand"`: "the member `__brand` of `x` read by a key"). A
   call of the brand's method lowers since INT-042: JavaScript's call of
@@ -5317,7 +5317,7 @@ INT-030.
   after the `??` in the same function is found (the fuzz's script also
   ran explained once its label was replaced by a `return`, because such a
   read fired). A detector miss is minor (D-295).
-- Owner: PRF-005 (the row's rule, which removes the cause); until then a
+- Owner: PRF-026 (D-953; was PRF-005) (the row's rule, which removes the cause); until then a
   long fuzz run may meet it.
 
 ## I-304 — A value of `String` beside a type parameter's value in `??` is refused
@@ -6230,7 +6230,7 @@ INT-030.
   view traps (`cast failure`). An instance's accessor prints `2`. Row
   `getter-narrowing` (O-38, approved: no narrowing of getter reads) covers
   it; copies reach it too.
-- Owner: PRF-005 (row `getter-narrowing`).
+- Owner: PRF-028 (D-953; was PRF-005) (row `getter-narrowing`).
 
 ## I-361 — A long chain of classes costs the lowering more than linear time
 
@@ -12850,7 +12850,7 @@ said:
   TypeScript's type until the operator decides. Where the value stored is
   a read that may find no value, row `missing-read-storage` decides the
   closure's read (INT-141, `outer_parameter_store`).
-- Owner: PRF-005 (O-127's intervention in the flow walk), if approved.
+- Owner: PRF-027 (D-953; was PRF-005) (an intervention in `checkIdentifier` beside O-127's), if approved.
 
 ## I-698 — A store of a read that may find no value into a binding element TypeScript narrows throws at the store
 
@@ -13631,7 +13631,7 @@ said:
   detector may explain a fuzz run whose difference has another cause
   (D-295: a detector's precision is minor). The script was written with
   the present branch first.
-- Owner: PRF-005 (the row's rule, whose criterion the detector follows:
+- Owner: PRF-025 (D-953; was PRF-005) (the row's rule, whose criterion the detector follows:
   a call on the flow path between the test and the read).
 
 ## I-737 — A lowering refusal that quotes source text holding the literal encoding's marker reads it as an encoded name
@@ -14145,7 +14145,7 @@ said:
   and restores the flow it had, so the assignment's flow node is lost.
 - Row `case-test-assignment` (`Proposed`, rule 4); an evolving array
   written there is held (row `no-evolving-any`, D-881 (11)).
-- Owner: PRF-005 (with the row's decision).
+- Owner: PRF-026 (D-953; was PRF-005) (with the row's decision).
 
 ## I-766 — An empty array literal's `never[]` value aliased by a variable that then writes it
 
@@ -14339,7 +14339,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   failure`. `!E.A` is of type `false`; JavaScript gives `true`.
 - Ours: TypeScript's, in both modes; row `nan-literal-truthiness`,
   `Proposed` (D-891).
-- Owner: PRF-005 (narrowing and truthiness rows), once the operator
+- Owner: PRF-027 (D-953; was PRF-005) (narrowing and truthiness rows), once the operator
   decides the row.
 
 ## I-774 — A falsy primitive at an object type literal or a mapped type tests truthy (upstream)
@@ -14459,7 +14459,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `Function[]` with no narrowed read; today no predicate is inferred
   (`(x: unknown) => boolean`). Row `no-function-type` then needs a check of
   such inferred predicates.
-- Owner: PRF-005 (narrowing restrictions, §7).
+- Owner: PRF-028 (D-953; was PRF-005) (narrowing restrictions, §7).
 
 ## I-779 — A local recursive alias of a generic signature in a generic function is an internal failure
 
@@ -14488,7 +14488,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   also reports a binding element whose type holds `Function` where the
   destructured value's member before narrowing holds none, which then
   covers the refusal.
-- Owner: PRF-005 (narrowing restrictions, §7), with I-778.
+- Owner: PRF-028 (D-953; was PRF-005) (narrowing restrictions, §7), with I-778.
 
 ## I-781 — A declared non-generic function holding a generic function's `T` assigned to its generic type
 
@@ -15605,3 +15605,201 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   in its parameters, and share the inference among overloads of one
   parameter list; or bound the overloads the strict check relates.
 - Owner: HRD-002 (budgets and adversarial closure); pick up there.
+
+## I-831 — O-132 takes any call of a value of the program as one that may run the reading function
+
+- Program (PRF-005, D-955): a `let` of the top level that only an
+  exported function assigns, narrowed, then a member call of a value of
+  the program before the read:
+  `let db: string | null = null; export function getDb(xs: number[]): string { if (db === null) { db = "x"; console.log(xs); } return db; }`.
+- TypeScript: accepts it (`db` is a `string` at the `return`).
+- Ours (`submilli`): TS2322 at `return db`, with D-956's note naming
+  `console.log(xs)`: the call graph has no types, so a call whose
+  argument is a value of the program (`xs`), or whose callee is a member
+  of one (`xs.push(1)`, `m.get(k)`), may run any function the program
+  lets out as a value, and an exported function is one. A call of the
+  default library's with primitive arguments runs none (D-955). The
+  row's repair works (`const v = db; …`), and an over-approximation is
+  sound.
+- Fix: decide what a call may run by its callee's and arguments'
+  checker types (a member of the library's of a receiver of the
+  library's type, a parameter of no callable type), where they are
+  known without a new circularity (the types of the reading function's
+  own calls, which its read's walk follows); or an exported function a
+  value only where an importer may call back into the module (a
+  package).
+- Owner: PRF-025 (path narrowing across calls), which asks the same
+  question of a call (which calls may write a path); pick up there.
+
+## I-832 — D-956's note goes to every diagnostic of the refused read's statement
+
+- Program (PRF-005 review round 1, 2026-12-20): a statement that holds a
+  refused read and an unrelated error:
+  `let g: string | number = "a"; function set(): void { g = 5; } function main(): number { if (typeof g === "string") { const k: number = [g, missingName].length; return k; } return 0; } set(); console.log(main());`.
+- TypeScript: TS2304 at `missingName`.
+- Ours (`submilli`): the TS2304 carries the note "`g` holds no narrowing
+  here …", as the note is attached by statement (`hints/narrowing.rs`,
+  `statement_of`), though the error does not come from the read. The
+  note is true and its repair harmless, but off topic.
+- Fix: attach the note only where the diagnostic's node holds the
+  refused read, or where a cause relation (DIA-001's nested spans) ties
+  the diagnostic to the read's type.
+- Also (PRF-005 review round 3): with n distinct refused variables in
+  one statement, each of its diagnostics gets a note per variable, n²
+  notes in all (500 variables: about 172,000 notes, 77 MB of JSON). The
+  work budget bounds it, though the notes' loop looks at the budget only
+  between diagnostics. Cost that grows faster than the source but ends
+  is no finding until HRD-002 (D-842).
+- Owner: HRD-002 (diagnostics' precision beside their cost, D-842), or a
+  DIA row that revisits the notes' anchors first; pick up there.
+
+## I-833 — The call nodes of a long `&&` chain of calls meet the pin's quadratic `add_antecedent`
+
+- Program (PRF-005 review round 1, 2026-12-20): `let g: string | number = "a"; function h(): boolean { return true; } function f(n: number): number { if (n === 0) { g = 5; return 0; } if (typeof g === "string") { h() && h() && … && h(); return g.length; } return -1; }`
+  with 50,000 operands.
+- TypeScript: accepts it.
+- Ours (`submilli`): STC0002 ("declaring names takes more than the
+  compiler limit") after 0.3 s; the base accepts it. Each operand's call
+  node makes its false branch a distinct flow node, and the pin's
+  `add_antecedent` tests each new antecedent against the label's list
+  (quadratic). The binder's budget bounds it, and the pin behaves so
+  already for operands that narrow (`x && x && …`).
+- Fix: a set beside the label's antecedents for its duplicate test, or
+  the operands' call nodes collapsed into the expression's one node.
+- Owner: HRD-002 (budgets and adversarial closure); pick up there.
+
+## I-834 — Nested `try … finally` blocks with calls grow faster than the base
+
+- Program (PRF-005 review rounds 1 and 2, 2026-12-20): `try { g();`
+  nested n deep, each closed by `} finally { x.toFixed(); }`, with `x` a
+  top-level `let` whose one writer is the reading function (its walk has
+  call endings).
+- TypeScript: accepts it up to its TS2563 nesting limit (about 1,200
+  levels in both builds).
+- Ours (`submilli`): candidate / base 3.20 / 3.79 / 3.88 / 4.06× at
+  n = 300 / 600 / 900 / 1,150 (7.94 s against 1.96 s at 1,150); with
+  `x` a parameter (no call endings), the binder's added nodes alone give
+  1.67 / 1.91 / 2.21× at n = 300 / 600 / 1,150. Each `finally` start has
+  a call node of each block that may have thrown into it, and a read's
+  walk passes them at each level. The growth ends at TS2563. (The base
+  itself is exponential on `finally { new C(); const y: number = x; }`,
+  I-568; the candidate is 1.25× of it.)
+- Fix: one call node per `finally` start for the ranges together, and
+  the run of a nested `finally`'s nodes passed once per reading function.
+- Owner: HRD-002 (budgets and adversarial closure); pick up there.
+
+## I-835 — The call nodes are a constant factor of 2× to 4× on the pin's quadratic walks past calls
+
+- Program (PRF-005 review rounds 1 and 2, 2026-12-20): n calls then n
+  reads of a variable, in the shapes where the pin's walk is itself
+  quadratic (each read passes every call).
+- TypeScript: the pin's walk passes each call's FlowCall node.
+- Ours (`submilli`), candidate / base, flat as n doubles: calls of a name
+  then reads (5k–20k) 2.8–2.9×, with an own call 3.5×; `g() && g();`
+  statements then reads (2k–32k) 2.05× settling at 3.6–3.8× (a constant
+  factor where the pin's own walk is quadratic; review round 6 found the
+  same statements quadratic where the pin is linear, `c && h();` with
+  reads of a parameter, fixed in PRF-005: a run of shared call nodes is
+  one step); calls in a loop 3.4–3.7×; calls in a `try` with reads in `catch`/`finally`
+  3.2–3.3×; nested `try … catch … finally` 2.7–3.4×; library calls with
+  primitive arguments 2.2–2.3×; reads in a loop about 3.1×; from review
+  round 3, calls in members' computed names 2.9–3.1× and calls in a loop
+  then reads 3.85×; from review round 7, `h();` statements between
+  statement-level calls of `&&` and `?:` (the pin quadratic) 2.4×,
+  `c && h(1); c && h(2); x = 1;` groups 2.0–2.2× (5k–20k; it grew to 6.3×
+  with the skips in a hash map, now a table by flow node for walks no
+  call ends), `h(c && h(1) ? 1 : 2); x.length;` 1.35–1.39×; from
+  review round 4, reads of a global after runs of
+  `g();` statements 1.58–1.66× (8k–32k), and the same reads in the sole
+  writer past its own calls 3.3–3.68×, converging (each run is one call
+  node between the pin's FlowCall nodes, and `own_call_in` searches the
+  ends at each). Each call
+  has the binder's call node beside the pin's FlowCall node, so
+  `past_call_nodes` skips runs of one label, and a read whose walk a
+  call ended is walked a second time for the hints (`flow_walk`).
+  Review round 8 (figures base / candidate, release CLI): the labels the
+  pin's `finishFlowLabel` collapses keep their calls' nodes after the one
+  antecedent (the collapse, D-955, since D-961 the merge at each add), so the pin's quadratic walk of each
+  read back through each earlier statement passes them too: `while (gb())
+  { void h(); break; }` then a read, repeated, 0.07 / 0.18 s at 4,000,
+  0.22 / 0.59 s at 8,000, 0.74 / 2.83 s at 16,000 (`past_call_nodes`'
+  reads of the call nodes' antecedents are as many samples as the pin's
+  `get_type_at_flow_node`); `do { if (gb()) continue; void h(); } while
+  (false);` 0.64 / 0.62 s at 8,000; the conditions, labeled blocks and
+  `try` forms of the round flat (0.03 / 0.03 s at 8,000). A `switch` of
+  `case i: void h(); break;` clauses is quadratic in the pin's
+  `add_antecedent` (each clause's end is a distinct call node, where the
+  pin's are one node): 0.04 / 0.09 / 0.29 s at 10,000 / 20,000 / 40,000,
+  and the bind's work limit (STC0002) past about 45,000, as the pin's
+  for `case i: y = i; break;` at 80,000 (the base's STC0002 too).
+  Review round 10: `const { a: vJ = h() } = o; if (gb()) {}` repeated, the
+  pin's quadratic check, 3.71 / 4.77 s at 10,000, 14.76 / 18.90 s at
+  20,000, 59.0 / 80.4 s at 40,000 (1.3×; the bind linear).
+  Review round 11: the same quadratic `add_antecedent` (its charged
+  duplicate scan) for every jump past a call, as each jump's antecedent is
+  its own call node where the pin's are one node: `b: { if (gb()) break b;
+  … }`, `while (gb()) { if (gb()) break; … }` and `continue`, a
+  constructor's or an immediately invoked function's `if (gb()) return;`:
+  0.04 / 0.27 s at 40,000, and STC0002 past about 46,000 jumps (0.08 s
+  in the base at 80,000). Fixed in PRF-005 (review round 11): a call node
+  on a label's list is a set's test of one comparison (0.17 s at 80,000
+  breaks; the `switch` clauses' too, 0.09 s at 40,000, no STC0002 at
+  70,000). Review round 12: a jump past no call after jumps past calls
+  still scanned the label's call nodes (`b: { 200,000 × if (gb()) break b;
+  6,000 × y = 0; if (+1) break b; }`, STC0002 where the base accepts in
+  0.22 s), and the set, charging a call node one comparison, let a
+  `switch` whose clauses end past calls (`case i: void h(); break;`, each
+  end past its own clause) go past the pin's STC0002 to the checker's
+  quadratic walk of the clauses (1.75 / 6.69 / 26.0 s at 80,000 /
+  160,000 / 320,000, the base's STC0002 at 0.33 / 0.38 / 0.48 s); fixed in
+  PRF-005: in `submilli` mode every antecedent is the set's test, charged
+  the pin's scan of the list the pin's label would have (a node for each
+  distinct base of the antecedents' chains of call nodes), so STC0002
+  falls where the pin's does (0.09 / 0.14 s at 80,000 / 160,000 clauses;
+  0.37 s for the mixed label, the base's 0.24 s). Review round 13: a
+  label that does not collapse kept each jump's call node, so each read
+  past it met them all (`b: { N × if (gb()) break b; if (+1) { z = 'a';
+  break b; } } R × z;`, 9.92 s at N = R = 20,000, the base's 0.04 s);
+  and a loop's label (never finished) the same with `continue`s (0.78 s
+  for 500 variables read after 40,000, the base's 0.05 s); fixed in
+  PRF-005: a label keeps the pin's list as each antecedent is added, the
+  antecedents of one base merged (D-961; 0.08 s each). Reads in a loop
+  of R variables declared with calls: the pin's quadratic in R at about
+  3× (1.30 / 3.82 s at 20,000, flat in the `continue`s). Review round
+  14: the pin's cubic walks of nested `if (gb()) { h(); … }` and nested
+  labeled blocks `lI: { if (gb()) break lI; h(); …` with reads, 2.3× to
+  3.3× converging (base / candidate 2.35 / 7.83 s at N = R = 1,000 ifs,
+  4.41 / 16.07 s at 1,000 labels, 3.9× with 100 reads in the fix check,
+  3.0× at 1,500; TS2563 caps the nesting near 2,000).
+  Still open: `do { 17 × void h(); } while (false); x.length;`
+  repeated, 0.05 / 0.15 s at 2,000, 0.36 / 1.77 s at 8,000, 3.29 / 31.4 s
+  at 32,000 (3× to 9.5×; one call a loop 2.2–2.9×). Review round 12
+  measured it as instructions = a·n + b·n² in both (base b ≈ 39,
+  candidate b ≈ 203): about 5.2× the instructions on the pin's quadratic
+  term (per run passed, `past_call_nodes`' hit path), plus about 2× in
+  cycles from the working set the call nodes and the skip table spread;
+  the ratio converges, it does not keep rising.
+- Fix: a range test of the node against the ends before `own_call_in`;
+  let `past_call_nodes` pass a FlowCall node where
+  `get_type_at_flow_call` itself would pass it (no assertion signature
+  of the reference), or make the call node the FlowCall's own flag; walk
+  the second time only where a diagnostic is reported at the read.
+- Owner: HRD-002; pick up there.
+
+## I-836 — A namespace's mutable export holds no narrowing where nothing writes it
+
+- Program (PRF-005 review round 3, 2026-12-20): `namespace N { export let g: string | number = "a"; export function main(): number { if (typeof g === "string") { return g.length; } return 0; } } N.main();`
+  (nothing assigns `g` but its declaration).
+- TypeScript: accepts it.
+- Ours (`submilli`): TS2339 at `g.length`, with D-956's note: a mutable
+  export of a namespace holds no narrowing anywhere (D-954), as code
+  that reaches the namespace's object (a qualified name, a value of the
+  namespace, a merged class's `this`) may write it. The row's repair
+  works (`const v = g; …`), and the rule is sound.
+- Fix: refuse only where the program may write the export: track the
+  namespace's values (where it is let out, a merged class's static
+  `this`), resolving aliases by the binder's tables alone, never through
+  the checker's (which check expressions while the analysis runs, review
+  round 3's TS2303 and nested analyses).
+- Owner: PRF-025 (property paths across calls), which tracks writes
+  through receivers the same way; pick up there.

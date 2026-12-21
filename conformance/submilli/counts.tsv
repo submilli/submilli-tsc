@@ -67,10 +67,10 @@ row	absent-globals	122
 row	accessor-half-redefinition	3
 row	ambient-declarations	2058
 row	and-falsy-operand	1
-row	any-ban	1051
+row	any-ban	1050
 row	arguments	45
 row	array-holes	21
-row	array-invariance	52
+row	array-invariance	53
 row	array-length-constructor	8
 row	builtin-namespace-write	1
 row	callback-return-variance	1
@@ -102,6 +102,7 @@ row	loose-eq-as-strict	3
 row	method-parameter-variance	16
 row	method-slot-write	17
 row	named-iterator-protocol	3
+row	narrowing-across-calls	23
 row	new-target-function	4
 row	no-evolving-any	12
 row	no-function-type	6

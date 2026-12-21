@@ -18,8 +18,27 @@ function check(ok: boolean, id: number): void {
   }
 }
 let G: number | undefined = 0;
+let G_template: number | undefined = 0;
+let G_plus: number | undefined = 0;
+let G_copied: number | undefined = 0;
+let G_overwritten: number | undefined = 0;
+let G_member: number | undefined = 0;
+let G_autoTyped: number | undefined = 0;
+let G_label: number | undefined = 0;
+let G_neverRead: number | undefined = 0;
+let G_neverComma: number | undefined = 0;
+let G_tagged: number | undefined = 0;
+let G_neverCast: number | undefined = 0;
+let G_neverCastTemplate: number | undefined = 0;
+let G_dispatched: number | undefined = 0;
+let G_invoked: number | undefined = 0;
+let G_heldDiscriminant: number | undefined = 0;
+let G_plusUnion: number | undefined = 0;
+let G_field: number | undefined = 0;
 let H: number | undefined = 0;
+let H_overwritten: number | undefined = 0;
 let K: number | undefined = 0;
+let K_neverComma: number | undefined = 0;
 function show(v: unknown): void {
   console.log(v);
 }
@@ -35,55 +54,55 @@ function argument(xs: number[]): number {
   return maybe(G) + isMissing(G);
 }
 function template(xs: number[]): string {
-  G = xs[5];
-  return `v=${G}`;
+  G_template = xs[5];
+  return `v=${G_template}`;
 }
 function plus(xs: number[]): string {
-  G = xs[5];
+  G_plus = xs[5];
   let s = "s";
-  s += G;
-  return ("v=" + G) + s;
+  s += G_plus;
+  return ("v=" + G_plus) + s;
 }
 function copied(xs: number[]): number {
-  G = xs[5];
-  H = G;
+  G_copied = xs[5];
+  H = G_copied;
   K = H;
   return (H ?? 3) + (K ?? 4);
 }
 function overwritten(xs: number[]): number {
-  G = xs[5];
-  H = G;
-  H = 2;
-  return H + 1;
+  G_overwritten = xs[5];
+  H_overwritten = G_overwritten;
+  H_overwritten = 2;
+  return H_overwritten + 1;
 }
 function member(xs: number[]): number {
   const o: { v: number | undefined } = { v: 0 };
-  G = xs[5];
-  o.v = G;
+  G_member = xs[5];
+  o.v = G_member;
   return o.v ?? 6;
 }
 function autoTyped(xs: number[]): number {
-  G = xs[5];
+  G_autoTyped = xs[5];
   let v;
-  v = G;
+  v = G_autoTyped;
   return v ?? 4;
 }
 function label(xs: number[], n: number | undefined): number {
-  G = xs[5];
+  G_label = xs[5];
   switch (n) {
-    case G:
+    case G_label:
       return 1;
     default:
       return 8;
   }
 }
 function neverRead(xs: number[]): number {
-  G = xs[5];
-  if (G === undefined) {
-    show(G);
-    switch (G) {
+  G_neverRead = xs[5];
+  if (G_neverRead === undefined) {
+    show(G_neverRead);
+    switch (G_neverRead) {
       case undefined:
-        return G ?? 9;
+        return G_neverRead ?? 9;
       default:
         return 2;
     }
@@ -91,9 +110,9 @@ function neverRead(xs: number[]): number {
   return 0;
 }
 function neverComma(xs: number[]): number {
-  G = xs[5];
-  if (G === undefined) {
-    return isMissing((K = 1, G));
+  G_neverComma = xs[5];
+  if (G_neverComma === undefined) {
+    return isMissing((K_neverComma = 1, G_neverComma));
   }
   return 0;
 }
@@ -101,20 +120,20 @@ function tag(parts: readonly string[], v: unknown): number {
   return v === undefined ? parts.length + 20 : 0;
 }
 function tagged(xs: number[]): number {
-  G = xs[5];
-  return tag`a${G}b`;
+  G_tagged = xs[5];
+  return tag`a${G_tagged}b`;
 }
 function neverCast(xs: number[]): number {
-  G = xs[5];
-  if (G === undefined) {
-    return (G as number) ?? 30;
+  G_neverCast = xs[5];
+  if (G_neverCast === undefined) {
+    return (G_neverCast as number) ?? 30;
   }
   return 0;
 }
 function neverCastTemplate(xs: number[]): number {
-  G = xs[5];
-  if (G === undefined) {
-    return `${G as number}`.length + ((G as string) ?? "abc").length;
+  G_neverCastTemplate = xs[5];
+  if (G_neverCastTemplate === undefined) {
+    return `${G_neverCastTemplate as number}`.length + ((G_neverCastTemplate as string) ?? "abc").length;
   }
   return 0;
 }
@@ -135,18 +154,18 @@ class B {
   }
 }
 function dispatched(xs: number[], o: A | B): number {
-  G = xs[5];
-  return o.m(G);
+  G_dispatched = xs[5];
+  return o.m(G_dispatched);
 }
 function invoked(xs: number[]): number {
-  G = xs[5];
-  return ((p: unknown = G): number => (p === undefined ? 42 : 0))();
+  G_invoked = xs[5];
+  return ((p: unknown = G_invoked): number => (p === undefined ? 42 : 0))();
 }
 // A stored read as a `switch`'s discriminant whose label is no literal,
 // held for the label's comparison (`#switch_n`).
 function heldDiscriminant(xs: number[], k: number): number {
-  G = xs[5];
-  switch (G) {
+  G_heldDiscriminant = xs[5];
+  switch (G_heldDiscriminant) {
     case k:
       return 1;
     case 2:
@@ -158,11 +177,11 @@ function heldDiscriminant(xs: number[], k: number): number {
 // `+` beside a union of string literals, a string by TypeScript's own
 // criterion.
 function plusUnion(xs: number[], s: "a" | "b"): string {
-  G = xs[5];
-  return s + G;
+  G_plusUnion = xs[5];
+  return s + G_plusUnion;
 }
 class Field {
-  f: unknown = (G = [1][3], G);
+  f: unknown = (G_field = [1][3], G_field);
 }
 function main(): number {
   check(argument([]) === 28, 1);

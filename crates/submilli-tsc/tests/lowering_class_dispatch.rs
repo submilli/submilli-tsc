@@ -525,7 +525,7 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
         ),
         // A write of a member a narrowed `this`'s class does not declare, of
         // a value a subclass's declaration does not hold (row
-        // `narrowed-this-member-write`, `Proposed`, PRF-005; the write
+        // `narrowed-this-member-write`, `Proposed`, PRF-028; the write
         // lowers since INT-075).
         (
             "class C {\n  t(): void {\n    if (\"z\" in this) {\n      this.z = \"s\";\n    }\n  }\n}\nclass D extends C {\n  z = 4;\n}\nfunction main(): number { return 0; }",

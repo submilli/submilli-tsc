@@ -143,7 +143,11 @@ pub fn bound_symbols(program: &Program) -> &SymbolArena<'static> {
     program.bound_symbols.get_or_init(|| {
         let ast = program.ast();
         let files = source_files(program);
-        let symbols = bind_files_last_queued_first(ast, &files);
+        // SUBMILLI INTERVENTION (O-132): in `submilli` mode each call is a
+        // flow node (`Binder::note_call`), for the walk's narrowing that a
+        // call may undo; none in `pin` mode; Go: compiler/program.go:bindSourceFiles
+        let call_sites = program.options().submilli_scope().is_some();
+        let symbols = bind_files_last_queued_first(ast, &files, call_sites);
         give_private_name_class_ids(ast, &symbols, &files);
         symbols
     })
@@ -174,13 +178,17 @@ fn give_private_name_class_ids(ast: &Ast, symbols: &SymbolArena, files: &[Node])
 /// arena, and the arenas join the program's arena in file order, so the ids
 /// are those of a serial bind in file order. A file whose bind gives no
 /// output (an internal error, latched) is not installed.
-fn bind_files_last_queued_first(ast: &Ast, files: &[Node]) -> SymbolArena<'static> {
+fn bind_files_last_queued_first(
+    ast: &Ast,
+    files: &[Node],
+    call_sites: bool,
+) -> SymbolArena<'static> {
     let mut bound: Vec<(BoundFile<'_>, SymbolArena<'static>)> = files
         .iter()
         .rev()
         .filter_map(|&file| {
             let mut file_symbols = SymbolArena::new_file(ast.names.table_key());
-            let bound = bind_source_file_detached(ast, file, &mut file_symbols)?;
+            let bound = bind_source_file_detached(ast, file, &mut file_symbols, call_sites)?;
             Some((bound, file_symbols))
         })
         .collect();

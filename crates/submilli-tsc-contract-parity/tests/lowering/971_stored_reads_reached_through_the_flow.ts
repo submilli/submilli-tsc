@@ -14,6 +14,11 @@ function check(ok: boolean, what: string): void {
   }
 }
 let G: number | undefined = 0;
+let G_looped: number | undefined = 0;
+let G_kept: number | undefined = 0;
+let G_overwritten: number | undefined = 0;
+let G_guarded: number | undefined = 0;
+let G_held: number | undefined = 0;
 function joined(xs: number[], c: boolean): number {
   if (c) G = xs[5]; else G = 1;
   return G ?? 2;
@@ -21,25 +26,25 @@ function joined(xs: number[], c: boolean): number {
 function looped(xs: number[]): number {
   let s = 0;
   for (let i = 0; i < 3; i++) {
-    s += G === undefined ? 10 : G;
-    G = xs[i];
+    s += G_looped === undefined ? 10 : G_looped;
+    G_looped = xs[i];
   }
   return s;
 }
 function kept(xs: number[]): number {
-  G = xs[5];
-  G &&= 2;
-  return G === undefined ? 3 : G;
+  G_kept = xs[5];
+  G_kept &&= 2;
+  return G_kept === undefined ? 3 : G_kept;
 }
 function overwritten(xs: number[]): number {
-  G = xs[5];
-  G = 4;
-  return G + 0;
+  G_overwritten = xs[5];
+  G_overwritten = 4;
+  return G_overwritten + 0;
 }
 function guarded(xs: number[]): number {
-  G = xs[5];
-  if (G === undefined) return 5;
-  return G + 100;
+  G_guarded = xs[5];
+  if (G_guarded === undefined) return 5;
+  return G_guarded + 100;
 }
 function closure(xs: number[], p: number | undefined = xs[5]): () => number {
   return () => p ?? 6;
@@ -54,14 +59,15 @@ class C {
   }
 }
 function held(xs: number[]): number {
-  G = xs[5];
-  const t = G;
+  G_held = xs[5];
+  const t = G_held;
   return t === undefined ? 8 : t;
 }
 function main(): number {
   check(joined([], true) === 2, "a branch's join");
   check(joined([], false) === 1, "a branch's join, the other branch");
-  check(looped([1, 2]) === 4, "a loop's back edge");
+  // The first pass reads `G_looped`'s initial 0.
+  check(looped([1, 2]) === 3, "a loop's back edge");
   check(looped([]) === 30, "a loop's back edge, missing");
   check(kept([]) === 3, "&&= keeps the missing value");
   check(kept([0, 0, 0, 0, 0, 9]) === 2, "&&= of a present value");

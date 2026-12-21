@@ -1,7 +1,6 @@
-// result: undefined
-// sites: 14
 // The row's program, calling itself through a `const` that holds it.
-// Row `narrowing-across-own-calls` of docs/divergences.md §7: the back end runs it otherwise.
+// Row `narrowing-across-own-calls` (PRF-005): in `submilli` mode the read holds no
+// narrowing, an error of the pin's; JavaScript gives undefined.
 let g: string | number = "a";
 function f(n: number): number {
   const self: (n: number) => number = f;

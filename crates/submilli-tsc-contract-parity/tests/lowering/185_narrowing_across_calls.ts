@@ -2,9 +2,11 @@
 // Variables that functions assign, read where TypeScript narrowed them
 // (INT-006): a global filled on its first use, a counter, a flag a
 // function sets, and a read after a call that assigns the variable again.
-// Each read is the value the variable holds, as in JavaScript. (Where a
-// call undoes a narrowing the back end must act on, the run differs: row
-// `narrowing-across-calls`.)
+// Each read is the value the variable holds, as in JavaScript. Since
+// PRF-005 (rows `narrowing-across-calls`, O-127, and
+// `narrowing-across-own-calls`, O-132) a read after a call that assigns
+// the variable has the declared type, so the script narrows a `const`
+// read of the variable instead, which keeps the value the check saw.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -52,9 +54,10 @@ function bump(): void {
   level = 10;
 }
 function bumped(): number {
-  if (level !== null) {
+  const read = level;
+  if (read !== null) {
     bump();
-    return level + 1;
+    return read + 1;
   }
   return -1;
 }
@@ -63,9 +66,10 @@ function flip(): void {
   letter = "b";
 }
 function flipped(): string {
-  if (letter === "a") {
+  const read = letter;
+  if (read === "a") {
     flip();
-    const a: "a" = letter;
+    const a: "a" = read;
     return a;
   }
   return "?";
@@ -78,7 +82,7 @@ function main(): number {
   check(next() === 3, 5);
   check(seen === 1, 6);
   check(finished() === 1, 7);
-  check(bumped() === 11, 8);
-  check(flipped() === "b", 9);
+  check(bumped() === 5, 8);
+  check(flipped() === "a", 9);
   return failed;
 }

@@ -95,6 +95,16 @@ pub struct FlowState<'a> {
     /// compare and one index, as Go reads `*flow`.
     pub flow_nodes: &'a [FlowNode],
     pub flow_nodes_file: usize,
+    /// SUBMILLI INTERVENTION (O-132): of a walk of a read of a variable of
+    /// the top level that only the reading function assigns, the sorted
+    /// starts of the function's calls that may run it again, at whose call
+    /// nodes the walk ends (`hook_call_endings`, row
+    /// `narrowing-across-own-calls`), with the reading function; `None` in
+    /// `pin` mode; Go: checker/flow.go:FlowState
+    pub call_ends: Option<(Node, std::rc::Rc<[Node]>)>,
+    /// SUBMILLI INTERVENTION (O-132): the node of the first call node the
+    /// walk ended at (`None`: none), for the hints; Go: checker/flow.go:FlowState
+    pub call_ended: Option<Node>,
 }
 
 /// All flow nodes of the file of `flow`, indexed by `local_index`.
@@ -122,6 +132,10 @@ impl Default for FlowState<'_> {
             reduce_labels: Vec::new(),
             flow_nodes: &[],
             flow_nodes_file: 0,
+            // SUBMILLI INTERVENTION (O-132): no call ends a walk; Go:
+            // checker/flow.go:FlowState
+            call_ends: None,
+            call_ended: None,
         }
     }
 }
@@ -284,11 +298,151 @@ impl<'a> Checker<'a> {
             },
             flow_container,
             shared_flow_start: self.shared_flows.len() as i32,
+            // SUBMILLI INTERVENTION (O-132): the calls that end the walk of
+            // a read the reading function's own call may undo
+            // (`hook_call_endings`, row `narrowing-across-own-calls`),
+            // noted with the read where one did; Go:
+            // checker/flow.go:getFlowTypeOfReferenceEx
+            call_ends: self.hook_call_endings(reference),
             ..FlowState::default()
         };
         let evolved_type = self.get_type_at_flow_node(&mut f, flow_node).t;
         self.shared_flows.truncate(f.shared_flow_start as usize);
+        // (A read is noted where the pin's walk, which no call ends, types
+        // it otherwise: a narrowing the call ended.)
+        if let Some(call) = f.call_ended
+            && !self.flow_analysis_disabled
+        {
+            // (The shared flows are back at the first walk's start.)
+            let start = self.shared_flows.len();
+            let mut pinned = FlowState {
+                reference,
+                reference_kind: f.reference_kind,
+                declared_type,
+                initial_type: f.initial_type,
+                flow_container,
+                shared_flow_start: f.shared_flow_start,
+                ..FlowState::default()
+            };
+            let pinned_type = self.get_type_at_flow_node(&mut pinned, flow_node).t;
+            self.shared_flows.truncate(start);
+            if pinned_type != evolved_type {
+                self.refused_narrowings
+                    .insert(reference, RefusedNarrowing::UndoneByCall { call });
+            }
+        }
         evolved_type
+    }
+
+    // SUBMILLI INTERVENTION (O-132): from `flow`, past the binder's call
+    // nodes (`submilli` mode only), the first node that is not one or is
+    // one that ends the walk `f` (a call that may run the reading function
+    // again, `f.call_ends`), or, where the run holds a shared call node,
+    // the last such (the nearest to the run's end): the type there is the
+    // type at each call node of the run, and the caller's cache of shared
+    // nodes (the walk's `shared_flows`, reachability's
+    // `flow_node_reachable`) holds at it as at a shared node of the pin, so
+    // a walk that enters the run at any of its shared nodes takes one step
+    // to it. Each run is passed once per reading function
+    // (`Checker::call_node_skips`), so a walk past a long run, shared or
+    // not, is one step where the pin has no node; Go:
+    // checker/flow.go:getTypeAtFlowNode
+    pub(super) fn past_call_nodes(
+        &mut self,
+        f: &mut FlowState<'a>,
+        flow: FlowNodeId,
+    ) -> FlowNodeId {
+        let reader = f.call_ends.as_ref().map(|&(reader, _)| reader);
+        let mut at = flow;
+        // (Each call node passed, and whether it is shared.)
+        let mut passed: Vec<(FlowNodeId, bool)> = Vec::new();
+        // (Where the scan stops: a node that is no call node or ends the
+        // walk, or a label passed before, whose node past it is known.)
+        let (stop, known) = loop {
+            // (Whether a node is a call node is read first: the run's stop
+            // costs no lookup of the cache.)
+            let mut guard = None;
+            let data = self.flow_data(f, at, &mut guard);
+            let Some(next) = call_node_antecedent(data) else {
+                break (at, false);
+            };
+            if let Some(known) = self.call_node_skips.get(at, reader) {
+                break (known, true);
+            }
+            if let Some((_, ends)) = &f.call_ends
+                && ran_own_call(self.ast, ends, data.node)
+            {
+                break (at, false);
+            }
+            passed.push((at, data.flags.intersects(FlowFlags::SHARED)));
+            at = next;
+        };
+        // (A known node that is a shared call node the walk does not end
+        // at is the last shared call node of the rest of the run: the
+        // last of the whole run, past every label this scan passed.)
+        let known_shared = known && {
+            let mut guard = None;
+            let data = self.flow_data(f, stop, &mut guard);
+            data.flags.intersects(FlowFlags::SHARED)
+                && call_node_antecedent(data).is_some()
+                && !f
+                    .call_ends
+                    .as_ref()
+                    .is_some_and(|(_, ends)| ran_own_call(self.ast, ends, data.node))
+        };
+        let last_shared = if known_shared {
+            passed.len().checked_sub(1)
+        } else {
+            passed.iter().rposition(|&(_, shared)| shared)
+        };
+        let end = if known_shared {
+            stop
+        } else {
+            last_shared
+                .and_then(|last| passed.get(last))
+                .map_or(stop, |&(label, _)| label)
+        };
+        for (index, &(label, _)) in passed.iter().enumerate() {
+            let to = if last_shared.is_some_and(|last| index <= last) {
+                end
+            } else {
+                stop
+            };
+            self.call_node_skips.insert(label, reader, to);
+        }
+        end
+    }
+
+    // SUBMILLI INTERVENTION (O-132): whether the flow node `data` of a
+    // test (a condition, a `switch`'s clause or an assertion's call) holds
+    // a call that ends the walk `f` (`f.call_ends`): the expression it
+    // tests, or the `switch`'s expression and `case` tests, decided once
+    // per statement and reading function (`Checker::switch_own_calls`);
+    // Go: checker/flow.go:getTypeAtFlowNode
+    fn tests_past_own_call(&mut self, f: &FlowState<'a>, data: &FlowNode) -> bool {
+        let Some((reader, ends)) = &f.call_ends else {
+            return false;
+        };
+        let ast = self.ast;
+        if !data.flags.intersects(FlowFlags::SWITCH_CLAUSE) {
+            return ran_own_call(ast, ends, data.node);
+        }
+        let statement = data.as_flow_switch_clause_data(ast).switch_statement;
+        if !ran_own_call(ast, ends, statement) {
+            return false;
+        }
+        if let Some(&known) = self.switch_own_calls.get(&(statement, *reader)) {
+            return known;
+        }
+        let holds = ran_own_call(ast, ends, statement.expression(ast))
+            || statement
+                .case_block(ast)
+                .clauses(ast)
+                .nodes(ast)
+                .into_iter()
+                .any(|clause| ran_own_call(ast, ends, clause.expression(ast)));
+        self.switch_own_calls.insert((statement, *reader), holds);
+        holds
     }
 
     // Go: checker/flow.go:117 getTypeAtFlowNode
@@ -326,6 +480,17 @@ impl<'a> Checker<'a> {
                 }
                 shared_flow = flow;
             }
+            // SUBMILLI INTERVENTION (O-132): a test, a `case` or an
+            // assertion's call that holds a call that may run the reading
+            // function again narrows nothing (`tests_past_own_call`): it
+            // tests a value read before that call ran (row
+            // `narrowing-across-own-calls`); Go: checker/flow.go:getTypeAtFlowNode
+            if flags.intersects(FlowFlags::CALL | FlowFlags::CONDITION | FlowFlags::SWITCH_CLAUSE)
+                && self.tests_past_own_call(f, flow_data)
+            {
+                flow = flow_data.antecedent;
+                continue;
+            }
             let t: FlowType;
             if flags.intersects(FlowFlags::ASSIGNMENT) {
                 t = self.get_type_at_flow_assignment(f, flow, flow_data);
@@ -343,6 +508,30 @@ impl<'a> Checker<'a> {
                 t = self.get_type_at_flow_condition(f, flow_data);
             } else if flags.intersects(FlowFlags::SWITCH_CLAUSE) {
                 t = self.get_type_at_switch_clause(f, flow_data);
+            } else if let Some(next) = call_node_antecedent(flow_data) {
+                // SUBMILLI INTERVENTION (O-132): a call node of the binder
+                // (a branch label of one antecedent with a node, `submilli`
+                // mode only, which no reduce label targets). A walk of a
+                // read that the reading function's own call may undo ends
+                // at one whose range holds such a call, with the type at
+                // the function's start (row `narrowing-across-own-calls`);
+                // past any other it goes at once to the first node before
+                // the run of call nodes that is not one, or ends it
+                // (`past_call_nodes`); Go: checker/flow.go:getTypeAtFlowNode
+                if let Some(own) = f
+                    .call_ends
+                    .as_ref()
+                    .and_then(|(_, ends)| own_call_in(self.ast, ends, flow_data.node))
+                {
+                    f.call_ended.get_or_insert(own);
+                    t = FlowType {
+                        t: f.initial_type,
+                        incomplete: false,
+                    };
+                } else {
+                    flow = self.past_call_nodes(f, next);
+                    continue;
+                }
             } else if flags.intersects(FlowFlags::BRANCH_LABEL) {
                 let antecedents = get_branch_label_antecedents(flow, flow_data, &f.reduce_labels);
                 // PORT: Go `antecedents.Next == nil` (a one-element FlowList).

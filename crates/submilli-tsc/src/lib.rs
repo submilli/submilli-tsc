@@ -88,6 +88,8 @@ mod member_rules;
 mod memory_fs;
 mod modules;
 mod namespace_rules;
+#[cfg(test)]
+mod narrowing_hook_tests;
 mod operator_rules;
 #[cfg(any(test, feature = "test-support"))]
 pub mod oracle;

@@ -134,6 +134,26 @@ impl<'a> Binder<'a> {
             }
             if !is_immediately_invoked {
                 self.current_flow = save_current_flow;
+                // SUBMILLI INTERVENTION (O-132): a member's computed name,
+                // bound in the member's own flow as the pin binds it, runs
+                // where the class or the object literal is evaluated: one
+                // call node of its range on the enclosing flow
+                // (`note_call`, nothing in `pin` mode; row
+                // `narrowing-across-own-calls`); Go:
+                // binder/binder.go:bindContainer
+                // (A property declaration's computed name with a call is
+                // TS1166.)
+                if matches!(
+                    kind,
+                    SyntaxKind::MethodDeclaration
+                        | SyntaxKind::GetAccessor
+                        | SyntaxKind::SetAccessor
+                ) {
+                    let name = node.name(self.ast);
+                    if name.kind(self.ast) == SyntaxKind::ComputedPropertyName {
+                        self.note_call(name);
+                    }
+                }
             }
             self.current_break_target = save_break_target;
             self.current_continue_target = save_continue_target;
@@ -262,6 +282,14 @@ impl<'a> Binder<'a> {
                 self.bind_access_expression_flow(node);
             }
             SyntaxKind::CallExpression => self.bind_call_expression_flow(node),
+            // SUBMILLI INTERVENTION (O-132): a `new` and a tagged template
+            // run a function after their operands: a call node in
+            // `submilli` mode (`note_call`), the children bound as in `pin`
+            // mode; Go: binder/binder.go:bindChildren
+            SyntaxKind::NewExpression | SyntaxKind::TaggedTemplateExpression => {
+                self.bind_each_child(node);
+                self.note_call(node);
+            }
             SyntaxKind::NonNullExpression => self.bind_non_null_expression_flow(node),
             SyntaxKind::SourceFile => {
                 // PORT: Go `sourceFile.Statements` (the NodeList field) via `StatementList()`.

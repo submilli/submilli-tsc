@@ -42,38 +42,6 @@ const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lowering");
 /// run as JavaScript (or, listed in the ledger, run otherwise for an
 /// upstream defect), by row.
 const NAMED: &[(&str, &[&str])] = &[
-    // (The reads of a `let` without an initializer are a narrowing of its
-    // slot's `undefined` to TypeScript's type, which a closure called
-    // before them may assign: each does, and the script runs as
-    // JavaScript, INT-022.)
-    (
-        "narrowing-across-calls",
-        &[
-            "185_narrowing_across_calls.ts",
-            "187_narrowing_undone_by_a_call.ts",
-            "508_let_without_initializer.ts",
-            // (The module-level `G`, narrowed by the stores of each
-            // function that reads it and assigned by the others; no call
-            // between the store and the read, so the script runs as
-            // JavaScript, INT-010, INT-141.)
-            "958_missing_reads_into_places_typescript_narrows.ts",
-            // (Likewise `G` of `971`, `973`, `974` and `975`, narrowed by
-            // the stores of each function that reads it, INT-141.)
-            "971_stored_reads_reached_through_the_flow.ts",
-            "973_checks_of_stored_reads_in_more_forms.ts",
-            "974_stored_reads_checked_through_conditionals_and_satisfies.ts",
-            "975_stored_reads_in_literals_under_a_cast_and_type_queries.ts",
-            // (Likewise the module-level `G`, `O` and `L` of `996` to
-            // `999`, INT-144.)
-            "996_destructuring_stores_of_a_missing_read_take_undefined.ts",
-            "997_stored_reads_discarded_tested_or_deleted.ts",
-            "998_stored_reads_through_operands_casts_and_defaults.ts",
-            "999_stored_reads_by_symbol_after_finally_and_held_chains.ts",
-            // (Likewise `G`, `H` and `K` of `1000` and `1001`, INT-145.)
-            "1000_stored_reads_taken_where_typescript_takes_undefined.ts",
-            "1001_stored_reads_from_iterated_patterns_and_copy_cycles.ts",
-        ],
-    ),
     (
         "loop-incomplete-narrowing",
         &[

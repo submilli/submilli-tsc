@@ -20,7 +20,8 @@
 //! mode since PRF-016 (D-888), and their programs run as JavaScript;
 //! `nominal-enums` is the checker's strict check since PRF-004 (D-906),
 //! and `array-invariance` since PRF-020 (D-933), which reject their
-//! programs.
+//! programs; `narrowing-across-calls` is the checker's since PRF-005
+//! (D-954), which gives such a read the declared type.
 
 #![deny(
     clippy::unwrap_used,
@@ -69,12 +70,11 @@ fn is_call(kind: SyntaxKind) -> bool {
 /// A cause of `docs/divergences.md` §7, by its row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Cause {
-    /// `narrowing-across-calls` (O-127): a narrowed read of a variable
-    /// that a function other than the reading one assigns.
-    NarrowingAcrossCalls,
-    /// `narrowing-across-own-calls` (`Proposed`): a narrowed read of a
-    /// `let` of the script's top level that the reading function assigns
-    /// and may call itself between the test and the read.
+    /// `narrowing-across-own-calls` (O-132, its `Proposed` part): a
+    /// narrowed read of a `let` that the reading function alone assigns
+    /// and may call itself between the test and the read (since PRF-005,
+    /// D-955, one of the script's top level the checker ends at such a
+    /// call: a `let` a closure captures).
     NarrowingAcrossOwnCalls,
     /// `path-narrowing-across-calls` (`Proposed`): a narrowed read of a
     /// property path with a call between the test that narrowed it and
@@ -109,8 +109,7 @@ pub enum Cause {
 
 impl Cause {
     /// Every cause, in the order of `docs/divergences.md` §7.
-    pub const ALL: [Cause; 9] = [
-        Cause::NarrowingAcrossCalls,
+    pub const ALL: [Cause; 8] = [
         Cause::NarrowingAcrossOwnCalls,
         Cause::PathNarrowingAcrossCalls,
         Cause::DeleteElementNarrowing,
@@ -125,7 +124,6 @@ impl Cause {
     #[must_use]
     pub fn row(self) -> &'static str {
         match self {
-            Cause::NarrowingAcrossCalls => "narrowing-across-calls",
             Cause::NarrowingAcrossOwnCalls => "narrowing-across-own-calls",
             Cause::PathNarrowingAcrossCalls => "path-narrowing-across-calls",
             Cause::DeleteElementNarrowing => "delete-element-narrowing",
@@ -274,7 +272,7 @@ impl<'s, 'a> Scan<'s, 'a> {
 
     /// Every detector over the script, its sites in source order.
     fn detect(mut self) -> Result<Vec<Detection>, CompilerFailure> {
-        self.narrowing_across_calls()?;
+        self.narrowing_across_own_calls()?;
         self.coalesce_condition_narrowing()?;
         self.path_narrowing_across_calls()?;
         self.delete_element_narrowing()?;

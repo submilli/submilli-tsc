@@ -6,4 +6,5 @@ line 4: cancel
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
-line 8: ours: TypeScript types this expression 'any', whose 'any' is excluded from this language profile. (tsc accepts)
+line 4: ours: Variable 'cancel' implicitly has type 'any' in some locations where its type cannot be determined. (tsc accepts)
+line 8: ours: Variable 'cancel' implicitly has an 'any' type. (tsc accepts)

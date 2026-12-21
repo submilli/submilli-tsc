@@ -1,0 +1,1 @@
+line 25, 34 extra: row narrowing-across-calls a `declare let` or `var` holds no narrowing, its read the declared type (O-127, D-954, PRF-005)
