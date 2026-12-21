@@ -1,8 +1,10 @@
-//! The detectors of four causes of narrowing (`docs/divergences.md` §7):
+//! The detectors of three causes of narrowing (`docs/divergences.md` §7):
 //! `narrowing-across-own-calls` (O-132's `Proposed` part),
-//! `coalesce-condition-narrowing` (O-128),
-//! `path-narrowing-across-calls` (O-136, INT-030) and
-//! `delete-element-narrowing` (`Proposed`, INT-035).
+//! `coalesce-condition-narrowing` (O-128) and
+//! `delete-element-narrowing` (`Proposed`, INT-035). Since PRF-025 the
+//! checker ends a property path's narrowing at a call and at a write that
+//! may write it (`path-narrowing-across-calls`, O-136): that row has no
+//! detector.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
@@ -368,122 +370,6 @@ impl Scan<'_, '_> {
                     format!("`{name}` is narrowed through the condition `{condition}`"),
                 )?;
                 break;
-            }
-        }
-        Ok(())
-    }
-
-    /// `path-narrowing-across-calls` (`Proposed`, INT-030): a read of a
-    /// property path the checker narrowed (D-243) with a call between the
-    /// test that narrowed it and the read. TypeScript's flow walk does not
-    /// follow a call, which may write the object through any alias; the
-    /// row's rule ends a path's narrowing at a call. The test is the
-    /// latest condition naming the path that the read's flow walk reaches
-    /// back (a loop's back edges too, no assignment of its variable
-    /// between: `Scan::flow_before`); a call is one of the read's own
-    /// function (its control flow container) that starts after the test
-    /// ends and ends before the read. (The binder makes no flow node for
-    /// a call, so the call is found by its place: one after the read on a
-    /// loop's back edge is not seen.) A write between them that may
-    /// change the path and that the flow walk does not match to it is
-    /// one too: of a property the path reads, through another reference,
-    /// or by a key that is no literal (INT-030's review, rounds 2 and 3);
-    /// a `delete` is a write of the property it removes (INT-035).
-    /// The narrowing is a test's or an assignment's of the path (round 11).
-    pub(super) fn path_narrowing_across_calls(&mut self) -> Result<(), CompilerFailure> {
-        let references = self.references();
-        let calls: Vec<Node> = self
-            .nodes
-            .iter()
-            .copied()
-            .filter(|node| {
-                matches!(
-                    node.kind(self.ast),
-                    SyntaxKind::CallExpression
-                        | SyntaxKind::NewExpression
-                        | SyntaxKind::TaggedTemplateExpression
-                )
-            })
-            .collect();
-        // The writes of a property (`p.v = …`, `delete p.v`), by the
-        // written reference (`None` where a key is no literal).
-        let mut writes: Vec<(Node, Option<Reference>)> = self
-            .nodes
-            .iter()
-            .copied()
-            .filter(|node| {
-                node.kind(self.ast) == SyntaxKind::BinaryExpression
-                    && crate::prelude::is_assignment_operator(
-                        node.operator_token(self.ast).kind(self.ast),
-                    )
-                    && matches!(
-                        node.left(self.ast).kind(self.ast),
-                        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-                    )
-            })
-            .map(|node| (node, self.reference_of(node.left(self.ast))))
-            .collect();
-        writes.extend(
-            self.deletes()
-                .into_iter()
-                .map(|(node, written, _)| (node, written)),
-        );
-        if calls.is_empty() && writes.is_empty() {
-            return Ok(());
-        }
-        for &read in &references {
-            let Some((reference, _)) = self.narrowed_reference(read) else {
-                continue;
-            };
-            if reference.1.is_empty() {
-                continue;
-            }
-            let Some(tested) = self.latest_narrowing(read, &reference, &references) else {
-                continue;
-            };
-            let at = read.pos(self.ast);
-            let container = self.checker.get_control_flow_container(read);
-            let mut between_test_and_read = |node: Node| {
-                node.pos(self.ast) >= tested
-                    && node.end(self.ast) <= at
-                    && self.checker.get_control_flow_container(node) == container
-            };
-            let call = calls
-                .iter()
-                .copied()
-                .find(|&call| between_test_and_read(call));
-            // A write that may change the path and that the flow walk
-            // does not match to it: of a property the path reads, through
-            // another reference (an alias, `p.v = …` with `p` holding the
-            // object `o.v` reads; `q.p = …` under `o.p.v`), or by a key
-            // that is no literal (`q[k] = …`, any property). A write of the
-            // path or of one of its prefixes (`o.p = …`) is the flow
-            // walk's own (a `delete` of one that it does not match is row
-            // `delete-element-narrowing`'s).
-            let write = writes.iter().find(|(write, written)| {
-                between_test_and_read(*write)
-                    && match written {
-                        None => true,
-                        Some(written) => {
-                            !is_prefix(written, &reference)
-                                && written.1.last().is_some_and(|step| {
-                                    matches!(step, Step::Binding(_)) || reference.1.contains(step)
-                                })
-                        }
-                    }
-            });
-            let undoing = match (call, write) {
-                (Some(call), _) => Some(format!("the call `{}`", self.text(call))),
-                (None, Some((write, _))) => Some(format!("the write `{}`", self.text(*write))),
-                (None, None) => None,
-            };
-            if let Some(undoing) = undoing {
-                let name = self.text(read);
-                self.found(
-                    Cause::PathNarrowingAcrossCalls,
-                    read,
-                    format!("`{name}` keeps its narrowing across {undoing}"),
-                )?;
             }
         }
         Ok(())

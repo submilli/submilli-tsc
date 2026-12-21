@@ -1,9 +1,10 @@
 // result: 9
-// sites: 16
 // A call between a test of `b.v` and its read writes the property
 // through an alias: TypeScript keeps the narrowing to `number`, so the
 // `??` on it is left out of the type, though JavaScript reads `null`.
-// Row `path-narrowing-across-calls` of docs/divergences.md §7: the back end runs it otherwise.
+// In `submilli` mode the read has the declared type (row
+// `path-narrowing-across-calls`, O-136, PRF-025), so the `??` is
+// kept and the script runs as JavaScript.
 type Box = {
   v: number | null;
 };

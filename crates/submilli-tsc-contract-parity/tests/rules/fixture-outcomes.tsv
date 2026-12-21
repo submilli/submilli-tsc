@@ -1,10 +1,13 @@
 # The outcome on our tree of each of upstream's rule fixtures (`fixtures/`) whose
 # expectations do not hold of it (`fixtures.rs`): `<case>\t<cause>\t<errors>\t<why>`.
 # The causes are `harness`'s: `typescript-rejects` (TypeScript rejects the
-# source), `-` where the engine's results on our tree are its results on its
-# own front end's and only our check's errors differ from upstream's wording:
-# TypeScript's rules, which our check reports as the pin does (INT-008).
+# source), `path-narrowing-across-calls` (row O-136 ends a path's narrowing
+# that a read needs, D-962), `-` where the engine's results on our tree are
+# its results on its own front end's and only our check's errors differ from
+# upstream's wording: TypeScript's rules, which our check reports as the pin
+# does (INT-008).
 check_discipline/escape_operand	typescript-rejects	'amount' is of type 'unknown'.	an upstream `expect-error` fixture: TypeScript rejects `amount * 2` of an `unknown` (TS18046), and our tree keeps a placeholder for the operation, which the engine's rule does not read as an operand
+check_discipline/repeated_read_narrowed	path-narrowing-across-calls	Argument of type 'string | null' is not assignable to parameter of type 'string'.	row `path-narrowing-across-calls` (O-136, D-962): `check()` ends the narrowing of `input.threadTs`, which `post` reads after it at its declared `string | null`; the engine's rule, which reads the path twice around the call, reports nothing on our tree, whose check stops first
 package_rules/class_member_bodies	-	Type '() => number | undefined' is not assignable to type '() => number'. ;; Not all code paths return a value. ;; Unreachable code detected. ;; Unreachable code detected. ;; Fallthrough case in switch.	TypeScript's rules (rows `missing-return`, `unreachable-code`, `no-fallthrough`): the arrow's result is TS2322 and TS7030, the code after the constructor's `return` and the setter's `throw` TS7027 each, the run-on `case 1` TS7029
 package_rules/class_missing_return	-	Function lacks ending return statement and return type does not include 'undefined'. ;; Function lacks ending return statement and return type does not include 'undefined'.	TypeScript's rule (row `missing-return`): TS2366 at each method
 package_rules/class_switch_fallthrough	-	Fallthrough case in switch.	TypeScript's rule (row `no-fallthrough`): TS7029

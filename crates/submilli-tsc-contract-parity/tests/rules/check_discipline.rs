@@ -67,6 +67,21 @@ fn typescript_rejects(body: &str, error: &str) {
     );
 }
 
+/// A root module that starts with [`IMPORT`] in which row
+/// `path-narrowing-across-calls` ends a path's narrowing that a read needs
+/// (`harness::PATH_NARROWING_ENDS`): upstream's assertion is of the
+/// engine's front end's tree alone; ours reports `error` at the read.
+fn path_narrowing_ends(body: &str, error: &str) {
+    crate::harness::expect_difference(crate::harness::PATH_NARROWING_ENDS);
+    let (_, _, diags) = run_package("@test/package", &[("lib", &format!("{IMPORT}{body}"))], &[]);
+    assert!(
+        diags
+            .iter()
+            .any(|diag| diag.severity == Severity::Error && diag.message == error),
+        "{diags:#?}"
+    );
+}
+
 #[test]
 fn a_package_that_does_not_import_security_is_skipped() {
     let (ta, diags) = typed(&[(
@@ -309,12 +324,29 @@ fn a_second_read_of_a_property_is_reported_once() {
 
 #[test]
 fn a_reported_read_yields_a_stable_value() {
-    let found = messages(
+    // Upstream's program: on ours, `check()` ends the narrowing of
+    // `input.options` (row `path-narrowing-across-calls`, D-962).
+    path_narrowing_ends(
         "export function send(input: Input): void {\n\
            if (input.options !== null) {\n\
              check(\"x/send\", {});\n\
              post(\"a\", input.options.unfurl ? \"a\" : \"b\");\n\
              for (const user of input.options.notify) post(user, \"a\");\n\
+           }\n\
+         }\n",
+        "'input.options' is possibly 'null'.",
+    );
+    // Tested again after the call (the row's repair), with no call before
+    // its reads, the narrowing holds on ours too.
+    let found = messages(
+        "export function send(input: Input): void {\n\
+           if (input.options !== null) {\n\
+             check(\"x/send\", {});\n\
+             if (input.options !== null) {\n\
+               const notify = input.options.notify;\n\
+               post(\"a\", input.options.unfurl ? \"a\" : \"b\");\n\
+               for (const user of notify) post(user, \"a\");\n\
+             }\n\
            }\n\
          }\n",
     );
@@ -347,11 +379,24 @@ fn aliases_share_the_reads_of_the_value_they_name() {
 
 #[test]
 fn a_narrowed_path_is_read_at_each_use() {
-    let found = messages(
+    // Upstream's program: on ours, `check()` ends the narrowing of
+    // `input.options` (row `path-narrowing-across-calls`, D-962).
+    path_narrowing_ends(
         "export function send(input: Input): void {\n\
            if (input.options !== null) {\n\
              check(\"x/send\", {});\n\
              post(\"a\", input.options.unfurl ? \"a\" : \"b\");\n\
+           }\n\
+         }\n",
+        "'input.options' is possibly 'null'.",
+    );
+    // Tested again after the call (the row's repair), the narrowing holds
+    // on ours too.
+    let found = messages(
+        "export function send(input: Input): void {\n\
+           if (input.options !== null) {\n\
+             check(\"x/send\", {});\n\
+             if (input.options !== null) post(\"a\", input.options.unfurl ? \"a\" : \"b\");\n\
            }\n\
          }\n",
     );

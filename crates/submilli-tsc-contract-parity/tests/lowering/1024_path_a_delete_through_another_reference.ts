@@ -1,10 +1,11 @@
 // result: 9
-// sites: 12
 // A `delete` of `p.v` through an alias of `o`, with no call between the
 // test of `o.v` and its read: a `delete` is a write of the property it
 // removes, which the flow walk does not match to `o.v` (INT-035), so
 // TypeScript keeps the narrowing to `number`.
-// Row `path-narrowing-across-calls` of docs/divergences.md §7: the back end runs it otherwise.
+// In `submilli` mode the read has the declared type (row
+// `path-narrowing-across-calls`, O-136, PRF-025), so the `??` is
+// kept and the script runs as JavaScript.
 type Box = { v?: number };
 function f(o: Box, p: Box): number {
   if (o.v !== undefined) {

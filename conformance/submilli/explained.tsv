@@ -50,6 +50,11 @@
 # TS2403 of a `var` redeclared at the narrowed type) or name the declared
 # type (`message`), and a variable typed by its assignments is undetermined
 # there (the pin's TS7034, TS7005).
+# path-narrowing-across-calls (O-136, D-962): a property path's narrowing
+# ends at a call or at a write through another reference between the test
+# (or the assignment) and the read: the read has the property's declared
+# type, so its errors come where the pin's narrowing removed them (TS2722 of
+# a member assigned before a call and called after it).
 compiler/catchClauseRestProperties.ts	missing	TS2700	3	catch-binding-error
 compiler/catchClauseWithInitializer1.ts	extra	TS2322	3	catch-binding-error
 compiler/controlFlowArrayErrors.ts	missing	TS2345	48	no-evolving-any
@@ -150,6 +155,8 @@ conformance/controlFlow/controlFlowOptionalChain.ts	missing	TS18048	241	loose-eq
 conformance/controlFlow/controlFlowOptionalChain.ts	missing	TS18048	244	loose-eq-as-strict
 conformance/types/spread/objectSpread.ts	extra	TS2698	53	and-falsy-operand
 conformance/types/spread/objectSpread.ts	extra	TS2698	55	and-falsy-operand
+conformance/types/thisType/thisTypeSyntacticContext.ts	extra	TS2722	8	path-narrowing-across-calls
+conformance/types/thisType/thisTypeSyntacticContext.ts	extra	TS2722	12	path-narrowing-across-calls
 conformance/types/unknown/unknownType2.ts	extra	TS2344	41	loose-eq-as-strict
 conformance/types/unknown/unknownType2.ts	extra	TS2344	45	loose-eq-as-strict
 conformance/types/unknown/unknownType2.ts	extra	TS2344	49	loose-eq-as-strict

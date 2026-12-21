@@ -154,6 +154,20 @@ impl<'a> Binder<'a> {
                         self.note_call(name);
                     }
                 }
+                // SUBMILLI INTERVENTION (O-136): a static field's
+                // initializer, bound in its own flow as the pin binds it,
+                // runs where the class is evaluated: one call node of its
+                // range on the enclosing flow (`note_call`, nothing in
+                // `pin` mode), whose calls and writes end a property path's
+                // narrowing (row `path-narrowing-across-calls`); a
+                // variable's walk (row `narrowing-across-own-calls`, O-132)
+                // does not read it; Go: binder/binder.go:bindContainer
+                if kind == SyntaxKind::PropertyDeclaration && has_static_modifier(self.ast, node) {
+                    let initializer = node.initializer(self.ast);
+                    if initializer.is_some() {
+                        self.note_call(initializer);
+                    }
+                }
             }
             self.current_break_target = save_break_target;
             self.current_continue_target = save_continue_target;

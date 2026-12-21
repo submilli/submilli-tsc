@@ -1,8 +1,8 @@
 // A write of `o.p`, the path's own prefix, between the test of `o.p.v`
 // and its read, and a write of another property through another
 // reference: the flow walk ends the narrowing at the first (the `??`
-// stays), and the second cannot change the path (the other side of
-// `path-narrowing-across-calls`).
+// stays), and the second cannot change the path (the other side of row
+// `path-narrowing-across-calls`, which the checker builds since PRF-025).
 type Inner = {
   v: number | null;
   w: number;

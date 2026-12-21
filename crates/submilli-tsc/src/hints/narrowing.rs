@@ -1,6 +1,7 @@
 //! The note of a narrowing that a row refused (PRF-005, D-954): rows
-//! `narrowing-across-calls` (O-127, with `captured-reassignment`, O-36)
-//! and `narrowing-across-own-calls` (O-132) give a read the declared type
+//! `narrowing-across-calls` (O-127, with `captured-reassignment`, O-36),
+//! `narrowing-across-own-calls` (O-132) and `path-narrowing-across-calls`
+//! (O-136, PRF-025) give a read the declared type
 //! where TypeScript's narrowing may not hold at run time, so a read that
 //! needed it is an error of the pin's code (a member the declared type
 //! lacks, a value that may be `null`, an assignment). The checker records
@@ -8,7 +9,8 @@
 //! diagnostic in the statement of such a read gets a note per variable:
 //! why its narrowing does not hold, and the rows' repair, to read the
 //! value into a `const` and narrow that, with the location of the cause
-//! (the other function's write, the call) as a related one.
+//! (the other function's write, the call, the write through another
+//! reference) as a related one.
 
 use submilli_front_end::compiler_error::CompilerFailure;
 
@@ -18,12 +20,17 @@ use super::Hinter;
 use super::rank::count;
 use crate::ast::Ast;
 use crate::diagnostic::{Help, Related};
-use crate::prelude::{Node, RefusedNarrowing, SyntaxKind, is_function_like_kind, is_statement};
+use crate::frontend::diagnosticwriter::FileLike;
+use crate::prelude::{
+    Node, RefusedNarrowing, SyntaxKind, is_function_like_kind, is_statement,
+    is_string_or_numeric_literal_like, is_synthetic_node,
+};
 use crate::sources::text_of;
 
 /// The refused reads of a program, by the statement that holds each.
 pub(super) struct Refused {
-    by_statement: FxHashMap<Node, Vec<(Node, RefusedNarrowing)>>,
+    /// Each read with its cause and its source text.
+    by_statement: FxHashMap<Node, Vec<(Node, RefusedNarrowing, String)>>,
     /// The source files that hold one.
     files: FxHashSet<Node>,
 }
@@ -49,25 +56,142 @@ fn statement_of(ast: &Ast, node: Node) -> Option<Node> {
     None
 }
 
+/// The longest source text of a refused read that a note names.
+const NAMED_TEXT: usize = 60;
+
+/// How a note names the refused read `read`, a variable or a property
+/// path: its source text (`source_text`), or where it has none that a note
+/// quotes (a destructuring's synthetic access, a long path, one on lines
+/// of its own) its steps (`step_text`) after the nearest object that has
+/// one (`o.v` of `const { v } = o`, `o.a.v` of `o\n.a\n.v`), or after `…`
+/// past [`NAMED_TEXT`] steps or at an object that is no access; `None` for
+/// another.
+fn read_text(ast: &Ast, read: Node) -> Option<String> {
+    if let Some(text) = source_text(ast, read) {
+        return Some(text);
+    }
+    let mut steps = vec![step_text(ast, read)?];
+    let mut at = object_of(ast, read);
+    let root = loop {
+        if let Some(text) = source_text(ast, at) {
+            break text;
+        }
+        if steps.len() >= NAMED_TEXT {
+            break "…".to_string();
+        }
+        match step_text(ast, at) {
+            Some(step) => steps.push(step),
+            None => break "…".to_string(),
+        }
+        at = object_of(ast, at);
+    };
+    steps.reverse();
+    Some(format!("{root}{}", steps.concat()))
+}
+
+/// The object of the step `step` (an access's expression, a qualified
+/// name's left).
+fn object_of(ast: &Ast, step: Node) -> Node {
+    if step.kind(ast) == SyntaxKind::QualifiedName {
+        step.left(ast)
+    } else {
+        step.expression(ast)
+    }
+}
+
+/// A step of a path as a note writes it: `.v` (an identifier, a private
+/// name, a qualified name's right), `["a-b"]` (a literal key that is no
+/// identifier), `[k]` (a key of no literal, by its text, `[…]` where it
+/// has none on one line), each name or key cut (`cut`); `None` for a node
+/// that is no step.
+fn step_text(ast: &Ast, step: Node) -> Option<String> {
+    let name = match step.kind(ast) {
+        SyntaxKind::PropertyAccessExpression => text_of(step.name(ast).text(ast)),
+        SyntaxKind::QualifiedName => text_of(step.right(ast).text(ast)),
+        SyntaxKind::ElementAccessExpression => {
+            let argument = step.argument_expression(ast);
+            if !is_string_or_numeric_literal_like(ast, argument) {
+                let key = source_text(ast, argument).map_or_else(|| "…".to_string(), cut);
+                return Some(format!("[{key}]"));
+            }
+            text_of(argument.text(ast))
+        }
+        _ => return None,
+    };
+    // (A private name is written after a dot, as is an identifier.)
+    let dotted = step.kind(ast) == SyntaxKind::PropertyAccessExpression
+        && step.name(ast).kind(ast) == SyntaxKind::PrivateIdentifier
+        || crate::scanner_util::is_identifier_text(
+            &name,
+            crate::prelude::LanguageVariant::STANDARD,
+        );
+    let shown = cut(name);
+    Some(if dotted {
+        format!(".{shown}")
+    } else {
+        format!("[{shown:?}]")
+    })
+}
+
+/// At most [`NAMED_TEXT`] characters of `text`, then `…` where it is cut.
+fn cut(text: String) -> String {
+    let mut shown: String = text.chars().take(NAMED_TEXT).collect();
+    if shown.len() < text.len() {
+        shown.push('…');
+    }
+    shown
+}
+
+/// The source text of `read` (from its first token, on one line, up to
+/// [`NAMED_TEXT`] bytes); `None` for another (a synthetic node, a long
+/// text).
+fn source_text(ast: &Ast, read: Node) -> Option<String> {
+    if read.kind(ast) == SyntaxKind::Identifier {
+        return Some(text_of(read.text(ast)));
+    }
+    if is_synthetic_node(read) {
+        return None;
+    }
+    let root = crate::ast::get_source_file_of_node(ast, read);
+    if root.is_nil() {
+        return None;
+    }
+    let start = usize::try_from(crate::scanner_util::get_token_pos_of_node(
+        ast, read, root, false,
+    ))
+    .ok()?;
+    let end = usize::try_from(read.end(ast)).ok()?;
+    if end.saturating_sub(start) > NAMED_TEXT {
+        return None;
+    }
+    let source = FileLike::Source(root).text(ast);
+    let text = text_of(source.get(start..end)?);
+    (!text.is_empty() && !text.contains(['\n', '\r'])).then_some(text)
+}
+
 impl Refused {
     pub(super) fn new(ast: &Ast, refused: &FxHashMap<Node, RefusedNarrowing>) -> Refused {
-        let mut by_statement: FxHashMap<Node, Vec<(Node, RefusedNarrowing)>> = FxHashMap::default();
+        let mut by_statement: FxHashMap<Node, Vec<(Node, RefusedNarrowing, String)>> =
+            FxHashMap::default();
         let mut files = FxHashSet::default();
         for (&read, &cause) in refused {
-            if let Some(statement) = statement_of(ast, read) {
+            if let Some(statement) = statement_of(ast, read)
+                && let Some(text) = read_text(ast, read)
+            {
                 files.insert(crate::ast::get_source_file_of_node(ast, read));
                 by_statement
                     .entry(statement)
                     .or_default()
-                    .push((read, cause));
+                    .push((read, cause, text));
             }
         }
-        // (The first read of each variable in its statement: a note is of
-        // a variable, so a diagnostic walks no read twice for one.)
+        // (The first read of each variable or path in its statement: a note
+        // is of a variable or a path, so a diagnostic walks no read twice
+        // for one.)
         for reads in by_statement.values_mut() {
-            reads.sort_unstable_by_key(|&(read, _)| read.pos(ast));
-            let mut seen: FxHashSet<&str> = FxHashSet::default();
-            reads.retain(|&(read, _)| seen.insert(read.text(ast)));
+            reads.sort_unstable_by_key(|(read, _, _)| read.pos(ast));
+            let mut seen: FxHashSet<String> = FxHashSet::default();
+            reads.retain(|(_, _, text)| seen.insert(text.clone()));
         }
         Refused {
             by_statement,
@@ -99,8 +223,8 @@ impl Hinter<'_, '_, '_, '_> {
         };
         let mut named = FxHashSet::default();
         let mut helps = Vec::new();
-        for &(read, cause) in reads {
-            let name = text_of(read.text(ast));
+        for (_, cause, name) in reads {
+            let (cause, name) = (*cause, name.clone());
             if !named.insert(name.clone()) {
                 continue;
             }
@@ -126,6 +250,38 @@ impl Hinter<'_, '_, '_, '_> {
                         "`{name}` holds no narrowing: it is a mutable export of a namespace, which any code that reaches the namespace's object may assign (row `narrowing-across-calls`); {repair}"
                     ),
                     None,
+                ),
+                RefusedNarrowing::PathUndone { at, write: false }
+                    if !matches!(
+                        at.kind(ast),
+                        SyntaxKind::CallExpression
+                            | SyntaxKind::NewExpression
+                            | SyntaxKind::TaggedTemplateExpression
+                    ) =>
+                {
+                    (
+                        format!(
+                            "`{name}` holds no narrowing past code that may run a call or write a property where it runs (a block that may have thrown, a `case`'s test, a class's static field or computed name, a conditional or logical expression): a call may write any object it reaches, and a write may reach it through another reference, so a test or an assignment of a property does not hold after it (row `path-narrowing-across-calls`); {repair} before that code, and read the `const`, not `{name}`, after it"
+                        ),
+                        Some((
+                            at,
+                            format!(
+                                "this code may run a call or write a property, which may change `{name}`"
+                            ),
+                        )),
+                    )
+                }
+                RefusedNarrowing::PathUndone { at, write: false } => (
+                    format!(
+                        "`{name}` holds no narrowing past a call: a call may write any object it reaches, so a test or an assignment of a property does not hold after it (row `path-narrowing-across-calls`); {repair} before the call, and read the `const`, not `{name}`, after it"
+                    ),
+                    Some((at, format!("this call may write `{name}`"))),
+                ),
+                RefusedNarrowing::PathUndone { at, write: true } => (
+                    format!(
+                        "`{name}` holds no narrowing past a write of a property it reads through another reference, which may hold the same object (row `path-narrowing-across-calls`); {repair} before the write, and read the `const`, not `{name}`, after it"
+                    ),
+                    Some((at, format!("this write may change `{name}`"))),
                 ),
                 RefusedNarrowing::UndoneByCall { call } => (
                     format!(

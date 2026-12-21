@@ -78,6 +78,11 @@ flag_set!(FlowFlags, u32 {
     REDUCE_LABEL = 0x400; // FlowFlagsReduceLabel
     REFERENCED = 0x800; // FlowFlagsReferenced
     SHARED = 0x1000; // FlowFlagsShared
+    // SUBMILLI INTERVENTION (O-136): a call node of the binder that is a
+    // write of a property the pin makes no flow node for
+    // (`Binder::note_write`, `submilli` mode only), whose node is the
+    // written target; Go: ast/flow.go:FlowFlags
+    SUBMILLI_WRITE = 0x2000;
     LABEL = 0xc; // FlowFlagsLabel
     CONDITION = 0x60; // FlowFlagsCondition
 });

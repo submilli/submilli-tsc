@@ -1,4 +1,4 @@
-types: 79 of 107 tsc entries compared, 6 differ
+types: 79 of 107 tsc entries compared, 7 differ
 
 line 23: key
   tsc:  keyof Thing
@@ -15,6 +15,10 @@ line 25: key
 line 26: key
   tsc:  keyof Thing
   ours: "a" | "b" | "c"
+
+line 28: obj[key]
+  tsc:  string | number
+  ours: number | string | undefined
 
 line 28: key
   tsc:  keyof Thing

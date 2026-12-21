@@ -1,10 +1,11 @@
 // result: 9
-// sites: 15
 // A write by a key that is no literal (`q[k]`, here `q.v`) between the
 // test of `o.v` and its read: the flow walk matches no property to the
 // key, so TypeScript keeps the narrowing to `number`, and the `??` on it
 // is left out of the type, though JavaScript reads `null`.
-// Row `path-narrowing-across-calls` of docs/divergences.md §7: the back end runs it otherwise.
+// In `submilli` mode the read has the declared type (row
+// `path-narrowing-across-calls`, O-136, PRF-025), so the `??` is
+// kept and the script runs as JavaScript.
 type Pair = {
   v: number | null;
   w: number | null;

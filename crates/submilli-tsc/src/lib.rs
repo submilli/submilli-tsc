@@ -95,6 +95,8 @@ mod operator_rules;
 pub mod oracle;
 mod override_rules;
 mod package_config;
+#[cfg(test)]
+mod path_narrowing_hook_tests;
 mod pattern_rules;
 pub mod prelude;
 #[cfg(test)]

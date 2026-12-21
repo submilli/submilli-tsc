@@ -1881,9 +1881,9 @@ fn a_read_through_super_narrowed_by_a_write_through_it_is_rejected() {
             "    super[\"s\"] = 5;\n    return super[\"s\"];",
             "super[\"s\"]",
         ),
-        // Across a branch that both paths write and a call; into a block.
+        // Across a branch that both paths write; into a block.
         (
-            "    if (c) {\n      super.s = 1;\n    } else {\n      super.s = 2;\n    }\n    Math.random();\n    return super.s;",
+            "    if (c) {\n      super.s = 1;\n    } else {\n      super.s = 2;\n    }\n    return super.s;",
             "super.s",
         ),
         (
@@ -1903,7 +1903,7 @@ fn a_read_through_super_narrowed_by_a_write_through_it_is_rejected() {
             "super.s",
         ),
         (
-            "    try {\n      super.s = 5;\n    } finally {\n      Math.random();\n    }\n    const v: number = super.s;\n    return v;",
+            "    try {\n      super.s = 5;\n    } finally {\n      c = !c;\n    }\n    const v: number = super.s;\n    return v;",
             "super.s",
         ),
         (
@@ -1933,6 +1933,33 @@ fn a_read_through_super_narrowed_by_a_write_through_it_is_rejected() {
         let (message, help) = super_narrowed(at, "B");
         let found = found(&source);
         assert_eq!(found, [(at.to_string(), message, vec![help])], "{source}");
+    }
+}
+
+#[test]
+fn a_read_through_super_past_a_call_holds_no_narrowing() {
+    // Row `path-narrowing-across-calls` (O-136, PRF-025): a call between
+    // the write and the read ends the narrowing of `super.s`, so the read
+    // has the declared type, an error of the pin's, with the row's note,
+    // and no finding of the rule.
+    for body in [
+        "    if (c) {\n      super.s = 1;\n    } else {\n      super.s = 2;\n    }\n    Math.random();\n    return super.s;",
+        "    try {\n      super.s = 5;\n    } finally {\n      Math.random();\n    }\n    const v: number = super.s;\n    return v;",
+    ] {
+        let source = super_body(body);
+        let found = found(&source);
+        assert_eq!(found.len(), 1, "{source}\n{found:?}");
+        let (_, message, helps) = &found[0];
+        assert!(
+            message.contains("Type 'string | number' is not assignable to type 'number'."),
+            "{found:?}"
+        );
+        assert!(
+            helps.iter().any(|help| help.starts_with(
+                "`super.s` holds no narrowing past a call: a call may write any object it reaches"
+            )),
+            "{found:?}"
+        );
     }
 }
 

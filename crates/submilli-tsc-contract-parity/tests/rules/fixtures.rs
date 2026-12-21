@@ -180,6 +180,7 @@ fn cause_text(cause: &str) -> crate::harness::Cause {
         "literal-type" => crate::harness::LITERAL_TYPE,
         "type-only-export" => crate::harness::TYPE_ONLY_EXPORT,
         "subclass-static-accessors" => crate::harness::SUBCLASS_STATIC_ACCESSORS,
+        "path-narrowing-across-calls" => crate::harness::PATH_NARROWING_ENDS,
         other => panic!("no cause `{other}`"),
     }
 }

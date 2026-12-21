@@ -174,6 +174,11 @@ pub enum RefusedNarrowing {
     /// the expression whose calls ran there) may run the reading function
     /// again, which assigns the variable.
     UndoneByCall { call: Node },
+    /// A call or a write between the narrowing of a property path and its
+    /// read (`at`: the call, the expression whose calls ran there, or the
+    /// written target; `write`: a write) may write the path (row
+    /// `path-narrowing-across-calls`, O-136).
+    PathUndone { at: Node, write: bool },
 }
 
 /// A write of a variable by a container other than its declaring one.

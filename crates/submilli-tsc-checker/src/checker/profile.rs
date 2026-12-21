@@ -118,12 +118,15 @@ mod absorbed;
 mod held_arrays;
 mod member_variance;
 mod overloads;
+mod paths;
 mod primitive_views;
 mod relations;
 mod shared_type_parameters;
 mod stability;
 
 pub(crate) use member_variance::ReadonlyHeld;
+pub(crate) use paths::PathRuns;
+pub use paths::{PathEnd, PathReads};
 pub(crate) use primitive_views::Comparison;
 pub(crate) use relations::{
     CastValue, Generic, IndexConstrained, IndexConstraintSite, MeasuredVariances, PairPlace,

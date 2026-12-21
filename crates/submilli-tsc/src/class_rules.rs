@@ -970,6 +970,10 @@ impl Rules<'_, '_, '_> {
         {
             return known;
         }
+        // The properties the read's path reads, at whose calls and writes
+        // the checker's walk ends its narrowing (row
+        // `path-narrowing-across-calls`, O-136).
+        let reads = self.checker.hook_path_reads(read, declared);
         // Each visited state, with the state the walk reached it from.
         let mut from: FxHashMap<Walked, Option<Walked>> = FxHashMap::default();
         from.insert(first, None);
@@ -992,12 +996,22 @@ impl Rules<'_, '_, '_> {
             let writes = flags.intersects(FlowFlags::ASSIGNMENT)
                 && data.node.is_some()
                 && self.checker.is_matching_reference(read, data.node);
+            // A call or a write that ends the narrowing of the read's path
+            // gives its declared type there (O-136): no write past it
+            // narrows the read.
+            if !writes
+                && let Some(reads) = &reads
+                && self.checker.path_narrowing_ends_at(read, reads, data)
+            {
+                continue;
+            }
             // (The read's own node is narrowed: its caller asks.) Only a
             // join or a write of the reference can give the declared type
             // back: every other node (a test, a `switch` clause, a call, an
             // assignment of another reference, which cannot hold `super`,
-            // a call node of `submilli` mode's binder, PRF-005)
-            // narrows its antecedent's type or keeps it, so where the type
+            // a call node of `submilli` mode's binder, PRF-005, that does
+            // not end the narrowing, above) narrows its antecedent's type or
+            // keeps it, so where the type
             // at such a node is the declared one, it is at its antecedents
             // too, up to the join or write that the walk asks. Asking the
             // checker there alone keeps the walk linear in a straight run

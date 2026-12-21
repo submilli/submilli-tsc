@@ -143,6 +143,16 @@ pub const TYPESCRIPT_REJECTS: Cause = Cause {
     parts: &[Part::Rules, Part::Compiles],
 };
 
+/// Row `path-narrowing-across-calls` (O-136, D-962) ends a property path's
+/// narrowing at a call or at a write through another reference, where the
+/// engine's front end keeps it: our check's error at a read that needed
+/// it (TypeScript's, at the path's declared type), beside which the
+/// engine's rules report what they find in the tree we keep.
+pub const PATH_NARROWING_ENDS: Cause = Cause {
+    text: "row `path-narrowing-across-calls` (O-136)",
+    parts: &[Part::Rules, Part::Compiles],
+};
+
 /// An optional chain is our tree's held parts (D-403), where the engine's
 /// front end writes an `OptionalChain`: the engine's rules name what a
 /// held part reads, an optional call is a call of a held value, and the

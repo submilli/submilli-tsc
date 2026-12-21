@@ -5412,7 +5412,10 @@ INT-030.
   re-pin that brings the fix removes them. Since INT-142 an object type's
   test names the carrier too where no array carrier admits the value
   (I-673, D-784): `553_casts_of_values_at_object_types.ts` (`(match as {
-  index: number }).index`) is in the ledger under SUB-2466 as well.
+  index: number }).index`) is in the ledger under SUB-2466 as well. Since
+  PRF-025 (D-962) the package stops before codegen at row
+  `path-narrowing-across-calls`'s errors, so the curated comparison no
+  longer shows the codegen line; the two parity scripts keep the cause.
 
 ## I-308 — A cast of a value that holds a generic and a plain function is refused
 
@@ -12150,7 +12153,10 @@ said:
 - Proposed fix (upstream): the analysis treats an element read of a
   structural object as it treats a property read. Linear: SUB-2679 (filed 2026-12-08).
 - Listed on INT-009's adoption list (`docs/integration-proof.md`); the
-  curated comparison records each line (cause `I-664`). Owner: upstream.
+  curated comparison records each line (cause `I-664`). Since PRF-025
+  (D-962) `fathom` and `google-slides` stop at row
+  `path-narrowing-across-calls`'s errors, so only the lines of the
+  packages that still compile on our tree are compared. Owner: upstream.
 
 ## I-665 — The engine's authority analysis gives an interface read no accessor effect outside a chain
 
@@ -12271,8 +12277,11 @@ said:
   (`docs/integration-proof.md`); no upstream issue is needed for the
   switch to this compiler, which does not give the effect.
 - Owner: upstream, by INT-009's adoption list (`docs/integration-proof.md`
-  § "The engine's analyses"); the curated comparison lists the lines
-  (cause `I-670`).
+  § "The engine's analyses"); the curated comparison listed the lines
+  (cause `I-670`) until PRF-025 (D-962), since which `fathom` stops at row
+  `path-narrowing-across-calls`'s errors and `salesforce` at I-801's; the
+  rules test `check_discipline` keeps the cause
+  (`harness::BUILT_IN_CONSTRUCTED`).
 
 ## I-671 — Upstream's curated packages use forms TypeScript rejects
 
@@ -13633,6 +13642,9 @@ said:
   the present branch first.
 - Owner: PRF-025 (D-953; was PRF-005) (the row's rule, whose criterion the detector follows:
   a call on the flow path between the test and the read).
+- Closed by PRF-025 (D-962, D-967): the detector is deleted; the row's
+  rule decides by the flow graph, and the program above type checks in
+  `submilli` mode (`String(…)` is on the other branch).
 
 ## I-737 — A lowering refusal that quotes source text holding the literal encoding's marker reads it as an encoded name
 
@@ -15628,8 +15640,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   own calls, which its read's walk follows); or an exported function a
   value only where an importer may call back into the module (a
   package).
-- Owner: PRF-025 (path narrowing across calls), which asks the same
-  question of a call (which calls may write a path); pick up there.
+- Owner: PRF-029 (D-967; was PRF-025, which decides a path's end by the
+  flow graph and builds no question of what a call may write).
 
 ## I-832 — D-956's note goes to every diagnostic of the refused read's statement
 
@@ -15801,5 +15813,134 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `this`), resolving aliases by the binder's tables alone, never through
   the checker's (which check expressions while the analysis runs, review
   round 3's TS2303 and nested analyses).
-- Owner: PRF-025 (property paths across calls), which tracks writes
-  through receivers the same way; pick up there.
+- Owner: PRF-029 (D-967; was PRF-025, which ends a path at a write by
+  the names it writes and tracks no receiver's values).
+
+## I-837 — The note of a refused read can name an end before the narrowing
+
+- Program (PRF-025 review round 1, 2026-12-21): `type B = { v: string |
+  null }; declare function g(): void; declare const c: boolean; function
+  f(o: B, p: B): void { g(); if (o.v !== null) { if (c) {} else { (p as
+  B).v = null; } const s: string = o.v; } }`.
+- TypeScript: accepts it (`o.v` is a `string`).
+- Ours (`submilli`): TS2322 at `const s` (right: the write on the `else`
+  branch ends the narrowing), but the note blames `g()`, before the test,
+  and says to narrow "before the call". The walk keeps the first end it
+  meets (`path_ended.get_or_insert`), and it meets ends while typing a
+  condition's antecedent before it reaches the other branch; a loop's
+  entry likewise (a block's `case` test before the loop). O-132's
+  `call_ended` has the same pattern (in the base).
+- Fix: keep only the ends whose declared type reaches the read's type
+  (an end met on the way that the read's type passes), not those met
+  while typing a condition's antecedent.
+- Owner: PRF-029 (D-967).
+
+## I-838 — A `case`'s test that writes any property, and a try block of a write and no call, end every path
+
+- Programs (PRF-025, D-965, review round 1): `if (o.v !== null) { switch
+  (x) { case (p.w = 2): return o.v; } }`, and `if (o.v !== null) { try {
+  (p as Box).w = 1; } catch { const s: number = o.v; } }`.
+- TypeScript: accepts both; JavaScript writes `w`, not `v`.
+- Ours (`submilli`): TS2322 at each read. The pin binds a `case`'s test
+  off the flow, so the range search counts a write of any property
+  (`range_runs`); a try block whose noted write (a write node, which is
+  not on the exception label's antecedents as the pin's assignments are)
+  makes the catch's call node, which ends every path. A destructuring
+  counts as a write whatever its targets. The same cause (PRF-025
+  review round 2): a write node inside a conditional, a logical or a
+  logical assignment expression (`c ? ((p as Box).w = 1) : 0;`,
+  `c && ((p as Box).w = 1);`, `(p as Box).w ??= 2;`) bumps the binder's
+  noted calls, so O-132's `note_calls_of` notes the whole expression as a
+  range node, and the range search counts its write of `w` as ending
+  every path (`if (c) { (p as Box).w = 2; }` is kept). And (PRF-025
+  review round 7): a try block whose only noted call node is a range that
+  runs nothing ends every path in its `catch` (or in its `finally` past a
+  `throw`): `if (o.v !== null) { try { switch (x) { case 1: break;
+  default: break; } } catch { const n: number = o.v; return n; } }`, and
+  the same with `class C { static x = 1; }` or `{ ["k"]() { return 1; } }`
+  in the block; the binder marks a block as thrown when its count of
+  noted call nodes changed, and `range_runs` takes a thrown block as one
+  that runs a call. A `switch` of constants in a `try` is common in
+  LLM-written code.
+- Fix: judge a range's writes by the path's names (`path_write_ends` of
+  each write the search finds), and put the binder's write nodes on the
+  exception target as the pin's mutations are, so a block that made
+  only writes needs no call node.
+- Owner: PRF-029 (D-967).
+
+## I-839 — A refused read whose error is in a later statement gets no note
+
+- Program (PRF-025 review round 1, 2026-12-21): `if (o.v !== null) {
+  g(); const { v } = o; return v; }` (also `const x = o.v; … return x;`,
+  and O-127's and O-132's variables the same way).
+- TypeScript: accepts it.
+- Ours (`submilli`): TS2322 at `return v`, with no note: the note is
+  attached by the statement of the refused read (`hints/narrowing.rs`,
+  `statement_of`), and the error is in the statement that reads the
+  `const` the refused read initialized.
+- Fix: follow a `const` whose initializer (or destructuring) holds a
+  refused read to the diagnostics at its reads, by the checker's record
+  of the declaration's type.
+- Owner: PRF-029 (D-967).
+
+## I-840 — A write by a key of `number` type ends every path
+
+- Program (PRF-025 review round 2, 2026-12-21): `type Box = { v: number
+  | null; w: number }; export function f(o: Box, n: number): number { if
+  (o.v !== null) { const a: number[] = [0, 0]; for (let i = 0; i < n;
+  i++) { a[i] = o.v; } return o.v; } return 0; }`.
+- TypeScript: accepts it.
+- Ours (`submilli`): TS2322 at both reads of `o.v`: a write by a key that
+  is no literal (`a[i]`) may write any property (row
+  `path-narrowing-across-calls`, `path_write_ends`), though a key of
+  `number` type names only numeric properties (and `NaN`, `Infinity`).
+  An over-refusal within the row's wording; a pattern LLM-written code
+  uses often.
+- Fix: a key whose type is `number` (or a union of numeric literals)
+  writes numeric names only: it ends a path that reads an element by a
+  numeric name, `length` where the target may be an array (D-968 counts
+  only array indices against `length`), or a step by
+  a key that names no one property.
+- Owner: PRF-029 (D-968).
+
+## I-841 — A `delete` of a prefix through a deeper `!` ends the path
+
+- Program (PRF-025 review round 2, 2026-12-21): `type N = { a?: N; v?:
+  number }; declare const o: N; export function f(): number { let s = 0;
+  if (o!.a!.a!.a!.v === undefined) return 0; delete (o!.a); s +=
+  o!.a!.a!.a!.v; return s; }`.
+- TypeScript: accepts it (the pin makes no flow node for the `delete`).
+- Ours (`submilli`): TS2532 at the read, the note naming `delete
+  (o!.a)`: a `delete` of a prefix keeps TypeScript's narrowing (row
+  `delete-element-narrowing`, `Proposed`) only for the prefixes
+  `contains_matching_reference` reaches, which stops at the first `!`
+  below the reference's own step (the pin's loop), so a deeper prefix is
+  judged as a write. With `q!.a!.v` against `delete (q!.a)` it is kept.
+  An over-refusal, consistent with the pin's containment. The same for a
+  type query's qualified name (PRF-025 review round 4): `typeof o.a.v`
+  past `delete o["a"]` reads the declared type (`let x: typeof o.a.v =
+  null` type checks; the pin gives TS2322), as `contains_matching_reference`
+  walks no qualified name.
+- Fix: with row `delete-element-narrowing` (PRF-026), judge a `delete`
+  of any prefix by `is_matching_reference` of each step, `!` skipped.
+- Owner: PRF-029 (D-968).
+
+## I-842 — O-132's walk does not end at a static field's initializer
+
+- Program (PRF-025 review round 4, 2026-12-21): `let g: string | number
+  = "a"; function f(n: number): number { if (n === 0) { g = 5; return 0;
+  } if (typeof g === "string") { class K { static x = f(0); } return
+  g.length; } return -1; } f(1);`.
+- TypeScript: accepts it; JavaScript: `f(1)` evaluates `K`, whose
+  initializer runs `f(0)` (`g = 5`), then reads `(5).length`:
+  `undefined` where the type is `number`.
+- Ours (`submilli`): accepts it, as TypeScript: a class's static field
+  initializers at its evaluation are row `implicit-calls`' (`Proposed`,
+  TypeScript's behavior until the operator decides). A method's computed
+  name holding the call does end the narrowing.
+- Note: PRF-025 makes a static field's initializer a call node of its
+  range on the enclosing flow (O-136, `tree_walk.rs`); O-132's walk
+  (`hook_call_endings`, `own_calls`) does not read it. Once
+  `implicit-calls` is approved, O-132 can end there by listing the
+  initializer's calls as the range's.
+- Owner: PRF-029 (D-968), on the operator's decision of `implicit-calls`.

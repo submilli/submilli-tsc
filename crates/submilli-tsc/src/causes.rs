@@ -76,10 +76,6 @@ pub enum Cause {
     /// D-955, one of the script's top level the checker ends at such a
     /// call: a `let` a closure captures).
     NarrowingAcrossOwnCalls,
-    /// `path-narrowing-across-calls` (`Proposed`): a narrowed read of a
-    /// property path with a call between the test that narrowed it and
-    /// the read (INT-030).
-    PathNarrowingAcrossCalls,
     /// `delete-element-narrowing` (`Proposed`): a narrowed read of a
     /// property path with a `delete` of the path or of a prefix of it
     /// between the test and the read that the flow walk does not match:
@@ -109,9 +105,8 @@ pub enum Cause {
 
 impl Cause {
     /// Every cause, in the order of `docs/divergences.md` §7.
-    pub const ALL: [Cause; 8] = [
+    pub const ALL: [Cause; 7] = [
         Cause::NarrowingAcrossOwnCalls,
-        Cause::PathNarrowingAcrossCalls,
         Cause::DeleteElementNarrowing,
         Cause::CoalesceConditionNarrowing,
         Cause::LoopIncompleteNarrowing,
@@ -125,7 +120,6 @@ impl Cause {
     pub fn row(self) -> &'static str {
         match self {
             Cause::NarrowingAcrossOwnCalls => "narrowing-across-own-calls",
-            Cause::PathNarrowingAcrossCalls => "path-narrowing-across-calls",
             Cause::DeleteElementNarrowing => "delete-element-narrowing",
             Cause::CoalesceConditionNarrowing => "coalesce-condition-narrowing",
             Cause::LoopIncompleteNarrowing => "loop-incomplete-narrowing",
@@ -274,7 +268,6 @@ impl<'s, 'a> Scan<'s, 'a> {
     fn detect(mut self) -> Result<Vec<Detection>, CompilerFailure> {
         self.narrowing_across_own_calls()?;
         self.coalesce_condition_narrowing()?;
-        self.path_narrowing_across_calls()?;
         self.delete_element_narrowing()?;
         self.loop_incomplete_narrowing()?;
         self.written_predicates()?;

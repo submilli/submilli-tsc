@@ -281,6 +281,28 @@ pub struct NonExistentPropertyKey {
 pub struct FlowLoopKey {
     pub flow_node: FlowNodeId,
     pub ref_key: CacheHashKey,
+    /// SUBMILLI INTERVENTION (O-136): whether the walk is a property
+    /// path's (`FlowState::path`), which ends its narrowing at calls and
+    /// writes and so types a loop otherwise than the pin's walk of the same
+    /// reference (`Checker::flow_walk`'s second walk): its loops' entries
+    /// are its own, apart by the key's structure, not by a byte of the
+    /// reference key a property's name could also hold (row
+    /// `path-narrowing-across-calls`); Go: checker/checker.go:FlowLoopKey
+    pub path: bool,
+}
+
+/// SUBMILLI INTERVENTION (O-136): what a walk that ends at calls
+/// (`FlowState::call_ends`) or a path's walk (`FlowState::path`) met in a
+/// loop whose type it cached (`Checker::flow_loop_cache`): the own call it
+/// ended at (row `narrowing-across-own-calls`, O-132) and the call or write
+/// that ended the path's narrowing, which
+/// a walk that reads the cached type meets too, for the hints and the pin's
+/// `undefined` of a property not yet assigned (`Checker::flow_walk`); Go:
+/// checker/checker.go:FlowLoopKey
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LoopEnds {
+    pub call: Option<Node>,
+    pub path: Option<super::profile::PathEnd>,
 }
 
 // Go: checker/checker.go:260 FlowLoopInfo
@@ -817,6 +839,15 @@ pub struct Checker<'a> {
     /// a walk past many clauses tests them once; empty in `pin` mode; Go:
     /// checker.go:Checker.
     pub(crate) switch_own_calls: FxHashMap<(Node, Node), bool>,
+    /// SUBMILLI INTERVENTION (O-136): whether the node of a call node of
+    /// the binder runs a call or writes a property, by node
+    /// (`Checker::range_runs`, row `path-narrowing-across-calls`); Go:
+    /// checker/checker.go:Checker
+    pub(crate) path_ranges: FxHashMap<Node, bool>,
+    /// SUBMILLI INTERVENTION (O-136): the runs of call nodes that paths'
+    /// walks pass, their writes indexed (`Checker::past_path_writes`, row
+    /// `path-narrowing-across-calls`); Go: checker/checker.go:Checker
+    pub(crate) path_runs: super::profile::PathRuns,
     /// SUBMILLI INTERVENTION (O-131): by object type whose facts a check
     /// asked for, what it is to a `number`, `string`, `boolean` and
     /// `bigint` (`profile::primitive_fit`, D-893, D-894; while the relation
@@ -887,6 +918,10 @@ pub struct Checker<'a> {
     pub last_get_combined_modifier_flags_result: ModifierFlags,
     pub freeinference_state: Option<Rc<RefCell<InferenceState>>>,
     pub flow_loop_cache: FxHashMap<FlowLoopKey, TypeId>,
+    /// SUBMILLI INTERVENTION (O-136): the ends a walk met in a loop
+    /// whose type it cached, by the cache's key (`LoopEnds`); Go:
+    /// checker/checker.go:Checker
+    pub flow_loop_ends: FxHashMap<FlowLoopKey, LoopEnds>,
     pub flow_loop_stack: Vec<FlowLoopInfo>,
     pub shared_flows: Vec<SharedFlow>,
     pub antecedent_types: Vec<TypeId>,
@@ -1365,6 +1400,10 @@ impl<'a> Checker<'a> {
             call_node_skips: Default::default(),
             // SUBMILLI INTERVENTION (O-132): none tested yet; Go: checker.go:NewChecker.
             switch_own_calls: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-136): none searched yet; Go: checker.go:NewChecker.
+            path_ranges: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-136): no run indexed yet; Go: checker.go:NewChecker.
+            path_runs: Default::default(),
             // SUBMILLI INTERVENTION (O-131): none asked yet; Go: checker.go:NewChecker.
             primitive_object_types: FxHashMap::default(),
             // SUBMILLI INTERVENTION (O-131): none in progress; Go: checker.go:NewChecker.
@@ -1412,6 +1451,8 @@ impl<'a> Checker<'a> {
             last_get_combined_modifier_flags_result: ModifierFlags::default(),
             freeinference_state: None,
             flow_loop_cache: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-136): none cached yet; Go: checker.go:NewChecker.
+            flow_loop_ends: FxHashMap::default(),
             flow_loop_stack: Vec::new(),
             shared_flows: Vec::new(),
             antecedent_types: Vec::new(),

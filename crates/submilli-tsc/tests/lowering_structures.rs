@@ -1175,27 +1175,19 @@ fn members_and_paths_of_large_inputs_lower_in_bounded_time() {
 }
 
 #[test]
-fn a_path_narrowed_across_a_call_keeps_the_checkers_type() {
-    // Row `path-narrowing-across-calls` (`Proposed`): TypeScript keeps
-    // `b.v`'s narrowing across `clear(b)`, which writes it; the read is
-    // lowered as the checker types it, a `number`, and the `??` on it is
-    // its left operand alone.
+fn a_path_narrowed_across_a_call_has_the_declared_type() {
+    // Row `path-narrowing-across-calls` (O-136, PRF-025): `clear(b)`, which
+    // writes `b.v`, ends its narrowing, so the read after it is no narrowed
+    // path, the declared `number | null`, and the `??` on it is kept.
     let typed_ast = lowered(
         "type Box = { v: number | null };\n\
          function clear(b: Box): void { b.v = null; }\n\
          function f(b: Box): number { if (b.v !== null) { clear(b); return (b.v ?? 9) + 0; } return 0; }\n\
          function main(): number { return f({ v: 5 }); }",
     );
-    assert_eq!(
-        narrowed_paths(&typed_ast),
-        [(
-            "b.v".to_string(),
-            Type::union(vec![Type::Number, Type::Null]),
-            Type::Number
-        )]
-    );
+    assert_eq!(narrowed_paths(&typed_ast), []);
     assert!(
-        !expressions(&typed_ast)
+        expressions(&typed_ast)
             .iter()
             .any(|e| matches!(e.kind, TypedExprKind::NullishCoalesce { .. }))
     );

@@ -113,6 +113,7 @@ row	not-lowered	891
 row	object-type-truthiness	1
 row	optional-member-width	36
 row	overload-type-parameter-erasure	3
+row	path-narrowing-across-calls	1
 row	readonly-member-view	33
 row	relation-depth	1
 row	relational-same-type	10

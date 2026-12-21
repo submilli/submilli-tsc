@@ -271,8 +271,6 @@ fn a_call_ends_the_path_only_where_its_effects_signature_takes_undefined_out() {
             "G = xs[5]; if (G === undefined) truthy(); return G + 1;",
             "G",
         ),
-        // An assertion of `this` with no type takes no `undefined` out.
-        ("a.x = xs[5]; a.touch(); return a.x + 1;", "a.x"),
         // A call with no effects signature keeps the path.
         (
             "const k = () => { throw new Error(\"no\"); };\n  G = xs[5]; if (G === undefined) k(); return G + 1;",
@@ -282,6 +280,19 @@ fn a_call_ends_the_path_only_where_its_effects_signature_takes_undefined_out() {
         let source = format!("{prefix}  {body}\n}}");
         assert_eq!(rejected(&source), [read], "{source}");
     }
+    // An assertion of `this` with no type takes no `undefined` out; a
+    // call ends a path's narrowing anyway (row
+    // `path-narrowing-across-calls`, O-136, PRF-025): the read has the
+    // declared type, the checker's error, not the row's.
+    let source = format!("{prefix}  a.x = xs[5]; a.touch(); return a.x + 1;\n}}");
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert!(rejected(&source).is_empty(), "{source}");
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message == "'a.x' is possibly 'undefined'."),
+        "{source}\n{diagnostics:#?}"
+    );
 }
 
 /// A read TypeScript narrows to `never` by a check of the place after the

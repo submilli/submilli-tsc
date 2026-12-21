@@ -57,22 +57,6 @@ const NAMED: &[(&str, &[&str])] = &[
             "819_and_of_a_silent_never.ts",
         ],
     ),
-    // (The writes through `!` of INT-023, and the optional chains of
-    // fields of INT-062 (a chain's test narrows its path), read a path
-    // after a call of `check`, which writes nothing the path holds: they
-    // run as JavaScript.)
-    // (So does INT-075's narrowed `this` writes script: `o.z`, narrowed to
-    // `number` by its write, is read after a call that writes it through
-    // `this`, another `number`: it runs as JavaScript.)
-    (
-        "path-narrowing-across-calls",
-        &[
-            "547_non_null_write_targets.ts",
-            "554_optional_chain_fields.ts",
-            "741_narrowed_this_writes.ts",
-            "786_narrowed_this_delete_prototype_members.ts",
-        ],
-    ),
     // (A `never` path or element of the false branch, the left operand of
     // an `||` that keeps both operands, D-665: they run as JavaScript.)
     (

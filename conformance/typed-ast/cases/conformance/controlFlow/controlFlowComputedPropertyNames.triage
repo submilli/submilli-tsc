@@ -1,1 +1,2 @@
-line 23-26, 28-29 type: artifact tsc spells keys by `keyof`, the tree by the keys it stands for
+line 23-26, 29 type: artifact tsc spells keys by `keyof`, the tree by the keys it stands for
+line 28 type: row path-narrowing-across-calls `obj[key]` past the call `obj[key].toUpperCase()` holds no narrowing, its declared type (and `key` is spelled by its keys, as on line 23)

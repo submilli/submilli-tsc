@@ -252,3 +252,257 @@ fn a_function_too_large_for_flow_analysis_has_its_one_error_and_no_note() {
             .all(|help| !matches!(help, Help::Note { text } if text.contains("holds no narrowing")))
     }));
 }
+
+#[test]
+fn a_read_past_an_own_call_in_a_loop_another_read_walked_first_has_its_note() {
+    // The second read's walk takes the loop's type from the first read's
+    // cache: it meets the own call in the loop too (`LoopEnds`).
+    let source = "let g: string | number = \"a\";\nfunction f(n: number, a: number[]): number {\n  if (n === 0) {\n    g = 5;\n    return 0;\n  }\n  if (typeof g === \"string\") {\n    for (const v of a) { if (v > 0) f(0, a); }\n    const x = g.length;\n    return x + g.length;\n  }\n  return -1;\n}\nf(1, []);\n";
+    let noted = notes(source, "TS2339");
+    assert_eq!(noted.len(), 2, "{noted:?}");
+    assert!(noted.iter().all(|(notes, _)| notes.len() == 1), "{noted:?}");
+}
+
+/// The notes of the diagnostics of `code` in `source` of row
+/// `path-narrowing-across-calls`, and the related locations of their
+/// causes with the text each spans.
+fn path_notes(source: &str, code: &str) -> Vec<(Vec<String>, Vec<(String, String)>)> {
+    structured(source)
+        .iter()
+        .filter(|diagnostic| diagnostic.code.to_string() == code)
+        .map(|diagnostic: &Diagnostic| {
+            let notes = diagnostic
+                .help
+                .iter()
+                .filter_map(|help| match help {
+                    Help::Note { text } if text.contains("path-narrowing-across-calls") => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let related = diagnostic
+                .related
+                .iter()
+                .filter(|related| related.message.starts_with("this "))
+                .map(|related| {
+                    let (start, end) = (related.span.start as usize, related.span.end as usize);
+                    (source[start..end].to_string(), related.message.clone())
+                })
+                .collect();
+            (notes, related)
+        })
+        .collect()
+}
+
+const BOX: &str =
+    "type Box = { v: number | null };\nfunction clear(b: Box): void { b.v = null; }\n";
+
+#[test]
+fn a_path_read_past_a_call_names_the_call_and_the_repair() {
+    let source = format!(
+        "{BOX}export function f(b: Box): number {{\n  if (b.v !== null) {{\n    clear(b);\n    return b.v + 0;\n  }}\n  return 0;\n}}\n"
+    );
+    assert_eq!(
+        path_notes(&source, "TS18047"),
+        [(
+            vec!["`b.v` holds no narrowing past a call: a call may write any object it reaches, so a test or an assignment of a property does not hold after it (row `path-narrowing-across-calls`); read `b.v` into a `const` and narrow that before the call, and read the `const`, not `b.v`, after it".to_string()],
+            vec![("clear(b)".to_string(), "this call may write `b.v`".to_string())]
+        )]
+    );
+}
+
+#[test]
+fn a_path_read_past_a_write_through_another_reference_names_the_write() {
+    let source = format!(
+        "{BOX}export function f(o: Box, p: Box): number {{\n  if (o.v !== null) {{\n    p.v = null;\n    return o.v + 0;\n  }}\n  return 0;\n}}\n"
+    );
+    assert_eq!(
+        path_notes(&source, "TS18047"),
+        [(
+            vec!["`o.v` holds no narrowing past a write of a property it reads through another reference, which may hold the same object (row `path-narrowing-across-calls`); read `o.v` into a `const` and narrow that before the write, and read the `const`, not `o.v`, after it".to_string()],
+            vec![("p.v".to_string(), "this write may change `o.v`".to_string())]
+        )]
+    );
+}
+
+#[test]
+fn a_path_read_past_a_loop_another_read_walked_first_has_its_note() {
+    // The second read's walk takes the loop's type from the first read's
+    // cache: it meets the loop's call too (`LoopEnds`), so its error has
+    // the note, and the nullable repair stores the path in a `const`.
+    let source = "interface Spec { headers?: string[] }\nexport function f(spec: Spec, out: number[]): void {\n  if (spec.headers !== undefined) {\n    for (const h of spec.headers) out.push(h.length);\n    const n = spec.headers.length;\n    out.push(n + spec.headers.length);\n  }\n}\n";
+    let noted = path_notes(source, "TS18048");
+    assert_eq!(noted.len(), 2, "{noted:?}");
+    for (notes, related) in &noted {
+        assert_eq!(notes.len(), 1, "{noted:?}");
+        assert_eq!(
+            related,
+            &[(
+                "out.push(h.length)".to_string(),
+                "this call may write `spec.headers`".to_string()
+            )]
+        );
+    }
+    let stores = structured(source)
+        .iter()
+        .flat_map(|diagnostic| diagnostic.help.iter())
+        .filter(|help| matches!(help, Help::Note { text } if text.starts_with("or store it in a `const`")))
+        .count();
+    assert_eq!(stores, 2);
+}
+
+#[test]
+fn a_statements_reads_of_one_path_get_one_note() {
+    // Two reads of `b.v` in one statement, each an error: each error has
+    // one note of `b.v`; a long path is named by its object and the first
+    // 60 characters of its name.
+    let source = format!(
+        "{BOX}export function f(b: Box): number {{\n  if (b.v !== null) {{\n    clear(b);\n    return b.v + b.v;\n  }}\n  return 0;\n}}\n"
+    );
+    let noted = path_notes(&source, "TS18047");
+    assert_eq!(noted.len(), 2, "{noted:?}");
+    assert!(noted.iter().all(|(notes, _)| notes.len() == 1), "{noted:?}");
+    let long = "a".repeat(70);
+    let source = format!(
+        "type Box = {{ {long}: number | null }};\nfunction clear(b: Box): void {{ b.{long} = null; }}\nexport function f(b: Box): number {{\n  if (b.{long} !== null) {{\n    clear(b);\n    return b.{long} + 0;\n  }}\n  return 0;\n}}\n"
+    );
+    let noted = path_notes(&source, "TS18047");
+    let shown = format!("`b.{}…`", "a".repeat(60));
+    assert_eq!(noted.len(), 1, "{noted:?}");
+    assert!(
+        noted.iter().all(|(notes, related)| notes.len() == 1
+            && notes.iter().all(|note| note.starts_with(&shown))
+            && related.len() == 1),
+        "{noted:?}"
+    );
+}
+
+#[test]
+fn a_destructurings_read_is_named_by_its_object_and_property() {
+    // `const { v } = o` reads `o.v` by a synthetic access, which has no
+    // source text: the note names it by its object and its property, and
+    // the call; a key that is no identifier is written as an element.
+    let source = format!(
+        "{BOX}type Odd = {{ \"a-b\": number | null }};\nfunction clearOdd(b: Odd): void {{ b[\"a-b\"] = null; }}\nexport function f(b: Box): number {{\n  if (b.v !== null) {{\n    clear(b);\n    const {{ v }} = b, n: number = v;\n    return n;\n  }}\n  return 0;\n}}\nexport function h(b: Odd): number {{\n  if (b[\"a-b\"] !== null) {{\n    clearOdd(b);\n    const {{ \"a-b\": v }} = b, n: number = v;\n    return n;\n  }}\n  return 0;\n}}\n"
+    );
+    let noted = path_notes(&source, "TS2322");
+    assert_eq!(noted.len(), 2, "{noted:?}");
+    let (first, second) = (&noted[0], &noted[1]);
+    assert!(
+        first.0.len() == 1 && first.0[0].starts_with("`b.v` holds no narrowing past a call"),
+        "{noted:?}"
+    );
+    assert_eq!(
+        first.1,
+        [(
+            "clear(b)".to_string(),
+            "this call may write `b.v`".to_string()
+        )]
+    );
+    assert!(
+        second.0.len() == 1
+            && second.0[0].starts_with("`b[\"a-b\"]` holds no narrowing past a call"),
+        "{noted:?}"
+    );
+}
+
+#[test]
+fn a_read_with_no_quoted_text_is_named_by_its_private_name_or_its_key() {
+    // A private name on two lines is written after a dot; a long key that
+    // is no literal by its own text, cut at 60 characters.
+    let source = "class C {\n  #p: number | null = 1;\n  m(g: () => void): number {\n    if (this.#p !== null) {\n      g();\n      return this\n        .#p;\n    }\n    return 0;\n  }\n}\n";
+    let noted = path_notes(source, "TS2322");
+    assert!(
+        noted.len() == 1 && noted[0].0.len() == 1 && noted[0].0[0].starts_with("`this.#p` holds"),
+        "{noted:?}"
+    );
+    let key = "k".repeat(70);
+    let source = format!(
+        "type R = {{ [key: string]: number | null }};\nexport function f(o: R, {key}: string, j: string, g: () => void): number {{\n  if (o[{key}] !== null && o[j] !== null) {{\n    g();\n    const n: number = o[{key}];\n    const m: number = o[j];\n    return n + m;\n  }}\n  return 0;\n}}\n"
+    );
+    let noted = path_notes(&source, "TS2322");
+    assert_eq!(noted.len(), 2, "{noted:?}");
+    assert!(
+        noted[0].0.len() == 1
+            && noted[0].0[0].starts_with(&format!("`o[{}…]` holds", "k".repeat(60))),
+        "{noted:?}"
+    );
+    assert!(
+        noted[1].0.len() == 1 && noted[1].0[0].starts_with("`o[j]` holds"),
+        "{noted:?}"
+    );
+}
+
+#[test]
+fn a_path_on_lines_of_its_own_is_named_by_its_steps() {
+    // `o\r\n .a\r\n .v` has no one-line text, nor has its object: the note
+    // names it by its root's text and each step.
+    let source = format!(
+        "type A = {{ v: number | null }};\ntype O = {{ a: A }};\nfunction clear(o: O): void {{ o.a.v = null; }}\nexport function f(o: O): number {{\r\n  if (o.a.v !== null) {{\r\n    clear(o);\r\n    const probe: number = o\r\n      .a\r\n      .v;\r\n    return probe;\r\n  }}\r\n  return 0;\r\n}}\r\n"
+    );
+    let noted = path_notes(&source, "TS2322");
+    assert!(
+        noted.len() == 1 && noted[0].0.len() == 1 && noted[0].0[0].starts_with("`o.a.v` holds"),
+        "{noted:?}"
+    );
+    // An object that is no access and has no one-line text is `…`.
+    let source = "type A = { v: number | null };\ntype O = { a: A };\nfunction clear(o: O): void { o.a.v = null; }\nexport function f(o: O): number {\n  if (o.a.v !== null) {\n    clear(o);\n    const probe: number = (o\n      )\n      .a\n      .v;\n    return probe;\n  }\n  return 0;\n}\n";
+    let noted = path_notes(source, "TS2322");
+    assert!(
+        noted.len() == 1 && noted[0].0.len() == 1 && noted[0].0[0].starts_with("`….a.v` holds"),
+        "{noted:?}"
+    );
+    // A key of no literal with no one-line text is `[…]`; a type query's
+    // qualified name on two lines is named by its steps.
+    let source = "type B = { v: number | null };\nnamespace N { export const K = \"v\"; }\nfunction clear(o: B): void { o.v = null; }\nexport function f(o: B, u: unknown): number {\n  if (o[N.K] !== null && o.v !== null) {\n    clear(o);\n    const probe: number = o[N\n      .K];\n    const typed: number = u as typeof o\n      .v;\n    return probe + typed;\n  }\n  return 0;\n}\n";
+    let noted = path_notes(source, "TS2322");
+    assert_eq!(noted.len(), 2, "{noted:?}");
+    assert!(
+        noted[0].0.len() == 1 && noted[0].0[0].starts_with("`o[…]` holds"),
+        "{noted:?}"
+    );
+    assert!(
+        noted[1].0.len() == 1 && noted[1].0[0].starts_with("`o.v` holds"),
+        "{noted:?}"
+    );
+    // Past 60 steps, the rest is `…`.
+    let steps = 70;
+    let types: String = (0..steps)
+        .map(|i| format!("type T{i} = {{ n: T{} }};\n", i + 1))
+        .collect();
+    let chain = "\n      .n".repeat(steps);
+    let source = format!(
+        "{types}type T{steps} = {{ v: number | null }};\nfunction clear(o: T0): void {{}}\nexport function f(o: T0): number {{\n  if (o{}.v !== null) {{\n    clear(o);\n    const probe: number = o{chain}\n      .v;\n    return probe;\n  }}\n  return 0;\n}}\n",
+        ".n".repeat(steps)
+    );
+    let noted = path_notes(&source, "TS2322");
+    let shown = format!("`…{}.v` holds", ".n".repeat(59));
+    assert!(
+        noted.len() == 1 && noted[0].0.len() == 1 && noted[0].0[0].starts_with(&shown),
+        "{noted:?}"
+    );
+}
+
+#[test]
+fn a_range_that_is_no_call_is_named_as_code_that_may_run_a_call_or_write() {
+    // A `case`'s test that writes a property and runs no call: the note
+    // says code that may run a call or write a property, not a call.
+    let source = "type Box = { v: number | null; w: number };\nexport function f(o: Box, p: Box, x: number): number {\n  if (o.v !== null) {\n    switch (x) {\n      case (p.w = 2):\n        return o.v;\n    }\n  }\n  return 0;\n}\n";
+    let noted = path_notes(source, "TS2322");
+    assert_eq!(noted.len(), 1, "{noted:?}");
+    assert!(
+        noted[0].0.len() == 1
+            && noted[0].0[0].starts_with(
+                "`o.v` holds no narrowing past code that may run a call or write a property"
+            ),
+        "{noted:?}"
+    );
+    assert_eq!(
+        noted[0].1,
+        [(
+            "(p.w = 2)".to_string(),
+            "this code may run a call or write a property, which may change `o.v`".to_string()
+        )]
+    );
+}
