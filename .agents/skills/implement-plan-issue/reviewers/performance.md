@@ -16,13 +16,16 @@ Check:
 2. The pin's caches, fast paths and limits that the touched code relies on
    are still present with the same keys; a dropped cache or limit is major.
 3. No uncharged superlinear work on source input: double an input that
-   exercises the touched code and report the time ratio; a ratio that grows
-   with size where the base's does not is major.
+   exercises the touched code and report the time ratio. Work that grows
+   with size where the base's does not but ends is minor, with its program
+   and timings, for `docs/issues.md` under HRD-002 (the operator, D-984); a
+   hang, a stack overflow or work no input bounds is major.
 4. Allocation in hot paths: clones of id vectors, string building in
    relation or flow code, per-node boxing introduced by the change.
 5. Budgets are charged where the work happens, once.
 
-Exact counts and micro-optimizations are not findings.
+Exact counts and micro-optimizations are not findings. A missing test is
+minor (D-984).
 
 Issue-specific focus: {{FOCUS}}. Changes since the previous round:
 {{ROUND_CHANGES}}.

@@ -12,8 +12,8 @@ Usage: scripts/implement-plan-issue-loop.sh [options] [-- extra agent arguments]
 Options:
   -a, --agent AGENT    claude or codex (default: claude)
   -n, --max N          Maximum sessions this run (default: 5)
-  -m, --model MODEL    Model (default: claude-fable-5-2 for claude,
-                       global.anthropic.claude-opus-5-5 with --bedrock,
+  -m, --model MODEL    Model (default: claude-opus-5-6 for claude,
+                       global.anthropic.claude-opus-5-6 with --bedrock,
                        gpt-6-astra for codex)
       --bedrock        Claude on Amazon Bedrock (see "Bedrock" below)
   -e, --effort LEVEL   Reasoning effort (default: high)
@@ -81,7 +81,7 @@ the cargo home; the network stays off (pass
 
 Bedrock: --bedrock sets, for the loop's sessions only,
 CLAUDE_CODE_USE_BEDROCK=1, the global cross-region inference profiles
-ANTHROPIC_DEFAULT_OPUS_MODEL=global.anthropic.claude-opus-5-5,
+ANTHROPIC_DEFAULT_OPUS_MODEL=global.anthropic.claude-opus-5-6,
 ANTHROPIC_DEFAULT_SONNET_MODEL=global.anthropic.claude-sonnet-5-5 and
 ANTHROPIC_DEFAULT_HAIKU_MODEL=global.anthropic.claude-haiku-5-5 (so subagents
 and background tasks get the current models, not Bedrock's older defaults),
@@ -147,14 +147,14 @@ fi
 if $bedrock; then
   [[ $agent == claude ]] || argument_error '--bedrock needs --agent claude'
   export CLAUDE_CODE_USE_BEDROCK=1
-  export ANTHROPIC_DEFAULT_OPUS_MODEL=${ANTHROPIC_DEFAULT_OPUS_MODEL:-global.anthropic.claude-opus-5-5}
+  export ANTHROPIC_DEFAULT_OPUS_MODEL=${ANTHROPIC_DEFAULT_OPUS_MODEL:-global.anthropic.claude-opus-5-6}
   export ANTHROPIC_DEFAULT_SONNET_MODEL=${ANTHROPIC_DEFAULT_SONNET_MODEL:-global.anthropic.claude-sonnet-5-5}
   export ANTHROPIC_DEFAULT_HAIKU_MODEL=${ANTHROPIC_DEFAULT_HAIKU_MODEL:-global.anthropic.claude-haiku-5-5}
   export CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=${CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK:-1}
   model=${model:-$ANTHROPIC_DEFAULT_OPUS_MODEL}
 fi
 case $agent in
-  claude) model=${model:-claude-fable-5-2}; permission=${permission:-auto} ;;
+  claude) model=${model:-claude-opus-5-6}; permission=${permission:-auto} ;;
   codex)
     model=${model:-gpt-6-astra}
     permission=${permission:-auto}

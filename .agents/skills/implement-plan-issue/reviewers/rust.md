@@ -22,10 +22,10 @@ docs/clean-code.md, lints/README.md when it exists. Reference checkouts
 
 Scope (the operator, D-346): when you are not the sole reviewer, review the
 code, not the lowering's meaning. Your majors are a panic, unsafe, a leak, a
-stack overflow, unbounded work on source input, an internal failure (a tree
+stack overflow, work no input bounds, an internal failure (a tree
 the validator rejects, nothing published), a change outside the refactor
-boundary, a missing test of the code's own guards, and the boundary items
-below. Do not hunt for programs the lowering gets wrong (a wrong tree or
+boundary, and the boundary items below. A missing test of the code's own
+guards is minor, with the program the tests miss (D-984). Do not hunt for programs the lowering gets wrong (a wrong tree or
 result, an expression form left out): that is the behavior review's. If you
 meet one, report it as **minor** with its program; it starts no round. When
 you are the sole reviewer (a mechanical issue), behavior preservation stays
@@ -61,13 +61,13 @@ Check, in this order:
    globals, `thread_local!`, `Box::leak`, unbounded recursion. Any is major.
    Ratchet honesty: no count rose in any file; no site was moved into a file
    with an allowance; no new `allow`; a module at zero got its inner `deny`.
-   Write adversarial inputs for the touched area and run them. In the
-   lowering and in the diagnostics (hints, notes, lifted declarations,
-   candidate searches; D-842), work or memory that grows faster than the
-   source but ends (copies at each use, a checker route a hint walks
-   unpriced) is no finding until HRD-002 (D-204); report it as minor with
-   its program, for `docs/issues.md` under HRD-002. A hang, a stack
-   overflow or a panic is major.
+   Write adversarial inputs for the touched area and run them. Anywhere
+   in the change (the lowering, D-204; the diagnostics, D-842; the
+   checker, the binder, the flow walk and the layer, D-984), work or
+   memory that grows faster than the source but ends (copies at each use,
+   a walk a new analysis does unpriced) is minor: report it with its
+   program, for `docs/issues.md` under HRD-002. A hang, a stack overflow,
+   a panic or work no input bounds is major.
 3. Go-isms in added or rewritten code (docs/refactor-rules.md table): nil
    sentinels instead of `Option`, panicking accessors, Go stdlib emulation,
    stored closures over a closed set, god structs, `Rc<RefCell>` webs.
@@ -79,7 +79,8 @@ Check, in this order:
    Do not build mutants or run mutation passes (the operator, D-307).
    Probe instead: write adversarial programs (edge cases, error programs,
    `@ts-ignore`, deep nesting, large inputs) and run them; a missing test
-   is a finding with the program the tests miss and what it shows.
+   is a minor finding with the program the tests miss and what it shows
+   (D-984).
 
 Issue-specific focus: {{FOCUS}}. Changes since the previous round:
 {{ROUND_CHANGES}}.

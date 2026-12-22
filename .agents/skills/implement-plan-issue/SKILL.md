@@ -195,10 +195,30 @@ run the stages and tests the fixes affect (not the full gates, D-241). A
 finding you believe invalid goes back to its reviewer with evidence; it
 closes only when withdrawn or fixed.
 
-- After a round with a major finding: one more full round with fresh
-  reviewers over the whole updated diff.
-- After a round with only minor findings or none: the same reviewers run
-  `reviewers/fix-check.md` over the fix diff.
+Each perspective counts its own rounds:
+- After a round with a major finding of a perspective: one more full round
+  with a fresh reviewer of that perspective over the whole updated diff,
+  within its cap below.
+- After a round with only minor findings or none: that perspective's
+  reviewer runs `reviewers/fix-check.md` over the fix diff; a major it
+  finds there starts a full round of that perspective, within its cap.
+
+Severity (the operator, D-984): work or memory that grows faster than the
+source but ends is minor anywhere (fixed if small, else recorded in
+`docs/issues.md` under HRD-002); a hang, a stack overflow, a panic, work no
+input bounds, or a dropped cache or limit of the pin stays major. A missing
+test is minor: added before the issue is done and confirmed by the fix
+check, it starts no round.
+
+Rust and performance cap (the operator, D-984): at most three full rounds
+each per issue. After a perspective's third, its findings start no new full
+round: a panic, unsafe, a leak, a hang or stack overflow, work no input
+bounds, an internal failure, a changed `pin` result, an unsound `submilli`
+acceptance, a change outside the refactor boundary or an unlisted
+intervention, or an unrecorded divergence, decision or exclusion is fixed
+and confirmed by that reviewer's fix check; any other finding is fixed if
+small, otherwise recorded in `docs/issues.md` with its program and an owner
+row.
 
 Behavior cap (the operator, D-259; until INT-028 lands): `behavior.md` runs
 at most two full rounds per issue. From then on:
@@ -209,8 +229,8 @@ at most two full rounds per issue. From then on:
   back end's wrong result.
 - Any other behavior finding is fixed if small, or recorded in
   `docs/issues.md` with its program, TypeScript's result and an owner row.
-- A later full round, after a rust major, runs `rust.md` alone with a fresh
-  reviewer.
+- A later full round, after a rust or performance major within its cap,
+  runs that perspective alone with a fresh reviewer.
 
 A `not-lowered` refusal whose owner is missing or wrong is minor (D-259).
 
@@ -226,9 +246,9 @@ own guards). A lowering's meaning (a wrong tree or result, a form left out)
 is the behavior review's: a rust reviewer that meets one reports it as
 minor, fixed if small or recorded with an owner, and it starts no round.
 
-The rust perspective has no round cap. Recurring findings mean the cause was not found: re-audit
-before the next round. After three full rounds on one issue, decide again
-(continue, split, redesign) and record the decision; then continue. Keep the
+Recurring findings mean the cause was not found: re-audit before the next
+round. Where must-fix findings past the caps keep breaking one design,
+decide again (split, redesign) and record the decision; then continue. Keep the
 work item current: per round, counts and one line per finding with its fix.
 
 ## 7. Finish

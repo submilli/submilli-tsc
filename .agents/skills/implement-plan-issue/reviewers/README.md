@@ -9,7 +9,7 @@ another reviewer's conclusions.
 | `rust.md` | every issue; the sole reviewer for DEL, ARC, SAF and CLN |
 | `behavior.md` | FND, PRF, INT and DIA, beside `rust.md` |
 | `performance.md` | rows tagged `perf` |
-| `fix-check.md` | after a round without a major finding |
+| `fix-check.md` | after a perspective's round without a major finding, and after its third full round (D-984) |
 
 | Placeholder | Value |
 |---|---|

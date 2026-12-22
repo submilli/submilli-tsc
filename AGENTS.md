@@ -297,7 +297,7 @@ or unbounded work on source input; a `pin` result changed outside a listed
 exclusion; an unsound `submilli` acceptance; an unrecorded divergence,
 decision or exclusion; a contract divergence from upstream without an
 `Approved` row, or an agent-written approval; a change outside the refactor
-boundary; a missing required test or gate; a lowering that does not mean
+boundary; a missing required gate; a lowering that does not mean
 what the program means in TypeScript; a test that states the back end's
 wrong result instead of JavaScript's; a refusal, rule or rewrite added
 because of the back end; a change to the ported checker, binder, syntax or
@@ -309,12 +309,16 @@ That the pinned back end rejects or misruns a correct tree is not itself a
 finding against the lowering (D-190). A difference of the runtime library
 from JavaScript that a reviewer finds by probing beyond what the issue
 lowers and tests is minor: it is recorded the same way, and calls for no
-sweep of the library (D-195). In the lowering and in the diagnostics (a hint, a note, a lifted
-declaration, a candidate search: the DIA rows and any row's hints,
-D-842), work or memory that grows faster than the source but ends (a
-type, a name or a declaration written out at each use; a checker route
-a hint walks unpriced) is no finding until HRD-002 (D-204, D-842); a
-hang, a stack overflow or a panic stays major. A `not-lowered` refusal (STC0025) whose
+sweep of the library (D-195). Anywhere in the change (the lowering, D-204;
+the diagnostics, D-842; the checker, the binder, the flow walk and the
+layer, D-984), work or memory that grows faster than the source but ends
+(a type, a name or a declaration written out at each use; a walk a new
+analysis does unpriced) is minor: fixed if small, otherwise recorded in
+`docs/issues.md` with its program under HRD-002. A hang, a stack
+overflow, a panic, work no input bounds, or a cache or limit of the pin
+dropped stays major. A missing test (a side of a guard, a case the row
+names) is minor: it is added before the issue is done, the fix check
+confirms it, and it starts no round (D-984). A `not-lowered` refusal (STC0025) whose
 owner is missing or wrong is minor: it gets its owner before the issue is
 done (D-259). Everything else is minor.
 
@@ -336,8 +340,20 @@ its second full round, a behavior finding starts no new full round:
   area it is, or a new one in `docs/plan.md`). This is the operator's
   exception to "do not shrink acceptance" for such findings.
 
-The rust perspective has no cap: after a rust major, one more full round with
-a fresh `rust.md` reviewer. Where a behavior reviewer runs beside it (FND,
+The rust and performance perspectives have at most three full rounds each
+per issue (the operator, D-984): after a major, one more full round with a
+fresh reviewer of that perspective, up to its third. After its third full
+round, a finding of that perspective starts no new full round:
+- it is fixed, and that reviewer's fix check confirms the fix, if it is a
+  panic, unsafe, a leak, a hang or a stack overflow, work no input bounds,
+  an internal failure, a `pin` result changed outside a listed exclusion,
+  an unsound `submilli` acceptance, a change outside the refactor boundary
+  or a change to ported code that is not a marked and listed
+  intervention, or an unrecorded divergence, decision or exclusion;
+- any other finding is fixed if small, otherwise recorded in
+  `docs/issues.md` with its program and an owner row.
+
+Where a behavior reviewer runs beside the rust reviewer (FND,
 PRF, INT, DIA), the rust review's scope is the code (the operator, D-346):
 panic, unsafe, leak, stack overflow, unbounded work, an internal failure
 (a tree the validator rejects, a program that publishes nothing), the
@@ -352,9 +368,9 @@ implementer or a reviewer (the operator, D-307, superseding D-286): tests
 are positive and negative tests of behavior, and reviewers find missing
 tests and defects by reading the code and by writing adversarial programs
 that probe its edges. If findings
-recur, re-audit the cause before another round. After three full rounds on
-one issue, decide again (continue, split, redesign) and record it; that is a
-decision, not a stop. A disputed finding goes back to its reviewer with
+recur, re-audit the cause before another round. Where the must-fix
+findings past the caps keep breaking one design, decide again (split,
+redesign) and record it; that is a decision, not a stop. A disputed finding goes back to its reviewer with
 evidence and closes only when withdrawn or fixed.
 
 The work item records rounds, counts and one line per major finding. No
