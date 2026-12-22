@@ -788,13 +788,13 @@ fn a_switch_whose_tests_write_nothing_keeps_the_pins_narrowing() {
 
 #[test]
 fn a_variable_typed_by_its_assignments_that_a_case_test_assigns_cannot_be_typed_past_it() {
-    // The variable has no declared type: the read is the walk's
-    // undetermined one, as O-127's is (TS7034, TS7005 under
-    // `noImplicitAny`).
+    // The variable has no declared type: the read is one the walk cannot
+    // type, `unknown` (row `evolving-variable-fallback`, O-186).
     let source = "function f(k: number): number { let s; s = 1; switch (k) { case (s = \"x\", 5): break; } const probe = s; return 0; }";
     assert_eq!(pin(source).probes, vec!["number".to_string()]);
     let checked = submilli(source);
-    assert!(has(&checked, "TS7005"), "{checked:#?}");
+    assert_eq!(checked.probes, ["unknown"], "{checked:#?}");
+    assert!(!has(&checked, "TS7005"), "{checked:#?}");
 }
 
 #[test]

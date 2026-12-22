@@ -36,7 +36,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use super::Hinter;
 use crate::ast::{is_entity_name_expression, skip_parentheses};
 use crate::diagnostic::Help;
-use crate::prelude::{ContextFlags, Node, SyntaxKind, TypeFlags, TypeId};
+use crate::prelude::{ContextFlags, Node, RefusedNarrowing, SyntaxKind, TypeFlags, TypeId};
 
 /// What a value may be that the check rejects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +96,18 @@ impl Hinter<'_, '_, '_, '_> {
             return Ok(Vec::new());
         }
         self.checker.begin_query();
+        let read = skip_parentheses(ast, node);
+        let refused = self.checker.refused_narrowings.get(&read).copied();
+        let brand_member = matches!(refused, Some(RefusedNarrowing::BrandMember));
+        // A brand's phantom member (row `brand-member`) that every value
+        // reads as `undefined`: no repair here gives it a value, and the
+        // row's note says what does.
+        if brand_member {
+            let ty = self.checker.get_type_of_expression(read);
+            if self.checker.ty(ty).flags.intersects(TypeFlags::UNDEFINED) {
+                return Ok(Vec::new());
+            }
+        }
         let callee = matches!(diagnostic.code, 2721..=2723);
         let Some(span) = self.span_of(node)? else {
             return Ok(Vec::new());
@@ -163,12 +175,10 @@ impl Hinter<'_, '_, '_, '_> {
             });
         }
         // A read whose narrowing a row refused (PRF-005, D-956) is narrowed
-        // by no check of its own: the repair checks a `const`.
-        let narrowable = is_entity_name_expression(ast, skip_parentheses(ast, node))
-            && !self
-                .checker
-                .refused_narrowings
-                .contains_key(&skip_parentheses(ast, node));
+        // by no check of its own: the repair checks a `const`. (One a brand
+        // of a union lacks is no narrowing refused.)
+        let narrowable =
+            is_entity_name_expression(ast, read) && (refused.is_none() || brand_member);
         let guard = if narrowable {
             let test = nullish.test(&text);
             format!("or check it first: inside `if ({test}) {{ … }}` the check narrows `{text}`")

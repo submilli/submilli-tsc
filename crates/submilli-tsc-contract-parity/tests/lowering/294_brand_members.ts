@@ -1,8 +1,8 @@
 // result: 0
 // A member of a branded primitive's other part (INT-033, I-170): read as
 // JavaScript reads it, the primitive's property, `undefined`, after the
-// receiver. (Its required form, whose type TypeScript states as the
-// member's, is row `brand-member`'s, Proposed.)
+// receiver. (Its required form, of the type `undefined`:
+// `1053_reads_of_a_required_brands_members.ts`, row `brand-member`.)
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

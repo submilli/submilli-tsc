@@ -284,6 +284,18 @@ impl<'a> Checker<'a> {
                 self.get_type_of_symbol(prop)
             };
         }
+        // SUBMILLI INTERVENTION (O-186): in `submilli` mode a module's
+        // variable of no written type, read off its namespace (`ns.b`), is
+        // `unknown`, where the pin's type is the evolving marker, an `any`
+        // with no error (`hook_undetermined_member`, row
+        // `evolving-variable-fallback`, D-986); Go:
+        // checker/checker.go:checkPropertyAccessExpressionOrQualifiedName
+        let prop_type = self.hook_undetermined_member(node, prop, prop_type);
+        // SUBMILLI INTERVENTION (O-135): in `submilli` mode a read of a member
+        // that a branded primitive's values have not is `undefined`
+        // (`hook_brand_property_access`, row `brand-member`, D-987); Go:
+        // checker/checker.go:checkPropertyAccessExpressionOrQualifiedName
+        let prop_type = self.hook_brand_property_access(node, widened_type, right, prop_type);
         self.get_flow_type_of_access_expression(node, prop, prop_type, right, check_mode)
     }
 

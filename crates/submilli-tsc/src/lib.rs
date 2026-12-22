@@ -109,6 +109,8 @@ mod span_sets;
 mod syntax_tree;
 mod this_construct;
 mod type_parts;
+#[cfg(test)]
+mod type_row_hook_tests;
 pub mod typechecker;
 mod unavailable;
 

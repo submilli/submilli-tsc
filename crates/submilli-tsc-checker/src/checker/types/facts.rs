@@ -127,7 +127,14 @@ impl<'a> Checker<'a> {
                 (false, true) => TypeFacts::EMPTY_STRING_FACTS,
                 (false, false) => TypeFacts::NON_EMPTY_STRING_FACTS,
             }
-        } else if flags.intersects(TypeFlags::NUMBER | TypeFlags::ENUM) {
+        // SUBMILLI INTERVENTION (O-191): in `submilli` mode the literal type
+        // of the value `NaN` (a computed enum member's), which is falsy, has
+        // `number`'s facts, where the pin's take every literal but `0` as
+        // truthy (`hook_nan_literal`, row `nan-literal-truthiness`, D-985);
+        // Go: checker/checker.go:getTypeFactsWorker
+        } else if flags.intersects(TypeFlags::NUMBER | TypeFlags::ENUM)
+            || self.hook_nan_literal(t, flags)
+        {
             if strict {
                 TypeFacts::NUMBER_STRICT_FACTS
             } else {

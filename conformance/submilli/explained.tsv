@@ -25,6 +25,9 @@
 # types by its pushes where a held one is `unknown[]` (TS2345 of an alias's
 # push), and an error both report names `unknown[]` where the pin names
 # `any[]`.
+# evolving-variable-fallback (O-186): a read of a `let` typed by its
+# assignments that the flow walk cannot type is `unknown`: no TS7034 or
+# TS7005, and the errors of an `unknown` come (TS2349 of the `{}` of `x!`).
 # loose-eq-as-strict (O-11, D-887): `==` and `!=` narrow as `===` and `!==`
 # (but against a value all `null` and `undefined`): the pin's coercing `==`
 # keeps a `string` its `+level` could equal, an optional chain's `undefined`
@@ -160,8 +163,6 @@ conformance/types/thisType/thisTypeSyntacticContext.ts	extra	TS2722	12	path-narr
 conformance/types/unknown/unknownType2.ts	extra	TS2344	41	loose-eq-as-strict
 conformance/types/unknown/unknownType2.ts	extra	TS2344	45	loose-eq-as-strict
 conformance/types/unknown/unknownType2.ts	extra	TS2344	49	loose-eq-as-strict
-compiler/callbackAssignedNonNull.ts	extra	TS7005	8	narrowing-across-calls
-compiler/callbackAssignedNonNull.ts	extra	TS7034	4	narrowing-across-calls
 compiler/controlFlowForIndexSignatures.ts	extra	TS18048	11	narrowing-across-calls
 compiler/controlFlowForIndexSignatures.ts	extra	TS18048	14	narrowing-across-calls
 compiler/controlFlowForIndexSignatures.ts	missing	TS2322	20	narrowing-across-calls
@@ -307,3 +308,10 @@ conformance/types/nonPrimitive/nonPrimitiveStrictNull.ts	missing	TS18048	28	narr
 conformance/types/nonPrimitive/nonPrimitiveStrictNull.ts	missing	TS18048	40	narrowing-across-calls
 conformance/types/nonPrimitive/nonPrimitiveStrictNull.ts	missing	TS18048	44	narrowing-across-calls
 conformance/types/nonPrimitive/nonPrimitiveStrictNull.ts	missing	TS2339	17	narrowing-across-calls
+compiler/callbackAssignedNonNull.ts	extra	TS2349	8	evolving-variable-fallback
+compiler/controlFlowNoImplicitAny.ts	missing	TS7005	110	evolving-variable-fallback
+compiler/controlFlowNoImplicitAny.ts	missing	TS7005	125	evolving-variable-fallback
+compiler/controlFlowNoImplicitAny.ts	missing	TS7034	101	evolving-variable-fallback
+compiler/controlFlowNoImplicitAny.ts	missing	TS7034	116	evolving-variable-fallback
+compiler/narrowingPastLastAssignment.ts	missing	TS7005	90	evolving-variable-fallback
+compiler/narrowingPastLastAssignment.ts	missing	TS7034	88	evolving-variable-fallback

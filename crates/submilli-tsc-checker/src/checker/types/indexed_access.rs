@@ -433,9 +433,37 @@ impl<'a> Checker<'a> {
         result
     }
 
+    // SUBMILLI INTERVENTION (O-135): in `submilli` mode a read of a value (an
+    // element access, an object pattern's element) of a member that a branded
+    // primitive's values have not is `undefined` (`hook_brand_element`, row
+    // `brand-member`, D-987); the pin's body is `get_stated_indexed_access_type`;
+    // Go: checker/checker.go:getIndexedAccessTypeOrUndefined
+    pub fn get_indexed_access_type_or_undefined(
+        &mut self,
+        object_type: TypeId,
+        index_type: TypeId,
+        access_flags: AccessFlags,
+        access_node: Node,
+        alias: Option<Rc<TypeAlias>>,
+    ) -> TypeId {
+        let stated = self.get_stated_indexed_access_type(
+            object_type,
+            index_type,
+            access_flags,
+            access_node,
+            alias,
+        );
+        // SUBMILLI INTERVENTION (O-186): `ns["b"]` and `const { b } = ns` of a
+        // module's variable of no written type, as `ns.b`
+        // (`hook_undetermined_element`, row `evolving-variable-fallback`,
+        // D-986); Go: checker/checker.go:getIndexedAccessTypeOrUndefined
+        let stated = self.hook_undetermined_element((object_type, index_type), access_node, stated);
+        self.hook_brand_element((object_type, index_type), access_flags, access_node, stated)
+    }
+
     // Go: checker/checker.go:27540 getIndexedAccessTypeOrUndefined
     // Returns `TypeId::NIL` where Go returns nil.
-    pub fn get_indexed_access_type_or_undefined(
+    fn get_stated_indexed_access_type(
         &mut self,
         object_type: TypeId,
         index_type: TypeId,

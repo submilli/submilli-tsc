@@ -334,7 +334,8 @@ for several, the receiver and arguments held in temporaries and a
 `Ternary` chain on the tag; a member of an intersection's part through
 the part's view, a part of a type parameter's or a generic
 intersection's base constraint through one view of the value, and a
-branded primitive's brand as `undefined`, and a call of one as a call of
+branded primitive's brand as `undefined` (its type in `submilli` mode
+since PRF-027, row `brand-member`), and a call of one as a call of
 `undefined`, JavaScript's `TypeError`; a generic method of several groups
 at the call's type arguments; INT-030, D-248, D-262, D-270, D-301; a
 group's call of the held field function passes the held receiver as

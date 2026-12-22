@@ -43,6 +43,8 @@ type	*	*	any[]	unknown[]	row no-evolving-any the slot of `let xs = []` is `unkno
 type	compiler/largeControlFlowGraph.ts	data	any	unknown[]	row no-evolving-any a read tsc types `any` where it reports TS7005 is the slot's `unknown[]`
 missed	*	TS7034: Variable '*' implicitly has type 'any[]' in some locations where its type cannot be determined.			row no-evolving-any an evolving array whose type the flow walk cannot prove is `unknown[]` (O-05, O-177), not TypeScript's implicit `any[]`
 missed	*	TS7005: Variable '*' implicitly has an 'any[]' type.			row no-evolving-any a read of an evolving array the flow walk cannot type is `unknown[]` (O-05, O-177), not TypeScript's implicit `any[]`
+missed	compiler/controlFlowNoImplicitAny.ts	TS7034: Variable '*' implicitly has type 'any' in some locations where its type cannot be determined.			row evolving-variable-fallback a `let` something assigns after its declaration, where the flow walk cannot type it, is `unknown` (O-186), not TypeScript's implicit `any`
+missed	compiler/controlFlowNoImplicitAny.ts	TS7005: Variable '*' implicitly has an 'any' type.			row evolving-variable-fallback a read of such a `let` is `unknown` (O-186), not TypeScript's implicit `any`
 #
 # Exceptions (PRF-012): a `throw` takes an `Error` (O-19, STC0043), and an unannotated catch
 # variable is an `Error` where tsc gives `unknown` under `strict`.

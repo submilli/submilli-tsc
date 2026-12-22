@@ -1,1 +1,1 @@
-line 4, 8 extra: row narrowing-across-calls a `let` typed by its assignments that a callback assigns is undetermined at the read, the pin's TS7034 and TS7005 (O-127, D-954, PRF-005)
+line 8 extra: row evolving-variable-fallback a `let` typed by its assignments that a callback assigns is `unknown` at the read (O-127, O-186, PRF-027), so `cancel!` is `{}`, which has no call

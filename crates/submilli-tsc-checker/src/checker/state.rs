@@ -856,6 +856,10 @@ pub struct Checker<'a> {
     /// with the cause, for the hints; empty in `pin` mode; Go:
     /// checker.go:Checker.
     pub refused_narrowings: FxHashMap<Node, super::profile::RefusedNarrowing>,
+    /// SUBMILLI INTERVENTION (O-135): the types of the reads of a brand's
+    /// members (`profile::brand_members`); empty in `pin` mode; Go:
+    /// checker.go:Checker.
+    pub(crate) brand_reads: super::profile::BrandReads,
     /// SUBMILLI INTERVENTION (O-132): by call node of the binder and
     /// reading function (`None`: a walk no call ends), the node a walk goes
     /// to past the run of call nodes it starts (`past_call_nodes`); empty
@@ -1442,6 +1446,8 @@ impl<'a> Checker<'a> {
             stability: None,
             // SUBMILLI INTERVENTION (O-127): none refused yet; Go: checker.go:NewChecker.
             refused_narrowings: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-135): none asked yet; Go: checker.go:NewChecker.
+            brand_reads: Default::default(),
             // SUBMILLI INTERVENTION (O-132): none passed yet; Go: checker.go:NewChecker.
             call_node_skips: Default::default(),
             // SUBMILLI INTERVENTION (O-132): none tested yet; Go: checker.go:NewChecker.

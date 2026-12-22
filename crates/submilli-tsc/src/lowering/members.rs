@@ -1036,10 +1036,12 @@ impl<'l> Lowerer<'l, '_> {
         let of = match why {
             NotOneInterface::Union => "a union of types",
             // A member of a branded primitive's other part that the
-            // primitive value does not have, which no group reads (a
-            // required brand's read, row `brand-member`, D-271; a call of
-            // one is a call of `undefined`, INT-042, I-184, and its read
-            // where its type holds `undefined` is that, INT-033, I-170).
+            // primitive value does not have, which no group reads: of an
+            // array's part (`x.map` of the `string & any[]` that
+            // `Array.isArray` narrows a string to), which keeps
+            // TypeScript's type (row `brand-member`; a call of one is a
+            // call of `undefined`, INT-042, I-184, and its read where its
+            // type holds `undefined` is that, INT-033, I-170).
             NotOneInterface::Intersection if self.is_branded_receiver(node) => {
                 "a branded primitive's brand"
             }

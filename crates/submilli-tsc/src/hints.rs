@@ -311,7 +311,8 @@ pub(crate) fn attach(
 ) -> Result<(), CompilerFailure> {
     let ast = program.ast();
     // The reads whose narrowing a row refused (`narrowing`).
-    let refused = narrowing::Refused::new(ast, &pool.checker().refused_narrowings);
+    narrowing::note_pattern_reads(ast, pool.checker());
+    let refused = narrowing::Refused::new(ast, pool.checker());
     // The diagnostics of each file to hint, by index.
     let mut by_file: BTreeMap<Node, Vec<usize>> = BTreeMap::new();
     for (index, diagnostic) in reported.iter().enumerate() {

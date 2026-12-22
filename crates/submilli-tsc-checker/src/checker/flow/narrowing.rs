@@ -946,7 +946,12 @@ impl<'a> Checker<'a> {
             && self.ty(t).flags.intersects(TypeFlags::UNION)
         {
             let key_property_name = self.get_key_property_name(t);
-            if !key_property_name.is_empty() {
+            // SUBMILLI INTERVENTION (O-135): the map by the key property is
+            // of the stated types, so a union with a brand whose key is
+            // phantom is narrowed by the reads' types below
+            // (`hook_phantom_key`, row `brand-member`, D-987); Go:
+            // checker/flow.go:narrowTypeByDiscriminantProperty
+            if !key_property_name.is_empty() && !self.hook_phantom_key(t, &key_property_name) {
                 let (accessed_name, ok) = self.get_accessed_property_name(access);
                 if ok && key_property_name == self.ast.names.text(&accessed_name) {
                     let value_type = self.get_type_of_expression(value);
@@ -997,6 +1002,10 @@ impl<'a> Checker<'a> {
         if prop_type.is_nil() {
             return t;
         }
+        // SUBMILLI INTERVENTION (O-135): the discriminant of a brand is the
+        // read's, `undefined` where it is phantom (`hook_brand_member`, row
+        // `brand-member`, D-987); Go: checker/flow.go:narrowTypeByDiscriminant
+        prop_type = self.hook_brand_member(non_null_type, &prop_name, prop_type);
         if remove_nullable && optional_chain {
             prop_type = self.get_optional_type(prop_type, false);
         }
@@ -1006,6 +1015,10 @@ impl<'a> Checker<'a> {
                 c.get_type_of_property_or_index_signature_of_type(t, &prop_name);
             if discriminant_type.is_nil() {
                 discriminant_type = c.unknown_type;
+            } else {
+                // SUBMILLI INTERVENTION (O-135): as the property's above; Go:
+                // checker/flow.go:narrowTypeByDiscriminant
+                discriminant_type = c.hook_brand_member(t, &prop_name, discriminant_type);
             }
             !c.ty(discriminant_type).flags.intersects(TypeFlags::NEVER)
                 && !c.ty(narrowed_prop_type).flags.intersects(TypeFlags::NEVER)
@@ -1715,8 +1728,12 @@ impl<'a> Checker<'a> {
     ) -> TypeId {
         if data.clause_start < data.clause_end && self.ty(t).flags.intersects(TypeFlags::UNION) {
             let (accessed_name, _) = self.get_accessed_property_name(access);
+            // SUBMILLI INTERVENTION (O-135): as an equality's above
+            // (`hook_phantom_key`, row `brand-member`, D-987); Go:
+            // checker/flow.go:narrowTypeBySwitchOnDiscriminantProperty
             if !accessed_name.is_empty()
                 && self.get_key_property_name(t) == self.ast.names.text(&accessed_name)
+                && !self.hook_phantom_key(t, self.ast.names.text(&accessed_name))
             {
                 let clause_types: Vec<TypeId> = self.get_switch_clause_types(data.switch_statement)
                     [data.clause_start as usize..data.clause_end as usize]

@@ -2466,6 +2466,10 @@ INT-030.
   key's name, typed TypeScript's way, `number | "id"`, the base's tree:
   the same question of the row; no program of the subset makes such a
   value without `as`.)
+- Closed by PRF-027 (O-135, D-987): a required brand's member is of type
+  `undefined` in `submilli` mode, so the read lowers and a use of its type
+  is an error with the row's repair (parity 1053). The generic route is
+  I-850.
 
 ## I-172 — A tuple part's own `length` of an intersection
 
@@ -12806,7 +12810,7 @@ said:
   TypeScript's type until the operator decides. Where the value stored is
   a read that may find no value, row `missing-read-storage` decides the
   closure's read (INT-141, `outer_parameter_store`).
-- Owner: PRF-027 (D-953; was PRF-005) (an intervention in `checkIdentifier` beside O-127's), if approved.
+- Owner: PRF-029 (D-988; was PRF-027, PRF-005) (an intervention in `checkIdentifier` beside O-127's), if approved.
 
 ## I-698 — A store of a read that may find no value into a binding element TypeScript narrows throws at the store
 
@@ -14283,8 +14287,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   failure`. `!E.A` is of type `false`; JavaScript gives `true`.
 - Ours: TypeScript's, in both modes; row `nan-literal-truthiness`,
   `Proposed` (D-891).
-- Owner: PRF-027 (D-953; was PRF-005) (narrowing and truthiness rows), once the operator
-  decides the row.
+- Closed by PRF-027 (O-191, D-985): `submilli` mode gives such a literal
+  `number`'s facts (parity 1055). What an equality with it narrows is
+  I-849.
 
 ## I-774 — A falsy primitive at an object type literal or a mapped type tests truthy (upstream)
 
@@ -15925,7 +15930,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     x = x; if (c()) break l{i}; } }`): N = 10 0.34 s, N = 11 6.1 s;
   - the `finally` form with no inner loop: N = 10 35 s;
   - `do { <inner> y = z; z = x; } while (c());` nested 24 deep with
-    `x = y;` innermost: 17 s.
+    `x = y;` innermost: 17 s;
+  - `while (c) { if (a === b) … }` nested 40 deep over two variables, of a
+    written type or none, past 60 s at the base too (PRF-027's review,
+    round 2).
 - TypeScript: accepts each; the pin's walk asks each loop again from
   each path (its first antecedent incomplete, so nothing is cached).
 - Ours: PRF-026's kept loop types make the first three fast in
@@ -16005,3 +16013,111 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   I-844's).
 - Owner: PRF-029, on the operator's decision.
 
+
+## I-848 — A primitive that `Array.isArray` narrows to an intersection with an array has members the lowering refuses
+
+- Programs (found by PRF-027's probes, 2026-12-22): `function f(x: string
+  | readonly string[]): string { if (Array.isArray(x)) { return x.map((s)
+  => s).join(","); } return x; }`, and `x.length` of a `number | readonly
+  number[]` in the same branch; from the corpus,
+  `compiler/narrowingAssignmentReadonlyRespectsAssertion.ts`.
+- TypeScript: accepted. `Array.isArray(x)` is `x is any[]`, and a
+  `readonly` array is no `any[]`, so the branch's type is `(string &
+  any[]) | (readonly string[] & any[])`; only arrays reach it.
+- Ours: STC0025, "a `CallExpression`" and "the member `x.length` of a
+  union of types", as at the review base: the lowering has no reading of
+  an array's member on the primitive. `x.push(…)` lowers, its call on the
+  primitive's group a call of `undefined`.
+- By an index or a pattern, an internal failure, as at the base (PRF-027's
+  review, round 1): `if (Array.isArray(x)) { return String(x[0]); }` of an
+  `x: number | readonly string[]` ("the typed AST is invalid: a cast that
+  is no view of a held receiver"; JavaScript: the element), `a[0]` of a
+  `number & string[]` ("a cast that is no view through a bound"), `const {
+  0: v } = a` of a `number & [string, string]`.
+- Row `brand-member` (O-135) leaves such an intersection alone: no
+  primitive value is one, so its members are the array's.
+- Owner: INT-131: the primitive's group of such a read throws (a `Cast`
+  of `undefined` to the member's type, as `undefined!`), since no value
+  reaches it.
+
+## I-849 — An equality with a `NaN` enum member narrows it away
+
+- Programs and results: row `nan-literal-equality` of
+  `docs/divergences.md` (`Proposed`, PRF-027): `if (e === E.A) { return
+  null; } return e;` gives `NaN` at `E.B`, and a `switch` over the
+  members, `NaN` among them, runs off its end where TypeScript finds it
+  exhaustive (`undefined` at `string` in JavaScript, a `TypeError` in the
+  back end). TypeScript's own unsoundness; the compiler keeps
+  TypeScript's behavior until the operator decides.
+- Owner: PRF-029, on the operator's decision.
+
+## I-850 — A brand's phantom member read through a type parameter has the member's type
+
+- Programs and results: row `generic-brand-member` of
+  `docs/divergences.md` (`Proposed`, PRF-027): `get(id, "__brand")` of a
+  `get<T, K extends keyof T>(o: T, k: K): T[K]`, and `x.__brand` of an `x:
+  T & { __brand: "id" }`, give `undefined` at `"id"` in JavaScript and in
+  the back end. TypeScript's own unsoundness; the compiler keeps
+  TypeScript's behavior until the operator decides.
+- Owner: PRF-029, on the operator's decision.
+
+## I-851 — An element access of a brand by a key of a type parameter is not lowered
+
+- Program (found by PRF-027's probes, 2026-12-22): `type Id = string & {
+  __brand: "id" }; function f<K extends "__brand">(x: Id, k: K): string {
+  return String(x[k]); }`.
+- TypeScript: accepted; JavaScript gives `"undefined"`.
+- Ours: STC0025 "an element index of type `K`", as at the review base.
+- Owner: INT-131, with the other element keys of a type parameter.
+
+## I-852 — A read of a brand by a key of many members costs the members times the keys, once a key type
+
+- Program (PRF-027's review, round 1): `type R = K & { [P in K]: 1 }` with
+  `K` a union of 10,000 string literals, `declare const r: R; declare
+  const k: K; export const v = r[k];`: 3.5 s at the base, 16 s with row
+  `brand-member`, which asks each value of `R` for each key. The answer is
+  kept by the constraints of the receiver and of the key, so more reads,
+  and more generic functions over one brand, cost nothing (five reads: 3.5
+  s and 16 s). The pin's union limits bound it.
+- Owner: HRD-002: the values of one object part share its members.
+
+## I-853 — A cast of a `NaN` enum member to a brand of it stops at run time
+
+- Program (PRF-027's review, round 1, 2026-12-22): `enum E { A = 0 / 0, B
+  = 1 } const x = E.A as E.A & { t: 1 }; console.log(String(x));`.
+- TypeScript: accepted; JavaScript: `NaN`.
+- Ours: "TypeError: type mismatch: expected E.A & { t: 1 }, got number",
+  as at the review base. `n as E.A` of a `NaN` and `E.B as E.B & { t: 1 }`
+  run right, so the check of the intersection's literal part compares
+  `NaN` by `===`, in the plan the lowering writes or in the back end: not
+  determined.
+- Owner: PRF-006 (casts): find which, and record an upstream defect as
+  one.
+
+## I-854 — A narrowed read past an error of its receiver is an internal failure beside the error
+
+- Program (PRF-027's review, round 2, 2026-12-22): `type B = (string & {
+  k?: { a?: number } }) | { k?: { a?: number } } | undefined; function f(x:
+  B): string { if (x.k !== undefined && x.k.a !== undefined) { return
+  String(x.k.a); } return "n"; }`.
+- TypeScript: TS18048 "'x' is possibly 'undefined'" three times.
+- Ours: the same, and "internal compiler failure during Infer: … a
+  narrowed read's path is not the reference its source reads", as at the
+  review base. With no `undefined` in `B`, or `x.k` alone, the lowering is
+  right.
+- Owner: INT-131 (the lowering of programs with errors, D-235): the
+  dispatch of a receiver whose `undefined` the error covers is no read of
+  the path.
+
+## I-855 — A fresh literal nested two levels deep at a union is rejected by row `writable-member-invariance`
+
+- Program (PRF-027's behavior fix check, 2026-12-23): `declare function f(x:
+  number | { d: { a: { b?: string } } }): string; f({ d: { a: { b: "s" } }
+  });`.
+- TypeScript: accepted; the row (O-21, PRF-020) says a fresh literal
+  relates as TypeScript's "at a union's members too".
+- Ours: TS2345 naming the row, as at the review base. One level less
+  (`h({ d: {} })` at `number | { d?: { b?: string } }`) and a target that is
+  no union are accepted.
+- Owner: PRF-029: an over-refusal of the profile's own rule on a common
+  form (an options object at a union).

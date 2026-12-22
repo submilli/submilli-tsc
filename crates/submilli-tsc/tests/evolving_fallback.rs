@@ -888,18 +888,15 @@ fn a_read_the_flow_walk_cannot_type_is_the_fallback() {
     ] {
         assert_eq!(found(source), [], "{source}");
     }
-    // One something assigns keeps TypeScript's errors (row
-    // `evolving-variable-fallback`, `Proposed`).
+    // One something assigns is `unknown` (row
+    // `evolving-variable-fallback`, O-186): not `null`, which it no longer
+    // holds.
     let source = "let b = null;\nb = 5;\nfunction g() { return b; }\nconsole.log(g());\n";
+    assert_eq!(found(source), []);
+    let source = "let b = null;\nb = 5;\nfunction g() { return b; }\nconst n: null = g();\nconsole.log(n);\n";
     assert_eq!(
         found(source),
-        [
-            at(
-                "b",
-                "Variable 'b' implicitly has type 'any' in some locations where its type cannot be determined."
-            ),
-            at("b", "Variable 'b' implicitly has an 'any' type."),
-        ]
+        [at("n", "Type 'unknown' is not assignable to type 'null'.")]
     );
 }
 
@@ -960,6 +957,13 @@ fn an_element_write_the_walk_does_not_take_keeps_typescripts_errors() {
 /// The messages of the package whose modules are `modules` (its root
 /// `lib`), checked with every feature.
 fn package_messages(modules: &[(&str, &str)]) -> Vec<String> {
+    package_diagnostics(modules)
+        .iter()
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect()
+}
+
+fn package_diagnostics(modules: &[(&str, &str)]) -> Vec<Diagnostic> {
     use submilli_front_end::{
         FrontEnd, ModulePath, PackageDeclaration, PackageModule, PackageRequest, PackageSurface,
         Sources,
@@ -996,14 +1000,10 @@ fn package_messages(modules: &[(&str, &str)]) -> Vec<String> {
         config: None,
         surface: PackageSurface::Public,
     });
-    let diagnostics = match result {
+    match result {
         Ok(checked) => checked.diagnostics,
         Err(error) => error.diagnostics,
-    };
-    diagnostics
-        .into_iter()
-        .map(|diagnostic| diagnostic.message)
-        .collect()
+    }
 }
 
 #[test]
@@ -1074,6 +1074,115 @@ fn a_re_export_or_a_type_only_export_holds_no_local_array() {
             package_messages(&[("lib", lib), ("a", &module), ("b", other)]),
             Vec::<String>::new(),
             "{head}"
+        );
+    }
+}
+
+#[test]
+fn an_imported_variable_of_no_type_is_unknown_where_its_module_assigns_it() {
+    // Row `evolving-variable-fallback` (O-186): the binding an import
+    // names is the exporting module's `let`, which something there assigns.
+    // An exported binding counts as assigned where nothing assigns it too,
+    // as TypeScript marks it (`markNodeAssignments`, an export specifier).
+    let importer = "import { b } from \"./a\";\nexport function f(): string { return b; }\n";
+    for exporter in [
+        "let b = null;\nb = \"a\";\nexport { b };\n",
+        "let b = null;\nexport function set(): void { b = \"a\"; }\nexport { b as b };\n",
+        "let b = null;\nexport { b };\n",
+    ] {
+        assert_eq!(
+            package_messages(&[("lib", importer), ("a", exporter)]),
+            ["Type 'unknown' is not assignable to type 'string'."],
+            "{exporter}"
+        );
+    }
+    // The note's repair is of the declaration's name, not the import's.
+    let importer = "import { b as c } from \"./a\";\nexport const s: string = c;\n";
+    let diagnostics = package_diagnostics(&[
+        ("lib", importer),
+        ("a", "let b = null;\nb = 1;\nexport { b };\n"),
+    ]);
+    let noted = format!("{diagnostics:?}");
+    for text in [
+        "`c` is declared with no type",
+        "`let b: string | null = null`",
+        "`b` is declared here with no type",
+    ] {
+        assert!(noted.contains(text), "{noted}");
+    }
+    // Narrowed by the importer's tests.
+    let importer = "import { b } from \"./a\";\nexport function f(): string { const v = b; return typeof v === \"string\" ? v : \"\"; }\n";
+    assert_eq!(
+        package_messages(&[
+            ("lib", importer),
+            ("a", "let b = null;\nb = \"a\";\nexport { b };\n")
+        ]),
+        Vec::<String>::new()
+    );
+    // Read off the module's namespace, which no walk types: TypeScript
+    // reads an `any` with no error.
+    let exporter = "let b = null;\nb = 1;\nexport { b };\n";
+    for (read, target) in [
+        ("export const x: null = ns.b;", "null"),
+        (
+            "export function f(): { q: string } { return ns.b; }",
+            "{ q: string; }",
+        ),
+        ("export function f(): string { return ns.b; }", "string"),
+    ] {
+        assert_eq!(
+            package_messages(&[
+                ("lib", &format!("import * as ns from \"./a\";\n{read}\n")),
+                ("a", exporter)
+            ]),
+            [format!(
+                "Type 'unknown' is not assignable to type '{target}'."
+            )],
+            "{read}"
+        );
+    }
+    // By a key and in a pattern too, where the lowering reads no namespace
+    // as a value yet.
+    for read in [
+        "export const x: null = ns[\"b\"];",
+        "const { b } = ns;\nexport const x: null = b;",
+        "export function g(): null { if (ns[\"b\"]) { return ns[\"b\"]; } return null; }",
+    ] {
+        let importer = format!("import * as ns from \"./a\";\n{read}\n");
+        let messages = package_messages(&[("lib", &importer), ("a", exporter)]);
+        assert_eq!(
+            messages.first().map(String::as_str),
+            Some("Type 'unknown' is not assignable to type 'null'."),
+            "{messages:?}"
+        );
+    }
+    // By a key of several names it is TypeScript's `any`, which the ban
+    // rejects.
+    let importer = "import * as ns from \"./a\";\nexport function g(k: \"b\" | \"c\"): null { return ns[k]; }\n";
+    let exporter_of_two = "let b = null;\nb = 1;\nexport const c = 1;\nexport { b };\n";
+    let messages = package_messages(&[("lib", importer), ("a", exporter_of_two)]);
+    assert!(
+        messages.iter().any(|message| message.contains("'any'")),
+        "{messages:?}"
+    );
+    // Of a written type, and in a `const` that narrows it.
+    for (read, exporter) in [
+        (
+            "export const x: number | null = ns.b;",
+            "let b: number | null = null;\nb = 1;\nexport { b };\n",
+        ),
+        (
+            "const v = ns.b;\nexport const x: number = typeof v === \"number\" ? v : 0;",
+            exporter,
+        ),
+    ] {
+        assert_eq!(
+            package_messages(&[
+                ("lib", &format!("import * as ns from \"./a\";\n{read}\n")),
+                ("a", exporter)
+            ]),
+            Vec::<String>::new(),
+            "{read}"
         );
     }
 }

@@ -199,11 +199,17 @@ impl<'a> Checker<'a> {
         let text = self.get_property_name_from_type(name_type);
         let prop_type = self.get_type_of_property_of_type(t, &self.ast.names.intern(&text));
         if prop_type.is_some() {
-            return prop_type;
+            // SUBMILLI INTERVENTION (O-135): the type a pattern's target is
+            // assigned is the read's (`hook_brand_member`, row
+            // `brand-member`, D-987); Go: checker/flow.go:getTypeOfDestructuredProperty
+            return self.hook_brand_member(t, &self.ast.names.intern(&text), prop_type);
         }
         let index_info = self.get_applicable_index_info_for_name(t, &text);
         if index_info.is_some() {
             let value_type = self.index_info(index_info).value_type;
+            // SUBMILLI INTERVENTION (O-135): as the property's above; Go:
+            // checker/flow.go:getTypeOfDestructuredProperty
+            let value_type = self.hook_brand_member(t, &self.ast.names.intern(&text), value_type);
             return self.include_undefined_in_index_signature(value_type);
         }
         self.error_type

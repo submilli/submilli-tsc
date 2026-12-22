@@ -447,17 +447,19 @@ impl<'l> Lowerer<'l, '_> {
             // intersection whose values are such a primitive: the pin finds
             // no other member a primitive lacks, TS2339) is read as
             // JavaScript reads it on the primitive, `undefined` (I-170),
-            // where TypeScript's type of it holds
-            // `undefined` (`__brand?: "id"`). One whose type does not (a
-            // required brand) has no tree that is both TypeScript's type
-            // and the value `undefined`: refused for row `brand-member`'s
-            // decision (PRF-027, D-271).
+            // the checker's type of the read too (row `brand-member`,
+            // O-135).
+            // A member of an array's part (`x.map` of the `string & any[]`
+            // that `Array.isArray` narrows a string to) keeps TypeScript's
+            // type, which no tree gives with the value `undefined`: refused
+            // where the type holds no `undefined`.
             // A member named by an array index (`x[1]` of a `(string & { 1?:
             // string }) | string[]`) is an element, which the union's element
             // route reads (`keyed`, as the base read it): no brand's reading.
             if primitive.is_some()
                 && (matches!(reading, Reading::Element { .. })
-                    || (matches!(reading, Reading::Absent)
+                    || (several
+                        && matches!(reading, Reading::Absent)
                         && crate::element_keys::array_index(name).is_some()))
             {
                 return None;
@@ -2809,20 +2811,22 @@ impl<'l> Lowerer<'l, '_> {
     /// applicable index signature reads (`getApplicableIndexInfoForName`,
     /// as `reading_without_property` reads it), or `undefined` of an
     /// object literal's that TypeScript normalizes; nil where it has none
-    /// of them.
+    /// of them. A brand's phantom member is `undefined` (row `brand-member`).
     fn member_type_of(&mut self, ty: TypeId, name: &str) -> TypeId {
         let apparent = self.checker.get_apparent_type_exported(ty);
+        let text = crate::sources::port_text(name);
         let property = self
             .checker
-            .get_type_of_property_of_type_exported(apparent, &crate::sources::port_text(name));
+            .get_type_of_property_of_type_exported(apparent, &text);
         if !property.is_nil() {
-            return property;
+            return self.checker.brand_member_read(ty, &text, property);
         }
         let index = self
             .checker
-            .get_applicable_index_info_for_name(apparent, &crate::sources::port_text(name));
+            .get_applicable_index_info_for_name(apparent, &text);
         if !index.is_nil() {
-            return self.checker.index_info(index).value_type;
+            let value = self.checker.index_info(index).value_type;
+            return self.checker.brand_member_read(ty, &text, value);
         }
         // An object literal's member of the union, which TypeScript
         // normalizes: `undefined` (`createUnionOrIntersectionProperty`).

@@ -506,3 +506,165 @@ fn a_range_that_is_no_call_is_named_as_code_that_may_run_a_call_or_write() {
         )]
     );
 }
+
+/// Every help of the one diagnostic of `source`, whose code is `code`, in
+/// words (a rewrite as its replacement), and the text of each related
+/// location with its message.
+fn helps(source: &str, code: &str) -> (Vec<String>, Vec<(String, String)>) {
+    let diagnostics = structured(source);
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}");
+    };
+    assert_eq!(diagnostic.code.to_string(), code);
+    let helps = diagnostic
+        .help
+        .iter()
+        .map(|help| match help {
+            Help::Note { text } => text.clone(),
+            Help::Rewrite { replacement, .. } => replacement.clone(),
+            help => format!("{help:?}"),
+        })
+        .collect();
+    let related = diagnostic
+        .related
+        .iter()
+        .map(|related| {
+            let (start, end) = (related.span.start as usize, related.span.end as usize);
+            (source[start..end].to_string(), related.message.clone())
+        })
+        .collect();
+    (helps, related)
+}
+
+const UNDETERMINED: &str = "`b` is declared with no type, and what it holds here does not follow from the code before it in this function, so it is `unknown` (row `evolving-variable-fallback`); give it a type where it is declared (`let b: string | null = null`), or read it into a `const` and narrow that (`const value = b; if (typeof value === \"string\") { … }`)";
+
+fn brand_note(read: &str) -> String {
+    format!(
+        "`{read}` is `undefined` where the value read is a branded primitive (such as `string & {{ __brand: \"Id\" }}`): the members its brand states are phantom, and no primitive has them (row `brand-member`); state the member optional (`__brand?: \"Id\"`) and test the read, or read the brand from the type only (`Id[\"__brand\"]`)"
+    )
+}
+
+#[test]
+fn a_read_of_an_undetermined_variable_names_its_declaration_and_the_repairs() {
+    let source = "let b = null;\nfunction set(): void { b = \"a\"; }\nfunction main(): string {\n  set();\n  return b;\n}\nmain();\n";
+    assert_eq!(
+        helps(source, "TS2322"),
+        (
+            vec![UNDETERMINED.to_string()],
+            vec![(
+                "b".to_string(),
+                "`b` is declared here with no type".to_string()
+            )]
+        )
+    );
+    // Both repairs check.
+    for repaired in [
+        source
+            .replace("let b = null;", "let b: string | null = null;")
+            .replace("return b;", "return b ?? \"\";"),
+        source.replace(
+            "return b;",
+            "const value = b; if (typeof value === \"string\") { return value; }\n  return \"\";",
+        ),
+    ] {
+        assert_eq!(structured(&repaired), [], "{repaired}");
+    }
+}
+
+#[test]
+fn a_read_of_a_brands_phantom_member_names_the_row_and_no_repair_that_gives_it_no_value() {
+    // Every value reads `undefined`: `x.m!`, a fallback and a test of it
+    // are no repairs.
+    for (read, code) in [
+        ("x.m()", "TS2722"),
+        ("x.tag.length", "TS18048"),
+        ("x[\"tag\"].length", "TS2532"),
+    ] {
+        let source = format!(
+            "type Id = string & {{ tag: string; m(): number }};\nfunction f(x: Id): number {{\n  return {read};\n}}\n"
+        );
+        let named = read.trim_end_matches("()").trim_end_matches(".length");
+        assert_eq!(
+            helps(&source, code),
+            (vec![brand_note(named)], Vec::new()),
+            "{read}"
+        );
+    }
+}
+
+#[test]
+fn a_read_a_brand_of_a_union_lacks_keeps_the_repairs_of_an_undefined_value() {
+    let source = "type Id = string & { tag: string };\nfunction f(x: Id | { tag: string }): number {\n  return x.tag.length;\n}\n";
+    assert_eq!(
+        helps(source, "TS18048"),
+        (
+            vec![
+                "x.tag!".to_string(),
+                "(x.tag ?? \"\")".to_string(),
+                "or check it first: inside `if (x.tag !== undefined) { … }` the check narrows `x.tag`".to_string(),
+                brand_note("x.tag"),
+            ],
+            Vec::new()
+        )
+    );
+    // The check narrows it, as the note says.
+    let repaired = source.replace(
+        "return x.tag.length;",
+        "if (x.tag !== undefined) { return x.tag.length; }\n  return 0;",
+    );
+    assert_eq!(structured(&repaired), []);
+}
+
+#[test]
+fn a_read_of_a_variable_a_pattern_binds_to_a_phantom_member_names_the_row() {
+    let id = "type Id = string & { tag: string };\n";
+    for (function, named) in [
+        ("function f({ tag }: Id): string { return tag; }", "tag"),
+        (
+            "function f({ tag: t }: Id): string {\n  const s: string = t;\n  return s;\n}",
+            "t",
+        ),
+        (
+            "function f(x: Id): string {\n  const { tag } = x;\n  return tag;\n}",
+            "tag",
+        ),
+    ] {
+        assert_eq!(
+            helps(&format!("{id}{function}\n"), "TS2322"),
+            (vec![brand_note(named)], Vec::new()),
+            "{function}"
+        );
+    }
+    // Another variable of the name, and one the pattern binds to a member
+    // the primitive has, get no note.
+    for function in [
+        "function f({ tag }: Id): string { const g = (tag: number): string => { return tag; }; return String(tag).concat(g(1)); }",
+        "function f({ tag, length }: Id): string { const s: string = length; return s.concat(String(tag)); }",
+    ] {
+        let (helps, related) = helps(&format!("{id}{function}\n"), "TS2322");
+        assert!(
+            helps.iter().all(|help| !help.contains("brand-member")),
+            "{helps:?}"
+        );
+        assert!(related.is_empty());
+    }
+}
+
+#[test]
+fn a_read_a_test_or_an_assignment_gave_a_value_gets_no_brand_note() {
+    let id = "type Id = string & { tag: string };\n";
+    for function in [
+        "function f(x: Id | { tag: string }): number { let { tag } = x; tag = \"s\"; const n: number = tag; return n; }",
+        "function f(x: Id | { tag: string }): number { if (x.tag !== undefined) { const n: number = x.tag; return n; } return 0; }",
+    ] {
+        let (helps, _) = helps(&format!("{id}{function}\n"), "TS2322");
+        assert!(
+            helps.iter().all(|help| !help.contains("brand-member")),
+            "{helps:?}"
+        );
+    }
+    // One no value reaches keeps it: the test is of the member.
+    let function = "function f(x: Id): number { if (x.tag) { return x.tag.length; } return 0; }";
+    let (helps, _) = helps(&format!("{id}{function}\n"), "TS2339");
+    assert_eq!(helps, [brand_note("x.tag")]);
+}

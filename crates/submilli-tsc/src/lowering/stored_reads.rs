@@ -1472,7 +1472,7 @@ impl<'a> Lowerer<'_, 'a> {
         let facts = *self.checker.typed_facts().expression(node)?;
         let declared = if facts.narrowed_inside {
             match facts.symbol {
-                Some(member) => self.checker.get_type_of_symbol(member),
+                Some(member) => self.member_read_type(node, member),
                 // A key of a union of literals (`o[k]`, `k: "a" | "b"`):
                 // the receiver's type indexed by the key's, as the walk
                 // was asked with a part of it (`access_narrowing`).

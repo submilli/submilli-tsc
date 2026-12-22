@@ -585,24 +585,22 @@ fn a_member_named_by_a_literal_key_is_called_as_its_property_access() {
 #[test]
 fn a_call_of_a_brands_method_is_a_call_of_undefined() {
     // The primitive has no such method: JavaScript reads `undefined` and
-    // its call throws `TypeError`, after the receiver and the arguments,
-    // which the dispatch holds first.
-    let source = "interface I {\n  m(n: number): number;\n}\nfunction f(x: string & I, k: number): number {\n  return x.m(k);\n}\n";
+    // its call throws `TypeError`, after the receiver. (A required method
+    // of a brand is of type `undefined`, whose call is an error: row
+    // `brand-member`, O-135.)
+    let source = "interface I {\n  m?(n: number): number;\n}\nfunction f(x: string & I, k: number): number {\n  return x.m!(k);\n}\n";
     assert_eq!(
-        form_at(source, "x.m(k)"),
-        "{ const #member_0: string & I = x; const #argument_1: number = k; } { const #callee_2: ((arg0: number) => number) | undefined = undefined; } call #callee_2!: (arg0: number) => number(#argument_1): number"
+        form_at(source, "x.m!(k)"),
+        "call { const #member_0: string & I = x; } undefined!: (arg0: number) => number(k): number"
     );
-    // Beside objects that have it: the objects' method, the string's
-    // `undefined`.
-    let source = "interface I {\n  m(): number;\n}\nfunction f(x: (string & I) | I): number {\n  return x.m();\n}\n";
-    let form = form_at(source, "x.m()");
-    assert!(form.contains("typeof #member_0 == String ? { const #callee_1: (() => number) | undefined = undefined; } call #callee_1!: () => number(): number : (#member_0 as I).main#I#m(): number"), "{form}");
-    // The string's branch has the type of its own values' member, a
-    // string's `I`, not the objects' `J`.
-    let source = "interface I {\n  m(): string;\n}\ninterface J {\n  m(): number;\n}\nfunction f(x: (string & I) | J): string | number {\n  return x.m();\n}\n";
-    let form = form_at(source, "x.m()");
+    // Beside objects that have it: the string's `undefined`, the objects'
+    // function, asserted present, then called.
+    let source = "interface I {\n  m?(): number;\n}\nfunction f(x: (string & I) | I): number {\n  return x.m!();\n}\n";
+    let form = form_at(source, "x.m!()");
     assert!(
-        form.contains("{ const #callee_1: (() => string) | undefined = undefined; } call #callee_1!: () => string(): string : (#member_0 as J).main#J#m(): number"),
+        form.contains(
+            "typeof #member_0 == String ? undefined : (#member_0 as I).m!: () => number(): number"
+        ),
         "{form}"
     );
 }
@@ -846,12 +844,12 @@ fn each_view_of_a_call_by_type_is_a_level_of_the_tree() {
     // two below (upstream's back end takes it at its bound,
     // `submilli-tsc-contract-parity/tests/limits.rs`).
     let field_call = height_threshold("(x: { m: () => number })", " const v = x.m(); ");
-    let brand = height_threshold("(x: string & { m(): number })", " const v = x.m(); ");
+    let brand = height_threshold("(x: string & { m?(): number })", " const v = x.m!(); ");
     assert_eq!(brand, field_call - 2);
     // Beside objects that have it: no level of it is left uncounted.
     height_threshold(
-        "(x: (string & { m(): number }) | { m(): number })",
-        " const v = x.m(); ",
+        "(x: (string & { m?(): number }) | { m(): number })",
+        " const v = x.m!(); ",
     );
     // An update's held read viewed through its bound in its step.
     let postfix = height_threshold("(o: { n: number })", " const v = o.n++; ");
@@ -1255,7 +1253,7 @@ fn the_tables_are_the_same_in_any_order_of_calls_by_type() {
     let statements = [
         "function u(f: ((x: number[]) => bigint) | ((x: number[]) => string)): string {\n  return String(f([1]));\n}\n",
         "function b<F extends (x: { k: bigint[] }) => number>(f: F): number {\n  return f({ k: [1n] });\n}\n",
-        "interface I {\n  m(n: number[]): bigint;\n}\nfunction r(x: string & I): bigint {\n  return x.m([2]);\n}\n",
+        "interface I {\n  m?(n: number[]): bigint;\n}\nfunction r(x: string & I): bigint {\n  return x.m!([2]);\n}\n",
         "function o<T extends bigint>(t: T): bigint {\n  return t * 2n;\n}\n",
         "function n(c: StringConstructor | ((s: string) => string)): string {\n  return c(\"x\");\n}\n",
         "function w<C extends typeof RegExp | typeof TextEncoder>(c: C, d: typeof RegExp | typeof TextEncoder): string {\n  return String(new c(\"x\")) + String(new d(\"y\"));\n}\n",

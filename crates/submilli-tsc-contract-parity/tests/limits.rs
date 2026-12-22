@@ -1866,10 +1866,10 @@ fn nested_bounded_union_new(k: usize) -> String {
 /// assertion and the read (INT-042, I-184).
 fn nested_brand_call(k: usize) -> String {
     nested_after(
-        "interface I {\n  m(): number;\n}\nfunction f(x: string & I): number",
+        "interface I {\n  m?(): number;\n}\nfunction f(x: string & I): number",
         "",
         k,
-        "x.m()",
+        "x.m!()",
         "7",
         "7",
     )

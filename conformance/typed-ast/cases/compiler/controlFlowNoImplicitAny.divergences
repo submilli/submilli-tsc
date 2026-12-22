@@ -1,4 +1,4 @@
-types: 27 of 130 tsc entries compared, 13 differ
+types: 33 of 130 tsc entries compared, 19 differ
 
 line 5: x
   tsc:  any
@@ -36,11 +36,27 @@ line 34: x
   tsc:  any
   ours: unknown
 
+line 101: x
+  tsc:  any
+  ours: unknown
+
 line 103: x
   tsc:  any
   ours: unknown
 
 line 106: x
+  tsc:  any
+  ours: unknown
+
+line 110: z
+  tsc:  any
+  ours: unknown
+
+line 110: x
+  tsc:  any
+  ours: unknown
+
+line 116: x
   tsc:  any
   ours: unknown
 
@@ -52,7 +68,19 @@ line 121: x
   tsc:  any
   ours: unknown
 
+line 125: z
+  tsc:  any
+  ours: unknown
+
+line 125: x
+  tsc:  any
+  ours: unknown
+
 errors:
+line 101: tsc TS7034: Variable 'x' implicitly has type 'any' in some locations where its type cannot be determined. (we accept)
+line 110: tsc TS7005: Variable 'x' implicitly has an 'any' type. (we accept)
+line 116: tsc TS7034: Variable 'x' implicitly has type 'any' in some locations where its type cannot be determined. (we accept)
+line 125: tsc TS7005: Variable 'x' implicitly has an 'any' type. (we accept)
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 41: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 53: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

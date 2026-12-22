@@ -179,6 +179,13 @@ pub enum RefusedNarrowing {
     /// written target; `write`: a write) may write the path (row
     /// `path-narrowing-across-calls`, O-136).
     PathUndone { at: Node, write: bool },
+    /// The variable of `declaration`, which TypeScript types by its
+    /// assignments, is one the flow walk cannot type at the read (row
+    /// `evolving-variable-fallback`, O-186).
+    Undetermined { declaration: Node },
+    /// The read is of a member of a branded primitive that no value of the
+    /// primitive has (row `brand-member`, O-135).
+    BrandMember,
 }
 
 /// A write of a variable by a container other than its declaring one.

@@ -6,5 +6,4 @@ line 4: cancel
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
-line 4: ours: Variable 'cancel' implicitly has type 'any' in some locations where its type cannot be determined. (tsc accepts)
-line 8: ours: Variable 'cancel' implicitly has an 'any' type. (tsc accepts)
+line 8: ours: This expression is not callable. (tsc accepts)

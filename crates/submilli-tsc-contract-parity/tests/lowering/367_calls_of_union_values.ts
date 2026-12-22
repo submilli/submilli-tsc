@@ -70,13 +70,13 @@ function untold(fs: (((x: number) => number) | ((y: number) => number))[]): numb
   return fs[0](1);
 }
 interface BrandI {
-  m(): number;
+  m?(): number;
 }
 interface BrandJ {
   m(): string;
 }
 function brandOrObject(x: (string & BrandI) | BrandJ): string {
-  return String(x.m());
+  return String(x.m!());
 }
 function voids(f: ((x: number) => void) | ((x: number) => number)): string {
   return String(f(2));

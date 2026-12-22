@@ -124,11 +124,11 @@ fn the_definite_assignment_of_a_closures_variable_stays_the_pins() {
 
 #[test]
 fn a_variable_typed_by_its_assignments_is_undetermined_where_another_function_assigns_it() {
-    // The read is one the walk cannot type (the pin's TS7005, row
-    // `evolving-variable-fallback`'s until PRF-027).
+    // The read is one the walk cannot type: `unknown` (row
+    // `evolving-variable-fallback`, O-186).
     refused(
         "let g;\nfunction set(): void { g = 5; }\nfunction main(): string {\n  g = \"a\";\n  set();\n  return g;\n}\nmain();\n",
-        "TS7005",
+        "TS2322",
     );
 }
 

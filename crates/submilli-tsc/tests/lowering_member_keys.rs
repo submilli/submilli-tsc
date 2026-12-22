@@ -289,36 +289,60 @@ fn a_member_of_a_branded_primitives_other_part_is_read_as_javascript_reads_it() 
             .iter()
             .all(|e| matches!(&e.ty, Type::Union(members) if members.contains(&Type::Undefined)))
     );
-    // A required brand has no tree of both TypeScript's type and the value
-    // `undefined`: refused for row `brand-member`'s decision (PRF-027,
-    // D-271), of a type parameter and in a union too (review round 2).
-    for (source, member) in [
+    // A required brand's read is of the type `undefined` (row
+    // `brand-member`, O-135): the same value, of a type parameter, by a key
+    // and by a pattern too.
+    let typed_ast = lowered(
+        "interface I { a: number }\n\
+         type Id = string & { __brand: \"id\" };\n\
+         function f(x: string & I): undefined { return x.a; }\n\
+         function g(b: Id): undefined { return b[\"__brand\"]; }\n\
+         function h<T extends Id>(x: T): undefined { return x.__brand; }\n\
+         function i(b: Id): string { const { __brand } = b; return String(__brand); }\n\
+         function main(): number { return 0; }",
+    );
+    let phantoms = expressions(&typed_ast)
+        .into_iter()
+        .filter(|e| match &e.kind {
+            TypedExprKind::Sequence { result, .. } => {
+                e.ty == Type::Undefined
+                    && matches!(expr(&typed_ast, *result).kind, TypedExprKind::Undefined)
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(phantoms, 4);
+    for (source, message) in [
         (
             "interface I { a: number }\nfunction f(x: string & I): number { return x.a; }",
-            "x.a",
-        ),
-        (
-            "type Id = string & { __brand: \"id\" };\nfunction f(b: Id): string { return b.__brand; }",
-            "b.__brand",
+            "Type 'undefined' is not assignable to type 'number'.",
         ),
         (
             "type Id = string & { __brand: \"id\" };\nfunction f(b: Id): string { return b[\"__brand\"]; }",
-            "b[\"__brand\"]",
+            "Type 'undefined' is not assignable to type 'string'.",
         ),
         (
             "type Id = string & { __brand: \"id\" };\nfunction f<T extends Id>(x: T): \"id\" { return x.__brand; }",
-            "x.__brand",
+            "Type 'undefined' is not assignable to type '\"id\"'.",
         ),
     ] {
         let source = format!("{source}\nfunction main(): number {{ return 0; }}");
-        assert_eq!(
-            messages(&source),
-            [not_lowered(&format!(
-                "the member `{member}` of a branded primitive's brand"
-            ))],
-            "{source}"
-        );
+        assert_eq!(messages(&source), [message], "{source}");
     }
+    // An array's part is no brand (`Array.isArray`'s narrowing of a
+    // `number`, I-848): its member keeps TypeScript's type, which no tree
+    // gives with a number's `undefined`: refused. A call of its method
+    // lowers, the number's a call of `undefined`.
+    let source = "function f(x: number & string[]): number { return x.length; }\nfunction main(): number { return 0; }";
+    assert_eq!(
+        messages(source),
+        [not_lowered(
+            "the member `x.length` of a branded primitive's brand"
+        )]
+    );
+    lowered(
+        "function f(x: string | readonly string[]): number { return Array.isArray(x) ? x.push(\"q\") : 0; }\nfunction main(): number { return 0; }",
+    );
 }
 
 #[test]

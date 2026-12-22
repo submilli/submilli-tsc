@@ -11,6 +11,12 @@
 //! value into a `const` and narrow that, with the location of the cause
 //! (the other function's write, the call, the write through another
 //! reference) as a related one.
+//!
+//! Two rows of PRF-027 give a read another type than TypeScript's and are
+//! noted the same way: `evolving-variable-fallback` (O-186), a read of a
+//! variable of no written type that is `unknown`, and `brand-member`
+//! (O-135), a read of a member no branded primitive has, `undefined`, and
+//! each read of a variable a pattern binds to one (`note_pattern_reads`).
 
 use submilli_front_end::compiler_error::CompilerFailure;
 
@@ -22,10 +28,55 @@ use crate::ast::Ast;
 use crate::diagnostic::{Help, Related};
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::prelude::{
-    Node, RefusedNarrowing, SyntaxKind, is_function_like_kind, is_statement,
-    is_string_or_numeric_literal_like, is_synthetic_node,
+    Checker, Node, RefusedNarrowing, SymbolId, SyntaxKind, TypeFlags, is_function_like_kind,
+    is_statement, is_string_or_numeric_literal_like, is_synthetic_node,
 };
 use crate::sources::text_of;
+
+/// Notes the reads of each variable that a pattern binds to a brand's
+/// phantom member (`tag` of `({ tag }: Id) => tag`) as the pattern's own
+/// read is noted: the type a diagnostic there reports is that read's. One
+/// walk of each file that holds such a pattern, by an explicit stack.
+pub(super) fn note_pattern_reads(ast: &Ast, checker: &mut Checker<'_>) {
+    let mut bound: FxHashMap<Node, FxHashSet<SymbolId>> = FxHashMap::default();
+    for (&read, cause) in &checker.refused_narrowings {
+        let element = read.parent(ast);
+        if matches!(cause, RefusedNarrowing::BrandMember)
+            && element.kind(ast) == SyntaxKind::BindingElement
+            && element.name(ast).kind(ast) == SyntaxKind::Identifier
+        {
+            bound
+                .entry(crate::ast::get_source_file_of_node(ast, read))
+                .or_default()
+                .insert(element.symbol(ast));
+        }
+    }
+    let mut reads = Vec::new();
+    for (root, symbols) in &bound {
+        let mut stack = vec![*root];
+        while let Some(node) = stack.pop() {
+            if node.kind(ast) == SyntaxKind::Identifier
+                && checker
+                    .typed_facts()
+                    .expression(node)
+                    .and_then(|facts| facts.symbol)
+                    .is_some_and(|symbol| symbols.contains(&symbol))
+            {
+                reads.push(node);
+            }
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+        }
+    }
+    for read in reads {
+        checker
+            .refused_narrowings
+            .entry(read)
+            .or_insert(RefusedNarrowing::BrandMember);
+    }
+}
 
 /// The refused reads of a program, by the statement that holds each.
 pub(super) struct Refused {
@@ -33,6 +84,16 @@ pub(super) struct Refused {
     by_statement: FxHashMap<Node, Vec<(Node, RefusedNarrowing, String)>>,
     /// The source files that hold one.
     files: FxHashSet<Node>,
+}
+
+/// Whether the check typed the read `read` as neither `undefined`, on some
+/// way, nor `never` (a read no value reaches): its error is of the value it
+/// has. A read of no type of its own (a pattern's name) has none.
+fn has_a_value(checker: &Checker<'_>, read: Node) -> bool {
+    checker.typed_facts().expression(read).is_some_and(|facts| {
+        !checker.maybe_type_of_kind(facts.ty, TypeFlags::UNDEFINED)
+            && !checker.ty(facts.ty).flags.intersects(TypeFlags::NEVER)
+    })
 }
 
 /// The innermost statement that holds `node` in its function, or the
@@ -170,11 +231,15 @@ fn source_text(ast: &Ast, read: Node) -> Option<String> {
 }
 
 impl Refused {
-    pub(super) fn new(ast: &Ast, refused: &FxHashMap<Node, RefusedNarrowing>) -> Refused {
+    pub(super) fn new(ast: &Ast, checker: &Checker<'_>) -> Refused {
         let mut by_statement: FxHashMap<Node, Vec<(Node, RefusedNarrowing, String)>> =
             FxHashMap::default();
         let mut files = FxHashSet::default();
-        for (&read, &cause) in refused {
+        for (&read, &cause) in &checker.refused_narrowings {
+            // (A brand's member that a test or an assignment gave a value.)
+            if matches!(cause, RefusedNarrowing::BrandMember) && has_a_value(checker, read) {
+                continue;
+            }
             if let Some(statement) = statement_of(ast, read)
                 && let Some(text) = read_text(ast, read)
             {
@@ -229,6 +294,12 @@ impl Hinter<'_, '_, '_, '_> {
                 continue;
             }
             let repair = format!("read `{name}` into a `const` and narrow that");
+            let declared = match cause {
+                RefusedNarrowing::Undetermined { declaration } => {
+                    text_of(declaration.name(ast).text(ast))
+                }
+                _ => String::new(),
+            };
             let (text, cause_at) = match cause {
                 RefusedNarrowing::AssignedElsewhere { at } => (
                     format!(
@@ -282,6 +353,23 @@ impl Hinter<'_, '_, '_, '_> {
                         "`{name}` holds no narrowing past a write of a property it reads through another reference, which may hold the same object (row `path-narrowing-across-calls`); {repair} before the write, and read the `const`, not `{name}`, after it"
                     ),
                     Some((at, format!("this write may change `{name}`"))),
+                ),
+                // (An import or a member of a namespace has the name of its
+                // own; the repair is of the declaration's.)
+                RefusedNarrowing::Undetermined { declaration } => (
+                    format!(
+                        "`{name}` is declared with no type, and what it holds here does not follow from the code before it in this function, so it is `unknown` (row `evolving-variable-fallback`); give it a type where it is declared (`let {declared}: string | null = null`), or read it into a `const` and narrow that (`const value = {name}; if (typeof value === \"string\") {{ … }}`)"
+                    ),
+                    Some((
+                        declaration.name(ast),
+                        format!("`{declared}` is declared here with no type"),
+                    )),
+                ),
+                RefusedNarrowing::BrandMember => (
+                    format!(
+                        "`{name}` is `undefined` where the value read is a branded primitive (such as `string & {{ __brand: \"Id\" }}`): the members its brand states are phantom, and no primitive has them (row `brand-member`); state the member optional (`__brand?: \"Id\"`) and test the read, or read the brand from the type only (`Id[\"__brand\"]`)"
+                    ),
+                    None,
                 ),
                 RefusedNarrowing::UndoneByCall { call } => (
                     format!(

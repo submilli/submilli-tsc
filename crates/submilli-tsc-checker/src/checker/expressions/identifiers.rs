@@ -209,7 +209,13 @@ impl<'a> Checker<'a> {
             || self.hook_catch_variable_initialized(declaration);
         let initial_type;
         if is_automatic_type_in_non_null {
-            initial_type = self.undefined_type;
+            // SUBMILLI INTERVENTION (O-186): in `submilli` mode the walk of
+            // `x!` that starts at another function's start finds no value of
+            // `x`, where the pin's finds `undefined`, which `!` takes away
+            // (`hook_automatic_non_null_start`, row
+            // `evolving-variable-fallback`); Go: checker.go:checkIdentifier
+            initial_type =
+                self.hook_automatic_non_null_start(t, flow_container != declaration_container);
         } else if assume_initialized && is_parameter {
             initial_type = self.remove_optionality_from_declared_type(t, declaration);
         } else if assume_initialized {
@@ -272,6 +278,19 @@ impl<'a> Checker<'a> {
             }
             _ => flow_type,
         };
+        // SUBMILLI INTERVENTION (O-186): in `submilli` mode a read of a `let`
+        // TypeScript types by its assignments, one of which is after its
+        // declaration, that the walk cannot type (or whose type another
+        // function may change, `refused`) is `unknown`, with no TS7034 or
+        // TS7005, narrowed by the tests of its own function; at the receiver
+        // of `x.length`, `x.push(…)` and `x[k] = …` too, where the pin gives
+        // an `any` with no error (`hook_undetermined_variable`, row
+        // `evolving-variable-fallback`, D-986); Go: checker.go:checkIdentifier
+        if let Some(read) =
+            self.hook_undetermined_variable(node, symbol, (t, walked_type), refused, flow_container)
+        {
+            return read;
+        }
         if !is_evolving_array_operation_target && (t == self.auto_type || t == self.auto_array_type)
         {
             if flow_type == self.auto_type || flow_type == self.auto_array_type {

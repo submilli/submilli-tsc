@@ -935,10 +935,10 @@ fn unions_of_generic_members_paired_each_with_each_lower() {
 
 #[test]
 fn a_branded_strings_generic_field_is_called_at_the_calls_type_arguments() {
-    // `v.f(4)` of a `string & { f: G }`: the dispatch's group call of the
-    // field's function, its result at the call's type arguments.
+    // `v.f!(4)` of a `string & { f?: G }`: the dispatch's group call of
+    // the field's function, its result at the call's type arguments.
     let typed_ast = lowered(
-        "type G = <T>(x: T) => T;\nfunction use(v: string & { f: G }): number {\n  return v.f(4);\n}\n",
+        "type G = <T>(x: T) => T;\nfunction use(v: string & { f?: G }): number {\n  return v.f!(4);\n}\n",
     );
     assert!(
         closure_call_type_args(&typed_ast)

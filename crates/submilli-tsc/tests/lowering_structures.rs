@@ -1710,8 +1710,8 @@ fn a_member_is_read_by_name_only_of_a_value_that_holds_it_by_name() {
     // script's interface's, an intersection's object part's property is
     // read by name; a function's is the prelude's `Function`'s (INT-053),
     // read by its getter; a class instance's is read by name (INT-024);
-    // a brand's (row `intersections`, O-50) is refused, named for its
-    // owner.
+    // a brand's required member is `undefined` (row `brand-member`,
+    // O-135), a type error where its stated type is needed.
     let typed_ast = lowered(
         "function f(x: string[] & { extra: number }): number { return x.extra; }\n\
          function main(): number { return 0; }",
@@ -1738,9 +1738,7 @@ fn a_member_is_read_by_name_only_of_a_value_that_holds_it_by_name() {
     let source = "type Brand = string & { __brand: \"id\" };\nfunction f(b: Brand): string { return b.__brand; }\nfunction main(): number { return 0; }";
     assert_eq!(
         messages(source),
-        [not_lowered(
-            "the member `b.__brand` of a branded primitive's brand"
-        )],
+        ["Type 'undefined' is not assignable to type 'string'."],
         "{source}"
     );
     // A union that holds a class's instance beside other values: the

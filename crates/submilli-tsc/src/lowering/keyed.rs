@@ -2481,7 +2481,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The refusal of the element access `node` by a key one of whose
     /// values names the member `name`, which the receiver's values read in
-    /// no way the lowering knows (a required brand's member, row
+    /// no way the lowering knows (a member of a brand's array part, row
     /// `brand-member`; a method some objects read off their prototype and
     /// others hold in a field, which `typeof` does not tell apart).
     fn refuse_named_member(&mut self, node: Node, name: &str) -> Stop {

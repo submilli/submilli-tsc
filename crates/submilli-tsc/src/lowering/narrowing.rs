@@ -258,7 +258,7 @@ impl Lowerer<'_, '_> {
         };
         let declared = if facts.narrowed_inside {
             match facts.symbol {
-                Some(member) => self.checker.get_type_of_symbol(member),
+                Some(member) => self.member_read_type(node, member),
                 // A key of a union of literals (`o[k]`, `k: "a" | "b"`):
                 // the walk narrowed each property it names, and the plain
                 // read is the indexed access of the receiver by the key,
@@ -280,6 +280,63 @@ impl Lowerer<'_, '_> {
         Ok((declared_ty != narrowed_ty).then_some((declared_ty, narrowed_ty)))
     }
 
+    /// The type of the read `node` of the property `member` by a literal
+    /// key, with no narrowing: the property's, or `undefined` where the
+    /// receiver's values are a brand's that lacks it (row `brand-member`,
+    /// O-135).
+    pub(super) fn member_read_type(&mut self, node: Node, member: SymbolId) -> TypeId {
+        let stated = self.checker.get_type_of_symbol(member);
+        match self.accessed_member(node) {
+            Some((receiver, name)) => self.checker.brand_member_read(receiver, &name, stated),
+            None => stated,
+        }
+    }
+
+    /// The type of the receiver of the access `node` and the port's text of
+    /// the name of the property it reads: a key's by its literal type
+    /// (`x[k]` of a parameter `k: "a"`), or the name TypeScript gives it;
+    /// `None` where it names none.
+    fn accessed_member(&mut self, node: Node) -> Option<(TypeId, String)> {
+        let ast = self.ast;
+        let object = super::expressions::skip_parentheses(ast, node.expression(ast));
+        let receiver = self.expression_facts(object)?.ty;
+        if node.kind(ast) == SyntaxKind::ElementAccessExpression {
+            let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
+            let key = self.expression_facts(key)?.ty;
+            if self.checker.is_type_usable_as_property_name_exported(key) {
+                let name = self.checker.get_property_name_from_type_exported(key);
+                return Some((receiver, name));
+            }
+        }
+        self.checker.begin_query();
+        let (name, named) = self.checker.get_accessed_property_name(node);
+        named.then(|| (receiver, ast.names.text(&name).to_string()))
+    }
+
+    /// Whether the path of the access `node` goes through a member that no
+    /// value of its receiver has, each a brand's that lacks it (`x.o`, or a
+    /// step of it: `x.o?.p`): that step's plain read is `undefined`, of no
+    /// place a `Narrowed` may read again.
+    fn reads_phantom_member(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut step = node;
+        loop {
+            match step.kind(ast) {
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                    if let Some((receiver, name)) = self.accessed_member(step)
+                        && self.checker.is_phantom_member(receiver, &name)
+                    {
+                        return true;
+                    }
+                }
+                // (As `reference_path` steps.)
+                SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression => {}
+                _ => return false,
+            }
+            step = step.expression(ast);
+        }
+    }
+
     /// The type of the element access `node` with no narrowing: its
     /// receiver's type indexed by its key's (the checker's
     /// `getIndexedAccessType`, with no access node to narrow by); `None`
@@ -299,7 +356,14 @@ impl Lowerer<'_, '_> {
             ))?
             .ty;
         self.checker.begin_query();
-        let declared = self.checker.get_indexed_access_type(object, key);
+        let declared = self.checker.get_indexed_access_type_or_undefined(
+            object,
+            key,
+            // (A read's: a brand's phantom member is `undefined`.)
+            crate::prelude::AccessFlags::EXPRESSION_POSITION,
+            Node::NIL,
+            None,
+        );
         (!declared.is_nil()).then_some(declared)
     }
 
@@ -318,6 +382,12 @@ impl Lowerer<'_, '_> {
         };
         if let Some(recorded) = self.expression_facts(node).map(|facts| facts.ty) {
             self.narrowed_in_scope(node, recorded, &narrowed)?;
+        }
+        // A brand's member (`x.k` of a `string & { k?: "b" }`, tested before)
+        // is `undefined`, which reads no place: held, and the held value
+        // narrowed.
+        if self.reads_phantom_member(node) {
+            return self.narrow_held(node, declared, narrowed, read);
         }
         let Some(path) = self.reference_path(node) else {
             // The flow walk narrows a reference only (`isMatchingReference`),

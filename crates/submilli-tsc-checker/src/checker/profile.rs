@@ -65,6 +65,20 @@
 //!   type facts, so `!`, `||`, `&&`, a condition and `typeof` take its
 //!   value as the primitive it may be.
 //!
+//! The type rows of PRF-027:
+//!
+//! - `hook_nan_literal` (row `nan-literal-truthiness`, O-191): a number
+//!   literal type of the value `NaN` has `number`'s type facts;
+//! - `hook_automatic_non_null_start`, `hook_undetermined_variable`,
+//!   `hook_undetermined_member` and `hook_undetermined_element` (row
+//!   `evolving-variable-fallback`, O-186; `undetermined`): a read of a
+//!   `let` typed by its assignments that the flow walk cannot type, by its
+//!   name or off its module's namespace, is `unknown`;
+//! - `hook_brand_member`, `hook_brand_property_access`,
+//!   `hook_brand_element` and `hook_phantom_key` (row `brand-member`, O-135; `brand_members`): a
+//!   member of a branded primitive's other part that the primitive lacks
+//!   reads as `undefined`.
+//!
 //! The relation hooks of PRF-004 (D-906), in a strict check that runs
 //! beside the pin's relation at the sites that report it (`relations`):
 //!
@@ -115,6 +129,8 @@
 )]
 
 mod absorbed;
+mod brand_members;
+pub(crate) use brand_members::BrandReads;
 mod case_writes;
 mod finished_loops;
 mod held_arrays;
@@ -125,6 +141,7 @@ mod primitive_views;
 mod relations;
 mod shared_type_parameters;
 mod stability;
+mod undetermined;
 
 pub(crate) use case_writes::CaseWrites;
 pub use finished_loops::FlowDependency;
@@ -646,9 +663,9 @@ impl Checker<'_> {
     /// `unknown[]` for an array declared empty; for a `let` of no
     /// initializer, or of `null` or `undefined`, that nothing assigns
     /// after its declaration, the type of the one value it holds, `null`
-    /// or `undefined`. `None` otherwise (the pin's errors: a fallback of
-    /// such a variable that something assigns is row
-    /// `evolving-variable-fallback`'s, `Proposed`), and in `pin` mode.
+    /// or `undefined`. `None` otherwise (a `var`'s keeps the pin's errors;
+    /// a `let` that something assigns is row `evolving-variable-fallback`'s,
+    /// `undetermined`), and in `pin` mode.
     /// Not at the read `node` an element's assignment writes through
     /// (`xs[k] = v`) that the walk does not take as the array's write (its
     /// key no number, `getTypeAtFlowArrayMutation`): there the write would
@@ -725,6 +742,15 @@ impl Checker<'_> {
                 falsy
             }
         })
+    }
+
+    /// Row `nan-literal-truthiness` (O-191, D-985): whether `t`, of `flags`,
+    /// is a number literal type of the value `NaN` in `submilli` mode, which
+    /// has `number`'s type facts (it may be falsy); never in `pin` mode.
+    pub(crate) fn hook_nan_literal(&self, t: TypeId, flags: TypeFlags) -> bool {
+        flags.intersects(TypeFlags::NUMBER_LITERAL)
+            && self.compiler_options.submilli_scope().is_some()
+            && self.get_number_literal_value(t).0.is_nan()
     }
 
     /// Row `object-type-truthiness` (O-131, D-234, D-893): whether the

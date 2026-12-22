@@ -66,7 +66,7 @@ const PRIMITIVE_WEAK_COMPARABILITY: &str = "primitive-weak-comparability";
 
 /// A primitive's flags that make an intersection a brand: every primitive
 /// but `null`, `undefined` and `void`, which no object type intersects.
-const BRANDED: TypeFlags = TypeFlags(
+pub(super) const BRANDED: TypeFlags = TypeFlags(
     TypeFlags::PRIMITIVE.bits()
         & !(TypeFlags::NULL.bits() | TypeFlags::UNDEFINED.bits() | TypeFlags::VOID.bits()),
 );

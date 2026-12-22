@@ -330,12 +330,11 @@ fn a_member_of_an_intersections_part_is_read_through_its_view() {
             .iter()
             .any(|e| matches!(&e.kind, TypedExprKind::CallClosure { .. }))
     );
-    // A call of a method of a branded primitive's other part, which the
-    // primitive does not have, is JavaScript's call of `undefined`, its
-    // `TypeError` (INT-042, I-184, `lowering_value_calls.rs`); its field is
-    // read as JavaScript reads it (INT-033, `lowering_member_keys.rs`).
+    // A method of a branded primitive's other part, which the primitive
+    // does not have, is `undefined` (row `brand-member`, O-135): its call
+    // is an error, and one through `?.` is JavaScript's.
     lowered(
-        "interface I { m(): number }\nfunction f(x: string & I): number { return x.m(); }\nfunction main(): number { return 0; }",
+        "interface I { m?(): number }\nfunction f(x: string & I): number | undefined { return x.m?.(); }\nfunction main(): number { return 0; }",
     );
 }
 

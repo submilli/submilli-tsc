@@ -979,7 +979,7 @@ fn a_state_machine_with_a_long_loop_body_meets_no_limit() {
 // parameter, spends 648 units for the sources its mappers of 17 compare
 // without finding the type (324 maps, traced), 180 for those its
 // defaults' mappers to one type compare (288 maps), and 4,896 for those
-// mappers made (18 of each length from 1 to 16), of its 114,031 (33,405
+// mappers made (18 of each length from 1 to 16), of its 114,036 (33,410
 // for the types read).
 #[test]
 fn the_flow_loop_work_of_a_charged_analysis_is_its_priced_work() {
@@ -994,7 +994,7 @@ fn the_flow_loop_work_of_a_charged_analysis_is_its_priced_work() {
     ));
     assert_eq!(flow_loop_work_of(&intersections), 1_929_583);
     let defaults = source(&defaulted_parameters_machine(20, 16));
-    assert_eq!(flow_loop_work_of(&defaults), 114_031);
+    assert_eq!(flow_loop_work_of(&defaults), 114_036);
 }
 
 /// A state machine of `states` states stepped through a method of a

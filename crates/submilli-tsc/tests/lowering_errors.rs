@@ -901,8 +901,15 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "brand_call_with_error",
-        "interface I {\n  m(n: number): number;\n}\nfunction main(x: string & I): number {\n  const a = x.m(missing);\n  const b: string = x.m(1);\n  return 0;\n}\n",
+        "interface I {\n  m?(n: number): number;\n}\nfunction main(x: string & I): number {\n  const a = x.m!(missing);\n  const b: string = x.m!(1);\n  return 0;\n}\n",
         &["missing"],
+    ),
+    (
+        // A required method of a brand is of type `undefined` (row
+        // `brand-member`, O-135): its call is an error, a placeholder.
+        "brand_call_of_undefined",
+        "interface I {\n  m(n: number): number;\n}\nfunction main(x: string & I): number {\n  const a = x.m(1);\n  return a;\n}\n",
+        &["x.m(1)"],
     ),
     (
         "constraint_call_with_error",
