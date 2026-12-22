@@ -1,8 +1,9 @@
 // result: sa,0,7,0,7,
-// sites: 18
 // `x! || id(7)` with `x: "a" | 0 | null`, whose `x` is read as `"a"` though
 // the loop assigns `0`.
-// Row `loop-incomplete-narrowing` of docs/divergences.md §7: the back end runs it otherwise.
+// In `submilli` mode each read has the type of a finished analysis (row
+// `loop-incomplete-narrowing`, O-130, PRF-026), so the script runs as
+// JavaScript.
 function id<T>(v: T): T {
   return v;
 }

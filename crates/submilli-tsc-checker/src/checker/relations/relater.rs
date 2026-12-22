@@ -320,6 +320,10 @@ impl<'a> Checker<'a> {
         head_message: Option<&'static Message>,
         intersection_state: IntersectionState,
     ) -> Ternary {
+        // SUBMILLI INTERVENTION (O-130): the pair is charged within a
+        // charged loop analysis (`charge_relation_step`, row
+        // `loop-incomplete-narrowing`); Go: checker/relater.go:isRelatedToEx
+        self.charge_relation_step();
         let scope = self.enter_fired_scope();
         // SUBMILLI INTERVENTION (I-809): in a strict run whose value has an
         // assignment's value below a literal, an object literal written

@@ -1,8 +1,9 @@
 // result: ab
-// sites: 13, 23
 // Way (a) in one loop: the walk's question about `x`, asked inside `w`'s
 // unfinished analysis, loses its mark, and `w` after the loop is a `number`.
-// Row `loop-incomplete-narrowing` of docs/divergences.md §7: the back end runs it otherwise.
+// In `submilli` mode each read has the type of a finished analysis (row
+// `loop-incomplete-narrowing`, O-130, PRF-026), so the script runs as
+// JavaScript.
 function h(c: boolean): string {
   let x: string | number | null = null;
   let w: string | number = 1;

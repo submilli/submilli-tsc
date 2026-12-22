@@ -31,6 +31,10 @@ impl<'a> Checker<'a> {
 
     // Go: checker/inference.go:68 inferFromTypes
     pub fn infer_from_types(&mut self, n: &mut InferenceState, source: TypeId, target: TypeId) {
+        // SUBMILLI INTERVENTION (O-130): the inference is charged within a
+        // charged loop analysis (`charge_relation_step`, row
+        // `loop-incomplete-narrowing`); Go: checker/inference.go:inferFromTypes
+        self.charge_relation_step();
         let mut source = source;
         let mut target = target;
         if !self.could_contain_type_variables(target) || self.is_no_infer_type(target) {

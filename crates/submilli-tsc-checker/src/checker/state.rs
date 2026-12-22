@@ -310,6 +310,30 @@ pub struct LoopEnds {
 pub struct FlowLoopInfo {
     pub key: FlowLoopKey,
     pub types: Vec<TypeId>,
+    /// SUBMILLI INTERVENTION (O-130): the number of the analysis pass that
+    /// pushed the frame (`Checker::start_loop_analysis`), by which an
+    /// answer that read its union holds while that pass runs
+    /// (`FlowDependency`, row `loop-incomplete-narrowing`); Go:
+    /// checker/checker.go:FlowLoopInfo
+    pub analysis: std::num::NonZeroU64,
+    /// SUBMILLI INTERVENTION (O-130): the number of the stack up to this
+    /// frame, from the one below it and this frame's contents
+    /// (`Checker::frame_prefix`), by which an answer or a kept unfinished
+    /// loop's type knows the stack it read (`FlowDependency`,
+    /// `UnfinishedLoop`, row `loop-incomplete-narrowing`); Go:
+    /// checker/checker.go:FlowLoopInfo
+    pub prefix: Option<std::num::NonZeroU64>,
+    /// SUBMILLI INTERVENTION (O-130): the number of the first pass of the
+    /// analysis that pushed the frame (`LoopAnalysis::lineage`), which runs
+    /// within one frame of each analysis below, by which a kept
+    /// unfinished loop's type knows the analyses below are the ones it
+    /// read, whose unions have only grown since (`UnfinishedLoop`, row
+    /// `loop-incomplete-narrowing`); Go: checker/checker.go:FlowLoopInfo
+    pub lineage: std::num::NonZeroU64,
+    /// SUBMILLI INTERVENTION (O-130): whether a question read the frame's
+    /// union (`Checker::fold_frame_read`, row
+    /// `loop-incomplete-narrowing`); Go: checker/checker.go:FlowLoopInfo
+    pub read: bool,
 }
 
 // Go: checker/checker.go:364 intrinsicTypeKinds
@@ -604,6 +628,10 @@ pub struct Checker<'a> {
     pub type_count: u32,
     pub symbol_count: u32,
     pub signature_count: u32,
+    /// SUBMILLI INTERVENTION (O-130): the types read (`ty`), counted for
+    /// the work within a charged loop analysis (`charge_new_types`): every
+    /// walk of a type's members reads each, whatever its route (D-983).
+    pub(crate) type_reads: std::cell::Cell<u64>,
     // PORT: counter for `Signature::type_parameters_origin`, and the origin
     // of each class's `LocalTypeParameters()` slice (Go returns the same
     // slice on every call).
@@ -848,6 +876,10 @@ pub struct Checker<'a> {
     /// walks pass, their writes indexed (`Checker::past_path_writes`, row
     /// `path-narrowing-across-calls`); Go: checker/checker.go:Checker
     pub(crate) path_runs: super::profile::PathRuns,
+    /// SUBMILLI INTERVENTION (O-187): the holders of the writes of `case`
+    /// tests, indexed by tree (`Checker::case_test_writes`, row
+    /// `case-test-assignment`); Go: checker/checker.go:Checker
+    pub(crate) case_writes: super::profile::CaseWrites,
     /// SUBMILLI INTERVENTION (O-131): by object type whose facts a check
     /// asked for, what it is to a `number`, `string`, `boolean` and
     /// `bigint` (`profile::primitive_fit`, D-893, D-894; while the relation
@@ -923,11 +955,20 @@ pub struct Checker<'a> {
     /// checker/checker.go:Checker
     pub flow_loop_ends: FxHashMap<FlowLoopKey, LoopEnds>,
     pub flow_loop_stack: Vec<FlowLoopInfo>,
+    /// SUBMILLI INTERVENTION (O-130): the flow walk's state of row
+    /// `loop-incomplete-narrowing`: the notes of the frames read, the
+    /// analyses running and how many are charged, the running walk, the
+    /// loops left unfinished or withheld and the frame numbers
+    /// (`profile::FinishedLoops`); Go: checker/checker.go:Checker
+    pub(crate) finished_loops: super::profile::FinishedLoops,
     pub shared_flows: Vec<SharedFlow>,
     pub antecedent_types: Vec<TypeId>,
     pub flow_analysis_disabled: bool,
     pub flow_invocation_count: i32,
-    pub flow_type_cache: FxHashMap<Node, TypeId>,
+    /// SUBMILLI INTERVENTION (O-130): each type is kept with the loop
+    /// analysis whose union its check read, if any (`FlowDependency`, row
+    /// `loop-incomplete-narrowing`); Go: checker/checker.go:Checker
+    pub flow_type_cache: FxHashMap<Node, (TypeId, Option<FlowDependency>)>,
     /// PERF (cfcache1, not in Go): `get_control_flow_container`'s memo, a
     /// direct-mapped table of (node, container). A nil key is an empty slot.
     pub control_flow_containers: Box<[(Node, Node); CONTROL_FLOW_CONTAINER_SLOTS]>,
@@ -1088,6 +1129,10 @@ impl<'a> Checker<'a> {
     #[inline(always)]
     pub fn ty(&self, t: TypeId) -> &Type {
         debug_assert!(t.is_some(), "nil type dereference");
+        // SUBMILLI INTERVENTION (O-130): the read counted (`type_reads`),
+        // in both modes: a charged loop analysis charges the reads within
+        // it, and none runs in `pin` mode (D-983).
+        self.type_reads.set(self.type_reads.get().wrapping_add(1));
         &self.types[t.index()]
     }
 
@@ -1202,6 +1247,7 @@ impl<'a> Checker<'a> {
             type_count: 0,
             symbol_count: 0,
             signature_count: 0,
+            type_reads: std::cell::Cell::new(0),
             type_parameters_origin_count: 0,
             class_type_parameters_origins: FxHashMap::default(),
             total_instantiation_count: 0,
@@ -1402,6 +1448,9 @@ impl<'a> Checker<'a> {
             switch_own_calls: FxHashMap::default(),
             // SUBMILLI INTERVENTION (O-136): none searched yet; Go: checker.go:NewChecker.
             path_ranges: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-187): no tree indexed yet; Go:
+            // checker.go:NewChecker.
+            case_writes: Default::default(),
             // SUBMILLI INTERVENTION (O-136): no run indexed yet; Go: checker.go:NewChecker.
             path_runs: Default::default(),
             // SUBMILLI INTERVENTION (O-131): none asked yet; Go: checker.go:NewChecker.
@@ -1454,6 +1503,10 @@ impl<'a> Checker<'a> {
             // SUBMILLI INTERVENTION (O-136): none cached yet; Go: checker.go:NewChecker.
             flow_loop_ends: FxHashMap::default(),
             flow_loop_stack: Vec::new(),
+            // SUBMILLI INTERVENTION (O-130): no frame read, no loop
+            // analysed, left unfinished or withheld, nothing numbered yet;
+            // Go: checker.go:NewChecker.
+            finished_loops: super::profile::FinishedLoops::default(),
             shared_flows: Vec::new(),
             antecedent_types: Vec::new(),
             flow_analysis_disabled: false,

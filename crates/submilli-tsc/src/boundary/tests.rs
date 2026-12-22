@@ -509,6 +509,34 @@ fn check_on_stack(dir: &Source, budget: Budget, stack: usize) -> Result<String, 
 }
 
 /// [`check_on_stack`] with the options `make` makes.
+/// What `Counter::FlowLoopWork` spent on checking `dir` on the compile
+/// stack (no limit met).
+fn flow_loop_work_of(dir: &Source) -> u64 {
+    flow_loop_spent(dir).0
+}
+
+/// What `Counter::FlowLoopWork` and `Counter::FlowLoopProgramWork` spent
+/// on checking `dir` on the compile stack (no limit met).
+fn flow_loop_spent(dir: &Source) -> (u64, u64) {
+    let dir = dir.to_path_buf();
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            check_program_with_budget(options(&dir), Budget::new(), |program, diagnostics| {
+                assert_eq!(diagnostics.len(), 0);
+                let budget = program.ast().budget();
+                (
+                    budget.spent(Counter::FlowLoopWork),
+                    budget.spent(Counter::FlowLoopProgramWork),
+                )
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+        .unwrap()
+}
+
 fn check_on_stack_with(
     dir: &Source,
     budget: Budget,
@@ -639,6 +667,894 @@ fn diagnostics_on_a_long_line_meet_the_line_walk() {
         limit_of(check_on_compile_stack(&dir, low)),
         (CompilerStage::Infer, Counter::LineWalk.message(10_000))
     );
+}
+
+/// Loops nested `depth` deep, each assigning three variables from one
+/// another around the one inside it.
+fn rotating_loops(depth: usize) -> String {
+    let mut body = String::from("x = y;");
+    for _ in 0..depth {
+        body = format!("while (c()) {{ z = y; {body} y = x; x = z; }}");
+    }
+    format!(
+        "declare function c(): boolean;\nlet x: number | string | boolean = 1;\n\
+         let y: number | string | boolean = 'a';\nlet z: number | string | boolean = true;\n\
+         {body}\nx; y; z;\n"
+    )
+}
+
+// O-130 (D-974): a loop whose type read the union so far of an enclosing
+// loop is not cached, so loops nested in loops that assign their variables
+// from one another are analysed again at each change of an enclosing
+// union, which multiplies at each level (before the limit, 14 levels took
+// 30 s and each level about 3.5 times the one before). The steps of those
+// walks count against `Counter::FlowLoopWork`: 8 levels check within it
+// (and pass a limit of 1,000), 24 end in it within about a second, and
+// `pin` mode, which caches each loop, checks 24 with no limit.
+#[test]
+fn nested_loops_analysed_again_meet_the_flow_loop_work() {
+    let shallow = source(&rotating_loops(8));
+    assert_eq!(check_on_compile_stack(&shallow, Budget::new()).unwrap(), "");
+    let low = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::FlowLoopWork, 1_000));
+    assert_eq!(
+        limit_of(check_on_compile_stack(&shallow, low)),
+        (CompilerStage::Infer, Counter::FlowLoopWork.message(1_000))
+    );
+    let deep = source(&rotating_loops(24));
+    let start = std::time::Instant::now();
+    let failure = check_on_compile_stack(&deep, Budget::new());
+    // Located at the read whose walk spent the rest of the allowance (review
+    // round 2), in the program's file.
+    let span = match &failure {
+        Err(ProgramFailure {
+            failure: CompilerFailure::Limit { span, .. },
+            ..
+        }) => *span,
+        other => panic!("not a limit: {other:?}"),
+    };
+    assert!(
+        span.is_some_and(|span| span.file != FileId::COMPILER && span.start < span.end),
+        "{span:?}"
+    );
+    assert_eq!(
+        limit_of(failure),
+        (
+            CompilerStage::Infer,
+            Counter::FlowLoopWork.message(Counter::FlowLoopWork.maximum())
+        )
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        pin_check_on_compile_stack(&deep, Budget::new()).unwrap(),
+        ""
+    );
+}
+
+/// `copies` functions, each a loop over `count` variables, each assigned
+/// the next one's value at each turn, a jump between two assignments.
+fn shifting_loop_copies(count: usize, copies: usize) -> String {
+    let last = count.saturating_sub(1);
+    let mut function = String::from("(c: boolean): string {\n");
+    for i in 0..count {
+        function.push_str(&format!("  let v{i}: string | number | boolean = {i};\n"));
+    }
+    function.push_str(&format!(
+        "  let acc = ''; let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (c) {{ v{last} = 's'; }}\n"
+    ));
+    for i in 0..last {
+        let next = i.saturating_add(1);
+        function.push_str(&format!("    v{i} = v{next}; if (c) {{ i = i + 1; }}\n"));
+    }
+    function.push_str(&format!(
+        "    v{last} = v0;\n  }}\n  acc = acc.concat(String(v0), String(v1));\n  return acc;\n}}\n"
+    ));
+    (0..copies)
+        .map(|copy| format!("export function f{copy}{function}"))
+        .collect()
+}
+
+// O-130 (D-976, D-978): a loop the pin would have cached is analysed
+// again twice, and an analysis makes two passes, before its work counts
+// against `Counter::FlowLoopWork`, so a program the change slows by a
+// constant meets no limit: fifty copies of a function whose loop is
+// analysed again where a jump moves a variable's value check, spending
+// none of it (they met it when every step beyond the pin's counted,
+// review round 3).
+#[test]
+fn copies_of_a_function_whose_loop_is_analysed_again_meet_no_limit() {
+    let copies = source(&shifting_loop_copies(100, 50));
+    let start = std::time::Instant::now();
+    assert_eq!(check_on_compile_stack(&copies, Budget::new()).unwrap(), "");
+    assert_eq!(flow_loop_work_of(&copies), 0);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// `do` loops nested `depth` deep in a function, each assigning three
+/// variables from one another.
+fn rotating_do_loops(depth: usize) -> String {
+    format!(
+        "declare function c(): boolean;\nexport function f() {{ let x: number | string | boolean = 1; \
+         let y: number | string | boolean = 'a'; let z: number | string | boolean = true;\n\
+         {}x = y; y = z; z = x; }} while (c()); {}\nreturn [x, y, z]; }}\n",
+        "do { ".repeat(depth),
+        "y = z; z = x; } while (c()); ".repeat(depth.saturating_sub(1))
+    )
+}
+
+// O-130 (D-976): a loop whose entry is incomplete only where the walk to
+// it met a type the pin had complete (a loop the pin cached, whose type
+// read an enclosing union) is one the pin caches, so its analyses again
+// are work beyond the pin's: nested `do` loops that assign from one
+// another, whose analyses multiply at each level (counted as the pin's,
+// 16 levels took 1.7 s and 22 more than 60, review round 3), end in
+// `Counter::FlowLoopWork` at 16 levels within seconds; 12 check, and `pin`
+// mode checks 16.
+#[test]
+fn nested_do_loops_analysed_again_meet_the_flow_loop_work() {
+    let shallow = source(&rotating_do_loops(12));
+    assert_eq!(check_on_compile_stack(&shallow, Budget::new()).unwrap(), "");
+    let deep = source(&rotating_do_loops(16));
+    let start = std::time::Instant::now();
+    assert_eq!(
+        limit_of(check_on_compile_stack(&deep, Budget::new())),
+        (
+            CompilerStage::Infer,
+            Counter::FlowLoopWork.message(Counter::FlowLoopWork.maximum())
+        )
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        pin_check_on_compile_stack(&deep, Budget::new()).unwrap(),
+        ""
+    );
+}
+
+// O-130 (D-975, D-977): a loop is analysed again while a read of its union
+// saw less of it; an evolving variable wrapped in a new type at each turn
+// (`x = wrap(x)`), whose union grows without end, ends in
+// `Counter::FlowLoopWork` past 64 passes, located at the read; `pin` mode
+// makes one pass.
+#[test]
+fn a_loop_whose_union_grows_without_end_meets_the_flow_loop_work() {
+    let dir = source(
+        "declare function c(): boolean;\ndeclare function wrap<T>(v: T): { v: T };\n\
+         export function f() {\n  let x;\n  x = 0;\n  while (c()) { x = wrap(x); }\n  return x;\n}\n",
+    );
+    let failure = check_on_compile_stack(&dir, Budget::new());
+    let span = match &failure {
+        Err(ProgramFailure {
+            failure: CompilerFailure::Limit { span, .. },
+            ..
+        }) => *span,
+        other => panic!("not a limit: {other:?}"),
+    };
+    assert!(
+        span.is_some_and(|span| span.file != FileId::COMPILER && span.start < span.end),
+        "{span:?}"
+    );
+    assert_eq!(
+        limit_of(failure),
+        (
+            CompilerStage::Infer,
+            Counter::FlowLoopWork.message(Counter::FlowLoopWork.maximum())
+        )
+    );
+    assert_eq!(pin_check_on_compile_stack(&dir, Budget::new()).unwrap(), "");
+}
+
+/// A state machine of `states` states: a variable of their union stepped
+/// to the next state at each turn of a loop.
+fn state_machine(states: usize) -> String {
+    let literals: Vec<String> = (0..states).map(|i| i.to_string()).collect();
+    let last = states.saturating_sub(1);
+    let steps: Vec<String> = (0..states)
+        .map(|i: usize| format!("{i}: {}", i.saturating_add(1).min(last)))
+        .collect();
+    format!(
+        "type N = {};\ntype Next = {{ {} }};\ndeclare function next<T extends N>(v: T): Next[T];\n\
+         declare function c(): boolean;\nlet x: N = 0;\nwhile (c()) {{ x = next(x); }}\nx;\n",
+        literals.join(" | "),
+        steps.join("; ")
+    )
+}
+
+// O-130 (D-977, D-978): each pass of a loop's analysis but the last adds a
+// type, and a variable of a declared union holds only its members, so the
+// passes are bounded by them: state machines of 65, 200 and 300 states
+// (each pass a type more than the one before) check, as in `pin` mode
+// (past 64 passes they met the limit, review round 4; one of 400, whose
+// passes gather the cube of its states, meets it since D-981).
+#[test]
+fn a_state_machine_of_more_states_than_the_passes_meets_no_limit() {
+    for states in [65, 200, 300] {
+        let dir = source(&state_machine(states));
+        let start = std::time::Instant::now();
+        assert_eq!(check_on_compile_stack(&dir, Budget::new()).unwrap(), "");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "{states}: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(pin_check_on_compile_stack(&dir, Budget::new()).unwrap(), "");
+    }
+}
+
+// O-130 (D-978): past two passes an analysis is charged by what each pass
+// builds, the union of each read and of each assignment's reduction of the
+// declared union, which grow with the states, so the passes of a state
+// machine cost the cube of its states (2,000 states took 223 s, review
+// round 5): one of 2,000 states ends in `Counter::FlowLoopWork` within
+// seconds, and `pin` mode checks it.
+#[test]
+fn a_state_machine_of_thousands_of_states_meets_the_flow_loop_work() {
+    let dir = source(&state_machine(2_000));
+    let start = std::time::Instant::now();
+    assert_eq!(
+        limit_of(check_on_compile_stack(&dir, Budget::new())),
+        (
+            CompilerStage::Infer,
+            Counter::FlowLoopWork.message(Counter::FlowLoopWork.maximum())
+        )
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(pin_check_on_compile_stack(&dir, Budget::new()).unwrap(), "");
+}
+
+/// A state machine of `states` states over a table, a loop body of
+/// `statements` assignments of a counter before its step.
+fn long_state_machine(states: usize, statements: usize) -> String {
+    let steps: Vec<String> = (0..states)
+        .map(|i: usize| {
+            format!(
+                "{i}: {}",
+                i.saturating_add(1).checked_rem(states).unwrap_or(0)
+            )
+        })
+        .collect();
+    let body: String = (0..statements).map(|i| format!("k = k + {i}; ")).collect();
+    format!(
+        "declare function c(): boolean;
+const t = {{ {} }} as const;
+type S = keyof typeof t;
+         export function f() {{ let s: S = 0; let k = 0;
+ while (c()) {{ {body}s = t[s]; }}
+          return [s, k]; }}
+",
+        steps.join(", ")
+    )
+}
+
+// O-130 (D-978): the passes of a state machine walk its loop body once
+// each, a constant of its states more than the pin: one of 40 states
+// whose loop body is 8,000 statements checks within the limit (about 60
+// times the pin's time; refused by the allowances of D-977, review round
+// 5), as in `pin` mode.
+#[test]
+fn a_state_machine_with_a_long_loop_body_meets_no_limit() {
+    let dir = source(&long_state_machine(40, 8_000));
+    let start = std::time::Instant::now();
+    assert_eq!(check_on_compile_stack(&dir, Budget::new()).unwrap(), "");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(pin_check_on_compile_stack(&dir, Budget::new()).unwrap(), "");
+}
+
+// O-130 (D-978 to D-983): every charge of a charged analysis counts, at
+// its price: three variables rotated through nine nested loops spend
+// 553,510 units for the nodes walked, 1,791,624 for the nodes that may
+// narrow, 818,684 for the unions the walk builds (by the members they
+// gather), 2,697,920 for the expressions checked, 505,468 for the
+// members of unions its checks test, 770,717 for the types read and 18
+// for the shared nodes scanned at the ends; a state machine of 20 states
+// (a walk of weight 2) 7,480 of its 59,788 for the reductions of its
+// assignments, 3,480 for the members of unions its checks map and
+// filter, 566 for those they test, 13,128 for the types read, and the
+// rest for the types, symbols and mappers made, the pairs related and
+// the inferences of its call's checks, the unions its walk builds, the
+// relation queries, the members its unions gather and the overloads its
+// call tries; a rotation through a call returning an intersection with a
+// fresh literal at each check adds 8,730 members to intersections within
+// its charged analyses, of its 1,929,583 (290,121 for the types read);
+// and a 20-state machine stepped through a method of 16 type parameters
+// defaulted to its first, in a function generic in the interface's
+// parameter, spends 648 units for the sources its mappers of 17 compare
+// without finding the type (324 maps, traced), 180 for those its
+// defaults' mappers to one type compare (288 maps), and 4,896 for those
+// mappers made (18 of each length from 1 to 16), of its 114,031 (33,405
+// for the types read).
+#[test]
+fn the_flow_loop_work_of_a_charged_analysis_is_its_priced_work() {
+    let rotating = source(&rotating_function(9, ": string"));
+    assert_eq!(flow_loop_work_of(&rotating), 7_137_941);
+    let states = source(&state_machine(20));
+    assert_eq!(flow_loop_work_of(&states), 59_788);
+    let intersections = source(&rotating_assignments(
+        5,
+        "declare function h<T, U>(v: T, o: U): T & U;",
+        &|right| format!("h({right}, {{ k: 1 }})"),
+    ));
+    assert_eq!(flow_loop_work_of(&intersections), 1_929_583);
+    let defaults = source(&defaulted_parameters_machine(20, 16));
+    assert_eq!(flow_loop_work_of(&defaults), 114_031);
+}
+
+/// A state machine of `states` states stepped through a method of a
+/// generic interface whose type parameter `T` has `defaults` more
+/// defaulted to it, in a function generic in the interface's `A`.
+fn defaulted_parameters_machine(states: usize, defaults: usize) -> String {
+    let members: Vec<String> = (0..states).map(|i| i.to_string()).collect();
+    let steps: Vec<String> = (0..states)
+        .map(|i: usize| format!("{i}: {}", i.saturating_add(1).min(states.saturating_sub(1))))
+        .collect();
+    let parameters: String = (0..defaults).map(|i| format!(", U{i} = T")).collect();
+    format!(
+        "type N = {};\ntype Next = {{ {} }};\ndeclare function c(): boolean;\n\
+         interface Box<A> {{ m<T extends N{parameters}>(v: T): Next[T] & A; }}\n\
+         export function f<A>(b: Box<A>) {{\n  let x: N = 0;\n  while (c()) {{ x = b.m(x); }}\n  \
+         return x;\n}}\n",
+        members.join(" | "),
+        steps.join("; ")
+    )
+}
+
+/// `copies` functions, each a state machine over one table of `states`
+/// states with `statements` assignments of a counter in its loop.
+fn state_machine_copies(copies: usize, states: usize, statements: usize) -> String {
+    let steps: Vec<String> = (0..states)
+        .map(|i: usize| {
+            format!(
+                "{i}: {}",
+                i.saturating_add(1).checked_rem(states).unwrap_or(0)
+            )
+        })
+        .collect();
+    let body: String = (0..statements).map(|i| format!("k = k + {i}; ")).collect();
+    let mut text = format!(
+        "declare function c(): boolean;\nconst t = {{ {} }} as const;\ntype S = keyof typeof t;\n",
+        steps.join(", ")
+    );
+    for copy in 0..copies {
+        text.push_str(&format!(
+            "export function f{copy}() {{ let s: S = 0; let k = 0;\n while (c()) {{ {body}s = t[s]; }}\n \
+             return [s, k]; }}\n"
+        ));
+    }
+    text
+}
+
+// O-130 (D-979): each function's charged work counts by itself, so copies
+// of a function whose analysis is charged meet no limit however many
+// there are: 200 copies of a 60-state machine with 20 statements in its
+// loop check (they met the limit when the program's work counted as one,
+// review round 6), as in `pin` mode.
+#[test]
+fn copies_of_a_charged_state_machine_meet_no_limit() {
+    let dir = source(&state_machine_copies(200, 60, 20));
+    let start = std::time::Instant::now();
+    assert_eq!(check_on_compile_stack(&dir, Budget::new()).unwrap(), "");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(pin_check_on_compile_stack(&dir, Budget::new()).unwrap(), "");
+}
+
+/// Loops nested `depth` deep in a function after `declarations`, each
+/// assigning three variables from one another, each value the variable
+/// passed to `value`.
+fn rotating_assignments(
+    depth: usize,
+    declarations: &str,
+    value: &dyn Fn(&str) -> String,
+) -> String {
+    let assign = |left: &str, right: &str| format!("{left} = {}; ", value(right));
+    let mut text = format!(
+        "declare function c(): boolean;\n{declarations}\n\
+         export function f() {{\nlet x: number | string | boolean = 1; let y: number | string | boolean = 'a'; \
+         let z: number | string | boolean = true;\n"
+    );
+    let open = format!("while (c()) {{ {}", assign("z", "y"));
+    let close = format!("}} {}{}", assign("y", "x"), assign("x", "z"));
+    text.push_str(&open.repeat(depth));
+    text.push_str(&format!(
+        "{}{}{}",
+        assign("x", "y"),
+        assign("y", "x"),
+        assign("x", "z")
+    ));
+    text.push_str(&close.repeat(depth));
+    text.push_str("\nreturn [x, y, z]; }\n");
+    text
+}
+
+/// An interface `name` of `properties` properties `p0`, `p1`, ... of type
+/// `of`.
+fn wide_interface(name: &str, properties: usize, of: &str) -> String {
+    let fields: Vec<String> = (0..properties).map(|i| format!("p{i}: {of}")).collect();
+    format!("interface {name} {{ {} }}", fields.join("; "))
+}
+
+/// A function of `loops` loops one after another, each a state machine
+/// over one table of `states` states.
+fn state_machine_loops(loops: usize, states: usize) -> String {
+    let steps: Vec<String> = (0..states)
+        .map(|i: usize| {
+            format!(
+                "{i}: {}",
+                i.saturating_add(1).checked_rem(states).unwrap_or(0)
+            )
+        })
+        .collect();
+    let mut text = format!(
+        "declare function c(): boolean;\nconst t = {{ {} }} as const;\ntype S = keyof typeof t;\n\
+         export function f() {{ let s: S = 0; let r: S[] = [];\n",
+        steps.join(", ")
+    );
+    for _ in 0..loops {
+        text.push_str(" s = 0; while (c()) { s = t[s]; } r.push(s);\n");
+    }
+    text.push_str(" return r; }\n");
+    text
+}
+
+// O-130 (D-981): the passes of a state machine's analysis each gather the
+// unions of the passes before, the square of the states, which is charged
+// by the members gathered: ten loops of a 240-state machine in one
+// function (2.8 s with no limit where the unions were charged by their
+// count, review round 8) end in `Counter::FlowLoopWork` within seconds,
+// and 50 functions of one (13 s, 200 functions 54 s, 100 functions of 400
+// states 92 s before the program's limit) in
+// `Counter::FlowLoopProgramWork`; `pin` mode checks both.
+#[test]
+fn state_machines_of_hundreds_of_states_meet_the_flow_loop_work() {
+    let loops = source(&state_machine_loops(10, 240));
+    assert_meets_flow_loop_limit(&loops, Counter::FlowLoopWork);
+    let copies = source(&state_machine_copies(50, 240, 0));
+    assert_meets_flow_loop_limit(&copies, Counter::FlowLoopProgramWork);
+}
+
+// O-130 (D-981): the walks up to an object literal's contextual type are
+// charged, which its checks make at each level of nesting: three
+// variables rotated through 8 nested loops, each assignment through a
+// call with a literal nested 300 deep (46 s before the limit where they
+// were not charged, review round 8), end in `Counter::FlowLoopWork`
+// within seconds, and `pin` mode checks them.
+#[test]
+fn rotating_loops_through_deep_literals_meet_the_flow_loop_work() {
+    let literal = format!("{}{{}}{}", "{ a: ".repeat(300), " }".repeat(300));
+    let dir = source(&rotating_assignments(
+        8,
+        "interface Nd { a?: Nd; b?: number }\ndeclare function h<T>(v: T, o: Nd): T;",
+        &|right| format!("h({right}, {literal})"),
+    ));
+    assert_meets_flow_loop_limit(&dir, Counter::FlowLoopWork);
+}
+
+/// Loops nested `depth` deep in a function, each assigning three
+/// variables from one another through a call with an object literal of
+/// `properties` properties.
+fn rotating_heavy_assignments(depth: usize, properties: usize) -> String {
+    let props: Vec<String> = (0..properties).map(|i| format!("p{i}: {i}")).collect();
+    let props = props.join(", ");
+    let declarations = format!(
+        "{}\ndeclare function h<T>(v: T, o: O): T;",
+        wide_interface("O", properties, "number")
+    );
+    rotating_assignments(depth, &declarations, &|right| {
+        format!("h({right}, {{ {props} }})")
+    })
+}
+
+/// Asserts that checking `dir` meets `counter` within 30 seconds, and that
+/// `pin` mode checks it.
+fn assert_meets_flow_loop_limit(dir: &Source, counter: Counter) {
+    let start = std::time::Instant::now();
+    assert_eq!(
+        limit_of(check_on_compile_stack(dir, Budget::new())),
+        (CompilerStage::Infer, counter.message(counter.maximum()))
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(pin_check_on_compile_stack(dir, Budget::new()).unwrap(), "");
+}
+
+// O-130 (D-978): an assignment's right side is checked again at each pass
+// of a charged analysis, charged by the expressions checked and the types
+// made: three variables rotated through 12 nested loops, each assignment
+// through a call with a literal of 200 properties (173 s and 22 GB with no
+// limit, review round 6), end in `Counter::FlowLoopWork` within seconds,
+// and `pin` mode checks them.
+#[test]
+fn rotating_loops_with_heavy_assignments_meet_the_flow_loop_work() {
+    let dir = source(&rotating_heavy_assignments(12, 200));
+    assert_meets_flow_loop_limit(&dir, Counter::FlowLoopWork);
+}
+
+// O-130 (D-980): the symbols a charged analysis makes are charged: three
+// variables rotated through 8 nested loops, each assignment through a
+// call with a spread of a `Readonly` object of 250 properties, whose
+// check makes a symbol for each (0.7 s and 1 GB where only the types made
+// were charged, 35 times the pin's time, and 7.5 s and 14.5 GB at 4,000
+// properties, review round 7), end in `Counter::FlowLoopWork` within
+// seconds, and `pin` mode checks them.
+#[test]
+fn rotating_loops_through_spreads_meet_the_flow_loop_work() {
+    let declarations = format!(
+        "{}\ndeclare const big: Readonly<O>;\ndeclare function h<T>(v: T, o: object): T;",
+        wide_interface("O", 250, "number")
+    );
+    let dir = source(&rotating_assignments(8, &declarations, &|right| {
+        format!("h({right}, {{ ...big }})")
+    }));
+    assert_meets_flow_loop_limit(&dir, Counter::FlowLoopWork);
+}
+
+// O-130 (D-980): the relations and inferences of a charged analysis's
+// checks are charged: three variables rotated through 10 nested loops,
+// each assignment through a call that infers a type argument from an
+// object of 1,000 properties, member by member (12 s where only the
+// expressions checked were charged, review round 7), end in
+// `Counter::FlowLoopWork` within seconds, and `pin` mode checks them.
+#[test]
+fn rotating_loops_through_inferences_meet_the_flow_loop_work() {
+    let declarations = format!(
+        "{}\n{}\ndeclare const plain: O;\ndeclare function g<T, U>(v: T, o: R<U>): T;",
+        wide_interface("O", 1_000, "number"),
+        wide_interface("R<T>", 1_000, "T")
+    );
+    let dir = source(&rotating_assignments(10, &declarations, &|right| {
+        format!("g({right}, plain)")
+    }));
+    assert_meets_flow_loop_limit(&dir, Counter::FlowLoopWork);
+}
+
+// O-130 (D-982): the inferences and mappers a charged analysis's calls
+// make, and the mappers' scans, are charged: three variables rotated
+// through 9 nested loops, each assignment through a call of a function of
+// 501 type parameters, whose inference context holds 501 inferences and
+// whose mapper scans them for each (5.6 s and 2.7 GB with no limit where
+// they were not charged, review round 9), end in `Counter::FlowLoopWork`
+// within seconds, and `pin` mode checks them.
+#[test]
+fn rotating_loops_through_many_type_parameters_meet_the_flow_loop_work() {
+    let parameters: String = (0..500).map(|i| format!(", U{i}")).collect();
+    let declarations = format!("declare function h<T{parameters}>(v: T): T;");
+    let dir = source(&rotating_assignments(9, &declarations, &|right| {
+        format!("h({right})")
+    }));
+    assert_meets_flow_loop_limit(&dir, Counter::FlowLoopWork);
+}
+
+// O-130 (D-982): the walks of a union's members a charged analysis's
+// checks make are charged: three variables rotated through 9 nested
+// loops, each assignment through a call with a literal of 250 properties
+// whose parameter is a union of 251 object types, so that each property's
+// contextual type and its excess-property check visit every member (51 s
+// before the limit where they were not charged, review round 9), end in
+// `Counter::FlowLoopWork` within seconds, and `pin` mode checks them.
+#[test]
+fn rotating_loops_through_literals_against_wide_unions_meet_the_flow_loop_work() {
+    let members: Vec<String> = (0..250).map(|i| format!("{{ k{i}: number }}")).collect();
+    let fields: Vec<String> = (0..250).map(|i| format!("p{i}: number")).collect();
+    let values: Vec<String> = (0..250).map(|i| format!("p{i}: 1")).collect();
+    let declarations = format!(
+        "type Big = {} | {{ {} }};
+declare function h<T>(v: T, o: Big): T;",
+        members.join(" | "),
+        fields.join("; ")
+    );
+    let literal = values.join(", ");
+    let dir = source(&rotating_assignments(9, &declarations, &|right| {
+        format!("h({right}, {{ {literal} }})")
+    }));
+    assert_meets_flow_loop_limit(&dir, Counter::FlowLoopWork);
+}
+
+// O-130 (D-983): every type a charged analysis's checks read is charged,
+// whatever walk reads it: three variables rotated through 9 nested
+// loops, each assignment through a call whose literal argument is tested
+// against each member of its parameter's constraint, a union of 16,000
+// string literals, by a walk of the members' flags that no other price
+// counts (5.3 s with no limit where the reads were not charged, review
+// round 10), end in `Counter::FlowLoopWork` within seconds, and `pin`
+// mode checks them.
+#[test]
+fn rotating_loops_through_literals_against_wide_constraints_meet_the_flow_loop_work() {
+    let members: Vec<String> = (0..16_000).map(|i| format!("\"s{i}\"")).collect();
+    let declarations = format!(
+        "type U = {};\ndeclare function h<T, K extends U>(v: T, k: K): T;",
+        members.join(" | ")
+    );
+    let dir = source(&rotating_assignments(9, &declarations, &|right| {
+        format!("h({right}, 's7')")
+    }));
+    assert_meets_flow_loop_limit(&dir, Counter::FlowLoopWork);
+}
+
+// O-130 (D-980): the overloads a charged analysis's calls try are
+// charged: three variables rotated through 10 nested loops, each
+// assignment through a call of 1,000 overloads whose first 999 have the
+// wrong arity (6.7 s where they were not charged, review round 7), end in
+// `Counter::FlowLoopWork` within seconds, and `pin` mode checks them.
+#[test]
+fn rotating_loops_through_overloads_meet_the_flow_loop_work() {
+    let mut declarations: String = (0..999)
+        .map(|i| format!("declare function o(a: number, b: {i}): number;\n"))
+        .collect();
+    declarations.push_str("declare function o<T>(a: T): T;");
+    let dir = source(&rotating_assignments(10, &declarations, &|right| {
+        format!("o({right})")
+    }));
+    assert_meets_flow_loop_limit(&dir, Counter::FlowLoopWork);
+}
+
+/// Loops nested `depth` deep in a function, each with `branches` jumps
+/// before the assignment it makes, and the innermost assigning back.
+fn branching_loops(depth: usize, branches: usize) -> String {
+    let mut text = String::from(
+        "export function f(c: boolean, k: number): string {\n  let x: string | number | boolean = 1;\n  \
+         let y: string | number | boolean = 'a';\n",
+    );
+    for level in 0..depth {
+        text.push_str(&format!("  while (k > {level}) {{\n"));
+        for branch in 0..branches {
+            text.push_str(&format!("    if (c) {{ k = k + {branch}; }}\n"));
+        }
+        text.push_str("    x = y;\n");
+    }
+    text.push_str("    y = x; if (c) { y = true; }\n");
+    text.push_str(&"  }".repeat(depth));
+    text.push_str("\n  return String(x);\n}\n");
+    text
+}
+
+// O-130 (D-977, D-978): the analyses the pin caches but this walk does
+// again are uncharged up to a count each, whatever their order: loops
+// nested 24 deep with 150 jumps at each level, whose analyses again come
+// before most of the pin's own steps, check (judged against the program's
+// work so far, they met the limit, review round 4).
+#[test]
+fn branching_loops_whose_work_again_comes_first_meet_no_limit() {
+    let dir = source(&branching_loops(24, 150));
+    let start = std::time::Instant::now();
+    assert_eq!(check_on_compile_stack(&dir, Budget::new()).unwrap(), "");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// A function of `loops` loops, each over `count` variables of its own,
+/// each assigned the next one's value at each turn (the pin's own work);
+/// the last loop's last variable is assigned `value` on a branch at the
+/// turn's end (so that the walks of the others reach it before its
+/// statement is checked, after the earlier loops' work).
+fn shifting_loops(count: usize, loops: usize, value: &str) -> String {
+    let last = count.saturating_sub(1);
+    let mut function = String::from("export function s(c: boolean): string {\n  let acc = '';\n");
+    for each in 0..loops {
+        let assigned = if each.saturating_add(1) == loops {
+            value
+        } else {
+            "'s'"
+        };
+        for i in 0..count {
+            function.push_str(&format!(
+                "  let l{each}v{i}: string | number | boolean = {i};\n"
+            ));
+        }
+        function.push_str(&format!(
+            "  let i{each} = 0;\n  while (i{each} < 3) {{\n    i{each} = i{each} + 1;\n"
+        ));
+        for i in 0..last {
+            let next = i.saturating_add(1);
+            function.push_str(&format!("    l{each}v{i} = l{each}v{next};\n"));
+        }
+        function.push_str(&format!(
+            "    l{each}v{last} = l{each}v0;\n    if (c) {{ l{each}v{last} = {assigned}; }}\n  }}\n  \
+             acc = acc.concat(String(l{each}v0));\n"
+        ));
+    }
+    function.push_str("  return acc;\n}\n");
+    function
+}
+
+/// A function `g` of loops nested `depth` deep, each assigning three
+/// variables from one another, its return type `returns` (or inferred).
+fn rotating_function(depth: usize, returns: &str) -> String {
+    format!(
+        "declare function c(): boolean;\n{}",
+        rotating_named("g", depth, returns, "y")
+    )
+}
+
+/// A function `name` of loops nested `depth` deep, each assigning three
+/// variables from one another, the innermost first assigning `first` to
+/// `x`, its return type `returns` (or inferred).
+fn rotating_named(name: &str, depth: usize, returns: &str, first: &str) -> String {
+    format!(
+        "export function {name}(){returns} {{ let x: number | string | boolean = 1; \
+         let y: number | string | boolean = 'a'; let z: number | string | boolean = true;\n\
+         {}x = {first}; y = x; x = z; {}}}\nreturn String(x) + String(y) + String(z); }}\n",
+        "while (c()) { z = y; ".repeat(depth),
+        "} y = x; x = z; ".repeat(depth.saturating_sub(1))
+    )
+}
+
+/// `copies` functions of loops nested `depth` deep, each assigning three
+/// variables from one another.
+fn rotating_copies(copies: usize, depth: usize) -> String {
+    let mut text = String::from("declare function c(): boolean;\n");
+    for copy in 0..copies {
+        text.push_str(&rotating_named(&format!("g{copy}"), depth, ": string", "y"));
+    }
+    text
+}
+
+// O-130 (D-980): each function's charged work counts by itself against
+// `Counter::FlowLoopWork`, and the whole program's against
+// `Counter::FlowLoopProgramWork`, so copies of a function near the first
+// limit do not grow the program's work without end (20 copies of one took
+// 36 s and 7 GB, review round 7): four copies of a function of loops
+// nested 12 deep, each about four fifths of the first limit, check, and
+// six end in the program's within seconds; `pin` mode checks them.
+#[test]
+fn copies_of_a_function_near_the_flow_loop_work_meet_the_program_flow_loop_work() {
+    let (most, program) = flow_loop_spent(&source(&rotating_copies(4, 12)));
+    assert!(most < Counter::FlowLoopWork.maximum(), "{most}");
+    assert!(
+        program > Counter::FlowLoopWork.maximum().saturating_mul(3),
+        "{program}"
+    );
+    let dir = source(&rotating_copies(6, 12));
+    assert_meets_flow_loop_limit(&dir, Counter::FlowLoopProgramWork);
+}
+
+// O-130 (D-979): each function's charged work is its own account's, so
+// two functions each near `Counter::FlowLoopWork` check, with more than
+// the limit spent in all: `f`, whose innermost loop assigns `g()`, and
+// `g`, each of loops nested 12 deep and about four fifths of the limit
+// (`g`'s walks run where `f`'s first pass asks for its return type,
+// before `f`'s analyses are charged).
+#[test]
+fn two_functions_each_near_the_flow_loop_work_are_charged_apart() {
+    let text = format!(
+        "declare function c(): boolean;\n{}{}",
+        rotating_named("f", 12, ": string", "g()"),
+        rotating_named("g", 12, "", "y")
+    );
+    let (most, program) = flow_loop_spent(&source(&text));
+    assert!(most < Counter::FlowLoopWork.maximum(), "{most}");
+    assert!(program > Counter::FlowLoopWork.maximum(), "{program}");
+}
+
+// O-130 (D-977, D-978): the pin's own work allows none of the work that
+// multiplies: a function whose nested loops are analysed again 14 levels
+// deep ends in `Counter::FlowLoopWork` beside a function of the pin's own
+// work, 30 loops each over 200 variables (whose steps allowed it when the
+// allowance was the program's, review round 4), and so does it where that
+// function's walks ask for its return type after their own work; 12
+// levels check, and `pin` mode checks 14.
+#[test]
+fn rotating_loops_beside_a_large_function_meet_the_flow_loop_work() {
+    let large = shifting_loops(200, 30, "'s'");
+    let shallow = source(&format!("{large}{}", rotating_function(12, ": string")));
+    assert_eq!(check_on_compile_stack(&shallow, Budget::new()).unwrap(), "");
+    let deep = source(&format!("{large}{}", rotating_function(14, ": string")));
+    let start = std::time::Instant::now();
+    assert_eq!(
+        limit_of(check_on_compile_stack(&deep, Budget::new())),
+        (
+            CompilerStage::Infer,
+            Counter::FlowLoopWork.message(Counter::FlowLoopWork.maximum())
+        )
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        pin_check_on_compile_stack(&deep, Budget::new()).unwrap(),
+        ""
+    );
+    // Its walks asked within that function's (whose last loop assigns
+    // `g()`, its return type inferred from its body) are charged too.
+    let nested = source(&format!(
+        "{}{}",
+        shifting_loops(200, 30, "g()"),
+        rotating_function(14, "")
+    ));
+    assert_eq!(
+        limit_of(check_on_compile_stack(&nested, Budget::new())),
+        (
+            CompilerStage::Infer,
+            Counter::FlowLoopWork.message(Counter::FlowLoopWork.maximum())
+        )
+    );
+    assert_eq!(
+        pin_check_on_compile_stack(&nested, Budget::new()).unwrap(),
+        ""
+    );
+}
+
+/// A function whose loop over `count` variables, each assigned the next
+/// one's value at each turn (the pin's own work), comes before loops
+/// nested `depth` deep, each assigning three variables from one another.
+fn rotating_after_shifting(count: usize, depth: usize) -> String {
+    let last = count.saturating_sub(1);
+    let mut text = String::from("declare function c(): boolean;\nexport function f() {\n");
+    for i in 0..count {
+        text.push_str(&format!("  let v{i}: string | number | boolean = {i};\n"));
+    }
+    text.push_str(&format!(
+        "  let acc = ''; let i = 0;\n  while (i < 3) {{ i = i + 1; if (c()) {{ v{last} = 's'; }}\n"
+    ));
+    for i in 0..last {
+        let next = i.saturating_add(1);
+        text.push_str(&format!("    v{i} = v{next};\n"));
+    }
+    text.push_str(&format!("    v{last} = v0; }}\n"));
+    for i in 0..count {
+        text.push_str(&format!("  acc = acc.concat(String(v{i}));\n"));
+    }
+    text.push_str(
+        "  let x: number | string | boolean = 1; let y: number | string | boolean = 'a'; \
+         let z: number | string | boolean = true;\n",
+    );
+    text.push_str(&"while (c()) { z = y; ".repeat(depth));
+    text.push_str("x = y; y = x; x = z; ");
+    text.push_str(&"} y = x; x = z; ".repeat(depth));
+    text.push_str("\n  return [acc, x, y, z];\n}\n");
+    text
+}
+
+// O-130 (D-978): nor does the pin's own work in the same function: loops
+// nested 16 deep after a loop over 1,500 variables in one function (49 s
+// with no limit when the allowance was the function's, review round 5)
+// end in `Counter::FlowLoopWork` within seconds, and `pin` mode checks
+// them.
+#[test]
+fn rotating_loops_after_the_pins_own_work_in_one_function_meet_the_flow_loop_work() {
+    let dir = source(&rotating_after_shifting(1_500, 16));
+    let start = std::time::Instant::now();
+    assert_eq!(
+        limit_of(check_on_compile_stack(&dir, Budget::new())),
+        (
+            CompilerStage::Infer,
+            Counter::FlowLoopWork.message(Counter::FlowLoopWork.maximum())
+        )
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(pin_check_on_compile_stack(&dir, Budget::new()).unwrap(), "");
 }
 
 // Within one resolution an array of targets that do not resolve doubles the

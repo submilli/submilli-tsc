@@ -21,7 +21,11 @@
 //! `nominal-enums` is the checker's strict check since PRF-004 (D-906),
 //! and `array-invariance` since PRF-020 (D-933), which reject their
 //! programs; `narrowing-across-calls` is the checker's since PRF-005
-//! (D-954), which gives such a read the declared type.
+//! (D-954), which gives such a read the declared type; and since PRF-026
+//! (D-970, D-972) `loop-incomplete-narrowing` and
+//! `coalesce-condition-narrowing` are the checker's flow walk, whose reads
+//! have a finished analysis's type and narrow nothing by a `??` in a
+//! condition.
 
 #![deny(
     clippy::unwrap_used,
@@ -42,7 +46,6 @@
 )]
 
 mod flat;
-mod loops;
 mod narrowing;
 mod predicates;
 
@@ -81,12 +84,6 @@ pub enum Cause {
     /// between the test and the read that the flow walk does not match:
     /// one whose operand is no property access as written (INT-035).
     DeleteElementNarrowing,
-    /// `coalesce-condition-narrowing` (O-128): a read narrowed after a
-    /// `??` that is a condition.
-    CoalesceConditionNarrowing,
-    /// `loop-incomplete-narrowing` (O-130): a narrowed read whose type the
-    /// flow walk took from an analysis it had not finished.
-    LoopIncompleteNarrowing,
     /// `assertion-predicates` (`Proposed`): a function of the script
     /// whose signature is an assertion, which nothing holds its body to
     /// (INT-036).
@@ -105,11 +102,9 @@ pub enum Cause {
 
 impl Cause {
     /// Every cause, in the order of `docs/divergences.md` §7.
-    pub const ALL: [Cause; 7] = [
+    pub const ALL: [Cause; 5] = [
         Cause::NarrowingAcrossOwnCalls,
         Cause::DeleteElementNarrowing,
-        Cause::CoalesceConditionNarrowing,
-        Cause::LoopIncompleteNarrowing,
         Cause::AssertionPredicates,
         Cause::GuardFalseBranch,
         Cause::FlatStaticType,
@@ -121,8 +116,6 @@ impl Cause {
         match self {
             Cause::NarrowingAcrossOwnCalls => "narrowing-across-own-calls",
             Cause::DeleteElementNarrowing => "delete-element-narrowing",
-            Cause::CoalesceConditionNarrowing => "coalesce-condition-narrowing",
-            Cause::LoopIncompleteNarrowing => "loop-incomplete-narrowing",
             Cause::AssertionPredicates => "assertion-predicates",
             Cause::GuardFalseBranch => "guard-false-branch",
             Cause::FlatStaticType => "flat-static-type",
@@ -267,9 +260,7 @@ impl<'s, 'a> Scan<'s, 'a> {
     /// Every detector over the script, its sites in source order.
     fn detect(mut self) -> Result<Vec<Detection>, CompilerFailure> {
         self.narrowing_across_own_calls()?;
-        self.coalesce_condition_narrowing()?;
         self.delete_element_narrowing()?;
-        self.loop_incomplete_narrowing()?;
         self.written_predicates()?;
         self.guards_taken_at_another_type()?;
         self.flat_static_type()?;

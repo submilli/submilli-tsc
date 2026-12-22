@@ -143,6 +143,62 @@ pub mod limits {
     /// file's name copies and explains every reason the file has, so n
     /// casings made n diagnostics of n reasons each (SAF-006, D-076).
     pub const MAX_INCLUDE_REASON_COPIES: u64 = 1 << 16;
+    /// Units of work of the flow walk's charged loop analyses in one flow
+    /// container, a function or a module: the most of a program's
+    /// containers (`Counter::FlowLoopWork`, row `loop-incomplete-narrowing`,
+    /// O-130). A loop whose type read the union so far of an enclosing
+    /// loop still being analysed is no final answer and is not cached, so
+    /// each question an enclosing analysis asks walks the loop again, and
+    /// loops nested in loops whose variables are assigned from one another
+    /// multiply the walks at each level (PRF-026, D-974); and an analysis
+    /// makes passes until its reads saw its final union, one for each type
+    /// a variable's union gains in the loop (D-975). A loop the pin would
+    /// have cached may be analysed again twice, and an analysis may make
+    /// two passes, uncharged; past them the analysis is charged, and every
+    /// node it walks costs a unit, eight for one that may narrow (weighing
+    /// one more for each 16 members of the variable's declared union), and
+    /// a label one more for each antecedent; eight kept types compared, or
+    /// scanned at the end, a unit; a union the walk builds four for each
+    /// member it gathers (D-981); an
+    /// assignment's reduction of a declared union two for each pair of
+    /// members; an expression checked 32; a type made 32, and two more
+    /// for each member of a union or an intersection made; a symbol made
+    /// 16; a mapper made 2, and two more for each type of its list; an
+    /// inference context made 16, and 8 more for each of its inferences;
+    /// a signature made 16; a pair of types the relater visits, or an
+    /// inference from one type to another, 4; an overload a call tries 2;
+    /// a relation query, or a member added to an intersection, a unit;
+    /// eight members gathered for a union, or eight sources a mapper
+    /// compares, a unit; a step of the walks up to a contextual type or a
+    /// const context 4; a member of a union a walk of its members visits
+    /// (mapping, filtering, a property's lookup in each) 4; and a member
+    /// such a walk tests (`for_each_type`, `some_type`, `every_type`,
+    /// `every_contained_type`, `map_constituents`) a unit; and eight types
+    /// read, by any walk, a unit (D-978 to D-983). Once the budget failed,
+    /// nothing more is charged.
+    /// Each container's work (that of the
+    /// references whose walks did it) counts by itself, so many functions
+    /// each charged a little meet no limit, and the work grows with the
+    /// functions only. Charged work ran at 50 to 200 million units a second
+    /// where PRF-026 measured it (D-981), so the limit ends a function's
+    /// within about 3 s, holding at most about 1.3 GB where its checks make
+    /// symbols; an analysis past 64 passes, or past the members of a
+    /// larger declared union, spends the rest (D-975, D-977).
+    pub const MAX_FLOW_LOOP_WORK: u64 = 1 << 27;
+    /// Units of work of the flow walk's charged loop analyses in the whole
+    /// program, priced as `MAX_FLOW_LOOP_WORK`'s
+    /// (`Counter::FlowLoopProgramWork`, row `loop-incomplete-narrowing`,
+    /// O-130): copies of a function near that limit each check by
+    /// themselves, so without it the program's work would grow with its
+    /// functions without end; about five functions near that limit meet
+    /// it, so it ends a program's charged work within some seconds;
+    /// programs of many functions each charged a little (1,400 six-level
+    /// rotations, each spending a few hundred thousand units) spend up to
+    /// about 480 million, and meet none, and from about 1,600 such
+    /// functions they meet it, as 3,200 copies of a 60-state machine do
+    /// (D-980, D-981, D-983). A program's charged work may hold about four times
+    /// a function's memory before it.
+    pub const MAX_FLOW_LOOP_PROGRAM_WORK: u64 = 1 << 29;
 }
 
 /// A cap on a measured size or depth.
@@ -350,18 +406,23 @@ pub enum Counter {
     BindWork,
     LineWalk,
     IncludeReasonCopies,
+    FlowLoopWork,
+    FlowLoopProgramWork,
 }
 
 impl Counter {
-    pub const ALL: [Counter; 4] = [
+    pub const ALL: [Counter; 6] = [
         Counter::TypeWork,
         Counter::BindWork,
         Counter::LineWalk,
         Counter::IncludeReasonCopies,
+        Counter::FlowLoopWork,
+        Counter::FlowLoopProgramWork,
     ];
 
     /// The constant's name: the runtime's, or this compiler's for
-    /// `BindWork`, `LineWalk` and `IncludeReasonCopies`.
+    /// `BindWork`, `LineWalk`, `IncludeReasonCopies`, `FlowLoopWork` and
+    /// `FlowLoopProgramWork`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -369,6 +430,8 @@ impl Counter {
             Counter::BindWork => "MAX_BIND_WORK",
             Counter::LineWalk => "MAX_LINE_WALK",
             Counter::IncludeReasonCopies => "MAX_INCLUDE_REASON_COPIES",
+            Counter::FlowLoopWork => "MAX_FLOW_LOOP_WORK",
+            Counter::FlowLoopProgramWork => "MAX_FLOW_LOOP_PROGRAM_WORK",
         }
     }
 
@@ -380,6 +443,8 @@ impl Counter {
             Counter::BindWork => limits::MAX_BIND_WORK,
             Counter::LineWalk => limits::MAX_LINE_WALK,
             Counter::IncludeReasonCopies => limits::MAX_INCLUDE_REASON_COPIES,
+            Counter::FlowLoopWork => limits::MAX_FLOW_LOOP_WORK,
+            Counter::FlowLoopProgramWork => limits::MAX_FLOW_LOOP_PROGRAM_WORK,
         }
     }
 
@@ -400,6 +465,14 @@ impl Counter {
             Counter::LineWalk => format!(
                 "locating diagnostics reads more than the compiler limit of {max} bytes of their \
                  lines"
+            ),
+            Counter::FlowLoopWork => format!(
+                "typing the variables of loops in one function or module takes more than the \
+                 compiler limit of {max} units of work"
+            ),
+            Counter::FlowLoopProgramWork => format!(
+                "typing the variables of loops in the whole program takes more than the compiler \
+                 limit of {max} units of work"
             ),
         }
     }
@@ -441,6 +514,27 @@ impl Counter {
                     .into(),
                 "break long lines, or fix the errors that repeat on one".into(),
             ],
+            Counter::FlowLoopWork => vec![
+                "a variable read in a loop whose type depends on a variable of an enclosing loop \
+                 is typed again each time the enclosing loop's type grows, so loops nested in \
+                 loops that assign their variables from one another type the inner loops many \
+                 times; and a loop is typed again for each type a variable's union gains in it, \
+                 so a variable stepped through many states types a long loop body many times"
+                    .into(),
+                "assign fewer variables from one another across nested loops, move a long loop \
+                 body into a function, or give the variables narrower declared types"
+                    .into(),
+            ],
+            Counter::FlowLoopProgramWork => vec![
+                "each function or module whose loops are typed again many times (loops nested in \
+                 loops that assign their variables from one another, or a variable stepped \
+                 through many states) counts against one budget for the whole program, so many \
+                 such functions meet it together"
+                    .into(),
+                "assign fewer variables from one another across nested loops, move long loop \
+                 bodies into functions, or give the variables narrower declared types"
+                    .into(),
+            ],
         }
     }
 }
@@ -466,6 +560,8 @@ pub struct Limits {
     bind_work: u64,
     line_walk: u64,
     include_reason_copies: u64,
+    flow_loop_work: u64,
+    flow_loop_program_work: u64,
 }
 
 impl Default for Limits {
@@ -494,6 +590,8 @@ impl Limits {
         bind_work: Counter::BindWork.maximum(),
         line_walk: Counter::LineWalk.maximum(),
         include_reason_copies: Counter::IncludeReasonCopies.maximum(),
+        flow_loop_work: Counter::FlowLoopWork.maximum(),
+        flow_loop_program_work: Counter::FlowLoopProgramWork.maximum(),
     };
 
     /// These limits with `bound` at most `max`. A limit is only ever
@@ -539,6 +637,8 @@ impl Limits {
             Counter::BindWork => self.bind_work,
             Counter::LineWalk => self.line_walk,
             Counter::IncludeReasonCopies => self.include_reason_copies,
+            Counter::FlowLoopWork => self.flow_loop_work,
+            Counter::FlowLoopProgramWork => self.flow_loop_program_work,
         }
     }
 
@@ -566,6 +666,8 @@ impl Limits {
             Counter::BindWork => &mut self.bind_work,
             Counter::LineWalk => &mut self.line_walk,
             Counter::IncludeReasonCopies => &mut self.include_reason_copies,
+            Counter::FlowLoopWork => &mut self.flow_loop_work,
+            Counter::FlowLoopProgramWork => &mut self.flow_loop_program_work,
         }
     }
 }
@@ -579,6 +681,8 @@ pub struct Budget {
     bind_work_spent: Cell<u64>,
     line_walk_spent: Cell<u64>,
     include_reason_copies_spent: Cell<u64>,
+    flow_loop_work_spent: Cell<u64>,
+    flow_loop_program_work_spent: Cell<u64>,
     failure: OnceCell<Fatal>,
     /// Where the first located check met a latched limit of the binder's
     /// work (`Counter::BindWork`), which a charge latches with no span: the
@@ -667,17 +771,8 @@ impl Budget {
     /// The latched failure, or the counter's limit, which latches.
     pub fn charge(&self, counter: Counter, units: u64) -> Result<(), Fatal> {
         self.checkpoint()?;
-        let max = self.limits.counter(counter);
-        let spent = self.spent_cell(counter);
-        match spent.get().checked_add(units).filter(|total| *total <= max) {
-            Some(total) => {
-                spent.set(total);
-                Ok(())
-            }
-            None => {
-                Err(self.latch(LimitExceeded::new(LimitReason::Counter { counter, max }).into()))
-            }
-        }
+        self.spend(counter, units)
+            .map_err(|limit| self.latch(limit.into()))
     }
 
     /// Latches `error` unless a failure is latched already, and gives the
@@ -726,12 +821,46 @@ impl Budget {
         }
     }
 
+    /// [`Budget::charge`], with the limit, if it latches, located at the
+    /// `span` that `locate` gives: the place in the source whose work
+    /// spent the rest of the allowance.
+    ///
+    /// # Errors
+    ///
+    /// The latched failure, or the counter's limit, which latches.
+    pub fn charge_at(
+        &self,
+        counter: Counter,
+        units: u64,
+        locate: impl FnOnce() -> Span,
+    ) -> Result<(), Fatal> {
+        self.checkpoint()?;
+        self.spend(counter, units)
+            .map_err(|limit| self.latch(limit.with_span(locate()).into()))
+    }
+
+    /// Spends `units` of `counter`'s allowance, or nothing and gives the
+    /// counter's limit where they would pass it.
+    fn spend(&self, counter: Counter, units: u64) -> Result<(), LimitExceeded> {
+        let max = self.limits.counter(counter);
+        let spent = self.spent_cell(counter);
+        let total = spent
+            .get()
+            .checked_add(units)
+            .filter(|total| *total <= max)
+            .ok_or_else(|| LimitExceeded::new(LimitReason::Counter { counter, max }))?;
+        spent.set(total);
+        Ok(())
+    }
+
     const fn spent_cell(&self, counter: Counter) -> &Cell<u64> {
         match counter {
             Counter::TypeWork => &self.type_work_spent,
             Counter::BindWork => &self.bind_work_spent,
             Counter::LineWalk => &self.line_walk_spent,
             Counter::IncludeReasonCopies => &self.include_reason_copies_spent,
+            Counter::FlowLoopWork => &self.flow_loop_work_spent,
+            Counter::FlowLoopProgramWork => &self.flow_loop_program_work_spent,
         }
     }
 
@@ -791,6 +920,30 @@ mod tests {
         let budget = Budget::new();
         assert!(budget.charge(Counter::TypeWork, u64::MAX).is_err());
         assert_eq!(budget.spent(Counter::TypeWork), 0);
+    }
+
+    // A located charge spends as `charge` does; one that would pass the
+    // allowance spends nothing and latches the limit at the place `locate`
+    // gives, which is asked only then; after a failure it fails with that
+    // one.
+    #[test]
+    fn a_located_charge_is_located_where_it_latches() {
+        use crate::failure::FileId;
+        let at = |start| Span::new(FileId(0), start, start + 1).unwrap();
+        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::FlowLoopWork, 10));
+        assert_eq!(
+            budget.charge_at(Counter::FlowLoopWork, 10, || panic!("not asked")),
+            Ok(())
+        );
+        let Err(Fatal::Limit(limit)) = budget.charge_at(Counter::FlowLoopWork, 1, || at(4)) else {
+            panic!("a limit");
+        };
+        assert_eq!(limit.span(), Some(at(4)));
+        assert_eq!(budget.spent(Counter::FlowLoopWork), 10);
+        let Err(Fatal::Limit(later)) = budget.charge_at(Counter::FlowLoopWork, 0, || at(8)) else {
+            panic!("the latched limit");
+        };
+        assert_eq!(later.span(), Some(at(4)));
     }
 
     // The first failure latches: later checks and charges that would pass

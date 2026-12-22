@@ -59,6 +59,9 @@ impl<'a> Checker<'a> {
         // call. Go keeps spilled sets on a free list; a port of that list
         // measured slower than these stack sets, so the port has none.
         let count = self.ty(owner).types().len();
+        // SUBMILLI INTERVENTION (O-130): the members mapped, charged within
+        // a charged analysis (`charge_member_visits`); Go: mapTypeEx.
+        self.charge_member_visits(count);
         let mut mapped_types: Option<TypeSet> = None;
         for i in 0..count {
             let s = self.type_at(owner, i);
@@ -427,6 +430,11 @@ impl<'a> Checker<'a> {
                 last_type = t;
             }
         }
+        // SUBMILLI INTERVENTION (O-130): the members gathered are charged
+        // within a charged loop analysis (`charge_gathered_members`, row
+        // `loop-incomplete-narrowing`), a union found in the cache too;
+        // Go: checker/checker.go:addTypesToUnion
+        self.charge_gathered_members(types.len());
         if types.len() >= 2 {
             // Sort and deduplicate types
             // Go: checker/checker.go:26410 slices.SortStableFunc(types, CompareTypes)
@@ -930,6 +938,11 @@ impl<'a> Checker<'a> {
     // Go: checker/checker.go:27128 forEachType
     pub fn for_each_type(&mut self, t: TypeId, f: &mut dyn FnMut(&mut Checker, TypeId)) {
         if self.ty(t).flags.intersects(TypeFlags::UNION) {
+            // SUBMILLI INTERVENTION (O-130): the members visited, charged
+            // within a charged analysis (`charge_member_tests`); Go:
+            // forEachType.
+            let members = self.ty(t).types().len();
+            self.charge_member_tests(members);
             for i in 0..self.ty(t).types().len() {
                 let u = self.type_at(t, i);
                 f(self, u);
@@ -947,6 +960,10 @@ impl<'a> Checker<'a> {
     ) -> bool {
         if self.ty(t).flags.intersects(TypeFlags::UNION) {
             for i in 0..self.ty(t).types().len() {
+                // SUBMILLI INTERVENTION (O-130): each member visited,
+                // charged within a charged analysis
+                // (`charge_member_tests`); Go: someType.
+                self.charge_member_tests(1);
                 let u = self.type_at(t, i);
                 if f(self, u) {
                     return true;
@@ -965,6 +982,10 @@ impl<'a> Checker<'a> {
     ) -> bool {
         if self.ty(t).flags.intersects(TypeFlags::UNION) {
             for i in 0..self.ty(t).types().len() {
+                // SUBMILLI INTERVENTION (O-130): each member visited,
+                // charged within a charged analysis
+                // (`charge_member_tests`); Go: everyType.
+                self.charge_member_tests(1);
                 let u = self.type_at(t, i);
                 if !f(self, u) {
                     return false;
@@ -987,6 +1008,10 @@ impl<'a> Checker<'a> {
             .intersects(TypeFlags::UNION_OR_INTERSECTION)
         {
             for i in 0..self.ty(t).types().len() {
+                // SUBMILLI INTERVENTION (O-130): each member visited,
+                // charged within a charged analysis
+                // (`charge_member_tests`); Go: everyContainedType.
+                self.charge_member_tests(1);
                 let u = self.type_at(t, i);
                 if !f(self, u) {
                     return false;
@@ -1009,6 +1034,10 @@ impl<'a> Checker<'a> {
             // once the first type is dropped, so a type that keeps every
             // constituent costs no copy.
             let types_len = self.ty(t).types().len();
+            // SUBMILLI INTERVENTION (O-130): the members filtered, charged
+            // within a charged analysis (`charge_member_visits`); Go:
+            // filterType.
+            self.charge_member_visits(types_len);
             let mut filtered: Option<Vec<TypeId>> = None;
             for i in 0..types_len {
                 let u = self.type_at(t, i);

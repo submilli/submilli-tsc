@@ -2,7 +2,8 @@
 // `h["a"] ?? false` as a condition (row `coalesce-condition-narrowing`):
 // its false branch reads the element `h["a"]` as `never`, though `NaN`
 // takes it; `h["a"] || h.b` of that `never` keeps both operands (D-665),
-// so it runs as JavaScript.
+// so it runs as JavaScript. Since PRF-026 `submilli` mode narrows nothing
+// by the `??` (O-128).
 type Holder = {
   a: number;
   b: number;

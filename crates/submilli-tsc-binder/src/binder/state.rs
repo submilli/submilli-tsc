@@ -104,6 +104,29 @@ pub struct Binder<'a> {
     /// `add_antecedent` merges an antecedent of that node with; empty in
     /// `pin` mode; Go: binder/binder.go:Binder
     pub(crate) label_bases: FxHashMap<(FlowNodeId, FlowNodeId), usize>,
+    /// SUBMILLI INTERVENTION (O-187): the `switch` being bound, for the
+    /// writes of its tests (`CaseWrites`); empty in `pin` mode; Go:
+    /// binder/binder.go:Binder
+    pub(crate) case_writes: CaseWrites,
+}
+
+/// SUBMILLI INTERVENTION (O-187): of the `switch` being bound, the holder
+/// of the writes of its tests (a `SUBMILLI_CASE_WRITES` node; none outside
+/// a `switch` with a test and in `pin` mode), the holder of the `switch`
+/// whose test is being bound (none outside a test), the node the switch's
+/// next tests start from once a test wrote (none before) with the count of
+/// the holder's entries it covers, whether a `default` comes before a
+/// `case`, and whether the clauses bound since the last statements hold
+/// the `default` (whose statements start past a reset node of every
+/// test); Go: binder/binder.go:Binder
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CaseWrites {
+    pub(crate) holder: Option<FlowNodeId>,
+    pub(crate) test_holder: Option<FlowNodeId>,
+    pub(crate) test_flow: Option<FlowNodeId>,
+    pub(crate) test_written: usize,
+    pub(crate) early_default: bool,
+    pub(crate) in_default: bool,
 }
 
 /// SUBMILLI INTERVENTION (O-132): a call node's place in its chain of call
@@ -696,6 +719,7 @@ impl<'a> Binder<'a> {
             noted_calls: 0,
             call_steps: FxHashMap::default(),
             label_bases: FxHashMap::default(),
+            case_writes: CaseWrites::default(),
         }
     }
     /// Go `symbol` field reads: `self.sym(s).flags`.

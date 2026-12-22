@@ -1,8 +1,9 @@
 // result: toto
-// sites: 12, 24
 // Way (c), read at the head of the outer loop: the `x` of `if (x)` is read
 // as a `number`.
-// Row `loop-incomplete-narrowing` of docs/divergences.md §7: the back end runs it otherwise.
+// In `submilli` mode each read has the type of a finished analysis (row
+// `loop-incomplete-narrowing`, O-130, PRF-026), so the script runs as
+// JavaScript.
 function f(n: number, p: number | null): string {
   let acc = "";
   let x: string | number | null = p === null ? n : p;

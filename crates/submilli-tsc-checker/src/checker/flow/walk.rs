@@ -4,6 +4,8 @@
 use crate::prelude::*;
 use std::borrow::Cow;
 
+use super::super::profile::{KeptLoop, LoopEntry};
+
 // Go: checker/flow.go:19 FlowType
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FlowType {
@@ -35,6 +37,10 @@ impl<'a> Checker<'a> {
 pub struct SharedFlow {
     pub flow: FlowNodeId,
     pub flow_type: FlowType,
+    /// SUBMILLI INTERVENTION (O-130): the loop analysis whose union so far
+    /// the node's type read, if any, past whose end the entry holds no
+    /// more (row `loop-incomplete-narrowing`); Go: checker/flow.go:SharedFlow
+    pub dependency: Option<FlowDependency>,
 }
 
 /// Go `*ast.FlowReduceLabelData` on the flow state: the target label and
@@ -249,6 +255,11 @@ impl<'a> Checker<'a> {
             }
         }
         self.flow_invocation_count += 1;
+        // SUBMILLI INTERVENTION (O-130): the walk's charges are located at
+        // the reference and its steps weigh by its declared type
+        // (`enter_walk`, row `loop-incomplete-narrowing`); Go:
+        // checker/flow.go:getFlowTypeOfReferenceEx
+        let around = self.enter_walk(reference, declared_type);
         let evolved_type = self.flow_walk(
             reference,
             declared_type,
@@ -256,6 +267,7 @@ impl<'a> Checker<'a> {
             flow_container,
             flow_node,
         );
+        self.leave_walk(around);
         // When the reference is 'x' in an 'x.length', 'x.push(value)', 'x.unshift(value)' or x[n] = value' operation,
         // we give type 'any[]' to 'x' instead of using the type determined by control flow analysis such that operations
         // on empty arrays are possible without implicit any errors and new element types can be inferred without
@@ -518,6 +530,21 @@ impl<'a> Checker<'a> {
 
     // Go: checker/flow.go:117 getTypeAtFlowNode
     pub fn get_type_at_flow_node(&mut self, f: &mut FlowState<'a>, flow: FlowNodeId) -> FlowType {
+        // SUBMILLI INTERVENTION (O-130): the step notes the loop analyses
+        // whose union so far its type read, from none, and leaves them to
+        // the step that asked (`start_flow_question`, row
+        // `loop-incomplete-narrowing`); Go: checker/flow.go:getTypeAtFlowNode
+        let before = self.start_flow_question();
+        let flow_type = self.get_type_at_flow_node_noted(f, flow);
+        self.end_flow_question(before);
+        flow_type
+    }
+
+    /// `getTypeAtFlowNode` within the note of its step's reads
+    /// (`get_type_at_flow_node`).
+    // Go: checker/flow.go:117 getTypeAtFlowNode
+    #[inline(always)]
+    fn get_type_at_flow_node_noted(&mut self, f: &mut FlowState<'a>, flow: FlowNodeId) -> FlowType {
         let mut flow = flow;
         if f.depth == 2000 {
             // We have made 2000 recursive invocations. To avoid overflowing the call stack we report an error
@@ -532,23 +559,48 @@ impl<'a> Checker<'a> {
         }
         f.depth += 1;
         let mut shared_flow = FlowNodeId::NIL;
+        // SUBMILLI INTERVENTION (O-130): the first entry of this node that
+        // no longer holds, whose place its new type takes (row
+        // `loop-incomplete-narrowing`); Go: checker/flow.go:getTypeAtFlowNode
+        let mut stale_entry: Option<usize> = None;
         // The guard holds a flow node of this checker. flowcost1: a file's
         // flow nodes come from the walk's cache (`Checker::flow_data`).
         let mut flow_data_guard = None;
         loop {
             let flow_data = self.flow_data(f, flow, &mut flow_data_guard);
             let flags = flow_data.flags;
+            // SUBMILLI INTERVENTION (O-130): each node walked is a step,
+            // charged by what it does within a charged analysis
+            // (`charge_loop_step`, row `loop-incomplete-narrowing`); Go:
+            // checker/flow.go:getTypeAtFlowNode
+            self.charge_loop_step(flags, flow_data.antecedents.len());
             if flags.intersects(FlowFlags::SHARED) {
                 // We cache results of flow type resolution for shared nodes that were previously visited in
                 // the same getFlowTypeOfReference invocation. A node is considered shared when it is the
                 // antecedent of more than one node.
                 let start = f.shared_flow_start as usize;
                 for i in start..self.shared_flows.len() {
-                    if self.shared_flows[i].flow == flow {
-                        f.depth -= 1;
-                        return self.shared_flows[i].flow_type;
+                    let Some(&entry) = self.shared_flows.get(i) else {
+                        break;
+                    };
+                    // SUBMILLI INTERVENTION (O-130): an entry that read the
+                    // union so far of a loop whose analysis has ended is no
+                    // hit (`holds_unfinished`, row
+                    // `loop-incomplete-narrowing`), and the first such of
+                    // the node is noted; the entries compared are charged
+                    // (`charge_loop_lookup`); Go: checker/flow.go:getTypeAtFlowNode
+                    if entry.flow == flow {
+                        if self.holds_unfinished(entry.dependency) {
+                            self.charge_loop_lookup(i.saturating_sub(start).saturating_add(1));
+                            f.depth -= 1;
+                            return entry.flow_type;
+                        }
+                        if stale_entry.is_none() {
+                            stale_entry = Some(i);
+                        }
                     }
                 }
+                self.charge_loop_lookup(self.shared_flows.len().saturating_sub(start));
                 shared_flow = flow;
             }
             // SUBMILLI INTERVENTION (O-132): a test, a `case` or an
@@ -563,7 +615,23 @@ impl<'a> Checker<'a> {
                 continue;
             }
             let t: FlowType;
-            if flags.intersects(FlowFlags::ASSIGNMENT) {
+            if flags.intersects(FlowFlags::SUBMILLI_CASE_WRITES) {
+                // SUBMILLI INTERVENTION (O-187): a reset node of the binder
+                // where a `switch`'s tests may have run gives a variable
+                // they assign, or a property of it, its declared type
+                // (`case_test_writes`, row `case-test-assignment`); any
+                // other reference passes it; Go:
+                // checker/flow.go:getTypeAtFlowNode
+                if self.case_test_writes(f.reference, flow_data) {
+                    t = FlowType {
+                        t: f.declared_type,
+                        incomplete: false,
+                    };
+                } else {
+                    flow = flow_data.antecedent;
+                    continue;
+                }
+            } else if flags.intersects(FlowFlags::ASSIGNMENT) {
                 let assigned = self.get_type_at_flow_assignment(f, flow, flow_data);
                 if !assigned.is_nil() {
                     t = assigned;
@@ -698,10 +766,26 @@ impl<'a> Checker<'a> {
             }
             if shared_flow.is_some() {
                 // Record visited node and the associated type in the cache.
-                self.shared_flows.push(SharedFlow {
+                // SUBMILLI INTERVENTION (O-130): with the loop analysis its
+                // type read (`unfinished_dependency`, row
+                // `loop-incomplete-narrowing`); Go: checker/flow.go:getTypeAtFlowNode
+                let dependency = self.unfinished_dependency();
+                let entry = SharedFlow {
                     flow: shared_flow,
                     flow_type: t,
-                });
+                    dependency,
+                };
+                // SUBMILLI INTERVENTION (O-130): in the place of the node's
+                // entry that no longer held, where it is still the node's
+                // (row `loop-incomplete-narrowing`); Go:
+                // checker/flow.go:getTypeAtFlowNode
+                match stale_entry
+                    .and_then(|i| self.shared_flows.get_mut(i))
+                    .filter(|old| old.flow == shared_flow)
+                {
+                    Some(old) => *old = entry,
+                    None => self.shared_flows.push(entry),
+                }
             }
             f.depth -= 1;
             return t;
@@ -1219,27 +1303,70 @@ impl<'a> Checker<'a> {
         let in_process = self
             .flow_loop_stack
             .iter()
-            .find(|loop_info| loop_info.key == key && !loop_info.types.is_empty())
-            .map(|loop_info| loop_info.types.clone());
-        if let Some(loop_types) = in_process {
+            .enumerate()
+            .find(|(_, loop_info)| loop_info.key == key && !loop_info.types.is_empty())
+            .map(|(index, loop_info)| (index, loop_info.types.clone()));
+        if let Some((index, loop_types)) = in_process {
+            // SUBMILLI INTERVENTION (O-130): the question read the union so
+            // far of the loop at `index`, which it builds
+            // (`note_unfinished_read`, row `loop-incomplete-narrowing`); Go:
+            // checker/flow.go:getTypeAtFlowLoopLabel
+            self.note_unfinished_read(index);
             let union =
                 self.get_union_or_evolving_array_type(f, &loop_types, UnionReduction::LITERAL);
             return self.new_flow_type(union, true /*incomplete*/);
         }
+        // SUBMILLI INTERVENTION (O-130): the type an analysis of the loop
+        // left unfinished, where the stack below is the one it read, or
+        // the union to start from, where the analyses below are the same
+        // ones (`unfinished_loop_type`, row `loop-incomplete-narrowing`);
+        // Go: checker/flow.go:getTypeAtFlowLoopLabel
+        let start = match self.unfinished_loop_type(f, key) {
+            KeptLoop::Answer(flow_type) => return flow_type,
+            KeptLoop::Start(start) => Some(start),
+            KeptLoop::Nothing => None,
+        };
         // Add the flow loop junction and reference to the in-process stack and analyze
         // each antecedent code path.
+        // SUBMILLI INTERVENTION (O-130): the analysis notes the loops whose
+        // union so far it reads, from none, its frames at the top of the
+        // stack, with its number (`start_loop_analysis`, row
+        // `loop-incomplete-narrowing`); Go: checker/flow.go:getTypeAtFlowLoopLabel
+        let mut analysis = self.start_loop_analysis(key);
         let mut antecedent_types: Vec<TypeId> = Vec::with_capacity(4);
         let mut subtype_reduction = false;
         let mut first_antecedent_type = FlowType {
             t: TypeId::NIL,
             incomplete: false,
         };
-        for &antecedent in &flow_data.antecedents {
+        // SUBMILLI INTERVENTION (O-130): whether the type before the loop
+        // is incomplete where the pin's was complete (`LoopEntry::Withheld`,
+        // row `loop-incomplete-narrowing`); Go:
+        // checker/flow.go:getTypeAtFlowLoopLabel
+        let mut entry_withheld = false;
+        // SUBMILLI INTERVENTION (O-130): the analysis starts from the union
+        // an earlier one found (`start_from`), and makes another pass over
+        // the back edges, from the union it found, where a read in its pass
+        // saw less of it (`next_loop_antecedent`, row
+        // `loop-incomplete-narrowing`); Go: checker/flow.go:getTypeAtFlowLoopLabel
+        if let Some(start) = start {
+            self.start_from(f, start, &mut antecedent_types, &mut subtype_reduction);
+        }
+        while let Some(antecedent) =
+            self.next_loop_antecedent(f, &mut analysis, &flow_data.antecedents, &antecedent_types)
+        {
             let flow_type;
             if first_antecedent_type.t.is_nil() {
                 // The first antecedent of a loop junction is always the non-looping control
                 // flow path that leads to the top.
+                // SUBMILLI INTERVENTION (O-130): whether the walk to the
+                // loop gave a type incomplete where the pin's was complete
+                // (`FinishedLoops::withheld_types`, row
+                // `loop-incomplete-narrowing`); Go:
+                // checker/flow.go:getTypeAtFlowLoopLabel
+                let withheld = self.withheld_types();
                 first_antecedent_type = self.get_type_at_flow_node(f, antecedent);
+                entry_withheld = self.withheld_types() != withheld;
                 flow_type = FlowType {
                     t: first_antecedent_type.t,
                     incomplete: first_antecedent_type.incomplete,
@@ -1250,21 +1377,42 @@ impl<'a> Checker<'a> {
                 // PORT: Go appends a slice header that shares `antecedentTypes`; this
                 // frame does not change `antecedentTypes` while the entry is on the
                 // stack, so a copy is equivalent.
+                // SUBMILLI INTERVENTION (O-130): with the numbers of its
+                // contents (`frame_content`), of its analysis and of the
+                // stack up to it (`frame_prefix`, row
+                // `loop-incomplete-narrowing`); Go:
+                // checker/flow.go:getTypeAtFlowLoopLabel
+                let content = self.frame_content(&mut analysis, &antecedent_types);
+                let prefix = self.frame_prefix(content);
                 self.flow_loop_stack.push(FlowLoopInfo {
                     key,
                     types: antecedent_types.clone(),
+                    analysis: analysis.number(),
+                    prefix,
+                    lineage: analysis.lineage(),
+                    read: false,
                 });
                 // PORT: Go sets `c.flowTypeCache = nil`; the map field is taken and
                 // restored instead.
                 let save_flow_type_cache = std::mem::take(&mut self.flow_type_cache);
                 flow_type = self.get_type_at_flow_node(f, antecedent);
                 self.flow_type_cache = save_flow_type_cache;
-                self.flow_loop_stack.pop();
+                let frame = self.flow_loop_stack.pop();
+                // SUBMILLI INTERVENTION (O-130): the pass learns the union
+                // a read of the frame saw (`fold_frame_read`, row
+                // `loop-incomplete-narrowing`); Go:
+                // checker/flow.go:getTypeAtFlowLoopLabel
+                Self::fold_frame_read(&mut analysis, frame.as_ref());
                 // If we see a value appear in the cache it is a sign that control flow analysis
                 // was restarted and completed by checkExpressionCached. We can simply pick up
                 // the resulting type and bail out.
                 if let Some(&cached) = self.flow_loop_cache.get(&key) {
                     if cached.is_some() {
+                        // SUBMILLI INTERVENTION (O-130): the cached type is a
+                        // finished analysis's: this one's reads are dropped
+                        // (row `loop-incomplete-narrowing`); Go:
+                        // checker/flow.go:getTypeAtFlowLoopLabel
+                        self.drop_loop_analysis(analysis);
                         // SUBMILLI INTERVENTION (O-136): the type a restarted
                         // analysis cached, with its ends (`meet_loop_ends`);
                         // Go: checker/flow.go:getTypeAtFlowLoopLabel
@@ -1304,7 +1452,28 @@ impl<'a> Checker<'a> {
                 UnionReduction::LITERAL
             },
         );
-        if first_antecedent_type.incomplete {
+        // SUBMILLI INTERVENTION (O-130): a loop whose analysis read the
+        // union so far of an enclosing one has no finished type: it is not
+        // cached, and is incomplete to its caller, as where the type before
+        // it is; what the analysis leaves is kept as far as it holds
+        // (`end_loop_analysis`, row `loop-incomplete-narrowing`); Go:
+        // checker/flow.go:getTypeAtFlowLoopLabel
+        let unfinished = self.end_loop_analysis(
+            f,
+            analysis,
+            &antecedent_types,
+            result,
+            if first_antecedent_type.incomplete {
+                if entry_withheld {
+                    LoopEntry::Withheld
+                } else {
+                    LoopEntry::Incomplete
+                }
+            } else {
+                LoopEntry::Complete
+            },
+        );
+        if first_antecedent_type.incomplete || unfinished {
             return self.new_flow_type(result, true /*incomplete*/);
         }
         self.flow_loop_cache.insert(key, result);

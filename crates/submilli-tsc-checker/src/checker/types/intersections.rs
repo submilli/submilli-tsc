@@ -382,6 +382,11 @@ impl<'a> Checker<'a> {
         includes: TypeFlags,
         t: TypeId,
     ) -> TypeFlags {
+        // SUBMILLI INTERVENTION (O-130): the member is charged within a
+        // charged loop analysis (`charge_light_step`, row
+        // `loop-incomplete-narrowing`); Go:
+        // checker/checker.go:addTypeToIntersection
+        self.charge_light_step();
         let mut includes = includes;
         let mut t = t;
         let flags = self.ty(t).flags;

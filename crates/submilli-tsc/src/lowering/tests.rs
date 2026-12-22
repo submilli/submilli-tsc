@@ -461,7 +461,8 @@ fn a_read_of_a_parameter_declared_with_a_type_of_a_context_sensitive_closure_rec
 
 /// A function whose local `x` is narrowed in a loop that assigns it, so
 /// that the pin's first read of `x!` in `branch` is of the unfinished
-/// analysis and a later one is not (row `loop-incomplete-narrowing`).
+/// analysis and a later one is not (row `loop-incomplete-narrowing`,
+/// whose `submilli` mode reads the finished analysis's type, O-130).
 fn loop_frame(declared: &str, first: &str, branch: &str, later: &str) -> String {
     format!(
         "function f(c: boolean, r: {{ [key: string]: () => number }}, w: {{ [key: string]: () => string }}, g: () => boolean): number {{\n  let x: {declared} = {first};\n  let n = 0;\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof x === \"number\") {{\n      n = n + 1;\n    }}\n    {branch}\n    if (c) {{\n      x = {later};\n    }}\n  }}\n  return n;\n}}\n"
@@ -480,12 +481,17 @@ fn an_operand_has_the_record_of_its_parents_check() {
         "if (x === r) {\n      n = n + 1;\n    }\n    if (x!.k) {\n      n = n + 2;\n    }",
         "w",
     );
+    // (The finished analysis's type, both values the loop assigns: the
+    // pin's unfinished one was `{ [key: string]: () => number; }`, O-130.)
     assert_eq!(
         recorded_types(&source, SyntaxKind::NonNullExpression, "x!"),
-        [Some("{ [key: string]: () => number; }".to_string())]
+        [Some(
+            "{ [key: string]: () => number; } | { [key: string]: () => string; }".to_string()
+        )]
     );
     // The same test walks a chain of `&&` and looks up a property access
-    // whose receiver is of the unfinished `never`.
+    // whose receiver the pin reads as the unfinished `never` (the finished
+    // analysis: the `string` a later turn assigns, O-130).
     let source = loop_frame(
         "string | number | null",
         "5",
@@ -494,7 +500,7 @@ fn an_operand_has_the_record_of_its_parents_check() {
     );
     assert_eq!(
         recorded_types(&source, SyntaxKind::NonNullExpression, "x!"),
-        [Some("never".to_string())]
+        [Some("string".to_string())]
     );
     // An operand under a part of an expression's syntax that is no
     // expression (a property of an object literal, a spread in it, a
@@ -503,7 +509,9 @@ fn an_operand_has_the_record_of_its_parents_check() {
     // spread is in, which the pin checks it from: the
     // contextual type the right operand of `||` reads from the left one
     // checks `x!` again, and `x!` keeps the record of the check of the
-    // expression it is in.
+    // expression it is in (of the finished analysis, the `string` a later
+    // turn assigns: the pin's first check read the unfinished `never`,
+    // O-130).
     for left in [
         "({ a: x! }).a",
         "`${x!}`",
@@ -519,27 +527,28 @@ fn an_operand_has_the_record_of_its_parents_check() {
         let source = format!("function pick<T>(v: T): T {{\n  return v;\n}}\n{source}");
         assert_eq!(
             recorded_types(&source, SyntaxKind::NonNullExpression, "x!"),
-            [Some("never".to_string())],
+            [Some("string".to_string())],
             "{left}"
         );
     }
     // The name of a shorthand property is an operand of the literal too:
     // the plain `x` is the first read of its flow key in the loop (the
-    // tests read `x!`), the literal's check reads it as the unfinished
-    // `never`, and the later check for the contextual type of `pick(7)`
-    // replaces no record of it.
+    // tests read `x!`), the literal's check reads it (as the finished
+    // analysis's `string`; the pin's, as the unfinished `never`, O-130),
+    // and the later check for the contextual type of `pick(7)` replaces
+    // no record of it.
     let source = "function pick<T>(v: T): T {\n  return v;\n}\nfunction f(c: boolean): number {\n  let x: string | number | null = 5;\n  let n = 0;\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x! === \"number\") {\n      n = n + 1;\n    }\n    if (typeof x! === \"string\") {\n      const v = ({ x }).x || pick(7);\n    }\n    if (c) {\n      x = \"a\";\n    }\n  }\n  return n;\n}\n";
     assert_eq!(
         recorded_types(source, SyntaxKind::ObjectLiteralExpression, "{ x }"),
-        [Some("{ x: never; }".to_string())]
+        [Some("{ x: string; }".to_string())]
     );
     assert_eq!(
         recorded_types(source, SyntaxKind::ShorthandPropertyAssignment, "x"),
         [None]
     );
     let names = recorded_types(source, SyntaxKind::Identifier, "x");
-    assert!(names.contains(&Some("never".to_string())), "{names:?}");
-    assert!(!names.contains(&Some("string".to_string())), "{names:?}");
+    assert!(names.contains(&Some("string".to_string())), "{names:?}");
+    assert!(!names.contains(&Some("never".to_string())), "{names:?}");
 }
 
 #[test]

@@ -1,7 +1,8 @@
 // result: sfalsefalse
-// sites: 15
 // The silent `never`: `!x!` in a branch the loop's second turn reaches.
-// Row `loop-incomplete-narrowing` of docs/divergences.md §7: the back end runs it otherwise.
+// In `submilli` mode each read has the type of a finished analysis (row
+// `loop-incomplete-narrowing`, O-130, PRF-026), so the script runs as
+// JavaScript.
 function f(c: boolean): string {
   let x: string | number | null = "a";
   let acc = "";

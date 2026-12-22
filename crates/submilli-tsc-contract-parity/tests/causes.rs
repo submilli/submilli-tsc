@@ -42,30 +42,6 @@ const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lowering");
 /// run as JavaScript (or, listed in the ledger, run otherwise for an
 /// upstream defect), by row.
 const NAMED: &[(&str, &[&str])] = &[
-    (
-        "loop-incomplete-narrowing",
-        &[
-            "194_operands_checked_again.ts",
-            "196_records_of_questions.ts",
-            "197_checks_first_reached_by_a_question.ts",
-            "198_one_check.ts",
-            // (An evolving array's reads in loops, INT-119: each is of
-            // the type the finished analysis gives, and the script runs as
-            // JavaScript; and the silent `never` of an `&&`, whose operands
-            // are both kept, D-665.)
-            "814_evolving_arrays.ts",
-            "819_and_of_a_silent_never.ts",
-        ],
-    ),
-    // (A `never` path or element of the false branch, the left operand of
-    // an `||` that keeps both operands, D-665: they run as JavaScript.)
-    (
-        "coalesce-condition-narrowing",
-        &[
-            "820_else_branch_of_a_coalescing_condition_on_a_path.ts",
-            "821_else_branch_of_a_coalescing_condition_on_an_element.ts",
-        ],
-    ),
     // (Each assertion of these tells the truth: they run as JavaScript.)
     (
         "assertion-predicates",

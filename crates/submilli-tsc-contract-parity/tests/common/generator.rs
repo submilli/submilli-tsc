@@ -331,8 +331,9 @@ struct Profile {
     /// An array held at a wider element type (and, until PRF-004 made
     /// row `nominal-enums` the checker's, a `number` at the enum's type).
     holds: bool,
-    /// `??` and `NaN`, the places of `coalesce-condition-narrowing` and of
-    /// what was `and-falsy-operand`'s `number` (a type since PRF-016):
+    /// `??` and `NaN`, the places of what were
+    /// `coalesce-condition-narrowing` (a type since PRF-026) and
+    /// `and-falsy-operand`'s `number` (a type since PRF-016):
     /// kept out of the profiles of the other causes, so that their runs
     /// are told by their own detectors.
     coalescing: bool,

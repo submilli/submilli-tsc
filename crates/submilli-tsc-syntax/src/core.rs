@@ -122,6 +122,52 @@ impl FlowNodeId {
     }
 }
 
+/// SUBMILLI INTERVENTION (O-187): how many of the writes a `switch`'s
+/// tests made so far (the entries of its holder) a reset node covers:
+/// the first `n`, or all of them (row `case-test-assignment`). A reset
+/// node (`FlowFlags::SUBMILLI_CASE_WRITES` with `ASSIGNMENT`) keeps it as
+/// its second antecedent, an id no flow reaches, which only
+/// [`CaseWritesCovered::of_reset`] reads; Go: ast/flow.go:FlowNode
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaseWritesCovered {
+    First(u64),
+    All,
+}
+
+impl CaseWritesCovered {
+    /// The antecedents of a reset node of `holder` covering these writes.
+    #[must_use]
+    pub fn reset_antecedents(self, holder: FlowNodeId) -> Vec<FlowNodeId> {
+        let count = match self {
+            Self::First(count) => count.min(u64::MAX - 1),
+            Self::All => u64::MAX,
+        };
+        vec![holder, FlowNodeId(count)]
+    }
+
+    /// The holder and the writes covered of a reset node (an `ASSIGNMENT`
+    /// with `SUBMILLI_CASE_WRITES`, whose two antecedents are the holder
+    /// and the count); `None` for any other node, a holder among them.
+    #[must_use]
+    pub fn of_reset(node: &FlowNode) -> Option<(FlowNodeId, Self)> {
+        if !node
+            .flags
+            .contains(FlowFlags::ASSIGNMENT | FlowFlags::SUBMILLI_CASE_WRITES)
+        {
+            return None;
+        }
+        let [holder, count] = node.antecedents.as_slice() else {
+            return None;
+        };
+        let covered = if count.0 == u64::MAX {
+            Self::All
+        } else {
+            Self::First(count.0)
+        };
+        Some((*holder, covered))
+    }
+}
+
 /// Go `*ast.Node` (and every alias: `*ast.Expression`, `*ast.TypeNode`,
 /// `*ast.SourceFile`, ...). High 32 bits: file id in its `Ast`
 /// (`ast/store.rs`). For a ported-parser file this is also its store id.
@@ -3145,4 +3191,48 @@ const VERSION_MAJOR_MINOR: &str = {
 // Go: core/version.go:31 VersionMajorMinor
 pub fn version_major_minor() -> &'static str {
     VERSION_MAJOR_MINOR
+}
+
+#[cfg(test)]
+mod case_writes_tests {
+    use super::*;
+
+    // A reset node keeps its holder and the writes covered; a node without
+    // both flags is none, whatever its antecedents (a holder: a branch label
+    // of two writes), as is a reset node not of two antecedents.
+    #[test]
+    fn only_a_reset_node_has_the_writes_it_covers() {
+        let holder = FlowNodeId(7);
+        let node = |flags: FlowFlags, covered: CaseWritesCovered| FlowNode {
+            flags,
+            antecedents: covered.reset_antecedents(holder),
+            ..FlowNode::default()
+        };
+        let reset = FlowFlags::ASSIGNMENT | FlowFlags::SUBMILLI_CASE_WRITES;
+        for covered in [
+            CaseWritesCovered::First(0),
+            CaseWritesCovered::First(2),
+            CaseWritesCovered::All,
+        ] {
+            assert_eq!(
+                CaseWritesCovered::of_reset(&node(reset, covered)),
+                Some((holder, covered))
+            );
+        }
+        let first = CaseWritesCovered::First(1);
+        for flags in [
+            FlowFlags::BRANCH_LABEL,
+            FlowFlags::ASSIGNMENT,
+            FlowFlags::SUBMILLI_CASE_WRITES,
+            FlowFlags::BRANCH_LABEL | FlowFlags::SUBMILLI_CASE_WRITES,
+        ] {
+            assert_eq!(CaseWritesCovered::of_reset(&node(flags, first)), None);
+        }
+        let one = FlowNode {
+            flags: reset,
+            antecedents: vec![holder],
+            ..FlowNode::default()
+        };
+        assert_eq!(CaseWritesCovered::of_reset(&one), None);
+    }
 }

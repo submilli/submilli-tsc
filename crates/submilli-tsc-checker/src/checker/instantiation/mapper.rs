@@ -298,17 +298,25 @@ impl<'a> Checker<'a> {
             }
             // Go: checker/mapper.go:204 (*ArrayTypeMapper).Map
             TypeMapper::Array(d, _) => {
-                for (i, s) in d.sources.iter().enumerate() {
-                    if t == *s {
-                        return d.targets[i];
-                    }
-                }
-                t
+                let found = d.sources.iter().position(|s| t == *s);
+                let (scanned, mapped) = match found {
+                    Some(i) => (i, d.targets[i]),
+                    None => (d.sources.len(), t),
+                };
+                // SUBMILLI INTERVENTION (O-130): the sources compared,
+                // charged within a charged analysis (`charge_scanned_entries`).
+                self.charge_scanned_entries(scanned);
+                mapped
             }
             // Go: checker/mapper.go:233 (*ArrayToSingleTypeMapper).Map
             TypeMapper::ArrayToSingle(d) => {
-                if d.sources.contains(&t) {
-                    return d.target;
+                let (found, scanned) = (d.sources.contains(&t), d.sources.len());
+                let target = d.target;
+                // SUBMILLI INTERVENTION (O-130): the sources compared,
+                // charged within a charged analysis (`charge_scanned_entries`).
+                self.charge_scanned_entries(scanned);
+                if found {
+                    return target;
                 }
                 t
             }

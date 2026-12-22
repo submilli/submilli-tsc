@@ -115,6 +115,8 @@
 )]
 
 mod absorbed;
+mod case_writes;
+mod finished_loops;
 mod held_arrays;
 mod member_variance;
 mod overloads;
@@ -124,6 +126,9 @@ mod relations;
 mod shared_type_parameters;
 mod stability;
 
+pub(crate) use case_writes::CaseWrites;
+pub use finished_loops::FlowDependency;
+pub(crate) use finished_loops::{FinishedLoops, KeptLoop, LoopEntry, RunningWalk};
 pub(crate) use member_variance::ReadonlyHeld;
 pub(crate) use paths::PathRuns;
 pub use paths::{PathEnd, PathReads};

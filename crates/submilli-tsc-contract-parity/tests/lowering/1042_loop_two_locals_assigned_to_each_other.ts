@@ -1,8 +1,9 @@
 // result: tt
-// sites: 16, 17, 22
 // Way (a) with no assignment of a variable to itself: the `a` of `a === b`
 // is read as `false`.
-// Row `loop-incomplete-narrowing` of docs/divergences.md §7: the back end runs it otherwise.
+// In `submilli` mode each read has the type of a finished analysis (row
+// `loop-incomplete-narrowing`, O-130, PRF-026), so the script runs as
+// JavaScript.
 function f(): string {
   let a: string | boolean = false;
   let b: string | boolean = false;

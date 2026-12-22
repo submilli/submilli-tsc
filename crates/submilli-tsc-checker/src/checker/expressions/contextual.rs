@@ -27,6 +27,11 @@ impl<'a> Checker<'a> {
     // `parent.Kind` as fields. Here each read was a block lookup, so they
     // are read through the node's view (`NodeRef`): one lookup.
     pub fn get_contextual_type(&mut self, node: Node, context_flags: ContextFlags) -> TypeId {
+        // SUBMILLI INTERVENTION (O-130): the step is charged within a
+        // charged loop analysis (`charge_context_step`, row
+        // `loop-incomplete-narrowing`): the walk up to a contextual type
+        // asks again at each parent; Go: checker/checker.go:getContextualType
+        self.charge_context_step();
         let view = NodeRef::new(self.ast, node);
         if view
             .flags(self.ast)

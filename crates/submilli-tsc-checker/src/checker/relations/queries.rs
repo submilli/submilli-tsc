@@ -123,6 +123,11 @@ impl<'a> Checker<'a> {
         target: TypeId,
         kind: RelationKind,
     ) -> bool {
+        // SUBMILLI INTERVENTION (O-130): the query is charged within a
+        // charged loop analysis (`charge_light_step`, row
+        // `loop-incomplete-narrowing`), its fast paths too; Go:
+        // checker/relater.go:isTypeRelatedTo
+        self.charge_light_step();
         let mut source = source;
         let mut target = target;
         if self.is_fresh_literal_type(source) {

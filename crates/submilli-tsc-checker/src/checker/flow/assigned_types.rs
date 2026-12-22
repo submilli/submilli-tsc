@@ -258,6 +258,11 @@ impl<'a> Checker<'a> {
             .copied()
             .unwrap_or_default();
         if result.is_nil() {
+            // SUBMILLI INTERVENTION (O-130): the reduction computed is
+            // charged within a charged loop analysis (`charge_reduction_work`,
+            // row `loop-incomplete-narrowing`); Go:
+            // checker/flow.go:getAssignmentReducedType
+            self.charge_reduction_work(declared_type, assigned_type);
             result = self.get_assignment_reduced_type_worker(declared_type, assigned_type);
             self.assignment_reduced_types.insert(key, result);
         }

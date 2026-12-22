@@ -11,6 +11,11 @@ impl<'a> Checker<'a> {
     // parent and the parent's kind are read once and passed on. The tests
     // and their order are Go's.
     pub fn is_const_context(&mut self, node: Node) -> bool {
+        // SUBMILLI INTERVENTION (O-130): the step is charged within a
+        // charged loop analysis (`charge_context_step`, row
+        // `loop-incomplete-narrowing`): the walk up to a const context asks
+        // again at each parent; Go: checker/checker.go:isConstContext
+        self.charge_context_step();
         let view = NodeRef::new(self.ast, node);
         let parent = view.parent(self.ast);
         let parent_kind = parent.kind(self.ast);

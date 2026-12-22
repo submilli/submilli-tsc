@@ -21,17 +21,25 @@ impl<'a> Checker<'a> {
             return quick_type;
         }
         // If a type has been cached for the node, return it.
-        if let Some(&cached_type) = self.flow_type_cache.get(&node) {
-            if cached_type.is_some() {
+        // SUBMILLI INTERVENTION (O-130): a type cached from the union so
+        // far of a loop whose analysis has ended is asked again, and the
+        // check notes the analysis its type read (`holds_unfinished`,
+        // `unfinished_dependency`, row `loop-incomplete-narrowing`); Go:
+        // checker/checker.go:getTypeOfExpression
+        if let Some(&(cached_type, dependency)) = self.flow_type_cache.get(&node) {
+            if cached_type.is_some() && self.holds_unfinished(dependency) {
                 return cached_type;
             }
         }
         let start_invocation_count = self.flow_invocation_count;
+        let before = self.start_flow_question();
         let t = self.check_expression_ex(node, CheckMode::TYPE_ONLY);
+        let dependency = self.unfinished_dependency();
+        self.end_flow_question(before);
         // If control flow analysis was required to determine the type, it is worth caching.
         if self.flow_invocation_count != start_invocation_count {
             // PORT: Go lazily makes the nil map; the Rust map always exists.
-            self.flow_type_cache.insert(node, t);
+            self.flow_type_cache.insert(node, (t, dependency));
         }
         t
     }
@@ -310,7 +318,13 @@ impl<'a> Checker<'a> {
             // PORT: Go nil-assigns the stack and cache; `mem::take` leaves them empty.
             let save_flow_loop_stack = std::mem::take(&mut self.flow_loop_stack);
             let save_flow_type_cache = std::mem::take(&mut self.flow_type_cache);
+            // SUBMILLI INTERVENTION (O-130): the check from a known point
+            // reads no enclosing loop's union: its note is its own, and the
+            // enclosing one is given back as it was (row
+            // `loop-incomplete-narrowing`); Go: checker/checker.go:checkExpressionCachedEx
+            let save_flow_unfinished_note = self.start_flow_question();
             let t = self.check_expression_ex(node, check_mode);
+            self.restore_flow_question(save_flow_unfinished_note);
             self.type_node_links.get(node).resolved_type = t;
             self.flow_type_cache = save_flow_type_cache;
             self.flow_loop_stack = save_flow_loop_stack;
@@ -386,6 +400,10 @@ impl<'a> Checker<'a> {
         // mode and changes no type or diagnostic; Go:
         // checker.go:checkExpressionEx
         let facts = self.enter_expression(node);
+        // SUBMILLI INTERVENTION (O-130): the check is charged within a
+        // charged loop analysis (`charge_checked_expression`, row
+        // `loop-incomplete-narrowing`); Go: checker.go:checkExpressionEx
+        self.charge_checked_expression();
         EnteredExpression {
             save_current_node,
             facts,

@@ -83,6 +83,17 @@ flag_set!(FlowFlags, u32 {
     // (`Binder::note_write`, `submilli` mode only), whose node is the
     // written target; Go: ast/flow.go:FlowFlags
     SUBMILLI_WRITE = 0x2000;
+    // SUBMILLI INTERVENTION (O-187): the writes of a `switch`'s tests
+    // (`submilli` mode only, `Binder::bind_switch_statement`): alone, the
+    // holder of the identifiers a `switch`'s tests assign (its node the
+    // case block, its antecedent the holder of the `switch` whose test
+    // holds it, its antecedents those writes and the holders of the
+    // `switch`es in its tests), which no flow reaches; with `ASSIGNMENT`,
+    // a node past which a variable a test assigns has its declared type
+    // (its node the case block, its antecedents the holder and the count
+    // of the holder's entries it covers, `u64::MAX` for all); Go:
+    // ast/flow.go:FlowFlags
+    SUBMILLI_CASE_WRITES = 0x4000;
     LABEL = 0xc; // FlowFlagsLabel
     CONDITION = 0x60; // FlowFlagsCondition
 });

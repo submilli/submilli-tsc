@@ -28,6 +28,10 @@ impl<'a> Checker<'a> {
     // PERF (jsxname1): `name` is the property symbol's `Name`, so the
     // lookups compare name ids.
     pub fn get_type_of_property_in_types(&mut self, types: &[TypeId], name: &Name) -> TypeId {
+        // SUBMILLI INTERVENTION (O-130): the types searched, charged within
+        // a charged analysis (`charge_member_visits`); Go:
+        // getTypeOfPropertyInTypes.
+        self.charge_member_visits(types.len());
         let mut prop_types: Vec<TypeId> = Vec::new();
         for &t in types {
             let prop_type = self.get_type_of_property_in_type(t, name);

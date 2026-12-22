@@ -2,7 +2,8 @@
 // The silent `never` of row `loop-incomplete-narrowing`: `x! && g()`,
 // whose left operand the pin types `never` though it holds a number,
 // keeps both operands (D-665), so it runs as JavaScript; it was lowered
-// as its left operand, all the pin's type holds (D-228).
+// as its left operand, all the pin's type holds (D-228). Since PRF-026
+// `submilli` mode reads `x!` at the finished analysis's type (O-130).
 function g(): number {
   return 7;
 }

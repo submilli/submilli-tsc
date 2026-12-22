@@ -230,7 +230,7 @@ crates/submilli-tsc-checker/src/checker/flow/walk.rs	cast_sign_loss	-	4
 crates/submilli-tsc-checker/src/checker/flow/walk.rs	disallowed_macros	std::assert	2
 crates/submilli-tsc-checker/src/checker/flow/walk.rs	disallowed_methods	core::option::Option::expect	1
 crates/submilli-tsc-checker/src/checker/flow/walk.rs	expect_used	-	1
-crates/submilli-tsc-checker/src/checker/flow/walk.rs	indexing_slicing	-	12
+crates/submilli-tsc-checker/src/checker/flow/walk.rs	indexing_slicing	-	10
 crates/submilli-tsc-checker/src/checker/flow/walk.rs	string_slice	-	2
 crates/submilli-tsc-checker/src/checker/globals.rs	arithmetic_side_effects	-	1
 crates/submilli-tsc-checker/src/checker/globals.rs	cast_possible_truncation	-	4

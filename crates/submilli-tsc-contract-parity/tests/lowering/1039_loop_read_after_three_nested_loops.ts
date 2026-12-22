@@ -1,8 +1,9 @@
 // result: 2
-// sites: 21, 24
 // Way (c): the `x` after the loops is read as a `string`, though the
 // innermost loop assigned it a number.
-// Row `loop-incomplete-narrowing` of docs/divergences.md §7: the back end runs it otherwise.
+// In `submilli` mode each read has the type of a finished analysis (row
+// `loop-incomplete-narrowing`, O-130, PRF-026), so the script runs as
+// JavaScript.
 function f(): string {
   let x: string | number | null = "a";
   let y: string | number | null = 2;

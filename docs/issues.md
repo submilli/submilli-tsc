@@ -100,6 +100,17 @@ fixes an entry removes it in the same change. IDs are never reused.
   (4,096), measured at most 1,055 B a level in release and 2,048 B unoptimized, and
   its walks along chains are loops: the binder no longer recurses past the bound,
   and once it latches the limit the checker does not run.
+- PRF-026 (review round 3, performance): the flow walk's nested questions
+  have no bound either. One loop over a cycle of n variables with `if` joins
+  (`v{i} = v{i+1}; if (c) { i = i + 1; }`, `fd.py n j` of the review's
+  generators) asks each variable's walk from the next one's, so the stack
+  holds about n walks of the loop: at the base `1aab89a46` n = 830 passes
+  (about 955 MB of the 1 GiB stack) and 840 overflows; with PRF-026 in
+  `submilli` mode n = 800 passes and 810 overflows (release builds): a
+  step's frame grew from 640 to 704 bytes with its note of the loop
+  frames read (`get_type_at_flow_node_noted` inlined into its wrapper;
+  750 passed before), the loop label's from 320 to 528. The pin's 2,000
+  is a depth per walk, not of the walks nested in one another.
 - Owner: SAF-013 (the checker's own bound), choosing its limits from frame sizes
   measured at the documented stack.
 
@@ -1971,29 +1982,6 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Fix: ask only identifiers that can name a top-level function (not a
   member name), or memoize by node, keeping the pin's answers.
 
-## I-145 — A program of the loop cause reproduces with the runtime's declarations only
-
-- Owner: PRF-026 (D-953; was PRF-005), which builds O-130's fix (`loop-incomplete-narrowing`)
-  and confirms then that the fixed walk gives this program the finished
-  type; found by INT-027's differential fuzz (profile `recipe`).
-- The program: `crates/submilli-tsc-contract-parity/tests/causes/loop-incomplete-narrowing/assignment_between_a_read_and_the_loop.ts`.
-  Through `TscFrontEnd` (`submilli` mode, the runtime's declarations) the
-  `w` of `const v1 = w` is recorded as a `string` and `v1` is a `string`;
-  the same read walked again after the check is a `string | number`, and
-  the run stops with `cast failure` (JavaScript `"0,1,0,1,1|0,1,0,1,1"`).
-- The pin's result with `lib.es5.d.ts`: `v1` is a `string | number` (this
-  port in `pin` mode, its `.types` baseline through the compiler runner;
-  tsc 6.0.3 through its API; tsc 7.0.2 by a probe). tsc 6.0.3 over the two
-  rendered library files of the runtime's declarations also gives
-  `string | number`, with a setup unlike this compiler's (no packages, the
-  files as roots). A statement added inside the loop changes the order of
-  the walk's questions, so no probe in the program can show the record.
-- So the incomplete type depends on the order in which the declarations
-  make the checker ask its questions, as the row records for declaration
-  order; what is left open is that the pin over exactly these
-  declarations gives it too, which only a run of the pin with this
-  compiler's library setup would show.
-
 ## I-146 — The soak stage's resident-memory bound fails now and then on a loaded machine
 
 - **Fixed 2026-11-20 (D-318):** the bound is now measured from the
@@ -2184,25 +2172,6 @@ fixes an entry removes it in the same change. IDs are never reused.
   (SUB-2391's form, I-161), and is in the ledger under SUB-2391.
 - A `Uint8Array`'s method written (`u.toString = f`) gives the same
   module that does not load (INT-030's review, round 6).
-
-## I-156 — The `loop-incomplete-narrowing` detector misses a silent `never` read
-
-- Program (the default fuzz, seed 36, 10,000 scripts, found by INT-030's
-  rerun; no member or path of INT-030's in it): in `function f(…, c:
-  string | number)`, `let x: string | number = 3; let y: string | number
-  = "q"; let z: string | number = "q";` then a `while` loop whose body
-  holds `if (y) { if (z) { z = 3; } if (typeof x === "string") { acc =
-  acc.concat(String(x.length), ","); } }`. The pin reads the `x` of
-  `x.length` as its silent `never` (row `loop-incomplete-narrowing`) and
-  reports nothing; the lowering refuses the read (STC0025 "a member of a
-  value of type `never`"), as the row records.
-- The fuzz explains a refusal of `never` only where a detector fires, and
-  no detector fires on this script, so the run counts as `refused`: the
-  loop detector's recall misses this shape (a read in a branch of a test
-  no value passes, inside a loop, with no assignment of the variable in
-  the loop).
-- Owner: PRF-026 (D-953; was PRF-005) (it builds the loop rule and the detector's criterion
-  follows the rule); until then the gate's fuzz seed does not reach it.
 
 ## I-157 — Upstream note: a `Uint8Array` write past its length throws
 
@@ -5297,28 +5266,6 @@ INT-030.
   tree past the contract's measure). Owner: HRD-002 (budgets at their
   edge), which measures each height row against the contract's own
   measure.
-
-## I-303 — The `coalesce-condition-narrowing` detector misses a read in a closure
-
-- Found by INT-058's long fuzz (seed `0x4058`, 2026-11-23; the generator's
-  new label forms changed its stream, the cause is not a label's).
-  Program: `function f(b: number, c: number): string { if (b ?? b) {
-  return "x"; } const g = function (): string { return String(b || c);
-  }; return g(); }`, `main` returning `f(0, 2) + "," + f(0 / 0, 3)`.
-- TypeScript: accepted; JavaScript `"2,3"`. The pin narrows `b` where
-  `b ?? b` is false as `null` (row `coalesce-condition-narrowing`, O-128),
-  and keeps that narrowing in the closure created after it (a parameter
-  never assigned), so `b || c` is lowered from that narrowing; the back
-  end gives `"0,NaN"`: the row's cause.
-- The detector (`causes::narrowing::coalesce_condition_narrowing`) walks
-  the read's flow back to its function's start (`Scan::flow_before`),
-  which for a read in a closure is the closure's: the `??` before the
-  closure is not reached, so the fuzz counts the run unexplained. A read
-  after the `??` in the same function is found (the fuzz's script also
-  ran explained once its label was replaced by a `return`, because such a
-  read fired). A detector miss is minor (D-295).
-- Owner: PRF-026 (D-953; was PRF-005) (the row's rule, which removes the cause); until then a
-  long fuzz run may meet it.
 
 ## I-304 — A value of `String` beside a type parameter's value in `??` is refused
 
@@ -14144,21 +14091,6 @@ said:
   `narrowing.rs`).
 - Owner: INT-104 (the places of a circular pattern read).
 
-## I-765 — An assignment in a `case`'s test narrows nothing after the switch
-
-- Program (found by PRF-015's rust review, round 9, 2026-12-15; the pin's
-  own, `pin` and `submilli` modes): `function main(k: number): string {
-  let s: string | number = 1; switch (k) { case (s = "x", 5): break; }
-  const n: number = s; return n.toFixed(1); }`.
-- TypeScript: accepts it (`s` is `number` after the switch). JavaScript,
-  with `k = 3`: the test runs, `s` is `"x"`, and `n.toFixed` throws
-  `TypeError`.
-- Cause: `bindCaseOrDefaultClause` binds the test from `preSwitchCaseFlow`
-  and restores the flow it had, so the assignment's flow node is lost.
-- Row `case-test-assignment` (`Proposed`, rule 4); an evolving array
-  written there is held (row `no-evolving-any`, D-881 (11)).
-- Owner: PRF-026 (D-953; was PRF-005) (with the row's decision).
-
 ## I-766 — An empty array literal's `never[]` value aliased by a variable that then writes it
 
 - Program (found by PRF-015's rust review, round 10, 2026-12-15): `let a:
@@ -15921,7 +15853,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   past `delete o["a"]` reads the declared type (`let x: typeof o.a.v =
   null` type checks; the pin gives TS2322), as `contains_matching_reference`
   walks no qualified name.
-- Fix: with row `delete-element-narrowing` (PRF-026), judge a `delete`
+- Fix: with row `delete-element-narrowing` (PRF-029 if the operator
+  decides it, D-973), judge a `delete`
   of any prefix by `is_matching_reference` of each step, `!` skipped.
 - Owner: PRF-029 (D-968).
 
@@ -15944,3 +15877,131 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `implicit-calls` is approved, O-132 can end there by listing the
   initializer's calls as the range's.
 - Owner: PRF-029 (D-968), on the operator's decision of `implicit-calls`.
+
+## I-843 — No note names the cause of a read the flow rows of PRF-026 widen
+
+- Program (PRF-026): `function f(k: number): number { let s: string |
+  number = 1; switch (k) { case (s = "x", 5): break; } const n: number =
+  s; return n; }`: `submilli` mode reports TS2322 at `n` with the
+  declared type `string | number`, and no note names the `case` test's
+  assignment (row `case-test-assignment`, O-187) as the narrowing that
+  was not kept; nor does a read that a `??` condition no longer narrows
+  (O-128, `if (p ?? false) { } else { p.toFixed(); }`: TS18047) name the
+  `??`, nor one a finished loop analysis widens (O-130) the loop.
+- TypeScript: accepts both programs, with no diagnostic.
+- Ours: the pin's diagnostic for the wider type, with DIA-003's
+  possibly-null repairs where they apply, and no note of the row.
+- Fix: a `Note` naming the write of the `case` test (and its repair:
+  assign the variable before the `switch`), the `??` condition (repair:
+  an explicit comparison, `(p ?? false) !== false`, or a test of the
+  variable itself), or the loop, as O-127's and O-136's notes name a
+  call (`hints::narrowing`).
+- Owner: PRF-029.
+
+## I-844 — A jump out of a `try` block does not see its `finally`'s assignments
+
+- Program (PRF-026 review round 1, behavior): `function f(c1: boolean):
+  string { let z: string | number = 2; L: { try { if (c1) { break L; } }
+  finally { z = "a"; } z = 2; } const q: number = z; return typeof z; }`.
+- TypeScript: accepts it, `z` a `number` at `q`; JavaScript: `f(true)`
+  is `"string"` (the `finally` runs on the way out of the block).
+- Ours (pin, base and `submilli` mode): as TypeScript. The pin's binder
+  (`bindTryStatement`, `binder/binder.go`) routes a `return` and an
+  exception through the `finally` (its `finallyLabel`), but a `break` or
+  `continue` gives its target the flow at the jump.
+- Recorded as the `Proposed` row `finally-jump-narrowing`
+  (`docs/divergences.md` §7, rule 4); TypeScript's behavior until the
+  operator decides.
+- Owner: PRF-029, on the operator's decision.
+
+## I-845 — The pin's flow walk is exponential in some nestings of loops
+
+- Programs (PRF-026 review round 1, rust; release builds of the base
+  `1aab89a46`, which is the pin's walk in `submilli` mode):
+  - `l{i}: while (c()) { try { <inner> } finally { for (;c();) { x = x;
+    if (c()) break l{i}; } } }` nested N deep: N = 10 0.38 s, N = 12
+    32 s, about ten times per level;
+  - the same with no `try` (`l{i}: while (c()) { <inner> for (;c();) {
+    x = x; if (c()) break l{i}; } }`): N = 10 0.34 s, N = 11 6.1 s;
+  - the `finally` form with no inner loop: N = 10 35 s;
+  - `do { <inner> y = z; z = x; } while (c());` nested 24 deep with
+    `x = y;` innermost: 17 s.
+- TypeScript: accepts each; the pin's walk asks each loop again from
+  each path (its first antecedent incomplete, so nothing is cached).
+- Ours: PRF-026's kept loop types make the first three fast in
+  `submilli` mode (N = 12: 0.02 s; N = 16 of the `finally` form 0.2 s,
+  N = 18 past 100 s); the `do` form ends in `Counter::FlowLoopWork`
+  (D-974) after the pin's 17 s, since past the limit the walk is the
+  pin's.
+- Widened (PRF-026 review round 10, performance): the pin's own cost of
+  a rotation whose assignments pass an array literal of E elements, every
+  other one a rotated variable (`h(y, [1, y, 1, y, …])`), grows steeply
+  in E (3 levels: 0.13, 1.23 and 15.7 s at E = 20, 40 and 80; past 120 s
+  at E = 400). With PRF-026 it meets `Counter::FlowLoopWork` and the walk
+  is the pin's from there, which, from the state the charged analyses
+  left, may cost more than the base: 8 levels and E = 90 take 50 s
+  (`STC0002`) against the base's 28 s, E = 80 19 s against 18 s (the
+  steps past the latch pay no account since D-983; the time is the
+  pin's checks, sampled).
+- Fix: a work budget on the flow walk (a `Limit` where the pin would
+  spend without bound), with HRD-002's adversarial closure.
+- Owner: HRD-002.
+
+## I-846 — A long `||` chain of `??` conditions with element reads is cubic
+
+- Program (PRF-026 review round 1, rust): `declare const p: (boolean |
+  null)[]; let x: string | number = 1; if ((p[0] ?? typeof x ===
+  "string") || (p[1] ?? typeof x === "string") || …) { x; }` with n
+  operands.
+- TypeScript: accepts it.
+- Ours: about cubic in n in both modes: 1,000 operands take 22 s at the
+  base and 2.5 s with PRF-026 (row `coalesce-condition-narrowing` walks
+  no `??` condition's branches); 3,000 take more than 60 s in both.
+- Widened (PRF-026 review round 3, rust): long `||` chains are cubic in
+  the pin itself, with no `??` and no element read. `if (!(a{i % 50} ||
+  b) || …)` with 1,000 operands takes 26.4 s at the base and 30.0 s with
+  PRF-026 (both end in TS2563); `!(a{i % 50} ?? b)` takes 24.5 s at the
+  base with 1,000 operands and 106 s with 3,000, and 2.8 s and 88 s with
+  PRF-026 (no diagnostic).
+- Widened (PRF-026 review round 7, rust): in a loop, `declare const a:
+  (number | undefined)[]; export function f() { let x: number |
+  undefined; while (a[0]) { if ((a[0] ?? x) || (a[1] ?? x) || …) { … } }
+  }` takes 1.4 s at the base and 0.2 s with PRF-026 at 400 operands, 9.2
+  s and 0.7 s at 800, 23.9 s (TS2563) and 5.8 s (no diagnostic) at
+  1,600, and more than 60 s in both at 3,000: the cube is the pin's, and
+  the row only lowers its constant.
+- Diagnostics: where the pin's walk of such a chain ends in TS2563 (the
+  function too large for control flow analysis), `submilli` mode, whose
+  `??` conditions are bound as values (row `coalesce-condition-narrowing`,
+  O-128), may give none: 1,600 operands above, and `if ((p ?? false) ||
+  (p ?? false) || …)` with 4,500 operands (TS2563 at the base, none with
+  PRF-026, both in 0.9 s). Recorded on the row.
+- Fix: with HRD-002's work budgets (the walk over the chain's element
+  references and operands).
+- Owner: HRD-002.
+
+## I-847 — A loop inside a `finally` is typed from the `try`'s normal completion only
+
+- Program (PRF-026 review round 2, behavior):
+  `function f(c: boolean): string { let y: number | boolean = true; let
+  acc = ""; let i = 0; while (i < 2) { i = i + 1; try { if (c) { throw
+  new Error("e"); } y = 1; } finally { let k = 0; while (k < 1) { k = k
+  + 1; const n: number = y; acc = acc.concat(n.toFixed(1)); } } } return
+  acc; }`.
+- TypeScript (tsc 6.0.3, the pin, the base and `submilli` mode alike):
+  accepts it, `y` a `number` at `n`; JavaScript: `f(true)` throws
+  `TypeError: n.toFixed is not a function` (`y` is `true` there).
+- Cause: the walk types the `finally` block once from the `try`'s normal
+  completion (a reduce label, `FlowState::reduce_labels`, Go
+  `flow.go:181-183`), and caches the inner loop's type
+  (`flow_loop_cache`) by a key that ignores the reduce label; the cached
+  type is then read for every path into the `finally`. Not
+  `finally-jump-narrowing` (I-844): no jump.
+- Recorded as the `Proposed` row `finally-loop-narrowing`
+  (`docs/divergences.md` §7, rule 4); TypeScript's behavior until the
+  operator decides. 8 of 2,000 of the review's fuzzed `try`/`finally`
+  programs were unsound at run time in the base and the candidate alike;
+  the one minimized is this shape, the others unclassified (some may be
+  I-844's).
+- Owner: PRF-029, on the operator's decision.
+

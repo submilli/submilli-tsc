@@ -13,15 +13,18 @@
 //! that one read. No `NarrowRegion` is built: a region would state where
 //! a narrowing holds, which is the flow walk's to say, read by read.
 //!
-//! The read has the type TypeScript gives it, whatever narrowed it. Where
-//! TypeScript's narrowing does not hold at run time (a call between the
-//! check and the read assigns the variable; the false branch of a `??`
-//! condition), the tree still says what the checker says, and the back
-//! end, which trusts the tree's types, may run the program unlike
-//! JavaScript: the `Proposed` rows of `docs/divergences.md` §7
-//! (`narrowing-across-calls`, `coalesce-condition-narrowing` and the
-//! others), for the operator, who decides what such programs become. The
-//! lowering has no rule of its own about them.
+//! The read has the type the checker gives it, whatever narrowed it. Where
+//! TypeScript's narrowing does not hold at run time, the rows of
+//! `docs/divergences.md` §7 decide what the checker gives in `submilli`
+//! mode: a variable another function assigns holds no narrowing
+//! (`narrowing-across-calls`, O-127, PRF-005), a `??` in a condition
+//! narrows nothing (`coalesce-condition-narrowing`, O-128, PRF-026) and a
+//! read in or after a loop has the type of a finished analysis
+//! (`loop-incomplete-narrowing`, O-130, PRF-026), each in the checker's
+//! flow walk. Where a row is still `Proposed`, the read has the pin's
+//! type, and the back end, which trusts the tree's types, may run the
+//! program unlike JavaScript until the operator decides. The lowering has
+//! no rule of its own about them: the tree says what the checker says.
 //!
 //! A read of a property or an element that the flow walk narrowed
 //! (INT-030) is the same `Narrowed`, around the plain read at the type the

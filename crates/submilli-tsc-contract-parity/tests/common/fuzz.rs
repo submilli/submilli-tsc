@@ -46,9 +46,8 @@ pub enum Verdict {
     /// Our front end refuses it though TypeScript reports no error: the
     /// lowering's STC0025 where the generator left the subset the lowering
     /// takes, which it must not. (The refusal of a member or a call of a
-    /// read of type `never` is an outcome of a cause where a detector
-    /// fires, as `loop-incomplete-narrowing` records: such a script is
-    /// explained.)
+    /// read of type `never` was an outcome of `loop-incomplete-narrowing`,
+    /// whose reads since PRF-026 have a finished analysis's type.)
     Refused(String),
     /// Our front end or the detectors failed on it: an internal failure
     /// or a limit (the audit of the typed facts too); or node could not

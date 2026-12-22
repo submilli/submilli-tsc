@@ -20,6 +20,9 @@ impl<'a> Checker<'a> {
         f: &mut dyn FnMut(&mut Checker, TypeId) -> TypeId,
     ) -> Vec<TypeId> {
         let count = self.ty(t).types().len();
+        // SUBMILLI INTERVENTION (O-130): the members mapped, charged within
+        // a charged analysis (`charge_member_tests`); Go: mapTypeWithAlias.
+        self.charge_member_tests(count);
         let mut mapped = Vec::with_capacity(count);
         for i in 0..count {
             let u = self.type_at(t, i);

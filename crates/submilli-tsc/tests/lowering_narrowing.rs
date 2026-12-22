@@ -506,13 +506,15 @@ fn a_value_of_an_object_type_a_primitive_is_assignable_to_may_be_falsy() {
 }
 
 #[test]
-fn a_read_in_a_loop_has_the_type_the_pin_took_from_an_unfinished_analysis() {
-    // Row `loop-incomplete-narrowing`, `Proposed`: the pin's flow walk
-    // gives a read in a loop a type of an analysis it had not finished,
-    // and the read has that type.
+fn a_read_in_a_loop_has_the_type_of_a_finished_analysis() {
+    // Row `loop-incomplete-narrowing` (O-130, built by PRF-026): the pin's
+    // flow walk gives a read in a loop a type of an analysis it had not
+    // finished, and `submilli` mode gives the read the type of the
+    // finished analysis.
     // A loop's result cached while an enclosing analysis is in progress:
     // the pin reads `b` in the inner loop as a `string`, though the outer
-    // loop's second turn assigned it `true`.
+    // loop's second turn assigned it `true`; the finished analysis reads
+    // both.
     let source = "function f(p: number): string {\n  let acc = \"\";\n  let b: boolean | string = \"q\";\n  let k1 = 0;\n  while (k1 < 2) {\n    k1 = k1 + 1;\n    b = b;\n    let k3 = 0;\n    while (k3 < 1) {\n      k3 = k3 + 1;\n      acc = acc.concat(String(b), \",\");\n    }\n    if (p > 0) {\n      b = true;\n    }\n  }\n  return acc;\n}\n";
     let typed_ast = lowered(source);
     let read_at = |typed_ast: &TypedAst, span: Span| {
@@ -523,33 +525,34 @@ fn a_read_in_a_loop_has_the_type_the_pin_took_from_an_unfinished_analysis() {
     };
     assert_eq!(
         read_at(&typed_ast, last_span(source, "b), \",\"").with_len(1)),
-        Some(Type::String)
+        Some(Type::Union(vec![Type::String, Type::BooleanLiteral(true)]))
     );
-    // The same with no assignment of a variable to itself: `a` is read as
-    // `false` where it is compared with `b`, though `b = "t"` reaches it
-    // through `a = b`.
+    // The same with no assignment of a variable to itself: the pin reads
+    // `a` as `false` where it is compared with `b`, though `b = "t"`
+    // reaches it through `a = b`; the finished analysis reads both.
     let source = "function f(): string {\n  let a: string | boolean = false;\n  let b: string | boolean = false;\n  let k1 = 0;\n  while (k1 < 2) {\n    k1 = k1 + 1;\n    a = b;\n    let k2 = 0;\n    while (k2 < 2) {\n      k2 = k2 + 1;\n      if (a === b) {\n        b = a;\n        b = \"t\";\n      }\n    }\n  }\n  return String(a).concat(String(b));\n}\n";
     let typed_ast = lowered(source);
     assert_eq!(
         read_at(&typed_ast, last_span(source, "a === b").with_len(1)),
-        Some(Type::BooleanLiteral(false))
+        Some(Type::Union(vec![Type::String, Type::BooleanLiteral(false)]))
     );
     // A type the walk marked incomplete, handed back as the read's own:
-    // the `x` of `x!` is read as a `string`, though the loop's second turn
-    // holds `5`.
+    // the pin reads the `x` of `x!` as a `string`, though the loop's
+    // second turn holds `5`; the finished analysis reads both.
     let source = "function f(c: boolean): string {\n  let x: string | number | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    acc = acc.concat(String(x!), \",\");\n    if (c) {\n      x = 5;\n    }\n  }\n  return acc;\n}\n";
     let typed_ast = lowered(source);
     assert_eq!(
         read_at(&typed_ast, last_span(source, "x!)").with_len(1)),
-        Some(Type::String)
+        Some(Type::Union(vec![Type::Number, Type::String]))
     );
-    // A read after the loops: `x` is read as a `string`, though the
-    // innermost loop assigned it `y`, a number.
+    // A read after the loops: the pin reads `x` as a `string`, though the
+    // innermost loop assigned it `y`, a number; the finished analysis
+    // reads both.
     let source = "function f(): string {\n  let x: string | number | null = \"a\";\n  let y: string | number | null = 2;\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    let k1 = 0;\n    while (k1 < 2) {\n      k1 = k1 + 1;\n      let k2 = 0;\n      while (k2 < 3) {\n        k2 = k2 + 1;\n        x = y;\n      }\n    }\n    if (typeof x === \"string\") {\n      i = i + 0;\n    }\n  }\n  return String(x);\n}\n";
     let typed_ast = lowered(source);
     assert_eq!(
         read_at(&typed_ast, last_span(source, "x);").with_len(1)),
-        Some(Type::String)
+        Some(Type::Union(vec![Type::Number, Type::String]))
     );
 }
 
@@ -557,9 +560,13 @@ fn a_read_in_a_loop_has_the_type_the_pin_took_from_an_unfinished_analysis() {
 fn an_operator_and_its_operands_have_the_types_of_one_check() {
     // The pin checks the right operand of a condition's `&&` a second time
     // (`checkTestingKnownTruthyType`), and where its flow walk gave the
-    // first check an unfinished loop's `never` for `x`, the second types
-    // `!x` otherwise: the `&&` was typed with the first, and so is its
-    // operand in the tree.
+    // first check an unfinished loop's silent `never` for `x`, typing `!x`
+    // `never`, the second types `!x` otherwise: the `&&` was typed with the
+    // first, and so is its operand in the tree (D-230). In `submilli` mode
+    // both checks read the finished analysis's `never` (the test rules out
+    // both values of `x`, O-130, PRF-026), and agree: `!x` is a `boolean`,
+    // and the `&&` of a left operand that may be falsy has both operands'
+    // types (row `and-falsy-operand`).
     let source = "function f(x: \"a\" | \"b\", u: unknown): string {\n  let acc = \"\";\n  if (x !== \"a\" && x !== \"b\") {\n    let p: boolean | string = true;\n    let i = 0;\n    while (i < 1) {\n      i = i + 1;\n      if (typeof u === \"number\") {\n        acc = acc.concat(\"n\");\n      }\n      p = \"\";\n      acc = acc.concat(String(p && !x ? u : \"s\"), \",\");\n    }\n  }\n  return acc.concat(\"R\");\n}\n";
     let typed_ast = lowered(source);
     let (and, rhs) = only(&typed_ast, |expr| match expr.kind {
@@ -570,8 +577,11 @@ fn an_operator_and_its_operands_have_the_types_of_one_check() {
         } if expr.span == last_span(source, "p && !x") => Some((expr, rhs)),
         _ => None,
     });
-    assert_eq!(and.ty, Type::StringLiteral(String::new()));
-    assert_eq!(typed_ast.try_expr(rhs).unwrap().ty, Type::Never);
+    assert_eq!(
+        and.ty,
+        Type::Union(vec![Type::StringLiteral(String::new()), Type::Boolean])
+    );
+    assert_eq!(typed_ast.try_expr(rhs).unwrap().ty, Type::Boolean);
 }
 
 #[test]
@@ -601,35 +611,40 @@ fn the_flow_walks_reading_of_an_assignments_right_side_replaces_no_record() {
 fn the_contextual_type_read_from_a_left_operand_replaces_no_record() {
     // The right operand of `||` reads its contextual type from the left
     // one (`getContextualTypeForBinaryOperand`), after the `||` was typed
-    // from the left operand's first check, which gave the unfinished
-    // `never` of the loop: the `||` is of the type of that check, `never`,
-    // in the tree too, both of its operands kept (a left operand of
-    // `never` may hold any value, here a number, D-665).
+    // from the left operand's first check: the `||` is of the type of that
+    // check in the tree too. The pin's first check gave the unfinished
+    // silent `never` of the loop, and the tree's `||` was of `never`; in
+    // `submilli` mode every check reads the finished analysis's `number`
+    // (the `5` a later turn assigns, O-130, PRF-026), and they agree.
     let source = "function id<T>(v: T): T {\n  return v;\n}\nfunction f(c: boolean): string {\n  let x: string | number | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    if (typeof x === \"number\") {\n      const v = x! || id(7);\n      acc = acc.concat(String(v));\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return acc;\n}\n";
     let typed_ast = lowered(source);
     let or = only(&typed_ast, |expr| {
         matches!(expr.kind, TypedExprKind::Binary { op: BinOp::Or, .. }).then_some(expr)
     });
-    assert_eq!(or.ty, Type::Never);
+    assert_eq!(or.ty, Type::Number);
     let asserted = only(&typed_ast, |expr| {
         matches!(expr.kind, TypedExprKind::NonNullAssert { .. }).then_some(expr)
     });
-    assert_eq!(asserted.ty, Type::Never);
+    assert_eq!(asserted.ty, Type::Number);
 }
 
 #[test]
 fn the_second_check_of_a_returned_conditionals_branches_replaces_no_record() {
     // Each branch of a returned conditional is checked again
     // (`checkReturnExpression`): the conditional was typed from the first
-    // check of `x!`, and so is `x!` in the tree.
+    // check of `x!`, and so is `x!` in the tree. The pin's first check read
+    // the unfinished silent `never`, and the conditional was a `"z"`; in
+    // `submilli` mode both checks read the finished analysis's `number`
+    // (the `5` a later turn assigns, O-130, PRF-026), and agree.
     let source = "function f(c: boolean): number | string {\n  let x: string | number | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    if (typeof x === \"number\") {\n      return c ? x! : \"z\";\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return acc;\n}\n";
     let typed_ast = lowered(source);
     let (conditional, then_) = only(&typed_ast, |expr| match expr.kind {
         TypedExprKind::Ternary { then_, .. } => Some((expr, then_)),
         _ => None,
     });
-    assert_eq!(conditional.ty, Type::StringLiteral("z".to_string()));
-    assert_eq!(typed_ast.try_expr(then_).unwrap().ty, Type::Never);
+    let number_or_z = Type::Union(vec![Type::Number, Type::StringLiteral("z".to_string())]);
+    assert_eq!(conditional.ty, number_or_z);
+    assert_eq!(typed_ast.try_expr(then_).unwrap().ty, Type::Number);
     // The other branch.
     let source = source.replace("c ? x! : \"z\"", "c ? \"z\" : x!");
     let typed_ast = lowered(&source);
@@ -637,8 +652,8 @@ fn the_second_check_of_a_returned_conditionals_branches_replaces_no_record() {
         TypedExprKind::Ternary { else_, .. } => Some((expr, else_)),
         _ => None,
     });
-    assert_eq!(conditional.ty, Type::StringLiteral("z".to_string()));
-    assert_eq!(typed_ast.try_expr(else_).unwrap().ty, Type::Never);
+    assert_eq!(conditional.ty, number_or_z);
+    assert_eq!(typed_ast.try_expr(else_).unwrap().ty, Type::Number);
     // A question inside a question: the branch holds an `||` whose right
     // operand reads its contextual type, and the `&&` after it is still
     // of the statement's check, a `number` alone (`number`, not the pin's
@@ -662,49 +677,48 @@ fn the_second_check_of_a_returned_conditionals_branches_replaces_no_record() {
 fn the_flow_walks_check_of_a_calls_callee_replaces_no_record() {
     // A call that is a condition is asked for its effects by the flow walk
     // of a later read of its receiver (`getEffectsSignature`), which checks
-    // the callee again. The receiver is of the unfinished `never` to the
-    // statement's check, which typed the call, and a member of a value of
-    // `never` is none; with the walk's records the receiver was a `string`
-    // under a call of `never`, a tree of two checks. The refusal is the
-    // same with and without the later read.
+    // the callee again. To the pin's statement check, which typed the call,
+    // the receiver is of the unfinished silent `never`, and a member of a
+    // value of `never` is none: the lowering refused it (STC0025), and with
+    // the walk's records the receiver was a `string` under a call of
+    // `never`, a tree of two checks. In `submilli` mode both checks read
+    // the finished analysis's `string` (the `"ab"` a later turn assigns,
+    // O-130, PRF-026), and agree: the program lowers, with and without the
+    // later read.
     let frame = |branch: &str| {
         format!(
             "function f(c: boolean): string {{\n  let x: string | number | null = 5;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof x === \"number\") {{\n      acc = acc.concat(\"n\");\n    }}\n    if (typeof x === \"string\") {{\n      if (x!.trim()) {{\n        {branch}\n      }}\n    }}\n    if (c) {{\n      x = \"ab\";\n    }}\n  }}\n  return acc;\n}}\n"
         )
     };
-    let refusal = vec![not_lowered_message("a member of a value of type `never`")];
-    assert_eq!(messages(&frame("acc = acc.concat(\"t\");")), refusal);
-    assert_eq!(messages(&frame("acc = acc.concat(String(x));")), refusal);
-    // The refusal says what the checker read.
-    let source = frame("acc = acc.concat(\"t\");");
-    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-    assert_eq!(
-        diagnostics[0].notes[0].1,
-        "the type checker reads `x!` as `never` here, so to TypeScript no value reaches this place. If none does, this code never runs: remove it. If one does, TypeScript's flow analysis lost it (it can, for a variable that a loop assigns): copy the variable into a `const` inside the loop and use the `const`, and give the function a return type if it has none"
-    );
-    // The repair the note names: the copy is read as a `string`.
+    lowered(&frame("acc = acc.concat(\"t\");"));
+    lowered(&frame("acc = acc.concat(String(x));"));
+    // The copy into a `const` that the pin's refusal named as its repair
+    // is read as a `string` too.
     lowered(
         &frame("acc = acc.concat(\"t\");")
             .replace("if (x!.trim()) {", "const y = x;\n      if (y.trim()) {"),
     );
-    // A read of a member is the same refusal, and so is a call of a
-    // variable read as `never`.
+    // A read of a member lowers too.
     let read = frame("acc = acc.concat(\"t\");").replace("x!.trim()", "x!.length");
-    assert_eq!(messages(&read), refusal);
+    lowered(&read);
+    // A call of a variable no value reaches, which the test before the
+    // loop rules out (`fn` is always truthy): the pin reads it as the
+    // silent `never` and reports nothing only because the loop lies
+    // between the test and the call, and the lowering refused the call
+    // (STC0025, "a call of a value of type `never`"). The finished
+    // analysis reads the `never` too, and the call of it is TS2349, as
+    // TypeScript reports it without the loop (O-130, D-234).
     let source = "function f(fn: () => number, x: string | number | null): string {\n  let acc = \"\";\n  if (fn) {\n    acc = acc.concat(String(fn()), \",\");\n    return acc;\n  }\n  let i = 0;\n  while (i < 3 && typeof x === \"string\") {\n    i = i + 1;\n  }\n  acc = acc.concat(String(fn()), \",\");\n  return acc;\n}\n";
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(diagnostics[0].message, "This expression is not callable.");
     assert_eq!(
-        diagnostics[0].message,
-        not_lowered_message("a call of a value of type `never`")
+        diagnostics[0].help,
+        ["Type 'never' has no call signatures."]
     );
-    assert_eq!(
-        diagnostics[0].notes[0].1,
-        "the type checker reads `fn` as `never` here, so to TypeScript no value reaches this place. If none does, this code never runs: remove it. If one does, TypeScript's flow analysis lost it (it can, for a variable that a loop assigns): copy the variable into a `const` inside the loop and use the `const`, and give the function a return type if it has none"
-    );
-    // No value reaches that call (`fn` is always truthy), and no copy
-    // made after the test that rules every value out is anything but
-    // `never`: the repair there is the note's first, to remove the code
-    // that never runs.
+    assert_eq!(diagnostics[0].span, last_span(source, "fn()").with_len(2));
+    // No copy made after the test that rules every value out is anything
+    // but `never`: the repair is to remove the code that never runs.
     lowered(&source.replace(
         "  acc = acc.concat(String(fn()), \",\");\n  return acc;\n}\n",
         "  return acc;\n}\n",
@@ -712,13 +726,14 @@ fn the_flow_walks_check_of_a_calls_callee_replaces_no_record() {
     // What the lowering asks the checker after the check changes no
     // record: for a statement of the top level it looks up the symbol at
     // each name of the functions the statement runs, which checks a
-    // property access's receiver again. The call is the same refusal, and
-    // not one of a receiver read as a `string`.
+    // property access's receiver again. The pin's call was the same
+    // refusal, and not one of a receiver read as a `string`; in `submilli`
+    // mode the call lowers, its receiver a `string` to every check.
     let source = format!(
         "{}const out = f(true).concat(\"|\", f(false));\n",
         frame("acc = acc.concat(\"t\");").replace("x!.trim()", "x!.startsWith(\"a\")")
     );
-    assert_eq!(messages(&source), refusal);
+    lowered(&source);
 }
 
 /// The types of the `||` nodes and the `x!` nodes of the tree of `source`.
@@ -743,11 +758,11 @@ fn a_check_first_reached_by_a_question_is_its_statements_own() {
     // that check is first reached it is the statement's own, and no
     // question inside it or after it replaces its records. The pin types
     // `x! || id(7)` as `never` here, from a left operand of the unfinished
-    // `never`, and the question the right operand asks of the left one
-    // changes nothing. (A left operand of `never` may hold any value, here
-    // a number: both operands are kept, as JavaScript evaluates them,
-    // D-665.)
-    let one = [("x!", Type::Never), ("||", Type::Never)];
+    // silent `never`, where the question the right operand asks of the
+    // left one reads it otherwise. In `submilli` mode every check reads the
+    // finished analysis's `number` (the `5` a later turn assigns, O-130,
+    // PRF-026), and they agree.
+    let one = [("x!", Type::Number), ("||", Type::Number)];
     // First reached by a caller's check, which infers the return type of
     // a function declared after it and walks its flow.
     let h = "function h(c: boolean) {\n  let x: string | number | null = \"a\";\n  let w: string | number = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"string\") {\n      acc = acc.concat(\"s\");\n    }\n    if (typeof x === \"number\") {\n      const v = x! || id(7);\n      w = v;\n      return acc.concat(String(w));\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return acc;\n}\n";
@@ -768,22 +783,29 @@ fn a_check_first_reached_by_a_question_is_its_statements_own() {
     );
     assert_eq!(or_and_non_null(&source), one);
     // First reached by the always-truthy test of `if (trim)`, which looks
-    // at the uses of `trim` in the body and so at `v.trim()`.
+    // at the uses of `trim` in the body and so at `v.trim()`. (Here the
+    // finished analysis reads the `" ab "` a later turn assigns, a
+    // `string`.)
     let source = format!(
         "{ID}function f(c: boolean, trim: () => number): string {{\n  let x: string | number | null = 5;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof x === \"number\") {{\n      acc = acc.concat(\"n\");\n    }}\n    if (typeof x === \"string\") {{\n      if (trim) {{\n        const v = (x! || id(\"q\")) === \"z\" ? \"a\" : \"b\";\n        acc = acc.concat(v.trim(), String(trim()));\n      }}\n    }}\n    if (c) {{\n      x = \" ab \";\n    }}\n  }}\n  return acc;\n}}\n"
     );
-    assert_eq!(or_and_non_null(&source), one);
+    assert_eq!(
+        or_and_non_null(&source),
+        [("x!", Type::String), ("||", Type::String)]
+    );
     // A later question: the flow walk of a read after the declaration
     // asks the call in the returned conditional for its effects and
-    // checks its callee again. The receiver stays the `never` the kept
-    // check read, and a member of it is none. (Declared before its
-    // caller, the function is checked from another state of the pin's
-    // flow analysis, which reads a `string` there: row
-    // `loop-incomplete-narrowing`.)
+    // checks its callee again. In the pin the receiver stays the unfinished
+    // silent `never` the kept check read, and a member of it is none: the
+    // lowering refused it (STC0025), and declared before its caller the
+    // function is checked from another state of the pin's flow analysis,
+    // which reads a `string` there (row `loop-incomplete-narrowing`). In
+    // `submilli` mode every check, in either order, reads the finished
+    // analysis's `string` (the `"ab"` a later turn assigns, O-130,
+    // PRF-026), and the program lowers.
     let f = "function f(c: boolean) {\n  let x: string | number | null = 5;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x === \"number\") {\n      acc = acc.concat(\"n\");\n    }\n    if (typeof x === \"string\") {\n      return x.trim() ? acc.concat(String(x)) : \"e\";\n    }\n    if (c) {\n      x = \"ab\";\n    }\n  }\n  return acc;\n}\n";
     let main = "function main(): string {\n  let r: string | number = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 2) {\n    i = i + 1;\n    if (typeof r === \"string\") {\n      acc = acc.concat(r);\n    }\n    r = f(i > 1);\n  }\n  return acc;\n}\n";
-    let refusal = vec![not_lowered_message("a member of a value of type `never`")];
-    assert_eq!(messages(&format!("{main}{f}")), refusal);
+    lowered(&format!("{main}{f}"));
     lowered(&format!("{f}{main}"));
 }
 
@@ -792,32 +814,34 @@ fn a_returned_expression_is_of_the_check_its_functions_type_came_from() {
     // A function with no return type, inferred by its caller: inference
     // keeps the check of the returned expression inside its parentheses,
     // and the function's type is that check's. The `return` then checks
-    // the parenthesized expression again, whole, with the loop's finished
-    // types: the expression in the tree stays the one the function's type
-    // came from, as it is with no parentheses.
+    // the parenthesized expression again, whole: the expression in the
+    // tree stays the one the function's type came from, as it is with no
+    // parentheses. In the pin inference's check read the unfinished
+    // silent `never` and the `return`'s the loop's finished types, and the
+    // tree was of `never`; in `submilli` mode both read the finished
+    // analysis's `number` (the `5` a later turn assigns, O-130, PRF-026),
+    // and agree.
     let program = |returned: &str| {
         format!(
             "{ID}function main(): string {{\n  let t: number | string = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 2) {{\n    i = i + 1;\n    if (typeof t === \"string\") {{\n      acc = acc.concat(\"T\");\n    }}\n    t = h(i === 1);\n    acc = acc.concat(String(t), \"|\");\n  }}\n  return acc;\n}}\nfunction h(c: boolean) {{\n  let x: string | number | null = \"a\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof x === \"string\") {{\n      acc = acc.concat(\"s\");\n    }}\n    if (typeof x === \"number\") {{\n      return {returned};\n    }}\n    if (c) {{\n      x = 5;\n    }}\n  }}\n  return acc;\n}}\n"
         )
     };
-    let one = [("x!", Type::Never), ("||", Type::Never)];
+    let one = [("x!", Type::Number), ("||", Type::Number)];
     assert_eq!(or_and_non_null(&program("x! || id(7)")), one);
     assert_eq!(or_and_non_null(&program("(x! || id(7))")), one);
     assert_eq!(or_and_non_null(&program("((x! || id(7)))")), one);
     // With the function declared before its caller the `return` is
     // checked first, and inference checks the expression inside the
-    // parentheses afterwards, with the loop's finished types: the
-    // function's type (`number | string`) is of that later check, and so
-    // is the expression in the tree.
+    // parentheses afterwards: the function's type (`number | string`) is
+    // of that later check, and so is the expression in the tree. (In the
+    // pin both checks read the loop's finished types in this order, and
+    // the tree is the one of the other order in `submilli` mode.)
     let source = program("(x! || id(7))");
     let (main, h) = source
         .split_once("function h(")
         .map(|(before, h)| (before.trim_start_matches(ID), format!("function h({h}")))
         .unwrap();
-    assert_eq!(
-        or_and_non_null(&format!("{ID}{h}{main}")),
-        [("x!", Type::Number), ("||", Type::Number)]
-    );
+    assert_eq!(or_and_non_null(&format!("{ID}{h}{main}")), one);
 }
 
 /// The tree of each of `functions` when they are declared in `order`:
@@ -906,14 +930,16 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
     // caller, and by their `return`s afterwards. The tree of each
     // function is one, in every order of the declarations: a record that
     // depended on which check came first would show as another type at a
-    // node (D-230). (Where TypeScript's own types depend on the order, a
+    // node (D-230). (Where the pin's own types depend on the order, a
     // function inferred while a loop of its caller is analysed, row
-    // `loop-incomplete-narrowing`, the trees differ as the types do:
+    // `loop-incomplete-narrowing`, its trees differ as the types do; in
+    // `submilli` mode such a read has the finished analysis's type in
+    // every order (O-130, PRF-026):
     // `a_returned_expression_is_of_the_check_its_functions_type_came_from`.
     // None of these programs is one, though the last two have such
     // loops.) What this test holds is the order of declarations, not the
-    // table's rule: where two checks of a node give two types, an
-    // unfinished loop analysis is the cause, and no program is known
+    // table's rule: where two checks of a node gave two types in the pin,
+    // an unfinished loop analysis was the cause, and no program is known
     // whose types TypeScript then keeps the same in every order. The
     // audit of the typed facts and the tests of one order hold the rule.
     let programs: [&[&str]; 15] = [
@@ -1084,12 +1110,16 @@ fn a_call_typed_from_a_kept_signature_has_the_callee_that_signature_was_resolved
     // inferring pass of that call, and the pin keeps its signature: the
     // settling pass types the call from it and checks the callee no
     // more. The read of `s` in the branch narrows by `s === x.…()`, which
-    // checks the callee alone again, with the loop's finished types. The
-    // callee in the tree is the one the kept signature was resolved with:
-    // its receiver is the unfinished `never`, as the call's type is, and
-    // a member of it is none. (With the later record the receiver was a
-    // `string` under a call of `never`.) The function has no return type
-    // and is declared after its caller, whose check infers it.
+    // checks the callee alone again. The callee in the tree is the one the
+    // kept signature was resolved with. The function has no return type
+    // and is declared after its caller, whose check infers it: in the pin
+    // the kept signature's receiver is the unfinished silent `never`, as
+    // the call's type is, and a member of it is none, so the lowering
+    // refused it (STC0025; with the later record, of the loop's finished
+    // types, the receiver was a `string` under a call of `never`). In
+    // `submilli` mode every check reads the finished analysis's `string`
+    // (the `" q "` a later turn assigns, O-130, PRF-026), and the program
+    // lowers.
     let f = |returned: &str, result: &str| {
         format!(
             "function f(c: boolean){result} {{\n  let x: string | number | null = 5;\n  let s: string | number = \"t\";\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof x === \"number\") {{\n      acc = acc.concat(\"o\");\n    }}\n    if (typeof x === \"string\") {{\n      return {returned};\n    }}\n    if (c) {{\n      x = \" q \";\n    }}\n  }}\n  return acc;\n}}\n"
@@ -1097,33 +1127,27 @@ fn a_call_typed_from_a_kept_signature_has_the_callee_that_signature_was_resolved
     };
     let main =
         "function main(): string {\n  return String(f(true)).concat(\"|\", String(f(false)));\n}\n";
-    let refusal = vec![not_lowered_message("a member of a value of type `never`")];
     for returned in [
         "id(s === x.toUpperCase() ? s : \"\")",
         "id(s === x.concat(\"k\") ? s : \"\")",
         "s === x.toUpperCase() ? s : \"\"",
     ] {
-        assert_eq!(
-            messages(&format!("{ID}{main}{}", f(returned, ""))),
-            refusal,
-            "{returned}"
-        );
+        lowered(&format!("{ID}{main}{}", f(returned, "")));
     }
-    // The second repair of the note: with a return type the function is
-    // checked on its own, and the receiver is a `string`.
+    // With a return type (the second repair the pin's refusal named) the
+    // function is checked on its own, and the receiver is a `string` in
+    // either mode.
     lowered(&format!(
         "{ID}{main}{}",
         f("id(s === x.toUpperCase() ? s : \"\")", ": string | number")
     ));
-    // A function variable in the callee's place: a call of a value of
-    // `never`.
+    // A function variable in the callee's place: in the pin a call of a
+    // value of `never`, refused; in `submilli` mode a call of the
+    // `() => number` a later turn assigns, which lowers.
     let source = format!(
         "{ID}function seven(): number {{\n  return 7;\n}}\nfunction main(): string {{\n  return String(f(true, seven)).concat(\"|\", String(f(false, seven)));\n}}\nfunction f(c: boolean, p: () => number) {{\n  let g: (() => number) | string | null = \"a\";\n  let n: number | string = 0;\n  let acc = \"\";\n  let i = 0;\n  while (i < 3) {{\n    i = i + 1;\n    if (typeof g === \"string\") {{\n      acc = acc.concat(\"o\");\n    }}\n    if (typeof g === \"function\") {{\n      return id(n === g() ? n : 0);\n    }}\n    if (c) {{\n      g = p;\n    }}\n  }}\n  return acc;\n}}\n"
     );
-    assert_eq!(
-        messages(&source),
-        [not_lowered_message("a call of a value of type `never`")]
-    );
+    lowered(&source);
 }
 
 #[test]
@@ -1200,15 +1224,17 @@ fn an_operator_takes_a_read_narrowed_to_never() {
         Some(&Type::Never)
     );
     // And as its target, where the pin reads the target as its silent
-    // `never` (in a loop; elsewhere TypeScript reports the assignment):
-    // the result is of `never` too.
+    // `never` (in a loop; elsewhere TypeScript reports the assignment),
+    // and the result is of `never` too. In `submilli` mode the target is
+    // the finished analysis's `number` (the `5` a later turn assigns,
+    // O-130, PRF-026), and so is the result.
     let source = "function f(c: boolean): number {\n  let x: number | string | null = \"a\";\n  let n = 0;\n  let i = 0;\n  while (i < 3) {\n    i = i + 1;\n    if (typeof x! === \"string\") {\n      n = n + 1;\n    }\n    if (typeof x! === \"number\") {\n      x %= 3;\n    }\n    if (c) {\n      x = 5;\n    }\n  }\n  return n;\n}\n";
     let typed_ast = lowered(source);
     let remainder = only(&typed_ast, |expr| match expr.kind {
         TypedExprKind::Binary { op: BinOp::Rem, .. } => Some(expr),
         _ => None,
     });
-    assert_eq!(remainder.ty, Type::Never);
+    assert_eq!(remainder.ty, Type::Number);
     // `-` of a string is row `unary-numeric`'s error (PRF-003), its place
     // in the tree a placeholder (INT-026), with no error of the lowering's.
     let source = "function f(x: string): number {\n  return -x;\n}\n";
@@ -1219,15 +1245,16 @@ fn an_operator_takes_a_read_narrowed_to_never() {
 }
 
 #[test]
-fn a_read_after_a_coalescing_condition_is_narrowed_as_typescript_narrows_it() {
+fn a_read_after_a_coalescing_condition_has_the_type_before_it() {
     // The pin reads `p` as `null` where `p ?? false` is false (its flow
     // walk takes `??` in a condition as `||` and narrows the left operand
     // by whether it is nullish), though JavaScript takes that branch for
-    // `0` too. The read has the checker's type: row
-    // `coalesce-condition-narrowing`, `Proposed`, records the program and
-    // what it does at run time.
+    // `0` too. In `submilli` mode a `??` in a condition narrows nothing
+    // (row `coalesce-condition-narrowing`, O-128, PRF-026): the read has
+    // the type before the condition, `number | null`, which is no
+    // narrowed read.
     let source = "function f(p: number | null): number {\n  if (p ?? false) {\n    return 1;\n  } else {\n    if (p) {\n      return 4;\n    }\n    return 2;\n  }\n}\n";
-    assert_eq!(narrowed_types(&lowered(source), "p"), [Type::Null]);
+    assert!(narrowed_types(&lowered(source), "p").is_empty());
 }
 
 const KIT: &str = "@acme/state";

@@ -1,10 +1,11 @@
 // result: 0,1,0,1,1|0,1,0,1,1
-// sites: 26
 // Way (a), with an assignment between the read and the loop: the `w` of
 // `const v1 = w` is read as a `string`, as `w = (x! || id("b"))` took its
 // type from the `x!` of an unfinished analysis; the loop's second turn
 // holds `1` (found by INT-027's fuzz, profile `recipe`).
-// Row `loop-incomplete-narrowing` of docs/divergences.md §7: the back end runs it otherwise.
+// In `submilli` mode each read has the type of a finished analysis (row
+// `loop-incomplete-narrowing`, O-130, PRF-026), so the script runs as
+// JavaScript.
 function id<T>(v: T): T {
   return v;
 }

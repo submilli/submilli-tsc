@@ -712,6 +712,11 @@ impl<'a> Binder<'a> {
                 if is_narrowable_reference(self.ast, node) {
                     self.current_flow =
                         self.create_flow_mutation(FlowFlags::ASSIGNMENT, self.current_flow, node);
+                    // SUBMILLI INTERVENTION (O-187): a write in a `case`'s
+                    // test goes on its switch's holder (row
+                    // `case-test-assignment`); Go:
+                    // binder/binder.go:bindAssignmentTargetFlow
+                    self.note_case_test_write(self.current_flow, node);
                 } else {
                     // SUBMILLI INTERVENTION (O-136): a write of a property
                     // the pin makes no flow node for is a write node in
@@ -1129,6 +1134,10 @@ impl<'a> Binder<'a> {
         self.current_break_target = post_switch_label;
         self.pre_switch_case_flow = self.current_flow;
         let case_block = node.case_block(self.ast);
+        // SUBMILLI INTERVENTION (O-187): the writes of the tests are kept
+        // (`start_case_writes`, row `case-test-assignment`); Go:
+        // binder/binder.go:bindSwitchStatement
+        let save_case_writes = self.start_case_writes(case_block);
         self.bind(case_block);
         self.add_antecedent(post_switch_label, self.current_flow);
         let has_default = case_block
@@ -1143,6 +1152,135 @@ impl<'a> Binder<'a> {
         self.current_break_target = save_break_target;
         self.pre_switch_case_flow = save_pre_switch_case_flow;
         self.current_flow = self.finish_flow_label(post_switch_label);
+        // SUBMILLI INTERVENTION (O-187): past the switch, a variable a test
+        // assigned has its declared type (`past_case_writes`, row
+        // `case-test-assignment`); Go: binder/binder.go:bindSwitchStatement
+        self.current_flow = self.past_case_writes(self.current_flow, CaseWritesReach::SoFar);
+        self.case_writes = save_case_writes;
+    }
+
+    // SUBMILLI INTERVENTION (O-187): in `submilli` mode (`call_sites`) a
+    // `switch` with a test has a holder of the writes of its tests
+    // (`SUBMILLI_CASE_WRITES`, its node the case block): the binder binds
+    // a test off the flow, from the switch's start, and takes the flow
+    // back after it (`bind_case_or_default_clause`), so an assignment in a
+    // test narrows nothing past it, and a read keeps the narrowing of
+    // before the switch though the test assigned the variable (row
+    // `case-test-assignment`). The holder's antecedents are the writes of
+    // identifiers its tests make (`note_case_test_write`, in the
+    // functions they hold too) and the holders, so filled, of the
+    // `switch`es in its tests (its antecedent the holder of the switch
+    // whose test holds it); a reset node of it (`past_case_writes`) is
+    // where the variables they write have their declared type. The
+    // `switch` as it was, to give back; nothing in `pin` mode; Go:
+    // binder/binder.go:bindSwitchStatement
+    fn start_case_writes(&mut self, case_block: Node) -> CaseWrites {
+        let saved = self.case_writes;
+        self.case_writes = CaseWrites {
+            holder: None,
+            test_holder: saved.test_holder,
+            test_flow: None,
+            test_written: 0,
+            early_default: false,
+            in_default: false,
+        };
+        if !self.call_sites {
+            return saved;
+        }
+        let ast = self.ast;
+        let clauses = case_block.clauses(ast).nodes(ast);
+        if !clauses
+            .iter()
+            .any(|clause| clause.expression(ast).is_some())
+        {
+            return saved;
+        }
+        // (A `default` before a `case` runs after every test, including
+        // the later ones, which are bound after its statements: the
+        // statements of its clauses start past a reset node of them all,
+        // `bind_case_or_default_clause`.)
+        let default_index = clauses
+            .iter()
+            .position(|clause| clause.kind(ast) == SyntaxKind::DefaultClause);
+        self.case_writes.early_default =
+            default_index.is_some_and(|index| index.saturating_add(1) < clauses.len());
+        self.case_writes.holder = Some(self.new_flow_node_ex(
+            FlowFlags::SUBMILLI_CASE_WRITES,
+            case_block,
+            saved.test_holder.unwrap_or(FlowNodeId::NIL),
+        ));
+        saved
+    }
+
+    // SUBMILLI INTERVENTION (O-187): the assignment `write` of `target`,
+    // made in a test of the `switch` whose holder is
+    // `CaseWrites::test_holder`, goes on that holder where its target is an
+    // identifier (in parentheses or under `!` too); a holder that had none
+    // goes on its own holder's list the same way, so a holder lists its
+    // `switch`es' holders that hold a write. Nothing outside a test and in
+    // `pin` mode (no holder); Go: binder/binder.go:bindAssignmentTargetFlow
+    fn note_case_test_write(&mut self, write: FlowNodeId, target: Node) {
+        let Some(mut holder) = self.case_writes.test_holder else {
+            return;
+        };
+        let ast = self.ast;
+        let mut name = target;
+        while matches!(
+            name.kind(ast),
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+        ) {
+            name = name.expression(ast);
+        }
+        if name.kind(ast) != SyntaxKind::Identifier {
+            return;
+        }
+        let mut entry = write;
+        while holder.is_some() {
+            let flow = self.flow_mut(holder);
+            let first = flow.antecedents.is_empty();
+            flow.antecedents.push(entry);
+            if !first {
+                break;
+            }
+            entry = holder;
+            holder = flow.antecedent;
+        }
+    }
+
+    // SUBMILLI INTERVENTION (O-187): the flow past `flow` where a variable
+    // the tests of the `switch` being bound assign, the ones `reach`
+    // names, has its declared type (row `case-test-assignment`): a reset
+    // node (`ASSIGNMENT` and `SUBMILLI_CASE_WRITES`, its node the case
+    // block, its antecedents those of `CaseWritesCovered::reset_antecedents`),
+    // which every other walk passes as an assignment of no reference it
+    // walks; `flow` where the tests bound so far wrote nothing (for
+    // `SoFar`), where it is unreachable and in `pin` mode (no holder);
+    // Go: binder/binder.go:bindCaseOrDefaultClause
+    fn past_case_writes(&mut self, flow: FlowNodeId, reach: CaseWritesReach) -> FlowNodeId {
+        let Some(holder) = self.case_writes.holder else {
+            return flow;
+        };
+        if flow.is_nil()
+            || self.flow(flow).flags.intersects(FlowFlags::UNREACHABLE)
+            || reach == CaseWritesReach::SoFar && self.flow(holder).antecedents.is_empty()
+        {
+            return flow;
+        }
+        self.set_flow_node_referenced(flow);
+        let case_block = self.flow(holder).node;
+        let covered = match reach {
+            CaseWritesReach::Every => CaseWritesCovered::All,
+            CaseWritesReach::SoFar => CaseWritesCovered::First(
+                u64::try_from(self.flow(holder).antecedents.len()).unwrap_or(u64::MAX),
+            ),
+        };
+        let reset = self.new_flow_node_ex(
+            FlowFlags::ASSIGNMENT | FlowFlags::SUBMILLI_CASE_WRITES,
+            case_block,
+            flow,
+        );
+        self.flow_mut(reset).antecedents = covered.reset_antecedents(holder);
+        reset
     }
 
     // Go: binder/binder.go:2117 bindCaseBlock
@@ -1203,11 +1341,50 @@ impl<'a> Binder<'a> {
         let expression = node.expression(self.ast);
         if expression.is_some() {
             let save_current_flow = self.current_flow;
-            self.current_flow = self.pre_switch_case_flow;
+            // SUBMILLI INTERVENTION (O-187): once a test wrote, the later
+            // ones start past a reset node of the switch's start that
+            // covers the writes of the tests before them, and the test's
+            // writes go on the switch's holder (row
+            // `case-test-assignment`); Go:
+            // binder/binder.go:bindCaseOrDefaultClause
+            let writes = self.case_writes;
+            self.current_flow = writes.test_flow.unwrap_or(self.pre_switch_case_flow);
+            if writes.holder.is_some() {
+                self.case_writes.test_holder = writes.holder;
+            }
             self.bind(expression);
+            self.case_writes.test_holder = writes.test_holder;
+            if let Some(holder) = writes.holder {
+                let written = self.flow(holder).antecedents.len();
+                if written > writes.test_written {
+                    self.case_writes.test_flow = Some(
+                        self.past_case_writes(self.pre_switch_case_flow, CaseWritesReach::SoFar),
+                    );
+                    self.case_writes.test_written = written;
+                }
+            }
             self.current_flow = save_current_flow;
         }
-        self.bind_each(&node.statements(self.ast).to_vec());
+        let statements = node.statements(self.ast).to_vec();
+        // SUBMILLI INTERVENTION (O-187): the statements start past the
+        // writes of the tests bound so far, those of a `default`'s clauses
+        // (the `default`, or a `case` after it with no statement between)
+        // past those of every test where a `case` follows it (row
+        // `case-test-assignment`); Go:
+        // binder/binder.go:bindCaseOrDefaultClause
+        if node.kind(self.ast) == SyntaxKind::DefaultClause {
+            self.case_writes.in_default = true;
+        }
+        if !statements.is_empty() {
+            let reach = if self.case_writes.early_default && self.case_writes.in_default {
+                CaseWritesReach::Every
+            } else {
+                CaseWritesReach::SoFar
+            };
+            self.case_writes.in_default = false;
+            self.current_flow = self.past_case_writes(self.current_flow, reach);
+        }
+        self.bind_each(&statements);
     }
 
     // Go: binder/binder.go:2159 bindExpressionStatement
@@ -1331,7 +1508,14 @@ impl<'a> Binder<'a> {
         if is_logical_or_coalescing_binary_operator(operator)
             || is_logical_or_coalescing_assignment_operator(operator)
         {
-            if is_top_level_logical_expression(ast, node) {
+            let top_level = is_top_level_logical_expression(ast, node);
+            // SUBMILLI INTERVENTION (O-128): a `??` in a condition is bound
+            // as a value, then tests nothing (`coalescing_condition`); Go:
+            // binder/binder.go:bindBinaryExpressionFlow
+            let condition = (!top_level)
+                .then(|| self.coalescing_condition(node, operator))
+                .flatten();
+            if top_level || condition.is_some() {
                 let post_expression_label = self.create_branch_label();
                 let save_current_flow = self.current_flow;
                 let save_has_flow_effects = self.has_flow_effects;
@@ -1353,6 +1537,12 @@ impl<'a> Binder<'a> {
                     self.note_calls_of(node, save_noted_calls);
                 }
                 self.has_flow_effects = self.has_flow_effects || save_has_flow_effects;
+                // SUBMILLI INTERVENTION (O-128): the value's flow goes to
+                // both branches of the condition (`coalescing_condition_flows`);
+                // Go: binder/binder.go:bindBinaryExpressionFlow
+                if let Some((true_target, false_target)) = condition {
+                    self.coalescing_condition_flows(node, true_target, false_target);
+                }
             } else {
                 self.bind_logical_like_expression(
                     node,
@@ -1423,6 +1613,68 @@ impl<'a> Binder<'a> {
                 self.create_flow_condition(FlowFlags::FALSE_CONDITION, self.current_flow, node);
             self.add_antecedent(false_target, false_flow);
         }
+    }
+
+    // SUBMILLI INTERVENTION (O-128): in `submilli` mode (`call_sites`) a
+    // `??` (not `??=`) in a condition (of a statement or `? :`, or an
+    // operand of `&&` or `||`, through parentheses and `!`; not an operand
+    // of a `??` nor an optional chain's expression, whose targets are of
+    // whether the value is nullish, which the pin's narrowing of the left
+    // operand tests) narrows nothing in
+    // either branch: the pin binds it as `||`, its left operand's true
+    // flow (tested as not nullish) to the condition's true branch and its
+    // right operand's flows to both, so the false branch takes the left
+    // operand as nullish and the right operand's tests as run, though
+    // JavaScript takes it for a left operand of `0`, `""` or `false` too
+    // (row `coalesce-condition-narrowing`). It is bound as a value, as
+    // where it is no condition (the reads in its right operand keep the
+    // left operand's nullish narrowing, which holds there), and the
+    // condition's targets, `None` otherwise, get its flow after it
+    // (`coalescing_condition_flows`); Go: binder/binder.go:bindBinaryExpressionFlow
+    fn coalescing_condition(
+        &self,
+        node: Node,
+        operator: SyntaxKind,
+    ) -> Option<(FlowNodeId, FlowNodeId)> {
+        if !self.call_sites || operator != SyntaxKind::QuestionQuestionToken {
+            return None;
+        }
+        let ast = self.ast;
+        let mut condition = node;
+        let mut parent = condition.parent(ast);
+        while is_parenthesized_expression(ast, parent)
+            || is_prefix_unary_expression(ast, parent)
+                && parent.operator(ast) == SyntaxKind::ExclamationToken
+        {
+            condition = parent;
+            parent = condition.parent(ast);
+        }
+        let tests_truth = is_statement_condition(ast, condition)
+            || is_binary_expression(ast, parent)
+                && matches!(
+                    parent.operator_token(ast).kind(ast),
+                    SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken
+                );
+        tests_truth.then_some((self.current_true_target, self.current_false_target))
+    }
+
+    // SUBMILLI INTERVENTION (O-128): the flows a condition `node` that is a
+    // `??` bound as a value gives its branches, as `bindCondition` gives
+    // those of an expression that is no logical one: the flow after it,
+    // which a `??` does not narrow (`isNarrowingExpression`); Go:
+    // binder/binder.go:bindCondition
+    fn coalescing_condition_flows(
+        &mut self,
+        node: Node,
+        true_target: FlowNodeId,
+        false_target: FlowNodeId,
+    ) {
+        let true_flow =
+            self.create_flow_condition(FlowFlags::TRUE_CONDITION, self.current_flow, node);
+        self.add_antecedent(true_target, true_flow);
+        let false_flow =
+            self.create_flow_condition(FlowFlags::FALSE_CONDITION, self.current_flow, node);
+        self.add_antecedent(false_target, false_flow);
     }
 
     // Go: binder/binder.go:2283 bindLogicalLikeExpression
@@ -1833,6 +2085,10 @@ struct TopLevelLogical {
     /// expression (`Binder::note_calls_of`); Go:
     /// binder/binder.go:bindBinaryExpressionFlow
     save_noted_calls: usize,
+    /// SUBMILLI INTERVENTION (O-128): of a `??` in a condition bound as a
+    /// value, the condition's targets (`Binder::coalescing_condition`); Go:
+    /// binder/binder.go:bindBinaryExpressionFlow
+    condition: Option<(FlowNodeId, FlowNodeId)>,
 }
 
 /// How a frame binds an operand that is a BinaryExpression.
@@ -1907,13 +2163,21 @@ impl<'a, 'b> BindFrames<'a, 'b> {
         if is_logical_or_coalescing_binary_operator(operator)
             || is_logical_or_coalescing_assignment_operator(operator)
         {
-            if is_top_level_logical_expression(ast, node) {
+            let top_level = is_top_level_logical_expression(ast, node);
+            // SUBMILLI INTERVENTION (O-128): a `??` in a condition is bound
+            // as a value (`Binder::coalescing_condition`); Go:
+            // binder/binder.go:bindBinaryExpressionFlow
+            let condition = (!top_level)
+                .then(|| b.coalescing_condition(node, operator))
+                .flatten();
+            if top_level || condition.is_some() {
                 let post_expression_label = b.create_branch_label();
                 frame.top_level = Some(TopLevelLogical {
                     post_expression_label,
                     save_current_flow: b.current_flow,
                     save_has_flow_effects: b.has_flow_effects,
                     save_noted_calls: b.noted_calls,
+                    condition,
                 });
                 b.has_flow_effects = false;
                 frame.true_target = post_expression_label;
@@ -2005,6 +2269,13 @@ impl<'a, 'b> BindFrames<'a, 'b> {
                             b.note_calls_of(frame.node, top_level.save_noted_calls);
                         }
                         b.has_flow_effects = b.has_flow_effects || top_level.save_has_flow_effects;
+                        // SUBMILLI INTERVENTION (O-128): the value's flow goes
+                        // to both branches of the condition
+                        // (`Binder::coalescing_condition_flows`); Go:
+                        // binder/binder.go:bindBinaryExpressionFlow
+                        if let Some((true_target, false_target)) = top_level.condition {
+                            b.coalescing_condition_flows(frame.node, true_target, false_target);
+                        }
                     }
                     self.leave(frame);
                 }
@@ -2381,4 +2652,14 @@ pub fn written_access(ast: &Ast, target: Node) -> Option<Node> {
         SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
     )
     .then_some(written)
+}
+
+/// SUBMILLI INTERVENTION (O-187): the tests of a `switch` whose writes a
+/// reset node covers (row `case-test-assignment`): the tests bound so far,
+/// or every test (past a `default` before a `case`, whose flow comes back
+/// to the tests after it); Go: binder/binder.go:bindCaseOrDefaultClause
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaseWritesReach {
+    SoFar,
+    Every,
 }

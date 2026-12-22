@@ -891,6 +891,10 @@ impl<'a> Checker<'a> {
         s: &mut CallState,
         relation: &Rc<RefCell<Relation>>,
     ) -> SignatureId {
+        // SUBMILLI INTERVENTION (O-130): the candidates are charged within
+        // a charged loop analysis (`charge_overload_candidates`, row
+        // `loop-incomplete-narrowing`); Go: checker/checker.go:chooseOverload
+        self.charge_overload_candidates(s.candidates.len());
         s.candidates_for_argument_error.clear();
         s.candidate_for_argument_arity_error = SignatureId::NIL;
         s.candidate_for_type_argument_error = SignatureId::NIL;

@@ -83,6 +83,8 @@ mod generic_conversions;
 mod generic_rules;
 mod global_scope;
 mod hints;
+#[cfg(test)]
+mod loop_condition_hook_tests;
 mod lowering;
 mod member_rules;
 mod memory_fs;

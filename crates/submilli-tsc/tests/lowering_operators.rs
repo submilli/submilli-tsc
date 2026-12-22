@@ -497,28 +497,49 @@ fn many_writes_of_names_are_linear() {
 }
 
 #[test]
-fn plus_beside_the_silent_never_is_its_operator() {
+fn plus_beside_a_read_of_never_is_its_operator() {
     // The differential fuzz's program (operators profile, seed 0x309):
     // inside the unfinished analysis of the inner loop the pin reads `y!`
     // as its silent `never`, and types `y! + ">"` `never`
-    // (`checkBinaryLikeExpression`), so no concatenation's `string`: the
-    // operator is `+` on the operands as TypeScript reads them, of the
-    // checker's type, as an operator on numbers takes a `never` (row
-    // `loop-incomplete-narrowing` records where such a type does not
-    // hold at run time).
+    // (`checkBinaryLikeExpression`), so no concatenation's `string`. In
+    // `submilli` mode the read has the finished analysis's type (row
+    // `loop-incomplete-narrowing`, O-130, PRF-026), `never` too, as no
+    // value reaches the loops (every turn that reaches `if (y)` holds
+    // `true` and continues), but not the silent one: TypeScript types `+`
+    // of it and a string as a `string`, and the operator is the
+    // concatenation, of the checker's type.
     let typed_ast = lowered(
         "enum E {\n  A = 1,\n  B,\n}\nfunction keep<T>(v: T): T {\n  return v;\n}\nfunction f(a: boolean | null, b: number, c: 0 | 1): string {\n  let acc = \"\";\n  let x: number | boolean = 1;\n  let y: number | boolean = true;\n  let i0 = 0;\n  while (i0 < 2) {\n    i0++;\n    y ||= y;\n    if (y) {\n      if (y) {\n        continue;\n      }\n      acc = acc.concat(String((x = keep(x))), \",\");\n      if (typeof y === \"number\") {\n        acc = acc.concat(String(y + 1), \",\");\n      }\n    } else {\n      if ((y ?? false)) {\n        y = y;\n      }\n      if (typeof x === \"number\") {\n        acc = acc.concat(String(x + 1), \",\");\n      }\n      let i1 = 0;\n      while (i1 < 2) {\n        i1 = i1 + 1;\n        x = keep((x || true));\n        acc = acc.concat(String(((b === 0 ? x : x) || (y ? y : a))), \",\");\n        if (b !== 5) {\n          x = (x ? y : false);\n        }\n      }\n    }\n    let i2 = 0;\n    while (i2 < 2) {\n      i2++;\n      let i3 = 0;\n      while (i3 < 2) {\n        i3 = i3 + 1;\n        x ||= x;\n        acc = acc.concat(String((y! + \">\")), \",\");\n      }\n    }\n  }\n  acc = acc.concat(String(y), \",\");\n  if (!(!c)) {\n    x &&= (y ?? 1);\n  }\n  return acc;\n}\nfunction main(): string {\n  return f(false, 0, 0).concat(\"|\", f(true, -3, 1), \"|\", f(false, 5, 1));\n}\n",
     );
-    assert!(binaries(&typed_ast, BinOp::Add).contains(&Type::Never));
+    let adds = binaries(&typed_ast, BinOp::Add);
+    assert!(adds.contains(&Type::String), "{adds:?}");
+    assert!(!adds.contains(&Type::Never), "{adds:?}");
 }
 
 #[test]
-fn a_compound_assignment_beside_the_silent_never_is_its_operator() {
+fn a_compound_assignment_to_a_target_of_never_is_an_error() {
     // The same program with `y += ">"` where it read `y! + ">"`: the pin
     // reads the target as its silent `never` there and types the compound
     // assignment `never`, which writes the operator's value as `+` does.
-    let typed_ast = lowered(
-        "enum E {\n  A = 1,\n  B,\n}\nfunction keep<T>(v: T): T {\n  return v;\n}\nfunction f(a: boolean | null, b: number, c: 0 | 1): string {\n  let acc = \"\";\n  let x: number | boolean = 1;\n  let y: number | boolean | string = true;\n  let i0 = 0;\n  while (i0 < 2) {\n    i0++;\n    y ||= y;\n    if (y) {\n      if (y) {\n        continue;\n      }\n      acc = acc.concat(String((x = keep(x))), \",\");\n      if (typeof y === \"number\") {\n        acc = acc.concat(String(y + 1), \",\");\n      }\n    } else {\n      if ((y ?? false)) {\n        y = y;\n      }\n      if (typeof x === \"number\") {\n        acc = acc.concat(String(x + 1), \",\");\n      }\n      let i1 = 0;\n      while (i1 < 2) {\n        i1 = i1 + 1;\n        x = keep((x || true));\n        acc = acc.concat(String(((b === 0 ? x : x) || (y ? y : a))), \",\");\n        if (b !== 5) {\n          x = (x ? y : false);\n        }\n      }\n    }\n    let i2 = 0;\n    while (i2 < 2) {\n      i2++;\n      let i3 = 0;\n      while (i3 < 2) {\n        i3 = i3 + 1;\n        x ||= x;\n        y += \">\";\n        acc = acc.concat(String(y), \",\");\n      }\n    }\n  }\n  acc = acc.concat(String(y), \",\");\n  if (!(!c)) {\n    x &&= (y ?? 1);\n  }\n  return acc;\n}\nfunction main(): string {\n  return f(false, 0, 0).concat(\"|\", f(true, -3, 1), \"|\", f(false, 5, 1));\n}\n",
+    // In `submilli` mode the target has the finished analysis's type (row
+    // `loop-incomplete-narrowing`, O-130, PRF-026), the plain `never`: no
+    // value reaches the loops, and a compound assignment leaves its target
+    // the type it had (`getTypeAtFlowAssignment`), so the loops' turns add
+    // nothing. The `string` the assignment writes to a target of `never`
+    // is TS2322, at a place no value reaches, as TypeScript reports it
+    // with no loop (`let y: number | boolean | string = true; if (!y) {
+    // y += ">"; }`), like the TS2339 and TS2349 that D-234 accepts at such
+    // places.
+    let source = "enum E {\n  A = 1,\n  B,\n}\nfunction keep<T>(v: T): T {\n  return v;\n}\nfunction f(a: boolean | null, b: number, c: 0 | 1): string {\n  let acc = \"\";\n  let x: number | boolean = 1;\n  let y: number | boolean | string = true;\n  let i0 = 0;\n  while (i0 < 2) {\n    i0++;\n    y ||= y;\n    if (y) {\n      if (y) {\n        continue;\n      }\n      acc = acc.concat(String((x = keep(x))), \",\");\n      if (typeof y === \"number\") {\n        acc = acc.concat(String(y + 1), \",\");\n      }\n    } else {\n      if ((y ?? false)) {\n        y = y;\n      }\n      if (typeof x === \"number\") {\n        acc = acc.concat(String(x + 1), \",\");\n      }\n      let i1 = 0;\n      while (i1 < 2) {\n        i1 = i1 + 1;\n        x = keep((x || true));\n        acc = acc.concat(String(((b === 0 ? x : x) || (y ? y : a))), \",\");\n        if (b !== 5) {\n          x = (x ? y : false);\n        }\n      }\n    }\n    let i2 = 0;\n    while (i2 < 2) {\n      i2++;\n      let i3 = 0;\n      while (i3 < 2) {\n        i3 = i3 + 1;\n        x ||= x;\n        y += \">\";\n        acc = acc.concat(String(y), \",\");\n      }\n    }\n  }\n  acc = acc.concat(String(y), \",\");\n  if (!(!c)) {\n    x &&= (y ?? 1);\n  }\n  return acc;\n}\nfunction main(): string {\n  return f(false, 0, 0).concat(\"|\", f(true, -3, 1), \"|\", f(false, 5, 1));\n}\n";
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(
+        diagnostics[0].message,
+        "Type 'string' is not assignable to type 'never'."
     );
-    assert!(binaries(&typed_ast, BinOp::Add).contains(&Type::Never));
+    let target = u32::try_from(source.find("y += \">\"").unwrap()).unwrap();
+    assert_eq!(
+        (diagnostics[0].span.start, diagnostics[0].span.end),
+        (target, target + 1)
+    );
 }

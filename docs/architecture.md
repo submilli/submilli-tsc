@@ -418,9 +418,11 @@ its name (CD-014, INT-040, D-312); the walk's state in `ClosureState`;
 INT-021, D-281), the types (below), `runtime_tests` (the table of
 runtime type tests), and `validate`, which every produced tree passes.
 Every read has the type the checker gives it: where TypeScript's
-narrowing does not hold at run time, the case is a `Proposed` row for the
-operator (`narrowing-across-calls`, `coalesce-condition-narrowing`), no
-rule of the lowering. What it cannot express yet is an STC0025 error at
+narrowing does not hold at run time, the case is a row for the operator
+(`narrowing-across-calls`, `coalesce-condition-narrowing`,
+`loop-incomplete-narrowing`, `case-test-assignment`, each decided and
+built in the checker's flow walk in `submilli` mode by PRF-005 and
+PRF-026), no rule of the lowering. What it cannot express yet is an STC0025 error at
 the construct (D-154, D-157), whose place is a placeholder; a package's
 modules lower by the same walk (INT-007). A program with errors is lowered too
 (`covering`, INT-026, D-235): what an error covers is a placeholder or

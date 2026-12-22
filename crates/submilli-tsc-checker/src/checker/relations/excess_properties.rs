@@ -132,6 +132,11 @@ impl<'a> Checker<'a> {
             .intersects(TypeFlags::UNION_OR_INTERSECTION)
             && self.is_excess_property_check_target(target_type)
         {
+            // SUBMILLI INTERVENTION (O-130): the members searched, charged
+            // within a charged analysis (`charge_member_visits`); Go:
+            // isKnownProperty.
+            let members = self.ty(target_type).types().len();
+            self.charge_member_visits(members);
             for i in 0..self.ty(target_type).types().len() {
                 let t = self.type_at(target_type, i);
                 if self.is_known_property(t, name) {
