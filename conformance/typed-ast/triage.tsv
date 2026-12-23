@@ -115,3 +115,8 @@ extra	*	The type argument 'never' is excluded from this language profile.			row 
 extra	*	'typeof *' names the parameter '*' inside its own signature; this is excluded from this language profile.			row generic-limits a type query of a parameter inside its own signature (O-34, STC0077)
 extra	*	'typeof *' names '*' inside its own type; this is excluded from this language profile.			row generic-limits a type query of a binding inside its own type (O-34, STC0077)
 extra	*	A tuple of type '*' is indexed by a key that is no numeric literal; this language profile reads a tuple's element only by a numeric literal.			row generic-limits a union of tuples read by a computed number (O-34, STC0077)
+#
+# PRF-028 (D-989): the rules of the narrowing rows after the check.
+extra	*	'*' reads an element, which no test or write narrows: TypeScript types it '*' here, this language profile '*'.			row stable-predicate-reference an element read as a test or write narrowed it (O-37, STC0079)
+extra	*	'*' reads a property that the call which tested it, or code after the test, may have changed, so the test does not narrow it: TypeScript types it '*' here, this language profile '*'.			row stable-predicate-reference a property read as a predicate's call, or a test kept past code that may change it, narrowed it (O-37, STC0079)
+extra	*	'*' reads the getter '*', which may give another value at each read, so no test or write narrows it: TypeScript types it '*' here, this language profile '*'.			row getter-narrowing a getter read as a test or write narrowed it (O-38, STC0079)

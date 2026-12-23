@@ -117,7 +117,7 @@ fn each_place_kind_rejects_a_read_at_its_type_and_accepts_a_checked_one() {
         (
             "an element",
             "function f(xs: number[]): number { const a: (number | undefined)[] = [0]; a[0] = xs[5]; return a[0] + 1; }",
-            "function f(xs: number[]): number { const a: (number | undefined)[] = [0]; a[0] = xs[5]; return typeof a[0] === \"number\" ? a[0] : 3; }",
+            "function f(xs: number[]): number { const a: (number | undefined)[] = [0]; a[0] = xs[5]; return a[0] ?? 3; }",
         ),
     ] {
         assert_eq!(rejected(unchecked).len(), 1, "{place}: {unchecked}");

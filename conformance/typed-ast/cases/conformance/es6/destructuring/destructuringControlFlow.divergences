@@ -7,3 +7,9 @@ line 14: obj[0] && obj[1]
 line 23: obj.a && obj.b
   tsc:  string | 0 | undefined
   ours: number | string | undefined
+
+errors:
+line 15: ours: 'obj[0]' reads an element, which no test or write narrows: TypeScript types it 'number' here, this language profile 'number | null'. (tsc accepts)
+line 16: ours: 'obj[1]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'. (tsc accepts)
+line 17: ours: 'd0' reads an element, which no test or write narrows: TypeScript types it 'string | number' here, this language profile 'string | number | null'. (tsc accepts)
+line 18: ours: 'c0' reads an element, which no test or write narrows: TypeScript types it 'string | number' here, this language profile 'string | number | null'. (tsc accepts)

@@ -377,3 +377,42 @@ pub fn typecheck_writing_through_unions(
     assert_eq!(at, writes, "{source}");
     (typed_ast, others)
 }
+
+/// The words each message of the rows about narrowing has (STC0079,
+/// PRF-028, D-989).
+pub const UNNARROWED: &str = "' here, this language profile '";
+
+/// [`typecheck_to_typed_ast`] of a program that reads a getter, an element
+/// or a path narrowed by a predicate's call at its narrowed type, which
+/// TypeScript accepts and rows `getter-narrowing` and
+/// `stable-predicate-reference` reject (the program is lowered all the
+/// same, D-235): its tree and its other diagnostics. Asserts that it has a
+/// row's error at each read's text of `reads`, in order.
+pub fn typecheck_reading_unnarrowed(
+    source: &str,
+    file: FileId,
+    reads: &[&str],
+) -> (TypedAst, Vec<Diagnostic>) {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, file);
+    let (unnarrowed, others): (Vec<Diagnostic>, Vec<Diagnostic>) = diagnostics
+        .into_iter()
+        .partition(|diagnostic| diagnostic.message.contains(UNNARROWED));
+    let at: Vec<&str> = unnarrowed
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            source.get(start..end).unwrap_or("")
+        })
+        .collect();
+    assert_eq!(at, reads, "{source}");
+    (typed_ast, others)
+}
+
+/// The tree of a program with no other diagnostic than those of
+/// [`typecheck_reading_unnarrowed`] at `reads`.
+pub fn lowered_reading_unnarrowed(source: &str, file: FileId, reads: &[&str]) -> TypedAst {
+    let (typed_ast, others) = typecheck_reading_unnarrowed(source, file, reads);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
+    typed_ast
+}

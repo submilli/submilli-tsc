@@ -1505,9 +1505,12 @@ fn a_method_whose_predicate_is_of_this_narrows_its_receiver_by_the_checker() {
     // predicate of `this` (CD-037, D-751), the call has it too, and the
     // reads of the receiver the call narrows (a name, a field's path, the
     // false branch, after an assertion) are the checker's `Narrowed` reads
-    // (D-357).
-    let typed_ast = lowered(
+    // (D-357). The field's path read as the call narrowed it is row
+    // `stable-predicate-reference`'s error (PRF-028), lowered all the same.
+    let typed_ast = common::lowered_reading_unnarrowed(
         "interface Tree {\n  size: number;\n  isLeaf(): this is Leaf;\n  must(): asserts this is Leaf;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\ntype Holder = { t: Tree };\nfunction f(t: Tree, h: Holder, u: Tree): number {\n  const a = t.isLeaf() ? t.value : 0;\n  const b = !h.t.isLeaf() ? h.t.size : h.t.value;\n  u.must();\n  return a + b + u.value;\n}\n",
+        FILE,
+        &["h.t"],
     );
     assert_eq!(
         described_calls(&typed_ast),

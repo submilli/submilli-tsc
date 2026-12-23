@@ -1,5 +1,6 @@
 types: 0 of 109 tsc entries compared, 0 differ
 
 errors:
+line 32: ours: 'file.isFile' reads the getter 'isFile', which may give another value at each read, so no test or write narrows it: TypeScript types it 'true' here, this language profile 'boolean'. (tsc accepts)
 line 61: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 77: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

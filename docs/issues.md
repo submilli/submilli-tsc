@@ -6184,7 +6184,10 @@ INT-030.
   view traps (`cast failure`). An instance's accessor prints `2`. Row
   `getter-narrowing` (O-38, approved: no narrowing of getter reads) covers
   it; copies reach it too.
-- Owner: PRF-028 (D-953; was PRF-005) (row `getter-narrowing`).
+- Closed by PRF-028 (D-989): row `getter-narrowing`'s rule, STC0079, rejects
+  the read where its use needs the written value's type
+  (`tests/narrowing_rules.rs`,
+  `a_write_of_an_accessor_narrows_no_read_of_it`).
 
 ## I-361 — A long chain of classes costs the lowering more than linear time
 
@@ -14408,7 +14411,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `Function[]` with no narrowed read; today no predicate is inferred
   (`(x: unknown) => boolean`). Row `no-function-type` then needs a check of
   such inferred predicates.
-- Owner: PRF-028 (D-953; was PRF-005) (narrowing restrictions, §7).
+- Closed by PRF-028 (D-989): the second narrowing keeps `Function`
+  (`hook_function_again`, an intervention of O-18; `type_row_hook_tests`).
+  `Function` stays outside the function object types, so no `x is Function`
+  is inferred and the note above needs no check.
 
 ## I-779 — A local recursive alias of a generic signature in a generic function is an internal failure
 
@@ -14437,7 +14443,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   also reports a binding element whose type holds `Function` where the
   destructured value's member before narrowing holds none, which then
   covers the refusal.
-- Owner: PRF-028 (D-953; was PRF-005) (narrowing restrictions, §7), with I-778.
+- Closed by PRF-028 (D-989): row `no-function-type` judges a pattern's
+  element as the read of the member it takes (`pattern_reads`;
+  `tests/function_type_rules.rs`,
+  `an_element_of_a_pattern_narrowed_to_function_is_rejected`).
 
 ## I-781 — A declared non-generic function holding a generic function's `T` assigned to its generic type
 
@@ -16121,3 +16130,78 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   no union are accepted.
 - Owner: PRF-029: an over-refusal of the profile's own rule on a common
   form (an options object at a union).
+
+## I-856 — A getter read through a type that declares a property keeps its narrowing
+
+- Program (found by PRF-028, 2026-12-23): `interface P { p: string | null }
+  class C { n = 0; get p(): string | null { this.n = this.n + 1; return
+  this.n === 1 ? "a" : null; } } function f(x: P): number { if (x.p !==
+  null) { return x.p.length; } return 0; }`, `f(new C())`.
+- TypeScript: accepts it. JavaScript: a `TypeError`, as the second read of
+  `x.p` gives `null`.
+- Ours: TypeScript's, in both modes. Row `getter-narrowing` (O-38) rejects
+  the same read of a `C`, whose type says the member is a getter; `P` does
+  not. Row `getter-behind-property-view`, `Proposed`.
+- Owner: PRF-029, if the operator decides the row.
+
+## I-857 — STC0079 rejects uses that take the read's type before the test
+
+- Programs (PRF-028's behavior review, 2026-12-23), each past a test of
+  `xs[0]` (`(string | null)[]`) or of a getter `c.g`: `this.last = xs[0]`
+  where `last: string | null` and nothing reads `this.last` after it;
+  `const t: string | null = xs[0]` likewise; `return { ok: true, v: c.g }`
+  at a union of object types told apart by `ok`; `return c.g` in an arrow
+  whose type its variable's annotation gives; `xs[0] satisfies string |
+  null`; `({ g: u } = c)` into a `u: unknown`; `case o.v === "a":` after
+  `case isNum(o.v):` in a `switch (true)`; `JSON.stringify([c.g, 1])` and
+  `` `${[c.g].length}` ``; `len(xs[0] as string)`; `return c.g ?? "d"` of a
+  getter tested not to be `null`; `kind === "a" && o.s.kind === "a"` with
+  `kind` kept before a call; a field two classes share, read past an
+  `instanceof`.
+- TypeScript: accepts them. Ours: STC0079, though each takes the type
+  before the test (D-989: a union a later assignment narrows, an inferred
+  return, a literal at a union, a pattern, a walk that ends at a `switch`,
+  the round 2 review's criterion).
+- Fix: follow the reads after the store, the literal's discriminants and
+  the target's type.
+- Owner: PRF-029.
+
+## I-858 — Past a budget of flow queries a path a predicate names is rejected
+
+- Program: 400 functions, each `if (isNum(o.v)) { t++; } if (typeof o.v !==
+  "number") { return 0; }`, 60 joins, `return o.v + 1`
+  (`a_program_past_the_rules_flow_queries_is_over_refused_and_no_more`).
+- TypeScript: accepts it, and so do we to about 270 functions. Past the
+  rule's 16,384 queries per program (`narrowing_rules/predicates.rs`) each
+  later read is STC0079: an error that depends on the code before it. The
+  walk before a function called where it is written has the same bound at
+  4,096 (`callables.rs`).
+- Fix: with HRD-002's work budgets, price the queries by what they walk, or
+  record the unstable narrowing in the flow walk itself.
+- Owner: HRD-002.
+
+## I-859 — A write of a member a class lacks through a narrowed value that is no literal `this`
+
+- Program: `class C {} class D extends C { z = 4; } function f(c: C): void {
+  if ("z" in c) { c.z = "s"; } }`, `f(new D())`; the same through `const me =
+  this`.
+- TypeScript: accepts it. JavaScript: `D`'s `z: number` holds `"s"`; the
+  back end the same.
+- Ours: TypeScript's. Row `narrowed-this-member-write` (O-173) rejects it
+  of a literal `this` alone. Row `narrowed-view-member-write`, `Proposed`.
+- Owner: PRF-029, if the operator decides the row.
+
+## I-860 — Many `switch` statements in one function, and `const` conditions of one another, take minutes
+
+- Programs (PRF-028's rust review; the base and `pin` mode alike): 300
+  consecutive `switch (z)` statements of 40 clauses in one function
+  (250 KB), over 120 s; a chain of `const`s that each `&&` 200 copies of
+  the one before, four deep, over 120 s.
+- The first is the flow walk through each statement's clauses for each
+  read, the second TypeScript's inlining of aliased conditions, five levels
+  deep. Both end.
+- Row `stable-predicate-reference` (`narrowing_rules/predicates.rs`) adds to
+  such a chain: 300 `const k = o.s_i.kind` of `readonly` members, one `const`
+  that `&&`s them and 300 tests of it take 21 s where the base takes 7 s.
+- Fix: HRD-002's work budgets.
+- Owner: HRD-002.

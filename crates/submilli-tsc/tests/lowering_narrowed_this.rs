@@ -25,10 +25,6 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
-fn not_lowered(construct: &str) -> String {
-    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
-}
-
 /// Each diagnostic's text in `source`, its message and its first note.
 fn located(source: &str) -> Vec<(String, String, String)> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -228,7 +224,9 @@ fn a_narrowed_this_s_member_is_written_by_the_value_s_class() {
 }
 
 #[test]
-fn a_write_of_a_value_a_subclass_does_not_hold_is_refused_with_its_row() {
+fn a_write_of_a_value_a_subclass_does_not_hold_is_the_rows_error_alone() {
+    // Row `narrowed-this-member-write`'s STC0081 (O-173, PRF-028), which
+    // covers the lowering's refusal of the same write.
     for (source, at, class) in [
         // A string into `D`'s `number`.
         (
@@ -252,14 +250,13 @@ fn a_write_of_a_value_a_subclass_does_not_hold_is_refused_with_its_row() {
         let found = located(source);
         assert_eq!(found.len(), 1, "{found:#?}");
         assert_eq!(found[0].0, at, "{source}");
-        assert_eq!(
-            found[0].1,
-            not_lowered(&format!(
-                "a write of `{at}` of `this` narrowed, of a value the class `{class}` that declares it does not hold"
-            ))
-        );
         assert!(
-            found[0].2.contains("narrowed-this-member-write") && found[0].2.contains("PRF-028"),
+            found[0]
+                .1
+                .starts_with(&format!("'{at}' writes a value of the type '"))
+                && found[0]
+                    .1
+                    .contains(&format!("that the class '{class}', which 'this' may be")),
             "{found:#?}"
         );
     }

@@ -1,7 +1,8 @@
 // result: 0
-// The narrowing of property and element paths (INT-030): each read the
-// flow walk narrowed is the plain read at its declared type, cast to the
-// narrowed one, of the reference's path.
+// The narrowing of property paths (INT-030): each read the flow walk
+// narrowed is the plain read at its declared type, cast to the narrowed
+// one, of the reference's path. (An element is held in a `const` first:
+// row `stable-predicate-reference`, PRF-028.)
 type Inner = { n: number | null };
 type Box = { v: number | string; o?: Inner; tag?: string };
 type Shape = { kind: "c"; r: number } | { kind: "s"; side: number };
@@ -13,11 +14,12 @@ function area(holder: { s: Shape }): number {
 }
 function sumTuple(t: [number | null, string | number]): number {
   let total = 0;
-  if (t[0] !== null) {
-    total = total + t[0];
+  const [first, second] = t;
+  if (first !== null) {
+    total = total + first;
   }
-  if (typeof t[1] === "number") {
-    total = total + t[1];
+  if (typeof second === "number") {
+    total = total + second;
   }
   return total;
 }
@@ -58,8 +60,9 @@ function main(): number {
   if (viaIn({ b: "z" }) !== 0) return 11;
   if (b.tag !== undefined) return 12;
   const xs: (number | null)[] = [7, null];
-  if (xs[0] !== null) {
-    if (xs[0] * 2 !== 14) return 13;
+  const x = xs[0]!;
+  if (x !== null) {
+    if (x * 2 !== 14) return 13;
   }
   return 0;
 }

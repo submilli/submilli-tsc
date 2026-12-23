@@ -523,15 +523,6 @@ fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
             "u.m",
             "the method `m` of the class `A` read as a value",
         ),
-        // A write of a member a narrowed `this`'s class does not declare, of
-        // a value a subclass's declaration does not hold (row
-        // `narrowed-this-member-write`, `Proposed`, PRF-028; the write
-        // lowers since INT-075).
-        (
-            "class C {\n  t(): void {\n    if (\"z\" in this) {\n      this.z = \"s\";\n    }\n  }\n}\nclass D extends C {\n  z = 4;\n}\nfunction main(): number { return 0; }",
-            "this.z",
-            "a write of `this.z` of `this` narrowed, of a value the class `D` that declares it does not hold",
-        ),
         // A field's function beside a method, read as a value (D-433,
         // EXT-001). (Called through `?.` or `!`, it is the property's value,
         // I-375, INT-084: `lowering_optional_calls`.)

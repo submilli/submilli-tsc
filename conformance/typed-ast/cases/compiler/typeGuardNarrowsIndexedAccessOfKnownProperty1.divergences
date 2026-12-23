@@ -5,3 +5,4 @@ line 60: ours: 'var' declarations are excluded from this language profile. (tsc 
 line 63: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 69: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 72: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 78: ours: 'pair[1]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | undefined'. (tsc accepts)

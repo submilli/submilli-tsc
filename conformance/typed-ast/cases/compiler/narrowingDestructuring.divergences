@@ -11,3 +11,6 @@ line 35: x
 line 37: x
   tsc:  [string, number, number] | [number, string, string]
   ours: T
+
+errors:
+line 37: ours: 'head' reads an element, which no test or write narrows: TypeScript types it 'number' here, this language profile 'string | number'. (tsc accepts)

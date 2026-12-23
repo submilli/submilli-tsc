@@ -1,1 +1,4 @@
 types: 20 of 26 tsc entries compared, 0 differ
+
+errors:
+line 6: ours: 'foo[index]' reads an element, which no test or write narrows: TypeScript types it 'number' here, this language profile 'number | undefined'. (tsc accepts)

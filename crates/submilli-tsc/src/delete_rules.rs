@@ -30,9 +30,9 @@
 //! What it does not own: an operand that is no property or element access
 //! (the pin's TS2703), one the pin reports an error at or inside (TS2790,
 //! TS2704, TS18011, an unknown key), one of a receiver typed `any` (the
-//! lowering's: a circular read's slot, or row `any-ban`), and a member of a `this` narrowed to no
-//! subclass that a subclass declares required (row
-//! `narrowed-this-member-write`, PRF-028's, the lowering's refusal).
+//! lowering's: a circular read's slot, or row `any-ban`), and a member of a
+//! `this` narrowed to no subclass that a subclass declares required (row
+//! `narrowed-this-member-write`, `narrowing_rules`' `this_writes`).
 
 #![deny(
     clippy::unwrap_used,

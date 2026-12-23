@@ -548,13 +548,17 @@ fn narrowed_paths(typed_ast: &TypedAst) -> Vec<(String, Type, Type)> {
 #[test]
 fn a_narrowed_field_or_element_is_a_narrowed_read() {
     // The plain read at the type the check asked the flow walk with, cast
-    // to the narrowed type, of the reference's path (INT-030).
-    let typed_ast = lowered(
+    // to the narrowed type, of the reference's path (INT-030; the
+    // element's is row `stable-predicate-reference`'s error, PRF-028,
+    // lowered all the same).
+    let typed_ast = common::lowered_reading_unnarrowed(
         "type O = { v: number | null };\n\
          function f(o: O, xs: (number | string)[]): number {\n\
          if (o.v !== null && typeof xs[0] === \"number\") { const v = o.v; return xs[0]; }\n\
          return 0; }\n\
          function main(): number { return f({ v: 1 }, [1]); }",
+        FILE,
+        &["xs[0]"],
     );
     let paths = narrowed_paths(&typed_ast);
     assert!(
@@ -951,17 +955,21 @@ fn an_element_whose_key_names_a_property_narrowed_is_a_narrowed_read() {
     // TypeScript narrows such a read inside the indexed access
     // (`getPropertyTypeForIndexType`); the record says so (D-243, review
     // round 1), and the plain read is of the property's own type (INT-030).
-    for (source, path) in [
+    // The tuple's element is row `stable-predicate-reference`'s error
+    // (PRF-028), lowered all the same.
+    for (source, path, reads) in [
         (
             "function h(t: [number | string]): number { if (typeof t[0] === \"number\") { return t[0] + 1; } return 0; }\nfunction main(): number { return h([1]); }",
             "t[0]",
+            &["t[0]"][..],
         ),
         (
             "type O = { a: number | string };\nfunction h(o: O): number { if (typeof o[\"a\"] === \"number\") { return o[\"a\"]; } return 0; }\nfunction main(): number { return h({ a: 1 }); }",
             "o.a",
+            &[][..],
         ),
     ] {
-        let typed_ast = lowered(source);
+        let typed_ast = common::lowered_reading_unnarrowed(source, FILE, reads);
         assert_eq!(
             narrowed_paths(&typed_ast),
             [(
@@ -1222,10 +1230,13 @@ fn a_narrowing_the_contract_cannot_tell_is_the_plain_read_and_a_path_reads_throu
 #[test]
 fn a_literal_key_that_names_a_number_is_its_index_in_a_path() {
     // `t["0"]` and `t[0]` are one reference to TypeScript, and the path's
-    // step is the number (INT-030).
-    let typed_ast = lowered(
+    // step is the number (INT-030). The read is row
+    // `stable-predicate-reference`'s error (PRF-028), lowered all the same.
+    let typed_ast = common::lowered_reading_unnarrowed(
         "function f(t: [number | null]): number { if (t[\"0\"] !== null) { return t[\"0\"]; } return 0; }\n\
          function main(): number { return f([1]); }",
+        FILE,
+        &["t[\"0\"]"],
     );
     assert_eq!(
         narrowed_paths(&typed_ast),
@@ -1255,13 +1266,17 @@ fn a_binding_key_is_a_key_of_an_element_or_of_a_property_in_a_path() {
     // step is the key's binding, of an element where the key is a number,
     // of a property where it is a string (INT-030). (A constant of one
     // literal type names its property, `a_constant_key_of_one_literal_type_is_a_paths_property`.)
-    let typed_ast = lowered(
+    // The element's read is row `stable-predicate-reference`'s error
+    // (PRF-028), lowered all the same.
+    let typed_ast = common::lowered_reading_unnarrowed(
         "function f(xs: (number | null)[], r: Record<string, number | null>, i: number, k: string): number {\n\
          let s = 0;\n\
          if (xs[i] !== null) { s = s + xs[i]; }\n\
          if (r[k] !== null) { s = s + r[k]; }\n\
          return s; }\n\
          function main(): number { return f([1], { a: 2 }, 0, \"a\"); }",
+        FILE,
+        &["xs[i]"],
     );
     let kinds: Vec<KeyKind> = expressions(&typed_ast)
         .iter()
@@ -1757,16 +1772,21 @@ fn a_member_is_read_by_name_only_of_a_value_that_holds_it_by_name() {
 fn a_narrowed_path_whose_root_was_refused_reports_the_roots_error_alone() {
     // The root's declaration's error is the one: the narrowing of `o.v`,
     // which has no path where `o` has no binding, adds none (INT-030,
-    // review round 4).
-    for source in [
-        "type O = { v: number | null };\nfunction main(): number {\n  const o: O = { v: (({ get v() { return \"b\"; } }).v) === \"b\" ? 1 : null };\n  if (o.v !== null) { return o.v; }\n  return 9;\n}\n",
-        "function main(): number {\n  const t: [number | null] = [(({ get v() { return \"a\"; } }).v) === \"a\" ? 1 : null];\n  if (t[0] !== null) { return t[0]; }\n  return 9;\n}\n",
+    // review round 4). (An element's is row `stable-predicate-reference`'s
+    // error beside it, PRF-028.)
+    for (source, reads) in [
+        (
+            "type O = { v: number | null };\nfunction main(): number {\n  const o: O = { v: (({ get v() { return \"b\"; } }).v) === \"b\" ? 1 : null };\n  if (o.v !== null) { return o.v; }\n  return 9;\n}\n",
+            &[][..],
+        ),
+        (
+            "function main(): number {\n  const t: [number | null] = [(({ get v() { return \"a\"; } }).v) === \"a\" ? 1 : null];\n  if (t[0] !== null) { return t[0]; }\n  return 9;\n}\n",
+            &["t[0]"][..],
+        ),
     ] {
-        assert_eq!(
-            messages(source),
-            [not_lowered("a `GetAccessor`")],
-            "{source}"
-        );
+        let (_, others) = common::typecheck_reading_unnarrowed(source, FILE, reads);
+        let others: Vec<String> = others.into_iter().map(|d| d.message).collect();
+        assert_eq!(others, [not_lowered("a `GetAccessor`")], "{source}");
     }
 }
 

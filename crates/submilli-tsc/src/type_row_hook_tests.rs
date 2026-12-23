@@ -601,3 +601,31 @@ fn many_reads_of_a_brand_by_a_key_of_many_members_are_bounded() {
         start.elapsed()
     );
 }
+
+// ---------------------------------------------------------------------
+// O-18: a member narrowed twice to `Function` (I-778)
+
+#[test]
+fn a_member_narrowed_to_function_twice_keeps_it_in_submilli_mode() {
+    // Narrowed inside its indexed access, then as a whole; of a type
+    // parameter's value, the intersection. (These tests' global scope is
+    // the runtime's in both modes, whose `Function` has no `bind`: the
+    // pin's second narrowing by it gives `never`, as with a library that
+    // declares none.)
+    let source = "function f<T>(o: { p: unknown; q: T }, t: [unknown]): void {
+  if (typeof o[\"p\"] === \"function\") { const probe = o[\"p\"]; }
+  if (typeof t[0] === \"function\") { const probe = t[0]; }
+  if (typeof o[\"q\"] === \"function\") { const probe = o[\"q\"]; }
+}
+";
+    probed(
+        source,
+        &["never", "never", "never"],
+        &["Function", "Function", "T & Function"],
+    );
+    // Another test of it is the pin's, and no predicate is inferred.
+    unchanged(
+        "function f(x: unknown): void { if (typeof x === \"function\") { if (typeof x === \"string\") { const probe = x; } } }\nconst probe = (x: unknown) => typeof x === \"function\";\n",
+        &["never", "(x: unknown) => boolean"],
+    );
+}

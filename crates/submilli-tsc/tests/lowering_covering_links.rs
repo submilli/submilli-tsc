@@ -85,12 +85,13 @@ fn sound(source: &str, found: &[(String, String)]) {
 /// Asserts that every diagnostic of the fixed program's `fixed_found`
 /// that is no refusal (an excess property of a destructured literal, a
 /// directive's) is one of the error program's `found` too: the programs
-/// differ by the error alone.
+/// differ by the error alone. (Row `stable-predicate-reference`'s is the
+/// fixed program's own: the error's type narrows nothing.)
 fn same_other_errors(fixed: &str, found: &[(String, String)], fixed_found: &[(String, String)]) {
     assert!(
         fixed_found
             .iter()
-            .filter(|(_, message)| !is_refusal(message))
+            .filter(|(_, message)| !is_refusal(message) && !message.contains(common::UNNARROWED))
             .all(|diagnostic| found.contains(diagnostic)),
         "{fixed}\n{fixed_found:#?}"
     );

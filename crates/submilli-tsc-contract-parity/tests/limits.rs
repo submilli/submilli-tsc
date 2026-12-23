@@ -1073,15 +1073,16 @@ fn nested_narrowed_field(k: usize) -> String {
     )
 }
 
-/// A tuple's element its key's property narrowed inside the indexed
-/// access, below `k` additions: `k + 5` levels.
+/// A property its literal key names, narrowed inside the indexed access,
+/// below `k` additions: `k + 5` levels. (A tuple's element is no narrowed
+/// read: row `stable-predicate-reference`, PRF-028.)
 fn nested_narrowed_element(k: usize) -> String {
     nested_after(
-        "function f(t: [number | string]): number",
-        "  if (typeof t[0] === \"string\") {\n    return 0;\n  }\n",
+        "function f(t: { a: number | string }): number",
+        "  if (typeof t[\"a\"] === \"string\") {\n    return 0;\n  }\n",
         k,
-        "t[0]",
-        "f([7])",
+        "t[\"a\"]",
+        "f({ a: 7 })",
         "7",
     )
 }
@@ -2927,7 +2928,7 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
             TYPED_HEIGHT,
         ),
         (
-            "typed height, an element narrowed inside its access",
+            "typed height, a property narrowed inside its indexed access",
             nested_narrowed_element,
             1019,
             TYPED_HEIGHT,

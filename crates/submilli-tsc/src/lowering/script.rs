@@ -3328,7 +3328,7 @@ impl Lowerer<'_, '_> {
     /// `Stop::Covered` where an error covers the refusal of `node` for its
     /// facts ([`is_covered`](Self::is_covered)), the failure of its span,
     /// or `None`.
-    fn covered_stop(&mut self, node: Node) -> Option<Stop> {
+    pub(super) fn covered_stop(&mut self, node: Node) -> Option<Stop> {
         match self.is_covered(node) {
             Ok(true) => Some(Stop::Covered),
             Ok(false) => None,

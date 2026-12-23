@@ -237,8 +237,8 @@ impl Lowerer<'_, '_> {
     /// declaration of it is no optional property. A required one: the
     /// `delete` removes what the subclass's type claims its instance
     /// holds, as a write of a value its declaration does not hold does
-    /// (row `narrowed-this-member-write`, `Proposed`, PRF-028, a planned
-    /// refusal with the row in its note). Gives whether the group is of a
+    /// (row `narrowed-this-member-write`, whose error, STC0081, covers this
+    /// refusal). Gives whether the group is of a
     /// method or an accessor, whose prototype's member JavaScript keeps (it
     /// removes an own property alone, I-448): the caller drops such a group,
     /// its instances read as the rest's.
@@ -274,7 +274,7 @@ impl Lowerer<'_, '_> {
             class.name
         );
         let note = format!(
-            "TypeScript types the member of a `this` narrowed to no subclass by its narrowing (an optional `{name}`) and lets the `delete` remove the property the class `{}`'s instance holds by its declaration, which a read of it then gives at the declared type: Submilli's decision on row `narrowed-this-member-write` is pending (owner PRF-028); declare `{name}` optional in `{}` (`{name}?: T`), or delete it through another class's instance after `this instanceof`",
+            "TypeScript types the member of a `this` narrowed to no subclass by its narrowing (an optional `{name}`) and lets the `delete` remove the property the class `{}`'s instance holds by its declaration, which a read of it then gives at the declared type (row `narrowed-this-member-write`); declare `{name}` optional in `{}` (`{name}?: T`), or delete it through another class's instance after `this instanceof`",
             class.name, class.name
         );
         Err(self.refuse_with_note(node, &construct, note))

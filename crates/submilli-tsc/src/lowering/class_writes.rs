@@ -166,8 +166,9 @@ impl<'l> Lowerer<'l, '_> {
     /// `narrowed_this`'s groups, each subclass's that declares it and the
     /// rest's own property (I-377). A value a subclass's declaration does
     /// not hold, which TypeScript lets the write give it (the member of
-    /// `"z" in this` is `unknown`), is refused: row
-    /// `narrowed-this-member-write` (`Proposed`, rule 4, owner PRF-028).
+    /// `"z" in this` is `unknown`), is refused, under
+    /// the error of row `narrowed-this-member-write` (O-173, STC0081:
+    /// `narrowing_rules`' `this_writes`, the same criterion).
     /// `None` for any other target.
     pub(super) fn narrowed_this_write(&mut self, node: Node) -> Step<Option<ClassWrite<'l>>> {
         let Some(write) = self.narrowed_this_write_groups(node)? else {
@@ -225,8 +226,8 @@ impl<'l> Lowerer<'l, '_> {
     /// a subclass's whose declaration of it does not hold the written value
     /// (`static_copies`' `written_value_type`, a pattern's element's and a
     /// loop head's too), or the value's type is not known (row
-    /// `narrowed-this-member-write`, `Proposed`), as [`Self::subclass_holds`]
-    /// compares them (a value of the class's `T` or `U` fits a `z: V` of an
+    /// `narrowed-this-member-write`), as `this_writes`' `holds` compares
+    /// them (a value of the class's `T` or `U` fits a `z: V` of an
     /// `E<V> extends C<V, V>`, I-435, and of a `z: number` of an `F extends
     /// C<number>`).
     fn refuse_narrowed_write_value(
@@ -250,7 +251,13 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_kind(node));
         };
         let fits = match self.written_value_type(node) {
-            Some(value) => self.subclass_holds(value, declared, name, narrowed),
+            Some(value) => crate::narrowing_rules::this_writes::holds(
+                self.checker,
+                value,
+                declared,
+                name,
+                narrowed,
+            ),
             None => false,
         };
         if fits {
@@ -262,7 +269,7 @@ impl<'l> Lowerer<'l, '_> {
             class.name
         );
         let note = format!(
-            "TypeScript types the member of a `this` narrowed to no subclass by its narrowing (`unknown` after `\"{name}\" in this`) and lets the write give the class `{}`'s instance a value its declaration excludes, which a read of it then gives at the declared type: Submilli's decision on row `narrowed-this-member-write` is pending (owner PRF-028); write through the class's instance after `this instanceof {}`, or a value of the declared type",
+            "TypeScript types the member of a `this` narrowed to no subclass by its narrowing (`unknown` after `\"{name}\" in this`) and lets the write give the class `{}`'s instance a value its declaration excludes, which a read of it then gives at the declared type (row `narrowed-this-member-write`); write through the class's instance after `this instanceof {}`, or a value of the declared type",
             class.name, class.name
         );
         Err(self.refuse_with_note(node, &construct, note))
@@ -446,101 +453,6 @@ impl<'l> Lowerer<'l, '_> {
             },
         };
         self.push_stmt(statement, span)
-    }
-
-    /// Whether the member `name` of the subclass whose declared type is
-    /// `sub` holds the written value of the type `value`, of the members of
-    /// the class whose declared type is `narrowed` (`None`: a class of no
-    /// such mapping): at the subclass's instance as the class's own type
-    /// parameters map it (`subclass_at_class_parameters`: `E<V> extends
-    /// C<V>` is `E<T>` in `C<T>`'s members, D-500), or where `this` is the
-    /// subclass's instance, the value as the subclass's `extends` gives the
-    /// class's type parameters (`value_at_subclass`, I-435), the value or,
-    /// of a type parameter (a method's `W extends T`), its constraint,
-    /// which every value of it is.
-    fn subclass_holds(
-        &mut self,
-        value: crate::prelude::TypeId,
-        sub: crate::prelude::TypeId,
-        name: &str,
-        narrowed: Option<crate::prelude::TypeId>,
-    ) -> bool {
-        let Some(narrowed) = narrowed else {
-            let member = self
-                .checker
-                .get_type_of_property_of_type_exported(sub, &crate::sources::port_text(name));
-            return !member.is_nil() && self.checker.is_type_assignable_to_exported(value, member);
-        };
-        let mapped = self.subclass_at_class_parameters(sub, narrowed);
-        let at_class = self
-            .checker
-            .get_type_of_property_of_type_exported(mapped, &crate::sources::port_text(name));
-        if !at_class.is_nil() && self.checker.is_type_assignable_to_exported(value, at_class) {
-            return true;
-        }
-        let member = self
-            .checker
-            .get_type_of_property_of_type_exported(sub, &crate::sources::port_text(name));
-        if member.is_nil() {
-            return false;
-        }
-        let mut values = vec![value];
-        if self
-            .checker
-            .ty(value)
-            .flags
-            .intersects(crate::prelude::TypeFlags::TYPE_PARAMETER)
-        {
-            let constraint = self
-                .checker
-                .get_constraint_of_type_parameter_exported(value);
-            if !constraint.is_nil() && constraint != value {
-                values.push(constraint);
-            }
-        }
-        values.into_iter().any(|value| {
-            let at_subclass = self.value_at_subclass(value, sub, narrowed);
-            self.checker
-                .is_type_assignable_to_exported(at_subclass, member)
-        })
-    }
-
-    /// The type `value`, of the members of the class whose declared type is
-    /// `class`, as it is in a member run on an instance of the subclass
-    /// whose declared type is `sub`: each type parameter of the class
-    /// instantiated as the argument the subclass's `extends` chain gives it
-    /// there (`instance_of_class`), in the subclass's own type parameters.
-    /// `value` where the chain gives none.
-    fn value_at_subclass(
-        &mut self,
-        value: crate::prelude::TypeId,
-        sub: crate::prelude::TypeId,
-        class: crate::prelude::TypeId,
-    ) -> crate::prelude::TypeId {
-        let Some(through) = self.instance_of_class(sub, class) else {
-            return value;
-        };
-        let Some(parameters) = self
-            .checker
-            .ty(class)
-            .data
-            .as_interface_type()
-            .map(|interface| interface.type_parameters().to_vec())
-        else {
-            return value;
-        };
-        let arguments = self.checker.type_arguments_of(through).to_vec();
-        // (A class of no type parameters has nothing to map; an instance of
-        // the chain has an argument for each, a defence.)
-        if parameters.is_empty() || parameters.len() > arguments.len() {
-            return value;
-        }
-        let arguments = arguments
-            .get(..parameters.len())
-            .unwrap_or_default()
-            .to_vec();
-        let mapper = self.checker.new_type_mapper(&parameters, &arguments);
-        self.checker.instantiate_type(value, mapper)
     }
 
     /// The write of the held value to the own property of the held

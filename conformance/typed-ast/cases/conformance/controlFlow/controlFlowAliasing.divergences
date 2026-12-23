@@ -1,4 +1,6 @@
 types: 304 of 556 tsc entries compared, 0 differ
 
 errors:
+line 66: ours: 'obj[0]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | number'. (tsc accepts)
 line 287: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 298: ours: 'this.testNumber' reads a property that the call which tested it, or code after the test, may have changed, so the test does not narrow it: TypeScript types it 'number' here, this language profile 'number | undefined'. (tsc accepts)

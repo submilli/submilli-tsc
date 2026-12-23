@@ -537,14 +537,18 @@ fn each_way_of_a_run_time_key_has_its_form() {
 #[test]
 fn a_narrowed_read_through_each_run_time_key_is_valid() {
     // The narrowed reads of parity 276: a key held by its name, an
-    // element decided by the value, a held receiver, a part's element.
-    lowered(
+    // element decided by the value, a held receiver, a part's element (an
+    // element's read as narrowed is row `stable-predicate-reference`'s
+    // error, PRF-028; lowered all the same).
+    common::lowered_reading_unnarrowed(
         "const K = \"a\";\n\
          function byName(xs: (number | null)[], k: `${number}`): number { if (xs[k] !== null) return xs[k] + 1; return 0; }\n\
          function byValue(x: string | (string | null)[]): number { if (x[0] !== null) return x[0].length; return 0; }\n\
          function held(o: { a: number | null } | { a: string | null }): number { if (o[K] !== null) return typeof o[K] === \"number\" ? 1 : 2; return 0; }\n\
          function part(x: (number | null)[] & { extra?: number }, i: number): number { if (x[i] !== null) return x[i] + 1; return 0; }\n\
          function main(): number { return 0; }",
+        FILE,
+        &["xs[k]", "x[0]", "x[i]"],
     );
 }
 

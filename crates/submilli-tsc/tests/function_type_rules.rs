@@ -58,6 +58,15 @@ fn narrowed(read: &str, ty: &str) -> Found {
     )
 }
 
+/// TypeScript's own error at `const n: number` of a `Function`.
+fn not_a_number() -> Found {
+    (
+        "n".to_string(),
+        "Type 'Function' is not assignable to type 'number'.".to_string(),
+        vec![],
+    )
+}
+
 /// `body`, of a parameter `x` of type `ty`, in a function that returns a
 /// number, with a caller.
 fn program(ty: &str, body: &str) -> String {
@@ -126,13 +135,18 @@ fn a_member_an_element_or_this_narrowed_to_function_is_rejected() {
     let source = "function g(y: unknown): number {\n  return 0;\n}\nfunction f(o: Record<string, unknown>): number {\n  if (typeof o[\"p\"] === \"function\") {\n    return g(o[\"p\"]);\n  }\n  return 1;\n}\nconsole.log(f({}));\n";
     assert_eq!(found(source), [narrowed("o[\"p\"]", "Function")]);
     // An element access whose key names a member, narrowed inside the
-    // indexed access and again as a whole, which takes the first
-    // narrowing's `Function` to `never` in this global scope (I-778): the
-    // read is the first narrowing's. Of a tuple's element too.
+    // indexed access and again as a whole, which keeps the first
+    // narrowing's `Function` (I-778). Of a tuple's element too.
     let source = "function f(o: { p: unknown }): number {\n  if (typeof o[\"p\"] === \"function\") {\n    const n: number = o[\"p\"];\n    return n;\n  }\n  return 0;\n}\nconsole.log(f({ p: 1 }));\n";
-    assert_eq!(found(source), [narrowed("o[\"p\"]", "Function")]);
+    assert_eq!(
+        found(source),
+        [not_a_number(), narrowed("o[\"p\"]", "Function")]
+    );
     let source = "function f(t: [unknown]): number {\n  if (typeof t[0] === \"function\") {\n    const n: number = t[0];\n    return n;\n  }\n  return 0;\n}\nconsole.log(f([1]));\n";
-    assert_eq!(found(source), [narrowed("t[0]", "Function")]);
+    assert_eq!(
+        found(source),
+        [not_a_number(), narrowed("t[0]", "Function")]
+    );
     // Narrowed inside to a function type it declares: TypeScript's.
     let source = "function f(o: { p: number | (() => number) }): number {\n  if (typeof o[\"p\"] === \"function\") {\n    return o[\"p\"]();\n  }\n  return 0;\n}\nconsole.log(f({ p: 1 }));\n";
     assert_eq!(found(source), []);
@@ -144,6 +158,35 @@ fn a_member_an_element_or_this_narrowed_to_function_is_rejected() {
         .filter(|(_, message, _)| message.contains("no 'Function' type"))
         .collect();
     assert_eq!(rules, [narrowed("this", "Function")]);
+}
+
+#[test]
+fn an_element_of_a_pattern_narrowed_to_function_is_rejected() {
+    // I-780: TypeScript narrows the binding as the read of the member it
+    // takes. The error covers the refusals of what holds the binding.
+    for (source, at) in [
+        (
+            "function f(o: { p: unknown }): number {\n  if (typeof o.p === \"function\") {\n    const { p } = o;\n    const q = [p];\n    return q.length;\n  }\n  return 0;\n}\nconsole.log(f({ p: 1 }));\n",
+            "p",
+        ),
+        (
+            "function f(o: { p: unknown }): number {\n  if (typeof o.p === \"function\") {\n    const { p: q } = o;\n  }\n  return 0;\n}\nconsole.log(f({ p: 1 }));\n",
+            "p: q",
+        ),
+        (
+            "function f(t: [unknown]): number {\n  if (typeof t[0] === \"function\") {\n    const [a] = t;\n  }\n  return 0;\n}\nconsole.log(f([1]));\n",
+            "a",
+        ),
+    ] {
+        assert_eq!(found(source), [narrowed(at, "Function")], "{source}");
+    }
+    // A function type the member declares, and a member no test narrowed.
+    for source in [
+        "function f(o: { p: number | (() => number) }): number {\n  if (typeof o.p === \"function\") {\n    const { p } = o;\n    return p();\n  }\n  return 0;\n}\nconsole.log(f({ p: 1 }));\n",
+        "function f(o: { p: unknown }): number {\n  const { p } = o;\n  return typeof p === \"string\" ? 1 : 0;\n}\nconsole.log(f({ p: 1 }));\n",
+    ] {
+        assert_eq!(found(source), [], "{source}");
+    }
 }
 
 #[test]

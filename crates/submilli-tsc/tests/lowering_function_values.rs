@@ -913,7 +913,8 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
     // suppression directive (which does not hide it, its warning beside)
     // and beside an unrelated error, and the first read lowered, when
     // narrowed, gives the tree's function no other type than the
-    // intrinsic's.
+    // intrinsic's. Each narrowed read is row `stable-predicate-reference`'s
+    // error (PRF-028), lowered all the same.
     let guard = "function isP(x: unknown): x is (text: string, extra?: number) => string {\n  return typeof x === \"function\";\n}\n";
     for (prelude, errors) in [
         ("", 0),
@@ -923,7 +924,8 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
         let source = format!(
             "{guard}function main(): number {{\n  if (isP(JSON.parse)) {{\n{prelude}    const p = JSON.parse;\n    return p(\"1\", 2).length;\n  }}\n  return 0;\n}}\n"
         );
-        let (typed_ast, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        let (typed_ast, diagnostics) =
+            common::typecheck_reading_unnarrowed(&source, FILE, &["JSON.parse"]);
         assert_eq!(diagnostics.len(), errors, "{source}\n{diagnostics:#?}");
         let held = held_narrowings(&typed_ast);
         assert_eq!(held.len(), 1, "{held:#?}");
@@ -944,9 +946,13 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
     }
     // By a literal key, which the element route narrows, once (an
     // intrinsic, and a namespace's function narrowed to an intersection).
-    let typed_ast = lowered(&format!(
-        "{guard}function isT(x: unknown): x is {{ tag: string }} {{\n  return typeof x === \"function\";\n}}\nfunction main(): number {{\n  if (isP(JSON[\"parse\"])) {{\n    const p = JSON[\"parse\"];\n    if (isT(Math[\"abs\"])) {{\n      const a = Math[\"abs\"];\n      return String(p(\"1\", 2)).length + a(-1);\n    }}\n  }}\n  return 0;\n}}\n"
-    ));
+    let typed_ast = common::lowered_reading_unnarrowed(
+        &format!(
+            "{guard}function isT(x: unknown): x is {{ tag: string }} {{\n  return typeof x === \"function\";\n}}\nfunction main(): number {{\n  if (isP(JSON[\"parse\"])) {{\n    const p = JSON[\"parse\"];\n    if (isT(Math[\"abs\"])) {{\n      const a = Math[\"abs\"];\n      return String(p(\"1\", 2)).length + a(-1);\n    }}\n  }}\n  return 0;\n}}\n"
+        ),
+        FILE,
+        &["JSON[\"parse\"]", "Math[\"abs\"]"],
+    );
     let held: Vec<String> = held_narrowings(&typed_ast)
         .into_iter()
         .map(|(_, function, narrowed)| {
@@ -962,14 +968,18 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
     let source = format!(
         "{guard}function main(): number {{\n  if (isP(JSON.parse) && ({{ get v(): boolean {{ return true; }} }}).v) {{\n    const p = JSON.parse;\n    return p(\"1\", 2).length;\n  }}\n  return 0;\n}}\n"
     );
-    let found = located(&source);
+    let (_, found) = common::typecheck_reading_unnarrowed(&source, FILE, &["JSON.parse"]);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(found[0].message, not_lowered("a `GetAccessor`"));
     // Of `== true`, which narrows and lowers as `=== true` (row
     // `loose-eq-as-strict`, PRF-003), the read is narrowed and lowered.
-    lowered(&format!(
-        "{guard}function main(): number {{\n  if (isP(JSON.parse) == true) {{\n    const p = JSON.parse;\n    return p(\"1\", 2).length;\n  }}\n  return 0;\n}}\n"
-    ));
+    common::lowered_reading_unnarrowed(
+        &format!(
+            "{guard}function main(): number {{\n  if (isP(JSON.parse) == true) {{\n    const p = JSON.parse;\n    return p(\"1\", 2).length;\n  }}\n  return 0;\n}}\n"
+        ),
+        FILE,
+        &["JSON.parse"],
+    );
     // Outside the guard's branch, the read is the function at its type.
     let typed_ast = lowered(&format!(
         "{guard}function main(): number {{\n  const p = JSON.parse;\n  return isP(p) ? 1 : 0;\n}}\n"
@@ -1151,12 +1161,18 @@ fn the_tables_are_the_same_in_any_order_of_int_054s_reads() {
         "const d = l.isLeaf() ? l.value : 0;",
         "const e = (k(), JSON).stringify([t.size]);",
     ];
+    // (`JSON.parse` narrowed is row `stable-predicate-reference`'s error,
+    // PRF-028, lowered all the same.)
     let tables = |order: &[usize]| {
         let body: Vec<&str> = order.iter().map(|index| reads[*index]).collect();
-        let typed_ast = lowered(&format!(
-            "{prelude}function main(t: Tree, l: Leaf): number {{\n  {}\n  return 0;\n}}\n",
-            body.join("\n  ")
-        ));
+        let typed_ast = common::lowered_reading_unnarrowed(
+            &format!(
+                "{prelude}function main(t: Tree, l: Leaf): number {{\n  {}\n  return 0;\n}}\n",
+                body.join("\n  ")
+            ),
+            FILE,
+            &["JSON.parse"],
+        );
         let mut shapes = typed_ast.shapes.clone();
         shapes.sort_by_key(|shape| format!("{shape:?}"));
         (typed_ast.runtime_type_tests, shapes)
@@ -1296,6 +1312,12 @@ fn a_receiver_that_is_no_name_of_the_global_scope_is_not_named() {
 /// The fewest blocks around the statement `statement` of `main` (after
 /// `prelude`) at which the lowering reports the tree's height limit.
 fn height_threshold(prelude: &str, statement: &str) -> usize {
+    height_threshold_reading(prelude, statement, &[])
+}
+
+/// [`height_threshold`] of a statement that reads each of `reads` as a
+/// predicate's call narrowed it (rejected, and lowered all the same).
+fn height_threshold_reading(prelude: &str, statement: &str, reads: &[&str]) -> usize {
     let height = "lowered expression nesting exceeds the compiler limit";
     let mut first = None;
     for count in 990..1_024 {
@@ -1304,7 +1326,7 @@ fn height_threshold(prelude: &str, statement: &str) -> usize {
             "{".repeat(count),
             "}".repeat(count)
         );
-        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        let (_, diagnostics) = common::typecheck_reading_unnarrowed(&source, FILE, reads);
         let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
         assert!(
             messages.iter().all(|message| !message.contains("internal")),
@@ -1368,7 +1390,11 @@ fn each_node_the_lowering_makes_counts_to_the_trees_height() {
     // level below the narrowing of a local's read (INT-054).
     let guard = "function isP(x: unknown): x is (text: string, extra?: number) => string { return typeof x === \"function\"; }\nconst j = JSON.parse;";
     let local = height_threshold(guard, " if (isP(j)) { const v = j; } ");
-    let held = height_threshold(guard, " if (isP(JSON.parse)) { const v = JSON.parse; } ");
+    let held = height_threshold_reading(
+        guard,
+        " if (isP(JSON.parse)) { const v = JSON.parse; } ",
+        &["JSON.parse"],
+    );
     assert_eq!(held, local - 1);
     // I-211: the objects' field asserted where the callee is held is a
     // level above the field's read, which holds the group's view.

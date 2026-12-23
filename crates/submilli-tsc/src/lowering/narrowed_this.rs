@@ -56,6 +56,7 @@ use submilli_front_end::{Type, TypeKind};
 
 use super::dispatch::{Group, Groups, Reading, Tag, Use};
 use super::script::{Lowerer, Step};
+pub(super) use crate::narrowing_rules::this_writes::this_through_commas;
 use crate::prelude::{Node, SyntaxKind, TypeId};
 
 /// The temporary that holds a narrowed `this` at an object type of an own
@@ -296,7 +297,11 @@ impl<'l> Lowerer<'l, '_> {
         if parameters.is_empty() {
             return None;
         }
-        let mapped = self.subclass_at_class_parameters(declared, class);
+        let mapped = crate::narrowing_rules::this_writes::subclass_at_class_parameters(
+            self.checker,
+            declared,
+            class,
+        );
         let mapped_arguments = self.checker.type_arguments_of(mapped).to_vec();
         let unknown = self.checker.get_unknown_type();
         let mut arguments = Vec::with_capacity(parameters.len());
@@ -522,44 +527,6 @@ impl<'l> Lowerer<'l, '_> {
         Ok(self.script_class_type(class))
     }
 
-    /// The declared type `sub` of a subclass of the class whose declared
-    /// type is `class`, with each type parameter its `extends` names alone
-    /// as an argument of the class (`instance_of_class`) the class's own
-    /// type parameter there: the subclass's instance the class's `this`
-    /// is, as far as the class's type parameters decide it (`E<V> extends
-    /// C<V>` is `E<T>` in `C<T>`'s members); its other type parameters its
-    /// own. `sub` where none is named so.
-    pub(super) fn subclass_at_class_parameters(&mut self, sub: TypeId, class: TypeId) -> TypeId {
-        let parameters = |lowerer: &mut Self, declared: TypeId| {
-            lowerer
-                .checker
-                .ty(declared)
-                .data
-                .as_interface_type()
-                .map(|interface| interface.type_parameters().to_vec())
-                .unwrap_or_default()
-        };
-        let own = parameters(self, sub);
-        let class_parameters = parameters(self, class);
-        let Some(through) = self.instance_of_class(sub, class) else {
-            return sub;
-        };
-        let arguments = self.checker.type_arguments_of(through).to_vec();
-        let mut sources = Vec::new();
-        let mut targets = Vec::new();
-        for (argument, parameter) in arguments.iter().zip(&class_parameters) {
-            if own.contains(argument) && !sources.contains(argument) {
-                sources.push(*argument);
-                targets.push(*parameter);
-            }
-        }
-        if sources.is_empty() {
-            return sub;
-        }
-        let mapper = self.checker.new_type_mapper(&sources, &targets);
-        self.checker.instantiate_type(sub, mapper)
-    }
-
     /// The checker's declared type of the class `class` of the script.
     fn script_class_type(
         &mut self,
@@ -567,35 +534,6 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Option<crate::prelude::TypeId> {
         let symbol = self.library.script()?.of_entry(class)?.symbol;
         Some(self.checker.get_declared_type_of_symbol(symbol))
-    }
-}
-
-/// The `this` the receiver `left` is, in parentheses, under `satisfies` or
-/// `!` (I-450) or as the right operand of commas (`(log += "x", this).z`,
-/// I-380), whose left operands the held receiver evaluates first, as
-/// JavaScript does; `None` for any other receiver. A pattern's value too
-/// (`patterns`, `assignment_patterns`, `receivers`' `narrowed_this_part`,
-/// as its `pattern_of_value` finds the pattern of a `this`). Down the
-/// source, one step per parenthesis, `satisfies`, `!` or comma.
-pub(super) fn this_through_commas(ast: &crate::ast::Ast, left: Node) -> Option<Node> {
-    let mut at = left;
-    loop {
-        match at.kind(ast) {
-            SyntaxKind::ThisKeyword => return Some(at),
-            // (A `satisfies` is its operand, `expressions`'
-            // `transparent_operand`, I-450.)
-            SyntaxKind::ParenthesizedExpression
-            | SyntaxKind::SatisfiesExpression
-            | SyntaxKind::NonNullExpression => {
-                at = at.expression(ast);
-            }
-            SyntaxKind::BinaryExpression
-                if at.operator_token(ast).kind(ast) == SyntaxKind::CommaToken =>
-            {
-                at = at.right(ast);
-            }
-            _ => return None,
-        }
     }
 }
 

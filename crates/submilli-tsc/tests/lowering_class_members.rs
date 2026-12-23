@@ -713,12 +713,18 @@ fn a_narrowed_read_through_a_static_this_a_narrowed_this_and_a_union_of_global_c
         // Through the `this` of a static block and of a static field's
         // initializer: the read held and narrowed, as `A.s`'s.
         "class A {\n  static s?: number = 1;\n  static t: number | string = 1;\n  static u: number = typeof this.t === \"number\" ? this.t : 0;\n  static {\n    if (this.s !== undefined) {\n      console.log(this.s + 1);\n    }\n    this.s = 4;\n    console.log(this.s + 1);\n  }\n}\nfunction main(): void { console.log(A.s, A.u); }\n",
-        "class A {\n  static v?: number = 1;\n  static get p(): number | undefined {\n    return A.v;\n  }\n  static set p(n: number | undefined) {\n    A.v = n;\n  }\n  static {\n    this.p ??= 3;\n    if (this.p) {\n      console.log(this.p + 1);\n    }\n  }\n}\nfunction main(): void { console.log(A.v); }\n",
         // A member of a `this` narrowed to a subclass, narrowed in turn.
         "class A {\n  kind(): number {\n    if (this instanceof B) {\n      if (this.b) {\n        return this.b + 1;\n      }\n      this.b = 3;\n      return this.b;\n    }\n    return 0;\n  }\n}\nclass B extends A {\n  b: number | undefined = 2;\n}\nfunction main(): void { console.log(new B().kind()); }\n",
     ] {
         lowered(source);
     }
+    // A static getter's read, narrowed (row `getter-narrowing` rejects the
+    // second one; lowered all the same).
+    common::lowered_reading_unnarrowed(
+        "class A {\n  static v?: number = 1;\n  static get p(): number | undefined {\n    return A.v;\n  }\n  static set p(n: number | undefined) {\n    A.v = n;\n  }\n  static {\n    this.p ??= 3;\n    if (this.p) {\n      console.log(this.p + 1);\n    }\n  }\n}\nfunction main(): void { console.log(A.v); }\n",
+        FILE,
+        &["this.p"],
+    );
     // A member of a union of classes of the global scope. (PRF-021, D-935:
     // `e.message = "y"` writes through the union, row
     // `union-member-write`'s STC0075.)

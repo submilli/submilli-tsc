@@ -283,9 +283,13 @@ fn a_logical_assignment_writes_only_where_its_operator_takes_its_right_operand()
 fn a_compound_targets_narrowed_read_is_narrowed_and_its_element_written_at_its_own_type() {
     // The record of a compound assignment's target keeps the type the walk
     // was asked with (D-277): the read is the `Narrowed` around the plain
-    // read, and an element's write is of the element's type.
-    let typed_ast = lowered(
+    // read, and an element's write is of the element's type (the element's
+    // read as narrowed is row `stable-predicate-reference`'s error,
+    // PRF-028; lowered all the same).
+    let typed_ast = common::lowered_reading_unnarrowed(
         "type O = { p?: number }; function f(o: O, xs: (number | string)[]): void { if (o.p !== undefined) { o.p += 1; } if (typeof xs[0] === \"number\") { xs[0] += 1; xs[0]++; } }",
+        FILE,
+        &["xs[0]", "xs[0]"],
     );
     let narrowed: Vec<(Type, Type)> = expressions(&typed_ast)
         .iter()
@@ -545,9 +549,12 @@ fn many_writes_of_members_are_linear() {
 #[test]
 fn a_narrowed_element_by_a_held_key_reads_its_path_through_the_key() {
     // `xs[i] += 1` of a `const i` the flow walk narrowed `xs[i]` by: the
-    // narrowed read's index is the held key.
-    let typed_ast = lowered(
+    // narrowed read's index is the held key (the read is row
+    // `stable-predicate-reference`'s error, PRF-028; lowered all the same).
+    let typed_ast = common::lowered_reading_unnarrowed(
         "function g(): number { return 0; }\nfunction f(xs: (number | string)[]): void { const i = 0; if (typeof xs[i] === \"number\") { xs[i] += 1; } const k = g(); if (typeof xs[k] === \"number\") { xs[k] -= 1; } }",
+        FILE,
+        &["xs[i]", "xs[k]"],
     );
     let narrowed_indexes: Vec<&str> = expressions(&typed_ast)
         .into_iter()
@@ -612,9 +619,12 @@ fn an_update_of_a_branded_bigint_or_number_adds_the_one_of_its_kind() {
 fn an_element_narrowed_inside_its_indexed_access_is_written_at_its_own_type() {
     // A tuple's element by a literal key, which the walk narrowed inside the
     // indexed access (review round 1): the store is of the element's write
-    // type, as `=`'s is, not the narrowed one.
-    let typed_ast = lowered(
+    // type, as `=`'s is, not the narrowed one (the narrowed reads are row
+    // `stable-predicate-reference`'s errors, PRF-028; lowered all the same).
+    let typed_ast = common::lowered_reading_unnarrowed(
         "function f(t: [number | undefined, string]): number { if (t[0] !== undefined) { t[0] += 1; t[0]++; } t[0] = undefined; return t[0] ?? -1; }",
+        FILE,
+        &["t[0]", "t[0]"],
     );
     let element_types: Vec<&Type> = statements(&typed_ast)
         .into_iter()

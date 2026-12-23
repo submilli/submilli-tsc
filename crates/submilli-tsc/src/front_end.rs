@@ -304,7 +304,8 @@ pub type Checked = (
 /// after a `delete`'s, `delete_rules`), and of a module-level `let`'s initializer, a variable's definite
 /// assignment assertion and a union with `void` outside a return type
 /// among them (`declaration_rules`); then a read narrowed to the type
-/// `Function` (`function_type_rules`) and a value of a type parameter a
+/// `Function` (`function_type_rules`), the narrowings the profile does not
+/// take (`narrowing_rules`) and a value of a type parameter a
 /// function literal shares with an enclosing one (`generic_rules`) and the
 /// runtime's limits of the generic forms (`generic_rules::limits`); then,
 /// over every error before it, the `any` ban (`any_rules`). Last, over all
@@ -397,6 +398,12 @@ pub(crate) fn submilli_checks(
     gate.add_lifted(found.lifted);
     let function_types = crate::function_type_rules::check(program, pool, files)?;
     reported.extend(function_types);
+    reported.extend(crate::narrowing_rules::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
     let shared = crate::generic_rules::check(program, pool, files)?;
     reported.extend(shared);
     reported.extend(crate::generic_rules::limits::check(
@@ -414,14 +421,17 @@ pub(crate) fn submilli_checks(
 /// The Submilli codes whose errors cover nothing of the lowering's (PRF-021,
 /// D-935): rules after the check that reject a construct the lowering
 /// lowers as TypeScript means it (a write through a union or a brand, the
-/// runtime's limits of the generic forms, a write to a method, D-949), so
-/// that the lowering runs as without them, as it runs without the gate's
+/// runtime's limits of the generic forms, a write to a method, D-949, a
+/// read the profile does not narrow and a call whose flow it does not
+/// take, D-989), so that the lowering runs as without them, as it runs without the gate's
 /// errors (D-859).
-const UNCOVERING: [crate::diagnostic::Stc; 4] = [
+const UNCOVERING: [crate::diagnostic::Stc; 6] = [
     crate::diagnostic::Stc::UnionMemberWrite,
     crate::diagnostic::Stc::BrandedMemberWrite,
     crate::diagnostic::Stc::GenericLimits,
     crate::diagnostic::Stc::MethodSlotWrite,
+    crate::diagnostic::Stc::UnstableNarrowing,
+    crate::diagnostic::Stc::CallFlow,
 ];
 
 /// `covering` without the errors of [`UNCOVERING`]'s codes.

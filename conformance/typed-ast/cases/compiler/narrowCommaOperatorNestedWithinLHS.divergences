@@ -11,3 +11,5 @@ line 15: (otherValue(), value).inner
 errors:
 line 2: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 4: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 14: ours: 'value.inner' reads a property that the call which tested it, or code after the test, may have changed, so the test does not narrow it: TypeScript types it 'number' here, this language profile 'string | number'. (tsc accepts)
+line 15: ours: '(otherValue(), value).inner' reads a property that the call which tested it, or code after the test, may have changed, so the test does not narrow it: TypeScript types it 'number' here, this language profile 'string | number'. (tsc accepts)

@@ -753,6 +753,21 @@ impl Checker<'_> {
             && self.get_number_literal_value(t).0.is_nan()
     }
 
+    /// Row `no-function-type` (O-18, I-778): whether `t` is the global
+    /// `Function` or an intersection with it, narrowed again by the test
+    /// that made it (`implied`, `Function`): the pin tells its own
+    /// `Function` a function by its `bind`, which the runtime's has not, so
+    /// the second narrowing of a member (inside its indexed access, then as
+    /// a whole) gave `never`. In `submilli` mode only.
+    pub(crate) fn hook_function_again(&self, t: TypeId, implied: TypeId) -> bool {
+        let function = self.global_function_type;
+        implied == function
+            && self.compiler_options.submilli_scope().is_some()
+            && (t == function
+                || matches!(&self.ty(t).data, TypeData::Intersection(intersection)
+                    if intersection.union_or_intersection.types.contains(&function)))
+    }
+
     /// Row `object-type-truthiness` (O-131, D-234, D-893): whether the
     /// object type `t` (not `{}`, nor a function type, whose facts the
     /// pin's arms give first), or the intersection `t` of object types, has

@@ -6,7 +6,8 @@
 //! Function` (of a type parameter's value). A rule of the layer after the
 //! check (D-231), STC0072, at each read TypeScript narrows to a type that
 //! holds the checker's `Function` where the read's type before the
-//! narrowing does not: a name, a member or an element read, or `this`.
+//! narrowing does not: a name, a member or an element read, `this`, or an
+//! element of a pattern, narrowed as the member it takes (I-780).
 //! The test itself is TypeScript's, and so is a union's narrowing to its
 //! function types (`string | (() => number)` to `() => number`), which
 //! holds no `Function`.
@@ -46,6 +47,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 
 use crate::ast::Ast;
 use crate::diagnostic::{Diagnostic, Stc};
+use crate::pattern_reads::destructuring;
 use crate::prelude::{Checker, ExpressionFacts, Node, SyntaxKind, TypeData, TypeId};
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::get_token_pos_of_node;
@@ -83,6 +85,17 @@ pub(crate) fn check(
                 stack.push(child);
                 false
             });
+            // (A binding, which has the type of the member it takes, narrowed
+            // as a read of it, I-780.)
+            if let Some((pattern, value)) = destructuring(ast, node) {
+                for read in crate::pattern_reads::reads(checker, ast, pattern, value) {
+                    if holds_function(checker, &mut holds, read.narrowed)
+                        && !holds_function(checker, &mut holds, read.declared)
+                    {
+                        found.push(finding(ast, checker, root, read.element, read.narrowed));
+                    }
+                }
+            }
             let Some(facts) = checker.typed_facts().expression(node).copied() else {
                 continue;
             };
@@ -92,27 +105,9 @@ pub(crate) fn check(
             if holds_function(checker, &mut holds, declared) {
                 continue;
             }
-            // (The type the read is narrowed to; of one narrowed inside its
-            // own reference first, that narrowing's too, which a second one
-            // takes to `never` in this global scope, I-778.)
-            let narrowed = if holds_function(checker, &mut holds, facts.ty) {
-                facts.ty
-            } else if facts.narrowed_inside
-                && let Some(inside) = facts.declared
-                && holds_function(checker, &mut holds, inside)
-            {
-                inside
-            } else {
-                continue;
-            };
-            let start = get_token_pos_of_node(ast, node, root, false);
-            let end = node.end(ast);
-            let message = format!(
-                "TypeScript narrows '{}' here to '{}', and this language profile has no 'Function' type: a 'typeof' test of \"function\" narrows a value of no function type to nothing.",
-                crate::quoting::quoted_source(ast, root, node),
-                crate::quoting::shortened(&checker.type_to_string(narrowed)),
-            );
-            found.push((start, end, message));
+            if holds_function(checker, &mut holds, facts.ty) {
+                found.push(finding(ast, checker, root, node, facts.ty));
+            }
         }
         found.sort_unstable_by_key(|(start, end, _)| (*start, *end));
         for (start, end, message) in found {
@@ -123,6 +118,27 @@ pub(crate) fn check(
         }
     }
     Ok(diagnostics)
+}
+
+/// The finding at `node` of the source `root`, which TypeScript narrows to
+/// `narrowed`: its range and its message.
+fn finding(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    root: Node,
+    node: Node,
+    narrowed: TypeId,
+) -> (i32, i32, String) {
+    let message = format!(
+        "TypeScript narrows '{}' here to '{}', and this language profile has no 'Function' type: a 'typeof' test of \"function\" narrows a value of no function type to nothing.",
+        crate::quoting::quoted_source(ast, root, node),
+        crate::quoting::shortened(&checker.type_to_string(narrowed)),
+    );
+    (
+        get_token_pos_of_node(ast, node, root, false),
+        node.end(ast),
+        message,
+    )
 }
 
 /// Of a read `node` recorded with `facts`, the type before the flow
@@ -158,7 +174,7 @@ fn declared_before_narrowing(
 /// intersection with it): `ty` itself, a member of a union or of an
 /// intersection, or a member of an intersection that is a member of a
 /// union. Each member asked once: the walk is as long as the type.
-fn holds_function(
+pub(crate) fn holds_function(
     checker: &mut Checker<'_>,
     holds: &mut FxHashMap<TypeId, bool>,
     ty: TypeId,

@@ -922,6 +922,14 @@ impl<'a> Checker<'a> {
                 if c.has_type_facts(t, facts) {
                     return t;
                 }
+                // SUBMILLI INTERVENTION (O-18): a type that a test of
+                // `typeof x === "function"` narrowed to the global
+                // `Function` keeps itself at the same test again
+                // (`hook_function_again`, row `no-function-type`, I-778); Go:
+                // checker/flow.go:narrowTypeByTypeFacts
+                if c.hook_function_again(t, implied_type) {
+                    return t;
+                }
                 return c.never_type;
             } else if c.is_type_subtype_of(implied_type, t) {
                 return implied_type;

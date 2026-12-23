@@ -125,7 +125,7 @@ enum Receiver {
 /// How a target is reached: written (an assignment's, an update's, a
 /// loop's), or removed (a `delete`'s operand).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
+pub(crate) enum Access {
     Write,
     Delete,
 }
@@ -151,7 +151,7 @@ impl Finding {
 
 /// The kinds of expression TypeScript's `checkReferenceExpression` sees a
 /// write's target through.
-fn reference_kinds() -> OuterExpressionKinds {
+pub(crate) fn reference_kinds() -> OuterExpressionKinds {
     OuterExpressionKinds::OEK_PARENTHESES
         | OuterExpressionKinds::OEK_TYPE_ASSERTIONS
         | OuterExpressionKinds::OEK_NON_NULL_ASSERTIONS
@@ -531,7 +531,7 @@ fn of_one_primitive(checker: &Checker<'_>, ty: TypeId) -> bool {
 /// Adds to `targets` what `node` writes: an assignment's target (of `=`,
 /// each target of its pattern, [`pattern_targets`]), the operand of `++`,
 /// `--` or `delete`, a `for…in` or `for…of` loop's target.
-fn written(ast: &Ast, node: Node, targets: &mut Vec<(Node, Access)>) {
+pub(crate) fn written(ast: &Ast, node: Node, targets: &mut Vec<(Node, Access)>) {
     match node.kind(ast) {
         SyntaxKind::BinaryExpression => {
             let operator = node.operator_token(ast).kind(ast);

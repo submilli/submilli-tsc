@@ -3,3 +3,4 @@ types: 13 of 34 tsc entries compared, 0 differ
 errors:
 line 8: ours: `declare` is not allowed in a script (tsc accepts)
 line 11: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)
+line 20: ours: 'animal.breed' reads a property that the call which tested it, or code after the test, may have changed, so the test does not narrow it: TypeScript types it 'Breed' here, this language profile 'Breed | undefined'. (tsc accepts)

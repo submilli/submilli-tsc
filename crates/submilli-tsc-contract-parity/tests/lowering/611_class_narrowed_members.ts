@@ -33,8 +33,11 @@ class S {
     this.s = 4;
     seen += this.s * 10;
     this.p ??= 3;
-    if (this.p) {
-      seen += this.p * 100;
+    // (Read by another reference: `this.p` is a getter, which no write
+    // narrows, row `getter-narrowing`, PRF-028.)
+    const p = S.p;
+    if (p) {
+      seen += p * 100;
     }
   }
 }

@@ -28,10 +28,6 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
-fn not_lowered(construct: &str) -> String {
-    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
-}
-
 /// Each diagnostic's text in `source` and its message.
 fn located(source: &str) -> Vec<(String, String)> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -538,8 +534,9 @@ fn a_delete_of_a_subclass_s_method_or_accessor_removes_an_own_property_alone() {
         .filter(|e| matches!(e.kind, TypedExprKind::DeleteField { .. }))
         .count();
     assert_eq!(deletes, 2);
-    // A required field's subclass stays refused (row
-    // `narrowed-this-member-write`).
+    // Beside a required field's subclass it is row
+    // `narrowed-this-member-write`'s error alone, which covers the
+    // lowering's refusal (PRF-028).
     let required = source.replace(
         "function main",
         "class G extends C {\n  z = 4;\n}\nfunction main",
@@ -548,10 +545,8 @@ fn a_delete_of_a_subclass_s_method_or_accessor_removes_an_own_property_alone() {
     assert_eq!(
         found,
         [(
-            "delete this.z".to_string(),
-            not_lowered(
-                "the `delete` of `this.z` of `this` narrowed, which the class `G` declares required"
-            )
+            "this.z".to_string(),
+            "'delete this.z' removes a member of a narrowed 'this' that the class 'G', which 'this' may be an instance of, declares required.".to_string()
         )]
     );
 }

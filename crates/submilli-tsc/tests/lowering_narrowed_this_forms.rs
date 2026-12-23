@@ -27,10 +27,6 @@ fn lowered(source: &str) -> TypedAst {
     typed_ast
 }
 
-fn not_lowered(construct: &str) -> String {
-    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
-}
-
 /// Each diagnostic's text in `source`, its message and its first note.
 fn located(source: &str) -> Vec<(String, String, String)> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -228,27 +224,20 @@ fn a_delete_of_a_narrowed_this_s_member_removes_it_by_the_value_s_class() {
 fn a_delete_of_a_member_a_subclass_declares_otherwise_is_decided_by_its_kind() {
     // A required field: JavaScript would remove the property a `D`'s type
     // claims it holds, a write of what its declaration does not hold (row
-    // `narrowed-this-member-write`, `Proposed`).
+    // `narrowed-this-member-write`, STC0081, which covers the lowering's
+    // refusal; O-173, PRF-028).
     let source = DELETE.replace("z?: number = 4;", "z: number = 4;");
     let found = located(&source);
     assert_eq!(found.len(), 2, "{found:#?}");
-    assert_eq!(found[0].0, "delete this.z");
-    assert_eq!(
-        found[0].1,
-        not_lowered(
-            "the `delete` of `this.z` of `this` narrowed, which the class `D` declares required"
-        )
-    );
-    assert!(
-        found[0].2.contains("narrowed-this-member-write") && found[0].2.contains("PRF-028"),
-        "{found:#?}"
-    );
-    assert_eq!(
-        found[1].1,
-        not_lowered(
-            "the `delete` of `this[key(\"z\")]` of `this` narrowed, which the class `D` declares required"
-        )
-    );
+    assert_eq!(found[0].0, "this.z");
+    for (error, at) in found.iter().zip(["this.z", "this[key(\"z\")]"]) {
+        assert_eq!(
+            error.1,
+            format!(
+                "'delete {at}' removes a member of a narrowed 'this' that the class 'D', which 'this' may be an instance of, declares required."
+            )
+        );
+    }
     // A method or an accessor, whose prototype's member JavaScript keeps,
     // removes the own property alone, as the rest do (INT-090,
     // `lowering_unreached_this_forms`).
@@ -635,18 +624,15 @@ fn a_write_through_the_class_s_type_parameters_is_held_to_the_subclass_s_member(
     // (A method's type parameter `W extends T`: at the class's parameters,
     // as at the base, D-500, and its constraint at `F extends C<number>`'s.)
     // A value of another type parameter than the one the subclass's member
-    // is of stays refused (row `narrowed-this-member-write`).
+    // is of is row `narrowed-this-member-write`'s error.
     let found = located(
         "class C<T, U> {\n  w(v: U): string {\n    if (\"z\" in this) {\n      this.z = v;\n      return String(this.z);\n    }\n    return \"no\";\n  }\n}\nclass G<V> extends C<V, string> {\n  z: V;\n  constructor(v: V) {\n    super();\n    this.z = v;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(
         found[0].1,
-        not_lowered(
-            "a write of `this.z` of `this` narrowed, of a value the class `G` that declares it does not hold"
-        )
+        "'this.z' writes a value of the type 'U' to a member of a narrowed 'this' that the class 'G', which 'this' may be an instance of, declares as 'V'."
     );
-    assert!(found[0].2.contains("narrowed-this-member-write"));
 }
 
 #[test]

@@ -3,8 +3,8 @@
 // and `asserts this` of an interface's method, own and inherited, of a
 // top-level function, a function expression, an arrow function, an object
 // literal's method and a function type; the reads after a call are the
-// checker's narrowings of the receiver (a name, a field's path, the false
-// branch, after an assertion), and the function is the function of its
+// checker's narrowings of the receiver (a name, a field's value held in a
+// `const`, the false branch, after an assertion), and the function is the function of its
 // result with no predicate, held, passed and called as any other.
 let failed = 0;
 function check(ok: boolean, id: number): void {
@@ -59,7 +59,8 @@ function falseBranch(t: Tree): number {
 }
 type Holder = { t: Tree };
 function viaPath(h: Holder): number {
-  return h.t.isLeaf() ? h.t.value : 0;
+  const t = h.t;
+  return t.isLeaf() ? t.value : 0;
 }
 function asserted(t: Tree): number {
   t.mustBeLeaf();

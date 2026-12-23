@@ -39,7 +39,7 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1592
+pass		1588
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
 strict	any-ban	197
@@ -59,6 +59,7 @@ strict	readonly-member-view	6
 strict	required-initializer	50
 strict	rest-and-overrides	2
 strict	shared-contextual-type-parameters	1
+strict	stable-predicate-reference	4
 strict	suppression-directives	3
 strict	throw-error-only	6
 strict	writable-member-invariance	12
@@ -97,6 +98,7 @@ row	feature:using	89
 row	function-expando	83
 row	generic-limits	70
 row	generic-value-conversions	53
+row	getter-narrowing	5
 row	import-equals	186
 row	index-variance	38
 row	loose-eq-as-strict	3
@@ -124,6 +126,7 @@ row	reserved-namespace	3
 row	rest-and-overrides	94
 row	runtime-evaluation	25
 row	shared-contextual-type-parameters	1
+row	stable-predicate-reference	10
 row	static-method-value-this	8
 row	super-call-value	9
 row	super-object-literal	3

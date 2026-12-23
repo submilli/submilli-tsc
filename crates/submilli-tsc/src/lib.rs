@@ -74,6 +74,7 @@ mod enum_values;
 mod exception_rules;
 mod feature_rules;
 pub mod features;
+mod flow_walks;
 mod front_end;
 pub mod frontend;
 mod function_rules;
@@ -92,6 +93,7 @@ mod modules;
 mod namespace_rules;
 #[cfg(test)]
 mod narrowing_hook_tests;
+mod narrowing_rules;
 mod operator_rules;
 #[cfg(any(test, feature = "test-support"))]
 pub mod oracle;
@@ -99,6 +101,7 @@ mod override_rules;
 mod package_config;
 #[cfg(test)]
 mod path_narrowing_hook_tests;
+mod pattern_reads;
 mod pattern_rules;
 pub mod prelude;
 #[cfg(test)]

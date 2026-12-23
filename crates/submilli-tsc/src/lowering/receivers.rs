@@ -243,6 +243,15 @@ impl<'l> Lowerer<'l, '_> {
                         {
                             return Ok((TypedExprKind::This, instance));
                         }
+                        // (Under an error at the access: row
+                        // `narrowed-this-member-write`'s, of a target whose
+                        // write is walked past it.)
+                        let access = self
+                            .out_of_parentheses_and_assertions(node)
+                            .parent(self.ast);
+                        if let Some(stop) = self.covered_stop(access) {
+                            return Err(stop);
+                        }
                         let class = match &instance {
                             Type::ClassRef { name, .. } => name.clone(),
                             _ => String::new(),

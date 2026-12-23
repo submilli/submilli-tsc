@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0078` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0081` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
 /// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -78,11 +78,14 @@ pub enum Stc {
     BrandedMemberWrite,
     GenericLimits,
     MethodSlotWrite,
+    UnstableNarrowing,
+    CallFlow,
+    NarrowedThisWrite,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 68] = [
+    pub const ALL: [Stc; 71] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -151,6 +154,9 @@ impl Stc {
         Stc::BrandedMemberWrite,
         Stc::GenericLimits,
         Stc::MethodSlotWrite,
+        Stc::UnstableNarrowing,
+        Stc::CallFlow,
+        Stc::NarrowedThisWrite,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -225,6 +231,9 @@ impl Stc {
             Stc::BrandedMemberWrite => 76,
             Stc::GenericLimits => 77,
             Stc::MethodSlotWrite => 78,
+            Stc::UnstableNarrowing => 79,
+            Stc::CallFlow => 80,
+            Stc::NarrowedThisWrite => 81,
         }
     }
 
@@ -306,6 +315,9 @@ impl Stc {
             Stc::BrandedMemberWrite => "a write through a brand",
             Stc::GenericLimits => "a limit of the generic forms",
             Stc::MethodSlotWrite => "a write to a method",
+            Stc::UnstableNarrowing => "a narrowing of an unstable read",
+            Stc::CallFlow => "a call whose flow TypeScript misreads",
+            Stc::NarrowedThisWrite => "a write of a narrowed `this`",
         }
     }
 
@@ -397,6 +409,13 @@ impl Stc {
             Stc::BrandedMemberWrite => &["branded-primitive-object-view"],
             Stc::GenericLimits => &["generic-limits"],
             Stc::MethodSlotWrite => &["method-slot-write"],
+            Stc::UnstableNarrowing => &[
+                "stable-predicate-reference",
+                "getter-narrowing",
+                "closure-assignment-extent",
+            ],
+            Stc::CallFlow => &["declared-never-calls", "self-referencing-iife"],
+            Stc::NarrowedThisWrite => &["narrowed-this-member-write"],
         }
     }
 

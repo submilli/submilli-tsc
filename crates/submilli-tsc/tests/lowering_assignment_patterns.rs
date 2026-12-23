@@ -350,11 +350,11 @@ fn a_read_the_flow_walk_narrowed_is_viewed_as_its_flow_type() {
     // `getFlowTypeOfDestructuring`: the element's type is the read's
     // narrowed by the flow walk, a view of the held read, which is a
     // value of the target.
-    let source = "function h(t: [string | number]): number {\n  let n = 0;\n  if (typeof t[0] === \"number\") {\n    [n] = t;\n  }\n  return n;\n}\nfunction main(): number { return h([1]); }\n";
+    let source = "function h(t: { v: string | number }): number {\n  let n = 0;\n  if (typeof t.v === \"number\") {\n    ({ v: n } = t);\n  }\n  return n;\n}\nfunction main(): number { return h({ v: 1 }); }\n";
     let body = body_of(&lowered(source), "h");
     assert!(
         body.contains(
-            "const #pattern_1: number | string = #pattern_0[0]; n: number = (#pattern_1 viewed number)"
+            "const #pattern_1: number | string = #pattern_0.v; n: number = (#pattern_1 viewed number)"
         ),
         "{body}"
     );

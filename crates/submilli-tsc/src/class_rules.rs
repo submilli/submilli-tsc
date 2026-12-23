@@ -84,9 +84,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use crate::ast::Ast;
+use crate::flow_walks::{FlowWalks, Visit, is_join};
 use crate::prelude::{
-    CheckMode, Checker, FlowFlags, FlowNodeId, ModifierFlags, Name, Node, ObjectFlags, SymbolFlags,
-    SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId, get_class_extends_heritage_element,
+    CheckMode, Checker, FlowFlags, ModifierFlags, Name, Node, ObjectFlags, SymbolFlags, SymbolId,
+    SyntaxKind, TypeData, TypeFlags, TypeId, get_class_extends_heritage_element,
     get_new_target_container, get_source_file_of_node, get_super_container,
 };
 use crate::program::{CheckerPool, Program};
@@ -113,10 +114,7 @@ pub(crate) fn check(
         static_method_names: static_method_names(ast, files),
         constructs: FxHashMap::default(),
         reported: FxHashSet::default(),
-        super_writes: FxHashMap::default(),
-        reduce_stacks: vec![(FlowNodeId::NIL, 0)],
-        reduce_stack_ids: FxHashMap::default(),
-        flow_queries: FLOW_QUERY_BUDGET,
+        super_writes: FlowWalks::new(FLOW_QUERY_BUDGET),
         sources: files.roots().collect(),
         instances: crate::this_construct::Instances::default(),
         subclass_arguments: FxHashMap::default(),
@@ -555,21 +553,10 @@ struct Rules<'c, 'a, 's> {
     /// constructor that several subclasses inherit, or that several
     /// `new this(…)` reach, is one error.
     reported: FxHashSet<Node>,
-    /// Whether a write through `super` of a static field (its symbol)
-    /// narrows a read of the form [`Reference`] at the flow node (O-161):
-    /// the reads of one field and one form share their walks.
-    super_writes: FxHashMap<(SymbolId, Reference, Walked), bool>,
-    /// The stacks of reduce labels O-161's walks go below, interned so a
-    /// walk's state is a number ([`Walked::below`]): at each index, the
-    /// stack's innermost reduce label and the index of the stack around
-    /// it; index 0 the empty stack (its entry unused).
-    reduce_stacks: Vec<(FlowNodeId, usize)>,
-    /// The index in `reduce_stacks` of each stack, by its innermost reduce
-    /// label and the index of the stack around it.
-    reduce_stack_ids: FxHashMap<(usize, FlowNodeId), usize>,
-    /// The checker's flow queries O-161's walks may still ask, of
-    /// [`FLOW_QUERY_BUDGET`] per program.
-    flow_queries: usize,
+    /// O-161's walks from the reads of a static field through `super` to
+    /// a write that narrows them, by the field's symbol and the read's
+    /// form: the reads of one field and one form share their answers.
+    super_writes: FlowWalks<(SymbolId, Reference)>,
     /// The caller's files (their roots): a finding's node is in one.
     sources: FxHashSet<Node>,
     /// The bases' instances of the classes O-160 compares (each class's
@@ -624,17 +611,6 @@ const MAX_HELD_STEPS: usize = 256;
 /// too (no program the rule must reject passes). A program of thousands of
 /// joins between such writes and reads meets it.
 const FLOW_QUERY_BUDGET: usize = 4096;
-
-/// A state of O-161's walk of the flow graph back from a read: the flow
-/// node, and the stack of reduce labels (after a `finally`) it is walked
-/// below whose targets it has not passed, by its index in
-/// `Rules::reduce_stacks` (0 for none); see
-/// [`Rules::reaches_super_write`].
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct Walked {
-    flow: FlowNodeId,
-    below: usize,
-}
 
 impl Rules<'_, '_, '_> {
     /// Reports each finding at `node` to `report`, with the node it is at.
@@ -921,191 +897,73 @@ impl Rules<'_, '_, '_> {
     /// Whether a write through `super` of the static field `symbol` (an
     /// assignment's flow node of a reference the checker matches with
     /// `read`, `isMatchingReference`: `super.s` and `super["s"]`) narrows
-    /// the read `read`: a walk back from the read's flow node through every
-    /// antecedent that reaches such a write while the checker's type of the
-    /// reference there (`getFlowTypeOfReference` at that node) is not the
-    /// field's `declared` type. Where it is (after a join of a branch that
-    /// writes nothing, a write of the declared type), the narrowing of the
-    /// read from there on is the tests' alone, which read the base's value
-    /// as the read does: that path stops. The walk also ends at the
-    /// function's start (the checker's walk of a property's reference does
-    /// not go into the function around it) and at an unreachable node.
-    ///
-    /// A reduce label (after a `finally`) is walked as the checker walks
-    /// it: below it, its target (the `finally`'s label) takes the reduce's
-    /// antecedents (the exits of the `try` and `catch` that reach the code
-    /// after the `finally`) in place of its own, which add the exceptions'
-    /// edges. A query of a join between the reduce label and its target
-    /// (in the `finally`), or of the target, walks through the target's
-    /// own antecedents, a wider type than the checker's under the reduce,
-    /// so the declared-type stop is not taken there (the reduce label's
-    /// own query decided the narrowing reaches it); past the target (in
-    /// the `try` and `catch`) the checker's queries are exact again, and a
-    /// write's type is the assigned value's anywhere. Reduce labels nest
-    /// (a `finally` in a `finally`): the walk keeps the stack of those
-    /// whose targets it has not passed, the innermost's target met first.
-    ///
-    /// Each walk records its answers for the reads of the field after it,
-    /// per node and stack of reduce labels: where it finds no write, every
-    /// state it visited reaches none; where it finds one, every state on
-    /// the path it took to it reaches it. A walk that meets a recorded
-    /// state takes its answer, so the reads of one field walk each flow
-    /// node about once per stack of reduce labels above it. The checker's
-    /// flow queries are counted against [`FLOW_QUERY_BUDGET`]; past it the
-    /// walk takes no declared-type stop (its fail-safe).
+    /// the read `read`: a walk back from the read's flow node
+    /// ([`FlowWalks`]) through every antecedent that reaches such a write
+    /// while the checker's type of the reference there
+    /// (`getFlowTypeOfReference` at that node) is not the field's
+    /// `declared` type. Where it is (after a join of a branch that writes
+    /// nothing, a write of the declared type), the narrowing of the read
+    /// from there on is the tests' alone, which read the base's value as
+    /// the read does: that path stops. The walk also ends at the function's
+    /// start (the checker's walk of a property's reference does not go into
+    /// the function around it) and at an unreachable node. Below a reduce
+    /// label a join's query is no exact one ([`At::exact`]), so the
+    /// declared-type stop is not taken there (the reduce label's own query
+    /// decided the narrowing reaches it); a write's type is the assigned
+    /// value's anywhere. The queries are counted against
+    /// [`FLOW_QUERY_BUDGET`]; past it the walk takes no declared-type stop
+    /// (its fail-safe).
     fn reaches_super_write(&mut self, read: Node, symbol: SymbolId, declared: TypeId) -> bool {
         let ast = self.ast;
-        let start = read.flow_node(ast);
-        if start.is_nil() {
-            return false;
-        }
+        let checker = &mut *self.checker;
         // Reads of one form match the same writes: they share the answers.
-        let key = reference_form(self.checker, ast, read).map(|form| (symbol, form));
-        let first = Walked {
-            flow: start,
-            below: 0,
-        };
-        if let Some((symbol, form)) = key
-            && let Some(&known) = self.super_writes.get(&(symbol, form, first))
-        {
-            return known;
-        }
+        let key = reference_form(checker, ast, read).map(|form| (symbol, form));
         // The properties the read's path reads, at whose calls and writes
         // the checker's walk ends its narrowing (row
         // `path-narrowing-across-calls`, O-136).
-        let reads = self.checker.hook_path_reads(read, declared);
-        // Each visited state, with the state the walk reached it from.
-        let mut from: FxHashMap<Walked, Option<Walked>> = FxHashMap::default();
-        from.insert(first, None);
-        let mut pending = vec![first];
-        let mut found = None;
-        while let Some(state) = pending.pop() {
-            let Walked { flow, below } = state;
-            if state != first
-                && let Some((symbol, form)) = key
-                && let Some(&known) = self.super_writes.get(&(symbol, form, state))
-            {
-                if known {
-                    found = Some(state);
-                    break;
+        let reads = checker.hook_path_reads(read, declared);
+        self.super_writes
+            .reaches(ast, read.flow_node(ast), key, &mut |walks, at| {
+                let data = at.data;
+                let writes = data.flags.intersects(FlowFlags::ASSIGNMENT)
+                    && data.node.is_some()
+                    && checker.is_matching_reference(read, data.node);
+                // A call or a write that ends the narrowing of the read's
+                // path gives its declared type there (O-136): no write past
+                // it narrows the read.
+                if !writes
+                    && let Some(reads) = &reads
+                    && checker.path_narrowing_ends_at(read, reads, data)
+                {
+                    return Visit::Stop;
                 }
-                continue;
-            }
-            let data = flow.get_flow(ast);
-            let flags = data.flags;
-            let writes = flags.intersects(FlowFlags::ASSIGNMENT)
-                && data.node.is_some()
-                && self.checker.is_matching_reference(read, data.node);
-            // A call or a write that ends the narrowing of the read's path
-            // gives its declared type there (O-136): no write past it
-            // narrows the read.
-            if !writes
-                && let Some(reads) = &reads
-                && self.checker.path_narrowing_ends_at(read, reads, data)
-            {
-                continue;
-            }
-            // (The read's own node is narrowed: its caller asks.) Only a
-            // join or a write of the reference can give the declared type
-            // back: every other node (a test, a `switch` clause, a call, an
-            // assignment of another reference, which cannot hold `super`,
-            // a call node of `submilli` mode's binder, PRF-005, that does
-            // not end the narrowing, above) narrows its antecedent's type or
-            // keeps it, so where the type
-            // at such a node is the declared one, it is at its antecedents
-            // too, up to the join or write that the walk asks. Asking the
-            // checker there alone keeps the walk linear in a straight run
-            // of statements (each query walks back in its turn).
-            if state != first
-                && (writes
-                    || (below == 0
-                        && flags.intersects(FlowFlags::LABEL | FlowFlags::REDUCE_LABEL)
-                        && crate::prelude::call_node_antecedent(data).is_none()))
-                && self.take_flow_query()
-                && self.checker.get_flow_type_of_reference_ex(
-                    read,
-                    declared,
-                    declared,
-                    Node::NIL,
-                    flow,
-                ) == declared
-            {
-                continue;
-            }
-            // The stack of reduce labels the antecedents are walked below.
-            let mut next_below = below;
-            let antecedents: &[FlowNodeId] = if writes {
-                found = Some(state);
-                break;
-            } else if flags.intersects(FlowFlags::ASSIGNMENT) {
-                std::slice::from_ref(&data.antecedent)
-            } else if flags.intersects(FlowFlags::START | FlowFlags::UNREACHABLE) {
-                &[]
-            } else if flags.intersects(FlowFlags::REDUCE_LABEL) {
-                next_below = self.push_reduce(below, flow);
-                std::slice::from_ref(&data.antecedent)
-            } else if flags.intersects(FlowFlags::LABEL) {
-                // The innermost reduce label's target takes its
-                // antecedents, and the walk past it is below the stack
-                // around it (an outer one's target, met below an inner
-                // one, takes its own: a superset).
-                let innermost = self
-                    .reduce_stacks
-                    .get(below)
-                    .copied()
-                    .filter(|_| below != 0);
-                let replaced = innermost.and_then(|(reduce, around)| {
-                    reduce
-                        .get_flow(ast)
-                        .antecedents
-                        .split_first()
-                        .filter(|(target, _)| **target == flow)
-                        .map(|(_, replaced)| (replaced, around))
-                });
-                match replaced {
-                    Some((replaced, around)) => {
-                        next_below = around;
-                        replaced
-                    }
-                    None => &data.antecedents,
+                // (The read's own node is narrowed: its caller asks.) Only a
+                // join or a write of the reference can give the declared
+                // type back: every other node (a test, a `switch` clause, a
+                // call, an assignment of another reference, which cannot
+                // hold `super`, a call node of `submilli` mode's binder,
+                // PRF-005, that does not end the narrowing, above) narrows
+                // its antecedent's type or keeps it, so where the type at
+                // such a node is the declared one, it is at its antecedents
+                // too, up to the join or write that the walk asks. Asking
+                // the checker there alone keeps the walk linear in a
+                // straight run of statements (each query walks back in its
+                // turn).
+                if !at.first
+                    && (writes || at.exact && is_join(data))
+                    && walks.take_query()
+                    && checker.get_flow_type_of_reference_ex(
+                        read,
+                        declared,
+                        declared,
+                        Node::NIL,
+                        at.flow,
+                    ) == declared
+                {
+                    return Visit::Stop;
                 }
-            } else {
-                // A condition, a `switch` clause, a call, an array's
-                // mutation.
-                std::slice::from_ref(&data.antecedent)
-            };
-            for &antecedent in antecedents {
-                let next = Walked {
-                    flow: antecedent,
-                    below: next_below,
-                };
-                if antecedent.is_some() && !from.contains_key(&next) {
-                    from.insert(next, Some(state));
-                    pending.push(next);
-                }
-            }
-        }
-        let Some((symbol, form)) = key else {
-            return found.is_some();
-        };
-        match found {
-            Some(at) => {
-                // The path back to the read: each of its states reaches the
-                // write.
-                let mut at = Some(at);
-                while let Some(state) = at {
-                    self.super_writes.insert((symbol, form, state), true);
-                    at = from.get(&state).copied().flatten();
-                }
-                true
-            }
-            None => {
-                for &visited in from.keys() {
-                    self.super_writes.insert((symbol, form, visited), false);
-                }
-                false
-            }
-        }
+                if writes { Visit::Found } else { Visit::Past }
+            })
     }
 
     /// O-160 and O-167 at the class `class`: for each `new this(…)` in a
@@ -1750,30 +1608,6 @@ impl Rules<'_, '_, '_> {
                         .modifier_flags(ast)
                         .intersects(ModifierFlags::ABSTRACT)
                 })
-    }
-
-    /// Whether O-161's walk may ask the checker one more flow query (of
-    /// [`FLOW_QUERY_BUDGET`]), counting it.
-    fn take_flow_query(&mut self) -> bool {
-        match self.flow_queries.checked_sub(1) {
-            Some(left) => {
-                self.flow_queries = left;
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// The index in `reduce_stacks` of the stack `below` with the reduce
-    /// label `reduce` inside it, interned.
-    fn push_reduce(&mut self, below: usize, reduce: FlowNodeId) -> usize {
-        if let Some(&known) = self.reduce_stack_ids.get(&(below, reduce)) {
-            return known;
-        }
-        let index = self.reduce_stacks.len();
-        self.reduce_stacks.push((reduce, below));
-        self.reduce_stack_ids.insert((below, reduce), index);
-        index
     }
 
     /// The class `class` as a message names it: its name, or, of a class
