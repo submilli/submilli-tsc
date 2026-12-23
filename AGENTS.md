@@ -72,9 +72,10 @@ Before changing code, read:
   `TypedAst` and the types they carry: upstream's crate `submilli-front-end`
   (`~/git/submilli-public`, "upstream" in `docs/contract-divergences.md`) at
   the pinned commit, described in `docs/runtime-contract.md`. Product code
-  depends on that crate as a git dependency at the pin (D-224, superseding
-  D-022's mirror) and implements its trait (`TscFrontEnd`); no product crate
-  depends on the engine. Every divergence from upstream's contract needs the
+  depends on that crate (D-224, superseding D-022's mirror), from INT-150 on
+  as its crates.io release, whose source commit is the pin (D-994), and
+  implements its trait (`TscFrontEnd`); no product crate depends on the
+  engine. Every divergence from upstream's contract needs the
   operator's approval (see the decision policy), and a shape difference is a
   change to upstream's crate.
 
