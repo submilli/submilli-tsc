@@ -54,7 +54,13 @@ behavior changes.
 ## 3. Tag and push
 
 - `git tag -a vX.Y.Z -m "<release notes: the plan rows and decisions since the last tag, by area>"`.
-- `git push github main` then `git push github vX.Y.Z`.
+  If git answers that the tag exists, stop: it is not this release's.
+  ts-rust's own tags are kept as `ts-rust/v*` and `origin` fetches no tags
+  (`remote.origin.tagOpt --no-tags`), because ts-rust's `v0.1.0`..`v0.8.0`
+  share our names; the first release pushed ts-rust's `v0.1.0` by mistake.
+- Check `git rev-parse vX.Y.Z^{commit}` is `HEAD`.
+- `git push github main`, then only that tag, by its full name:
+  `git push github refs/tags/vX.Y.Z:refs/tags/vX.Y.Z` (never `--tags`).
 - Tell the operator to approve the `crates-io` deployment in the workflow run.
 
 ## 4. Delivery
@@ -62,6 +68,6 @@ behavior changes.
 - Watch the run (`gh run watch -R submilli/submilli-tsc`). On a failure before
   publish, fix on `main`, and move the tag only if nothing was published; after
   a partial publish, rerun the workflow (it skips crates already published from
-  the tag's commit).
+  the tag's commit, or from an earlier commit with the same package).
 - Confirm every crate at the version on crates.io and the GitHub release.
 - Report the version, the crates, the run and the release URL.
