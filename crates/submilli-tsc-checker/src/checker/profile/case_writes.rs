@@ -70,26 +70,23 @@ pub(crate) struct CaseWrites {
 }
 
 impl Checker<'_> {
-    /// SUBMILLI INTERVENTION (O-187): whether the reset node `data` of the
-    /// binder (`SUBMILLI_CASE_WRITES` with `ASSIGNMENT`) gives `reference`
-    /// its declared type: a write of the tests it covers (the first
-    /// entries of the `switch`'s holder, with the `switch`es in those
-    /// tests) matches it, or a prefix of it, as the pin matches an
-    /// assignment (row `case-test-assignment`); never in `pin` mode, whose
-    /// binder makes none; Go: checker/flow.go:getTypeAtFlowNode
-    pub(crate) fn case_test_writes(&mut self, reference: Node, data: &FlowNode) -> bool {
+    /// SUBMILLI INTERVENTION (O-187): the write for which the reset node
+    /// `data` of the binder (`SUBMILLI_CASE_WRITES` with `ASSIGNMENT`)
+    /// gives `reference` its declared type: one of the tests it covers (the
+    /// first entries of the `switch`'s holder, with the `switch`es in those
+    /// tests) that matches it, or a prefix of it, as the pin matches an
+    /// assignment (row `case-test-assignment`); `None` where there is
+    /// none, and in `pin` mode, whose binder makes no such node; Go:
+    /// checker/flow.go:getTypeAtFlowNode
+    pub(crate) fn case_test_writes(&mut self, reference: Node, data: &FlowNode) -> Option<Node> {
         if self.compiler_options.submilli_scope().is_none() || is_synthetic_node(reference) {
-            return false;
+            return None;
         }
-        let Some((holder, covered)) = CaseWritesCovered::of_reset(data) else {
-            return false;
-        };
-        let Some(name) = written_name(self.ast, reference, true) else {
-            return false;
-        };
+        let (holder, covered) = CaseWritesCovered::of_reset(data)?;
+        let name = written_name(self.ast, reference, true)?;
         let symbol = self.get_resolved_symbol(name);
         if symbol.is_nil() || symbol == self.unknown_symbol {
-            return false;
+            return None;
         }
         let place = self.case_writes_place(holder);
         // (The span of the entries it covers.)
@@ -105,17 +102,16 @@ impl Checker<'_> {
             },
         };
         let target = {
-            let Some(writes) = self.case_writes.writes.get(&(place.root, symbol)) else {
-                return false;
-            };
+            let writes = self.case_writes.writes.get(&(place.root, symbol))?;
             let first = writes.partition_point(|&(position, _)| position < place.start);
             match writes.get(first) {
                 Some(&(position, target)) if position < end => target,
-                _ => return false,
+                _ => return None,
             }
         };
-        self.is_matching_reference(reference, target)
-            || self.contains_matching_reference(reference, target)
+        (self.is_matching_reference(reference, target)
+            || self.contains_matching_reference(reference, target))
+        .then_some(target)
     }
 
     /// SUBMILLI INTERVENTION (O-187): the place of `holder` in its tree,

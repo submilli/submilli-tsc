@@ -190,8 +190,6 @@ compiler/inferTypePredicates.ts	extra	TS2322	189	narrowing-across-calls
 compiler/inferTypePredicates.ts	extra	TS2322	191	narrowing-across-calls
 compiler/inferTypePredicates.ts	extra	TS2322	230	narrowing-across-calls
 compiler/inferTypePredicates.ts	extra	TS2322	239	narrowing-across-calls
-compiler/moduleMemberWithoutTypeAnnotation2.ts	extra	TS18047	12	narrowing-across-calls
-compiler/moduleMemberWithoutTypeAnnotation2.ts	missing	TS2339	12	narrowing-across-calls
 compiler/numberVsBigIntOperations.ts	extra	TS2365	64	narrowing-across-calls
 compiler/numberVsBigIntOperations.ts	extra	TS2365	68	narrowing-across-calls
 compiler/spreadBooleanRespectsFreshness.ts	extra	TS2488	7	narrowing-across-calls
@@ -229,7 +227,6 @@ conformance/expressions/typeGuards/typeGuardOfFormTypeOfOther.ts	extra	TS2322	69
 conformance/expressions/typeGuards/typeGuardOfFormTypeOfOther.ts	extra	TS2322	72	narrowing-across-calls
 conformance/expressions/typeGuards/typeGuardsDefeat.ts	extra	TS2339	9	narrowing-across-calls
 conformance/expressions/typeGuards/typeGuardsDefeat.ts	extra	TS2356	12	narrowing-across-calls
-conformance/expressions/typeGuards/typeGuardsInModule.ts	message	TS2322	43	narrowing-across-calls
 conformance/expressions/typeGuards/typeGuardsWithInstanceOfByConstructorSignature.ts	extra	TS2339	11	narrowing-across-calls
 conformance/expressions/typeGuards/typeGuardsWithInstanceOfByConstructorSignature.ts	extra	TS2339	111	narrowing-across-calls
 conformance/expressions/typeGuards/typeGuardsWithInstanceOfByConstructorSignature.ts	extra	TS2339	159	narrowing-across-calls

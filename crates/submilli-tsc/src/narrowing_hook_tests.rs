@@ -345,8 +345,21 @@ fn a_call_of_the_default_library_with_primitive_arguments_runs_no_function_of_th
         "console.log(10n, /x/, true, false, null, n++, typeof n, void n, delete o.x, (n), n!, n as number, n satisfies number, <number>n, (n++, 1), k &&= 2, `x`, (1).toFixed(), `a`.trim(), `${n}`.trim());",
         "const held = [f];\nlet k = 1;\nconst o: { x?: number } = {};\n",
     ));
-    // An argument of no primitive type, a closure, past the budget: any.
-    refused(&own("console.log(n, [n]);", "const held = [f];\n"), LENGTH);
+    // An array or an object literal of such (I-831).
+    kept(&own(
+        "console.log(n, [n, , ...[1]], { a: n, n, ...{ b: 1 } });",
+        "const held = [f];\n",
+    ));
+    // A closure, one in a literal, past the budget: any.
+    refused(&own("console.log([n, f]);", "const held = [f];\n"), LENGTH);
+    refused(
+        &own("console.log({ a: () => n });", "const held = [f];\n"),
+        LENGTH,
+    );
+    refused(
+        &own("console.log({ m() { return 1; } });", "const held = [f];\n"),
+        LENGTH,
+    );
     refused(&own("console.log(() => n);", "const held = [f];\n"), LENGTH);
     let long = vec!["n"; 70].join(" || ");
     refused(
@@ -575,10 +588,404 @@ fn a_call_in_a_members_computed_name_runs_where_the_member_is_evaluated() {
 }
 
 #[test]
-fn a_namespaces_mutable_export_holds_no_narrowing() {
+fn a_call_of_a_containers_method_with_inert_arguments_runs_no_function_of_the_program() {
+    // I-831: the receiver's written type is a primitive or a container of
+    // the default library.
+    let held = "const held = [f];\n";
+    for (declared, call) in [
+        ("const m = new Map<string, number>();", "m.set(\"a\", n);"),
+        ("const m: Map<string, number> = new Map();", "m.get(\"a\");"),
+        (
+            "const m: ReadonlyMap<string, number> | null = new Map();",
+            "m!.has(\"a\");",
+        ),
+        ("const s = new Set<number>();", "s.add(n);"),
+        ("const xs: number[] = [];", "xs.push(n, 1);"),
+        ("const xs: readonly number[] = [];", "xs.includes(n);"),
+        ("const xs = [1, 2];", "xs.indexOf(n);"),
+        ("const xs = [];", "xs.push(n);"),
+        ("type L = Array<number>;\nconst xs: L = [];", "xs.slice(1);"),
+        ("let t = \"a\";", "t.trim().split(\",\");"),
+        ("const o: { xs: number[] } = { xs: [] };", "o.xs.push(n);"),
+        (
+            "interface O { a: { t: string } }\nconst o: O = { a: { t: \"\" } };",
+            "o.a.t.toUpperCase();",
+        ),
+        ("const xs: string[] = [\"a\"];", "xs[0].trim();"),
+        (
+            "function name(): string { return \"\"; }",
+            "(name() + \"b\").trim();",
+        ),
+        ("const r = /x/;", "r.test(\"x\");"),
+        ("", "(n + 1).toFixed(2);"),
+        // Arguments of a written type that holds no function.
+        (
+            "const o: { a: number; b?: string[] } = { a: 1 };",
+            "console.log(o);",
+        ),
+        (
+            "interface T { next: T | null; v: number }\nconst o: T = { next: null, v: 1 };",
+            "console.log(o, o.next);",
+        ),
+        (
+            "enum E { A, B }\nconst e: E = E.A;\nconst r: Record<string, E> = {};",
+            "console.log(e, r);",
+        ),
+        ("const o = { a: 1, b: [\"x\"] };", "JSON.stringify(o);"),
+        ("const p: [number, x?: string] = [1];", "console.log(p);"),
+        (
+            "const m = new Map<string, number>();",
+            "console.log(m.get(\"a\"));",
+        ),
+    ] {
+        kept(&own(call, &format!("{held}{declared}\n")));
+    }
+    // A class's own field.
+    kept(
+        "let g: string | number = \"a\";\nclass C {\n  private items: string[] = [];\n  #log = new Map<string, number>();\n  run(n: number): number {\n    if (n === 0) { g = 5; return 0; }\n    if (typeof g === \"string\") {\n      this.items.push(\"a\");\n      this.#log.set(\"a\", 1);\n      return g.length;\n    }\n    return -1;\n  }\n}\nnew C().run(1);\n",
+    );
+}
+
+#[test]
+fn a_method_that_may_run_a_function_of_the_program_ends_the_narrowing() {
+    let held = "const held = [f];\n";
+    for (declared, call) in [
+        // An argument that is one, or may hold one.
+        ("const xs: number[] = [];", "xs.map(f);"),
+        ("const xs: number[] = [];", "xs.forEach((x) => { f(x); });"),
+        (
+            "const m = new Map<string, (n: number) => number>();",
+            "m.set(\"a\", f);",
+        ),
+        // The value it gives, called.
+        (
+            "const m = new Map<string, (n: number) => number>();",
+            "m.get(\"a\")!(0);",
+        ),
+        (
+            "const fs: ((n: number) => number)[] = [];",
+            "console.log(fs);",
+        ),
+        (
+            "const o: { run(): void } = { run() {} };",
+            "console.log(o);",
+        ),
+        ("const o: unknown = 1;", "console.log(o);"),
+        ("const o: {} = f;", "console.log(o);"),
+        ("interface E {}\nconst o: E = f;", "console.log(o);"),
+        // A receiver of the program's.
+        (
+            "class B { get(n: number): number { return f(n); } }\nconst b = new B();",
+            "b.get(0);",
+        ),
+        (
+            "interface B { get(n: number): number }\nconst b: B = { get: f };",
+            "b.get(0);",
+        ),
+        // A method that calls its argument's.
+        (
+            "const s = new Set<number>();\nconst t: Set<number> = s;",
+            "s.union(t);",
+        ),
+        // A receiver whose type is no written one.
+        (
+            "function each(run: (xs: number[]) => void): void { run([]); }\nlet it = (() => [1])();",
+            "it.slice(0);",
+        ),
+    ] {
+        refused(&own(call, &format!("{held}{declared}\n")), LENGTH);
+    }
+}
+
+#[test]
+fn a_member_the_program_writes_names_no_library_method() {
+    // The container may hold a function of the program under a name that
+    // the program gives any member (I-831).
+    let map = "const held = [f];\nconst m: Map<string, number> = new Map();\n";
+    let program = |extra: &str| own("m.get(\"a\");", &format!("{map}{extra}\n"));
+    kept(&program("class B { got(): number { return 1; } }"));
+    for extra in [
+        // A subclass's, an object literal's, a write by name, by a literal
+        // key, by any key, and by a function that writes members.
+        "class B extends Map<string, number> { get(k: string): number | undefined { f(0); return 1; } }",
+        "const o = { get: (k: string) => f(0) };",
+        "const o = { get(k: string) { return f(0); } };",
+        "const o = { get k() { return f(0); }, [\"get\"]: f };",
+        "const o: { get?: (n: number) => number } = {};\no.get = f;",
+        "const o: { [k: string]: (n: number) => number } = {};\no[\"get\"] = f;",
+        "const o: { [k: string]: (n: number) => number } = {};\nconst k: string = \"a\";\no[k] = f;",
+        "function key(): string { return \"get\"; }\nconst p = { [key()]: f };",
+        "const K = \"get\";\nclass B extends Map<string, number> { [K](k: string): number | undefined { f(0); return 1; } }",
+        "Object.assign(m, { got: 1 });",
+    ] {
+        refused(&program(extra), LENGTH);
+    }
+    // A write by a number's key, and by any key of a value that is no
+    // function; such a computed name, and a symbol's.
+    kept(&program(
+        "const k: string = \"a\";\nconst o = { [k]: 1, [`${k}b`]: [k], [1 + 1]: f };\nclass B { [Symbol.iterator](): Iterator<number> { return [1][Symbol.iterator](); } }",
+    ));
+    kept(&program(
+        "const o: ((n: number) => number)[] = [];\nlet i = 0;\no[i] = f;",
+    ));
+    kept(&program(
+        "const o: { [k: string]: number } = {};\nconst k: string = \"a\";\no[k] = 1;\no[k] += 2;\no[k]++;\ndelete o[k];",
+    ));
+}
+
+#[test]
+fn a_method_the_library_calls_runs_the_programs_at_an_object() {
+    // `JSON.stringify` calls a `toJSON`, `join` a `toString`, `replace` the
+    // `exec` of a class that extends `RegExp`, and a spread a getter: a
+    // value of an object's type may have the program's (I-831).
+    let declared = "type P = { x: number };\nconst p: P = { x: 1 };\nconst ps: P[] = [p];\nconst r: RegExp = /a/;\n";
+    let calls = [
+        "JSON.stringify(p);",
+        "JSON.stringify([p]);",
+        "ps.join();",
+        "\"a\".replace(r, \"b\");",
+        "JSON.stringify(ps.slice(0));",
+        "String(ps[0]);",
+    ];
+    let members = [
+        "class C { x: number = 1; toJSON(): string { f(0); return \"\"; } }",
+        "class C { x: number = 1; toString(): string { f(0); return \"\"; } }",
+        "class C { x: number = 1; valueOf(): number { f(0); return 1; } }",
+        "class C extends RegExp { exec(s: string): RegExpExecArray | null { f(0); return super.exec(s); } }",
+        "const c = { get x(): number { f(0); return 1; } };",
+        "class C { get x(): number { f(0); return 1; } }",
+        "namespace N { export const x: number = 1; export function toJSON(): string { f(0); return \"\"; } }",
+        "function text(): string { f(0); return \"\"; }\nexport { text as toJSON };",
+        "const c = Object.fromEntries([[\"toJSON\", (): number => f(0)]]);",
+        "const held = [f];\nObject.assign(p, { y: 1 });",
+    ];
+    for call in calls {
+        kept(&own(
+            call,
+            &format!(
+                "{declared}class C {{ x: number = 1; get y(): number {{ return 1; }} toText(): string {{ return \"\"; }} }}\n"
+            ),
+        ));
+        for member in members {
+            refused(&own(call, &format!("{declared}{member}\n")), LENGTH);
+        }
+    }
+    // A getter that the library reads of what `Array.from` is given.
+    refused(
+        &own(
+            "Array.from(d);",
+            "class C { get length(): number { f(0); return 1; } }\nconst d: { readonly length: number } = new C();\n",
+        ),
+        LENGTH,
+    );
+    // A method that only keeps or finds an object reads no member of it.
+    for call in [
+        "ps.push(p);",
+        "ps.includes(p);",
+        "ps.slice(0);",
+        "ps.at(0);",
+        "ps.push(ps[0]);",
+    ] {
+        for member in members.iter().take(5) {
+            // (`slice` makes its result by its receiver's constructor, which
+            // may be the program's where a class extends such a one.)
+            if call == "ps.slice(0);" && member.contains("extends RegExp") {
+                refused(&own(call, &format!("{declared}{member}\n")), LENGTH);
+                continue;
+            }
+            kept(&own(call, &format!("{declared}{member}\n")));
+        }
+    }
+    // A primitive has none.
+    let named = "const s: string = \"a\";\nconst n: number = 1;\n";
+    for call in [
+        "JSON.stringify(s);",
+        "s.trim();",
+        "n.toFixed(n);",
+        "s.concat(s.trim() === \"\" ? \"a\" : \"b\");",
+    ] {
+        kept(&own(call, &format!("{named}{}\n", members[0])));
+    }
+}
+
+#[test]
+fn a_callback_a_container_holds_may_be_the_programs() {
+    // The type of what a call takes out of a container tells whether it is
+    // a function of the program, not what the container held when it was
+    // made (I-831).
+    let types = "type F = (n: number) => void;\nconst xs: number[] = [1];\nconst none: F = (n: number): void => { };\n";
+    for (held, taken) in [
+        (
+            "const m = new Map<string, F>();\nm.set(\"a\", f);",
+            "m.get(\"a\")!",
+        ),
+        (
+            "const m = new Map([[\"a\", null as F | null]]);\nm.set(\"a\", f);",
+            "m.get(\"a\")!",
+        ),
+        (
+            "const m = new Map([[1, new Map<string, F>()]]);\nm.get(1)!.set(\"a\", f);",
+            "m.get(1)!.get(\"a\")!",
+        ),
+        ("const s = new Set<F>();\ns.add(f);", "[...s].pop()!"),
+        ("let fs = [null as F | null];\nfs.push(f);", "fs.pop()!"),
+        ("const fs: F[] = [];\nfs.push(f);", "fs.at(0)!"),
+        ("const fs = [none];\nfs.push(f);", "fs.reverse().pop()!"),
+        (
+            "class C { static m = new Map<string, F>(); }\nC.m.set(\"a\", f);",
+            "C.m.get(\"a\")!",
+        ),
+        ("const fs = [f];", "(null as F | null)!"),
+    ] {
+        for call in [
+            format!("xs.forEach({taken});"),
+            format!("Array.from(xs, {taken});"),
+        ] {
+            refused(&own(&call, &format!("{types}{held}\n")), LENGTH);
+        }
+    }
+    // One of the library's functions that a `let` first holds, and what
+    // is of `any`, which holds any function (with other errors of the
+    // `any`, or of the tests' library in `pin` mode).
+    for (held, call) in [
+        (
+            "let p = parseInt;\np = f as unknown as typeof parseInt;",
+            "[\"1\"].map(p);",
+        ),
+        (
+            "let m = new Map();\nm.set(\"a\", f);",
+            "xs.forEach(m.get(\"a\"));",
+        ),
+        (
+            "let m = new Set(null);\nm.add(f);",
+            "xs.forEach([...m].pop() as F);",
+        ),
+        (
+            "const m = new Array(3);\nm.push(f);",
+            "xs.forEach(m.pop());",
+        ),
+        ("let o = {};\no = f;", "xs.forEach(o as F);"),
+        (
+            "const fs = new Array<F>();\nfs.push(f);",
+            "xs.forEach(fs.pop()!);",
+        ),
+        (
+            "const fs = Array.from<F>([]);\nfs.push(f);",
+            "xs.forEach(fs.pop()!);",
+        ),
+        (
+            "const fs = Array.from([null as F | null]);\nfs.push(f);",
+            "xs.forEach(fs.pop()!);",
+        ),
+        (
+            "const s = new Set<F>();\ns.add(f);",
+            "xs.forEach(Array.from(s).pop()!);",
+        ),
+        (
+            "const s = new Set<F>();\ns.add(f);",
+            "xs.forEach(Array.from(s.values()).pop()!);",
+        ),
+    ] {
+        let source = own(call, &format!("{types}{held}\n"));
+        let checked = submilli(&source);
+        assert!(has(&checked, LENGTH), "{source}\n{checked:#?}");
+    }
+    // What holds none keeps the narrowing.
+    for (held, call) in [
+        (
+            "const m = new Map<string, number>();",
+            "xs.push(m.get(\"a\")!);",
+        ),
+        (
+            "const m = new Map([[\"a\", 1]]);",
+            "xs.push(m.get(\"a\")!);",
+        ),
+        (
+            "const m = new Map([[\"a\", { n: 1 }]]);",
+            "JSON.stringify(m.get(\"a\")!);",
+        ),
+        ("const s = new Set(xs);", "xs.push(...Array.from(s));"),
+        (
+            "const m = new Map([[\"a\", 1]]);\nconst ks = Array.from(m.keys());",
+            "ks.push(ks.pop()!);",
+        ),
+        (
+            "const ks = Array.from(new Set([1]));",
+            "ks.push(ks.at(0)!);",
+        ),
+        ("const least = Math.min(1, 2);", "xs.push(least);"),
+        ("const d = [1, 2] as const;", "JSON.stringify(d);"),
+        (
+            "const e = new Error(\"a\");\nconst es = [e];",
+            "es.push(e);",
+        ),
+        (
+            "class C { static m = new Map<string, number>(); }",
+            "xs.push(C.m.get(\"a\")!);",
+        ),
+        ("const u: unknown = 1;", "xs.push(1 as number);"),
+    ] {
+        let source = own(call, &format!("{types}{held}\n"));
+        let checked = submilli(&source);
+        assert!(!has(&checked, LENGTH), "{source}\n{checked:#?}");
+    }
+}
+
+#[test]
+fn a_constructor_the_library_makes_a_value_by_is_the_programs() {
+    // `split` makes a `RegExp`, and `slice` a `Uint8Array`, by the
+    // constructor of its receiver (`Symbol.species`).
+    let own_class = |base: &str, body: &str, call: &str| {
+        own(
+            call,
+            &format!("let armed: boolean = false;\n{base}\n{body}\n"),
+        )
+    };
+    let split = "\"abc\".split(re);";
+    let made = "const re: RegExp = new R(\"b\");";
+    for class in [
+        "class R extends RegExp { constructor(p: string) { super(p); if (armed) { f(0); } } }",
+        "class R extends RegExp { n: number = armed ? f(0) : 1; }",
+        "class Q extends RegExp { }\nclass R extends Q { n: number = armed ? f(0) : 1; }",
+        "const Base = RegExp;\nclass R extends Base { n: number = armed ? f(0) : 1; }",
+        "const R = class extends RegExp { n: number = armed ? f(0) : 1; };",
+    ] {
+        refused(&own_class(class, made, split), LENGTH);
+    }
+    // (`splice` by an array's; the method that keeps an object makes none.)
+    let array = |call: &str| {
+        submilli(&own_class(
+            "class A extends Array<{ n: number }> { n: number = armed ? f(0) : 1; }",
+            "const as: { n: number }[] = [];\nconst one = { n: 1 };",
+            call,
+        ))
+    };
+    assert!(has(&array("as.splice(0, 1);"), LENGTH));
+    assert!(!has(&array("as.push(one);"), LENGTH));
+    refused(
+        &own_class(
+            "class B extends Uint8Array { n: number = armed ? f(0) : 1; }",
+            "const u: Uint8Array = new B(2);",
+            "u.slice(0, 1);",
+        ),
+        LENGTH,
+    );
+    // A class of the program's own, and an error's, which no method makes.
+    for class in [
+        "class Q { n: number = 1; }\nclass R extends Q { m: number = f(0); }",
+        "class R extends Error { n: number = f(0); }",
+        "interface R extends RegExp { n: number }",
+    ] {
+        kept(&own_class(class, "const re: RegExp = /b/;", split));
+    }
+}
+
+#[test]
+fn a_namespaces_mutable_export_the_program_may_write_holds_no_narrowing() {
     // The namespace's object holds its exports, which code that reaches it
     // may write: by a qualified name, through a value of it, through a
-    // merged class's `this`, or with no write the program shows.
+    // merged class's `this` (I-836: with no such write in the program, it
+    // is a variable like another).
     let program = |declare: &str, after: &str| {
         format!(
             "namespace N {{\n  export {declare} g: string | number = \"a\";\n  export function main(): number {{\n    if (typeof g === \"string\") {{ other(); return g.length; }}\n    return 0;\n  }}\n}}\nfunction other(): void {{ {after} }}\nN.main();\n"
@@ -590,14 +997,80 @@ fn a_namespaces_mutable_export_holds_no_narrowing() {
         "[N.g] = [5];",
         "const A = N; A.g = 5;",
         "Object.assign(N, { g: 5 });",
-        "",
+        "(N).g = 5;",
+        "(N as { g: number }).g = 5;",
+        "for (N.g of [5]) { }",
+        "const o: { [k: string]: string | number } = {}; const k: string = \"g\"; o[k] = 5;",
+        "const o = { v: N }; o.v.g = 5;",
+        "function set(x: { h: number }): void { x.h = 5; } const all: unknown[] = [N];",
+        "globalThis;",
     ] {
         refused(&program("let", after), "TS2339");
     }
+    // Nothing in the program may write it: a read, a write of another
+    // name, one by a number's key or in a container of the library's.
+    for after in [
+        "",
+        "const s = N.g; void s;",
+        "const s = N[\"g\"]; void s;",
+        "const o = { h: 1 }; o.h = 2;",
+        "const xs: number[] = [1]; let i = 0; xs[i] = 5;",
+        "const r: Record<string, number> = {}; const k: string = \"g\"; r[k] = 5;",
+        "const n: typeof N.g = 1; void n;",
+    ] {
+        kept(&program("let", after));
+    }
+    // A bare write in another function of the namespace is one of any
+    // variable's.
+    refused(
+        "namespace N {\n  export let g: string | number = \"a\";\n  export function set(): void { g = 5; }\n  export function main(): number {\n    if (typeof g === \"string\") { set(); return g.length; }\n    return 0;\n  }\n}\nN.main();\n",
+        "TS2339",
+    );
+    // In a module that exports, whose importers the file does not show.
+    refused(
+        &format!("{}export {{ N }};\n", program("let", "")),
+        "TS2339",
+    );
+    refused(
+        &program("let", "").replace("namespace N", "export namespace N"),
+        "TS2339",
+    );
+    // A nested namespace's, whose parent the program reads as a value, or
+    // whose own name it does.
+    let nested = |after: &str| {
+        format!(
+            "namespace A {{\n  export namespace B {{\n    export let g: string | number = \"a\";\n    export function main(): number {{\n      if (typeof g === \"string\") {{ other(); return g.length; }}\n      return 0;\n    }}\n  }}\n}}\nfunction other(): void {{ {after} }}\nA.B.main();\n"
+        )
+    };
+    kept(&nested(""));
+    refused(&nested("A.B.g = 5;"), "TS2339");
+    refused(&nested("const a = A; void a;"), "TS2339");
+    refused(&nested("const b = A.B; void b;"), "TS2339");
     refused(
         "class K { static set(): void { this.g = 5; } }\nnamespace K {\n  export let g: string | number = \"a\";\n  export function main(): number {\n    if (typeof g === \"string\") { K.set(); return g.length; }\n    return 0;\n  }\n}\nK.main();\n",
         "TS2339",
     );
+    // `N.w()` gives `w` the namespace as its `this`, which a declared
+    // `this` parameter or a context types as a container.
+    for w in [
+        "export function w(this: Partial<G>, k: \"g\"): void { const r: Partial<G> = this; r[k] = null; }",
+        "export const w: (this: Partial<G>, k: \"g\") => void = function (k: \"g\"): void { const r: Partial<G> = this; r[k] = null; };",
+    ] {
+        refused(
+            &format!(
+                "type G = {{ g: string | null }};\nnamespace N {{\n  export let g: string | null = \"a\";\n  {w}\n  export function main(): string {{\n    if (g !== null) {{ N.w(\"g\"); return g; }}\n    return \"\";\n  }}\n}}\nN.main();\n"
+            ),
+            "TS2322",
+        );
+    }
+    // A `this` out of any function, whose container has no parent.
+    let source = program("let", "").replace("N.main();", "N.main();\nvoid this;");
+    assert!(has(&submilli(&source), "TS2339"), "{source}");
+    // A class's own `this` is no namespace.
+    kept(&program(
+        "let",
+        "class K { h: number = 1; set(): void { this.h = 2; } } new K().set();",
+    ));
     // A binding element of an exported `let`, of an object pattern and of
     // an array pattern, nested or not: the namespace's object holds it too.
     for (declare, read) in [("{ a }", "a"), ("[b]", "b"), ("{ c: [d] }", "d")] {
@@ -1247,12 +1720,12 @@ fn a_primitive_annotation_past_the_budget_may_hold_any_value() {
     };
     kept(&own(
         "console.log(k);",
-        &format!("const held = [f];\nlet k: {} = 0;\n", members(10)),
+        &format!("const held = [f];\nlet k: {} = 0;\n", members(200)),
     ));
     refused(
         &own(
             "console.log(k);",
-            &format!("const held = [f];\nlet k: {} = 0;\n", members(70)),
+            &format!("const held = [f];\nlet k: {} = 0;\n", members(300)),
         ),
         LENGTH,
     );
@@ -1348,4 +1821,30 @@ fn a_new_of_a_function_expression_runs_it() {
         "{pinned:?}"
     );
     assert!(has(&submilli(&source), LENGTH), "{:?}", submilli(&source));
+}
+
+#[test]
+fn many_written_types_are_read_in_linear_time() {
+    // 3,000 calls of containers' methods whose receivers and arguments are
+    // read through nested written types, and as many writes by a key of a
+    // record beside a namespace's mutable export (each about 1.5 s at most
+    // in a release build).
+    let count = 3_000;
+    let calls: String = (0..count)
+        .map(|i| format!("  m.set(\"k{i}\", d.a.b.c[0]); d.a.b.c.push({i});\n"))
+        .collect();
+    let methods = format!(
+        "let g: string | null = \"a\";\ntype D = {{ a: {{ b: {{ c: number[] }} }} }};\nconst m: Map<string, number | undefined> = new Map();\nconst d: D = {{ a: {{ b: {{ c: [1] }} }} }};\nconst held = [f];\nfunction f(n: number): number {{\n  if (n === 0) {{ g = null; return 0; }}\n  if (g === null) {{ return 1; }}\n{calls}  return g.length;\n}}\nf(1);\n"
+    );
+    let writes: String = (0..count).map(|_| "r[k] = 1;\n").collect();
+    let keyed = format!(
+        "namespace N {{\n  export let g: string | null = \"a\";\n  export function f(): number {{ if (g !== null) {{ return g.length; }} return 0; }}\n}}\nconst r: Record<string, number> = {{}};\nlet k: string = \"a\";\n{writes}N.f();\n"
+    );
+    for source in [methods, keyed] {
+        let start = Instant::now();
+        let checked = submilli(&source);
+        let elapsed = start.elapsed();
+        assert_eq!(checked.diagnostics, Vec::<String>::new());
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    }
 }

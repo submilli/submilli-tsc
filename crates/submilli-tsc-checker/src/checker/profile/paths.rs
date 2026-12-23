@@ -14,7 +14,7 @@
 //!   template or `super(...)` makes where it runs, and a range the binder
 //!   notes as one (a block that may have thrown into a `catch` or a
 //!   `finally`, a `case`'s test, a method's computed name) where it runs a
-//!   call or writes a property (`Checker::range_runs`);
+//!   call or a write that may write the path (`Checker::range_end`);
 //! - **a write of a property the path reads**, through another reference
 //!   (`p.v = …` with `p` holding `o`'s object, `q.p = …` under `o.p.v`,
 //!   a destructuring's, a compound assignment's, an update's, a
@@ -27,9 +27,13 @@
 //!   element by one a path that reads `length`;
 //! - **a write by a key that is no literal** (`q[k] = …`, a key the
 //!   checker names no property of): any property, as is a path's step by
-//!   such a key (`o[k]`), which any write of a property may name.
+//!   such a key (`o[k]`), which any write of a property may name; but a key
+//!   that is a `number` by its written type (`a[i]`) writes a numeric name
+//!   alone (`WrittenKey::Number`, I-840, D-991);
+//! - **a write of a namespace's mutable export by its bare name** (`g =
+//!   null` under `N.g`).
 //!
-//! A `delete` of the path or of a prefix of it that the pin's binder makes
+//! A `delete` of the path or of any prefix of it that the pin's binder makes
 //! no flow node for (`delete o["v"]`, `delete (o.v)`) is row
 //! `delete-element-narrowing`'s, `Proposed`: TypeScript's behavior.
 //!
@@ -65,6 +69,11 @@ use rustc_hash::FxHashSet;
 use submilli_tsc_binder::binder::written_access;
 
 use super::call_node_antecedent;
+use super::stability::is_namespace_export;
+use super::written_types::{
+    TYPE_BUDGET, WrittenNames, is_unique_symbol_type_node, literal_name, past_const_assertions,
+};
+use crate::evaluator::any_to_string;
 use crate::prelude::*;
 
 /// The steps of a path that its walk reads one by one (`hook_path_reads`,
@@ -74,22 +83,39 @@ use crate::prelude::*;
 /// the path's length (an over-refusal of paths no program writes, D-968).
 const PATH_STEPS: usize = 32;
 
+/// The constants a key's name is read through (`const b = a`,
+/// `Checker::constant_name`), at most.
+const CONSTANT_STEPS: usize = 32;
+
 /// The properties that the steps of a walk's property path read.
 #[derive(Debug, Default)]
 pub struct PathReads {
-    /// The names of its steps (`getAccessedPropertyName`).
-    names: FxHashSet<Name>,
+    /// The names of its steps (`Checker::sure_name`).
+    pub(super) names: FxHashSet<Name>,
     /// Whether a step reads a key that names no one property (`o[k]`,
     /// a binding): any write of a property may be of it.
-    any_key: bool,
+    pub(super) any_key: bool,
     /// Whether a step reads an element by an array index, which a write of
     /// `length` may remove.
-    element: bool,
+    pub(super) element: bool,
     /// Whether a step reads `length`, which a write of an element may
     /// change.
-    length: bool,
+    pub(super) length: bool,
+    /// Whether a step reads a numeric name (`isNumericLiteralName`: `0`,
+    /// `-1`, `1.5`, `NaN`), the names a key of a `number` may write.
+    pub(super) numeric: bool,
     /// The name `length`.
-    length_name: Name,
+    pub(super) length_name: Name,
+}
+
+/// What a write of a property writes, by its key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WrittenKey {
+    Named(Name),
+    /// A key of a `number` that no declaration names: a numeric name.
+    Number,
+    /// A key that names no one property.
+    Any,
 }
 
 /// The runs of the binder's call nodes that a path's walk passes where
@@ -103,20 +129,24 @@ pub(crate) struct PathRuns {
     at: FxHashMap<FlowNodeId, (usize, u32)>,
     runs: Vec<PathRun>,
     /// The references that the runs' `delete`s delete, by their keys
-    /// (`Checker::deleted_key`), and of each key the name it deletes
-    /// (`None`: a key that names no one property).
+    /// (`Checker::deleted_key`), and of each key what it deletes.
     keys: FxHashMap<DeletedKey, u32>,
-    key_names: Vec<Option<Name>>,
+    key_names: Vec<WrittenKey>,
     /// The key of each `delete`'s target (`Checker::deleted_key`).
     written_keys: FxHashMap<Node, u32>,
-    /// Of a path's reference, the keys of the path and of the prefixes
+    /// Whether each key asked is a `number` by its written type
+    /// (`Checker::is_written_number`), which every walk past a write asks.
+    number_keys: FxHashMap<Node, bool>,
+    /// The name of the constant each key asked names
+    /// (`Checker::constant_name`).
+    constant_names: FxHashMap<Node, Option<Name>>,
+    /// Of a path's reference, the keys of the path and of its prefixes,
     /// whose `delete` it passes (`Checker::path_prefix_keys`).
     prefixes: FxHashMap<Node, PrefixKeys>,
 }
 
-/// The keys of a path's reference and of the prefixes a `delete` of which
-/// it passes (`Checker::path_write_ends`: the path itself, and each
-/// expression `contains_matching_reference` reaches), as far as the runs
+/// The keys of a path's reference and of its prefixes, a `delete` of which
+/// it passes (`Checker::path_write_ends`), as far as the runs
 /// have interned them (a key no `delete` has stops the search, as no longer
 /// prefix has one); the search goes on from its frontier when the runs
 /// intern more keys.
@@ -137,16 +167,12 @@ enum Frontier {
     Done,
 }
 
-/// A step of a path's reference: its node, its place from the reference
-/// (0: the reference's own step), and how many of the reference's first
-/// steps are accesses as written one below the other (the key of a step
-/// at most that far from the reference is the reference's own, or of an
-/// expression `contains_matching_reference` compares).
+/// A step of a path's reference: its node, and its place from the
+/// reference (0: the reference's own step).
 #[derive(Clone, Copy)]
 struct Step {
     node: Node,
     from_top: usize,
-    written: usize,
 }
 
 /// The reference that a `delete` of a run deletes, as far as
@@ -195,6 +221,8 @@ struct WriteLists {
     named: FxHashMap<Name, Vec<u32>>,
     /// By a key that names no one property.
     unnamed: Vec<u32>,
+    /// By a key of a `number` that names no one property.
+    by_number: Vec<u32>,
     /// Every one.
     all: Vec<u32>,
     /// Of `length`.
@@ -259,13 +287,13 @@ fn last_below_outside(positions: &[u32], below: u32, excluded: &[&[u32]]) -> Opt
 }
 
 impl WriteLists {
-    /// Add the write at `position` of the property `name` names (`None`:
-    /// by a key that names no one property).
-    fn add(&mut self, position: u32, name: Option<Name>, length_name: Name, ast: &Ast) {
+    /// Add the write at `position` by the key `key`.
+    fn add(&mut self, position: u32, key: WrittenKey, length_name: Name, ast: &Ast) {
         self.all.push(position);
-        match name {
-            None => self.unnamed.push(position),
-            Some(name) => {
+        match key {
+            WrittenKey::Any => self.unnamed.push(position),
+            WrittenKey::Number => self.by_number.push(position),
+            WrittenKey::Named(name) => {
                 if name == length_name {
                     self.length.push(position);
                 }
@@ -302,6 +330,13 @@ impl WriteLists {
         if reads.length {
             take(last_below_outside(&self.numeric, below, &excluded.numeric));
         }
+        if reads.length || reads.numeric {
+            take(last_below_outside(
+                &self.by_number,
+                below,
+                &excluded.by_number,
+            ));
+        }
         best
     }
 }
@@ -321,18 +356,19 @@ pub struct PathEnd {
 struct Excluded<'r> {
     named: FxHashMap<Name, Vec<&'r [u32]>>,
     unnamed: Vec<&'r [u32]>,
+    by_number: Vec<&'r [u32]>,
     all: Vec<&'r [u32]>,
     length: Vec<&'r [u32]>,
     numeric: Vec<&'r [u32]>,
 }
 
 impl<'r> Excluded<'r> {
-    /// The positions in `run` of the `delete`s of `keys` (with the name of
-    /// each, `key_names`).
+    /// The positions in `run` of the `delete`s of `keys` (with what each
+    /// deletes, `key_names`).
     fn of(
         run: &'r PathRun,
         keys: &[u32],
-        key_names: &[Option<Name>],
+        key_names: &[WrittenKey],
         length_name: Name,
         ast: &Ast,
     ) -> Excluded<'r> {
@@ -347,10 +383,11 @@ impl<'r> Excluded<'r> {
                 .ok()
                 .and_then(|index| key_names.get(index))
                 .copied()
-                .flatten()
+                .unwrap_or(WrittenKey::Any)
             {
-                None => excluded.unnamed.push(positions),
-                Some(name) => {
+                WrittenKey::Any => excluded.unnamed.push(positions),
+                WrittenKey::Number => excluded.by_number.push(positions),
+                WrittenKey::Named(name) => {
                     if name == length_name {
                         excluded.length.push(positions);
                     }
@@ -401,9 +438,9 @@ impl Checker<'_> {
             }
             let name = match at.kind(ast) {
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
-                    let (name, ok) = self.get_accessed_property_name(at);
+                    let name = self.sure_name(at);
                     at = at.expression(ast);
-                    ok.then_some(name)
+                    name
                 }
                 SyntaxKind::QualifiedName => {
                     let name = at.right(ast).text_name(ast);
@@ -424,6 +461,7 @@ impl Checker<'_> {
                 Some(name) => {
                     reads.length |= name == length_name;
                     reads.element |= array_index_name(ast, name);
+                    reads.numeric |= is_numeric_literal_name(ast.names.text(&name));
                     reads.names.insert(name);
                 }
             }
@@ -434,36 +472,206 @@ impl Checker<'_> {
     /// SUBMILLI INTERVENTION (O-136): whether a write of `target` that the
     /// walk of the path `reference` (which reads `reads`) does not match
     /// ends its narrowing: a write of a property (through assertions and
-    /// parentheses) that the path reads, of `length` where it reads an
-    /// element, of an element where it reads `length`, or by a key that
-    /// names no one property; not a `delete` of the path or of a prefix
-    /// (row `delete-element-narrowing`, `Proposed`); Go:
-    /// checker/flow.go:getTypeAtFlowAssignment
+    /// parentheses) that the path reads (`write_may_write`); not a `delete`
+    /// of the path or of a prefix (row `delete-element-narrowing`,
+    /// `Proposed`); Go: checker/flow.go:getTypeAtFlowAssignment
     fn path_write_ends(&mut self, reference: Node, reads: &PathReads, target: Node) -> bool {
         let ast = self.ast;
         let Some(written) = written_access(ast, target) else {
-            return false;
+            return self.writes_a_namespaces_export(reads, target);
         };
         if target.parent(ast).kind(ast) == SyntaxKind::DeleteExpression
-            && self.deletes_a_prefix(reference, written)
+            && self.is_path_or_prefix(reference, written)
         {
             return false;
         }
-        let (name, ok) = self.get_accessed_property_name(written);
-        if !ok || reads.any_key {
-            return true;
-        }
-        reads.names.contains(&name)
-            || reads.element && name == reads.length_name
-            || reads.length && array_index_name(ast, name)
+        let key = self.written_key(written);
+        write_may_write(ast, reads, key)
     }
 
-    /// SUBMILLI INTERVENTION (O-136): whether the flow node `data`, which
+    /// SUBMILLI INTERVENTION (O-136): whether the write of the name
+    /// `target` writes a property the path reads: inside a namespace, its
+    /// mutable export is written by its bare name (`g = null` under
+    /// `N.g`), in parentheses or under `!` too; Go:
+    /// checker/flow.go:getTypeAtFlowAssignment
+    fn writes_a_namespaces_export(&mut self, reads: &PathReads, target: Node) -> bool {
+        let ast = self.ast;
+        let mut name = target;
+        while matches!(
+            name.kind(ast),
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+        ) {
+            name = name.expression(ast);
+        }
+        name.kind(ast) == SyntaxKind::Identifier
+            && (reads.any_key || reads.names.contains(&name.text_name(ast)))
+            && self.is_a_namespaces_export(name)
+    }
+
+    /// Whether the identifier `name` names a variable that a namespace
+    /// exports.
+    pub(super) fn is_a_namespaces_export(&mut self, name: Node) -> bool {
+        let ast = self.ast;
+        let symbol = self.get_resolved_symbol(name);
+        let symbol = self.get_export_symbol_of_value_symbol_if_exported(symbol);
+        let declaration = self.sym(symbol).value_declaration;
+        declaration.is_some() && is_namespace_export(ast, declaration)
+    }
+
+    /// SUBMILLI INTERVENTION (O-136): what the write of the access
+    /// `written` writes: the property its key surely names
+    /// (`Self::sure_name`), else a numeric name where its key is a
+    /// `number` by its written type (`Checker::is_written_number`), or by
+    /// the type a context gave the parameter it is, which the checker has
+    /// resolved before it checks the parameter's function; Go:
+    /// checker/flow.go:getAccessedPropertyName
+    pub(super) fn written_key(&mut self, written: Node) -> WrittenKey {
+        let ast = self.ast;
+        if let Some(name) = self.sure_name(written) {
+            return WrittenKey::Named(name);
+        }
+        let key = written.argument_expression(ast);
+        let number = match self.path_runs.number_keys.get(&key) {
+            Some(&number) => number,
+            None => {
+                let mut budget = TYPE_BUDGET;
+                let number = self.ask_written(|checker, names| {
+                    checker.is_written_number(key, names, &mut budget)
+                });
+                self.path_runs.number_keys.insert(key, number);
+                number
+            }
+        };
+        if number || self.is_contextual_number(key) {
+            WrittenKey::Number
+        } else {
+            WrittenKey::Any
+        }
+    }
+
+    /// The answer of `question`, one of the written types, with the
+    /// checker's lookup of written names.
+    fn ask_written<T>(
+        &mut self,
+        question: impl FnOnce(&mut Self, &mut WrittenNames<'_>) -> T,
+    ) -> T {
+        let mut names = match self.written_names.take() {
+            Some(names) => names,
+            None => Box::new(self.written_names()),
+        };
+        let answer = question(self, &mut names);
+        self.written_names = Some(names);
+        answer
+    }
+
+    /// SUBMILLI INTERVENTION (O-136): the property the access `access`
+    /// names: a literal's key as the pin's (`getAccessedPropertyName`), and
+    /// a constant's by its value as a declaration states it
+    /// (`Self::constant_name`). The pin names a constant by the type of its
+    /// initializer, which a flow walk may narrow (`const k = o.v`): such a
+    /// name holds only where the walk ends well (asked by a walk within a
+    /// loop's analysis it may be of the union so far, and the question may
+    /// be one of the very walk that asks), so a key of one names no one
+    /// property here; and a member of an enum with no initializer by the
+    /// member's own name, not its number; Go:
+    /// checker/flow.go:getAccessedPropertyName
+    fn sure_name(&mut self, access: Node) -> Option<Name> {
+        let ast = self.ast;
+        if access.kind(ast) == SyntaxKind::ElementAccessExpression {
+            let key = access.argument_expression(ast);
+            if is_entity_name_expression(ast, key) {
+                if let Some(&known) = self.path_runs.constant_names.get(&key) {
+                    return known;
+                }
+                let name = self.constant_name(key);
+                self.path_runs.constant_names.insert(key, name);
+                return name;
+            }
+        }
+        // (Of another key a literal alone has one.)
+        let (name, ok) = self.get_accessed_property_name(access);
+        ok.then_some(name)
+    }
+
+    /// The name of the value of the constant the entity name `key` names:
+    /// an enum's member's value, the literal a `const` is initialized by, or
+    /// the one its written type states (`Checker::written_name`), through
+    /// at most [`CONSTANT_STEPS`] other constants.
+    fn constant_name(&mut self, key: Node) -> Option<Name> {
+        let ast = self.ast;
+        let mut usage = key;
+        for _ in 0..CONSTANT_STEPS {
+            let symbol =
+                self.resolve_entity_name(usage, SymbolFlags::VALUE, true, false, Node::NIL);
+            let declaration = if symbol.is_nil() {
+                Node::NIL
+            } else {
+                self.sym(symbol).value_declaration
+            };
+            if declaration.is_some() && declaration.kind(ast) == SyntaxKind::EnumMember {
+                let value = self.get_enum_member_value(declaration).value?;
+                return Some(ast.names.intern(&any_to_string(&value)));
+            }
+            // (A symbol of its own has a name of the checker's, which its
+            // annotation alone gives it.)
+            if declaration.is_some()
+                && declaration.kind(ast) == SyntaxKind::VariableDeclaration
+                && is_unique_symbol_type_node(ast, declaration.type_(ast))
+            {
+                let (name, ok) = self.try_get_name_from_entity_name_expression(usage);
+                return ok.then(|| ast.names.intern(name.as_ref()));
+            }
+            // (`const b = a`, whose `a` another module may declare.)
+            let initializer = if declaration.is_some()
+                && declaration.kind(ast) == SyntaxKind::VariableDeclaration
+                && declaration.type_(ast).is_nil()
+                && self.is_constant_variable(symbol)
+                && self.is_block_scoped_name_declared_before_use(declaration, usage)
+            {
+                declaration.initializer(ast)
+            } else {
+                Node::NIL
+            };
+            if initializer.is_nil() {
+                return self.ask_written(|checker, names| checker.written_name(usage, names));
+            }
+            let target = past_const_assertions(ast, initializer);
+            if let Some(name) = literal_name(ast, target) {
+                return Some(name);
+            }
+            if !is_entity_name_expression(ast, target) {
+                return self.ask_written(|checker, names| checker.written_name(target, names));
+            }
+            usage = target;
+        }
+        None
+    }
+
+    /// Whether `key` names a parameter with no annotation whose type,
+    /// resolved before (a context's), is a `number`.
+    fn is_contextual_number(&mut self, key: Node) -> bool {
+        let ast = self.ast;
+        let key = skip_parentheses(ast, key);
+        if key.kind(ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let symbol = self.get_resolved_symbol(key);
+        let declaration = self.sym(symbol).value_declaration;
+        if declaration.is_nil() || declaration.kind(ast) != SyntaxKind::Parameter {
+            return false;
+        }
+        self.value_symbol_links
+            .try_get_without_id(symbol)
+            .map(|links| links.resolved_type)
+            .is_some_and(|t| t.is_some() && self.ty(t).flags.intersects(TypeFlags::NUMBER_LIKE))
+    }
+
+    /// SUBMILLI INTERVENTION (O-136): where the flow node `data`, which
     /// the walk of the path `reference` (which reads `reads`) does not
     /// match (no assignment of the path or of a prefix), ends its
-    /// narrowing: a call node of the binder whose node runs a call or
-    /// writes a property (`range_runs`), or a write node
-    /// (`SUBMILLI_WRITE`) or an assignment that may write the path
+    /// narrowing, if it does: a call node of the binder whose node runs a
+    /// call or a write that may write the path (`range_end`), or a write
+    /// node (`SUBMILLI_WRITE`) or an assignment that may write the path
     /// (`path_write_ends`). The flow walk's criterion, and the one of the
     /// layer's walks that step past the flow nodes as it does; Go:
     /// checker/flow.go:getTypeAtFlowNode
@@ -472,77 +680,19 @@ impl Checker<'_> {
         reference: Node,
         reads: &PathReads,
         data: &FlowNode,
-    ) -> bool {
-        if call_node_antecedent(data).is_some() {
-            return if data.flags.intersects(FlowFlags::SUBMILLI_WRITE) {
-                self.path_write_ends(reference, reads, data.node)
-            } else {
-                self.range_runs(data.node)
-            };
-        }
-        data.flags.intersects(FlowFlags::ASSIGNMENT)
-            && self.path_write_ends(reference, reads, data.node)
-    }
-
-    /// SUBMILLI INTERVENTION (O-136): whether the node of a call node of
-    /// the binder runs a call or writes a property where the node runs: a
-    /// call, a `new` or a tagged template is one; a block or a `catch`
-    /// clause that may have thrown is a call node where the binder noted a
-    /// call node in it (`Binder::bind_try_statement`), and is taken as one
-    /// that runs a call, also where that call node is a range that runs
-    /// none (an over-refusal, I-838); any other (a
-    /// `case`'s test, a member's computed name or a static field's
-    /// initializer, which the binder notes whatever they hold, or an
-    /// expression whose calls ran) by a search of its syntax for a call or
-    /// a write of a property (an assignment, a destructuring, an update or
-    /// a `delete`, of any property: the pin binds a `case`'s test off the
-    /// flow, so its writes are no nodes the walk can match). The search
-    /// goes into what runs where the node runs: of a function (an arrow,
-    /// a method, an accessor, a constructor) only its computed name, and
-    /// of a class's field only its computed name, unless it is static; a
-    /// class's heritage, static blocks and static fields' initializers are
-    /// searched. Decided once per node (`Checker::path_ranges`); Go:
-    /// checker/flow.go:getTypeAtFlowNode
-    fn range_runs(&mut self, node: Node) -> bool {
-        let ast = self.ast;
-        if matches!(
-            node.kind(ast),
-            SyntaxKind::CallExpression
-                | SyntaxKind::NewExpression
-                | SyntaxKind::TaggedTemplateExpression
-                | SyntaxKind::Block
-                | SyntaxKind::CatchClause
-        ) {
-            return true;
-        }
-        if let Some(&runs) = self.path_ranges.get(&node) {
-            return runs;
-        }
-        // (An explicit stack: a source nests as deep as the parser allows.)
-        let mut stack = vec![node];
-        let mut runs = false;
-        while let Some(at) = stack.pop() {
-            let kind = at.kind(ast);
-            if is_function_like_kind(kind)
-                || kind == SyntaxKind::PropertyDeclaration && !has_static_modifier(ast, at)
-            {
-                let name = at.name(ast);
-                if name.is_some() && name.kind(ast) == SyntaxKind::ComputedPropertyName {
-                    stack.push(name);
-                }
-                continue;
+    ) -> Option<PathEnd> {
+        let writes = if call_node_antecedent(data).is_some() {
+            if !data.flags.intersects(FlowFlags::SUBMILLI_WRITE) {
+                return self.range_end(reference, reads, data.node);
             }
-            if runs_or_writes(ast, at) {
-                runs = true;
-                break;
-            }
-            at.for_each_child(ast, |child| {
-                stack.push(child);
-                false
-            });
-        }
-        self.path_ranges.insert(node, runs);
-        runs
+            true
+        } else {
+            data.flags.intersects(FlowFlags::ASSIGNMENT)
+        };
+        (writes && self.path_write_ends(reference, reads, data.node)).then_some(PathEnd {
+            at: data.node,
+            write: true,
+        })
     }
 }
 
@@ -601,12 +751,13 @@ impl Checker<'_> {
             .unwrap_or(run_data.stop)
     }
 
-    /// SUBMILLI INTERVENTION (O-136): whether the `delete` of `written` (an
-    /// access) is of the path `reference` or of a prefix of it that
-    /// `contains_matching_reference` reaches: its key (`deleted_key`) one of
-    /// the path's (`path_prefix_keys`), which tell references apart as
-    /// `is_matching_reference` does; Go: checker/flow.go:isMatchingReference
-    fn deletes_a_prefix(&mut self, reference: Node, written: Node) -> bool {
+    /// SUBMILLI INTERVENTION (O-136): whether `written` (an access a
+    /// `delete` or a write names) is the path `reference` or a prefix of
+    /// it: its key (`deleted_key`) one of the path's (`path_prefix_keys`),
+    /// which tell references apart as `is_matching_reference` does, each
+    /// step through its parentheses and `!`; Go:
+    /// checker/flow.go:isMatchingReference
+    pub(super) fn is_path_or_prefix(&mut self, reference: Node, written: Node) -> bool {
         let key = self.deleted_key(written);
         self.path_prefix_keys(reference);
         self.path_runs
@@ -616,12 +767,10 @@ impl Checker<'_> {
     }
 
     /// SUBMILLI INTERVENTION (O-136): the keys (`DeletedKey`) of the path
-    /// `reference` and of each prefix whose `delete` `path_write_ends`
+    /// `reference` and of each prefix, whose `delete` `path_write_ends`
     /// passes, as `is_matching_reference` reads a reference (parentheses,
     /// `!`, `satisfies` and a comma's left skipped; a `this` of a type
-    /// query; a qualified name's steps) and as far as
-    /// `contains_matching_reference` goes (its accesses as written), those
-    /// the runs interned (`PrefixKeys`); found once per reference, the
+    /// query; a qualified name's steps), those the runs interned (`PrefixKeys`); found once per reference, the
     /// search going on from where it stopped when the runs intern more;
     /// Go: checker/flow.go:isMatchingReference
     fn path_prefix_keys(&mut self, reference: Node) {
@@ -655,27 +804,20 @@ impl Checker<'_> {
     /// than `PATH_STEPS` steps, which passes no `delete` of a prefix.
     fn path_frontier(&mut self, reference: Node) -> Frontier {
         let ast = self.ast;
-        // (The steps, from the reference down; how many of the first are
-        // accesses as written one below the other, from the reference:
-        // the expression below each is one `contains_matching_reference`
-        // compares.)
+        // (The steps, from the reference down.)
         let mut steps = 0usize;
         let mut lowest = Node::NIL;
-        let mut written = 0usize;
-        let mut as_written = true;
         let mut at = reference;
         let root = loop {
             match at.kind(ast) {
                 SyntaxKind::NonNullExpression
                 | SyntaxKind::ParenthesizedExpression
                 | SyntaxKind::SatisfiesExpression => {
-                    as_written = false;
                     at = at.expression(ast);
                 }
                 SyntaxKind::BinaryExpression
                     if at.operator_token(ast).kind(ast) == SyntaxKind::CommaToken =>
                 {
-                    as_written = false;
                     at = at.right(ast);
                 }
                 SyntaxKind::MetaProperty => {
@@ -700,15 +842,11 @@ impl Checker<'_> {
                 }
                 SyntaxKind::QualifiedName if steps >= PATH_STEPS => break None,
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
-                    if as_written {
-                        written = written.saturating_add(1);
-                    }
                     steps = steps.saturating_add(1);
                     lowest = at;
                     at = at.expression(ast);
                 }
                 SyntaxKind::QualifiedName => {
-                    as_written = false;
                     steps = steps.saturating_add(1);
                     lowest = at;
                     at = at.left(ast);
@@ -722,7 +860,6 @@ impl Checker<'_> {
                 Step {
                     node: lowest,
                     from_top: steps.saturating_sub(1),
-                    written,
                 },
             ),
             _ => Frontier::Done,
@@ -751,11 +888,11 @@ impl Checker<'_> {
             let step_key = if node.kind(ast) == SyntaxKind::QualifiedName {
                 DeletedKey::Named(parent, node.right(ast).text_name(ast))
             } else {
-                let (name, ok) = self.get_accessed_property_name(node);
+                let name = self.sure_name(node);
                 let argument = (node.kind(ast) == SyntaxKind::ElementAccessExpression)
                     .then(|| node.argument_expression(ast))
                     .filter(|&argument| argument.kind(ast) == SyntaxKind::Identifier);
-                if ok {
+                if let Some(name) = name {
                     DeletedKey::Named(parent, name)
                 } else if let Some(argument) = argument {
                     // (`is_matching_reference` matches such a key only of a
@@ -775,9 +912,7 @@ impl Checker<'_> {
             let Some(&id) = self.path_runs.keys.get(&step_key) else {
                 return Frontier::Step(parent, step);
             };
-            if step.from_top <= step.written {
-                keys.insert(id);
-            }
+            keys.insert(id);
             if step.from_top == 0 {
                 return Frontier::Done;
             }
@@ -789,7 +924,6 @@ impl Checker<'_> {
                 Step {
                     node: above,
                     from_top: step.from_top.saturating_sub(1),
-                    written: step.written,
                 },
             );
         }
@@ -813,8 +947,13 @@ impl Checker<'_> {
             let Some(next) = call_node_antecedent(data) else {
                 break (node, None);
             };
+            let write = data.flags.intersects(FlowFlags::SUBMILLI_WRITE);
             if node != at {
-                if data.flags.intersects(FlowFlags::SHARED) {
+                // (A range that runs a call or a write is asked for each
+                // path, `range_end`.)
+                if data.flags.intersects(FlowFlags::SHARED)
+                    || !write && self.range_holds_any(data.node)
+                {
                     break (node, None);
                 }
                 if let Some(&(run, position)) = self.path_runs.at.get(&node) {
@@ -829,13 +968,32 @@ impl Checker<'_> {
                     break (node, None);
                 }
             }
-            let write = data.flags.intersects(FlowFlags::SUBMILLI_WRITE);
-            if node != at && !write && self.range_runs(data.node) {
-                break (node, None);
-            }
             chain.push(node);
             node = next;
         };
+        // (The keys before the run: naming one may resolve an import, whose
+        // module's own question may walk here.)
+        let length_name = ast.names.intern("length");
+        let indexed = self.path_runs.at.len();
+        let mut writes = Vec::with_capacity(chain.len());
+        for &node in chain.iter().rev() {
+            let data = node.get_flow(ast);
+            let target = data.node;
+            let written = data
+                .flags
+                .intersects(FlowFlags::SUBMILLI_WRITE)
+                .then(|| written_access(ast, target))
+                .flatten();
+            let write = written.map(|written| {
+                let deleted = (target.parent(ast).kind(ast) == SyntaxKind::DeleteExpression)
+                    .then(|| self.deleted_key(written));
+                (self.written_key(written), deleted)
+            });
+            writes.push((node, write));
+        }
+        // (Such a walk may have indexed a part of the chain, or more of the
+        // run it joins: the whole chain is then a new run.)
+        let joined = joined.filter(|_| self.path_runs.at.len() == indexed);
         let run = match joined {
             Some(run) => run,
             None => {
@@ -846,21 +1004,7 @@ impl Checker<'_> {
                 self.path_runs.runs.len().saturating_sub(1)
             }
         };
-        let length_name = ast.names.intern("length");
-        for &node in chain.iter().rev() {
-            let data = node.get_flow(ast);
-            let target = data.node;
-            let written = data
-                .flags
-                .intersects(FlowFlags::SUBMILLI_WRITE)
-                .then(|| written_access(ast, target))
-                .flatten();
-            let write = written.map(|written| {
-                let (name, ok) = self.get_accessed_property_name(written);
-                let deleted = (target.parent(ast).kind(ast) == SyntaxKind::DeleteExpression)
-                    .then(|| self.deleted_key(written));
-                (ok.then_some(name), deleted)
-            });
+        for (node, write) in writes {
             let Some(run_data) = self.path_runs.runs.get_mut(run) else {
                 break;
             };
@@ -869,9 +1013,9 @@ impl Checker<'_> {
             self.path_runs.at.insert(node, (run, position));
             match write {
                 None => {}
-                Some((name, None)) => run_data.writes.add(position, name, length_name, ast),
-                Some((name, Some(key))) => {
-                    run_data.deletes.add(position, name, length_name, ast);
+                Some((written, None)) => run_data.writes.add(position, written, length_name, ast),
+                Some((written, Some(key))) => {
+                    run_data.deletes.add(position, written, length_name, ast);
                     run_data.by_key.entry(key).or_default().push(position);
                 }
             }
@@ -882,7 +1026,7 @@ impl Checker<'_> {
     /// SUBMILLI INTERVENTION (O-136): the key of the reference `written`
     /// (a `delete`'s operand, a property or element access), interned
     /// (`DeletedKey`): its steps from the root up, each by the name
-    /// `getAccessedPropertyName` gives it, or by the identifier that is its
+    /// `Self::sure_name` gives it, or by the identifier that is its
     /// key, as `is_matching_reference` compares them; Go:
     /// checker/flow.go:isMatchingReference
     fn deleted_key(&mut self, written: Node) -> u32 {
@@ -920,19 +1064,21 @@ impl Checker<'_> {
                 _ => break DeletedKey::Other(at),
             }
         };
-        let mut key = self.intern_deleted_key(root, None);
+        let mut key = self.intern_deleted_key(root, WrittenKey::Any);
         for &step in steps.iter().rev() {
-            let (name, ok) = self.get_accessed_property_name(step);
+            let name = self.sure_name(step);
             let argument = (step.kind(ast) == SyntaxKind::ElementAccessExpression)
                 .then(|| step.argument_expression(ast))
                 .filter(|&argument| argument.kind(ast) == SyntaxKind::Identifier);
-            key = if ok {
-                self.intern_deleted_key(DeletedKey::Named(key, name), Some(name))
+            key = if let Some(name) = name {
+                self.intern_deleted_key(DeletedKey::Named(key, name), WrittenKey::Named(name))
             } else if let Some(argument) = argument {
                 let symbol = self.get_resolved_symbol(argument);
-                self.intern_deleted_key(DeletedKey::ByIdentifier(key, symbol), None)
+                let written = self.written_key(step);
+                self.intern_deleted_key(DeletedKey::ByIdentifier(key, symbol), written)
             } else {
-                self.intern_deleted_key(DeletedKey::Other(step), None)
+                let written = self.written_key(step);
+                self.intern_deleted_key(DeletedKey::Other(step), written)
             };
         }
         self.path_runs.written_keys.insert(written, key);
@@ -940,7 +1086,7 @@ impl Checker<'_> {
     }
 
     /// The id of `key` (`PathRuns::keys`), which deletes `name`.
-    fn intern_deleted_key(&mut self, key: DeletedKey, name: Option<Name>) -> u32 {
+    fn intern_deleted_key(&mut self, key: DeletedKey, name: WrittenKey) -> u32 {
         let runs = &mut self.path_runs;
         if let Some(&id) = runs.keys.get(&key) {
             return id;
@@ -957,7 +1103,7 @@ impl Checker<'_> {
 /// `Infinity` or `1e+21`), the properties a write of an array's `length`
 /// may remove and whose write may change it (ECMAScript's array exotic
 /// object).
-fn array_index_name(ast: &Ast, name: Name) -> bool {
+pub(super) fn array_index_name(ast: &Ast, name: Name) -> bool {
     let text = ast.names.text(&name);
     let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     let canonical = text == "0" || !text.starts_with('0');
@@ -1005,31 +1151,19 @@ fn step_above(ast: &Ast, step: Node, reference: Node) -> Option<Node> {
     }
 }
 
-/// Whether `node` itself is a call or a write of a property
-/// (`Checker::range_runs`): a write's target is an access
-/// (`written_access`) or a destructuring.
-fn runs_or_writes(ast: &Ast, node: Node) -> bool {
-    let is_write = |target: Node| {
-        written_access(ast, target).is_some()
-            || matches!(
-                skip_outer_expressions(ast, target, OuterExpressionKinds::OEK_ALL).kind(ast),
-                SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression
-            )
-    };
-    match node.kind(ast) {
-        SyntaxKind::CallExpression
-        | SyntaxKind::NewExpression
-        | SyntaxKind::TaggedTemplateExpression
-        | SyntaxKind::DeleteExpression => true,
-        SyntaxKind::BinaryExpression => {
-            is_assignment_operator(node.operator_token(ast).kind(ast)) && is_write(node.left(ast))
+/// Whether a write by `key` may write a path that reads `reads`: a
+/// property it reads, `length` where it reads an element, an element where
+/// it reads `length`, or a key that names no one property (of a `number`:
+/// a numeric name, or an element).
+fn write_may_write(ast: &Ast, reads: &PathReads, key: WrittenKey) -> bool {
+    reads.any_key
+        || match key {
+            WrittenKey::Any => true,
+            WrittenKey::Number => reads.numeric || reads.length,
+            WrittenKey::Named(name) => {
+                reads.names.contains(&name)
+                    || reads.element && name == reads.length_name
+                    || reads.length && array_index_name(ast, name)
+            }
         }
-        SyntaxKind::PrefixUnaryExpression | SyntaxKind::PostfixUnaryExpression => {
-            matches!(
-                node.operator(ast),
-                SyntaxKind::PlusPlusToken | SyntaxKind::MinusMinusToken
-            ) && is_write(node.operand(ast))
-        }
-        _ => false,
-    }
 }

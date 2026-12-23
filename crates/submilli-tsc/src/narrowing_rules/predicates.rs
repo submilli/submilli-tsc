@@ -328,7 +328,9 @@ fn ends_before(checker: &mut Checker<'_>, path: &Path, data: &FlowNode) -> bool 
         && data.node.is_some()
         && (checker.is_matching_reference(path.read, data.node)
             || checker.contains_matching_reference(path.read, data.node))
-        || checker.path_narrowing_ends_at(path.read, &path.reads, data)
+        || checker
+            .path_narrowing_ends_at(path.read, &path.reads, data)
+            .is_some()
 }
 
 /// The walk from a read of `path` to a predicate's call that narrows it.

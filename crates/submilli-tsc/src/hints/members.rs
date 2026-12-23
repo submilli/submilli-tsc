@@ -235,8 +235,14 @@ impl Hinter<'_, '_, '_, '_> {
             // A receiver whose narrowing a row refused (PRF-005, D-956) is
             // narrowed by no test of its own: the repair narrows a `const`.
             let object = skip_parentheses(ast, access.object);
-            let first = if self.checker.refused_narrowings.contains_key(&object) {
-                let name = text_of(object.text(ast));
+            let first = if self
+                .checker
+                .refused_narrowings
+                .get(&object)
+                .is_some_and(|cause| cause.refuses_every_test())
+            {
+                let name = super::narrowing::read_text(ast, object)
+                    .unwrap_or_else(|| receiver_text.clone());
                 format!("read `{name}` into a `const` and narrow that to one member first")
             } else {
                 format!("narrow `{receiver_text}` to one member first")

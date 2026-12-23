@@ -933,7 +933,7 @@ impl Rules<'_, '_, '_> {
                 // it narrows the read.
                 if !writes
                     && let Some(reads) = &reads
-                    && checker.path_narrowing_ends_at(read, reads, data)
+                    && checker.path_narrowing_ends_at(read, reads, data).is_some()
                 {
                     return Visit::Stop;
                 }

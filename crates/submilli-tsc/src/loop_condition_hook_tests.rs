@@ -506,6 +506,43 @@ fn a_coalescing_condition_narrows_nothing_in_its_false_branch() {
 }
 
 #[test]
+fn a_coalescing_condition_in_loops_asks_nothing_for_a_note() {
+    // Its operands read variables the loops assign: to ask of each at the
+    // check's walk what TypeScript narrows would analyse the loops again
+    // for each, and spend `Counter::FlowLoopWork`.
+    let step = |from: &str, to: &str| format!("if (e ?? ({from} === {to})) {{ {to} = {from}; }} ");
+    let steps = [step("x", "y"), step("y", "z"), step("z", "x")].concat();
+    let nested = format!(
+        "declare function c(): boolean;\nexport function f(e: boolean | null): unknown {{\n  let x: number | string | boolean | null = 1;\n  let y: number | string | boolean | null = \"a\";\n  let z: number | string | boolean | null = true;\n  {}{steps}x = y; y = z; z = x; }} while (c());{}\n  return [x, y, z];\n}}\n",
+        "do { ".repeat(6),
+        format!(" y = z; z = x; {steps}}} while (c());").repeat(5),
+    );
+    let count = 300usize;
+    let mut chained = String::from(
+        "declare function g(): void;\nexport function f(c: boolean | null): string | number | null {\n",
+    );
+    for index in 0..=count {
+        chained.push_str(&format!(
+            "  let x{index}: string | number | null = {index};\n"
+        ));
+    }
+    chained.push_str("  while (c) {\n");
+    for index in 0..count {
+        chained.push_str(&format!(
+            "    if (c ?? (x{index} === x{})) {{ g(); }}\n",
+            index + 1
+        ));
+    }
+    chained.push_str(&format!("    x{count} = null;\n  }}\n  return x0;\n}}\n"));
+    for source in [nested, chained] {
+        let start = std::time::Instant::now();
+        assert_eq!(submilli(&source).diagnostics, Vec::<String>::new());
+        let elapsed = start.elapsed();
+        assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+    }
+}
+
+#[test]
 fn a_coalescing_conditions_right_operand_narrows_nothing() {
     // `x` is not tested where `a` is not nullish.
     changed(
@@ -850,7 +887,7 @@ fn switches_nested_in_case_tests_are_bounded() {
 /// A function of `depth` nested loops, each turn `pre`, then `ifs`
 /// statements that write only the counter, then `post` and the next
 /// loop; the innermost ends with `tail`; `x` read after the loops.
-fn plain_loops(depth: usize, ifs: usize, [pre, post, tail]: [&str; 3]) -> String {
+pub(crate) fn plain_loops(depth: usize, ifs: usize, [pre, post, tail]: [&str; 3]) -> String {
     let mut source = String::from(
         "function f(c: boolean, k: number): string {\n  let x: string | number | boolean = 1;\n  let y: string | number | boolean = \"a\";\n",
     );

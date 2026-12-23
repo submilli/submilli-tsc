@@ -12813,7 +12813,7 @@ said:
   TypeScript's type until the operator decides. Where the value stored is
   a read that may find no value, row `missing-read-storage` decides the
   closure's read (INT-141, `outer_parameter_store`).
-- Owner: PRF-029 (D-988; was PRF-027, PRF-005) (an intervention in `checkIdentifier` beside O-127's), if approved.
+- Owner: PRF-030 (D-988; was PRF-027, PRF-005) (an intervention in `checkIdentifier` beside O-127's), if approved.
 
 ## I-698 — A store of a read that may find no value into a binding element TypeScript narrows throws at the store
 
@@ -15586,8 +15586,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   own calls, which its read's walk follows); or an exported function a
   value only where an importer may call back into the module (a
   package).
-- Owner: PRF-029 (D-967; was PRF-025, which decides a path's end by the
-  flow graph and builds no question of what a call may write).
+- Closed by PRF-029 (D-992): a call of a method of a primitive or of one of
+  the library's containers, by its receiver's written type, whose arguments'
+  written types hold no function runs none of the program's
+  (`checker/profile/written_types.rs`; `narrowing_hook_tests.rs`,
+  `a_call_of_a_containers_method_with_inert_arguments_…`). Left: what no
+  declaration states (an inferred result, a contextual parameter, a
+  generic's member, an import) may be any function's, the fail-safe.
 
 ## I-832 — D-956's note goes to every diagnostic of the refused read's statement
 
@@ -15759,8 +15764,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `this`), resolving aliases by the binder's tables alone, never through
   the checker's (which check expressions while the analysis runs, review
   round 3's TS2303 and nested analyses).
-- Owner: PRF-029 (D-967; was PRF-025, which ends a path at a write by
-  the names it writes and tracks no receiver's values).
+- Closed by PRF-029 (D-992): only an export the program may write
+  (`NamespaceWrites`: by the names of the members it writes and of the
+  namespaces it reads as values) holds no narrowing
+  (`a_namespaces_mutable_export_the_program_may_write_…`).
 
 ## I-837 — The note of a refused read can name an end before the narrowing
 
@@ -15779,7 +15786,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: keep only the ends whose declared type reaches the read's type
   (an end met on the way that the read's type passes), not those met
   while typing a condition's antecedent.
-- Owner: PRF-029 (D-967).
+- Closed by PRF-029 (D-991): an end carries what it lets through, narrowed
+  at each test between it and the read, and the note names the first whose
+  members TypeScript's type lacks (`profile/walk_ends.rs`;
+  `the_end_named_is_the_one_whose_type_reaches_the_read`).
 
 ## I-838 — A `case`'s test that writes any property, and a try block of a write and no call, end every path
 
@@ -15812,7 +15822,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   each write the search finds), and put the binder's write nodes on the
   exception target as the pin's mutations are, so a block that made
   only writes needs no call node.
-- Owner: PRF-029 (D-967).
+- Closed by PRF-029 (D-991): a range ends a path by a call it runs or a
+  write that may write the path (`profile/path_ranges.rs`,
+  `Checker::range_end`; `a_range_ends_the_paths_a_write_in_it_may_write_alone`,
+  `a_blocks_writes_of_the_path_itself_are_the_pins`).
 
 ## I-839 — A refused read whose error is in a later statement gets no note
 
@@ -15827,7 +15840,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: follow a `const` whose initializer (or destructuring) holds a
   refused read to the diagnostics at its reads, by the checker's record
   of the declaration's type.
-- Owner: PRF-029 (D-967).
+- Closed by PRF-029 (D-991): an error at a read of the `const` that holds a
+  refused read's value has the note, which says to narrow the `const`
+  (`hints/narrowing.rs`, `held_reads`). One `const` is followed, not a chain
+  of them (`const a = o.v; const b = a; return b;` has none).
 
 ## I-840 — A write by a key of `number` type ends every path
 
@@ -15847,7 +15863,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   numeric name, `length` where the target may be an array (D-968 counts
   only array indices against `length`), or a step by
   a key that names no one property.
-- Owner: PRF-029 (D-968).
+- Closed by PRF-029 (D-991): a key that is a `number` by its written type,
+  or by the type its context gave a parameter, writes a numeric name alone
+  (`Checker::written_key`;
+  `a_write_by_a_numbers_key_ends_only_the_paths_that_read_a_numeric_name`).
 
 ## I-841 — A `delete` of a prefix through a deeper `!` ends the path
 
@@ -15867,10 +15886,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   past `delete o["a"]` reads the declared type (`let x: typeof o.a.v =
   null` type checks; the pin gives TS2322), as `contains_matching_reference`
   walks no qualified name.
-- Fix: with row `delete-element-narrowing` (PRF-029 if the operator
+- Fix: with row `delete-element-narrowing` (PRF-030 if the operator
   decides it, D-973), judge a `delete`
   of any prefix by `is_matching_reference` of each step, `!` skipped.
-- Owner: PRF-029 (D-968).
+- Closed by PRF-029 (D-991): a `delete` of any prefix, at any depth and
+  through `!`, and of a type query's path, passes
+  (`Checker::is_path_or_prefix`;
+  `a_delete_of_any_prefix_keeps_typescripts_narrowing`).
 
 ## I-842 — O-132's walk does not end at a static field's initializer
 
@@ -15890,7 +15912,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`hook_call_endings`, `own_calls`) does not read it. Once
   `implicit-calls` is approved, O-132 can end there by listing the
   initializer's calls as the range's.
-- Owner: PRF-029 (D-968), on the operator's decision of `implicit-calls`.
+- Owner: PRF-030 (D-968), on the operator's decision of `implicit-calls`.
 
 ## I-843 — No note names the cause of a read the flow rows of PRF-026 widen
 
@@ -15910,7 +15932,14 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   an explicit comparison, `(p ?? false) !== false`, or a test of the
   variable itself), or the loop, as O-127's and O-136's notes name a
   call (`hints::narrowing`).
-- Owner: PRF-029.
+- Closed by PRF-029 (D-991): each has its row's note, with the `case`'s
+  write, the `??` or the loop as a related location
+  (`hints/tests_narrowing.rs`, `a_read_past_a_cases_test_…`,
+  `a_read_a_coalescing_condition_…`, `a_read_a_loops_later_turn_…`). (The
+  `??` program above is an error in TypeScript too, where `p` is `null` in
+  that branch; the test's is one TypeScript accepts.) A loop's note is left
+  out where another variable's loop, or another read's order, gives the
+  wider type: I-862.
 
 ## I-844 — A jump out of a `try` block does not see its `finally`'s assignments
 
@@ -15926,7 +15955,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Recorded as the `Proposed` row `finally-jump-narrowing`
   (`docs/divergences.md` §7, rule 4); TypeScript's behavior until the
   operator decides.
-- Owner: PRF-029, on the operator's decision.
+- Owner: PRF-030, on the operator's decision.
 
 ## I-845 — The pin's flow walk is exponential in some nestings of loops
 
@@ -16020,7 +16049,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   programs were unsound at run time in the base and the candidate alike;
   the one minimized is this shape, the others unclassified (some may be
   I-844's).
-- Owner: PRF-029, on the operator's decision.
+- Owner: PRF-030, on the operator's decision.
 
 
 ## I-848 — A primitive that `Array.isArray` narrows to an intersection with an array has members the lowering refuses
@@ -16058,7 +16087,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   exhaustive (`undefined` at `string` in JavaScript, a `TypeError` in the
   back end). TypeScript's own unsoundness; the compiler keeps
   TypeScript's behavior until the operator decides.
-- Owner: PRF-029, on the operator's decision.
+- Owner: PRF-030, on the operator's decision.
 
 ## I-850 — A brand's phantom member read through a type parameter has the member's type
 
@@ -16068,7 +16097,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   T & { __brand: "id" }`, give `undefined` at `"id"` in JavaScript and in
   the back end. TypeScript's own unsoundness; the compiler keeps
   TypeScript's behavior until the operator decides.
-- Owner: PRF-029, on the operator's decision.
+- Owner: PRF-030, on the operator's decision.
 
 ## I-851 — An element access of a brand by a key of a type parameter is not lowered
 
@@ -16128,7 +16157,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: TS2345 naming the row, as at the review base. One level less
   (`h({ d: {} })` at `number | { d?: { b?: string } }`) and a target that is
   no union are accepted.
-- Owner: PRF-029: an over-refusal of the profile's own rule on a common
+- Owner: PRF-030: an over-refusal of the profile's own rule on a common
   form (an options object at a union).
 
 ## I-856 — A getter read through a type that declares a property keeps its narrowing
@@ -16142,7 +16171,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: TypeScript's, in both modes. Row `getter-narrowing` (O-38) rejects
   the same read of a `C`, whose type says the member is a getter; `P` does
   not. Row `getter-behind-property-view`, `Proposed`.
-- Owner: PRF-029, if the operator decides the row.
+- Owner: PRF-030, if the operator decides the row.
 
 ## I-857 — STC0079 rejects uses that take the read's type before the test
 
@@ -16164,7 +16193,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the round 2 review's criterion).
 - Fix: follow the reads after the store, the literal's discriminants and
   the target's type.
-- Owner: PRF-029.
+- Owner: PRF-030.
 
 ## I-858 — Past a budget of flow queries a path a predicate names is rejected
 
@@ -16189,7 +16218,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   back end the same.
 - Ours: TypeScript's. Row `narrowed-this-member-write` (O-173) rejects it
   of a literal `this` alone. Row `narrowed-view-member-write`, `Proposed`.
-- Owner: PRF-029, if the operator decides the row.
+- Owner: PRF-030, if the operator decides the row.
 
 ## I-860 — Many `switch` statements in one function, and `const` conditions of one another, take minutes
 
@@ -16205,3 +16234,107 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   that `&&`s them and 300 tests of it take 21 s where the base takes 7 s.
 - Fix: HRD-002's work budgets.
 - Owner: HRD-002.
+
+## I-861 — Reads in the clauses of a `switch` whose tests write a property cost the clauses squared, or cubed
+
+- Program (PRF-029, 2026-12-23): `if (o.v !== null) { switch (k) { case (q.w =
+  0): s = s + (o.v ?? 1); break; case (q.w = 1): … } }` with `n` clauses:
+  0.25 s at 1,000, 0.86 s at 2,000, 3.5 s at 4,000 (PRF-028: 0.07 s at
+  4,000, where every read's walk ended at the nearest test, wrongly,
+  I-838).
+- Cause: each read's walk passes the call node of each earlier test, one by
+  one: `past_path_writes` skips a run of calls and writes at once, but not a
+  range that holds a write, which is asked for each path (`range_end`).
+- The same for many `if (a ?? b)` before many reads (2,000: 0.6 s to 1.7 s),
+  whose condition nodes TypeScript walks as often, up to its own limit
+  (TS2563); and for many `q[k] = …` before many reads of a path.
+- Cubic where the clauses fall through (round 3 of its rust review): `n`
+  clauses `case (q.a[k] = c): { const z: string = o.v; }` with no `break`
+  after a test of `o.v`: 0.40 s at 200, 3.4 s at 400, 29.5 s at 800 (34 KB; the
+  base 0.07 s, whose walk ended at the nearest test): each read walks the
+  tests before every earlier clause again.
+- Fix: index the ranges of a run by what they write, as its writes are.
+- Owner: HRD-002.
+
+## I-862 — A read a finished loop widens through another variable has no note of row `loop-incomplete-narrowing`
+
+- Program (PRF-029, 2026-12-23): the first ways of row
+  `loop-incomplete-narrowing`, whose wider member comes to the read from
+  another variable's loop type or through a join's cached type
+  (`loop_condition_hook_tests.rs`, `a_loops_cached_type_…`): of its eight
+  programs of a changed read, three have the note and five none. No program
+  whose read the row does not change has one.
+- The error itself is the pin's, at the wider type, with its own repairs.
+- Cause: the note compares the read's type with that of a second walk whose
+  loops are typed as the pin types them (`settle_walk_notes`). TypeScript's
+  narrower type there came from the order in which its check asked other
+  reads, which the second walk, made after the check, does not repeat.
+- Fix: keep the pin's own type of each loop beside the finished one as the
+  check runs.
+- Owner: PRF-030.
+
+## I-863 — A write of a namespace's export by its bare name through an assertion does not end its qualified path
+
+- Program (PRF-029, 2026-12-23): `namespace N { export let g: string | null =
+  "a"; export function f(): string { if (N.g !== null) { (g as string |
+  null) = null; return N.g; } return ""; } }`.
+- TypeScript: accepts it. JavaScript returns `null`.
+- Ours: TypeScript's behavior, as in the base. Row
+  `path-narrowing-across-calls` (O-136) ends the path at `g = null` (a flow
+  node of the pin's, D-991), but the binder makes a write node of a property
+  access only (`Binder::note_write`).
+- Fix: a write node of an identifier written through an assertion.
+- Owner: PRF-030.
+
+## I-864 — Past the limit of a loop's analyses the check may run long
+
+- Program (PRF-029's rust review, 2026-12-23; the base alike): 8 nested
+  `do … while` loops whose bodies hold `if ((x === y) || d) { y = x; }` for
+  three variables of a union type, each assigned from the next: STC0002
+  (`MAX_FLOW_LOOP_WORK`) after about 16 s; 16 levels, over 25 s.
+- Cause: once `Counter::FlowLoopWork` latches, the walk goes on as the
+  pin's, whose nested loops with such conditions multiply; TypeScript's own
+  check of the program does.
+- Fix: end the check's walks where a limit latched, as the walks for notes
+  end past their allowance (`Checker::note_work_spent`).
+- Owner: HRD-002.
+
+## I-865 — Nested flow questions overflow the stack past the walk's limit
+
+- Program (PRF-029's rust review, round 2, 2026-12-23): one loop of K
+  statements `v_i = v_{i+1};` of variables with no annotation of their
+  value, then 900 `if (c) { i = i + 1; }`. The base's CLI overflows its 1 GiB
+  stack at K = 1,000; since PRF-029's smaller frames K = 1,150 checks, and
+  K = 1,200 overflows.
+- Cause: the pin's limit of 2,000 is one walk's. The question of each next
+  variable is a walk of its own from depth 0, so the depth is K times the
+  joins.
+- Fix: a depth budget that nested walks share, measured at the documented
+  stack size (`FlowState::depth` started from the asking walk's).
+- Owner: HRD-002.
+
+## I-866 — A key that TypeScript names only by its flow walk names no one property
+
+- Program (PRF-029, 2026-12-23, D-993): `function f(o: B, p: B, kk: "v" |
+  "w"): string { if (o.v === null) return ""; if (kk === "w") { const k = kk;
+  p[k] = null; } return o.v; }`. The same for any `const` whose initializer
+  has a literal's type that no declaration states: a narrowed variable or
+  path, a conditional of one literal, a generic call's result. So is a member of an `as const` object of more than
+  256 properties (the budget of `written_types.rs`, D-992).
+- TypeScript: accepts it, `k` of the type `"w"`. Ours: TS2322, by row
+  `path-narrowing-across-calls` (O-136, a write by a key that is no literal);
+  the base accepted it.
+- Cause: the name is a flow walk's answer, which within a loop's analysis is
+  of the union so far; the base kept such a name for good and accepted
+  unsound programs.
+- Fix: name the key by the walk where no analysis is unfinished and no
+  question of the key is open, and ask again elsewhere.
+- Owner: PRF-030.
+
+## I-867 — An enum's member with no initializer is a key of its own name
+
+- Program and results: row `enum-member-key-name` of `docs/divergences.md`,
+  `Proposed`: `t[E.A] = 1` narrows `t.A`, though it writes `t[0]`.
+- TypeScript's own unsoundness, kept in both modes until the operator
+  decides (rule 4).
+- Owner: PRF-030.

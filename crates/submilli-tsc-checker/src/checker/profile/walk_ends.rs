@@ -1,0 +1,708 @@
+//! The ends of a narrowing that a flow walk meets, for the note of the
+//! read it types (PRF-029, D-991): where a row makes the walk give a wider
+//! type than TypeScript's, and which of the type's members came from
+//! there.
+//!
+//! The walk of the check only tells that it met one, and of which kinds
+//! (`WalkEnds`), and keeps the read (`Checker::note_walk_ends`): it asks
+//! nothing for a note, and no note changes the check or spends a limit of
+//! it. Once the check is over, for a file with a diagnostic
+//! (`Checker::settle_walk_notes`), the read is walked again: by a walk that
+//! no row ends, which gives TypeScript's type, and, where that is another,
+//! by one that the rows end as they did the check's, which keeps the ends
+//! it meets.
+//!
+//! A walk meets many: a call before the test that narrows again, one on
+//! each branch of a join. The one a note must name is one whose members
+//! reach the read and are not in the type TypeScript gives it. So an end
+//! carries what it lets through (`WalkEnd::reach`): the declared type at a
+//! call or a write, then, at each test between it and the read
+//! (`Checker::narrow_walk_ends`), only the members the test keeps. The
+//! first end whose members TypeScript's type lacks is noted.
+//!
+//! The kinds: a call that may run the reading function again (O-132), a
+//! call or a write that may write a property path (O-136), a `case`'s test
+//! that assigns the variable (O-187), a `??` condition that narrows nothing
+//! (O-128), and a loop whose finished analysis gives a type that
+//! TypeScript's lacks (O-130). TypeScript's type past a loop is what its
+//! analysis's order left in its caches: the walks for notes, whose loops
+//! the pin's analysis types with caches of their own, give TypeScript's
+//! where no other read's order changes it, and a wider one elsewhere, for
+//! which no note is given.
+//!
+//! The walks for notes take their work from an allowance of their own
+//! (`Checker::start_note_work`): past it no read has a note.
+//!
+//! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
+//! profile hooks' module, with no counterpart in the pin; Go: none.
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
+use super::RefusedNarrowing;
+use super::finished_loops::LoopAnalysis;
+use crate::prelude::*;
+
+/// Most ends a walk for a note keeps: past them it keeps no other, and the
+/// note names one of these.
+const WALK_ENDS: usize = 8;
+
+/// Most operands of a chain of `??` in a condition that
+/// `Checker::pins_coalescing_type` reads: past them TypeScript's type is
+/// not told, and the condition is no end.
+const COALESCING_OPERANDS: usize = 16;
+
+// The flow walk recurses once per join and test of a function, 2,000 deep,
+// on the compile stack: what it does at an end is in functions of its own
+// (`inline(never)`), so that their locals are in no frame of the walk.
+
+/// Which walk of a reference a loop's cached type is of (`FlowLoopKey`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WalkKind {
+    /// The one that types the reference, in `pin` mode the only one.
+    #[default]
+    Reference,
+    /// The one of a property path, which ends its narrowing at calls and
+    /// writes (O-136).
+    Path,
+    /// A second one, which no row ends, made during the check for the pin's
+    /// `undefined` of a property not yet assigned and its error of a walk
+    /// past its limit (`Checker::note_walk_ends`).
+    Unended,
+    /// One made for a note after the check (`Checker::settle_walk_notes`),
+    /// which no row ends and whose loops are typed as the pin's analysis
+    /// types them (`FinishedLoops::as_pin`): it reports no error.
+    Pinned,
+    /// One made for a note after the check, which the rows end as they
+    /// ended the check's: it keeps the ends it meets, and reports no error.
+    Noted,
+}
+
+/// A read whose walk met an end, with what a walk of it needs
+/// (`Checker::settle_walk_notes`).
+#[derive(Clone, Debug)]
+pub(crate) struct WalkNote {
+    declared_type: TypeId,
+    initial_type: TypeId,
+    flow_container: Node,
+    flow_node: FlowNodeId,
+    /// The type the check's walk gave it.
+    evolved: TypeId,
+    /// Whether an end was a loop (`EndKind::Loop`).
+    grown: bool,
+    call_ends: Option<(Node, Rc<[Node]>)>,
+    path: Option<Rc<PathReads>>,
+}
+
+/// What ended a narrowing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndKind {
+    /// A call that may run the reading function again (O-132).
+    OwnCall,
+    /// A call, or an expression that runs one, that may write a path (O-136).
+    PathCall,
+    /// A write that may write a path (O-136).
+    PathWrite,
+    /// A write of the variable in a `case`'s test (O-187).
+    CaseTest,
+    /// A `??` in a condition, which narrows nothing (O-128).
+    Coalescing,
+    /// A loop whose later turn gives the variable a type that TypeScript's
+    /// analysis leaves out (O-130).
+    Loop,
+}
+
+/// An end a walk met: its node, and the members of the type at the walk's
+/// place that came from it.
+#[derive(Clone, Copy, Debug)]
+pub struct WalkEnd {
+    at: Node,
+    kind: EndKind,
+    reach: TypeId,
+}
+
+/// SUBMILLI INTERVENTION (O-132): the ends a walk met, in a loop too, whose
+/// cached type carries them (`Checker::flow_loop_ends`): of which kinds,
+/// which every one is counted in, and, of a walk for a note
+/// (`WalkKind::Noted`) alone, the first `WALK_ENDS`; none in `pin` mode;
+/// Go: checker/flow.go:FlowState
+#[derive(Clone, Debug, Default)]
+pub struct WalkEnds {
+    /// Whether one was a call or a write that may write the path
+    /// (`EndKind::PathCall`, `EndKind::PathWrite`).
+    path: bool,
+    own_call: bool,
+    grown: bool,
+    other: bool,
+    kept: Vec<WalkEnd>,
+}
+
+impl WalkEnds {
+    /// Whether the walk met none.
+    pub(crate) fn is_empty(&self) -> bool {
+        !(self.path || self.own_call || self.grown || self.other)
+    }
+
+    /// How many are kept.
+    pub(crate) fn kept(&self) -> usize {
+        self.kept.len()
+    }
+
+    /// Counts an end of `kind`.
+    fn count(&mut self, kind: EndKind) {
+        match kind {
+            EndKind::PathCall | EndKind::PathWrite => self.path = true,
+            EndKind::OwnCall => self.own_call = true,
+            EndKind::Loop => self.grown = true,
+            EndKind::CaseTest | EndKind::Coalescing => self.other = true,
+        }
+    }
+
+    /// Counts and keeps `end`, unless it was met alike before or
+    /// `WALK_ENDS` are kept.
+    fn keep(&mut self, end: WalkEnd) {
+        self.count(end.kind);
+        if self.kept.len() < WALK_ENDS
+            && !self
+                .kept
+                .iter()
+                .any(|met| met.at == end.at && met.kind == end.kind && met.reach == end.reach)
+        {
+            self.kept.push(end);
+        }
+    }
+
+    /// Adds the ends `met` after its own.
+    pub(crate) fn join(&mut self, met: &WalkEnds) {
+        self.path |= met.path;
+        self.own_call |= met.own_call;
+        self.grown |= met.grown;
+        self.other |= met.other;
+        for &end in &met.kept {
+            self.keep(end);
+        }
+    }
+}
+
+impl<'a> FlowState<'a> {
+    /// Whether the walk is one that no row ends.
+    pub(crate) fn is_second(&self) -> bool {
+        matches!(self.walk, WalkKind::Unended | WalkKind::Pinned)
+    }
+
+    /// Whether the walk is one made for a note, after the check.
+    pub(crate) fn is_for_a_note(&self) -> bool {
+        matches!(self.walk, WalkKind::Pinned | WalkKind::Noted)
+    }
+
+    /// The walk meets an end of `kind` at `at`, which lets through `reach`;
+    /// one that no row ends meets none.
+    #[inline(never)]
+    pub(crate) fn meet_end_at(&mut self, at: Node, kind: EndKind, reach: TypeId) {
+        match self.walk {
+            WalkKind::Reference | WalkKind::Path => self.ends.count(kind),
+            // (Only a loop's end of the check's walk has no node.)
+            WalkKind::Noted if at.is_some() => self.ends.keep(WalkEnd { at, kind, reach }),
+            WalkKind::Noted => {}
+            WalkKind::Unended | WalkKind::Pinned => {}
+        }
+    }
+
+    /// The walk enters a loop: the ends it meets there are noted apart from
+    /// those it met before, until `join_loop_ends`.
+    #[inline(never)]
+    pub(crate) fn start_loop_ends(&mut self) {
+        let before = std::mem::take(&mut self.ends);
+        self.ends_before_loops.push(before);
+    }
+
+    /// The walk leaves the loop of the last `start_loop_ends`: the ends it
+    /// met there follow those it met before.
+    #[inline(never)]
+    pub(crate) fn join_loop_ends(&mut self) {
+        let before = self.ends_before_loops.pop().unwrap_or_default();
+        let met = std::mem::replace(&mut self.ends, before);
+        self.ends.join(&met);
+    }
+}
+
+impl<'a> Checker<'a> {
+    /// Whether the reset node `data` of a `switch`'s tests assigns the
+    /// variable of the walk `f`, or an object of its path (row
+    /// `case-test-assignment`): an end of the walk, met at the write. The
+    /// walk no row ends passes it.
+    #[inline(never)]
+    pub(crate) fn meet_case_test_write(&mut self, f: &mut FlowState<'a>, data: &FlowNode) -> bool {
+        if f.is_second() {
+            return false;
+        }
+        let Some(at) = self.case_test_writes(f.reference, data) else {
+            return false;
+        };
+        f.meet_end_at(at, EndKind::CaseTest, f.declared_type);
+        true
+    }
+
+    /// Whether the node `data`, which the walk `f` does not match, ends the
+    /// narrowing of the property path it is of (`path_narrowing_ends_at`,
+    /// row `path-narrowing-across-calls`), with the property's declared
+    /// type, as an assignment of a prefix of the path does: an end of the
+    /// walk.
+    #[inline(never)]
+    pub(crate) fn meet_path_end(&mut self, f: &mut FlowState<'a>, data: &FlowNode) -> bool {
+        let Some(reads) = f.path.clone() else {
+            return false;
+        };
+        let Some(end) = self.path_narrowing_ends_at(f.reference, &reads, data) else {
+            return false;
+        };
+        let kind = if end.write {
+            EndKind::PathWrite
+        } else {
+            EndKind::PathCall
+        };
+        f.meet_end_at(end.at, kind, f.declared_type);
+        true
+    }
+
+    /// The next node the path's walk `f` asks past the call node `at` of
+    /// the binder, which does not end it (`past_path_writes`).
+    #[inline(never)]
+    pub(crate) fn past_path_nodes(
+        &mut self,
+        f: &FlowState<'a>,
+        at: FlowNodeId,
+        next: FlowNodeId,
+    ) -> FlowNodeId {
+        match f.path.clone() {
+            Some(reads) => self.past_path_writes(f.reference, &reads, at, next),
+            None => next,
+        }
+    }
+
+    /// `entry` takes the place of the shared node's entry at `stale`, which
+    /// no longer holds, where that is still the node's (row
+    /// `loop-incomplete-narrowing`), and is added otherwise. TypeScript
+    /// keeps the type it had: the loop is an end where the new one is
+    /// another.
+    #[inline(never)]
+    pub(crate) fn renew_shared_flow(
+        &mut self,
+        f: &mut FlowState<'a>,
+        stale: usize,
+        entry: SharedFlow,
+    ) {
+        let Some(old) = self
+            .shared_flows
+            .get_mut(stale)
+            .filter(|old| old.flow == entry.flow)
+        else {
+            self.shared_flows.push(entry);
+            return;
+        };
+        let kept = std::mem::replace(old, entry).flow_type.t;
+        if kept != entry.flow_type.t {
+            f.meet_end_at(Node::NIL, EndKind::Loop, entry.flow_type.t);
+        }
+    }
+
+    /// The type of the loop at `at` in the walk `f`, whose analysis
+    /// `analysis` found the union `result` of `types`: an end of the walk
+    /// where TypeScript may keep another type for it (`outgrows_the_pin`).
+    /// In the walk for a note, whose loops the pin's analysis types, the
+    /// type is the check's, which its walk cached, and the loop is an end
+    /// where that holds members the pin's lacks.
+    #[inline(never)]
+    pub(crate) fn meet_loops_end(
+        &mut self,
+        f: &mut FlowState<'a>,
+        analysis: &LoopAnalysis,
+        types: &[TypeId],
+        at: Node,
+        result: TypeId,
+    ) -> TypeId {
+        match f.walk {
+            WalkKind::Reference | WalkKind::Path => {
+                if self.outgrows_the_pin(analysis, types) {
+                    f.meet_end_at(at, EndKind::Loop, result);
+                }
+                result
+            }
+            WalkKind::Unended | WalkKind::Pinned => result,
+            WalkKind::Noted => {
+                let key = FlowLoopKey {
+                    walk: if f.path.is_some() {
+                        WalkKind::Path
+                    } else {
+                        WalkKind::Reference
+                    },
+                    ..analysis.key()
+                };
+                let Some(finished) = self.flow_loop_cache.get(&key).copied() else {
+                    return result;
+                };
+                if finished.is_nil() || finished == result {
+                    return result;
+                }
+                if let Some(reach) = self.members_beyond(finished, result) {
+                    f.meet_end_at(at, EndKind::Loop, reach);
+                }
+                finished
+            }
+        }
+    }
+
+    /// The ends the walk `f`, one for a note, kept since it held `from` of
+    /// them reach past a test that narrows the type `before` to `after`:
+    /// each lets through the members of `after` it let through before.
+    #[inline(never)]
+    pub(crate) fn narrow_walk_ends(
+        &mut self,
+        f: &mut FlowState<'a>,
+        from: usize,
+        before: TypeId,
+        after: TypeId,
+    ) {
+        if before == after {
+            return;
+        }
+        for index in from..f.ends.kept.len() {
+            let Some(end) = f.ends.kept.get(index).copied() else {
+                return;
+            };
+            let reach = if end.reach == before {
+                after
+            } else {
+                self.shared_members(after, end.reach)
+            };
+            if let Some(end) = f.ends.kept.get_mut(index) {
+                end.reach = reach;
+            }
+        }
+    }
+
+    /// The members of `t` that are members of `of`.
+    fn shared_members(&mut self, t: TypeId, of: TypeId) -> TypeId {
+        self.filter_type(t, &mut |c: &mut Checker, member| {
+            c.is_type_subset_of(member, of)
+        })
+    }
+
+    /// The members of `t` that are no members of `of`; `None` where there
+    /// is none.
+    fn members_beyond(&mut self, t: TypeId, of: TypeId) -> Option<TypeId> {
+        let beyond = self.filter_type(t, &mut |c: &mut Checker, member| {
+            !c.is_type_subset_of(member, of)
+        });
+        (!self.ty(beyond).flags.intersects(TypeFlags::NEVER)).then_some(beyond)
+    }
+
+    /// The type TypeScript gives the reference of `f` in the branch
+    /// `assume_true` of the condition `node`, a `??` that narrows nothing
+    /// in `submilli` mode (O-128), from the type `t` before it: TypeScript
+    /// binds it as `||`, so each operand's test narrows in turn. `None` past
+    /// `COALESCING_OPERANDS`.
+    fn pins_coalescing_type(
+        &mut self,
+        f: &mut FlowState<'a>,
+        t: TypeId,
+        node: Node,
+        assume_true: bool,
+    ) -> Option<TypeId> {
+        let ast = self.ast;
+        // (The operands, from the last: each `??`'s left may be another.)
+        let mut operands = Vec::new();
+        let mut at = node;
+        while is_coalescing(ast, at) {
+            if operands.len() >= COALESCING_OPERANDS {
+                return None;
+            }
+            operands.push(at.right(ast));
+            at = skip_parentheses(ast, at.left(ast));
+        }
+        operands.push(at);
+        let mut rest = t;
+        let mut held = Vec::new();
+        for &operand in operands.iter().rev() {
+            // (A step of the walk each, as the pin's node of each is.)
+            self.charge_loop_step(FlowFlags::CONDITION, 0);
+            if assume_true {
+                held.push(self.narrow_type(f, rest, operand, true));
+            }
+            rest = self.narrow_type(f, rest, operand, false);
+        }
+        Some(if assume_true {
+            self.get_union_type(&held)
+        } else {
+            rest
+        })
+    }
+
+    /// Whether the walk `f` goes past the condition node `data` with no
+    /// step of its own: the condition is a `??`, which narrows nothing (row
+    /// `coalesce-condition-narrowing`), an end of the walk. The check's walk
+    /// asks nothing of it. A walk for a note does: where TypeScript's
+    /// narrowing leaves members of the declared type out, the end lets those
+    /// through, and the walk no row ends stops there and gets TypeScript's
+    /// type (`pinned_condition_type`).
+    #[inline(never)]
+    pub(crate) fn passes_coalescing(&mut self, f: &mut FlowState<'a>, data: &FlowNode) -> bool {
+        let node = data.node;
+        if self.compiler_options.submilli_scope().is_none()
+            || node.is_nil()
+            || !is_coalescing(self.ast, node)
+        {
+            return false;
+        }
+        let declared = f.declared_type;
+        if !f.is_for_a_note() {
+            f.meet_end_at(node, EndKind::Coalescing, declared);
+            return true;
+        }
+        let assume_true = data.flags.intersects(FlowFlags::TRUE_CONDITION);
+        let Some(pinned) = self.pins_coalescing_type(f, declared, node, assume_true) else {
+            return true;
+        };
+        let Some(reach) = self.members_beyond(declared, pinned) else {
+            return true;
+        };
+        if f.is_second() {
+            return false;
+        }
+        f.meet_end_at(node, EndKind::Coalescing, reach);
+        true
+    }
+
+    /// The type of the walk `f` past the condition `node`, which narrows
+    /// `flow_type` to itself, in its branch `assume_true`: that, or
+    /// TypeScript's where the condition is a `??`, at which only the walk
+    /// for a note that no row ends stops (`passes_coalescing`).
+    #[inline(never)]
+    pub(crate) fn pinned_condition_type(
+        &mut self,
+        f: &mut FlowState<'a>,
+        flow_type: FlowType,
+        node: Node,
+        assume_true: bool,
+    ) -> FlowType {
+        if f.walk != WalkKind::Pinned || node.is_nil() || !is_coalescing(self.ast, node) {
+            return flow_type;
+        }
+        match self.pins_coalescing_type(f, flow_type.t, node, assume_true) {
+            Some(pinned) => self.new_flow_type(pinned, flow_type.incomplete),
+            None => flow_type,
+        }
+    }
+
+    /// Keeps the read whose walk `f` from `flow_node` met an end, which
+    /// typed it `evolved`, for its note (`settle_walk_notes`), and gives its
+    /// type: `evolved`, with the pin's `undefined` of a property not yet
+    /// assigned (an initial type that adds it, which the declared type at
+    /// a path's end lacks). That is a second walk's, which no row ends, made
+    /// where a call or a write ended the first, as the pin's error of a
+    /// walk past its limit is its too. A question asked within a loop's
+    /// analysis is noted where its own statement asks it, and none within
+    /// an analysis charged against `Counter::FlowLoopWork`.
+    #[inline(never)]
+    pub(crate) fn note_walk_ends(
+        &mut self,
+        f: &FlowState<'a>,
+        flow_node: FlowNodeId,
+        evolved: TypeId,
+    ) -> TypeId {
+        let mut note = WalkNote {
+            declared_type: f.declared_type,
+            initial_type: f.initial_type,
+            flow_container: f.flow_container,
+            flow_node,
+            evolved,
+            grown: f.ends.grown,
+            call_ends: f.call_ends.clone(),
+            path: f.path.clone(),
+        };
+        if f.ends.path || f.ends.own_call {
+            let (pinned, _) = self.walk_again(f.reference, &note, WalkKind::Unended);
+            if f.initial_type != f.declared_type
+                && f.ends.path
+                && self.contains_undefined_type(pinned)
+                && !self.contains_undefined_type(evolved)
+            {
+                let undefined_type = self.undefined_type;
+                note.evolved = self.get_union_type(&[evolved, undefined_type]);
+            }
+        }
+        let evolved = note.evolved;
+        if self.flow_loop_stack.is_empty() && !self.within_charged_analysis() {
+            self.walk_notes.insert(f.reference, note);
+        }
+        evolved
+    }
+
+    /// The type of the read `reference` of `note` by the walk `walk`, one
+    /// of those after the first, and the ends it kept.
+    fn walk_again(
+        &mut self,
+        reference: Node,
+        note: &WalkNote,
+        walk: WalkKind,
+    ) -> (TypeId, Vec<WalkEnd>) {
+        // (The shared flows are back at the first walk's start.)
+        let start = self.shared_flows.len();
+        let mut f = FlowState {
+            reference,
+            reference_kind: reference.kind(self.ast),
+            declared_type: note.declared_type,
+            initial_type: note.initial_type,
+            flow_container: note.flow_container,
+            shared_flow_start: i32::try_from(start).unwrap_or(i32::MAX),
+            walk,
+            ..FlowState::default()
+        };
+        if walk == WalkKind::Noted {
+            f.call_ends = note.call_ends.clone();
+            f.path = note.path.clone();
+        }
+        let around = self.walk_as_the_pin(f.is_for_a_note());
+        // (Its steps weigh as the first walk's: `charge_loop_step`.)
+        let outer = self.enter_walk(reference, note.declared_type);
+        let t = self.get_type_at_flow_node(&mut f, note.flow_node).t;
+        self.leave_walk(outer);
+        self.walk_as_the_pin(around);
+        self.shared_flows.truncate(start);
+        (t, f.ends.kept)
+    }
+
+    /// Notes each read of the source files `files` whose walk met an end
+    /// (`note_walk_ends`) and that TypeScript types otherwise, with the end
+    /// that makes the difference (`Checker::refused_narrowings`): once the
+    /// check is over, for the hints. TypeScript's type is that of a walk
+    /// which no row ends and whose loops the pin's analysis types. A
+    /// question the walks ask may meet the pin's limit of a walk: the
+    /// function's flow analysis stays as the check left it, and the error
+    /// is none of the program's, whose diagnostics are already taken. None
+    /// where a limit stopped the check.
+    pub fn settle_walk_notes(&mut self, files: &FxHashSet<Node>) {
+        let ast = self.ast;
+        let mut notes: Vec<(Node, WalkNote)> = std::mem::take(&mut self.walk_notes)
+            .into_iter()
+            .filter(|&(read, _)| files.contains(&get_source_file_of_node(ast, read)))
+            .collect();
+        if notes.is_empty() || ast.budget().failure().is_some() {
+            return;
+        }
+        notes.sort_unstable_by_key(|&(read, _)| read);
+        self.start_note_work();
+        for (read, note) in notes {
+            self.begin_query();
+            let disabled = std::mem::replace(&mut self.flow_analysis_disabled, false);
+            let end = self.end_of_note(read, &note);
+            self.flow_analysis_disabled = disabled;
+            if self.note_work_spent() {
+                break;
+            }
+            if let Some(end) = end {
+                self.refused_narrowings.entry(read).or_insert(end.cause());
+            }
+        }
+        self.end_note_work();
+    }
+
+    /// The end that gives the read `read` of `note` its type where
+    /// TypeScript gives another, if one does.
+    fn end_of_note(&mut self, read: Node, note: &WalkNote) -> Option<WalkEnd> {
+        let (pinned, _) = self.walk_again(read, note, WalkKind::Pinned);
+        // (The error type is no type: the walk met its limit.)
+        if pinned == note.evolved || pinned == self.error_type {
+            return None;
+        }
+        let (_, ends) = self.walk_again(read, note, WalkKind::Noted);
+        if let Some(end) = self.end_beyond(&ends, note.evolved, pinned) {
+            return Some(end);
+        }
+        // (A read in a loop, whose own question kept no finished type.)
+        let at = enclosing_loop(self.ast, read);
+        (note.grown && at.is_some())
+            .then(|| self.members_beyond(note.evolved, pinned))
+            .flatten()
+            .map(|reach| WalkEnd {
+                at,
+                kind: EndKind::Loop,
+                reach,
+            })
+    }
+
+    /// The end of `ends` that gives a read its type `evolved` where TypeScript gives
+    /// `pinned`: the first that is no loop's and lets through a member
+    /// `pinned` lacks, else the first loop that does; where no end's reach
+    /// tells (a member that a loop's later pass found), the first that is
+    /// no loop's, else the first loop where `evolved` holds more.
+    fn end_beyond(&mut self, ends: &[WalkEnd], evolved: TypeId, pinned: TypeId) -> Option<WalkEnd> {
+        let mut loops = None;
+        for end in ends.iter().copied() {
+            if self.is_type_subset_of(end.reach, pinned) {
+                continue;
+            }
+            if end.kind != EndKind::Loop {
+                return Some(end);
+            }
+            loops = loops.or(Some(end));
+        }
+        if loops.is_some() {
+            return loops;
+        }
+        let other = ends.iter().copied().find(|end| end.kind != EndKind::Loop);
+        if other.is_some() || self.members_beyond(evolved, pinned).is_none() {
+            return other;
+        }
+        ends.first().copied()
+    }
+}
+
+impl WalkEnd {
+    /// The cause the hints note.
+    fn cause(self) -> RefusedNarrowing {
+        let at = self.at;
+        match self.kind {
+            EndKind::OwnCall => RefusedNarrowing::UndoneByCall { call: at },
+            EndKind::PathCall => RefusedNarrowing::PathUndone { at, write: false },
+            EndKind::PathWrite => RefusedNarrowing::PathUndone { at, write: true },
+            EndKind::CaseTest => RefusedNarrowing::CaseTestWrite { at },
+            EndKind::Coalescing => RefusedNarrowing::CoalescingCondition { at },
+            EndKind::Loop => RefusedNarrowing::LaterTurn { at },
+        }
+    }
+}
+
+/// The innermost loop statement around `node` in its function, nil where
+/// there is none.
+fn enclosing_loop(ast: &Ast, node: Node) -> Node {
+    let mut at = node;
+    while at.is_some() && !is_function_like_kind(at.kind(ast)) {
+        if is_iteration_statement(ast, at, false) {
+            return at;
+        }
+        at = at.parent(ast);
+    }
+    Node::NIL
+}
+
+/// Whether `node` is a `??`.
+fn is_coalescing(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::BinaryExpression
+        && node.operator_token(ast).kind(ast) == SyntaxKind::QuestionQuestionToken
+}

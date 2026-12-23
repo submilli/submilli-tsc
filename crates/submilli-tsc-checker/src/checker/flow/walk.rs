@@ -108,20 +108,26 @@ pub struct FlowState<'a> {
     /// `narrowing-across-own-calls`), with the reading function; `None` in
     /// `pin` mode; Go: checker/flow.go:FlowState
     pub call_ends: Option<(Node, std::rc::Rc<[Node]>)>,
-    /// SUBMILLI INTERVENTION (O-132): the node of the first call node the
-    /// walk ended at (`None`: none), for the hints; Go: checker/flow.go:FlowState
-    pub call_ended: Option<Node>,
     /// SUBMILLI INTERVENTION (O-136): of a walk of a property path in
     /// `submilli` mode, the properties the path reads, at whose calls and
     /// writes the walk ends its narrowing (`hook_path_reads`, row
     /// `path-narrowing-across-calls`); `None` in `pin` mode; Go:
     /// checker/flow.go:FlowState
     pub path: Option<std::rc::Rc<PathReads>>,
-    /// SUBMILLI INTERVENTION (O-136): the first call or write the walk of a
-    /// path ended its narrowing at (`None`: none), for the hints and the
-    /// pin's `undefined` of a property not yet assigned; Go:
+    /// SUBMILLI INTERVENTION (O-132): the ends of a narrowing the walk
+    /// met (`WalkEnds`: a call, a write, a `case`'s test, a `??`, a loop),
+    /// for the hints and the pin's `undefined` of a property not yet
+    /// assigned; none in `pin` mode; Go: checker/flow.go:FlowState
+    pub ends: WalkEnds,
+    /// SUBMILLI INTERVENTION (O-136): of each loop the walk is in, the
+    /// ends it met before it (`FlowState::start_loop_ends`); Go:
     /// checker/flow.go:FlowState
-    pub path_ended: Option<PathEnd>,
+    pub ends_before_loops: Vec<WalkEnds>,
+    /// SUBMILLI INTERVENTION (O-132): which walk of the reference it is: a
+    /// second one of a read whose first met an end is stopped by no row's
+    /// (`WalkKind`); the default, `Reference`, in `pin` mode; Go:
+    /// checker/flow.go:FlowState
+    pub walk: WalkKind,
 }
 
 /// All flow nodes of the file of `flow`, indexed by `local_index`.
@@ -152,11 +158,12 @@ impl Default for FlowState<'_> {
             // SUBMILLI INTERVENTION (O-132): no call ends a walk; Go:
             // checker/flow.go:FlowState
             call_ends: None,
-            call_ended: None,
             // SUBMILLI INTERVENTION (O-136): no path's narrowing ends; Go:
             // checker/flow.go:FlowState
             path: None,
-            path_ended: None,
+            ends: WalkEnds::default(),
+            ends_before_loops: Vec::new(),
+            walk: WalkKind::Reference,
         }
     }
 }
@@ -339,82 +346,24 @@ impl<'a> Checker<'a> {
             path: self.hook_path_reads(reference, declared_type),
             ..FlowState::default()
         };
+        // SUBMILLI INTERVENTION (O-130): a path's walk is of its own kind
+        // (`WalkKind`), and a question asked within a walk that types a read
+        // as the pin does is a walk of its own (`walk_as_the_pin`); Go:
+        // checker/flow.go:getFlowTypeOfReferenceEx
+        if f.path.is_some() {
+            f.walk = WalkKind::Path;
+        }
+        let around = self.walk_as_the_pin(false);
         let mut evolved_type = self.get_type_at_flow_node(&mut f, flow_node).t;
         self.shared_flows.truncate(f.shared_flow_start as usize);
-        // (A read is noted where the pin's walk, which no call ends, types
-        // it otherwise: a narrowing the call ended.)
-        if let Some(call) = f.call_ended
-            && !self.flow_analysis_disabled
-        {
-            // (The shared flows are back at the first walk's start.)
-            let start = self.shared_flows.len();
-            let mut pinned = FlowState {
-                reference,
-                reference_kind: f.reference_kind,
-                declared_type,
-                initial_type: f.initial_type,
-                flow_container,
-                shared_flow_start: f.shared_flow_start,
-                ..FlowState::default()
-            };
-            let pinned_type = self.get_type_at_flow_node(&mut pinned, flow_node).t;
-            self.shared_flows.truncate(start);
-            if pinned_type != evolved_type {
-                self.refused_narrowings
-                    .insert(reference, RefusedNarrowing::UndoneByCall { call });
-            }
+        // SUBMILLI INTERVENTION (O-132): a read whose walk met an end is
+        // kept for its note, and gets the pin's `undefined` of a property
+        // not yet assigned (`note_walk_ends`); Go: checker/flow.go:getFlowTypeOfReferenceEx
+        if !f.ends.is_empty() && !self.flow_analysis_disabled {
+            evolved_type = self.note_walk_ends(&f, flow_node, evolved_type);
         }
-        // SUBMILLI INTERVENTION (O-136): a walk of a path that a call or a
-        // write ended: the pin's walk, which no call or write ends, gives
-        // the pin's `undefined` of a property not yet assigned (an initial
-        // type that adds it, which the declared type at the end lacks), and
-        // the read is noted where it types it otherwise; Go:
-        // checker/flow.go:getFlowTypeOfReferenceEx
-        if let Some(end) = f.path_ended
-            && !self.flow_analysis_disabled
-        {
-            let start = self.shared_flows.len();
-            let mut pinned = FlowState {
-                reference,
-                reference_kind: f.reference_kind,
-                declared_type,
-                initial_type: f.initial_type,
-                flow_container,
-                shared_flow_start: f.shared_flow_start,
-                ..FlowState::default()
-            };
-            let pinned_type = self.get_type_at_flow_node(&mut pinned, flow_node).t;
-            self.shared_flows.truncate(start);
-            if f.initial_type != declared_type
-                && self.contains_undefined_type(pinned_type)
-                && !self.contains_undefined_type(evolved_type)
-            {
-                let undefined_type = self.undefined_type;
-                evolved_type = self.get_union_type(&[evolved_type, undefined_type]);
-            }
-            if pinned_type != evolved_type {
-                self.refused_narrowings.insert(
-                    reference,
-                    RefusedNarrowing::PathUndone {
-                        at: end.at,
-                        write: end.write,
-                    },
-                );
-            }
-        }
+        self.walk_as_the_pin(around);
         evolved_type
-    }
-
-    // SUBMILLI INTERVENTION (O-136): the end of a property path's
-    // narrowing in the walk `f` at the call or write `at`: the declared
-    // type, as at an assignment of a prefix of the path; the first end is
-    // noted (`FlowState::path_ended`); Go: checker/flow.go:getTypeAtFlowNode
-    fn end_path_narrowing(&mut self, f: &mut FlowState<'a>, at: Node, write: bool) -> FlowType {
-        f.path_ended.get_or_insert(PathEnd { at, write });
-        FlowType {
-            t: f.declared_type,
-            incomplete: false,
-        }
     }
 
     // SUBMILLI INTERVENTION (O-132): from `flow`, past the binder's call
@@ -547,6 +496,15 @@ impl<'a> Checker<'a> {
     fn get_type_at_flow_node_noted(&mut self, f: &mut FlowState<'a>, flow: FlowNodeId) -> FlowType {
         let mut flow = flow;
         if f.depth == 2000 {
+            // SUBMILLI INTERVENTION (O-128): a walk made for a note after
+            // the check gives no type past the limit, and no error
+            // (`FlowState::is_for_a_note`); Go: checker/flow.go:getTypeAtFlowNode
+            if f.is_for_a_note() {
+                return FlowType {
+                    t: self.error_type,
+                    incomplete: false,
+                };
+            }
             // We have made 2000 recursive invocations. To avoid overflowing the call stack we report an error
             // and disable further control flow analysis in the containing function or module body.
             self.flow_analysis_disabled = true;
@@ -555,6 +513,16 @@ impl<'a> Checker<'a> {
             return FlowType {
                 t: self.error_type,
                 incomplete: false,
+            };
+        }
+        // SUBMILLI INTERVENTION (O-128): the walks for notes have spent
+        // their allowance: this one, and those of the questions it asks,
+        // end with no type, incomplete so that none is cached
+        // (`note_work_spent`); Go: checker/flow.go:getTypeAtFlowNode
+        if self.note_work_spent() {
+            return FlowType {
+                t: self.error_type,
+                incomplete: true,
             };
         }
         f.depth += 1;
@@ -618,11 +586,12 @@ impl<'a> Checker<'a> {
             if flags.intersects(FlowFlags::SUBMILLI_CASE_WRITES) {
                 // SUBMILLI INTERVENTION (O-187): a reset node of the binder
                 // where a `switch`'s tests may have run gives a variable
-                // they assign, or a property of it, its declared type
-                // (`case_test_writes`, row `case-test-assignment`); any
-                // other reference passes it; Go:
+                // they assign, or a property of it, its declared type, an
+                // end met at the write (`case_test_writes`, row
+                // `case-test-assignment`); any other reference passes it,
+                // and the walk no row ends (`FlowState::is_second`); Go:
                 // checker/flow.go:getTypeAtFlowNode
-                if self.case_test_writes(f.reference, flow_data) {
+                if self.meet_case_test_write(f, flow_data) {
                     t = FlowType {
                         t: f.declared_type,
                         incomplete: false,
@@ -641,10 +610,11 @@ impl<'a> Checker<'a> {
                     // it may write the path (`path_write_ends`, row
                     // `path-narrowing-across-calls`); Go:
                     // checker/flow.go:getTypeAtFlowNode
-                    if let Some(reads) = f.path.clone()
-                        && self.path_narrowing_ends_at(f.reference, &reads, flow_data)
-                    {
-                        t = self.end_path_narrowing(f, flow_data.node, true);
+                    if self.meet_path_end(f, flow_data) {
+                        t = FlowType {
+                            t: f.declared_type,
+                            incomplete: false,
+                        };
                     } else {
                         flow = flow_data.antecedent;
                         continue;
@@ -657,11 +627,20 @@ impl<'a> Checker<'a> {
                     continue;
                 }
             } else if flags.intersects(FlowFlags::CONDITION) {
+                // SUBMILLI INTERVENTION (O-128): a `??` narrows nothing: the
+                // walk goes past it, and notes it as an end where the pin's
+                // narrows (`passes_coalescing`, row
+                // `coalesce-condition-narrowing`); Go:
+                // checker/flow.go:getTypeAtFlowNode
+                if self.passes_coalescing(f, flow_data) {
+                    flow = flow_data.antecedent;
+                    continue;
+                }
                 t = self.get_type_at_flow_condition(f, flow_data);
             } else if flags.intersects(FlowFlags::SWITCH_CLAUSE) {
                 t = self.get_type_at_switch_clause(f, flow_data);
             } else if let Some(next) = call_node_antecedent(flow_data)
-                && let Some(reads) = f.path.clone()
+                && f.path.is_some()
             {
                 // SUBMILLI INTERVENTION (O-136): a call node of the binder
                 // in a walk of a property path: a call ends its narrowing,
@@ -670,11 +649,13 @@ impl<'a> Checker<'a> {
                 // the walk goes at once to the next of its run that may
                 // (`past_path_writes`, row `path-narrowing-across-calls`); Go:
                 // checker/flow.go:getTypeAtFlowNode
-                if self.path_narrowing_ends_at(f.reference, &reads, flow_data) {
-                    let write = flags.intersects(FlowFlags::SUBMILLI_WRITE);
-                    t = self.end_path_narrowing(f, flow_data.node, write);
+                if self.meet_path_end(f, flow_data) {
+                    t = FlowType {
+                        t: f.declared_type,
+                        incomplete: false,
+                    };
                 } else {
-                    flow = self.past_path_writes(f.reference, &reads, flow, next);
+                    flow = self.past_path_nodes(f, flow, next);
                     continue;
                 }
             } else if let Some(next) = call_node_antecedent(flow_data) {
@@ -692,7 +673,7 @@ impl<'a> Checker<'a> {
                     .as_ref()
                     .and_then(|(_, ends)| own_call_in(self.ast, ends, flow_data.node))
                 {
-                    f.call_ended.get_or_insert(own);
+                    f.meet_end_at(own, EndKind::OwnCall, f.initial_type);
                     t = FlowType {
                         t: f.initial_type,
                         incomplete: false,
@@ -716,13 +697,11 @@ impl<'a> Checker<'a> {
                 }
                 // SUBMILLI INTERVENTION (O-136): the ends the walk
                 // meets in the loop are noted apart from those it met
-                // before (`LoopEnds`, cached with the loop's type), the
-                // first of the walk kept; Go:
-                // checker/flow.go:getTypeAtFlowNode
-                let before = (f.call_ended.take(), f.path_ended.take());
+                // before (`WalkEnds`, cached with the loop's type), and
+                // follow them; Go: checker/flow.go:getTypeAtFlowNode
+                f.start_loop_ends();
                 t = self.get_type_at_flow_loop_label(f, flow, flow_data);
-                f.call_ended = before.0.or(f.call_ended);
-                f.path_ended = before.1.or(f.path_ended);
+                f.join_loop_ends();
             } else if flags.intersects(FlowFlags::ARRAY_MUTATION) {
                 t = self.get_type_at_flow_array_mutation(f, flow_data);
                 if t.is_nil() {
@@ -779,11 +758,8 @@ impl<'a> Checker<'a> {
                 // entry that no longer held, where it is still the node's
                 // (row `loop-incomplete-narrowing`); Go:
                 // checker/flow.go:getTypeAtFlowNode
-                match stale_entry
-                    .and_then(|i| self.shared_flows.get_mut(i))
-                    .filter(|old| old.flow == shared_flow)
-                {
-                    Some(old) => *old = entry,
+                match stale_entry {
+                    Some(stale) => self.renew_shared_flow(f, stale, entry),
                     None => self.shared_flows.push(entry),
                 }
             }
@@ -994,6 +970,7 @@ impl<'a> Checker<'a> {
                 && (self.pred(predicate).kind == TypePredicateKind::ASSERTS_THIS
                     || self.pred(predicate).kind == TypePredicateKind::ASSERTS_IDENTIFIER)
             {
+                let met = f.ends.kept();
                 let flow_type = self.get_type_at_flow_node(f, flow_data.antecedent);
                 let t = self.finalize_evolving_array_type(flow_type.t);
                 let (pred_kind, pred_t, pred_parameter_index) = {
@@ -1024,6 +1001,10 @@ impl<'a> Checker<'a> {
                 if narrowed_type == t {
                     return flow_type;
                 }
+                // SUBMILLI INTERVENTION (O-132): the ends met before the
+                // assertion reach as far as it lets them
+                // (`narrow_walk_ends`); Go: checker/flow.go:getTypeAtFlowCall
+                self.narrow_walk_ends(f, met, t, narrowed_type);
                 return self.new_flow_type(narrowed_type, flow_type.incomplete);
             }
             let return_type = self.get_return_type_of_signature(signature);
@@ -1044,6 +1025,7 @@ impl<'a> Checker<'a> {
         f: &mut FlowState<'a>,
         flow_data: &FlowNode,
     ) -> FlowType {
+        let met = f.ends.kept();
         let flow_type = self.get_type_at_flow_node(f, flow_data.antecedent);
         if self.ty(flow_type.t).flags.intersects(TypeFlags::NEVER) {
             return flow_type;
@@ -1059,8 +1041,15 @@ impl<'a> Checker<'a> {
         let non_evolving_type = self.finalize_evolving_array_type(flow_type.t);
         let narrowed_type = self.narrow_type(f, non_evolving_type, flow_data.node, assume_true);
         if narrowed_type == non_evolving_type {
-            return flow_type;
+            // SUBMILLI INTERVENTION (O-128): the walk no row ends narrows
+            // by a `??` as the pin does (`pinned_condition_type`); Go:
+            // checker/flow.go:getTypeAtFlowCondition
+            return self.pinned_condition_type(f, flow_type, flow_data.node, assume_true);
         }
+        // SUBMILLI INTERVENTION (O-132): the ends met before the test reach
+        // as far as it lets them (`narrow_walk_ends`); Go:
+        // checker/flow.go:getTypeAtFlowCondition
+        self.narrow_walk_ends(f, met, non_evolving_type, narrowed_type);
         self.new_flow_type(narrowed_type, flow_type.incomplete)
     }
 
@@ -1073,6 +1062,7 @@ impl<'a> Checker<'a> {
     ) -> FlowType {
         let data = flow_node.as_flow_switch_clause_data(self.ast);
         let expr = skip_parentheses(self.ast, data.switch_statement.expression(self.ast));
+        let met = f.ends.kept();
         let flow_type = self.get_type_at_flow_node(f, flow_node.antecedent);
         let mut t = flow_type.t;
         let reference = f.reference;
@@ -1115,6 +1105,10 @@ impl<'a> Checker<'a> {
                 t = self.narrow_type_by_switch_on_discriminant_property(t, access, &data);
             }
         }
+        // SUBMILLI INTERVENTION (O-132): the ends met before the clause
+        // reach as far as it lets them (`narrow_walk_ends`); Go:
+        // checker/flow.go:getTypeAtSwitchClause
+        self.narrow_walk_ends(f, met, flow_type.t, t);
         self.new_flow_type(t, flow_type.incomplete)
     }
 
@@ -1273,10 +1267,11 @@ impl<'a> Checker<'a> {
         let key = FlowLoopKey {
             flow_node: flow,
             ref_key,
-            // SUBMILLI INTERVENTION (O-136): a path's walk keeps its
-            // loops' entries apart (`FlowLoopKey::path`); Go:
+            // SUBMILLI INTERVENTION (O-136): a path's walk, and the one no
+            // row ends, keep their loops' entries apart
+            // (`FlowLoopKey::walk`); Go:
             // checker/flow.go:getTypeAtFlowLoopLabel
-            path: f.path.is_some(),
+            walk: f.walk,
         };
         // If we have previously computed the control flow type for the reference at
         // this flow loop junction, return the cached type.
@@ -1452,11 +1447,18 @@ impl<'a> Checker<'a> {
                 UnionReduction::LITERAL
             },
         );
+        // SUBMILLI INTERVENTION (O-130): the loop is an end of the walk
+        // where the pin may keep another type for it, and has the check's
+        // type in the walk for a note (`meet_loops_end`); Go:
+        // checker/flow.go:getTypeAtFlowLoopLabel
+        let result = self.meet_loops_end(f, &analysis, &antecedent_types, flow_data.node, result);
         // SUBMILLI INTERVENTION (O-130): a loop whose analysis read the
         // union so far of an enclosing one has no finished type: it is not
         // cached, and is incomplete to its caller, as where the type before
         // it is; what the analysis leaves is kept as far as it holds
-        // (`end_loop_analysis`, row `loop-incomplete-narrowing`); Go:
+        // (`end_loop_analysis`, row `loop-incomplete-narrowing`); one of a
+        // walk past the allowance of the walks for notes neither
+        // (`note_work_spent`); Go:
         // checker/flow.go:getTypeAtFlowLoopLabel
         let unfinished = self.end_loop_analysis(
             f,
@@ -1473,21 +1475,15 @@ impl<'a> Checker<'a> {
                 LoopEntry::Complete
             },
         );
-        if first_antecedent_type.incomplete || unfinished {
+        if first_antecedent_type.incomplete || unfinished || self.note_work_spent() {
             return self.new_flow_type(result, true /*incomplete*/);
         }
         self.flow_loop_cache.insert(key, result);
         // SUBMILLI INTERVENTION (O-136): the ends the walk met in the
-        // loop, cached with its type (`LoopEnds`); Go:
+        // loop, cached with its type (`WalkEnds`); Go:
         // checker/flow.go:getTypeAtFlowLoopLabel
-        if f.call_ended.is_some() || f.path_ended.is_some() {
-            self.flow_loop_ends.insert(
-                key,
-                LoopEnds {
-                    call: f.call_ended,
-                    path: f.path_ended,
-                },
-            );
+        if !f.ends.is_empty() {
+            self.flow_loop_ends.insert(key, f.ends.clone());
         }
         FlowType {
             t: result,
@@ -1497,16 +1493,11 @@ impl<'a> Checker<'a> {
 
     // SUBMILLI INTERVENTION (O-136): a walk that reads the cached
     // type of a loop meets the ends the walk that cached it met there
-    // (`LoopEnds`), as if it had walked the loop; Go:
+    // (`WalkEnds`), as if it had walked the loop; Go:
     // checker/flow.go:getTypeAtFlowLoopLabel
     fn meet_loop_ends(&mut self, f: &mut FlowState<'a>, key: FlowLoopKey) {
-        if let Some(&ends) = self.flow_loop_ends.get(&key) {
-            if let Some(call) = ends.call {
-                f.call_ended.get_or_insert(call);
-            }
-            if let Some(path) = ends.path {
-                f.path_ended.get_or_insert(path);
-            }
+        if let Some(ends) = self.flow_loop_ends.get(&key) {
+            f.ends.join(ends);
         }
     }
 

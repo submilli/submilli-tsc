@@ -350,15 +350,6 @@ fn a_type_query_of_a_path_reads_where_it_is_written() {
             "submilli: {source}"
         );
     }
-    // (A `delete` of a prefix of a qualified name ends it:
-    // `contains_matching_reference` walks no qualified name, I-841.)
-    let prefix = query("delete o[\"a\"];", "o.a.v");
-    assert!(has(&pin(&prefix), "TS2322"), "pin: {prefix}");
-    assert_eq!(
-        submilli(&prefix).diagnostics,
-        Vec::<String>::new(),
-        "submilli: {prefix}"
-    );
     // (A query of two steps past a call reads both at their declared
     // types: `o.a` may be `undefined`.)
     let two = query("g();", "o.a.v");
@@ -370,6 +361,7 @@ fn a_type_query_of_a_path_reads_where_it_is_written() {
     for (before, path) in [
         ("delete o[\"v\"];", "o.v"),
         ("delete o.a[\"v\"];", "o.a.v"),
+        ("delete o[\"a\"];", "o.a.v"),
         ("(p as Box).a = undefined;", "o.v"),
     ] {
         let source = query(before, path);
@@ -667,18 +659,23 @@ fn a_path_past_the_steps_a_walk_reads_reads_as_one_by_any_key() {
 }
 
 #[test]
-fn a_delete_of_a_prefix_is_passed_as_far_as_the_pins_containment_goes() {
-    // `contains_matching_reference` compares the expression below the
-    // reference's own step and stops at a `!`: a `delete` of that prefix
-    // keeps TypeScript's narrowing, one of a deeper prefix through `!`
-    // ends the path (an over-refusal, I-841, owner PRF-029).
+fn a_delete_of_any_prefix_keeps_typescripts_narrowing() {
+    // Row `delete-element-narrowing` (`Proposed`): of each prefix, through
+    // `!` too (I-841).
     let source = |path: &str| {
         format!(
             "type N = {{ a?: N; v?: number }};\nfunction f(o: N): void {{\n  if ({path} !== undefined) {{\n    delete (o!.a);\n    const probe = {path};\n  }}\n}}\n"
         )
     };
     kept(&source("o!.a!.v"), "number");
-    ended(&source("o!.a!.a!.v"), "number", "number | undefined");
+    kept(&source("o!.a!.a!.v"), "number");
+    kept(&source("o!.a!.a!.a!.v"), "number");
+    // One of another reference ends it, at the same depth.
+    ended(
+        &source("o!.a!.a!.v").replace("delete (o!.a)", "delete (o.a!.a!.a)"),
+        "number",
+        "number | undefined",
+    );
     // As written, each level below the reference is compared (a `delete`
     // by a key, which the pin makes no flow node for).
     kept(
@@ -746,7 +743,7 @@ fn a_paths_loop_cache_entries_are_apart_from_every_other_references() {
 #[test]
 fn a_loops_cached_type_keeps_the_pins_used_before_assigned_errors() {
     // The second read's walk takes the loop's type from the first's cache
-    // (`LoopEnds`): it meets the call before the loop too, where the first
+    // (`WalkEnds`): it meets the call before the loop too, where the first
     // walk's loop ended, so it keeps the pin's `undefined`, and each read
     // is the pin's error.
     let source = "function g(): void {}\nclass C {\n  x: number;\n  constructor(a: number[]) {\n    g();\n    for (const v of a) { a[0] = v; }\n    const b = this.x;\n    const c = this.x;\n    this.x = b + c;\n  }\n}\n";
@@ -828,16 +825,466 @@ fn a_case_test_that_runs_a_call_or_writes_a_property_ends_the_narrowing() {
         "g()",
         "(new K(), 1)",
         "(p.v = null, 1)",
+        "(p.w = 1, p.v = 2)",
+        "([p.v] = [1], 1)",
+        "(({ v: p.v } = p), 1)",
+        "(delete (q as { v?: number }).v, 1)",
+        "((p as { [key: string]: number | null })[String(n)] = 1, 1)",
+        "[class { static w = g(); }].length",
+        "[class { static { g(); } }].length",
+        "[class { static w = (p.v = null); }].length",
+    ] {
+        ended(&cased(test), "number", "number | null");
+    }
+    // A write of a property the path does not read ends nothing (I-838).
+    for test in [
         "(p.w = 1)",
         "p.w++",
         "--p.w",
         "([p.w] = [1], 1)",
         "(delete q.w, 1)",
-        "[class { static w = g(); }].length",
-        "[class { static { g(); } }].length",
+        "((p as { [key: string]: number | null })[\"w\"] = 1, 1)",
+        "[class { static w = (p.w = 1); }].length",
+        // What runs only where the function is called.
+        "[() => { p.v = null; }].length",
+        "[class { w = (p.v = null); }].length",
     ] {
-        ended(&cased(test), "number", "number | null");
+        kept(&cased(test), "number");
     }
+}
+
+/// `body` in a function of two boxes, a number and a record, where `o.v`
+/// is a number.
+fn tested(body: &str) -> String {
+    format!(
+        "{BOX}function f(o: Box, p: Box, n: number): void {{\n  if (o.v !== null) {{\n{body}\n  }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_range_ends_the_paths_a_write_in_it_may_write_alone() {
+    // Each code the binder notes as one node of its range, with a write of
+    // another property and one of the path's (I-838).
+    for range in [
+        "try { {write} } catch { }",
+        "try { {write} } catch { const probe = o.v; return; }",
+        "try { {write} } finally { }",
+        "try { try { {write} } finally { } } catch { }",
+        "try { if (n > 1) { {write} } } catch { }",
+        "class C { [({write}, \"m\")](): number { return 1; } } void C;",
+        "class C { static x = ({write}); } void C;",
+        "switch (n) { case ({write}, 1): break; }",
+        "switch (n) { case 1: case ({write}, 2): break; default: }",
+    ] {
+        let program = |write: &str| {
+            let write = if range.contains("({write}") {
+                write.to_string()
+            } else {
+                format!("{write};")
+            };
+            let read = if range.contains("probe") {
+                ""
+            } else {
+                "\n    const probe = o.v;"
+            };
+            tested(&format!("    {}{read}", range.replace("{write}", &write)))
+        };
+        kept(&program("p.w = 1"), "number");
+        kept(&program("p.w++"), "number");
+        ended(&program("p.v = null"), "number", "number | null");
+        ended(&program("p.w = 1, p.v = null"), "number", "number | null");
+    }
+}
+
+#[test]
+fn a_key_a_flow_walk_types_names_no_one_property() {
+    // The name of such a key would be of the union so far in a loop, or
+    // asked by the very walk that asks for it.
+    let types = "interface B { v: string | null; w: string | null }\n";
+    let looped = |key: &str, write: &str| {
+        format!(
+            "{types}export function f(o: B, p: B, n: number): string {{\n  let kk: \"v\" | \"w\" = \"w\";\n  if (o.v === null) return \"\";\n  for (let i = 0; i < 3; i++) {{\n    {key}\n    kk = o.v === \"zz\" ? \"w\" : \"v\";\n    {write}\n  }}\n  return o.v;\n}}\n"
+        )
+    };
+    for write in [
+        "switch (n) { case (p[k] = null, 1): break; }",
+        "(p[k] as string | null) = null; (p.w as string | null) = null;",
+        "class C { static s: null = (p[k] = null); }",
+        "p[k] = null;",
+        "delete (p as Partial<B>)[k];",
+    ] {
+        refused(&looped("const k = kk;", write), "TS2322");
+        // One its declaration names is of that property alone.
+        for key in [
+            "const k = \"w\";",
+            "const j = \"w\"; const k = j;",
+            "const k = \"w\" as const;",
+            "const k: \"w\" = \"w\";",
+            "type W = \"w\"; const k: W = \"w\";",
+            "const k = (\"w\" satisfies string);",
+            "const k = \"w\" as \"w\";",
+            "const C = { V: \"v\", W: \"w\" } as const; const k = C.W;",
+            "const C = ({ \"W\": \"w\" } as const) satisfies { W: string }; const k = (C.W);",
+            "const q: { k: \"w\" } = { k: \"w\" }; const k = q.k;",
+        ] {
+            let source = looped(key, write);
+            assert!(!has(&submilli(&source), "TS2322"), "{source}");
+        }
+    }
+    // A member of an object that is no constant's, or that another form of
+    // member may give.
+    for key in [
+        "const C: { W: \"v\" | \"w\" } = { W: \"w\" }; const k = C.W;",
+        "const D = { W: \"v\" } as const; const C = { ...D } as const; const k = C.W;",
+        "const C = { get W(): \"v\" { return \"v\"; } } as const; const k = C.W;",
+    ] {
+        refused(&looped(key, "p[k] = null;"), "TS2322");
+    }
+    // A parameter's written type, through a constant too, and a chain of
+    // constants as long as it is read.
+    for (declared, body, named) in [
+        ("k: \"w\"", "", true),
+        ("j: \"w\"", "const k = j;", true),
+        ("k: \"v\" | \"w\"", "", false),
+    ] {
+        let source = format!(
+            "{types}export function f(o: B, p: B, {declared}): string {{\n  if (o.v === null) return \"\";\n  {body}\n  p[k] = null;\n  return o.v;\n}}\n"
+        );
+        assert_eq!(!has(&submilli(&source), "TS2322"), named, "{source}");
+    }
+    for (constants, named) in [(31, true), (32, false)] {
+        let chain: String = (1..=constants)
+            .map(|at| format!("const k{at} = k{};\n", at - 1))
+            .collect();
+        let source = format!(
+            "{types}const k0 = \"w\";\n{chain}export function f(o: B, p: B): string {{\n  if (o.v === null) return \"\";\n  p[k{constants}] = null;\n  return o.v;\n}}\n"
+        );
+        assert_eq!(!has(&submilli(&source), "TS2322"), named, "{constants}");
+    }
+    // An enum's member, a number and a symbol of its own.
+    for (key, write) in [
+        (
+            "function own(): \"w\" { return \"w\"; }\nconst k = own();",
+            "p[k]",
+        ),
+        ("enum E { W = \"w\" }", "p[E.W]"),
+        ("const n = 1;", "q[n]"),
+        ("const n = -1;", "q[n]"),
+        ("const s: unique symbol = Symbol(\"s\");", "r[s]"),
+    ] {
+        let source = format!(
+            "{types}{key}\nexport function f(o: B, p: B, q: (string | null)[], r: {{ [k: symbol]: string | null }}): string {{\n  if (o.v === null) return \"\";\n  {write} = null;\n  return o.v;\n}}\n"
+        );
+        assert!(!has(&submilli(&source), "TS2322"), "{source}");
+    }
+    // The key's own question walks the range that holds its write: an
+    // unrelated read before it changes nothing.
+    for before in ["", "const x = o.v;"] {
+        let source = format!(
+            "interface B {{ v: string | null }}\nexport function f(o: B, q: B, p: Record<string, string | null>, n: number): string {{\n  if (o.v === null || q.v === null) return \"\";\n  for (let i = 0; i < 3; i++) {{\n    {before}\n    const k = q.v;\n    switch (n) {{ case (p[k] = null, 1): break; }}\n  }}\n  return q.v;\n}}\n"
+        );
+        let checked = submilli(&source);
+        assert!(
+            has(&checked, "TS2322") && has(&checked, "TS2538"),
+            "{source}\n{checked:#?}"
+        );
+    }
+}
+
+#[test]
+fn an_enums_member_is_a_key_of_its_value() {
+    // The pin names a member with no initializer by the member itself.
+    let program = |members: &str, test: &str, write: &str, read: &str| {
+        format!(
+            "enum E {{ {members} }}\nexport function f(a: (string | null)[], b: (string | null)[], n: number): string {{\n  if ({test} === null) return \"\";\n  {write}\n  return {read};\n}}\n"
+        )
+    };
+    for members in ["A, B", "A = 0, B = 1", "Z = 1 - 2, A, B"] {
+        for write in [
+            "b[E.A] = null;",
+            "switch (n) { case (b[E.A] = null, 1): break; }",
+            "const k = E.A; try { b[k] = null; } finally { n; }",
+        ] {
+            refused(&program(members, "a[0]", write, "a[0]"), "TS2322");
+        }
+        for write in ["b[0] = null;", "b[n] = null;", "b.length = 0;"] {
+            refused(&program(members, "a[E.A]", write, "a[E.A]"), "TS2322");
+        }
+        // The other member's.
+        for (path, write) in [("a[0]", "b[E.B] = null;"), ("a[E.A]", "b[1] = null;")] {
+            let source = program(members, path, write, path);
+            assert_eq!(
+                submilli(&source).diagnostics,
+                Vec::<String>::new(),
+                "{source}"
+            );
+        }
+    }
+    // `-0` is a key of `0`.
+    refused(
+        &program("A", "a[0]", "const k = -0; b[k] = null;", "a[0]"),
+        "TS2322",
+    );
+}
+
+#[test]
+fn a_blocks_writes_of_the_path_itself_are_the_pins() {
+    // The pin's flow has a node of each, on the way from it: the block
+    // ends nothing for them, and does for another reference's. (The
+    // binder notes the block for the write through an assertion in it.)
+    kept(
+        &tested("    try { (p as Box).w = 1; o.v = 5; } catch { }\n    const probe = o.v;"),
+        "number",
+    );
+    kept(
+        &tested("    try { (p as Box).w = 1; o.v = 5; } finally { const probe = o.v; }"),
+        "number",
+    );
+    kept_probes(
+        &tested("    try { (p as Box).w = 1; o.v = null; } catch { }\n    const probe = o.v;"),
+        "number | null",
+    );
+    ended(
+        &tested(
+            "    try { o.v = 5; (p as Box).v = null; o.v = 6; } catch { }\n    const probe = o.v;",
+        ),
+        "number",
+        "number | null",
+    );
+    // (Of a prefix: the declared type where the block ended in the
+    // `catch`, as the pin's walk from the write.)
+    let deep = |write: &str| {
+        format!(
+            "type Q = {{ b: {{ v: number | null }}; w: number }};\nfunction f(o: Q, p: Q): void {{\n  if (o.b.v !== null) {{\n    try {{ (p as Q).w = 1; {write} = {{ v: 1 }}; if (o.b.v === null) {{ return; }} }} catch {{ if (o.b.v === null) {{ return; }} }}\n    const probe = o.b.v;\n  }}\n}}\n"
+        )
+    };
+    kept(&deep("o.b"), "number");
+    // The pin has no node of a write through an assertion, nor joins one of
+    // a nested `try` or of a class's static field to the outer `catch`.
+    let thrown = |write: &str, read: &str| {
+        format!(
+            "{BOX}function f(o: Box, p: Box, b: boolean, e: Error, xs: (number | null)[]): void {{\n  if (o.v !== null) {{\n    try {{ {write} if (b) {{ throw e; }} }} {read}\n  }}\n}}\n"
+        )
+    };
+    let caught = "catch { const probe = o.v; }";
+    for write in [
+        "(o.v as number | null) = null;",
+        "(<number | null>o.v) = null;",
+        "[(o.v as number | null)] = [null];",
+        "({ v: (o.v as number | null) } = { v: null });",
+        "for ((o.v as number | null) of xs) { b = false; }",
+        "try { throw e; } catch { (o.v as number | null) = null; }",
+        "try { (p as Box).w = 1; throw e; } catch { o.v = null; if (b) { throw e; } }",
+    ] {
+        ended(&thrown(write, caught), "number", "number | null");
+    }
+    for read in [
+        "finally { const probe = o.v; }",
+        "catch { b = true; } finally { const probe = o.v; }",
+    ] {
+        ended(
+            &thrown("(o.v as number | null) = null;", read),
+            "number",
+            "number | null",
+        );
+    }
+    // The pin's own nodes, wherever they are in the block.
+    for write in [
+        "(p as Box).w = 1; (o.v) = 5;",
+        "(p as Box).w = 1; o!.v = 5;",
+        "(p as Box).w = 1; [o.v] = [5];",
+        "(p as Box).w = 1; if (b) { o.v = 5; }",
+        "(p as Box).w = 1; while (b) { o.v = 5; b = false; }",
+    ] {
+        kept(&thrown(write, caught), "number");
+    }
+    // Past 16 merged writes the flow has one node, whose range is a block
+    // that threw nothing.
+    let many_writes = "(o.v as number | null) = null; ".repeat(12);
+    ended(
+        &tested(&format!(
+            "    out: {{ if (o.w > 3) {{ {many_writes}break out; }} {many_writes}}}\n    const probe = o.v;"
+        )),
+        "number",
+        "number | null",
+    );
+    // Past the bound the block is taken as one that ends the path.
+    let many = |count: usize| {
+        tested(&format!(
+            "    try {{ (p as Box).w = 1; {} }} catch {{ }}\n    const probe = o.v;",
+            "o.v = 5; ".repeat(count)
+        ))
+    };
+    kept(&many(63), "number");
+    ended(&many(64), "number", "number | null");
+}
+
+#[test]
+fn an_unassigned_propertys_undefined_is_the_pins_past_any_number_of_ends() {
+    // Each branch before the last ends the narrowing at a `??`; the last at
+    // a call, past which the pin's type is the unassigned property's.
+    let program = |branches: usize| {
+        let branches: String = (0..branches)
+            .map(|index| {
+                format!(
+                    "if (n === {index}) {{ this.v = \"a\"; if (this.v ?? a) {{ throw new Error(\"x\"); }} }} else "
+                )
+            })
+            .collect();
+        format!(
+            "function g(): void {{}}\nexport class C {{\n  v: string | null;\n  constructor(n: number, a: string) {{\n    {branches}{{ g(); }}\n    const s: string | null = this.v;\n    this.v = s;\n  }}\n}}\n"
+        )
+    };
+    for branches in [1, 7, 8, 9, 20] {
+        let source = program(branches);
+        assert!(has(&pin(&source), "TS2565"), "{branches}");
+        assert!(has(&submilli(&source), "TS2565"), "{branches}");
+    }
+}
+
+#[test]
+fn a_write_by_a_numbers_key_ends_only_the_paths_that_read_a_numeric_name() {
+    // I-840: a key whose written type is a `number` names an index or
+    // another numeric name.
+    let program = |before: &str, key: &str| {
+        format!(
+            "{BOX}type Id = number;\ntype P = {{ at: number; name: string }};\nclass K {{ size = 0; }}\nfunction half(n: number): number {{ return n / 2; }}\nfunction name(): string {{ return \"v\"; }}\nfunction f(o: Box, xs: (number | null)[], n: number, s: string, id: Id, q: P, c: K, u: number | string): void {{\n  {before}\n  if (o.v !== null) {{\n    xs[{key}] = null;\n    const probe = o.v;\n  }}\n}}\n"
+        )
+    };
+    for (before, key) in [
+        ("", "n"),
+        ("", "n + 1"),
+        ("", "n - 1"),
+        ("", "(n * 2) as number"),
+        ("", "id"),
+        ("", "q.at"),
+        ("", "c.size"),
+        ("", "xs.length - 1"),
+        ("", "s.length"),
+        ("", "n > 1 ? n : 0"),
+        ("", "n || 1"),
+        ("", "-n"),
+        ("let i = 0;", "i"),
+        ("let i = 0;", "i++"),
+        ("let i = 0;", "(i = 2)"),
+        ("const i = n + 1;", "i"),
+        ("const i = half(n);", "i"),
+        ("const i = Math.floor(n / 2);", "i"),
+        ("const i = Number(s);", "i"),
+    ] {
+        kept(&program(before, key), "number");
+    }
+    // (A key of another type is refused at an array: a record's.)
+    let record = |key: &str| {
+        program("", key).replace(
+            "xs: (number | null)[]",
+            "xs: { [key: string]: number | null }",
+        )
+    };
+    for key in [
+        "s",
+        "u",
+        "q.name",
+        "n + s",
+        "n > 1 ? n : s",
+        "`${n}`",
+        "s || 1",
+    ] {
+        ended(&record(key), "number", "number | null");
+    }
+    kept(&record("n"), "number");
+}
+
+#[test]
+fn a_numbers_key_ends_the_paths_that_read_an_index_a_numeric_name_or_length() {
+    let program = |read: &str| {
+        format!(
+            "type A = {{ [key: string]: number | undefined }};\nfunction f(a: A, b: A, n: number): void {{\n  if ({read} !== undefined) {{\n    b[n] = undefined;\n    const probe = {read};\n  }}\n}}\n"
+        )
+    };
+    for read in ["a[\"0\"]", "a[1]", "a[\"-1\"]", "a[\"NaN\"]", "a[\"1.5\"]"] {
+        ended(&program(read), "number", "number | undefined");
+    }
+    for read in ["a[\"01\"]", "a[\"x\"]"] {
+        kept(&program(read), "number");
+    }
+    // `length`, which an element's write may change.
+    ended(
+        "function f(a: number[], b: number[], n: number): void {\n  if (a.length === 0) {\n    b[n] = 1;\n    const probe = a.length;\n  }\n}\n",
+        "0",
+        "number",
+    );
+    // A `delete` by a number.
+    let deleted = |read: &str| {
+        format!(
+            "type A = {{ [key: string]: number | undefined }};\nfunction f(a: A, b: A, n: number): void {{\n  if (a[{read}] !== undefined) {{\n    delete b[n];\n    delete b[n + 1];\n    const probe = a[{read}];\n  }}\n}}\n"
+        )
+    };
+    kept(&deleted("\"x\""), "number");
+    ended(&deleted("\"0\""), "number", "number | undefined");
+}
+
+#[test]
+fn a_contextual_parameters_key_is_a_number_where_its_context_says_so() {
+    let program = |parameters: &str, of: &str| {
+        format!(
+            "{BOX}declare function each(run: (value: number, key: {of}) => void): void;\nfunction f(o: Box, xs: {{ [key: string]: number | null }}): void {{\n  each(({parameters}) => {{\n    if (o.v !== null) {{\n      xs[i] = null;\n      const probe = o.v;\n    }}\n  }});\n}}\n"
+        )
+    };
+    kept(&program("x, i", "number"), "number");
+    ended(&program("x, i", "string"), "number", "number | null");
+    ended(
+        &program("x, i", "string | number"),
+        "number",
+        "number | null",
+    );
+    // (Its default does not say what a caller gives.)
+    ended(
+        &program("x, i = 0", "string | number"),
+        "number",
+        "number | null",
+    );
+}
+
+#[test]
+fn a_bare_write_of_a_namespaces_export_ends_its_qualified_path() {
+    // Inside a namespace `g = null` writes `N.g` (I-841).
+    let program = |body: &str| {
+        format!(
+            "namespace N {{\n  export let g: number | null = 1;\n  let h: number | null = 1;\n  export function main(): void {{\n    if (N.g !== null) {{\n      {body}\n      const probe = N.g;\n    }}\n    void h;\n  }}\n}}\nN.main();\n"
+        )
+    };
+    ended(&program("g = null;"), "number", "number | null");
+    ended(&program("[g] = [null];"), "number", "number | null");
+    ended(&program("(g) = null;"), "number", "number | null");
+    // Where a range runs it.
+    let cased = |test: &str| {
+        program(&format!(
+            "switch (1 as number) {{ case ({test}, 1): {{ const probe = N.g; }} }}"
+        ))
+        .replace("      const probe = N.g;\n    }", "    }")
+    };
+    ended(&cased("g = null"), "number", "number | null");
+    ended(
+        &cased("(g as number | null) = null"),
+        "number",
+        "number | null",
+    );
+    kept(&cased("h = null"), "number");
+    ended(
+        &program("class K { static z: null = (g = null); }"),
+        "number",
+        "number | null",
+    );
+    kept(
+        &program("class K { static z: null = (h = null); }"),
+        "number",
+    );
+    kept(&program("h = null;"), "number");
+    kept(
+        &program("{ let g: number | null = 1; g = null; void g; }"),
+        "number",
+    );
 }
 
 #[test]
@@ -877,11 +1324,13 @@ fn a_static_fields_initializer_ends_the_narrowing_where_it_runs_a_call_or_writes
         "static x = (p.v = null);",
         "static x = ((p as Box).v = null);",
         "static x = [clear(p)];",
+        "static x = (p.w = 1, p.v = null);",
     ] {
         ended(&class(member), "number", "number | null");
     }
     for member in [
         "static x = 1;",
+        "static x = (p.w = 1);",
         "static y = 1; static x = C.y;",
         "static x = () => clear(p);",
         "x = clear(p);",
@@ -1088,4 +1537,31 @@ fn a_long_path_is_read_in_linear_time_per_step() {
     assert_eq!(submilli(&source).diagnostics, Vec::<String>::new());
     let elapsed = start.elapsed();
     assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}
+
+#[test]
+fn many_ranges_with_writes_are_searched_once() {
+    // 1,000 `case`s whose tests write another property, each clause a read
+    // of the path past every test before it (about 0.25 s in a release
+    // build); and `try` blocks nested 400 deep that each write one, whose
+    // `catch` reads the path.
+    let clauses: String = (0..1_000)
+        .map(|i| format!("      case (p.w = {i}): s = s + (o.v ?? 1); break;\n"))
+        .collect();
+    let cases = format!(
+        "{BOX}function f(o: Box, p: Box, k: number): number {{\n  let s = 0;\n  if (o.v !== null) {{\n    switch (k) {{\n{clauses}    }}\n  }}\n  return s;\n}}\n"
+    );
+    let depth = 400;
+    let nested = format!(
+        "{BOX}function f(o: Box, p: Box): number {{\n  let s = 0;\n  if (o.v !== null) {{\n{}{}  }}\n  return s;\n}}\n",
+        "try { (p as Box).w = 1;\n".repeat(depth),
+        "(p as Box).w = 2; } catch { const n: number = o.v; s = s + n; }\n".repeat(depth)
+    );
+    for source in [cases, nested] {
+        let start = Instant::now();
+        let checked = submilli(&source);
+        let elapsed = start.elapsed();
+        assert_eq!(checked.diagnostics, Vec::<String>::new());
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    }
 }

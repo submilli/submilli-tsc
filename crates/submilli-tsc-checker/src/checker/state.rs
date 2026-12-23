@@ -281,28 +281,15 @@ pub struct NonExistentPropertyKey {
 pub struct FlowLoopKey {
     pub flow_node: FlowNodeId,
     pub ref_key: CacheHashKey,
-    /// SUBMILLI INTERVENTION (O-136): whether the walk is a property
-    /// path's (`FlowState::path`), which ends its narrowing at calls and
-    /// writes and so types a loop otherwise than the pin's walk of the same
-    /// reference (`Checker::flow_walk`'s second walk): its loops' entries
-    /// are its own, apart by the key's structure, not by a byte of the
-    /// reference key a property's name could also hold (row
+    /// SUBMILLI INTERVENTION (O-136): which walk of the reference it is:
+    /// a property path's (`FlowState::path`) ends its narrowing at calls
+    /// and writes, and the second walk that no row ends
+    /// (`FlowState::is_second`) at none, so each types a loop otherwise than
+    /// another of the same reference: its loops' entries are its own,
+    /// apart by the key's structure, not by a byte of the reference key a
+    /// property's name could also hold (row
     /// `path-narrowing-across-calls`); Go: checker/checker.go:FlowLoopKey
-    pub path: bool,
-}
-
-/// SUBMILLI INTERVENTION (O-136): what a walk that ends at calls
-/// (`FlowState::call_ends`) or a path's walk (`FlowState::path`) met in a
-/// loop whose type it cached (`Checker::flow_loop_cache`): the own call it
-/// ended at (row `narrowing-across-own-calls`, O-132) and the call or write
-/// that ended the path's narrowing, which
-/// a walk that reads the cached type meets too, for the hints and the pin's
-/// `undefined` of a property not yet assigned (`Checker::flow_walk`); Go:
-/// checker/checker.go:FlowLoopKey
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LoopEnds {
-    pub call: Option<Node>,
-    pub path: Option<super::profile::PathEnd>,
+    pub walk: super::profile::WalkKind,
 }
 
 // Go: checker/checker.go:260 FlowLoopInfo
@@ -856,6 +843,11 @@ pub struct Checker<'a> {
     /// with the cause, for the hints; empty in `pin` mode; Go:
     /// checker.go:Checker.
     pub refused_narrowings: FxHashMap<Node, super::profile::RefusedNarrowing>,
+    /// SUBMILLI INTERVENTION (O-132): the reads whose walk met an end of a
+    /// narrowing, for their notes after the check
+    /// (`Checker::settle_walk_notes`); empty in `pin` mode; Go:
+    /// checker.go:Checker.
+    pub(crate) walk_notes: FxHashMap<Node, super::profile::WalkNote>,
     /// SUBMILLI INTERVENTION (O-135): the types of the reads of a brand's
     /// members (`profile::brand_members`); empty in `pin` mode; Go:
     /// checker.go:Checker.
@@ -871,11 +863,15 @@ pub struct Checker<'a> {
     /// a walk past many clauses tests them once; empty in `pin` mode; Go:
     /// checker.go:Checker.
     pub(crate) switch_own_calls: FxHashMap<(Node, Node), bool>,
-    /// SUBMILLI INTERVENTION (O-136): whether the node of a call node of
-    /// the binder runs a call or writes a property, by node
-    /// (`Checker::range_runs`, row `path-narrowing-across-calls`); Go:
+    /// SUBMILLI INTERVENTION (O-136): the calls and property writes of each
+    /// source file a path's walk met a range in (`Checker::range_end`, row
+    /// `path-narrowing-across-calls`); empty in `pin` mode; Go:
     /// checker/checker.go:Checker
-    pub(crate) path_ranges: FxHashMap<Node, bool>,
+    pub(crate) path_ranges: super::profile::PathRanges,
+    /// SUBMILLI INTERVENTION (O-136): the lookup of the names of written
+    /// types (`Checker::written_key`, row `path-narrowing-across-calls`),
+    /// made on first use; none in `pin` mode; Go: checker/checker.go:Checker
+    pub(crate) written_names: Option<Box<super::profile::WrittenNames<'a>>>,
     /// SUBMILLI INTERVENTION (O-136): the runs of call nodes that paths'
     /// walks pass, their writes indexed (`Checker::past_path_writes`, row
     /// `path-narrowing-across-calls`); Go: checker/checker.go:Checker
@@ -955,9 +951,9 @@ pub struct Checker<'a> {
     pub freeinference_state: Option<Rc<RefCell<InferenceState>>>,
     pub flow_loop_cache: FxHashMap<FlowLoopKey, TypeId>,
     /// SUBMILLI INTERVENTION (O-136): the ends a walk met in a loop
-    /// whose type it cached, by the cache's key (`LoopEnds`); Go:
+    /// whose type it cached, by the cache's key (`WalkEnds`); Go:
     /// checker/checker.go:Checker
-    pub flow_loop_ends: FxHashMap<FlowLoopKey, LoopEnds>,
+    pub flow_loop_ends: FxHashMap<FlowLoopKey, super::profile::WalkEnds>,
     pub flow_loop_stack: Vec<FlowLoopInfo>,
     /// SUBMILLI INTERVENTION (O-130): the flow walk's state of row
     /// `loop-incomplete-narrowing`: the notes of the frames read, the
@@ -1446,6 +1442,9 @@ impl<'a> Checker<'a> {
             stability: None,
             // SUBMILLI INTERVENTION (O-127): none refused yet; Go: checker.go:NewChecker.
             refused_narrowings: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-132): no walk met an end; Go:
+            // checker.go:NewChecker.
+            walk_notes: FxHashMap::default(),
             // SUBMILLI INTERVENTION (O-135): none asked yet; Go: checker.go:NewChecker.
             brand_reads: Default::default(),
             // SUBMILLI INTERVENTION (O-132): none passed yet; Go: checker.go:NewChecker.
@@ -1453,7 +1452,9 @@ impl<'a> Checker<'a> {
             // SUBMILLI INTERVENTION (O-132): none tested yet; Go: checker.go:NewChecker.
             switch_own_calls: FxHashMap::default(),
             // SUBMILLI INTERVENTION (O-136): none searched yet; Go: checker.go:NewChecker.
-            path_ranges: FxHashMap::default(),
+            path_ranges: Default::default(),
+            // SUBMILLI INTERVENTION (O-136): not made yet; Go: checker.go:NewChecker.
+            written_names: None,
             // SUBMILLI INTERVENTION (O-187): no tree indexed yet; Go:
             // checker.go:NewChecker.
             case_writes: Default::default(),

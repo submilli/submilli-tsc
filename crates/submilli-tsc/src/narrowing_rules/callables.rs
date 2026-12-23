@@ -287,7 +287,7 @@ impl Rules<'_, '_, '_> {
                     && data.node.is_some()
                     && (checker.is_matching_reference(read, data.node)
                         || checker.contains_matching_reference(read, data.node))
-                    || checker.path_narrowing_ends_at(read, &reads, data)
+                    || checker.path_narrowing_ends_at(read, &reads, data).is_some()
                 {
                     return Visit::Stop;
                 }

@@ -30,9 +30,11 @@
 //!   assigns holds no narrowing (`Checker::hook_assigned_elsewhere`), nor
 //!   does a read of a mutable variable of an ambient declaration (a
 //!   package's or the prelude's `let`), which code the program does not
-//!   show may assign, or of a mutable export of a namespace, which any
-//!   code that reaches the namespace's object may assign (a qualified
-//!   name, a value of the namespace, a merged class's `this`). The
+//!   show may assign, or of a mutable export of a namespace that the
+//!   program may write through the namespace's object (`NamespaceWrites`,
+//!   I-836, D-992): it writes a member of the name, or by a key that may
+//!   be it, or lets the namespace, or one around it, out as a value, or
+//!   the file exports anything. The
 //!   analysis asks the checker for nothing that may check an expression
 //!   (an alias's target, a symbol's late-bound exports): such a check
 //!   would read a variable, whose hook asks for the analysis again.
@@ -45,10 +47,16 @@
 //!   with a body, of a function expression's own name, or of a `const`
 //!   initialized by a function expression or an arrow function; it runs
 //!   that function. A call or a `new` of a value of the default library
-//!   (the prelude) whose arguments hold no function of the program (a
-//!   bounded look finds only primitives and the library's values) runs
-//!   none, unless the program lets out a value of the library the call
-//!   reads, which it may write (`exposes`). Any other call (a member's, a
+//!   (the prelude), or of a method of a primitive or of one of the
+//!   library's containers by its receiver's written type
+//!   (`written_types`, I-831, D-992), whose arguments hold no function of
+//!   the program (a bounded look finds only primitives, the library's
+//!   values, and values of a written type that holds none) runs none,
+//!   unless the program lets out a value of the library the call reads,
+//!   which it may write (`exposes`), or gives a member of its own the
+//!   method's name (`Members`), or a member the library's own code runs at
+//!   an object it is given (`Members::converts`: only a primitive then runs
+//!   none, but in a method that reads no member, `STORES`). Any other call (a member's, a
 //!   `new`, `super(...)`, of an import, of any other value) may run any
 //!   function the program lets out as a value: every container but a
 //!   source file, a module block, and a function only ever called
@@ -101,10 +109,10 @@
     clippy::cast_precision_loss
 )]
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use super::held_arrays::is_name;
+use super::written_types::{TYPE_BUDGET, WrittenNames};
 use crate::prelude::*;
 
 /// By call node of the binder and reading function, the node a walk goes
@@ -167,8 +175,8 @@ pub enum RefusedNarrowing {
     AssignedElsewhere { at: Node },
     /// The variable is a mutable one of an ambient declaration.
     Ambient,
-    /// The variable is a mutable export of a namespace, which any code
-    /// that reaches the namespace's object may assign.
+    /// The variable is a mutable export of a namespace, which code that
+    /// reaches the namespace's object may assign.
     NamespaceExport,
     /// A call node between the narrowing and the read (`call`, the call or
     /// the expression whose calls ran there) may run the reading function
@@ -179,6 +187,16 @@ pub enum RefusedNarrowing {
     /// written target; `write`: a write) may write the path (row
     /// `path-narrowing-across-calls`, O-136).
     PathUndone { at: Node, write: bool },
+    /// A `case`'s test that may have run assigns the variable, or an
+    /// object of the path, at `at` (row `case-test-assignment`, O-187).
+    CaseTestWrite { at: Node },
+    /// The condition `at`, a `??`, narrows nothing (row
+    /// `coalesce-condition-narrowing`, O-128).
+    CoalescingCondition { at: Node },
+    /// A later turn of the loop `at` gives the variable a type that
+    /// TypeScript's analysis leaves out (row `loop-incomplete-narrowing`,
+    /// O-130).
+    LaterTurn { at: Node },
     /// The variable of `declaration`, which TypeScript types by its
     /// assignments, is one the flow walk cannot type at the read (row
     /// `evolving-variable-fallback`, O-186).
@@ -186,6 +204,18 @@ pub enum RefusedNarrowing {
     /// The read is of a member of a branded primitive that no value of the
     /// primitive has (row `brand-member`, O-135).
     BrandMember,
+}
+
+impl RefusedNarrowing {
+    /// Whether a test of the read right before its use narrows it no more
+    /// than the refused one: not where a `case`'s test, a `??` or a later
+    /// turn of a loop undid that one alone.
+    pub fn refuses_every_test(self) -> bool {
+        !matches!(
+            self,
+            Self::CaseTestWrite { .. } | Self::CoalescingCondition { .. } | Self::LaterTurn { .. }
+        )
+    }
 }
 
 /// A write of a variable by a container other than its declaring one.
@@ -224,6 +254,9 @@ enum Target {
 /// may run any function let out as a value).
 const ARGUMENT_BUDGET: usize = 64;
 
+/// Most parts of a list an argument's check takes: one more than it reads.
+const PARTS: usize = ARGUMENT_BUDGET + 1;
+
 /// The analysis of a program (the module documentation).
 #[derive(Default)]
 pub(crate) struct Stability {
@@ -235,6 +268,9 @@ pub(crate) struct Stability {
     /// file's or a namespace's top level: its calls that may run it again, sorted by
     /// start (none: no entry).
     own_calls: FxHashMap<Node, Rc<[Node]>>,
+    /// How the program may write a namespace's mutable export but by its
+    /// bare name.
+    namespaces: NamespaceWrites,
 }
 
 /// What the walk keeps of each container.
@@ -280,7 +316,9 @@ struct Walked<'a> {
     /// The library's values the program writes or lets out.
     exposed: FxHashSet<SymbolId>,
     library: Library<'a>,
+    members: Members,
     raw_writes: Vec<(SymbolId, Write)>,
+    namespaces: NamespaceWrites,
 }
 
 impl Walked<'_> {
@@ -360,21 +398,8 @@ fn is_unchecked_export_name(ast: &Ast, node: Node) -> bool {
 /// assertions, `satisfies` and parentheses TypeScript's assignment takes
 /// as its reference (`(g as T) = 5`, `checkReferenceExpression`), which
 /// the pin's `getAssignmentTargetKind` does not walk.
-fn is_written(ast: &Ast, node: Node) -> bool {
-    let mut top = node;
-    let mut parent = node.parent(ast);
-    while matches!(
-        parent.kind(ast),
-        SyntaxKind::AsExpression
-            | SyntaxKind::TypeAssertionExpression
-            | SyntaxKind::SatisfiesExpression
-            | SyntaxKind::ParenthesizedExpression
-            | SyntaxKind::NonNullExpression
-    ) && parent.expression(ast) == top
-    {
-        top = parent;
-        parent = parent.parent(ast);
-    }
+pub(super) fn is_written(ast: &Ast, node: Node) -> bool {
+    let (top, _) = past_assertions(ast, node);
     get_assignment_target_kind(ast, top) != AssignmentKind::NONE
 }
 
@@ -396,7 +421,7 @@ fn is_computed_member_name_container(ast: &Ast, node: Node) -> bool {
 /// namespace (`namespace N { export let g = … }`): the namespace's object
 /// holds it, and code the analysis does not follow (a value of the
 /// namespace, a class's `this` the namespace merges with) may write it.
-fn is_namespace_export(ast: &Ast, declaration: Node) -> bool {
+pub(super) fn is_namespace_export(ast: &Ast, declaration: Node) -> bool {
     let root = get_root_declaration(ast, declaration);
     if root.kind(ast) != SyntaxKind::VariableDeclaration {
         return false;
@@ -491,7 +516,8 @@ fn exposes(ast: &Ast, node: Node) -> bool {
 /// The names the value of the argument `expression` may be, through the
 /// forms `Checker::inert` looks through (parentheses, assertions, `!`, a
 /// conditional's branches, the operands `&&`, `||`, `??` give back, the
-/// right operand of `=` and `,`), at most [`ARGUMENT_BUDGET`] nodes, as
+/// right operand of `=` and `,`, the parts of an array or object literal),
+/// at most [`ARGUMENT_BUDGET`] nodes, as
 /// `inert` reads no more: added to `names`.
 fn argument_names(ast: &Ast, expression: Node, names: &mut FxHashSet<Name>) {
     let mut stack = vec![expression];
@@ -509,7 +535,17 @@ fn argument_names(ast: &Ast, expression: Node, names: &mut FxHashSet<Name>) {
             | SyntaxKind::NonNullExpression
             | SyntaxKind::AsExpression
             | SyntaxKind::SatisfiesExpression
-            | SyntaxKind::TypeAssertionExpression => stack.push(node.expression(ast)),
+            | SyntaxKind::TypeAssertionExpression
+            | SyntaxKind::SpreadElement
+            | SyntaxKind::SpreadAssignment => stack.push(node.expression(ast)),
+            SyntaxKind::ArrayLiteralExpression => {
+                stack.extend(node.elements(ast).iter().take(PARTS))
+            }
+            SyntaxKind::ObjectLiteralExpression => {
+                stack.extend(node.properties(ast).iter().take(PARTS))
+            }
+            SyntaxKind::PropertyAssignment => stack.push(node.initializer(ast)),
+            SyntaxKind::ShorthandPropertyAssignment => stack.push(node.name(ast)),
             SyntaxKind::ConditionalExpression => {
                 stack.push(node.when_true(ast));
                 stack.push(node.when_false(ast));
@@ -532,47 +568,389 @@ fn argument_names(ast: &Ast, expression: Node, names: &mut FxHashSet<Name>) {
     }
 }
 
-/// The analysis's lookup of a name (`Checker::stability_name`): the
-/// checker's resolver, whose lookup passes over an alias that does not have
-/// the meaning by its own flags, as the checker's does one whose target
-/// has not, without resolving its target, and notes it in `aliased`.
-struct Names<'a> {
-    resolver: NameResolver<'a>,
-    aliased: Rc<Cell<bool>>,
+/// What the first walk of the analysis finds.
+struct CallNames {
+    /// The names a direct call may name: of functions and of `const`s a
+    /// function initializes.
+    names: FxHashSet<Name>,
+    /// The names a call's callee (its chain's root) or arguments may read
+    /// the default library by.
+    roots: FxHashSet<Name>,
+    members: Members,
+    namespaces: NamespaceWrites,
 }
 
-/// What an identifier names for the analysis (`Checker::stability_name`).
-#[derive(Clone, Copy)]
-struct Named {
-    /// The variable (the merged symbol of its export, if any) it names
-    /// where each alias the lookup passed over has no value: the pin's
-    /// where it passed over none.
-    symbol: Option<SymbolId>,
-    /// Whether the lookup passed over an alias: the name may be the
-    /// alias's target instead.
-    aliased: bool,
+/// The members the program writes: a call of one of the default library's
+/// methods may run the program's member of its name (a class that extends
+/// the library's or has its shape, an own property of a value of it).
+#[derive(Default)]
+struct Members {
+    named: FxHashSet<Name>,
+    /// Those of `named` that an access writes or deletes.
+    written: FxHashSet<Name>,
+    /// The element accesses written by a key that is no literal.
+    keyed: Vec<Node>,
+    /// The members declared by a computed name that is no literal, which
+    /// may be a constant's (`[K]` with `const K = "get"`).
+    computed: Vec<Node>,
+    /// Whether a function that writes members by a value's names, or a
+    /// proxy, is named.
+    any: bool,
+    /// Whether the default library's own code may run a function of the
+    /// program at an object it is given: a member by a name of
+    /// `LIBRARY_CALLS`, a class's, an object literal's, or what a namespace
+    /// or a module exports, one by a symbol of the library's
+    /// (`Symbol.iterator`), a getter, which it reads (`Array.from` the
+    /// `length`), or one of a name no syntax gives (`Object.fromEntries`).
+    converts: bool,
+    /// What each class extends (`Checker::extends_a_species`).
+    extended: Vec<Node>,
 }
 
-impl Named {
-    /// The symbol the name surely is: none where it may be an alias's
-    /// target.
-    fn sure(self) -> Option<SymbolId> {
-        if self.aliased { None } else { self.symbol }
+/// The methods that the default library's functions call on an argument, a
+/// receiver or an element (`JSON.stringify`, `join`, `replace` of a
+/// `RegExp` of the program's class).
+const LIBRARY_CALLS: [&str; 4] = ["toJSON", "toString", "valueOf", "exec"];
+
+/// The methods of the library's containers that keep, find or give back the
+/// values they are given and hold, and read no member of one: they run no
+/// function of the program at an object, whatever its members
+/// (`Members::converts`).
+const STORES: [&str; 21] = [
+    "add",
+    "at",
+    "clear",
+    "delete",
+    "entries",
+    "fill",
+    "get",
+    "has",
+    "includes",
+    "indexOf",
+    "keys",
+    "lastIndexOf",
+    "pop",
+    "push",
+    "reverse",
+    "set",
+    "shift",
+    "slice",
+    "splice",
+    "unshift",
+    "values",
+];
+
+/// Of `STORES`, those that make their result by the constructor of their
+/// receiver (`Symbol.species`): the program's where a class of it extends
+/// the receiver's (`Library::species`).
+const MAKES_BY_SPECIES: [&str; 2] = ["slice", "splice"];
+
+/// The default library's classes whose values no method makes another of by
+/// their constructor.
+const NO_SPECIES: [&str; 8] = [
+    "Error",
+    "EvalError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "TypeError",
+    "URIError",
+    "AggregateError",
+];
+
+/// The names of the library's functions that write members no syntax of
+/// the program names, and of a value's prototype.
+const MEMBER_WRITERS: [&str; 7] = [
+    "assign",
+    "defineProperty",
+    "defineProperties",
+    "setPrototypeOf",
+    "Reflect",
+    "Proxy",
+    "__proto__",
+];
+
+impl Members {
+    /// Adds the member that `node` declares or writes, if any.
+    fn add(&mut self, ast: &Ast, node: Node) {
+        self.converts |= node.kind(ast) == SyntaxKind::GetAccessor;
+        match node.kind(ast) {
+            SyntaxKind::MethodDeclaration
+            | SyntaxKind::GetAccessor
+            | SyntaxKind::SetAccessor
+            | SyntaxKind::PropertyDeclaration
+            | SyntaxKind::PropertyAssignment
+            | SyntaxKind::ShorthandPropertyAssignment => {
+                let name = node.name(ast);
+                if name.kind(ast) == SyntaxKind::ComputedPropertyName {
+                    let key = name.expression(ast);
+                    self.converts |= is_well_known_symbol(ast, key);
+                    if !self.key(ast, key) {
+                        self.computed.push(node);
+                    }
+                } else {
+                    self.name(ast, name);
+                }
+            }
+            SyntaxKind::Parameter
+                if is_parameter_property_declaration(ast, node, node.parent(ast)) =>
+            {
+                self.name(ast, node.name(ast));
+            }
+            SyntaxKind::HeritageClause
+                if node.token(ast) == SyntaxKind::ExtendsKeyword
+                    && is_class_like(ast, node.parent(ast)) =>
+            {
+                self.extended.extend(node.types(ast).nodes(ast));
+            }
+            SyntaxKind::Identifier | SyntaxKind::StringLiteral => {
+                let text = node.text(ast);
+                self.any |= MEMBER_WRITERS.contains(&text);
+                self.converts |= text == "fromEntries"
+                    || LIBRARY_CALLS.contains(&text) && is_declared_name(ast, node);
+            }
+            SyntaxKind::PropertyAccessExpression
+                if is_written(ast, node) || is_deleted(ast, node) =>
+            {
+                self.name(ast, node.name(ast));
+                self.written.insert(node.name(ast).text_name(ast));
+            }
+            SyntaxKind::ElementAccessExpression
+                if is_written(ast, node) || is_deleted(ast, node) =>
+            {
+                let key = node.argument_expression(ast);
+                if self.key(ast, key) {
+                    self.written.insert(key.text_name(ast));
+                } else {
+                    self.keyed.push(node);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Adds the name `node` (an identifier or a literal) of a member.
+    fn name(&mut self, ast: &Ast, node: Node) {
+        self.any |= MEMBER_WRITERS.contains(&node.text(ast));
+        self.converts |= LIBRARY_CALLS.contains(&node.text(ast));
+        self.named.insert(node.text_name(ast));
+    }
+
+    /// Adds the name the key `node` is a literal of; whether it is one.
+    fn key(&mut self, ast: &Ast, node: Node) -> bool {
+        let literal = is_string_or_numeric_literal_like(ast, node);
+        if literal {
+            self.name(ast, node);
+        }
+        literal
+    }
+}
+
+/// Whether `name` is the name of a function, a variable, a class or an
+/// export (`export { f as toJSON }`), which an object of the namespace or
+/// the module that exports it has as a member.
+fn is_declared_name(ast: &Ast, name: Node) -> bool {
+    let parent = name.parent(ast);
+    matches!(
+        parent.kind(ast),
+        SyntaxKind::FunctionDeclaration
+            | SyntaxKind::VariableDeclaration
+            | SyntaxKind::BindingElement
+            | SyntaxKind::ClassDeclaration
+            | SyntaxKind::ExportSpecifier
+    ) && parent.name(ast) == name
+}
+
+/// How the program may write the mutable exports of its namespaces but by
+/// their bare names (`hook_assigned_elsewhere`; I-836): by the names of
+/// the namespaces and of the members alone, whichever they are of.
+#[derive(Default)]
+struct NamespaceWrites {
+    /// The names of the program's namespaces.
+    names: FxHashSet<Name>,
+    /// Those the program reads as a value (an argument, an alias's
+    /// target), not as the object of a member's read or write: code it
+    /// does not show may write the members.
+    exposed: FxHashSet<Name>,
+    /// The names of the members it writes or deletes.
+    written: FxHashSet<Name>,
+    /// Whether it may write a member of any name.
+    any: bool,
+    /// The source files that export anything: what imports them may reach
+    /// a namespace.
+    exporting: FxHashSet<Node>,
+}
+
+impl NamespaceWrites {
+    /// Adds what `node` tells of the namespaces: a name of one, and an
+    /// identifier that may read one (told by its name alone).
+    fn add(&mut self, ast: &Ast, node: Node) {
+        match node.kind(ast) {
+            SyntaxKind::ModuleDeclaration if node.name(ast).kind(ast) == SyntaxKind::Identifier => {
+                self.names.insert(node.name(ast).text_name(ast));
+            }
+            // (`N.f()` gives `f` the namespace as its `this`, which no name
+            // of it shows.)
+            SyntaxKind::ThisKeyword if !self.any => {
+                let container = get_this_container(ast, node, false, false);
+                // (A source file's has no parent.)
+                let around = container.parent(ast);
+                self.any = around.is_nil() || !is_class_like(ast, around);
+            }
+            SyntaxKind::Identifier => {
+                let parent = node.parent(ast);
+                if parent.kind(ast) == SyntaxKind::ModuleDeclaration && parent.name(ast) == node {
+                    return;
+                }
+                self.any |= node.text(ast) == "globalThis"
+                    || node.text(ast) == "this" && parent.kind(ast) == SyntaxKind::Parameter;
+                // (`N` of `N.g`, or `B` of `A.B.g`.)
+                let read = if parent.kind(ast) == SyntaxKind::PropertyAccessExpression
+                    && parent.name(ast) == node
+                {
+                    parent
+                } else {
+                    node
+                };
+                if !is_members_object(ast, read) {
+                    self.exposed.insert(node.text_name(ast));
+                }
+            }
+            SyntaxKind::SourceFile if is_external_module(ast, node) => {
+                let exports = node.statements(ast).iter().any(|statement| {
+                    matches!(
+                        statement.kind(ast),
+                        SyntaxKind::ExportDeclaration | SyntaxKind::ExportAssignment
+                    ) || has_syntactic_modifier(ast, statement, ModifierFlags::EXPORT)
+                });
+                if exports {
+                    self.exporting.insert(node);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether code but its namespace's own, by its bare name, may write
+    /// the export of `declaration` (a variable's, or a pattern's element).
+    fn may_write(&self, ast: &Ast, declaration: Node) -> bool {
+        if self.any
+            || self
+                .exporting
+                .contains(&get_source_file_of_node(ast, declaration))
+            || self.written.contains(&declaration.name(ast).text_name(ast))
+        {
+            return true;
+        }
+        let mut at = declaration.parent(ast);
+        while at.is_some() {
+            if at.kind(ast) == SyntaxKind::ModuleDeclaration
+                && self.exposed.contains(&at.name(ast).text_name(ast))
+            {
+                return true;
+            }
+            at = at.parent(ast);
+        }
+        false
+    }
+}
+
+/// Whether the value of `node` is only the object of a member a literal
+/// names (`node.g`, `node["g"]`), through parentheses, `!` and assertions.
+fn is_members_object(ast: &Ast, node: Node) -> bool {
+    let (top, parent) = past_assertions(ast, node);
+    match parent.kind(ast) {
+        SyntaxKind::PropertyAccessExpression => parent.expression(ast) == top,
+        SyntaxKind::ElementAccessExpression => {
+            parent.expression(ast) == top
+                && is_string_or_numeric_literal_like(ast, parent.argument_expression(ast))
+        }
+        _ => false,
+    }
+}
+
+/// The outermost expression of the value of `node` through parentheses,
+/// `!` and assertions, and its parent.
+fn past_assertions(ast: &Ast, node: Node) -> (Node, Node) {
+    let mut top = node;
+    let mut parent = node.parent(ast);
+    while matches!(
+        parent.kind(ast),
+        SyntaxKind::AsExpression
+            | SyntaxKind::TypeAssertionExpression
+            | SyntaxKind::SatisfiesExpression
+            | SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::NonNullExpression
+    ) && parent.expression(ast) == top
+    {
+        top = parent;
+        parent = parent.parent(ast);
+    }
+    (top, parent)
+}
+
+/// Whether the key `node` reads as one of the default library's symbols
+/// (`Symbol.iterator`), which is the name of no method called by a name.
+fn is_well_known_symbol(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::PropertyAccessExpression
+        && node.expression(ast).kind(ast) == SyntaxKind::Identifier
+        && node.expression(ast).text(ast) == "Symbol"
+}
+
+/// Whether the access `node` is what a `delete` deletes, through
+/// parentheses and assertions.
+pub(super) fn is_deleted(ast: &Ast, node: Node) -> bool {
+    past_assertions(ast, node).1.kind(ast) == SyntaxKind::DeleteExpression
+}
+
+/// The value the write of the element access `access` may leave there:
+/// that of an assignment's right side, none (a primitive) for an
+/// arithmetic one and an update; `None` for a write by a pattern or a loop.
+fn written_value(ast: &Ast, access: Node) -> Option<Option<Node>> {
+    let (top, parent) = past_assertions(ast, access);
+    match parent.kind(ast) {
+        SyntaxKind::BinaryExpression if parent.left(ast) == top => {
+            Some(match parent.operator_token(ast).kind(ast) {
+                SyntaxKind::EqualsToken
+                | SyntaxKind::AmpersandAmpersandEqualsToken
+                | SyntaxKind::BarBarEqualsToken
+                | SyntaxKind::QuestionQuestionEqualsToken => Some(parent.right(ast)),
+                _ => None,
+            })
+        }
+        SyntaxKind::PrefixUnaryExpression
+        | SyntaxKind::PostfixUnaryExpression
+        | SyntaxKind::DeleteExpression => Some(None),
+        _ => None,
     }
 }
 
 /// The walk's record of the calls of the default library.
 struct Library<'a> {
     /// The lookup of the names the walk meets.
-    names: Names<'a>,
+    names: WrittenNames<'a>,
     /// By `Target::Library` index: the library's values the call reads.
     reads: Vec<Vec<SymbolId>>,
-    /// Whether each source file is one of the default library's.
-    files: FxHashMap<Node, bool>,
-    /// The variable each identifier an argument's walk met names
-    /// (`Checker::stability_name`), resolved once: a nested call's
-    /// arguments are walked again from each call that holds it.
-    symbols: FxHashMap<Node, Option<SymbolId>>,
+    /// The members the program writes, or `None` where it may write any.
+    members: Option<FxHashSet<Name>>,
+    /// Whether the library's own code may run a function of the program at
+    /// an object of its declared type (`Members::converts`): only a
+    /// primitive runs none, but where the call only stores or finds the
+    /// object (`STORES`).
+    converts: bool,
+    /// Whether the library may make a value by a constructor of the
+    /// program (`Checker::extends_a_species`).
+    species: bool,
+}
+
+/// What `Checker::inert` asks of an expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asked {
+    /// Whether its value holds no function of the program.
+    Value,
+    /// Whether no value of the type it gives a variable or a container
+    /// does.
+    Type,
 }
 
 impl Library<'_> {
@@ -708,58 +1086,6 @@ impl Tarjan {
 }
 
 impl<'a> Checker<'a> {
-    /// The lookup of the analysis's names (`Names`): the checker's
-    /// resolver with a lookup that never resolves an alias's target.
-    fn stability_names(&self) -> Names<'a> {
-        let aliased = Rc::new(Cell::new(false));
-        let noted = Rc::clone(&aliased);
-        let mut resolver = self.create_name_resolver();
-        let lookup: NameResolverLookupFn = Rc::new(
-            move |c: &mut Checker, symbols: SymbolTable, key: &Name, meaning: SymbolFlags| {
-                // (The checker's `get_symbol`, whose alias test resolves
-                // the alias's target.)
-                if !meaning.intersects(SymbolFlags::ALL) {
-                    return SymbolId::NIL;
-                }
-                let found = c.symbols.get(symbols, key);
-                let symbol = c.get_merged_symbol(found);
-                if symbol.is_some() {
-                    let flags = c.sym(symbol).flags;
-                    if flags.intersects(meaning) {
-                        return symbol;
-                    }
-                    if flags.intersects(SymbolFlags::ALIAS) {
-                        noted.set(true);
-                    }
-                }
-                SymbolId::NIL
-            },
-        );
-        resolver.lookup = Some(lookup);
-        Names { resolver, aliased }
-    }
-
-    /// What the identifier `node` names as a value (`Named`), as
-    /// `getResolvedSymbol` resolves it but with no diagnostic, no use
-    /// marked, and no alias's target resolved (`Names`).
-    fn stability_name(&mut self, node: Node, names: &Names<'_>) -> Named {
-        names.aliased.set(false);
-        let text = self.resolver_name_text(node.text_name(self.ast));
-        let symbol = names.resolver.resolve(
-            self,
-            node,
-            text,
-            SymbolFlags::VALUE | SymbolFlags::EXPORT_VALUE,
-            None,
-            false, /*isUse*/
-            false, /*excludeGlobals*/
-        );
-        let aliased = names.aliased.get();
-        let symbol =
-            (!symbol.is_nil()).then(|| self.get_export_symbol_of_value_symbol_if_exported(symbol));
-        Named { symbol, aliased }
-    }
-
     /// The function a direct call of `symbol` runs (the module
     /// documentation): its one declaration with a body, of a function
     /// declaration or expression, or the function a `const` is
@@ -788,18 +1114,61 @@ impl<'a> Checker<'a> {
     /// What the call-like `call` runs, of one whose callee is no direct
     /// call's: no function of the program (`Target::Library`) where it is
     /// a call or a `new` of a value of the default library (a name of the
-    /// library's, a chain of property reads from one or from a string or
-    /// number literal) whose arguments hold no function of the program
-    /// (`Self::inert`); else any function let out as a value. What the
-    /// library calls with no call node (a `toString`, a `toJSON`, a
-    /// getter) is row `implicit-calls`'s.
+    /// library's, a chain of property reads from one) or a call of a
+    /// method of a primitive or of one of the library's containers, by its
+    /// receiver's written type (`Checker::is_containers_method`), whose
+    /// name the program gives no member of its own; and its arguments hold
+    /// no function of the program (`Self::inert`); else any function let
+    /// out as a value.
     fn library_call(&mut self, call: Node, library: &mut Library<'_>) -> Target {
+        let ast = self.ast;
         let mut reads = Vec::new();
         if !matches!(
-            call.kind(self.ast),
+            call.kind(ast),
             SyntaxKind::CallExpression | SyntaxKind::NewExpression
-        ) || !self.inert(call, library, &mut reads)
-        {
+        ) {
+            return Target::Any;
+        }
+        let Some(called) = callee(ast, call) else {
+            return Target::Any;
+        };
+        let read = chain_root(ast, called)
+            .filter(|root| root.kind(ast) == SyntaxKind::Identifier)
+            .and_then(|root| self.library_value(root, library));
+        // (Whether only a primitive runs no function of the program.)
+        let mut primitives = library.converts;
+        match read {
+            Some(symbol) => reads.push(symbol),
+            None => {
+                if called.kind(ast) == SyntaxKind::PropertyAccessExpression {
+                    let method = called.name(ast).text(ast);
+                    primitives &= !STORES.contains(&method)
+                        || library.species && MAKES_BY_SPECIES.contains(&method);
+                }
+                let mut types = TYPE_BUDGET;
+                if call.kind(ast) == SyntaxKind::NewExpression
+                    || !self.is_containers_method(called, &mut library.names, &mut types)
+                    || primitives
+                        && !self.is_written_primitive(
+                            called.expression(ast),
+                            &mut library.names,
+                            &mut types,
+                        )
+                    || library
+                        .members
+                        .as_ref()
+                        .is_none_or(|members| members.contains(&called.name(ast).text_name(ast)))
+                {
+                    return Target::Any;
+                }
+            }
+        }
+        if !self.inert(
+            call.arguments(ast).iter().take(PARTS).collect(),
+            library,
+            &mut reads,
+            primitives,
+        ) {
             return Target::Any;
         }
         let index = library.reads.len();
@@ -807,24 +1176,39 @@ impl<'a> Checker<'a> {
         Target::Library(index)
     }
 
-    /// Whether the value of `expression` holds no function of the
-    /// program, as far as [`ARGUMENT_BUDGET`] nodes of it tell: a
-    /// primitive (a literal, a template, the value of an operator that
-    /// gives one), a name of a variable a primitive annotation or literal
-    /// types, a value of the default library, a call of the library's with
-    /// such arguments (`Self::library_call`), and the operands an operator
-    /// gives back (`&&`, `? :`, `=`). The library's values it reads are
-    /// added to `reads`.
+    /// Whether the values of `expressions` hold no function of the
+    /// program, as far as [`ARGUMENT_BUDGET`] nodes of them and
+    /// [`TYPE_BUDGET`] of the types they name tell: a primitive (a
+    /// literal, a template, the value of an operator that gives one), an
+    /// array or an object literal of such, a value of the default library,
+    /// a call of the library's with such arguments, the operands an
+    /// operator gives back (`&&`, `? :`, `=`), and a name, an access or a
+    /// call whose written type holds none (`Checker::is_written_data`). Of
+    /// an expression that types a variable (its initializer) or a method's
+    /// receiver, whose values the program may put there later, it is the
+    /// type that holds none (`Asked::Type`): no empty array or object, no
+    /// value of the library's (`let p = parseInt`), and a call or a `new`
+    /// of it only as its type arguments, its result's type or its argument
+    /// tell (`Checker::makes_typed_data`).
+    /// The library's values they read are added to `reads`. Where
+    /// `primitives` (`Library::converts`) the names' values are asked to be
+    /// primitives, as the library may run a function of the program at an
+    /// object whose written type tells none.
     fn inert(
         &mut self,
-        expression: Node,
+        expressions: Vec<Node>,
         library: &mut Library<'_>,
         reads: &mut Vec<SymbolId>,
+        primitives: bool,
     ) -> bool {
         let ast = self.ast;
-        let mut stack = vec![expression];
+        let mut stack: Vec<(Node, Asked)> = expressions
+            .into_iter()
+            .map(|expression| (expression, Asked::Value))
+            .collect();
         let mut budget = ARGUMENT_BUDGET;
-        while let Some(node) = stack.pop() {
+        let mut types = TYPE_BUDGET;
+        while let Some((node, asked)) = stack.pop() {
             let Some(left) = budget.checked_sub(1) else {
                 return false;
             };
@@ -834,24 +1218,39 @@ impl<'a> Checker<'a> {
             }
             match node.kind(ast) {
                 SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
-                    let Some((called, root)) = callee(ast, node)
-                        .and_then(|called| Some((called, chain_root(ast, called)?)))
-                    else {
+                    let stated = self.type_arguments_state(node, &mut library.names, &mut types);
+                    if stated == Some(false) {
                         return false;
-                    };
-                    match root.kind(ast) {
-                        SyntaxKind::Identifier => match self.library_value(root, library) {
-                            Some(symbol) => reads.push(symbol),
-                            None => return false,
-                        },
-                        SyntaxKind::StringLiteral
-                        | SyntaxKind::NumericLiteral
-                        | SyntaxKind::NoSubstitutionTemplateLiteral
-                        | SyntaxKind::TemplateExpression
-                            if root != called => {}
-                        _ => return false,
                     }
-                    stack.extend(node.arguments(ast).iter());
+                    let arguments = node.arguments(ast).iter().take(PARTS);
+                    // (The call itself is one of its container's; here its
+                    // value is asked about.)
+                    let root = callee(ast, node)
+                        .and_then(|called| chain_root(ast, called))
+                        .filter(|root| root.kind(ast) == SyntaxKind::Identifier);
+                    if let Some(symbol) = root.and_then(|root| self.library_value(root, library)) {
+                        if asked == Asked::Type
+                            && stated.is_none()
+                            && !self.makes_typed_data(node, &mut library.names, &mut types)
+                        {
+                            return false;
+                        }
+                        reads.push(symbol);
+                        stack.extend(arguments.map(|argument| (argument, asked)));
+                    } else if node.kind(ast) == SyntaxKind::NewExpression {
+                        return false;
+                    } else if !primitives
+                        && let Some(called) = callee(ast, node)
+                        && self.is_containers_method(called, &mut library.names, &mut types)
+                    {
+                        // (A method of a container that holds none gives
+                        // none, given none: `m.get(k)`, `s.trim()`.)
+                        stack.push((called.expression(ast), Asked::Type));
+                        stack.extend(arguments.map(|argument| (argument, asked)));
+                    } else if !self.is_inert_name(node, &mut stack, library, &mut types, primitives)
+                    {
+                        return false;
+                    }
                 }
                 SyntaxKind::StringLiteral
                 | SyntaxKind::NumericLiteral
@@ -866,15 +1265,46 @@ impl<'a> Checker<'a> {
                 | SyntaxKind::PostfixUnaryExpression
                 | SyntaxKind::TypeOfExpression
                 | SyntaxKind::VoidExpression
-                | SyntaxKind::DeleteExpression => {}
+                | SyntaxKind::DeleteExpression
+                | SyntaxKind::OmittedExpression => {}
+                // (What an assertion states may be more than its operand is:
+                // `null as F | null`.)
+                SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+                    if !is_const_assertion(ast, node) =>
+                {
+                    if !self.states_data(node.type_(ast), &mut library.names, &mut types) {
+                        return false;
+                    }
+                    if asked == Asked::Value {
+                        stack.push((node.expression(ast), asked));
+                    }
+                }
                 SyntaxKind::ParenthesizedExpression
                 | SyntaxKind::NonNullExpression
                 | SyntaxKind::AsExpression
                 | SyntaxKind::SatisfiesExpression
-                | SyntaxKind::TypeAssertionExpression => stack.push(node.expression(ast)),
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::SpreadElement
+                | SyntaxKind::SpreadAssignment => stack.push((node.expression(ast), asked)),
+                SyntaxKind::ArrayLiteralExpression => {
+                    if asked == Asked::Type && node.elements(ast).len() == 0 {
+                        return false;
+                    }
+                    let elements = node.elements(ast).iter().take(PARTS);
+                    stack.extend(elements.map(|element| (element, asked)));
+                }
+                SyntaxKind::ObjectLiteralExpression => {
+                    if asked == Asked::Type && node.properties(ast).len() == 0 {
+                        return false;
+                    }
+                    let properties = node.properties(ast).iter().take(PARTS);
+                    stack.extend(properties.map(|property| (property, asked)));
+                }
+                SyntaxKind::PropertyAssignment => stack.push((node.initializer(ast), asked)),
+                SyntaxKind::ShorthandPropertyAssignment => stack.push((node.name(ast), asked)),
                 SyntaxKind::ConditionalExpression => {
-                    stack.push(node.when_true(ast));
-                    stack.push(node.when_false(ast));
+                    stack.push((node.when_true(ast), asked));
+                    stack.push((node.when_false(ast), asked));
                 }
                 SyntaxKind::BinaryExpression => match node.operator_token(ast).kind(ast) {
                     SyntaxKind::AmpersandAmpersandToken
@@ -883,18 +1313,28 @@ impl<'a> Checker<'a> {
                     | SyntaxKind::AmpersandAmpersandEqualsToken
                     | SyntaxKind::BarBarEqualsToken
                     | SyntaxKind::QuestionQuestionEqualsToken => {
-                        stack.push(node.left(ast));
-                        stack.push(node.right(ast));
+                        stack.push((node.left(ast), asked));
+                        stack.push((node.right(ast), asked));
                     }
-                    SyntaxKind::EqualsToken | SyntaxKind::CommaToken => stack.push(node.right(ast)),
+                    SyntaxKind::EqualsToken | SyntaxKind::CommaToken => {
+                        stack.push((node.right(ast), asked));
+                    }
                     // (An arithmetic, comparing or bitwise operator's
                     // value is a primitive.)
                     _ => {}
                 },
                 SyntaxKind::Identifier => {
-                    if let Some(symbol) = self.library_value(node, library) {
+                    if asked == Asked::Value
+                        && let Some(symbol) = self.library_value(node, library)
+                    {
                         reads.push(symbol);
-                    } else if !self.primitive_variable(node, library, &mut budget) {
+                    } else if !self.is_inert_name(node, &mut stack, library, &mut types, primitives)
+                    {
+                        return false;
+                    }
+                }
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                    if !self.is_inert_name(node, &mut stack, library, &mut types, primitives) {
                         return false;
                     }
                 }
@@ -904,113 +1344,51 @@ impl<'a> Checker<'a> {
         true
     }
 
-    /// The variable the identifier `node` of a callee or of an argument's
-    /// walk surely names ([`Self::stability_name`]; none where it may be
-    /// an alias's target, which may hold any value), memoized in
-    /// `library`.
-    fn argument_symbol(&mut self, node: Node, library: &mut Library<'_>) -> Option<SymbolId> {
-        if let Some(&known) = library.symbols.get(&node) {
-            return known;
+    /// Whether the value of `node`, a name, an access or a call, holds no
+    /// function of the program by its written type
+    /// (`Checker::is_written_data`), which pushes the value it is read from
+    /// on `stack`; a primitive alone where `primitives`.
+    fn is_inert_name(
+        &mut self,
+        node: Node,
+        stack: &mut Vec<(Node, Asked)>,
+        library: &mut Library<'_>,
+        types: &mut usize,
+        primitives: bool,
+    ) -> bool {
+        if primitives {
+            self.is_written_primitive(node, &mut library.names, types)
+        } else {
+            self.is_written_data(node, stack, &mut library.names, types)
         }
-        let symbol = self.stability_name(node, &library.names).sure();
-        library.symbols.insert(node, symbol);
-        symbol
+    }
+
+    /// Whether the class that extends `extended` (an `extends` clause's
+    /// type) may have its constructor run by a method of the default
+    /// library's at a value of it (`Symbol.species`: `split` at a `RegExp`,
+    /// `slice` at a `Uint8Array`): any but one that extends a class of the
+    /// program, whose own clause is asked, or one of `NO_SPECIES`.
+    fn extends_a_species(&mut self, extended: Node, library: &mut Library<'_>) -> bool {
+        let ast = self.ast;
+        let base = skip_parentheses(ast, extended.expression(ast));
+        if base.kind(ast) != SyntaxKind::Identifier {
+            return true;
+        }
+        let Some(symbol) = self.sure_value(base, &mut library.names) else {
+            return true;
+        };
+        if self.is_librarys(symbol, &mut library.names) {
+            return !NO_SPECIES.contains(&ast.names.text(&self.sym(symbol).name));
+        }
+        !self.sym(symbol).flags.intersects(SymbolFlags::CLASS)
     }
 
     /// The value of the default library the name `node` names (each of
     /// its declarations is in one of the library's files), if it does.
     fn library_value(&mut self, node: Node, library: &mut Library<'_>) -> Option<SymbolId> {
-        let ast = self.ast;
-        let symbol = self.argument_symbol(node, library)?;
-        let declarations = &self.sym(symbol).declarations;
-        if declarations.is_empty() {
-            return None;
-        }
-        for &declaration in declarations.iter() {
-            let file = get_source_file_of_node(ast, declaration);
-            let is_library = match library.files.get(&file) {
-                Some(&known) => known,
-                None => {
-                    let known = is_source_file_default_library(
-                        self.program,
-                        &source_file_info(ast, file).path,
-                    );
-                    library.files.insert(file, known);
-                    known
-                }
-            };
-            if !is_library {
-                return None;
-            }
-        }
-        Some(symbol)
-    }
-
-    /// Whether the name `node` names a variable or a parameter that holds
-    /// only primitives: annotated with primitive types (keywords, literal
-    /// and template literal types, unions of them), or with no annotation
-    /// and a literal initializer of a primitive. Each type node read is
-    /// charged to `budget`.
-    fn primitive_variable(
-        &mut self,
-        node: Node,
-        library: &mut Library<'_>,
-        budget: &mut usize,
-    ) -> bool {
-        let ast = self.ast;
-        let Some(symbol) = self.argument_symbol(node, library) else {
-            return false;
-        };
-        if !self.sym(symbol).flags.intersects(SymbolFlags::VARIABLE) {
-            return false;
-        }
-        let declaration = self.sym(symbol).value_declaration;
-        if declaration.is_nil()
-            || !matches!(
-                declaration.kind(ast),
-                SyntaxKind::VariableDeclaration | SyntaxKind::Parameter
-            )
-        {
-            return false;
-        }
-        let annotation = declaration.type_(ast);
-        if annotation.is_nil() {
-            let initializer = declaration.initializer(ast);
-            return initializer.is_some()
-                && matches!(
-                    initializer.kind(ast),
-                    SyntaxKind::StringLiteral
-                        | SyntaxKind::NumericLiteral
-                        | SyntaxKind::BigIntLiteral
-                        | SyntaxKind::NoSubstitutionTemplateLiteral
-                        | SyntaxKind::TemplateExpression
-                        | SyntaxKind::TrueKeyword
-                        | SyntaxKind::FalseKeyword
-                );
-        }
-        let mut stack = vec![annotation];
-        while let Some(type_node) = stack.pop() {
-            let Some(left) = budget.checked_sub(1) else {
-                return false;
-            };
-            *budget = left;
-            match type_node.kind(ast) {
-                SyntaxKind::StringKeyword
-                | SyntaxKind::NumberKeyword
-                | SyntaxKind::BooleanKeyword
-                | SyntaxKind::BigIntKeyword
-                | SyntaxKind::SymbolKeyword
-                | SyntaxKind::UndefinedKeyword
-                | SyntaxKind::VoidKeyword
-                | SyntaxKind::NeverKeyword
-                | SyntaxKind::LiteralType
-                | SyntaxKind::TemplateLiteralType => {}
-                SyntaxKind::ParenthesizedType => stack.push(type_node.type_(ast)),
-                SyntaxKind::UnionType => stack.extend(type_node.types(ast).nodes(ast).iter()),
-                _ => return false,
-            }
-        }
-        true
+        let symbol = self.sure_value(node, &mut library.names)?;
+        self.is_librarys(symbol, &mut library.names)
+            .then_some(symbol)
     }
 
     /// The analysis of the program (the module documentation), made on
@@ -1031,24 +1409,26 @@ impl<'a> Checker<'a> {
             .copied()
             .filter(|&file| !with_source_file_info(ast, file, |info| info.is_declaration_file))
             .collect();
-        let (names, roots) = Self::call_names(ast, &files);
-        let mut walked = self.walk_containers(&files, &names, &roots);
+        let found = Self::call_names(ast, &files);
+        let mut walked = self.walk_containers(&files, found);
         let mut stability = self.record_writes(&walked);
+        stability.namespaces = std::mem::take(&mut walked.namespaces);
         let sole_writers = Self::sole_writers(ast, &stability);
         if sole_writers.is_empty() {
             return stability;
         }
+        self.find_library_calls(&mut walked);
         let edges = self.call_graph(&mut walked);
         Self::record_own_calls(ast, &walked, &edges, sole_writers, &mut stability);
         stability
     }
 
-    /// The first walk: the names a direct call may name (of functions and
-    /// of `const`s a function initializes), and those a call's callee may
-    /// read the default library by (its chain's root).
-    fn call_names(ast: &Ast, files: &[Node]) -> (FxHashSet<Name>, FxHashSet<Name>) {
+    /// The first walk (`CallNames`).
+    fn call_names(ast: &Ast, files: &[Node]) -> CallNames {
         let mut names: FxHashSet<Name> = FxHashSet::default();
         let mut roots: FxHashSet<Name> = FxHashSet::default();
+        let mut members = Members::default();
+        let mut namespaces = NamespaceWrites::default();
         for &file in files {
             let mut stack = vec![file];
             while let Some(node) = stack.pop() {
@@ -1060,6 +1440,8 @@ impl<'a> Checker<'a> {
                     }
                     false
                 });
+                members.add(ast, node);
+                namespaces.add(ast, node);
                 let named = match node.kind(ast) {
                     SyntaxKind::FunctionDeclaration | SyntaxKind::FunctionExpression => {
                         Some(node.name(ast))
@@ -1093,7 +1475,99 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        (names, roots)
+        namespaces.any |= members.any;
+        CallNames {
+            names,
+            roots,
+            members,
+            namespaces,
+        }
+    }
+
+    /// How the program may write its namespaces' mutable exports
+    /// (`NamespaceWrites`), with the members it writes: by a key that is no
+    /// literal it may write any, but of an object whose written type is a
+    /// container of the default library, or by a number.
+    fn namespace_writes(
+        &mut self,
+        mut namespaces: NamespaceWrites,
+        members: &Members,
+        library: &mut Library<'_>,
+    ) -> NamespaceWrites {
+        if namespaces.names.is_empty() {
+            return NamespaceWrites::default();
+        }
+        let ast = self.ast;
+        namespaces.written = members.written.clone();
+        for &access in &members.keyed {
+            if namespaces.any {
+                break;
+            }
+            let mut types = TYPE_BUDGET;
+            namespaces.any = !self.is_written_number(
+                access.argument_expression(ast),
+                &mut library.names,
+                &mut types,
+            ) && !self.is_librarys_object(
+                access.expression(ast),
+                &mut library.names,
+                &mut types,
+            );
+        }
+        namespaces
+    }
+
+    /// The names of the members the program writes (`Members`), or `None`
+    /// where it may write one of any name: by a function that makes one
+    /// (`Object.assign`), or by a key or a computed name that names no one
+    /// property and is no number and no symbol of the library's, of a value
+    /// that may hold a function of the program.
+    fn program_members(
+        &mut self,
+        members: Members,
+        library: &mut Library<'_>,
+    ) -> Option<FxHashSet<Name>> {
+        let ast = self.ast;
+        if members.any {
+            return None;
+        }
+        for access in members.keyed {
+            let mut types = TYPE_BUDGET;
+            if self.is_written_number(
+                access.argument_expression(ast),
+                &mut library.names,
+                &mut types,
+            ) {
+                continue;
+            }
+            // (The library's own functions run none of the program's.)
+            let written = written_value(ast, access)?;
+            if let Some(value) = written
+                && !self.inert(vec![value], library, &mut Vec::new(), false)
+            {
+                return None;
+            }
+        }
+        for member in members.computed {
+            let key = member.name(ast).expression(ast);
+            let mut types = TYPE_BUDGET;
+            if is_well_known_symbol(ast, key)
+                || self.is_written_number(key, &mut library.names, &mut types)
+            {
+                continue;
+            }
+            if member.kind(ast) != SyntaxKind::PropertyAssignment
+                || !self.inert(
+                    vec![member.initializer(ast)],
+                    library,
+                    &mut Vec::new(),
+                    false,
+                )
+            {
+                return None;
+            }
+        }
+        Some(members.named)
     }
 
     /// The second walk: each container with its calls and their targets,
@@ -1103,8 +1577,12 @@ impl<'a> Checker<'a> {
     fn walk_containers(
         &mut self,
         files: &[Node],
-        names: &FxHashSet<Name>,
-        roots: &FxHashSet<Name>,
+        CallNames {
+            names,
+            roots,
+            members,
+            namespaces,
+        }: CallNames,
     ) -> Walked<'a> {
         let ast = self.ast;
         let mut containers = Containers {
@@ -1126,11 +1604,13 @@ impl<'a> Checker<'a> {
         // is the library's.)
         let mut exposed: FxHashSet<SymbolId> = FxHashSet::default();
         let mut library = Library {
-            names: self.stability_names(),
+            names: self.written_names(),
             reads: Vec::new(),
-            files: FxHashMap::default(),
-            symbols: FxHashMap::default(),
+            members: None,
+            converts: false,
+            species: false,
         };
+        let namespaces = self.namespace_writes(namespaces, &members, &mut library);
         let mut raw_writes: Vec<(SymbolId, Write)> = Vec::new();
         // (The second walk: each node with its container, and the container
         // whose run evaluates it: a member's computed name runs where the
@@ -1198,19 +1678,13 @@ impl<'a> Checker<'a> {
                         }) {
                             let direct = called
                                 .filter(|called| called.kind(ast) == SyntaxKind::Identifier)
-                                // (Memoized: a library call's callee root is this
-                                // name, `library_call` looks it up again.)
-                                .and_then(|called| self.argument_symbol(called, &mut library))
+                                .and_then(|called| self.sure_value(called, &mut library.names))
                                 .and_then(|symbol| {
                                     *targets
                                         .entry(symbol)
                                         .or_insert_with(|| self.direct_target(symbol))
                                 });
                             let target = direct.map_or(Target::Any, Target::Direct);
-                            let target = match target {
-                                Target::Any => self.library_call(node, &mut library),
-                                target => target,
-                            };
                             let from = containers.of(runs);
                             if let Some(calls) = containers.calls.get_mut(from) {
                                 calls.push((node, target));
@@ -1276,7 +1750,32 @@ impl<'a> Checker<'a> {
             declared_functions,
             exposed,
             library,
+            members,
             raw_writes,
+            namespaces,
+        }
+    }
+
+    /// Of the calls that `walk_containers` found no direct target of, those
+    /// that run no function of the program (`library_call`): asked only
+    /// where a variable has a sole writer, whose own calls the call graph
+    /// tells.
+    fn find_library_calls(&mut self, walked: &mut Walked<'_>) {
+        let members = std::mem::take(&mut walked.members);
+        let converts = members.converts;
+        walked.library.species = members
+            .extended
+            .iter()
+            .any(|&extended| self.extends_a_species(extended, &mut walked.library));
+        walked.library.members = self.program_members(members, &mut walked.library);
+        walked.library.converts =
+            converts || walked.library.species || walked.library.members.is_none();
+        for calls in &mut walked.containers.calls {
+            for (call, target) in calls {
+                if matches!(target, Target::Any) {
+                    *target = self.library_call(*call, &mut walked.library);
+                }
+            }
         }
     }
 
@@ -1489,6 +1988,7 @@ impl Checker<'_> {
         if declaration.is_some()
             && is_namespace_export(ast, declaration)
             && !self.is_var_const_like(declaration)
+            && self.stability().namespaces.may_write(ast, declaration)
         {
             return Some(RefusedNarrowing::NamespaceExport);
         }

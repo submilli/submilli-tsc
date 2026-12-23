@@ -177,8 +177,8 @@ impl Hinter<'_, '_, '_, '_> {
         // A read whose narrowing a row refused (PRF-005, D-956) is narrowed
         // by no check of its own: the repair checks a `const`. (One a brand
         // of a union lacks is no narrowing refused.)
-        let narrowable =
-            is_entity_name_expression(ast, read) && (refused.is_none() || brand_member);
+        let narrowable = is_entity_name_expression(ast, read)
+            && (brand_member || !refused.is_some_and(RefusedNarrowing::refuses_every_test));
         let guard = if narrowable {
             let test = nullish.test(&text);
             format!("or check it first: inside `if ({test}) {{ … }}` the check narrows `{text}`")

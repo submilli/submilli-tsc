@@ -105,7 +105,7 @@ row	loose-eq-as-strict	3
 row	method-parameter-variance	16
 row	method-slot-write	17
 row	named-iterator-protocol	3
-row	narrowing-across-calls	22
+row	narrowing-across-calls	20
 row	new-target-function	4
 row	no-evolving-any	12
 row	no-function-type	6

@@ -39,6 +39,17 @@ impl<'a> Binder<'a> {
         self.new_flow_node(FlowFlags::LOOP_LABEL)
     }
 
+    // SUBMILLI INTERVENTION (O-130): in `submilli` mode (`call_sites`) the
+    // label `label` of a loop has the statement `node` as its node, for the
+    // note of a read the loop's finished analysis widens (row
+    // `loop-incomplete-narrowing`); nothing in `pin` mode; Go:
+    // binder/binder.go:createLoopLabel
+    fn note_loop(&mut self, label: FlowNodeId, node: Node) {
+        if self.call_sites {
+            self.flow_mut(label).node = node;
+        }
+    }
+
     // Go: binder/binder.go:471 createBranchLabel
     pub fn create_branch_label(&mut self) -> FlowNodeId {
         self.new_flow_node(FlowFlags::BRANCH_LABEL)
@@ -742,6 +753,7 @@ impl<'a> Binder<'a> {
     // Go: binder/binder.go:1858 bindWhileStatement
     pub fn bind_while_statement(&mut self, node: Node) {
         let loop_label = self.create_loop_label();
+        self.note_loop(loop_label, node);
         let pre_while_label = self.set_continue_target(node, loop_label);
         let pre_body_label = self.create_branch_label();
         let post_while_label = self.create_branch_label();
@@ -757,6 +769,7 @@ impl<'a> Binder<'a> {
     // Go: binder/binder.go:1872 bindDoStatement
     pub fn bind_do_statement(&mut self, node: Node) {
         let pre_do_label = self.create_loop_label();
+        self.note_loop(pre_do_label, node);
         let branch_label = self.create_branch_label();
         let pre_condition_label = self.set_continue_target(node, branch_label);
         let post_do_label = self.create_branch_label();
@@ -784,6 +797,7 @@ impl<'a> Binder<'a> {
             return;
         }
         let loop_label = self.create_loop_label();
+        self.note_loop(loop_label, node);
         let pre_loop_label = self.set_continue_target(node, loop_label);
         let pre_body_label = self.create_branch_label();
         let pre_incrementor_label = self.create_branch_label();
@@ -818,6 +832,7 @@ impl<'a> Binder<'a> {
             return;
         }
         let loop_label = self.create_loop_label();
+        self.note_loop(loop_label, node);
         let pre_loop_label = self.set_continue_target(node, loop_label);
         let post_loop_label = self.create_branch_label();
         self.add_antecedent(pre_loop_label, self.current_flow);
@@ -1659,21 +1674,39 @@ impl<'a> Binder<'a> {
     }
 
     // SUBMILLI INTERVENTION (O-128): the flows a condition `node` that is a
-    // `??` bound as a value gives its branches, as `bindCondition` gives
-    // those of an expression that is no logical one: the flow after it,
-    // which a `??` does not narrow (`isNarrowingExpression`); Go:
-    // binder/binder.go:bindCondition
+    // `??` bound as a value gives its branches: the flow after it, which a
+    // `??` does not narrow (`isNarrowingExpression`), with a condition's
+    // node of its own where the pin's binding of an operand has one, so
+    // that a read past it can be told the narrowing TypeScript gives there
+    // (`Checker::passes_coalescing`); Go: binder/binder.go:bindCondition
     fn coalescing_condition_flows(
         &mut self,
         node: Node,
         true_target: FlowNodeId,
         false_target: FlowNodeId,
     ) {
-        let true_flow =
-            self.create_flow_condition(FlowFlags::TRUE_CONDITION, self.current_flow, node);
+        let ast = self.ast;
+        let after = self.current_flow;
+        // (The operands the pin tests, from the last.)
+        let mut narrows = false;
+        let mut at = node;
+        while !narrows
+            && is_binary_expression(ast, at)
+            && at.operator_token(ast).kind(ast) == SyntaxKind::QuestionQuestionToken
+        {
+            narrows = is_narrowing_expression(ast, at.right(ast));
+            at = skip_parentheses(ast, at.left(ast));
+        }
+        narrows = narrows || is_narrowing_expression(ast, at);
+        if !narrows || self.flow(after).flags.intersects(FlowFlags::UNREACHABLE) {
+            self.add_antecedent(true_target, after);
+            self.add_antecedent(false_target, after);
+            return;
+        }
+        self.set_flow_node_referenced(after);
+        let true_flow = self.new_flow_node_ex(FlowFlags::TRUE_CONDITION, node, after);
         self.add_antecedent(true_target, true_flow);
-        let false_flow =
-            self.create_flow_condition(FlowFlags::FALSE_CONDITION, self.current_flow, node);
+        let false_flow = self.new_flow_node_ex(FlowFlags::FALSE_CONDITION, node, after);
         self.add_antecedent(false_target, false_flow);
     }
 

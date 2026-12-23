@@ -12,6 +12,12 @@
 //! (the other function's write, the call, the write through another
 //! reference) as a related one.
 //!
+//! The rows of PRF-026 widen a read the same way and are noted too:
+//! `case-test-assignment` (O-187), `coalesce-condition-narrowing` (O-128)
+//! and `loop-incomplete-narrowing` (O-130) (I-843). A read whose value a
+//! `const` holds is noted where that `const` is read un-narrowed
+//! (`held_reads`), as its error is there.
+//!
 //! Two rows of PRF-027 give a read another type than TypeScript's and are
 //! noted the same way: `evolving-variable-fallback` (O-186), a read of a
 //! variable of no written type that is `unknown`, and `brand-member`
@@ -28,8 +34,8 @@ use crate::ast::Ast;
 use crate::diagnostic::{Help, Related};
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::prelude::{
-    Checker, Node, RefusedNarrowing, SymbolId, SyntaxKind, TypeFlags, is_function_like_kind,
-    is_statement, is_string_or_numeric_literal_like, is_synthetic_node,
+    Checker, Node, NodeFlags, RefusedNarrowing, SymbolId, SyntaxKind, TypeFlags, TypeId,
+    is_function_like_kind, is_statement, is_string_or_numeric_literal_like, is_synthetic_node,
 };
 use crate::sources::text_of;
 
@@ -78,10 +84,91 @@ pub(super) fn note_pattern_reads(ast: &Ast, checker: &mut Checker<'_>) {
     }
 }
 
+/// The reads of the `const`s that hold a refused read's value
+/// (`const k = o.v`, `const { v } = o`, `const { v: k } = o`), each with
+/// that read: where the type of the read is the `const`'s, no test of the
+/// `const` narrowed it, so an error there is of the narrowing the first
+/// read did not hold (I-839). One walk of each file that holds such a
+/// `const`, by an explicit stack.
+fn held_reads(ast: &Ast, checker: &mut Checker<'_>) -> Vec<(Node, Node)> {
+    let refused: Vec<Node> = checker
+        .refused_narrowings
+        .iter()
+        .filter(|(_, cause)| !matches!(cause, RefusedNarrowing::BrandMember))
+        .map(|(&read, _)| read)
+        .collect();
+    let mut held: FxHashMap<Node, FxHashMap<SymbolId, (TypeId, Node)>> = FxHashMap::default();
+    for read in refused {
+        if let Some(declaration) = holding_const(ast, read) {
+            let symbol = declaration.symbol(ast);
+            let declared = checker.get_type_of_symbol(symbol);
+            held.entry(crate::ast::get_source_file_of_node(ast, read))
+                .or_default()
+                .insert(symbol, (declared, read));
+        }
+    }
+    let mut reads = Vec::new();
+    for (root, symbols) in &held {
+        let mut stack = vec![*root];
+        while let Some(node) = stack.pop() {
+            if node.kind(ast) == SyntaxKind::Identifier
+                && let Some(facts) = checker.typed_facts().expression(node)
+                && let Some(symbol) = facts.symbol
+                && let Some(&(declared, first)) = symbols.get(&symbol)
+                && declared == facts.ty
+            {
+                reads.push((node, first));
+            }
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+        }
+    }
+    reads
+}
+
+/// The declaration of the `const` that the read `read` gives its value and
+/// its type: a variable's with no annotation, or a pattern's element with
+/// no default.
+fn holding_const(ast: &Ast, read: Node) -> Option<Node> {
+    let mut value = read;
+    let mut parent = read.parent(ast);
+    while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+        value = parent;
+        parent = parent.parent(ast);
+    }
+    let holds = match parent.kind(ast) {
+        SyntaxKind::VariableDeclaration => {
+            parent.initializer(ast) == value && parent.type_(ast).is_nil()
+        }
+        SyntaxKind::BindingElement => {
+            parent.initializer(ast).is_nil()
+                && crate::ast::get_root_declaration(ast, parent).kind(ast)
+                    == SyntaxKind::VariableDeclaration
+        }
+        _ => false,
+    };
+    (holds
+        && parent.name(ast).kind(ast) == SyntaxKind::Identifier
+        && crate::ast::get_combined_node_flags(ast, parent).intersects(NodeFlags::CONST))
+    .then_some(parent)
+}
+
+/// A refused read as the notes of a statement name it.
+struct RefusedRead {
+    /// The read in the statement, or a read of the `const` that holds it.
+    at: Node,
+    cause: RefusedNarrowing,
+    /// The refused read's source text.
+    name: String,
+    /// The `const` that holds its value, where `at` reads that.
+    held_by: Option<String>,
+}
+
 /// The refused reads of a program, by the statement that holds each.
 pub(super) struct Refused {
-    /// Each read with its cause and its source text.
-    by_statement: FxHashMap<Node, Vec<(Node, RefusedNarrowing, String)>>,
+    by_statement: FxHashMap<Node, Vec<RefusedRead>>,
     /// The source files that hold one.
     files: FxHashSet<Node>,
 }
@@ -117,6 +204,58 @@ fn statement_of(ast: &Ast, node: Node) -> Option<Node> {
     None
 }
 
+/// Whether an error at `node` may be of the value of `read` in the same
+/// statement: `node` holds the read, or is the name, the target or the
+/// member that takes the read's own value (`z` of `const z = c ? k : 0`,
+/// `b` of `{ b: k }`, `length` of `k.length`), not where another operand,
+/// member or argument is (`a` of `{ a: 1, b: k }`, `f` of `f(k)`).
+fn is_of_the_value(ast: &Ast, node: Node, read: Node) -> bool {
+    let holds = |outer: Node, inner: Node| {
+        outer.is_some() && outer.pos(ast) <= inner.pos(ast) && inner.end(ast) <= outer.end(ast)
+    };
+    if holds(node, read) {
+        return true;
+    }
+    let mut child = read;
+    loop {
+        let parent = child.parent(ast);
+        let taker = match parent.kind(ast) {
+            SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::NonNullExpression
+            | SyntaxKind::AsExpression
+            | SyntaxKind::TypeAssertionExpression
+            | SyntaxKind::SatisfiesExpression => {
+                child = parent;
+                continue;
+            }
+            SyntaxKind::ConditionalExpression if parent.condition(ast) != child => {
+                child = parent;
+                continue;
+            }
+            SyntaxKind::BinaryExpression => match parent.operator_token(ast).kind(ast) {
+                SyntaxKind::AmpersandAmpersandToken
+                | SyntaxKind::BarBarToken
+                | SyntaxKind::QuestionQuestionToken
+                | SyntaxKind::CommaToken => {
+                    child = parent;
+                    continue;
+                }
+                _ => parent.left(ast),
+            },
+            SyntaxKind::VariableDeclaration
+            | SyntaxKind::PropertyDeclaration
+            | SyntaxKind::PropertyAssignment
+            | SyntaxKind::PropertyAccessExpression => parent.name(ast),
+            _ => return false,
+        };
+        return holds(taker, node);
+    }
+}
+
+/// The reads of a `const` that holds a refused read's value that a
+/// statement's diagnostics are asked about.
+const HELD_READS: usize = 8;
+
 /// The longest source text of a refused read that a note names.
 const NAMED_TEXT: usize = 60;
 
@@ -127,7 +266,7 @@ const NAMED_TEXT: usize = 60;
 /// one (`o.v` of `const { v } = o`, `o.a.v` of `o\n.a\n.v`), or after `…`
 /// past [`NAMED_TEXT`] steps or at an object that is no access; `None` for
 /// another.
-fn read_text(ast: &Ast, read: Node) -> Option<String> {
+pub(super) fn read_text(ast: &Ast, read: Node) -> Option<String> {
     if let Some(text) = source_text(ast, read) {
         return Some(text);
     }
@@ -231,32 +370,51 @@ fn source_text(ast: &Ast, read: Node) -> Option<String> {
 }
 
 impl Refused {
-    pub(super) fn new(ast: &Ast, checker: &Checker<'_>) -> Refused {
-        let mut by_statement: FxHashMap<Node, Vec<(Node, RefusedNarrowing, String)>> =
-            FxHashMap::default();
+    pub(super) fn new(ast: &Ast, checker: &mut Checker<'_>) -> Refused {
+        let mut by_statement: FxHashMap<Node, Vec<RefusedRead>> = FxHashMap::default();
         let mut files = FxHashSet::default();
-        for (&read, &cause) in &checker.refused_narrowings {
+        let held = held_reads(ast, checker);
+        let reads = checker
+            .refused_narrowings
+            .keys()
+            .map(|&read| (read, read))
+            .chain(held);
+        for (at, read) in reads {
+            let Some(&cause) = checker.refused_narrowings.get(&read) else {
+                continue;
+            };
             // (A brand's member that a test or an assignment gave a value.)
             if matches!(cause, RefusedNarrowing::BrandMember) && has_a_value(checker, read) {
                 continue;
             }
-            if let Some(statement) = statement_of(ast, read)
-                && let Some(text) = read_text(ast, read)
+            if let Some(statement) = statement_of(ast, at)
+                && let Some(name) = read_text(ast, read)
             {
-                files.insert(crate::ast::get_source_file_of_node(ast, read));
+                files.insert(crate::ast::get_source_file_of_node(ast, at));
                 by_statement
                     .entry(statement)
                     .or_default()
-                    .push((read, cause, text));
+                    .push(RefusedRead {
+                        at,
+                        cause,
+                        name,
+                        held_by: (at != read).then(|| text_of(at.text(ast))),
+                    });
             }
         }
         // (The first read of each variable or path in its statement: a note
         // is of a variable or a path, so a diagnostic walks no read twice
-        // for one.)
+        // for one. Of the `const`s that hold its value the first
+        // [`HELD_READS`], as which of them an error is of depends on where
+        // the read is, `is_of_the_value`.)
         for reads in by_statement.values_mut() {
-            reads.sort_unstable_by_key(|(read, _, _)| read.pos(ast));
-            let mut seen: FxHashSet<String> = FxHashSet::default();
-            reads.retain(|(_, _, text)| seen.insert(text.clone()));
+            reads.sort_unstable_by_key(|read| (read.at.pos(ast), read.held_by.is_some()));
+            let mut seen: FxHashMap<String, usize> = FxHashMap::default();
+            reads.retain(|read| {
+                let count = seen.entry(read.name.clone()).or_default();
+                *count = count.saturating_add(1);
+                *count == 1 || read.held_by.is_some() && *count <= HELD_READS
+            });
         }
         Refused {
             by_statement,
@@ -288,12 +446,25 @@ impl Hinter<'_, '_, '_, '_> {
         };
         let mut named = FxHashSet::default();
         let mut helps = Vec::new();
-        for (_, cause, name) in reads {
-            let (cause, name) = (*cause, name.clone());
+        for read in reads {
+            // (Narrowing the `const` changes only what takes its value.)
+            if read.held_by.is_some() && !is_of_the_value(ast, node, read.at) {
+                continue;
+            }
+            let (cause, name) = (read.cause, read.name.clone());
             if !named.insert(name.clone()) {
                 continue;
             }
-            let repair = format!("read `{name}` into a `const` and narrow that");
+            // (Where a `const` holds the value, that is what to narrow.)
+            let repair = |before: &str| match &read.held_by {
+                Some(held) => format!("`{held}` holds the value read from it: narrow `{held}`"),
+                None if before.is_empty() => {
+                    format!("read `{name}` into a `const` and narrow that")
+                }
+                None => format!(
+                    "read `{name}` into a `const` and narrow that before {before}, and read the `const`, not `{name}`, after it"
+                ),
+            };
             let declared = match cause {
                 RefusedNarrowing::Undetermined { declaration } => {
                     text_of(declaration.name(ast).text(ast))
@@ -303,7 +474,8 @@ impl Hinter<'_, '_, '_, '_> {
             let (text, cause_at) = match cause {
                 RefusedNarrowing::AssignedElsewhere { at } => (
                     format!(
-                        "`{name}` holds no narrowing here: another function assigns it, and any call may run that function, so a test or an assignment of `{name}` does not hold after it (row `narrowing-across-calls`); {repair}"
+                        "`{name}` holds no narrowing here: another function assigns it, and any call may run that function, so a test or an assignment of `{name}` does not hold after it (row `narrowing-across-calls`); {}",
+                        repair("")
                     ),
                     Some((
                         at,
@@ -312,13 +484,15 @@ impl Hinter<'_, '_, '_, '_> {
                 ),
                 RefusedNarrowing::Ambient => (
                     format!(
-                        "`{name}` holds no narrowing: it is a mutable variable of a declaration, which code the program does not show may assign (row `narrowing-across-calls`); {repair}"
+                        "`{name}` holds no narrowing: it is a mutable variable of a declaration, which code the program does not show may assign (row `narrowing-across-calls`); {}",
+                        repair("")
                     ),
                     None,
                 ),
                 RefusedNarrowing::NamespaceExport => (
                     format!(
-                        "`{name}` holds no narrowing: it is a mutable export of a namespace, which any code that reaches the namespace's object may assign (row `narrowing-across-calls`); {repair}"
+                        "`{name}` holds no narrowing: it is a mutable export of a namespace, which any code that reaches the namespace's object may assign (row `narrowing-across-calls`); {}",
+                        repair("")
                     ),
                     None,
                 ),
@@ -332,7 +506,8 @@ impl Hinter<'_, '_, '_, '_> {
                 {
                     (
                         format!(
-                            "`{name}` holds no narrowing past code that may run a call or write a property where it runs (a block that may have thrown, a `case`'s test, a class's static field or computed name, a conditional or logical expression): a call may write any object it reaches, and a write may reach it through another reference, so a test or an assignment of a property does not hold after it (row `path-narrowing-across-calls`); {repair} before that code, and read the `const`, not `{name}`, after it"
+                            "`{name}` holds no narrowing past code that may run a call or write a property where it runs (a block that may have thrown, a `case`'s test, a class's static field or computed name, a conditional or logical expression): a call may write any object it reaches, and a write may reach it through another reference, so a test or an assignment of a property does not hold after it (row `path-narrowing-across-calls`); {}",
+                            repair("that code")
                         ),
                         Some((
                             at,
@@ -344,15 +519,35 @@ impl Hinter<'_, '_, '_, '_> {
                 }
                 RefusedNarrowing::PathUndone { at, write: false } => (
                     format!(
-                        "`{name}` holds no narrowing past a call: a call may write any object it reaches, so a test or an assignment of a property does not hold after it (row `path-narrowing-across-calls`); {repair} before the call, and read the `const`, not `{name}`, after it"
+                        "`{name}` holds no narrowing past a call: a call may write any object it reaches, so a test or an assignment of a property does not hold after it (row `path-narrowing-across-calls`); {}",
+                        repair("the call")
                     ),
                     Some((at, format!("this call may write `{name}`"))),
                 ),
                 RefusedNarrowing::PathUndone { at, write: true } => (
                     format!(
-                        "`{name}` holds no narrowing past a write of a property it reads through another reference, which may hold the same object (row `path-narrowing-across-calls`); {repair} before the write, and read the `const`, not `{name}`, after it"
+                        "`{name}` holds no narrowing past a write of a property it reads through another reference, which may hold the same object (row `path-narrowing-across-calls`); {}",
+                        repair("the write")
                     ),
                     Some((at, format!("this write may change `{name}`"))),
+                ),
+                RefusedNarrowing::CaseTestWrite { at } => (
+                    format!(
+                        "`{name}` holds no narrowing past a `case`'s test that assigns it: any of the tests may have run, so `{name}` may hold what one assigned (row `case-test-assignment`); assign it before the `switch`, or test `{name}` again after the `case`"
+                    ),
+                    Some((at, format!("this `case`'s test assigns `{name}`"))),
+                ),
+                RefusedNarrowing::CoalescingCondition { at } => (
+                    format!(
+                        "`{name}` holds no narrowing by a condition of `??`: its false branch runs for a left operand of `0`, `\"\"` or `false` too, not only for one that is `null` or `undefined` (row `coalesce-condition-narrowing`); test `{name}` itself"
+                    ),
+                    Some((at, format!("this condition does not narrow `{name}`"))),
+                ),
+                RefusedNarrowing::LaterTurn { at } => (
+                    format!(
+                        "`{name}` holds no narrowing across the turns of the loop: a later turn may give it another type than the first (row `loop-incomplete-narrowing`); test `{name}` right before its use, or read it into a `const` there and narrow that"
+                    ),
+                    Some((at, format!("a later turn of this loop may change `{name}`"))),
                 ),
                 // (An import or a member of a namespace has the name of its
                 // own; the repair is of the declaration's.)
@@ -373,7 +568,8 @@ impl Hinter<'_, '_, '_, '_> {
                 ),
                 RefusedNarrowing::UndoneByCall { call } => (
                     format!(
-                        "`{name}` holds no narrowing past a call that may run this function again, which assigns `{name}` (row `narrowing-across-own-calls`); {repair} before the call, and read the `const`, not `{name}`, after it"
+                        "`{name}` holds no narrowing past a call that may run this function again, which assigns `{name}` (row `narrowing-across-own-calls`); {}",
+                        repair("the call")
                     ),
                     Some((
                         call,

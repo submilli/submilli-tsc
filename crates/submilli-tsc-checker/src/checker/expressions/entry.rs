@@ -37,7 +37,10 @@ impl<'a> Checker<'a> {
         let dependency = self.unfinished_dependency();
         self.end_flow_question(before);
         // If control flow analysis was required to determine the type, it is worth caching.
-        if self.flow_invocation_count != start_invocation_count {
+        // SUBMILLI INTERVENTION (O-128): a type that a walk past the
+        // allowance of the walks for notes may have ended is not kept
+        // (`note_work_spent`); Go: checker/checker.go:getTypeOfExpression
+        if self.flow_invocation_count != start_invocation_count && !self.note_work_spent() {
             // PORT: Go lazily makes the nil map; the Rust map always exists.
             self.flow_type_cache.insert(node, (t, dependency));
         }

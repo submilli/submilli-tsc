@@ -188,14 +188,14 @@ pub struct FlowDependency {
 /// starts from where the analyses below are the same ones, whose unions
 /// have only grown since (`FinishedLoops::unfinished`); Go:
 /// checker/flow.go:getTypeAtFlowLoopLabel
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct UnfinishedLoop {
     flow_type: TypeId,
     floor: usize,
     top: usize,
     prefix: Option<NonZeroU64>,
     lineage: NonZeroU64,
-    ends: LoopEnds,
+    ends: WalkEnds,
 }
 
 /// SUBMILLI INTERVENTION (O-130): what a number of the flow walk's frames
@@ -258,6 +258,9 @@ pub(crate) struct FinishedLoops {
     /// The lowest and the highest frames of the flow loop stack whose
     /// unions so far the work since the last mark read.
     note: FlowNote,
+    /// Whether the walk is the second one of a read, whose loops are typed
+    /// as the pin's analysis types them (`Checker::settle_walk_notes`).
+    as_pin: bool,
     /// How many of the analyses running are charged
     /// (`LoopAnalysis::charged`): the work within them is.
     charged: usize,
@@ -285,6 +288,9 @@ pub(crate) struct FinishedLoops {
     /// what `Counter::FlowLoopWork` has spent (`spend_loop_work`).
     accounts: FxHashMap<Option<Node>, u64>,
     most: u64,
+    /// What is left of the notes' allowance while their walks are made
+    /// (`Checker::start_note_work`).
+    note_work: Option<u64>,
     /// The types of the checker's arena, the symbols it made
     /// (`Checker::symbol_count`), and its mappers, inference contexts and
     /// signatures, when the charged work last counted them
@@ -356,8 +362,9 @@ pub(crate) enum KeptLoop {
 /// `Counter::FlowLoopWork` (an analysis again of a loop the pin would have
 /// cached past `FREE_ANALYSES_AGAIN`, a pass past `FREE_PASSES`), the number of the contents of its
 /// union so far with how many of its types that number counts
-/// ([`Checker::frame_content`]), and the fewest types of its union so far
-/// that a read of its frames in this pass saw; Go:
+/// ([`Checker::frame_content`]), the fewest types of its union so far
+/// that a read of its frames in this pass saw, and, once it makes another
+/// pass, how many types its first found (the pin's only one); Go:
 /// checker/flow.go:getTypeAtFlowLoopLabel
 #[derive(Clone, Copy)]
 pub(crate) struct LoopAnalysis {
@@ -372,9 +379,15 @@ pub(crate) struct LoopAnalysis {
     counted: usize,
     least_read: Option<usize>,
     next: usize,
+    first_pass: Option<usize>,
 }
 
 impl LoopAnalysis {
+    /// The key of its loop.
+    pub(super) const fn key(&self) -> FlowLoopKey {
+        self.key
+    }
+
     /// The number of the pass, which its frames carry.
     pub(crate) const fn number(&self) -> NonZeroU64 {
         self.number
@@ -484,6 +497,10 @@ const UNITS_PER_CANDIDATE: u64 = 2;
 /// member of it with one of the assigned type's) costs (D-978).
 const UNITS_PER_PAIR: u64 = 2;
 
+/// The units the walks for a program's notes take at most
+/// (`Checker::start_note_work`): about a second's.
+const NOTE_WORK: u64 = 1 << 24;
+
 /// The members of the declared type that weigh one more unit in a step:
 /// a step's narrowing and assignment test each member (D-976).
 const MEMBERS_PER_UNIT: usize = 16;
@@ -586,10 +603,12 @@ impl<'a> Checker<'a> {
     /// SUBMILLI INTERVENTION (O-130): whether the notes hold answers to
     /// the analyses they read: in `submilli` mode, until a limit latches
     /// or the pin's walk disables the flow analysis of the function
-    /// (TS2563), where the program has its error; Go:
+    /// (TS2563), where the program has its error; not in a walk that types
+    /// a read as the pin does (`FinishedLoops::as_pin`); Go:
     /// checker/flow.go:getTypeAtFlowNode
     fn holds_to_analyses(&self) -> bool {
         self.compiler_options.submilli_scope().is_some()
+            && !self.finished_loops.as_pin
             && !self.flow_analysis_disabled
             && self.ast.budget().failure().is_none()
     }
@@ -989,6 +1008,10 @@ impl<'a> Checker<'a> {
     /// walk's reference; the walk goes on as the pin's, and the notes hold
     /// nothing back (`holds_to_analyses`).
     fn spend_loop_work(&mut self, units: u64) {
+        if let Some(left) = self.finished_loops.note_work {
+            self.finished_loops.note_work = Some(left.saturating_sub(units));
+            return;
+        }
         let container = self.walk_container();
         let account = self.finished_loops.accounts.entry(container).or_insert(0);
         *account = account.saturating_add(units);
@@ -1147,6 +1170,41 @@ impl<'a> Checker<'a> {
             .map_or(0, |made| made.types.len())
     }
 
+    /// SUBMILLI INTERVENTION (O-130): whether the walks from here type
+    /// their loops as the pin's analysis does (`FinishedLoops::as_pin`);
+    /// gives what it was; Go: checker/flow.go:getTypeAtFlowLoopLabel
+    pub(crate) fn walk_as_the_pin(&mut self, as_pin: bool) -> bool {
+        std::mem::replace(&mut self.finished_loops.as_pin, as_pin)
+    }
+
+    /// Whether the walk is within a charged analysis
+    /// (`Counter::FlowLoopWork`).
+    pub(super) fn within_charged_analysis(&self) -> bool {
+        self.finished_loops.charged > 0
+    }
+
+    /// The walks from here are for notes (`Checker::settle_walk_notes`):
+    /// all their work, priced as a charged analysis's, is taken from an
+    /// allowance of their own (`NOTE_WORK`), which no limit of the program
+    /// counts.
+    pub(super) fn start_note_work(&mut self) {
+        self.start_charged();
+        self.finished_loops.note_work = Some(NOTE_WORK);
+    }
+
+    /// The walks for notes have ended.
+    pub(super) fn end_note_work(&mut self) {
+        self.finished_loops.note_work = None;
+        self.finished_loops.charged = self.finished_loops.charged.saturating_sub(1);
+    }
+
+    /// Whether the walks for notes have spent their allowance: each ends
+    /// where it is, with no type, and no read has a note from there.
+    #[inline]
+    pub(crate) fn note_work_spent(&self) -> bool {
+        self.finished_loops.note_work == Some(0)
+    }
+
     /// The first charged analysis starts: what the checker makes from here
     /// (`charge_new_types`) is its work.
     fn start_charged(&mut self) {
@@ -1179,7 +1237,7 @@ impl<'a> Checker<'a> {
         if !self.holds_to_analyses() {
             return KeptLoop::Nothing;
         }
-        let Some(&kept) = self.finished_loops.unfinished.get(&key) else {
+        let Some(kept) = self.finished_loops.unfinished.get(&key).cloned() else {
             return KeptLoop::Nothing;
         };
         let Some(below_index) = kept.top.checked_sub(1) else {
@@ -1206,12 +1264,7 @@ impl<'a> Checker<'a> {
         for index in floor..=below_index {
             self.mark_read(index);
         }
-        if let Some(call) = ends.call {
-            f.call_ended.get_or_insert(call);
-        }
-        if let Some(path) = ends.path {
-            f.path_ended.get_or_insert(path);
-        }
+        f.ends.join(&ends);
         if self.finished_loops.withheld_loops.contains_key(&key) {
             self.finished_loops.withheld_types =
                 self.finished_loops.withheld_types.saturating_add(1);
@@ -1253,6 +1306,7 @@ impl<'a> Checker<'a> {
             counted: 0,
             least_read: None,
             next: 0,
+            first_pass: None,
         }
     }
 
@@ -1345,6 +1399,7 @@ impl<'a> Checker<'a> {
             return false;
         }
         analysis.passes = analysis.passes.saturating_add(1);
+        analysis.first_pass.get_or_insert(types.len());
         analysis.number = self.finished_loops.numbers.next();
         analysis.least_read = None;
         if analysis.passes > FREE_PASSES && !analysis.charged {
@@ -1352,6 +1407,19 @@ impl<'a> Checker<'a> {
             self.start_charged();
         }
         true
+    }
+
+    /// SUBMILLI INTERVENTION (O-130): whether the pin may keep another type
+    /// for the loop of `analysis`, which found the union of `types`: an
+    /// analysis left one incomplete where the pin caches it, or the first
+    /// pass, the pin's only one, found fewer types; Go:
+    /// checker/flow.go:getTypeAtFlowLoopLabel
+    pub(crate) fn outgrows_the_pin(&self, analysis: &LoopAnalysis, types: &[TypeId]) -> bool {
+        analysis.first_pass.is_some_and(|first| first < types.len())
+            || self
+                .finished_loops
+                .withheld_loops
+                .contains_key(&analysis.key)
     }
 
     /// SUBMILLI INTERVENTION (O-130): the analysis of a loop ended with
@@ -1463,10 +1531,7 @@ impl<'a> Checker<'a> {
                     top: own,
                     prefix,
                     lineage,
-                    ends: LoopEnds {
-                        call: f.call_ended,
-                        path: f.path_ended,
-                    },
+                    ends: f.ends.clone(),
                 };
                 self.finished_loops.unfinished.insert(key, kept);
             }

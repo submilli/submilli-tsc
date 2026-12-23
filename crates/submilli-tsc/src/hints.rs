@@ -310,7 +310,10 @@ pub(crate) fn attach(
     projected: &mut [Diagnostic],
 ) -> Result<(), CompilerFailure> {
     let ast = program.ast();
-    // The reads whose narrowing a row refused (`narrowing`).
+    // The reads whose narrowing a row refused (`narrowing`), of the files a
+    // diagnostic is in.
+    let files_reported = reported.iter().map(|diagnostic| diagnostic.file).collect();
+    pool.checker().settle_walk_notes(&files_reported);
     narrowing::note_pattern_reads(ast, pool.checker());
     let refused = narrowing::Refused::new(ast, pool.checker());
     // The diagnostics of each file to hint, by index.
