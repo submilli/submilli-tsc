@@ -161,7 +161,7 @@ impl Hinter<'_, '_, '_, '_> {
             .as_ref()
             .filter(|_| self.is_module_namespace(receiver))
             .and_then(|near| members.iter().find(|member| member.name == *near))
-            .map(|member| member.symbol);
+            .map(|member| (member.name.clone(), member.symbol));
         if let Some(name) = near {
             let name = if private { name } else { shown_name(&name) };
             helps.push(Help::DidYouMean { name });
@@ -278,8 +278,8 @@ impl Hinter<'_, '_, '_, '_> {
             )
             .collect();
         helps.extend(candidates(CandidateKind::Members, items, total));
-        if let Some(symbol) = module_export
-            && let Some(help) = self.export_declaration(symbol)?
+        if let Some((name, symbol)) = module_export
+            && let Some(help) = self.export_declaration(&name, symbol)?
         {
             helps.push(help);
         }

@@ -131,7 +131,18 @@ impl Hinter<'_, '_, '_, '_> {
             .map(str::to_string);
         let pins = matches!(diagnostic.code, 2724 | 2460)
             .then(|| diagnostic.message_args.get(2).cloned())
-            .flatten();
+            .flatten()
+            .map(|name| {
+                // (The pin writes a name that is no identifier quoted.)
+                if !name.starts_with('"') {
+                    return name;
+                }
+                self.work.spend(count(exports.len()));
+                exports
+                    .iter()
+                    .find(|(export, _)| shown_name(export) == name)
+                    .map_or(name, |(export, _)| export.clone())
+            });
         let near = match equivalent.or(pins) {
             Some(name) => Some(name),
             // The name is the module's (TS2459): the repair is its export.
@@ -193,16 +204,15 @@ impl Hinter<'_, '_, '_, '_> {
         let ranked = super::rank::ranked(&missing, exports, |(name, _)| name, &mut self.work);
         let closest = near
             .as_deref()
-            .and_then(|near| ranked.iter().find(|(name, _)| name == near))
-            .map(|(_, symbol)| *symbol);
+            .and_then(|near| ranked.iter().find(|(name, _)| name == near));
         let items: Vec<String> = ranked
             .iter()
             .take(CANDIDATES)
             .map(|(name, _)| shown_name(name))
             .collect();
         helps.extend(candidates(CandidateKind::Exports, items, total));
-        if let Some(symbol) = closest
-            && let Some(help) = self.export_declaration(symbol)?
+        if let Some((name, symbol)) = closest
+            && let Some(help) = self.export_declaration(name, *symbol)?
         {
             helps.push(help);
         }
@@ -616,13 +626,16 @@ impl Hinter<'_, '_, '_, '_> {
         })
     }
 
-    /// The declaration of the export `symbol` as a program would write
+    /// The declaration of the export `symbol`, exported as `exported` (the
+    /// name shown where the scope declares it by one of its own, as an
+    /// export under no identifier is), as a program would write
     /// it: a function's signatures (`function readText(path: string):
     /// string;`), a variable with its type, an enum's members, a class's,
     /// an interface's or an alias's lifted declaration (`lift`); with its
     /// span where it is the caller's.
     pub(super) fn export_declaration(
         &mut self,
+        exported: &str,
         symbol: SymbolId,
     ) -> Result<Option<Help>, CompilerFailure> {
         let ast = self.ast;
@@ -641,7 +654,10 @@ impl Hinter<'_, '_, '_, '_> {
         }
         let data = self.checker.sym(symbol);
         let flags = data.flags;
-        let name = text_of(ast.names.text(&data.name));
+        let mut name = text_of(ast.names.text(&data.name));
+        if name.starts_with(RESERVED_PREFIX) {
+            name = exported.to_string();
+        }
         let declaration = data
             .value_declaration
             .is_nil()
@@ -678,7 +694,11 @@ impl Hinter<'_, '_, '_, '_> {
                 .collect();
             let total = self.checker.symbols.len(exports);
             let more = if total > members.len() { ", …" } else { "" };
-            format!("enum {name} {{ {}{more} }}", members.join(", "))
+            format!(
+                "enum {} {{ {}{more} }}",
+                shown_name(&name),
+                members.join(", ")
+            )
         } else if flags
             .intersects(SymbolFlags::CLASS | SymbolFlags::INTERFACE | SymbolFlags::TYPE_ALIAS)
         {

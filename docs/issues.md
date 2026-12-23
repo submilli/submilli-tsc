@@ -10860,9 +10860,13 @@ said:
   (`a_module_whose_path_holds_the_names_separator_is_a_planned_refusal`).
 - Since `e319ffe7` (INT-150's re-pin, D-996; SUB-2639) `mangle` escapes `#` and
   `%` within each segment of a name (`mod:<package>#a%23C%23static#s`), so
-  the two declarations have two names. INT-137 (`Ready`) lifts the
-  refusal; upstream's own fixture `packages/mangle_hash_segments` is the
-  case.
+  the two declarations have two names.
+- **Closed by INT-137 (2026-12-23, D-998):** such a module lowers
+  (`tests/lowering_packages.rs`
+  `a_module_whose_path_holds_the_names_separator_has_names_of_its_own`;
+  parity `packages/modules/hash_module_paths`, `hash_test_imports`, and
+  upstream's own fixture `packages/upstream/mangle_hash_segments`). The test
+  named above is replaced by it.
 
 ## I-620 — A star chain of interfaces makes `internal_modules` grow faster than the package
 
@@ -11576,7 +11580,12 @@ said:
   `tests/lowering_modules.rs`
   (`a_class_exported_under_several_names_has_each_entry_once`).
 - Since `e319ffe7` (INT-150's re-pin, D-996; SUB-2639) `mangle` escapes the
-  name (`<package>#C%23static%23m`): INT-137 (`Ready`) lifts the refusal.
+  name (`<package>#C%23static%23m`).
+- **Closed by INT-137 (2026-12-23, D-998):** such a name lowers, of a script
+  and of a package's root module (`tests/lowering_package_modules.rs`
+  `an_export_name_that_holds_the_separator_is_one_segment_of_its_mangled_name`,
+  which replaces the first test above; parity
+  `packages/modules/hash_export_names`, `names_of_any_text` and script 1065).
 
 ## I-651 — Upstream note: the type-limit preflight does not measure index keys
 
@@ -16177,3 +16186,168 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (I-352), nor a redeclared field read early (I-354).
 - Nothing is wrong today: both run as JavaScript. Owner: INT-138 (a
   dependency's statics on a consumer's class, the same slots).
+
+## I-870 — A class a package exports under two names was two types to a consumer
+
+- Program (found by INT-137's probes, 2026-12-23): a package of `export
+  class C { private secret: number = 1; read(): number { return
+  this.secret; } } export { C as D };` and the script `import { C, D } from
+  "@t/lib"; const c: C = new D();`. The same with an enum (`export { Level
+  as Rank }`, `const l: Level = Rank.Low`).
+- TypeScript: accepted: one class, one enum.
+- Ours, before: TS2322 "Type 'D' is not assignable to type 'C'.": the
+  rendered module declared the class once per key of the declaration.
+- An enum re-exported by another package under another name alone (`export
+  { Level as Rank } from "@t/lib"`, `const l: Level = Rank.Low`) was another
+  enum too: TypeScript relates the declarations of an enum by its name.
+- **Closed by INT-137 (D-998 (4)):** the module declares it once, by its own
+  name, and exports it under each key. Tests:
+  `tests/lowering_package_modules.rs`
+  (`a_class_and_an_enum_exported_under_several_names_are_one_type_to_a_consumer`,
+  `an_enum_re_exported_beside_other_names_is_the_enum_it_was`,
+  `a_message_names_a_class_and_an_enum_by_their_own_names`),
+  `global_scope::round_trip_tests` (`a_class_of_several_keys_is_declared_once`,
+  `a_class_exported_under_other_names_is_declared_under_its_own`);
+  parity `packages/modules/classes_under_several_names`,
+  `classes_under_other_names`, `type_only_class_of_a_taken_name`.
+
+## I-871 — A member of an own module's namespace import read by a key is refused
+
+- Program (found by INT-137's probes, 2026-12-23; at the base too): a
+  package's module `m` exporting `function gen<T>(x: T): T` and the root's
+  `import * as m from "./m"; export function g(): number { return
+  m["gen"](4); }`. A name that is no identifier (`export { q as "q#r" }`,
+  `m["q#r"]()`) has no other form through the namespace.
+- TypeScript: accepted; JavaScript gives `4`.
+- Ours: STC0025 "the namespace `m` read as a value" or "a call of a callee
+  that is not a name": `Lowerer::is_own_namespace_name` takes a property
+  access alone, and its readers (a read, a call, a write, a class's, an
+  enum's) each read the access's name. Another package's namespace import
+  takes the key of a function and of a variable (`names_member_by_key`), not
+  of a class or an enum (INT-137's behavior review, round 2; at the base
+  too): `import * as lib from "@t/lib"`, `new lib["D"]()`, `lib["D"].s` and
+  `lib["E"].A` are STC0025 "a `new` of a value of type `typeof D`", "the
+  class `lib["D"]` read as a value" and "a `PropertyAccessExpression`",
+  where JavaScript runs each. An import by name (`import { "q#r" as q } from
+  "./m"`) lowers.
+- Owner: INT-098 (the audit of every refusal).
+
+## I-872 — An enum the scope hides is another enum than its re-export
+
+- Programs (found by INT-137's review, round 1, and its fixes, 2026-12-23;
+  the first at the base too):
+  1. `@t/lib` of `export enum Level { Low = 1 }`, `@t/mid` of `export {
+     Level } from "@t/lib"`, `@t/top` of `import { Level } from "@t/lib";
+     export function take(l: Level): number { return l; }`, and a script that
+     depends on `@t/mid` and `@t/top` alone (`@t/lib` is transitive):
+     `take(Level.Low)`.
+  2. `@t/mid` of `export { Level as "a#b" } from "@t/lib"`, and a script of
+     both: `import { "a#b" as M } from "@t/mid"; const a: Level = M.Low;`
+     (refused at the base, for the `#`).
+- TypeScript: accepts both: one enum.
+- Ours: TS2345 "Argument of type 'Level.Low' is not assignable to parameter
+  of type '__submilli_hidden_2_Level'." and TS2322 "Type
+  '__submilli_hidden_2_a_b' is not assignable to type 'Level'.": a type-only
+  package's enum, and one a package exports under no identifier alone, are
+  declared in the internal file by a reserved name, and TypeScript relates
+  two declarations of an enum only by one name (`isEnumTypeRelatedTo`).
+- A re-export as a type alone (`export type { Level as Rank } from
+  "@t/lib"`), and one beside another `Level` of the re-exporter's, were the
+  same defect (behavior review, round 2).
+- **Closed by INT-137 (D-998 (4)):** (but a `switch` across the two
+  declarations, I-876) an enum is declared by its own name
+  wherever the scope puts it: a hidden one, and one a module exports beside
+  something else of its name, in a namespace of a reserved name
+  (`render.rs` `hide`, `own_names`). Tests: `tests/lowering_package_modules.rs`
+  (`an_enum_the_scope_hides_is_the_enum_another_package_re_exports`,
+  `an_enum_whose_name_the_module_takes_is_the_enum_another_package_re_exports`).
+
+## I-873 — Upstream note: an export name can be one of the contract's own export names
+
+- Program (INT-137's behavior reviews, 2026-12-23): the package `@t/fin` of
+  `function f(): string { return "f"; } export function finalizer(key:
+  string, value: number): void {} export function one(): number { return 1; }
+  export { f as "finalizer:argument" };`, and a script giving
+  `${f()}${one()}`. A `@functions/` package's `export { f as
+  "function:invoke" }` and `"function:argument:0"` are the same (no script
+  links such a package).
+- JavaScript: `f1`; TypeScript accepts it.
+- The back end (at `e319ffe7`, and before): the package's module does not
+  load, "duplicate export name `@t/fin#finalizer:argument` already defined":
+  `mangle::finalizer_argument`, `function_invoke` and `function_argument`
+  name their exports by one segment a string export name can be, "out of
+  reach of every import" of an identifier alone.
+- Proposed fix (a runtime change): a segment of its own for these names
+  (`<package>#finalizer#argument`), which no one export name gives.
+- Upstream issue: SUB-2677 (the Submilli team's `interpreter` project),
+  which upstream had already, of the names and of its own cases. Records:
+  row `synthetic-export-names` (§12); parity
+  `packages/modules/reserved_export_names`, in the ledger.
+
+## I-874 — A test's import of a module its package's root does not reach reads unset values
+
+- Program (found by INT-137's behavior review, round 1, 2026-12-23; at the
+  base too, with no `#` in it): the package `@t/geo` of a root `lib.ts`
+  (`export function x(): number { return 1; }`) that imports nothing, and a
+  module `src/m.ts` of `export class C { static s: number = 1; } export let
+  q: number = 7;`; its test `import { C, q } from "../src/src/m"; function
+  main(): string { return [C.s, q].join(" "); }`.
+- JavaScript: `1 7`: the test's import evaluates the module.
+- Ours: `0 0`: the tree keeps an unreached module's statements in a block
+  that never runs (D-716 (2), which left a test's import to INT-128, and that
+  part went to INT-134, D-754 (2)), and the test's import loads the package
+  alone.
+- Owner: INT-151.
+
+## I-875 — A class of a long name exported under many names writes the name at each
+
+- Program (INT-137's rust review, round 1, 2026-12-23, restated for its fix):
+  a package of `class <A×20000> {} export { <A×20000> as k0, …, <A×20000> as
+  k999 };`.
+- Ours: a consumer's scope writes `export { <A×20000> as k<n> };` for each
+  name, so the declarations pass `MAX_RENDERED_BYTES` (16 MiB) and the check
+  is a `Limit`; before INT-137 each name declared a class of its own (two
+  types, I-870) and the program was accepted. The memory is bounded by the
+  limit (the name is held once), and a key's own length is written once.
+- Owner: HRD-002 (D-204, D-984).
+
+## I-876 — A `switch` over an enum through a re-export of it is not exhaustive
+
+- Program (INT-137's behavior fix check, 2026-12-24; at the base too): the
+  package `@t/lib` of `export enum Level { Low = 1, High = 2 } export function
+  low(): Level { return Level.Low; }`, `@t/mid` of `export { Level } from
+  "@t/lib";`, and the script `import { type Level as Lib, low } from
+  "@t/lib"; import { Level } from "@t/mid"; function f(l: Lib): string {
+  switch (l) { case Level.Low: return "low"; case Level.High: return "high";
+  } } console.log(f(low()));`.
+- JavaScript: `low`; TypeScript accepts it: one enum.
+- Ours: TS2366, "Function lacks ending return statement and return type does
+  not include 'undefined'.": each package's module declares the enum, and
+  the two declarations are related by name (assignment, comparison), but are
+  two types to the narrowing of a `switch`.
+- Fix: one declaration of an enum in the scope, which a package that
+  re-exports it exports (`render.rs`), as an import and re-export of the
+  first package's.
+- Owner: INT-152.
+
+## I-877 — A hidden generic class that applies an exported one to itself is refused
+
+- Program (INT-137's rust fix check, 2026-12-24): the package `@a/p` of the
+  module `i`, `export class Item<T> { id: T; constructor(v: T) { this.id = v;
+  } }`, `n`, `import { Item } from "./i"; export class N<T> { value: T;
+  constructor(v: T) { this.value = v; } next: Item<N<T>> | null = null; }`,
+  and a root of `export { N as "a#b" } from "./n"; export { Item } from
+  "./i";`; the script `import { "a#b" as N } from "@a/p"; const t: N<number> =
+  new N<number>(1); console.log(t.value);`.
+- JavaScript: `1`; TypeScript accepts it.
+- Ours: STC0025, "the type `__submilli_hidden_2_a_b<number>`". The same at
+  the base for `N as "a-b"` and `export type { N as ab }` (there `"a#b"` was
+  refused by its name). Exported as `ab` it lowers.
+- Cause: a class the scope hides is declared in a global file, which can
+  import nothing, so it names a module's export as
+  `import("@a/p").Item<…>`, whose arguments TypeScript resolves at once
+  (`render.rs` `Form::ImportType`). Within a module INT-137 writes such a
+  reference by an import, which defers them.
+- Fix: declare such a class in its module (as `own_names` does one with a
+  plain key), or give the hidden file a deferred form of the reference.
+- Owner: INT-152.

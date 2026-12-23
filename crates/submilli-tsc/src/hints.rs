@@ -319,7 +319,9 @@ pub(crate) fn attach(
     // The diagnostics of each file to hint, by index.
     let mut by_file: BTreeMap<Node, Vec<usize>> = BTreeMap::new();
     for (index, diagnostic) in reported.iter().enumerate() {
-        let renders = projected.get(index).is_some_and(names_rendered);
+        let renders = projected
+            .get(index)
+            .is_some_and(|diagnostic| names_rendered(diagnostic, &[]));
         if (Family::of(diagnostic.code).is_some() || renders || refused.holds(diagnostic.file))
             && files.is_source(diagnostic.file)
         {
@@ -429,11 +431,11 @@ pub(crate) fn attach(
                 helps.extend(hinter.refused_narrowings(&refused, node, &mut related)?);
             }
             if let Some(target) = projected.get(index)
-                && names_rendered(target)
+                && names_rendered(target, &helps)
             {
-                let texts = std::iter::once(target.message.as_str())
-                    .chain(target.chain.iter().map(|chained| chained.message.as_str()));
-                helps.extend(hinter.rendered_names(texts));
+                let texts = shown_texts(target, &helps);
+                let notes = hinter.rendered_names(texts);
+                helps.extend(notes);
             }
             // A diagnostic whose hints the budget cut off gets none.
             if hinter.work.spent() {
@@ -448,15 +450,28 @@ pub(crate) fn attach(
     Ok(())
 }
 
-/// Whether the message or the chain of `diagnostic` names a name the
-/// renderer makes (`rendered`).
-fn names_rendered(diagnostic: &Diagnostic) -> bool {
-    let names = |text: &str| text.contains(RESERVED_PREFIX) || text.contains(LIBRARY_DIRECTORY);
-    names(&diagnostic.message)
-        || diagnostic
-            .chain
-            .iter()
-            .any(|chained| names(&chained.message))
+/// The texts of `diagnostic` that may name a declaration by a name the
+/// renderer makes: its message, its chain, and the declarations its `helps`
+/// show.
+fn shown_texts<'t>(diagnostic: &'t Diagnostic, helps: &'t [Help]) -> impl Iterator<Item = &'t str> {
+    std::iter::once(diagnostic.message.as_str())
+        .chain(
+            diagnostic
+                .chain
+                .iter()
+                .map(|chained| chained.message.as_str()),
+        )
+        .chain(helps.iter().filter_map(|help| match help {
+            Help::Declaration { text, .. } => Some(text.as_str()),
+            _ => None,
+        }))
+}
+
+/// Whether one of the [`shown_texts`] names a name the renderer makes
+/// (`rendered`).
+fn names_rendered(diagnostic: &Diagnostic, helps: &[Help]) -> bool {
+    shown_texts(diagnostic, helps)
+        .any(|text| text.contains(RESERVED_PREFIX) || text.contains(LIBRARY_DIRECTORY))
 }
 
 /// Whether `node` is an element access whose key is no literal (`o[k]`),

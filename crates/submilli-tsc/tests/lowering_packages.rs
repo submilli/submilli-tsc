@@ -693,23 +693,39 @@ fn re_exports_a_package_cannot_express_yet_are_planned_refusals() {
 }
 
 #[test]
-fn a_module_whose_path_holds_the_names_separator_is_a_planned_refusal() {
-    // `a`'s `C.s` and `a#C#static`'s `s` would both be
-    // `mod:@acme/p#a#C#static#s`.
-    let modules = [
+fn a_module_whose_path_holds_the_names_separator_has_names_of_its_own() {
+    // `a`'s `C.s`, and the `s` of `a#C#static` and of `a%23C%23static`.
+    let checked = lowered(&[
         (
             "lib",
-            "import { C } from \"./a\";\nimport { s } from \"./a#C#static\";\nexport function g(): number { return C.s + s; }\n",
+            "import { C } from \"./a\";\nimport { s } from \"./a#C#static\";\nimport { s as t } from \"./a%23C%23static\";\nexport function g(): number { return C.s + s + t; }\n",
         ),
         ("a", "export class C {\n  static s: number = 1;\n}\n"),
         ("a#C#static", "export let s: number = 2;\n"),
-    ];
+        ("a%23C%23static", "export let s: number = 3;\n"),
+    ]);
+    let globals: Vec<&str> = checked
+        .typed_ast
+        .globals
+        .iter()
+        .map(|global| global.mangled_name.as_str())
+        .collect();
     assert_eq!(
-        messages_of("@acme/p", &modules),
-        [not_lowered(
-            "the module `a#C#static`, whose path holds `#`,"
-        )]
+        globals,
+        [
+            "mod:@acme/p#a#C#static#s",
+            "mod:@acme/p#a%23C%23static#s",
+            "mod:@acme/p#a%2523C%2523static#s",
+        ]
     );
+    // Each module's surface is under its path as written.
+    let modules: Vec<&str> = checked
+        .typed_ast
+        .internal_modules
+        .keys()
+        .map(ModulePath::as_str)
+        .collect();
+    assert_eq!(modules, ["a", "a#C#static", "a%23C%23static"]);
 }
 
 #[test]

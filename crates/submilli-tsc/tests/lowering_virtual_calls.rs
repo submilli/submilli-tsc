@@ -228,10 +228,10 @@ fn a_function_read_as_a_value_is_one_adapter_of_the_package() {
         .filter(|function| function.name.name == "@mcp/issues.create")
         .collect();
     assert_eq!(adapters.len(), 1);
-    assert!(
-        adapters[0].mangled_name.as_str().contains("tool:value:"),
-        "{}",
-        adapters[0].mangled_name.as_str()
+    // Past a segment of its own, which no exported name is.
+    assert_eq!(
+        adapters[0].mangled_name.as_str(),
+        "main#tool:value:#@mcp/issues%23create"
     );
     assert_eq!(adapters[0].params.len(), 1);
     // Its body is the one virtual call; the reads are references to it.

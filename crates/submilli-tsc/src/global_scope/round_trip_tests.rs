@@ -4770,27 +4770,303 @@ fn a_chain_implementing_abstract_members_one_by_one_is_decided_in_linear_memory(
 }
 
 #[test]
-fn a_circle_of_parents_and_a_twin_declaration_are_decided() {
+fn a_circle_of_parents_is_decided() {
     // A circle of parents (`X` and `Y`, TypeScript's TS2506) is entered at
     // `X`, where a walk up from `E` first meets itself: `E` below `X`
-    // leaves `X`'s abstract `m` open; `Y` implements it. Two declarations
-    // of one mangled name under two keys are each decided at their parent:
-    // `T` implements `P`'s `m`, its twin does not.
+    // leaves `X`'s abstract `m` open; `Y` implements it.
     let package = chain_package(vec![
         ("E".to_string(), Some("X"), Vec::new()),
         ("X".to_string(), Some("Y"), vec![("m".to_string(), true)]),
         ("Y".to_string(), Some("X"), vec![("m".to_string(), false)]),
-        ("P".to_string(), None, vec![("m".to_string(), true)]),
-        ("T".to_string(), Some("P"), vec![("m".to_string(), false)]),
-        ("T_twin".to_string(), Some("P"), Vec::new()),
     ]);
     let text = rendered_with(&package);
     for expected in [
         "export abstract class E extends ",
         "export class Y extends ",
-        "export class T extends ",
-        "export abstract class T_twin extends ",
     ] {
         assert!(text.contains(expected), "no `{expected}` in\n{text}");
+    }
+}
+
+/// The text of the module `@acme/chain` of `package`, exported to a
+/// program directly or, not `direct`, for its types only.
+fn chain_module(package: &PackageDeclaration, direct: bool) -> String {
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    let transitive: Vec<&PackageDeclaration> = if direct {
+        packages.push(package);
+        Vec::new()
+    } else {
+        vec![package]
+    };
+    let scope = GlobalScope::new(&packages, &transitive).unwrap();
+    let marker = "declare module \"@acme/chain\" {";
+    let file = scope
+        .files()
+        .iter()
+        .find(|file| file.text.contains(marker))
+        .unwrap();
+    file.text.clone()
+}
+
+#[test]
+fn a_class_of_several_keys_is_declared_once() {
+    // `export { C, C as C_twin, C as "c.d" }`: one class, whose private
+    // members make two declarations two types (INT-137).
+    let mut package = chain_package(vec![
+        ("C".to_string(), None, Vec::new()),
+        ("C_twin".to_string(), None, Vec::new()),
+        ("a b".to_string(), None, Vec::new()),
+        ("a b_twin".to_string(), None, Vec::new()),
+    ]);
+    for key in ["c.d", "c#d"] {
+        let class = package.types["C"].clone();
+        package.types.insert(key.to_string(), class);
+    }
+    let direct = chain_module(&package, true);
+    for expected in [
+        "export class C {",
+        "export { C as C_twin };",
+        "export { C as \"c.d\" };",
+        "export { C as \"c#d\" };",
+        " as \"a b\" };",
+        " as \"a b_twin\" };",
+    ] {
+        assert!(direct.contains(expected), "no `{expected}` in\n{direct}");
+    }
+    assert_eq!(direct.matches("class ").count(), 1, "{direct}");
+    // The two keys that are no identifiers import one hidden class.
+    let hidden = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("import "))
+            .filter_map(|import| Some(import.split_once(" = ")?.1.to_string()))
+            .collect()
+    };
+    let imported = hidden(&direct);
+    assert_eq!(imported.len(), 2, "{direct}");
+    assert_eq!(imported[0], imported[1]);
+    // A package of types only: every key is of a hidden class, one each.
+    let imported = hidden(&chain_module(&package, false));
+    assert_eq!(imported.len(), 6);
+    assert_eq!(
+        imported
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn a_key_that_mirrors_a_namespace_s_type_is_no_export_and_any_other_is() {
+    // `NamespaceSymbol`: a namespace's types are mirrored into `types`
+    // under the namespace's name, a `.` (or the prelude's `#`) and theirs.
+    use submilli_front_end::{FileId, NamespaceSymbol, Span};
+    let mut package = chain_package(vec![
+        ("C".to_string(), None, Vec::new()),
+        ("D".to_string(), None, Vec::new()),
+    ]);
+    let (class, other) = (package.types["C"].clone(), package.types["D"].clone());
+    let namespace = |name: &str, types: &[&str], namespaces| NamespaceSymbol {
+        name: name.to_string(),
+        mangled_prefix: submilli_front_end::mangle::package_symbol("@acme/chain", name),
+        declaration_span: Span::at(FileId(0)),
+        values: BTreeMap::new(),
+        types: types
+            .iter()
+            .map(|key| ((*key).to_string(), class.clone()))
+            .collect(),
+        namespaces,
+        doc: None,
+    };
+    let inner = BTreeMap::from([("In".to_string(), namespace("In", &["B"], BTreeMap::new()))]);
+    package
+        .namespaces
+        .insert("Ns".to_string(), namespace("Ns", &["A"], inner));
+    for key in ["Ns.A", "Ns#A", "Ns.In.B"] {
+        package.types.insert(key.to_string(), class.clone());
+    }
+    for key in ["Ns.B", "Ns.In", "Ns.In.A", "Other.A", "In.B", "."] {
+        package.types.insert(key.to_string(), other.clone());
+    }
+    let text = chain_module(&package, true);
+    let exported: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("export { D as "))
+        .filter_map(|rest| rest.strip_suffix(" };"))
+        .collect();
+    assert_eq!(
+        exported,
+        [
+            "\".\"",
+            "\"In.B\"",
+            "\"Ns.B\"",
+            "\"Ns.In\"",
+            "\"Ns.In.A\"",
+            "\"Other.A\""
+        ]
+    );
+    assert!(!text.contains("export { C as "), "{text}");
+}
+
+#[test]
+fn a_class_of_many_keys_is_exported_in_linear_time() {
+    // One class of 40,000 keys, half of them identifiers, and a key of
+    // 200,000 dots: the class's declaration is found by its mangled name,
+    // and a key is walked no further than its first name of no namespace.
+    let mut package = chain_package(vec![("C".to_string(), None, Vec::new())]);
+    let class = package.types["C"].clone();
+    for index in 0..20_000 {
+        package.types.insert(format!("C{index}"), class.clone());
+        package.types.insert(format!("C.{index}"), class.clone());
+    }
+    package.types.insert(".".repeat(200_000), class);
+    let started = std::time::Instant::now();
+    let text = chain_module(&package, true);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(text.matches("class ").count(), 1);
+    assert_eq!(text.matches("export { C as ").count(), 40_001);
+    // A key as long as a program is written once, before the others or not.
+    let long = "A".repeat(200_000);
+    let mut keys: Vec<String> = (0..2_000).map(|index| format!("k{index}")).collect();
+    keys.push(long.clone());
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let text = chain_module(&class_under(&keys), true);
+    assert_eq!(text.matches(&long).count(), 1);
+}
+
+/// The declaration of a class `C`, exported under each of `keys`.
+fn class_under(keys: &[&str]) -> PackageDeclaration {
+    let mut package = chain_package(vec![("C".to_string(), None, Vec::new())]);
+    let class = package.types.remove("C").unwrap();
+    for key in keys {
+        package.types.insert((*key).to_string(), class.clone());
+    }
+    package
+}
+
+/// `package` with a value `const <key>: number`.
+fn with_value(mut package: PackageDeclaration, key: &str) -> PackageDeclaration {
+    use submilli_front_end::{FileId, Span};
+    let value = submilli_front_end::ValueSymbol {
+        name: key.to_string(),
+        mangled_name: submilli_front_end::mangle::package_symbol("@acme/chain", key),
+        declaration_span: Span::at(FileId(0)),
+        kind: ValueKind::Const {
+            ty: Type::Number,
+            doc: None,
+        },
+    };
+    package.values.insert(key.to_string(), value);
+    package
+}
+
+#[test]
+fn a_class_exported_under_other_names_is_declared_under_its_own() {
+    // `class C {}`, `export { C as B, C as D }`: `C` is no export, and the
+    // module names itself by it.
+    let text = chain_module(&class_under(&["B", "D"]), true);
+    for expected in ["\nclass C {", "export { C as B };", "export { C as D };"] {
+        assert!(text.contains(expected), "no `{expected}` in\n{text}");
+    }
+    // Its own name first where it is a key, whatever the order of the keys.
+    let text = chain_module(&class_under(&["B", "C"]), true);
+    assert!(text.contains("\nexport class C {"), "{text}");
+    assert!(text.contains("export { C as B };"), "{text}");
+    // Where the module binds its name to something else (a type, one
+    // exported as a type alone, a value), a namespace of a reserved name
+    // declares it by its name.
+    let named = |mangled: submilli_front_end::MangledName, kind: Option<TypeKind>, type_only| {
+        let mut package = class_under(&["B", "D"]);
+        let mut other = package.types["B"].clone();
+        other.mangled_name = mangled;
+        other.type_only = type_only;
+        if let Some(kind) = kind {
+            other.kind = kind;
+        }
+        package.types.insert("C".to_string(), other);
+        package
+    };
+    let alias = TypeKind::Alias {
+        generics: GenericParameters::default(),
+        ty: Type::Number,
+        doc: None,
+    };
+    let other = submilli_front_end::mangle::package_symbol("@acme/chain", "Other");
+    let another_c = submilli_front_end::mangle::package_module_symbol("@acme/chain", "m", "C");
+    for (package, binds) in [
+        (named(other, Some(alias), false), "export type C = "),
+        (named(another_c.clone(), None, true), "import C = "),
+        (named(another_c.clone(), None, false), "export class C {"),
+        (
+            with_value(class_under(&["B", "D"]), "C"),
+            "export const C: number",
+        ),
+    ] {
+        let text = chain_module(&package, true);
+        for expected in [
+            binds,
+            "_C {\nclass C {",
+            "export { __submilli_own_0 as B };",
+            "export { __submilli_own_0 as D };",
+        ] {
+            assert!(text.contains(expected), "no `{expected}` in\n{text}");
+        }
+        assert!(!text.contains("\nclass C {\n}\nexport"), "{text}");
+    }
+    // One exported as a type alone under its own name is one class with its
+    // other key's.
+    let mut own_type_only = class_under(&["C", "D"]);
+    own_type_only.types.get_mut("C").unwrap().type_only = true;
+    let text = chain_module(&own_type_only, true);
+    for expected in ["\nclass C {", "export type { C };", "export { C as D };"] {
+        assert!(text.contains(expected), "no `{expected}` in\n{text}");
+    }
+    // Two classes of one name, of two modules.
+    let mut two = class_under(&["B"]);
+    let mut second = two.types["B"].clone();
+    second.mangled_name = another_c;
+    two.types.insert("D".to_string(), second);
+    let text = chain_module(&two, true);
+    for expected in [
+        "\nclass C {",
+        "export { C as B };",
+        "_C {\nclass C {",
+        "export { __submilli_own_1 as D };",
+    ] {
+        assert!(text.contains(expected), "no `{expected}` in\n{text}");
+    }
+}
+
+#[test]
+fn a_value_beside_a_key_of_a_class_leaves_its_other_keys_the_class() {
+    // A class beside a value of its key is an interface there (D-703), and
+    // the class under its other keys; the files are TypeScript's.
+    let runtime = RuntimeDeclarations::read().unwrap();
+    for (beside, class, declared) in [
+        ("C", "D", "_C {\nclass C {"),
+        ("D", "C", "\nexport class C {"),
+    ] {
+        let package = with_value(class_under(&["C", "D"]), beside);
+        let text = chain_module(&package, true);
+        assert!(
+            text.contains(&format!("export interface {beside} {{")),
+            "{text}"
+        );
+        assert!(text.contains(declared), "{text}");
+        let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+        packages.push(&package);
+        let script = format!(
+            "import {{ C, D }} from \"@acme/chain\";\nconst made: {class} = new {class}();\nconst value: number = {beside};\nexport {{ made, value }};"
+        );
+        let found: Vec<(String, String)> = program_diagnostics(&packages, &[], &script)
+            .into_iter()
+            .filter(|(file, _)| !file.contains("globals") && !file.contains("internal"))
+            .collect();
+        assert_eq!(found, [], "{text}");
     }
 }

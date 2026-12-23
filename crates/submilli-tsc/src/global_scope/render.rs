@@ -34,6 +34,7 @@
 //! named many times fail with a limit instead of growing without one.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::package_declaration::is_internal_slot;
@@ -85,6 +86,9 @@ const FINALIZER: &str = "finalizer";
 /// one's name in it.
 const HIDDEN_NAMESPACE: &str = "__submilli_hidden";
 pub(crate) const HIDDEN_PREFIX: &str = "__submilli_hidden_";
+/// The start of a module's local name of a class or an enum it declares in
+/// a namespace of its own ([`OwnName::namespace`]).
+const OWN_ALIAS_PREFIX: &str = "__submilli_own_";
 /// The start of a module namespace's exported name.
 const NAMESPACE_PREFIX: &str = "__submilli_ns_";
 /// The start of a module's local name of an import.
@@ -131,11 +135,15 @@ struct Place<'d> {
     export: Option<(&'d str, FileIndex)>,
     /// The path of names (`Temporal.Duration`, or a hidden declaration's).
     path: Vec<String>,
+    /// The name its own module declares it by, where that is not its path's
+    /// ([`OwnName`]).
+    own: Option<Rc<str>>,
     target: &'d TypeSymbol,
     /// The names of its members, for an enum.
     members: BTreeSet<&'d str>,
-    /// The id of its key ([`Renderer::name_ids`]), for a module's export:
-    /// the name a type parameter around a reference may shadow.
+    /// The id of the name its own module names it by
+    /// ([`Renderer::name_ids`]), for a module's export: the name a type
+    /// parameter, or the class, around a reference may shadow.
     key: Option<usize>,
 }
 
@@ -179,10 +187,18 @@ impl<'d> Place<'d> {
         Self {
             export,
             path,
+            own: None,
             target,
             members,
             key: None,
         }
+    }
+
+    /// The name its own module names it by, for a module's export.
+    fn named_in_module(&self) -> Option<&str> {
+        self.own
+            .as_deref()
+            .or_else(|| self.path.first().map(String::as_str))
     }
 
     /// The bytes this place holds: its path, its member names' entries.
@@ -254,18 +270,19 @@ type AliasNode<'d> = (&'d str, Option<FileIndex>);
 enum Form {
     /// `globalThis.<path>` of a global declaration.
     Global,
-    /// `<key>` of the module's own export, which no type parameter around
-    /// the reference shadows.
+    /// `<key>` of the module's own export (or its name there), which no name
+    /// around the reference shadows.
     Own,
-    /// The module's import of another module's export, under a reserved
-    /// local name.
+    /// The module's import of another module's export, or of its own that a
+    /// name around the reference shadows, under a reserved local name.
     Imported,
     /// `globalThis.__submilli_m_<file>.<key>` of an exported alias, from a
     /// global file.
     AliasNamespace,
     /// `import("<package>").<key>`: from a global file, or the module's own
-    /// export that a type parameter shadows. TypeScript resolves its type
-    /// arguments at once; it defers those of the other forms.
+    /// enum in a `typeof`. TypeScript resolves its type arguments at once; it
+    /// defers those of the other forms, so a class that names itself in the
+    /// arguments of another (`Other<Node<T>>`) is written in one of them.
     ImportType,
 }
 
@@ -297,12 +314,14 @@ pub(super) struct Renderer<'d> {
     /// written `infer N`), with how many open clauses declare each: a
     /// lookup is a map read.
     infers: BTreeMap<String, usize>,
-    /// The ids of the module exports' keys, by key, so that whether a type
-    /// parameter shadows a reference's place is a lookup by id.
+    /// The ids of the names the modules' own declarations are written by, so
+    /// that whether a name around a reference shadows its place is a lookup
+    /// by id.
     name_ids: BTreeMap<String, usize>,
-    /// The ids of the keys that type parameters around the reference (or a
-    /// class's, around its static members, which shadow without binding)
-    /// shadow, and how many times each.
+    /// The ids of the names that type parameters around the reference (or a
+    /// class's, around its static members, which shadow without binding), or
+    /// a class in a namespace of its own ([`OwnName`]), shadow, and how many
+    /// times each.
     shadowed_names: BTreeMap<usize, usize>,
     /// The packages' namespaces, which the internal file declares as global
     /// namespaces of reserved names: package, name, namespace.
@@ -374,8 +393,9 @@ pub(super) enum ModuleForm {
 }
 
 /// The ambient module of one package: its file, its declaration, whether
-/// it declares the package's types only (a type-only package), and its
-/// types whose keys are no identifiers, by key, with their hidden names.
+/// it declares the package's types only (a type-only package), its types
+/// exported under a key other than their declarations' names, and the
+/// classes and enums it declares under their own names.
 pub(super) struct ModulePlan<'d> {
     pub(super) file: FileIndex,
     pub(super) declaration: &'d PackageDeclaration,
@@ -384,6 +404,31 @@ pub(super) struct ModulePlan<'d> {
     /// the key, the name the module imports it by, and whether it is
     /// exported as a type alone ([`Encoded`]).
     encoded: Vec<Encoded<'d>>,
+    /// The classes and enums of `encoded` the module declares, by mangled
+    /// name.
+    own: BTreeMap<&'d str, OwnName<'d>>,
+}
+
+/// A class or an enum a module exports under several keys, or under one that
+/// is not its own name (`export { C as D }`). It is one type of its own
+/// name, as TypeScript's: a private member, and an enum's name (which
+/// relates the declarations two packages give of one enum), tell two
+/// declarations apart, and a message names it. So the module declares it
+/// once, by its own name, and exports it under each key.
+struct OwnName<'d> {
+    symbol: &'d TypeSymbol,
+    /// The key a reference from another file names it by: its name, where
+    /// that is one, else the first that is an identifier.
+    key: &'d str,
+    /// The name the module names it by: its own, or a reserved one where
+    /// `namespace` holds it.
+    local: Rc<str>,
+    /// Whether one of its keys is `local`.
+    exported: bool,
+    /// Where the module has something else of its own name: the reserved
+    /// namespace that declares it, whose name a message may hold
+    /// ([`Hidden`]).
+    namespace: Option<String>,
 }
 
 /// A type a module exports under its key `key` by importing it as `local`
@@ -392,7 +437,7 @@ pub(super) struct ModulePlan<'d> {
 /// `type_only` says (`export type { local as key }`).
 struct Encoded<'d> {
     key: &'d str,
-    local: String,
+    local: Rc<str>,
     from: Option<String>,
     type_only: bool,
 }
@@ -581,20 +626,24 @@ impl<'d> Renderer<'d> {
         Ok(())
     }
 
-    /// Places `target` as an export of the module of `file`.
+    /// Places `target` as an export of the module of `file`, which declares
+    /// it by the name `own`, where that is not its path's.
     fn add_exported(
         &mut self,
         target: &'d TypeSymbol,
         file: FileIndex,
         package: &'d str,
         path: Vec<String>,
+        own: Option<Rc<str>>,
     ) -> Result<(), CompilerFailure> {
         let mut place = Place::new(Some((package, file)), path, target);
+        place.own = own;
         self.charge(place.cost())?;
         self.note_class(target);
-        if let Some(key) = place.path.first() {
+        if let Some(name) = place.named_in_module() {
+            let name = name.to_string();
             let next = self.name_ids.len();
-            let id = *self.name_ids.entry(key.clone()).or_insert(next);
+            let id = *self.name_ids.entry(name).or_insert(next);
             place.key = Some(id);
         }
         let places = self.places.entry(target.mangled_name.as_str()).or_default();
@@ -606,38 +655,77 @@ impl<'d> Renderer<'d> {
     /// internal file declares in the global namespace [`HIDDEN_NAMESPACE`]
     /// (so that a module's `import L = <namespace>.<name>` takes all its
     /// meanings; one identifier would take its namespace only): one per
-    /// declaration of a mangled name.
+    /// declaration of a mangled name. An enum's is a namespace that declares
+    /// the enum by its own name (the name's path), as TypeScript relates it
+    /// to another package's declaration of it by that name (I-872).
     fn hide(
         &mut self,
         package: &'d str,
         symbol: &'d TypeSymbol,
     ) -> Result<String, CompilerFailure> {
         // The same declaration, by identity: comparing two declarations'
-        // contents would recurse through types no limit has measured.
+        // contents would recurse through types no limit has measured. A
+        // class or an enum is one type whatever keys export it.
         if let Some((first, name, _)) = self.hidden_names.get(symbol.mangled_name.as_str())
-            && std::ptr::eq(*first, symbol)
+            && (std::ptr::eq(*first, symbol) || is_value_type(symbol) && is_value_type(first))
         {
             return Ok(name.clone());
         }
         let index = self.hidden.len();
-        let name = format!(
+        let reserved = format!(
             "{HIDDEN_PREFIX}{index}_{}",
             names::declarable(local_name(&symbol.name))
         );
-        self.add_global(symbol, vec![HIDDEN_NAMESPACE.to_string(), name.clone()])?;
-        self.hidden.push((package, symbol, name.clone()));
+        let mut path = vec![HIDDEN_NAMESPACE.to_string(), reserved.clone()];
+        let mut name = reserved.clone();
+        if is_enum(symbol) {
+            let own = own_name(symbol);
+            name.push('.');
+            name.push_str(&own);
+            path.push(own);
+        }
+        self.add_global(symbol, path)?;
+        self.show_hidden(&reserved, package, symbol);
+        self.hidden.push((package, symbol, reserved));
+        self.hidden_names
+            .entry(symbol.mangled_name.as_str())
+            .or_insert((symbol, name.clone(), index));
+        Ok(name)
+    }
+
+    /// Keeps what a message that holds the reserved `name` of `package`'s
+    /// `symbol` is explained by.
+    fn show_hidden(&mut self, name: &str, package: &str, symbol: &TypeSymbol) {
         self.hidden_shown.insert(
-            name.clone(),
+            name.to_string(),
             Hidden {
                 package: package.to_string(),
                 name: symbol.name.clone(),
                 type_only: symbol.type_only,
             },
         );
-        self.hidden_names
-            .entry(symbol.mangled_name.as_str())
-            .or_insert((symbol, name.clone(), index));
-        Ok(name)
+    }
+
+    /// Writes the namespace `namespace` of the declaration of `symbol` as
+    /// `name`, which shadows there what the module declares by that name: a
+    /// class of it may name the module's other one.
+    fn declare_in(
+        &mut self,
+        out: &mut String,
+        namespace: &str,
+        name: &str,
+        symbol: &TypeSymbol,
+        ctx: &Context,
+    ) -> Result<(), CompilerFailure> {
+        out.push_str("namespace ");
+        out.push_str(namespace);
+        out.push_str(" {\n");
+        self.shadow_name(name);
+        let written = self.type_declaration(out, name, symbol, Scope::Namespace, false, ctx);
+        self.unshadow_name(name);
+        written?;
+        out.push_str("}\n");
+        Ok(())
     }
 
     /// Makes `symbol`, a type of a module of a package that a test imports,
@@ -839,11 +927,37 @@ impl<'d> Renderer<'d> {
         types_only: bool,
     ) -> Result<ModulePlan<'d>, CompilerFailure> {
         let package = declaration.package_name.as_str();
+        let own = own_names(file, declaration, types_only);
+        for (symbol, namespace) in own
+            .values()
+            .filter_map(|own| Some((own.symbol, own.namespace.as_ref()?)))
+        {
+            self.show_hidden(namespace, package, symbol);
+        }
         let mut encoded = Vec::new();
+        let mut others = Vec::new();
         let mut type_only_values = Vec::new();
         for (key, symbol) in module_types(declaration) {
             if exported_as_is(key, symbol, types_only) {
-                self.add_exported(symbol, file, package, vec![key.clone()])?;
+                if !is_beside_value(declaration, key, types_only)
+                    && let Some(own) = own.get(symbol.mangled_name.as_str())
+                {
+                    if own.key == key {
+                        let name = (!own.exported).then(|| Rc::clone(&own.local));
+                        self.add_exported(symbol, file, package, vec![key.clone()], name)?;
+                    }
+                    if *own.local == **key {
+                        continue;
+                    }
+                    encoded.push(Encoded {
+                        key: key.as_str(),
+                        local: Rc::clone(&own.local),
+                        from: None,
+                        type_only: false,
+                    });
+                    continue;
+                }
+                self.add_exported(symbol, file, package, vec![key.clone()], None)?;
                 if let TypeKind::Alias { .. } = &symbol.kind {
                     self.module_aliases
                         .push((file, package, key.as_str(), symbol));
@@ -851,19 +965,25 @@ impl<'d> Renderer<'d> {
             } else if !types_only && symbol.type_only && is_value_type(symbol) {
                 type_only_values.push((key.as_str(), symbol));
             } else {
-                // A key that is no identifier is no export a type reference
-                // writes, and a type-only package's class or enum is no value
-                // a program may use: the declaration is hidden, and the
-                // module exports it under the caller's key only, as a type
-                // only for a type-only package.
-                let hidden = self.hide(package, symbol)?;
-                encoded.push(Encoded {
-                    key: key.as_str(),
-                    local: names::binding(key),
-                    from: Some(format!("{HIDDEN_NAMESPACE}.{hidden}")),
-                    type_only: types_only,
-                });
+                others.push((key.as_str(), symbol));
             }
+        }
+        // A key that is no identifier is no export a type reference writes,
+        // and a type-only package's class or enum is no value a program may
+        // use: the declaration is hidden (but the one a class or an enum
+        // has under another key), and the module exports it under the
+        // caller's key only, as a type only for a type-only package.
+        for (key, symbol) in others {
+            let (local, from) = match own.get(symbol.mangled_name.as_str()) {
+                Some(own) => (Rc::clone(&own.local), None),
+                None => self.hidden_import(package, key, symbol)?,
+            };
+            encoded.push(Encoded {
+                key,
+                local,
+                from,
+                type_only: types_only,
+            });
         }
         // A class or an enum the package exports as a type alone (CD-039):
         // the declaration the module exports with its value under another
@@ -872,21 +992,18 @@ impl<'d> Renderer<'d> {
         // exported as a type alone, so that a use of its value is the
         // pin's TS1362.
         for (key, symbol) in type_only_values {
-            let declared = self
+            let mangled = symbol.mangled_name.as_str();
+            let (local, from) = if let Some(own) = own.get(mangled) {
+                (Rc::clone(&own.local), None)
+            } else if let Some(declared) = self
                 .places
-                .get(symbol.mangled_name.as_str())
+                .get(mangled)
                 .and_then(|places| places.exported.get(&file))
                 .and_then(|place| place.path.first())
-                .cloned();
-            let (local, from) = match declared {
-                Some(local) => (local, None),
-                None => {
-                    let hidden = self.hide(package, symbol)?;
-                    (
-                        names::binding(key),
-                        Some(format!("{HIDDEN_NAMESPACE}.{hidden}")),
-                    )
-                }
+            {
+                (declared.as_str().into(), None)
+            } else {
+                self.hidden_import(package, key, symbol)?
             };
             encoded.push(Encoded {
                 key,
@@ -909,7 +1026,23 @@ impl<'d> Renderer<'d> {
             declaration,
             types_only,
             encoded,
+            own,
         })
+    }
+
+    /// The local name by which a module exports `symbol`, hidden, under
+    /// `key`, and the hidden declaration it imports by it.
+    fn hidden_import(
+        &mut self,
+        package: &'d str,
+        key: &str,
+        symbol: &'d TypeSymbol,
+    ) -> Result<(Rc<str>, Option<String>), CompilerFailure> {
+        let hidden = self.hide(package, symbol)?;
+        Ok((
+            names::binding(key).into(),
+            Some(format!("{HIDDEN_NAMESPACE}.{hidden}")),
+        ))
     }
 
     /// Hides the types of other modules that `declaration` names
@@ -991,11 +1124,42 @@ impl<'d> Renderer<'d> {
                 continue;
             }
             self.record_entry(plan.file, vec![key.clone()], package, Symbol::Type(symbol))?;
-            let beside_value = !plan.types_only && declaration.values.contains_key(key);
+            let beside_value = is_beside_value(declaration, key, plan.types_only);
+            if !beside_value && plan.own.contains_key(symbol.mangled_name.as_str()) {
+                continue;
+            }
             self.type_declaration(&mut out, key, symbol, Scope::Exported, beside_value, &ctx)?;
         }
+        for own in plan.own.values() {
+            let name = own_name(own.symbol);
+            if own.exported {
+                self.type_declaration(&mut out, &name, own.symbol, Scope::Exported, false, &ctx)?;
+                continue;
+            }
+            let path: Vec<String> = own
+                .namespace
+                .iter()
+                .chain(std::iter::once(&name))
+                .cloned()
+                .collect();
+            self.charge(path_cost(&path))?;
+            self.entries
+                .insert_local(plan.file, path, package, Symbol::Type(own.symbol));
+            let Some(namespace) = &own.namespace else {
+                self.type_declaration(&mut out, &name, own.symbol, Scope::Local, false, &ctx)?;
+                continue;
+            };
+            self.declare_in(&mut out, namespace, &name, own.symbol, &ctx)?;
+            out.push_str("import ");
+            out.push_str(&own.local);
+            out.push_str(" = ");
+            out.push_str(namespace);
+            out.push('.');
+            out.push_str(&name);
+            out.push_str(";\n");
+        }
         // A type of an encoded key is the hidden global (or the module's
-        // own declaration of another key), exported under the caller's key
+        // own declaration, by its local name), exported under the caller's key
         // only, so no name the renderer made is an export.
         for encoded in &plan.encoded {
             self.within_budget(out.len())?;
@@ -1017,7 +1181,7 @@ impl<'d> Renderer<'d> {
             if *type_only {
                 out.push_str("export type { ");
                 out.push_str(local);
-                if local != key {
+                if **local != **key {
                     out.push_str(" as ");
                     names::export_name(&mut out, key);
                 }
@@ -1740,26 +1904,38 @@ impl<'d> Renderer<'d> {
         Ok(())
     }
 
-    /// Marks `names` as shadowing a module export's key of their name.
+    /// Marks the type parameters `names` as shadowing a module's own
+    /// declaration of their name.
     fn shadow_on(&mut self, names: &[String]) {
         for name in names {
-            if let Some(&id) = self.name_ids.get(name) {
-                let count = self.shadowed_names.entry(id).or_insert(0);
-                *count = count.saturating_add(1);
-            }
+            self.shadow_name(&names::binding(name));
         }
     }
 
     /// Unmarks what [`Self::shadow_on`] marked for `names`.
     fn shadow_off(&mut self, names: &[String]) {
         for name in names {
-            if let Some(&id) = self.name_ids.get(name)
-                && let Some(count) = self.shadowed_names.get_mut(&id)
-            {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    self.shadowed_names.remove(&id);
-                }
+            self.unshadow_name(&names::binding(name));
+        }
+    }
+
+    /// Marks `written`, a name as the source writes it, as shadowing a
+    /// module's own declaration of the name.
+    fn shadow_name(&mut self, written: &str) {
+        if let Some(&id) = self.name_ids.get(written) {
+            let count = self.shadowed_names.entry(id).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+    }
+
+    /// Unmarks what [`Self::shadow_name`] marked for `written`.
+    fn unshadow_name(&mut self, written: &str) {
+        if let Some(&id) = self.name_ids.get(written)
+            && let Some(count) = self.shadowed_names.get_mut(&id)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.shadowed_names.remove(&id);
             }
         }
     }
@@ -3277,7 +3453,7 @@ impl<'d> Renderer<'d> {
                     .key
                     .is_some_and(|id| self.shadowed_names.contains_key(&id))
                 {
-                    Form::ImportType
+                    Form::Imported
                 } else {
                     Form::Own
                 }
@@ -3314,7 +3490,7 @@ impl<'d> Renderer<'d> {
                 let local = self.import(package, file, key)?;
                 out.push_str(&local);
             }
-            (form, export) => write_form(out, form, export, &place.path),
+            (form, _) => write_form(out, form, place),
         }
         Ok(())
     }
@@ -3660,9 +3836,16 @@ impl<'d> Renderer<'d> {
         out.push_str(HIDDEN_NAMESPACE);
         out.push_str(" {\n");
         for (package, symbol, name) in hidden {
-            let path = vec![HIDDEN_NAMESPACE.to_string(), name.clone()];
-            self.record_entry(file, path, package, Symbol::Type(symbol))?;
-            self.type_declaration(out, &name, symbol, Scope::Namespace, false, &ctx)?;
+            let mut path = vec![HIDDEN_NAMESPACE.to_string(), name.clone()];
+            if is_enum(symbol) {
+                let own = own_name(symbol);
+                path.push(own.clone());
+                self.record_entry(file, path, package, Symbol::Type(symbol))?;
+                self.declare_in(out, &name, &own, symbol, &ctx)?;
+            } else {
+                self.record_entry(file, path, package, Symbol::Type(symbol))?;
+                self.type_declaration(out, &name, symbol, Scope::Namespace, false, &ctx)?;
+            }
         }
         out.push_str("}\n");
         Ok(())
@@ -3959,14 +4142,34 @@ pub(super) fn hides_value(owner: Option<&str>, package: &str, key: &str) -> bool
     key == FINALIZER && owner != Some(package)
 }
 
-/// A package's types at the top of its module: those keyed by a name. A
-/// namespace's types are mirrored into `types` under a dotted key
-/// (`NamespaceSymbol`) and rendered in their namespace.
+/// A package's types at the top of its module: its exports, whatever text
+/// names them (`export { T as "a.b" }`). A namespace's types are mirrored
+/// into `types` ([`mirrors_namespace_type`]) and rendered in their
+/// namespace.
 fn module_types(declaration: &PackageDeclaration) -> impl Iterator<Item = (&String, &TypeSymbol)> {
     declaration
         .types
         .iter()
-        .filter(|(name, _)| !name.contains(['.', '#']))
+        .filter(|(key, _)| !mirrors_namespace_type(&declaration.namespaces, key))
+}
+
+/// Whether `key` is what a type of `namespaces` is mirrored under
+/// (`NamespaceSymbol`): the names of its namespaces, from the top, and its
+/// own, with a `.` or a `#` (the prelude's `Temporal#Instant`) between.
+fn mirrors_namespace_type(namespaces: &BTreeMap<String, NamespaceSymbol>, key: &str) -> bool {
+    let mut within = namespaces;
+    let mut rest = key;
+    while let Some((name, inner)) = rest.split_once(['.', '#']) {
+        let Some(namespace) = within.get(name) else {
+            return false;
+        };
+        if namespace.types.contains_key(inner) {
+            return true;
+        }
+        within = &namespace.namespaces;
+        rest = inner;
+    }
+    false
 }
 
 /// The global name of the namespace `key` of the package in `file`.
@@ -3980,6 +4183,96 @@ fn module_namespace_name(file: FileIndex, key: &str) -> String {
 /// (`TypeSymbol::type_only`, CD-039).
 fn exported_as_is(key: &str, symbol: &TypeSymbol, types_only: bool) -> bool {
     names::binding(key) == *key && !((types_only || symbol.type_only) && is_value_type(symbol))
+}
+
+/// Whether the module of `declaration` declares a value beside its type of
+/// the key `key`: a class there is an interface beside it (D-703).
+fn is_beside_value(declaration: &PackageDeclaration, key: &str, types_only: bool) -> bool {
+    !types_only && declaration.values.contains_key(key)
+}
+
+/// The name a class or an enum is declared by, whatever a package exports
+/// it as: the last of its mangled name, encoded where no declaration binds
+/// it.
+fn own_name(symbol: &TypeSymbol) -> String {
+    names::binding(&mangle::last_segment(&symbol.mangled_name))
+}
+
+/// The classes and enums the module of `declaration`, in `file`, exports
+/// under another key than their own names ([`OwnName`]), by mangled name:
+/// each that it exports under an identifier.
+fn own_names(
+    file: FileIndex,
+    declaration: &PackageDeclaration,
+    types_only: bool,
+) -> BTreeMap<&str, OwnName<'_>> {
+    let is_plain = |key: &str, symbol: &TypeSymbol| {
+        is_value_type(symbol)
+            && exported_as_is(key, symbol, types_only)
+            && !is_beside_value(declaration, key, types_only)
+    };
+    let renamed: BTreeSet<&str> = module_types(declaration)
+        .filter(|(key, symbol)| is_value_type(symbol) && **key != own_name(symbol))
+        .map(|(_, symbol)| symbol.mangled_name.as_str())
+        .collect();
+    let mut own: BTreeMap<&str, OwnName<'_>> = BTreeMap::new();
+    let mut taken: BTreeSet<Rc<str>> = BTreeSet::new();
+    for (key, symbol) in module_types(declaration) {
+        let mangled = symbol.mangled_name.as_str();
+        if !renamed.contains(mangled) || !is_plain(key, symbol) || own.contains_key(mangled) {
+            continue;
+        }
+        // What the module exports by its name: itself, where one of its keys
+        // is that, or something else, which the module binds the name to (an
+        // export as a type alone, too, which imports its hidden declaration
+        // by its key). The name is read as written, and two names encoded
+        // (`infer`) are one only where they are written one.
+        let written = mangle::last_segment(&symbol.mangled_name);
+        let name: Rc<str> = names::binding(&written).into();
+        let named = declaration.types.get_key_value(&*written);
+        let is_itself = named.is_none_or(|(_, other)| other.mangled_name == symbol.mangled_name);
+        let declared = match named {
+            Some((key, other)) if is_itself && is_plain(key, other) => OwnName {
+                symbol: other,
+                key,
+                local: name,
+                exported: true,
+                namespace: None,
+            },
+            _ if is_itself
+                && !is_beside_value(declaration, &written, types_only)
+                && taken.insert(Rc::clone(&name)) =>
+            {
+                OwnName {
+                    symbol,
+                    key,
+                    local: name,
+                    exported: false,
+                    namespace: None,
+                }
+            }
+            _ => {
+                let index = own.len();
+                OwnName {
+                    symbol,
+                    key,
+                    local: format!("{OWN_ALIAS_PREFIX}{index}").into(),
+                    exported: false,
+                    namespace: Some(format!("{HIDDEN_PREFIX}m{file}_{index}_{name}")),
+                }
+            }
+        };
+        own.insert(mangled, declared);
+    }
+    own
+}
+
+/// Whether `symbol` is an enum.
+fn is_enum(symbol: &TypeSymbol) -> bool {
+    matches!(
+        symbol.kind,
+        TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. }
+    )
 }
 
 /// Whether `symbol` is a type that carries a value: a class or an enum.
@@ -4058,9 +4351,10 @@ fn path_cost(path: &[String]) -> usize {
 
 /// A reference of `form` (other than an import) to the place of `export`
 /// at `path`.
-fn write_form(out: &mut String, form: Form, export: Option<(&str, FileIndex)>, path: &[String]) {
-    match (form, export) {
-        (Form::Own, _) => push_path(out, path),
+fn write_form(out: &mut String, form: Form, place: &Place<'_>) {
+    let path = &place.path;
+    match (form, place.export) {
+        (Form::Own, _) => out.push_str(place.named_in_module().unwrap_or_default()),
         (Form::AliasNamespace, Some((_, file))) => {
             out.push_str("globalThis.");
             out.push_str(&module_alias_namespace(file));

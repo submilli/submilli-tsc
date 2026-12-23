@@ -1,0 +1,5 @@
+# A function exported under the name the contract gives an export of its own
+# (`mangle::finalizer_argument`): JavaScript has no such name taken (row
+# `synthetic-export-names`, upstream's defect SUB-2677).
+@t/fin   lib   -
+main     app   @t/fin   root

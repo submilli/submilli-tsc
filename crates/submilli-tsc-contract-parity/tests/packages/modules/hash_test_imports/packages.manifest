@@ -1,0 +1,6 @@
+# A package's test imports a module whose path holds `#` (INT-137), by its
+# named and namespace imports, beside the package's own export whose name
+# holds one.
+# name     dir    deps     root
+@t/geo     geo    -
+main       test   @t/geo   root test=@t/geo

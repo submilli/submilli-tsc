@@ -930,7 +930,7 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
         let held = held_narrowings(&typed_ast);
         assert_eq!(held.len(), 1, "{held:#?}");
         let (declared, function, narrowed) = &held[0];
-        assert_eq!(function, "main#%23JSON.parse");
+        assert_eq!(function, "main#<intrinsic>#%23JSON.parse");
         assert_ne!(declared, narrowed);
         assert!(matches!(narrowed, Type::Function { .. }), "{narrowed:?}");
         // The tree's function is of the intrinsic's declared type.
@@ -962,7 +962,7 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
     assert_eq!(
         held,
         [
-            "main#%23JSON.parse: false",
+            "main#<intrinsic>#%23JSON.parse: false",
             "submilli:prelude#Math#abs: true"
         ]
     );

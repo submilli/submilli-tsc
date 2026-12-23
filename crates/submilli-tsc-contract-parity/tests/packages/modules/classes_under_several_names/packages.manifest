@@ -1,0 +1,5 @@
+# A class with a private member and an enum exported under several names is
+# one type to a consumer (INT-137), whether each name is an identifier or
+# not, as a value and as a type alone.
+@t/lib   lib   -
+main     app   @t/lib   root

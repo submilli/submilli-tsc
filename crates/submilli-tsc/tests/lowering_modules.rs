@@ -693,13 +693,19 @@ fn a_class_exported_under_several_names_has_each_entry_once() {
         let source = format!("{exports}function main(): number {{\n  return C.m() + C.f;\n}}\n");
         assert_eq!(entries(&lowered(&source)), statics, "{source}");
     }
-    // A function exported under a name of a static's key would take the
-    // static's entry: a name that holds `#` is a planned refusal (I-650).
+    // A function exported under a name that reads like a static's key has
+    // an entry of its own: `mangle` escapes the name's `#`.
     let source = "export class C {\n  static m(): number {\n    return 2;\n  }\n}\nfunction f(): number {\n  return 1;\n}\nexport { f as \"C#static#m\" };\nfunction main(): number {\n  return C.m() + f();\n}\n";
     assert_eq!(
-        messages(&refused(source)),
+        entries(&lowered(source)),
         [
-            "this compiler cannot lower the export name `C#static#m`, which holds `#`, to the runtime's typed AST yet"
+            own("C#static#m", ExportKind::Function),
+            own("C", ExportKind::Type),
+            (
+                "main#C%23static%23m".to_string(),
+                "main#f".to_string(),
+                ExportKind::Function
+            ),
         ]
     );
     // An interface exported by each of its parts: one entry.

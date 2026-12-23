@@ -1,0 +1,5 @@
+# Modules whose paths hold `#` or `%23` (INT-137, I-619): the statics,
+# functions, closures, types and globals of each its own, imported between
+# the modules, re-exported and used by a script.
+@t/paths   lib   -
+main       app   @t/paths   root

@@ -346,23 +346,6 @@ fn check_package_here(
     if has_errors(&diagnostics) {
         return Err(diagnostics.into());
     }
-    // A module whose path holds the mangled names' separator is a planned
-    // refusal (INT-137), and nothing is lowered.
-    let separated: Vec<Diagnostic> = request
-        .modules
-        .iter()
-        .filter(|module| {
-            module
-                .path
-                .as_str()
-                .contains(submilli_front_end::mangle::SEP)
-        })
-        .map(|module| module_path_not_lowered(module.path.as_str(), module.file))
-        .collect();
-    if !separated.is_empty() {
-        diagnostics.extend(separated);
-        return Err(diagnostics.into());
-    }
     check_declaration_types(
         request
             .dependencies
@@ -425,26 +408,6 @@ fn check_package_here(
         declaration,
         diagnostics,
     })
-}
-
-/// The STC0025 error of a package's module of the path `path`, which
-/// holds the separator of the mangled names (`#`), at the start of its
-/// file `file`. The contract escapes it in a declaration's name
-/// (`mod:<package>#a%23b#<name>`) since SUB-2639, so no two declarations
-/// share one; the lowering of such a module is INT-137's.
-fn module_path_not_lowered(path: &str, file: FileId) -> Diagnostic {
-    Diagnostic {
-        severity: Severity::Error,
-        span: Span::at(file),
-        message: format!(
-            "this compiler cannot lower the module `{path}`, whose path holds `#`, to the runtime's typed AST yet"
-        ),
-        help: vec![
-            "a package's mangled names separate the module's path from its names by `#`, and the lowering does not write a path that holds one yet (INT-137): rename the module's file without `#`"
-                .to_string(),
-        ],
-        notes: Vec::new(),
-    }
 }
 
 /// `sources` with the text of each file of `texts` replaced, under the

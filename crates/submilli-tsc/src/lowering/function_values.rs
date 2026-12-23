@@ -100,6 +100,21 @@ pub(super) struct VirtualValue<'l> {
     span: Span,
 }
 
+/// The segment of the functions of the tree that call an intrinsic read as
+/// a value ([`added_function`]).
+const INTRINSIC: &str = "<intrinsic>";
+
+/// The segment of those that call a virtual package's function.
+const VIRTUAL: &str = "tool:value:";
+
+/// The mangled name of a function the lowering adds to the tree for the
+/// callable `name` read as a value: past a segment `kind` of its own, as a
+/// name a module exports is one segment of any text (`export { f as
+/// "#assert" }`).
+fn added_function(package: &str, kind: &str, name: &str) -> MangledName {
+    mangle::extend(&mangle::package_symbol(package, kind), name)
+}
+
 /// The name of the function of the tree that calls `intrinsic`: one no
 /// declaration of the script spells (an identifier has no `#` or `.`).
 fn intrinsic_function_name(intrinsic: Intrinsic) -> Option<&'static str> {
@@ -491,7 +506,7 @@ impl<'l> Lowerer<'l, '_> {
         {
             Some(value) => value.mangled.clone(),
             None => {
-                let mangled = mangle::package_symbol(self.package_name(), function_name);
+                let mangled = added_function(self.package_name(), INTRINSIC, function_name);
                 self.keep_intrinsic_value(IntrinsicValue {
                     intrinsic,
                     name: function_name,
@@ -674,10 +689,7 @@ impl<'l> Lowerer<'l, '_> {
                 "a function of a virtual package whose result the back end cannot test, read as a value",
             ));
         }
-        let mangled = mangle::package_symbol(
-            self.package_name(),
-            &format!("tool:value:{}", value.mangled_name),
-        );
+        let mangled = added_function(self.package_name(), VIRTUAL, value.mangled_name.as_str());
         if !self.virtual_value_names.contains(&mangled) {
             self.keep_virtual_value(VirtualValue {
                 params,

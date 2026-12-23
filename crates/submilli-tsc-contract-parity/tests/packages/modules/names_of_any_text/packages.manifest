@@ -1,0 +1,7 @@
+# Exports whose names are no identifiers (INT-137): classes, enums,
+# interfaces, aliases and functions under a `#`, a `.` and a `%`, a class
+# under two of them, a type alone, extended and re-exported by a second
+# package.
+@t/lib   lib   -
+@t/mid   mid   @t/lib
+main     app   @t/lib,@t/mid   root

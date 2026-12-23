@@ -440,7 +440,8 @@ impl Hinter<'_, '_, '_, '_> {
                 let Some(rendered) = files.get(file) else {
                     continue;
                 };
-                if !scope.is_package_file(file)
+                if entry.local
+                    || !scope.is_package_file(file)
                     || scope.test_module_owner(&rendered.name).is_some()
                     || !(entry.package.starts_with("submilli:") || entry.package.starts_with('@'))
                     || name == "finalizer"

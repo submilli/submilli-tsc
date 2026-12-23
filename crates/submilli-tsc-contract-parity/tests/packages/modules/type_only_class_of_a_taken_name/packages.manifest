@@ -1,0 +1,4 @@
+# Two classes and two enums of one name, of two modules: one exported as a
+# type alone under the name, the other under another name (INT-137).
+@t/lib   lib   -
+main     app   @t/lib   root

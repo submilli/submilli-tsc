@@ -344,13 +344,6 @@ impl Lowerer<'_, '_> {
     /// are reported here, each its own (the walk goes on).
     fn exported_names(&mut self, root: Node, package: bool) -> Step<Vec<Exported>> {
         let ast = self.ast;
-        // The script, or the package's root module: its names are the
-        // package's (`<package>#<name>`).
-        let entry = !package
-            || self
-                .modules
-                .of_root(root)
-                .is_some_and(super::module_set::Module::is_package_root);
         let mut names: Vec<Exported> = Vec::new();
         let mut seen: FxHashSet<(Namespace, String)> = FxHashSet::default();
         let statements: Vec<Node> = root.statements(ast).iter().collect();
@@ -399,10 +392,6 @@ impl Lowerer<'_, '_> {
                             .unwrap_or_else(|| element.name(ast));
                         let at = self.span(named)?;
                         let public = export_name(ast, element.name(ast));
-                        if entry && public.contains(mangle::SEP) {
-                            go_on(self.refuse_separated_export_name(element, &public))?;
-                            continue;
-                        }
                         let alias = self.checker.get_symbol_of_declaration(element);
                         let Some(symbol) = self.own_export_target(element, alias)? else {
                             continue;
@@ -445,10 +434,6 @@ impl Lowerer<'_, '_> {
                         Exports::TypeAndValue
                     };
                     for (public, symbol) in self.star_exports(root, *statement, &mut own_exports)? {
-                        if entry && public.contains(mangle::SEP) {
-                            go_on(self.refuse_separated_export_name(*statement, &public))?;
-                            continue;
-                        }
                         self.push_exported(
                             &mut names,
                             &mut seen,
@@ -469,22 +454,6 @@ impl Lowerer<'_, '_> {
             self.refuse_exported_class_bases(root, &names)?;
         }
         Ok(names)
-    }
-
-    /// The refusal at `node` (an export specifier, or a star export that
-    /// gives the name) of the name `public` that the script or a
-    /// package's root module exports and that holds the mangled names'
-    /// separator, as a module path holding one is refused (D-725). The
-    /// contract escapes it (`<package>#a%23b`) since SUB-2639, so the name
-    /// is no other declaration's (I-650); its lowering is INT-137's.
-    fn refuse_separated_export_name(&mut self, node: Node, public: &str) -> Stop {
-        self.refuse_with_note(
-            node,
-            &format!("the export name `{public}`, which holds `#`,"),
-            "a package's mangled names join its names by `#`, and the lowering does not write an \
-             exported name that holds one yet (INT-137): export the name without `#`"
-                .to_string(),
-        )
     }
 
     /// The refusal at the export specifier `element` of a package's export
@@ -599,13 +568,16 @@ impl Lowerer<'_, '_> {
                 .is_root(crate::ast::get_source_file_of_node(ast, *declaration))
         }) {
             Origin::Own
-        } else if let Some(file) = declarations
+        } else if let Some((declaration, file)) = declarations
             .first()
-            .and_then(|declaration| self.library_file(*declaration))
+            .and_then(|declaration| Some((*declaration, self.library_file(*declaration)?)))
         {
-            // A package's declarations are of its own rendered file; the
+            // A package's declarations are of its own rendered file, or
+            // hidden in the internal one (`export { T as "a#b" }`); the
             // prelude's globals of the scope's global files.
-            if self.library.is_package_file(file) {
+            if self.library.is_package_file(file)
+                || self.library.is_hidden_package_type(ast, declaration)
+            {
                 Origin::Global
             } else {
                 Origin::Prelude

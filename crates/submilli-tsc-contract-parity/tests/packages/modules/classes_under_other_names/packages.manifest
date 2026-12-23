@@ -1,0 +1,6 @@
+# A class and an enum exported under names other than their own (INT-137):
+# each is one type of its own name, which its package's declarations name,
+# also inside its module and where a type parameter has its name or its key.
+@t/lib   lib   -
+@t/mid   mid   @t/lib
+main     app   @t/lib,@t/mid   root

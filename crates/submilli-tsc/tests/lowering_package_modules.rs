@@ -1,9 +1,10 @@
 //! A package's modules, loads and runtime entries (INT-134, D-754): the
 //! imports TypeScript's emit drops load nothing (I-385), an export name
-//! that holds the mangled names' separator is a planned refusal (I-650),
-//! a package test's imports of its owner's modules, a re-export of another
-//! package's names (I-055), the runtime's entries (`finalizer`, a
-//! `@functions/` package's `run`) and the overrides of a `config` module.
+//! of any text, the mangled names' separator held in it too, and what a
+//! consumer reads of it (INT-137, D-998), a package test's imports of its
+//! owner's modules, a re-export of another package's names (I-055), the
+//! runtime's entries (`finalizer`, a `@functions/` package's `run`) and the
+//! overrides of a `config` module.
 //! The parity crate compiles, links and runs each form through upstream's
 //! back end (`submilli-tsc-contract-parity/tests/packages.rs`).
 
@@ -11,7 +12,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use common::runtime_groups;
@@ -163,69 +164,672 @@ fn a_packages_import_loads_its_package_where_typescripts_emit_keeps_it() {
 // Export names (I-650)
 // ---------------------------------------------------------------------
 
+/// The (public name, target) of each value entry of `typed_ast`.
+fn value_entries(typed_ast: &submilli_front_end::TypedAst) -> Vec<(&str, &str)> {
+    typed_ast
+        .exports
+        .iter()
+        .filter(|entry| entry.kind != submilli_front_end::ExportKind::Type)
+        .map(|entry| (entry.public_name.as_str(), entry.target.as_str()))
+        .collect()
+}
+
 #[test]
-fn an_export_name_of_the_packages_that_holds_the_separator_is_a_planned_refusal() {
-    // `C.s`'s function is `@acme/p#C#static#s`: the export would take it.
-    let refusal = not_lowered("the export name `C#static#s`, which holds `#`,");
+fn an_export_name_that_holds_the_separator_is_one_segment_of_its_mangled_name() {
+    // Beside a static and a closure cache whose names it reads like, of
+    // the root's own and through a star export of another module.
+    let checked = lowered(&[
+        (
+            "lib",
+            "export class C {\n  static s(): number { return 1; }\n}\nfunction f(): string { return \"x\"; }\nexport function a(): number { return 1; }\nexport { f as \"C#static#s\", f as \"a#<closure>\", f as \"x%y\" };\nexport * from \"./m\";\n",
+        ),
+        ("m", "let n: number = 1;\nexport { n as \"C#static#n\" };\n"),
+    ]);
     assert_eq!(
+        value_entries(&checked.typed_ast),
+        [
+            ("@acme/p#C#static#s", "@acme/p#C#static#s"),
+            ("@acme/p#a", "@acme/p#a"),
+            ("@acme/p#C%23static%23s", "mod:@acme/p#lib#f"),
+            ("@acme/p#a%23<closure>", "mod:@acme/p#lib#f"),
+            ("@acme/p#x%25y", "mod:@acme/p#lib#f"),
+            ("@acme/p#C%23static%23n", "mod:@acme/p#m#n"),
+        ]
+    );
+    let values: Vec<(&str, &str)> = checked
+        .declaration
+        .values
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.mangled_name.as_str()))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            ("C#static#n", "@acme/p#C%23static%23n"),
+            ("C#static#s", "@acme/p#C%23static%23s"),
+            ("a", "@acme/p#a"),
+            ("a#<closure>", "@acme/p#a%23<closure>"),
+            ("x%y", "@acme/p#x%25y"),
+        ]
+    );
+    // A script's.
+    let checked = check_script(
+        "function f(): number { return 1; }\nexport { f as \"x#y\" };\nconsole.log(f());\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(
+        value_entries(&checked.typed_ast),
+        [("main#x%23y", "main#f")]
+    );
+}
+
+#[test]
+fn an_export_name_takes_no_name_of_a_function_the_lowering_adds() {
+    // The functions that call an intrinsic, read as values, are past a
+    // segment of their own.
+    let checked = lowered(&[(
+        "lib",
+        "function f(n: number): number { return n; }\nexport { f as \"#assert\", f as \"#JSON.parse\" };\nexport function g(): unknown {\n  const sure: (condition: boolean, message?: string) => void = assert;\n  sure(true, \"no\");\n  const parse: (text: string) => unknown = JSON.parse;\n  return parse(\"1\");\n}\n",
+    )]);
+    let functions: BTreeSet<&str> = checked
+        .typed_ast
+        .functions
+        .iter()
+        .map(|function| function.mangled_name.as_str())
+        .collect();
+    assert_eq!(
+        functions,
+        BTreeSet::from([
+            "@acme/p#<intrinsic>#%23JSON.parse",
+            "@acme/p#<intrinsic>#%23assert",
+            "@acme/p#g",
+            "mod:@acme/p#lib#f",
+        ])
+    );
+    assert_eq!(
+        value_entries(&checked.typed_ast),
+        [
+            ("@acme/p#g", "@acme/p#g"),
+            ("@acme/p#%23assert", "mod:@acme/p#lib#f"),
+            ("@acme/p#%23JSON.parse", "mod:@acme/p#lib#f"),
+        ]
+    );
+}
+
+#[test]
+fn a_package_with_an_error_lowers_its_names_that_hold_the_separator() {
+    // The error alone is reported, and the tree has the names (INT-026).
+    let checked = check_package(
+        "@acme/p",
+        &[
+            (
+                "lib",
+                "import { s } from \"./a#b\";\nconst wrong: number = \"x\";\nfunction f(): number { return s; }\nexport { f as \"x#y\" };\n",
+            ),
+            ("a#b", "export let s: number = 2;\n"),
+        ],
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        value_entries(&checked.typed_ast),
+        [("@acme/p#x%23y", "mod:@acme/p#lib#f")]
+    );
+    assert!(
+        checked
+            .typed_ast
+            .globals
+            .iter()
+            .any(|global| global.mangled_name.as_str() == "mod:@acme/p#a%23b#s")
+    );
+    assert_eq!(
+        messages(Ok(checked)),
+        ["Type 'string' is not assignable to type 'number'."]
+    );
+}
+
+#[test]
+fn a_consumer_imports_the_types_a_package_exports_under_any_text() {
+    let package = lowered(&[(
+        "lib",
+        "interface I { x: number }\nclass C { private p: number = 1; get(): number { return this.p; } }\nenum E { A = 1 }\ntype T = string;\nexport { I as \"I#1\", C as \"C#1\", E as \"E#1\", T as \"T#1\", I as \"I.1\", C as \"C.1\" };\n",
+    )])
+    .declaration;
+    let source = |body: &str| {
+        format!(
+            "import {{ \"C#1\" as C, \"C.1\" as D, \"E#1\" as E }} from \"@acme/p\";\nimport type {{ \"I#1\" as I, \"I.1\" as J, \"T#1\" as T }} from \"@acme/p\";\n{body}\n"
+        )
+    };
+    let reported = |body: &str| {
+        check_script(&source(body), &[&package])
+            .unwrap()
+            .diagnostics
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect::<Vec<_>>()
+    };
+    // One class under its two names, though it has a private member.
+    assert_eq!(
+        reported(
+            "const i: I = { x: 1 };\nconst j: J = i;\nconst t: T = \"t\";\nconst c: C = new D();\nconsole.log(j.x, t, c.get(), E.A);"
+        ),
+        [] as [String; 0]
+    );
+    assert_eq!(
+        reported("const i: I = { x: \"1\" };\nconsole.log(i.x);"),
+        ["Type 'string' is not assignable to type 'number'."]
+    );
+    // A package's re-export of one is its own (I-055), and of a class the
+    // planned refusal of another package's (CD-041), not of a global.
+    let reexport = |names: &str| {
         messages(check_package(
-            "@acme/p",
+            "@acme/q",
             &[(
                 "lib",
-                "export class C {\n  static s(): number { return 1; }\n}\nfunction f(): string { return \"x\"; }\nexport { f as \"C#static#s\" };\n",
+                &format!("export type {{ {names} }} from \"@acme/p\";\n"),
             )],
-            &[],
+            &[&package],
             None,
-        )),
-        std::slice::from_ref(&refusal)
-    );
-    // Through a star export of another module, at the star.
+        ))
+    };
     assert_eq!(
-        messages(check_package(
-            "@acme/p",
-            &[
-                (
-                    "lib",
-                    "export class C {\n  static s(): number { return 1; }\n}\nexport * from \"./m\";\n"
-                ),
-                (
-                    "m",
-                    "function f(): string { return \"x\"; }\nexport { f as \"C#static#s\" };\n"
-                ),
-            ],
-            &[],
-            None,
-        )),
-        std::slice::from_ref(&refusal)
+        reexport("\"I#1\", \"I#1\" as \"K#2\", \"E#1\", \"T#1\""),
+        [] as [String; 0]
     );
-    // A closure cache's name (`<function>#<closure>`) too.
     assert_eq!(
-        messages(check_package(
-            "@acme/p",
-            &[(
-                "lib",
-                "export function a(): number { return 1; }\nfunction f(): number { return 2; }\nexport { f as \"a#<closure>\" };\n",
-            )],
-            &[],
-            None,
-        )),
+        reexport("\"C#1\""),
         [not_lowered(
-            "the export name `a#<closure>`, which holds `#`,"
+            "the export of `C#1`, a class of another package, from a package"
         )]
     );
-    // A script's export name is its package's too.
+}
+
+#[test]
+fn a_class_and_an_enum_exported_under_several_names_are_one_type_to_a_consumer() {
+    let package = lowered(&[(
+        "lib",
+        "export class C { private p: number = 1; get(): number { return this.p; } }\nexport enum Level { Low = 1 }\nexport { C as D, Level as Rank };\n",
+    )])
+    .declaration;
+    let script = check_script(
+        "import { C, D, Level, Rank } from \"@acme/p\";\nconst c: C = new D();\nconst d: D = new C();\nconst level: Level = Rank.Low;\nconsole.log(c.get(), d.get(), level);\n",
+        &[&package],
+    )
+    .unwrap();
+    assert_eq!(script.diagnostics, []);
+    // Each name is still one a hint finds the package by.
+    let script = check_script("console.log(Rank.Low);\n", &[&package]).unwrap();
+    assert_eq!(script.diagnostics.len(), 1, "{:?}", script.diagnostics);
+    let help = script.diagnostics[0].help.join("\n");
+    assert!(help.contains("import { Rank } from"), "{help}");
+}
+
+/// The declaration of the package `name` whose root module is `text`, over
+/// `dependencies`.
+fn declared(name: &str, text: &str, dependencies: &[&PackageDeclaration]) -> PackageDeclaration {
+    let checked = check_package(name, &[("lib", text)], dependencies, None).unwrap();
+    assert_eq!(checked.diagnostics, [], "{text}");
+    checked.declaration
+}
+
+#[test]
+fn an_enum_re_exported_beside_other_names_is_the_enum_it_was() {
+    // TypeScript relates the declarations two packages give of one enum by
+    // its name: each package declares it by its own, whatever names it is
+    // exported under.
+    const LEVEL: &str = "export enum Level { Low = 1, High = 2 }\n";
+    let use_both = |lib: &str, mid: &str, script: &str| {
+        let lib = declared("@acme/lib", lib, &[]);
+        let mid = declared("@acme/mid", mid, &[&lib]);
+        check_script(script, &[&lib, &mid]).unwrap().diagnostics
+    };
+    let two = "import { Level } from \"@acme/lib\";\nimport { Level as M } from \"@acme/mid\";\nconst a: Level = M.Low;\nconst b: M = Level.High;\nconsole.log(a, b);\n";
+    // Another name in the package that declares it, before its own in the
+    // order of names, and in the one that re-exports it.
+    for (lib, mid) in [
+        (
+            "export enum Level { Low = 1, High = 2 }\nexport { Level as ALevel };\n",
+            "export { Level } from \"@acme/lib\";\n",
+        ),
+        (
+            LEVEL,
+            "export { Level, Level as ALevel } from \"@acme/lib\";\n",
+        ),
+    ] {
+        assert_eq!(use_both(lib, mid, two), [], "{lib}{mid}");
+    }
+    // Another name alone.
+    let renamed = "import { Level } from \"@acme/lib\";\nimport { Rank } from \"@acme/mid\";\nconst a: Level = Rank.Low;\nconst b: Rank = Level.High;\nconsole.log(a, b);\n";
     assert_eq!(
-        check_script(
-            "function f(): number { return 1; }\nexport { f as \"x#y\" };\nconsole.log(f());\n",
-            &[],
-        )
+        use_both(
+            LEVEL,
+            "export { Level as Rank } from \"@acme/lib\";\n",
+            renamed
+        ),
+        []
+    );
+    // Two enums stay two.
+    let other = use_both(
+        LEVEL,
+        "enum Other { Low = 1, High = 2 }\nexport { Other as Rank };\n",
+        renamed,
+    );
+    let messages: Vec<&str> = other.iter().map(|error| error.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "Type 'Other.Low' is not assignable to type 'Level'.",
+            "Type 'Level.High' is not assignable to type 'Other'.",
+        ]
+    );
+}
+
+/// The messages of `script` over the package `@acme/lib` of the modules
+/// `lib` and `@acme/mid` of the root `mid`, which imports it.
+fn over_two(lib: &[(&str, &str)], mid: &str, script: &str) -> Vec<String> {
+    let checked = check_package("@acme/lib", lib, &[], None).unwrap();
+    assert_eq!(checked.diagnostics, [], "{lib:?}");
+    let lib = checked.declaration;
+    let mid = declared("@acme/mid", mid, &[&lib]);
+    check_script(script, &[&lib, &mid])
         .unwrap()
         .diagnostics
         .into_iter()
         .map(|diagnostic| diagnostic.message)
-        .collect::<Vec<_>>(),
-        [not_lowered("the export name `x#y`, which holds `#`,")]
+        .collect()
+}
+
+#[test]
+fn an_enum_whose_name_the_module_takes_is_the_enum_another_package_re_exports() {
+    // The package that exports an enum under another name has something else
+    // of the enum's own name: a type, an enum of another module, a value;
+    // or the package that re-exports it has.
+    const A: &str = "export enum Level { Low = 1, High = 2 }\n";
+    let script = "import { Rank } from \"@acme/lib\";\nimport { Rank as M } from \"@acme/mid\";\nconst a: Rank = M.Low;\nconst b: M = Rank.High;\nconsole.log(a, b);\n";
+    let same = "export { Rank } from \"@acme/lib\";\n";
+    for (lib, mid) in [
+        (
+            "export { Level as Rank } from \"./a\";\nexport enum Level { Up = 5 }\n",
+            same,
+        ),
+        (
+            "export { Level as Kind } from \"./b\";\nexport { Level as Rank } from \"./a\";\n",
+            same,
+        ),
+        (
+            "export { Level as Rank } from \"./a\";\nexport const Level: string = \"x\";\n",
+            same,
+        ),
+        (
+            "export { Level as Rank } from \"./a\";\n",
+            "export { Rank } from \"@acme/lib\";\nexport type Level = string;\n",
+        ),
+    ] {
+        let lib = [
+            ("lib", lib),
+            ("a", A),
+            ("b", "export enum Level { Other = 9 }\n"),
+        ];
+        assert_eq!(over_two(&lib, mid, script), [""; 0], "{lib:?}{mid}");
+    }
+}
+
+#[test]
+fn an_enum_the_scope_hides_is_the_enum_another_package_re_exports() {
+    // I-872: an enum of a transitive package alone, one exported under no
+    // identifier, one exported as a type alone.
+    const LEVEL: &str = "export enum Level { Low = 1, High = 2 }\nexport function take(l: Level): number { return l; }\n";
+    let lib = [("lib", LEVEL)];
+    let level = declared("@acme/lib", LEVEL, &[]);
+    let mid = declared(
+        "@acme/mid",
+        "export { Level } from \"@acme/lib\";\n",
+        &[&level],
     );
+    let top = declared(
+        "@acme/top",
+        "import { Level } from \"@acme/lib\";\nexport function rank(l: Level): number { return l; }\n",
+        &[&level],
+    );
+    let [prelude, host, stdlib] = runtime_groups();
+    let (prelude, host): (Vec<_>, Vec<_>) = (prelude.iter().collect(), host.iter().collect());
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let script = "import { Level } from \"@acme/mid\";\nimport { rank } from \"@acme/top\";\nconsole.log(rank(Level.Low));\n";
+    let checked = FRONT_END
+        .parse_script(script.to_string(), FileId(0))
+        .check(&ScriptRequest {
+            stdlib: &stdlib,
+            dependencies: &[&mid, &top],
+            transitive: &[&level],
+            ..ScriptRequest::new(&prelude, &host)
+        })
+        .unwrap();
+    assert_eq!(checked.diagnostics, []);
+    for (mid, name) in [
+        (
+            "export { Level as \"a#b\" } from \"@acme/lib\";\n",
+            "\"a#b\"",
+        ),
+        (
+            "export type { Level as Rank } from \"@acme/lib\";\n",
+            "Rank",
+        ),
+    ] {
+        let script = format!(
+            "import {{ Level, take }} from \"@acme/lib\";\nimport type {{ {name} as M }} from \"@acme/mid\";\nconst m: M = Level.Low;\nconst l: Level = m;\nconsole.log(take(m), l);\n"
+        );
+        assert_eq!(over_two(&lib, mid, &script), [""; 0], "{mid}");
+        // Another enum of the same member's name is not it.
+        let script = format!(
+            "import type {{ {name} as M }} from \"@acme/mid\";\nenum Other {{ Low = 1, High = 2 }}\nconst m: M = Other.Low;\nconsole.log(m);\n"
+        );
+        let messages = over_two(&lib, mid, &script);
+        assert_eq!(messages.len(), 1, "{mid}{messages:?}");
+        assert!(messages[0].contains("'Other.Low'"), "{messages:?}");
+    }
+}
+
+#[test]
+fn a_type_alone_and_another_class_of_its_name_stay_two() {
+    // `export type { C }` of one module and `export { C as D }` of another's
+    // `C`: two classes, neither taken for the other.
+    let class = declared_modules(&[
+        (
+            "lib",
+            "import { C as First } from \"./a\";\nexport type { C } from \"./a\";\nexport { C as D } from \"./b\";\nexport function mk(): First { return new First(); }\n",
+        ),
+        (
+            "a",
+            "export class C { private p: number = 1; a(): number { return this.p; } }\n",
+        ),
+        (
+            "b",
+            "export class C { private q: number = 1; b(): number { return this.q; } }\n",
+        ),
+    ]);
+    let run = |package: &PackageDeclaration, script: &str| -> Vec<submilli_front_end::Diagnostic> {
+        check_script(script, &[package]).unwrap().diagnostics
+    };
+    assert_eq!(
+        run(
+            &class,
+            "import { C, D, mk } from \"@acme/p\";\nconst c: C = mk();\nconst d: D = new D();\nconsole.log(c.a(), d.b());\n"
+        ),
+        []
+    );
+    let wrong = run(
+        &class,
+        "import { C, D } from \"@acme/p\";\nconst c: C = new D();\nconsole.log(c);\n",
+    );
+    assert_eq!(wrong.len(), 1, "{wrong:?}");
+    assert!(wrong[0].message.contains("p, a"), "{wrong:?}");
+    let enums = declared_modules(&[
+        (
+            "lib",
+            "export type { E } from \"./a\";\nexport { E as F } from \"./b\";\n",
+        ),
+        ("a", "export enum E { A = 1 }\n"),
+        ("b", "export enum E { X = \"x\" }\n"),
+    ]);
+    let wrong = run(
+        &enums,
+        "import { E, F } from \"@acme/p\";\nconst e: E = F.X;\nconsole.log(e);\n",
+    );
+    assert_eq!(wrong.len(), 1, "{wrong:?}");
+    // The reserved name the message holds is explained by the package.
+    assert!(wrong[0].message.contains("__submilli_hidden_"), "{wrong:?}");
+    let help = wrong[0].help.join("\n");
+    assert!(
+        help.contains("is the compiler's name for `F`, declared by the package `@acme/p`"),
+        "{help}"
+    );
+}
+
+/// The messages of the script `script` that imports the package `@acme/p`
+/// of `modules`.
+fn messages_over(modules: &[(&str, &str)], script: &str) -> Vec<String> {
+    check_script(script, &[&declared_modules(modules)])
+        .unwrap()
+        .diagnostics
+        .into_iter()
+        .map(|error| error.message)
+        .collect()
+}
+
+#[test]
+fn a_class_names_another_of_its_own_name() {
+    // The module declares two `Node`s: the one exported as `TreeNode` in a
+    // namespace, where the name is its own, so its reference to the other
+    // is written through the module.
+    let tree = "import { Node as Other } from \"./graph\";\nexport class Node { depth: number = 0; next: Other = new Other(); at(g: Other): number { return g.id.length; } }\n";
+    let class = "export class Node { id: string = \"n\"; }\n";
+    for (lib, other) in [
+        (
+            "export { Node as TreeNode } from \"./tree\";\nexport { Node } from \"./graph\";\n",
+            "Node",
+        ),
+        // Neither exported by its own name.
+        (
+            "export { Node as TreeNode } from \"./tree\";\nexport { Node as AGraphNode } from \"./graph\";\n",
+            "AGraphNode",
+        ),
+    ] {
+        let modules = [("lib", lib), ("tree", tree), ("graph", class)];
+        assert_eq!(
+            messages_over(
+                &modules,
+                &format!(
+                    "import {{ {other} as G, TreeNode }} from \"@acme/p\";\nconst t: TreeNode = new TreeNode();\nconst g: G = t.next;\nconsole.log(t.at(new G()), t.at(g), t.next.id);\n"
+                ),
+            ),
+            [""; 0],
+            "{lib}"
+        );
+        let wrong = messages_over(
+            &modules,
+            "import { TreeNode } from \"@acme/p\";\nconst t: TreeNode = new TreeNode();\nconsole.log(t.at(t));\nconst d: number = t.next.depth;\nconsole.log(d);\n",
+        );
+        assert_eq!(wrong.len(), 2, "{lib}: {wrong:?}");
+        assert!(wrong[0].contains("Property 'id' is missing"), "{wrong:?}");
+        assert!(
+            wrong[1].contains("Property 'depth' does not exist"),
+            "{wrong:?}"
+        );
+    }
+    // An interface of the name.
+    let modules = [
+        (
+            "lib",
+            "export { Node as TreeNode } from \"./tree\";\nexport type { Node } from \"./graph\";\n",
+        ),
+        (
+            "tree",
+            "import type { Node as Other } from \"./graph\";\nexport class Node { depth: number = 0; at(g: Other): string { return g.id; } }\n",
+        ),
+        ("graph", "export interface Node { id: string }\n"),
+    ];
+    assert_eq!(
+        messages_over(
+            &modules,
+            "import { TreeNode } from \"@acme/p\";\nimport type { Node } from \"@acme/p\";\nconst n: Node = { id: \"i\" };\nconsole.log(new TreeNode().at(n));\n",
+        ),
+        [""; 0]
+    );
+}
+
+#[test]
+fn a_generic_class_applies_another_the_scope_shadows_to_itself() {
+    // The other class is named past the class of its name, or past a type
+    // parameter of its name, with the class around it as its argument.
+    let other = "export class Node<T> { id: T; constructor(v: T) { this.id = v; } }\n";
+    assert_eq!(
+        messages_over(
+            &[
+                (
+                    "lib",
+                    "export { Node } from \"./graph\";\nexport { Node as Tree } from \"./tree\";\n",
+                ),
+                (
+                    "tree",
+                    "import { Node as Other } from \"./graph\";\nexport class Node<T> { value: T; next: Other<Node<T>> | null = null; constructor(v: T) { this.value = v; } wrap(): Other<Node<T>>[] { return []; } }\n",
+                ),
+                ("graph", other),
+            ],
+            "import { Node, Tree } from \"@acme/p\";\nconst t: Tree<number> = new Tree<number>(1);\nconst n: Node<Tree<number>> = new Node<Tree<number>>(t);\nt.next = n;\nconsole.log(n.id.value, t.wrap().length);\n",
+        ),
+        [""; 0]
+    );
+    let modules = [
+        (
+            "lib",
+            "import { Node as Other } from \"./graph\";\nimport { Tone as Shade } from \"./tone\";\nexport { Node } from \"./graph\";\nexport { Tone } from \"./tone\";\nexport class Graph<Node, Tone> { next(): Other<Graph<Node, Tone>> | null { return null; } tone(): Shade.Low { return Shade.Low; } }\n",
+        ),
+        ("graph", other),
+        ("tone", "export enum Tone { Low = 1, High = 2 }\n"),
+    ];
+    assert_eq!(
+        messages_over(
+            &modules,
+            "import { Graph, Tone } from \"@acme/p\";\nconst g: Graph<number, string> = new Graph<number, string>();\nconst n = g.next();\nif (n !== null) {\n  const h: Graph<number, string> = n.id;\n  console.log(h.tone() === Tone.Low);\n}\n",
+        ),
+        [""; 0]
+    );
+    let wrong = messages_over(
+        &modules,
+        "import { Graph } from \"@acme/p\";\nconst g: Graph<number, string> = new Graph<number, string>();\nconst n = g.next();\nif (n !== null) {\n  const h: Graph<string, string> | number = n;\n  console.log(h);\n}\n",
+    );
+    assert_eq!(wrong.len(), 1, "{wrong:?}");
+    assert!(wrong[0].contains("is not assignable to type"), "{wrong:?}");
+}
+
+#[test]
+fn a_name_the_scope_encodes_is_taken_by_another_of_it() {
+    // `infer` is a name TypeScript lets a class, an enum or a value have
+    // and the scope's text does not: what declares it is written by an
+    // encoded one, whatever declares it.
+    let class = "export class infer { x: number = 1; private y: number = 2; g(): number { return this.y; } }\n";
+    let modules = [
+        (
+            "lib",
+            "export { infer as D } from \"./m\";\nexport class infer { z: string = \"a\"; }\n",
+        ),
+        ("m", class),
+    ];
+    assert_eq!(
+        messages_over(
+            &modules,
+            "import { D, infer } from \"@acme/p\";\nconst z: string = new infer().z;\nconsole.log(z, new D().x);\n",
+        ),
+        [""; 0]
+    );
+    let wrong = messages_over(
+        &modules,
+        "import { infer } from \"@acme/p\";\nconst n: number = new infer().x;\nconsole.log(n);\n",
+    );
+    assert_eq!(wrong.len(), 1, "{wrong:?}");
+    assert!(
+        wrong[0].contains("Property 'x' does not exist"),
+        "{wrong:?}"
+    );
+    // Beside a value of it.
+    assert_eq!(
+        messages_over(
+            &[
+                (
+                    "lib",
+                    "export { infer as D } from \"./m\";\nexport const infer: number = 1;\n",
+                ),
+                ("m", class),
+            ],
+            "import { D, infer } from \"@acme/p\";\nconst d: D = new D();\nconst n: number = d.x + infer;\nconsole.log(n);\n",
+        ),
+        [""; 0]
+    );
+    assert_eq!(
+        messages_over(
+            &[
+                (
+                    "lib",
+                    "export { readonly as D } from \"./m\";\nexport function readonly(): number { return 1; }\n",
+                ),
+                ("m", "export enum readonly { A = 1 }\n"),
+            ],
+            "import { D, readonly } from \"@acme/p\";\nconst d: D = D.A;\nconsole.log(d, readonly());\n",
+        ),
+        [""; 0]
+    );
+    // A type parameter of it, around a reference to the class.
+    assert_eq!(
+        messages_over(
+            &[
+                (
+                    "lib",
+                    "import { unique as Other } from \"./m\";\nexport { unique as D } from \"./m\";\nexport class G<unique> { d: Other = new Other(); }\n",
+                ),
+                ("m", "export class unique { x: number = 1; }\n"),
+            ],
+            "import { D, G } from \"@acme/p\";\nconst d: D = new G<string>().d;\nconsole.log(d.x);\n",
+        ),
+        [""; 0]
+    );
+    // One class under both: the one declaration.
+    assert_eq!(
+        messages_over(
+            &[
+                ("lib", "export { infer as D, infer } from \"./m\";\n"),
+                ("m", class)
+            ],
+            "import { D, infer } from \"@acme/p\";\nconst d: D = new infer();\nconsole.log(d.x);\n",
+        ),
+        [""; 0]
+    );
+}
+
+/// The declaration of the package `@acme/p` of `modules`, which must lower.
+fn declared_modules(modules: &[(&str, &str)]) -> PackageDeclaration {
+    lowered(modules).declaration
+}
+
+#[test]
+fn a_message_names_a_class_and_an_enum_by_their_own_names() {
+    // TypeScript's text: the class's own name, not a key it is exported
+    // under, whether the package exports it by its own name too or not.
+    let package = declared(
+        "@acme/p",
+        "export class Widget { private p: number = 1; }\nexport { Widget as AWidget };\nenum Tone { Low = 1 }\nexport { Tone as ATone, Tone as Shade };\n",
+        &[],
+    );
+    let script = check_script(
+        "import { Widget, Shade } from \"@acme/p\";\nconst w: Widget = 1;\nconst t: Shade = \"x\";\nnew Widget().nope();\nconsole.log(w, t);\n",
+        &[&package],
+    )
+    .unwrap();
+    let messages: Vec<&str> = script
+        .diagnostics
+        .iter()
+        .map(|error| error.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "Type 'number' is not assignable to type 'Widget'.",
+            "Type '\"x\"' is not assignable to type 'Tone'.",
+            "Property 'nope' does not exist on type 'Widget'.",
+        ]
+    );
+    // The enum's own name is no export, so no hint imports it; a key is.
+    let script = check_script("console.log(Tone.Low, Shade.Low);\n", &[&package]).unwrap();
+    let helps: Vec<String> = script
+        .diagnostics
+        .iter()
+        .map(|error| error.help.join("\n"))
+        .collect();
+    assert_eq!(helps.len(), 2, "{helps:?}");
+    assert!(!helps[0].contains("import { Tone }"), "{helps:?}");
+    assert!(helps[1].contains("import { Shade }"), "{helps:?}");
 }
 
 #[test]

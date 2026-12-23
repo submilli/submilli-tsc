@@ -441,7 +441,9 @@ fields:
     The typechecker wraps a known-return call in an ordinary `Cast`. This
     compiler writes it since INT-008 (D-764), and a function of such a
     package read as a value as upstream's adapter function
-    (`tool:value:<mangled>`, named `<package>.<tool>`).
+    (`tool:value:<mangled>`, named `<package>.<tool>`; since INT-137 the
+    mangled name is a segment past `tool:value:`, so no exported name,
+    one segment of any text, is it, D-998).
   - `GenericCall{mangled, type_args, args: Vec<GenericArgument{expr,
     is_generic}>, return_cast, type_predicate}`. Since 57029ce4 `is_generic`
     is `Type::lowers_to_erased_slot` of the parameter (was a bare `TypeVar`)
@@ -3939,8 +3941,8 @@ Method as in §17.
   `extend(static_member(C, "p"), "<get>")`, whose text is unchanged. This
   compiler builds the names it makes beside a class's statics so
   (`lowering/static_names.rs`, D-996), and shows a name's segments
-  unescaped. A module path and an export name that hold `#` stay refused
-  until INT-137.
+  unescaped. A module path and an export name that hold `#` lower since
+  INT-137 (D-998), each one segment of its names.
 - A declaration may hold another package's class, function or variable
   under that package's mangled name, with no `ExportEntry` (SUB-2675, #517;
   CD-041's form, which INT-136 builds).

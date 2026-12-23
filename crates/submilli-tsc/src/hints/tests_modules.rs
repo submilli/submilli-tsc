@@ -1765,6 +1765,88 @@ fn an_aliased_import_of_an_unknown_export_names_its_exported_name() {
 }
 
 #[test]
+fn a_near_miss_that_is_no_identifier_is_quoted_once() {
+    // The pin writes the export quoted (`Did you mean '"Level#2"'?`).
+    let (diagnostics, q) = package_named(
+        "@acme/q",
+        &[(
+            "lib",
+            "function level(): number { return 1; }\nexport { level as \"Level#2\" };\n",
+        )],
+        &[],
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let q = q.unwrap();
+    let found = script_with(
+        "import { Level } from \"@acme/q\";\n",
+        std::slice::from_ref(&q),
+    );
+    let helps = one_of(&found, "TS2724");
+    assert!(has(&helps, "did_you_mean", "`\"Level#2\"`"), "{helps:?}");
+    // And its declaration names it as the module exports it.
+    assert!(
+        has(&helps, "declaration", "function \"Level#2\"(): number"),
+        "{helps:?}"
+    );
+    // The same of the package's namespace.
+    let found = script_with(
+        "import * as q from \"@acme/q\";\nconsole.log(q.Level);\n",
+        &[q],
+    );
+    let helps = one_of(&found, "TS2551");
+    assert!(has(&helps, "did_you_mean", "`\"Level#2\"`"), "{helps:?}");
+    assert!(
+        has(&helps, "declaration", "function \"Level#2\"(): number"),
+        "{helps:?}"
+    );
+}
+
+#[test]
+fn a_reserved_name_a_shown_declaration_holds_is_explained() {
+    // The message names the class `C`; its declaration is one of a
+    // namespace, as the module exports another `C`.
+    let (diagnostics, q) = package_named(
+        "@acme/q",
+        &[
+            (
+                "lib",
+                "export { C as D } from \"./a\";\nexport class C { q: number = 1; }\n",
+            ),
+            ("a", "export class C { read(): number { return 1; } }\n"),
+        ],
+        &[],
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let q = q.unwrap();
+    let found = script_with(
+        "import { D } from \"@acme/q\";\nconsole.log(new D().reads());\n",
+        std::slice::from_ref(&q),
+    );
+    assert!(!found[0].message.contains("__submilli_"), "{found:?}");
+    let helps = one_of(&found, "TS2551");
+    assert!(
+        has(&helps, "declaration", "__submilli_hidden_"),
+        "{helps:?}"
+    );
+    assert!(
+        has(
+            &helps,
+            "note",
+            "is the compiler's name for `D`, declared by the package `@acme/q`"
+        ),
+        "{helps:?}"
+    );
+    // A declaration that holds none has no note.
+    let found = script_with(
+        "import { C } from \"@acme/q\";\nconsole.log(new C().qq);\n",
+        &[q],
+    );
+    let helps = one_of(&found, "TS2339");
+    assert!(has(&helps, "declaration", "class C"), "{helps:?}");
+    assert!(!has(&helps, "note", "the compiler's name"), "{helps:?}");
+}
+
+#[test]
 fn a_modules_reserved_or_long_export_is_not_listed() {
     let long = "a".repeat(300);
     let found = package_with(

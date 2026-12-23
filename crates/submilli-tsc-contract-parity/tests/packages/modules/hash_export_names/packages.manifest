@@ -1,0 +1,6 @@
+# Exported names holding `#` or `%` (INT-137, I-650): each its own beside
+# the static, the closure cache, the instance member and the lowering's own
+# function whose name it reads like, imported by another package and by a
+# script, under its own name and re-exported.
+@t/lib   lib   -
+main     app   @t/lib   root

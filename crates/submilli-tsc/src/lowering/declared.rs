@@ -185,6 +185,17 @@ impl<'l> Library<'l> {
         self.scope.is_package_file(index)
     }
 
+    /// Whether `declaration` is a package's type the scope declares in its
+    /// internal file, by a reserved name (an enum in a namespace of one): one
+    /// no key of the package's exports names as an identifier.
+    pub(super) fn is_hidden_package_type(&self, ast: &crate::ast::Ast, declaration: Node) -> bool {
+        path_of(ast, declaration).is_some_and(|(path, _)| {
+            path.iter()
+                .filter_map(|name| self.scope.hidden(name))
+                .any(|hidden| hidden.package != mangle::PRELUDE_PACKAGE)
+        })
+    }
+
     /// The index, among the global scope's rendered files, of the file of
     /// `declaration`; `None` for a declaration of the script.
     pub(super) fn file_of(&self, ast: &crate::ast::Ast, declaration: Node) -> Option<usize> {

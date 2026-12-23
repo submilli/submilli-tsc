@@ -14,8 +14,7 @@
 // constructor and statics, a value subclass, a value export beside it, a static
 // function field) are ported with `export type` in
 // `a_type_only_class_keeps_its_constructor_and_statics_private` and
-// `static_function_fields_through_a_value_subclass`, less its quoted names holding
-// `#` (INT-137). Restated for our tree:
+// `static_function_fields_through_a_value_subclass`. Restated for our tree:
 // `inherited_mutable_static_function_preserves_effects_and_rebindability`
 // (`an_inherited_static_function_written_through_a_subclass_is_unresolved`).
 
@@ -845,10 +844,9 @@ export function unchecked(): void { get("https://example.com"); }
         // The part of upstream's
         // `type_only_class_keeps_constructor_and_statics_private_but_instance_methods_public`
         // that is no static accessor (it marks the class type-only by hand;
-        // here `export type` does), less the quoted names holding `#`
-        // (INT-137) and the static function field, whose exposure through
-        // a value subclass `static_function_fields_through_a_value_subclass`
-        // holds.
+        // here `export type` does), less the static function fields, whose
+        // exposure through a value subclass
+        // `static_function_fields_through_a_value_subclass` holds.
         let body = r#"
             import { get } from "submilli:secrets";
             class Base {
@@ -859,6 +857,8 @@ export function unchecked(): void { get("https://example.com"); }
                 constructor() { super(); get("CTOR_SECRET"); }
                 /** The admin. */
                 static admin(): void { get("STATIC_SECRET"); }
+                /** A quoted name. */
+                static "m#static#n"(): void { get("QUOTED_STATIC_METHOD_SECRET"); }
                 /** Reads. */
                 read(): void { get("INSTANCE_SECRET"); }
             }
@@ -889,6 +889,7 @@ export function unchecked(): void { get("https://example.com"); }
         for private in [
             "Handle#constructor",
             "Handle#static#admin",
+            "Handle#static#m%23static%23n",
             "Base#static#inherited",
         ] {
             assert_eq!(
@@ -897,7 +898,11 @@ export function unchecked(): void { get("https://example.com"); }
                 "{private}: {map:#?}"
             );
         }
-        for secret in ["STATIC_SECRET", "INHERITED_STATIC_SECRET"] {
+        for secret in [
+            "STATIC_SECRET",
+            "QUOTED_STATIC_METHOD_SECRET",
+            "INHERITED_STATIC_SECRET",
+        ] {
             assert!(!public_secret(&map, secret), "{secret}: {map:#?}");
         }
         assert_eq!(
@@ -912,6 +917,10 @@ export function unchecked(): void { get("https://example.com"); }
             &format!("{body}\n/** A value. */\nexport class ValueSub extends Handle {{}}\n"),
         )]);
         assert!(public_secret(&map, "STATIC_SECRET"), "{map:#?}");
+        assert!(
+            public_secret(&map, "QUOTED_STATIC_METHOD_SECRET"),
+            "{map:#?}"
+        );
         assert!(public_secret(&map, "INHERITED_STATIC_SECRET"), "{map:#?}");
         // A value export beside the type-only one makes them public.
         let map = compile(&[(
@@ -921,6 +930,7 @@ export function unchecked(): void { get("https://example.com"); }
         for public in [
             "Handle#constructor",
             "Handle#static#admin",
+            "Handle#static#m%23static%23n",
             "Base#static#inherited",
         ] {
             assert_eq!(
@@ -942,21 +952,25 @@ export function unchecked(): void { get("https://example.com"); }
             export class Handle {
                 /** The admin. */
                 static adminFn: () => void = () => { get("STATIC_FIELD_SECRET"); };
+                /** A quoted name. */
+                static "a#static#b": () => void = () => { get("QUOTED_STATIC_FIELD_SECRET"); };
             }
             /** A value. */
             export class ValueSub extends Handle {}
         "#,
         )]);
-        let expected = "\"STATIC_FIELD_SECRET\"".to_string();
-        assert!(
-            map.routes
-                .iter()
-                .any(|route| route.effects.iter().any(|effect| effect
-                    .effect
-                    .known_bindings
-                    .get("name")
-                    == Some(&expected))),
-            "{map:#?}"
-        );
+        for secret in ["STATIC_FIELD_SECRET", "QUOTED_STATIC_FIELD_SECRET"] {
+            let expected = format!("\"{secret}\"");
+            assert!(
+                map.routes
+                    .iter()
+                    .any(|route| route.effects.iter().any(|effect| effect
+                        .effect
+                        .known_bindings
+                        .get("name")
+                        == Some(&expected))),
+                "{secret}: {map:#?}"
+            );
+        }
     }
 }

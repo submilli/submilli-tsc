@@ -24,6 +24,10 @@ pub(crate) struct Entry<'d> {
     /// The package that declares it.
     pub(crate) package: &'d str,
     pub(crate) symbol: Symbol<'d>,
+    /// Whether the declaration's name is one its module keeps to itself: a
+    /// class or an enum exported under other names only (`export { C as D
+    /// }`), whose entries by those names no declaration binds.
+    pub(crate) local: bool,
 }
 
 /// The entry's symbol in its declaration.
@@ -78,7 +82,36 @@ impl<'d> Entries<'d> {
         self.by_key
             .entry((file, symbol.meaning()))
             .or_default()
-            .insert(path, Entry { package, symbol });
+            .insert(
+                path,
+                Entry {
+                    package,
+                    symbol,
+                    local: false,
+                },
+            );
+    }
+
+    /// [`Self::insert`] of a declaration whose name its module does not
+    /// export ([`Entry::local`]).
+    pub(super) fn insert_local(
+        &mut self,
+        file: usize,
+        path: Vec<String>,
+        package: &'d str,
+        symbol: Symbol<'d>,
+    ) {
+        self.by_key
+            .entry((file, symbol.meaning()))
+            .or_default()
+            .insert(
+                path,
+                Entry {
+                    package,
+                    symbol,
+                    local: true,
+                },
+            );
     }
 
     /// The entry rendered at `path` of `file` with `meaning`.
