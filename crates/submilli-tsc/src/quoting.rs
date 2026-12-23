@@ -58,3 +58,44 @@ pub(crate) fn shortened(text: &str) -> String {
         None => text.to_string(),
     }
 }
+
+/// `mangled`, a part of a mangled name, as a message quotes it: each
+/// segment as the source writes it, joined by `.`, and [`shortened`]. What
+/// is rewritten is bounded: an escaped character is at most three, so the
+/// characters read hold all that are quoted, an escape cut at their end
+/// past them.
+pub(crate) fn shortened_name(mangled: &str) -> String {
+    use submilli_front_end::mangle;
+    let end = mangled
+        .char_indices()
+        .nth(MAX_QUOTED_CHARACTERS.saturating_mul(4))
+        .map_or(mangled.len(), |(end, _)| end);
+    let name: Vec<_> = mangled
+        .get(..end)
+        .unwrap_or(mangled)
+        .split(mangle::SEP)
+        .map(mangle::unescape_segment)
+        .collect();
+    shortened(&name.join("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_QUOTED_CHARACTERS, shortened, shortened_name};
+    use submilli_front_end::mangle;
+
+    #[test]
+    fn a_name_is_cut_by_its_source_characters_and_never_inside_an_escape() {
+        for source in [
+            "#".repeat(MAX_QUOTED_CHARACTERS),
+            "%".repeat(MAX_QUOTED_CHARACTERS + 1),
+            format!("{}#b", "a".repeat(MAX_QUOTED_CHARACTERS - 1)),
+            format!("{}{}", "a".repeat(40), "#%".repeat(400)),
+        ] {
+            let name = mangle::package_symbol("p", &source);
+            let own = name.as_str().strip_prefix("p#").unwrap_or_default();
+            assert_eq!(shortened_name(own), shortened(&source));
+        }
+        assert_eq!(shortened_name("ns#Box"), "ns.Box");
+    }
+}

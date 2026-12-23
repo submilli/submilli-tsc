@@ -609,8 +609,7 @@ fn a_host_value_satisfies_an_interface_of_its_members_at_run_time() {
         indexed.contains(&InterfaceCarrier::RegExpMatch),
         "{indexed:?}"
     );
-    // A match array: its own carrier where no array is one (the back
-    // end's codegen of that test is upstream note I-307's), and none
+    // A match array: its own carrier where no array is one, and none
     // where the arrays' carriers admit it.
     let hit = carriers(
         "interface Hit { index: number; input: string }\nfunction f(u: unknown): number {\n  const m = /b/.exec(\"abc\");\n  return (u as Hit).index + (m === null ? 0 : 1);\n}\n",

@@ -10,9 +10,10 @@
 //! tree are compared with what they give on its own front end's, item by
 //! item (`harness::compare_curated`).
 //!
-//! The packages are read from cargo's copy of upstream at the pin, the one
-//! the engine builds from (`cargo metadata` names it), so they are the
-//! pin's.
+//! The packages are read from the reference checkout of upstream
+//! (`~/git/submilli-public`, or `$SUBMILLI_PUBLIC_DIR`) at the pin, by `git
+//! archive` (never its working tree): the engine's release holds none of
+//! them (D-994).
 //!
 //! Every difference, and every error of our check, is a line of
 //! `curated-outcomes.tsv`, `<package>\t<part>\t<item>\t<cause>`, where
@@ -39,29 +40,56 @@ const OUTCOMES: &str = include_str!("curated-outcomes.tsv");
 /// noticed.
 const PACKAGES_AT_LEAST: usize = 27;
 
-/// The root of cargo's copy of upstream at the pin: the directory above
-/// the engine's crate.
+/// The contract pin: `CONTRACT_PIN` of `scripts/fetch-references.sh`.
+fn contract_pin() -> String {
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/fetch-references.sh"
+    );
+    let text = std::fs::read_to_string(script).expect("scripts/fetch-references.sh");
+    text.lines()
+        .find_map(|line| line.strip_prefix("CONTRACT_PIN="))
+        .expect("a CONTRACT_PIN")
+        .to_string()
+}
+
+/// `submilli.toml` and `packages/` of upstream at the pin, written under
+/// this test's own directory.
 fn upstream_root() -> PathBuf {
-    let output = Command::new(env!("CARGO"))
-        .args(["metadata", "--format-version", "1", "--locked", "--offline"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .expect("cargo metadata");
-    assert!(output.status.success(), "cargo metadata failed");
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("cargo metadata's JSON");
-    let manifest = metadata["packages"]
-        .as_array()
-        .expect("the packages")
-        .iter()
-        .find(|package| package["name"] == "submilli-engine")
-        .and_then(|package| package["manifest_path"].as_str())
-        .expect("the engine's manifest");
-    Path::new(manifest)
-        .ancestors()
-        .nth(3)
-        .expect("the engine's repository")
-        .to_path_buf()
+    let pin = contract_pin();
+    let checkout = std::env::var_os("SUBMILLI_PUBLIC_DIR").map_or_else(
+        || {
+            let home = std::env::var_os("HOME").expect("HOME");
+            Path::new(&home).join("git/submilli-public")
+        },
+        PathBuf::from,
+    );
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("curated");
+    // (An earlier run's, maybe of another pin.)
+    if root.exists() {
+        std::fs::remove_dir_all(&root).expect("the earlier copy removed");
+    }
+    std::fs::create_dir_all(&root).expect("a directory for the copy");
+    let archive = Command::new("git")
+        .arg("-C")
+        .arg(&checkout)
+        .args(["archive", "--format=tar", "-o"])
+        .arg(root.join("curated.tar"))
+        .args([pin.as_str(), "submilli.toml", "packages"])
+        .status()
+        .expect("git");
+    assert!(
+        archive.success(),
+        "no upstream at {pin} in {}: run scripts/fetch-references.sh",
+        checkout.display()
+    );
+    let unpacked = Command::new("tar")
+        .args(["-x", "-f", "curated.tar"])
+        .current_dir(&root)
+        .status()
+        .expect("tar");
+    assert!(unpacked.success(), "tar failed");
+    root
 }
 
 /// A curated package of `submilli.toml`.

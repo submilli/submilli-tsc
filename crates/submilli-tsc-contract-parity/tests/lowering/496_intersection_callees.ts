@@ -8,6 +8,9 @@
 // parameter bounded by such an intersection, by name, as a property and in
 // a union's groups; a union of objects whose property is such an
 // intersection or a function type.
+// Since `e319ffe7` the back end tests a value viewed through its type
+// parameter's bound against the type argument (I-868, row
+// `erased-view-check`): in the ledger.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

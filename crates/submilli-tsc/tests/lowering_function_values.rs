@@ -305,8 +305,8 @@ fn a_static_method_is_the_function_ref_of_its_interfaces_member() {
 #[test]
 fn big_int_from_string_is_the_function_of_the_tree_that_calls_its_intrinsic() {
     // `BigInt.fromString`, which the back end calls by its intrinsic: a
-    // function of the tree, as `JSON.parse` is (its run is the back end's
-    // defect, I-268).
+    // function of the tree, as `JSON.parse` is (parity
+    // `1057_big_int_from_string_as_a_value.ts` runs it, I-268).
     let typed_ast = lowered(&program(
         "  const f = BigInt.fromString;\n  const g = BigInt.fromString;\n  return typeof f(\"1\") === \"bigint\" && f === g ? 1 : 0;",
     ));
@@ -335,7 +335,7 @@ fn a_namespaces_member_named_by_a_literal_key_is_read_as_its_property_access() {
     ));
     let refs = function_refs(&typed_ast);
     assert_eq!(refs[0], "submilli:prelude#Math#abs");
-    assert!(refs[1].ends_with("##JSON.parse"), "{refs:?}");
+    assert!(refs[1].ends_with("#%23JSON.parse"), "{refs:?}");
     assert!(expressions(&typed_ast).into_iter().any(|(_, e)| matches!(
         &e.kind,
         TypedExprKind::GlobalRef { mangled, .. } if mangled.as_str() == "submilli:prelude#Math#PI"
@@ -355,7 +355,7 @@ fn an_intrinsic_is_a_function_of_the_tree_that_calls_it() {
     let adapters: Vec<_> = typed_ast
         .functions
         .iter()
-        .filter(|function| function.mangled_name.as_str().contains("##"))
+        .filter(|function| function.mangled_name.as_str().contains("#%23"))
         .collect();
     let names: Vec<&str> = adapters.iter().map(|f| f.name.name.as_str()).collect();
     assert_eq!(names, ["#JSON.parse", "#JSON.stringify", "#assert"]);
@@ -930,7 +930,7 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
         let held = held_narrowings(&typed_ast);
         assert_eq!(held.len(), 1, "{held:#?}");
         let (declared, function, narrowed) = &held[0];
-        assert_eq!(function, "main##JSON.parse");
+        assert_eq!(function, "main#%23JSON.parse");
         assert_ne!(declared, narrowed);
         assert!(matches!(narrowed, Type::Function { .. }), "{narrowed:?}");
         // The tree's function is of the intrinsic's declared type.
@@ -961,7 +961,10 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
         .collect();
     assert_eq!(
         held,
-        ["main##JSON.parse: false", "submilli:prelude#Math#abs: true"]
+        [
+            "main#%23JSON.parse: false",
+            "submilli:prelude#Math#abs: true"
+        ]
     );
     // The guard's condition refused (an accessor beside it), the narrowed
     // read is the first lowered: no internal failure, the refusal alone.

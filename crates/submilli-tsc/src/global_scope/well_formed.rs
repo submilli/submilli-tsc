@@ -73,6 +73,7 @@ pub(crate) fn check_well_formed(
     transitive: &[&PackageDeclaration],
     test_modules: &[(&ModulePath, &PackageDeclaration)],
 ) -> Result<(), CompilerFailure> {
+    let compiled = &Compiled::new(compiled);
     let (by_name, type_only) = scope_packages(packages, transitive);
     let mut owners: Vec<(Owner<'_>, &PackageDeclaration)> = by_name
         .values()
@@ -178,7 +179,7 @@ impl<'e> Types<'e> {
 
 /// What the names a declaration holds are checked against.
 struct Scope<'s, 'e> {
-    compiled: &'s str,
+    compiled: &'s Compiled<'s>,
     values: &'s Firsts<'e, &'e ValueSymbol>,
     types: &'s Types<'e>,
 }
@@ -470,7 +471,7 @@ fn collect_entries<'d>(
 /// Rejects a key of `declaration`'s runtime tables, or a namespace's
 /// prefix, that is a name of the package `compiled`.
 fn check_runtime_keys(
-    compiled: &str,
+    compiled: &Compiled<'_>,
     owner: Owner<'_>,
     declaration: &PackageDeclaration,
 ) -> Result<(), CompilerFailure> {
@@ -715,14 +716,35 @@ fn reference(ty: &Type) -> Option<(&mangle::MangledName, Kind)> {
     }
 }
 
+/// The package being compiled: its name, and what every public name of it
+/// begins with ([`mangle::package_symbol`]), made once for the many names
+/// compared.
+struct Compiled<'s> {
+    name: &'s str,
+    prefix: mangle::MangledName,
+}
+
+impl<'s> Compiled<'s> {
+    fn new(name: &'s str) -> Self {
+        Self {
+            name,
+            prefix: mangle::package_symbol(name, ""),
+        }
+    }
+}
+
+impl std::fmt::Display for Compiled<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
 /// Whether `mangled` is a name of the package `package`: a public one
 /// (`<package>#…`) or a module's (`mod:<package>#…`), as `mangle` writes
-/// them.
-fn takes_name_of(mangled: &str, package: &str) -> bool {
+/// them (the package's name escaped, as each segment of a name is).
+fn takes_name_of(mangled: &str, package: &Compiled<'_>) -> bool {
     let unprefixed = mangled.strip_prefix("mod:").unwrap_or(mangled);
-    unprefixed
-        .strip_prefix(package)
-        .is_some_and(|rest| rest.starts_with(mangle::SEP))
+    unprefixed.starts_with(package.prefix.as_str())
 }
 
 /// Whether two type declarations declare one instance: of two classes,

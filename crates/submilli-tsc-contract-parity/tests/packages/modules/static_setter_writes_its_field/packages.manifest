@@ -1,5 +1,5 @@
 # A package's class whose static setter writes a static field of the class,
-# read by a script (I-656): upstream's back end loads no module of the
-# script (its `main` is typed as the wrong result).
+# read by a script (I-656): upstream's back end loaded no module of the
+# script until `e319ffe7` (SUB-2676).
 @test/lib   lib   -
 main        app   @test/lib   root

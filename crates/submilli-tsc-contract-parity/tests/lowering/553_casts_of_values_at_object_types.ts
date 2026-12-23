@@ -8,8 +8,7 @@
 // INT-142 the object type's test names the carriers TypeScript relates
 // (I-673, D-784; SUB-2433 was ours, D-789), among them a match array's
 // where no array carrier admits it (`{ index: number }`), which the back
-// end at the pin tests by the object's `groups` (I-307, SUB-2466): in the
-// ledger.
+// end tested by the object's `groups` until `e319ffe7` (I-307, SUB-2466).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

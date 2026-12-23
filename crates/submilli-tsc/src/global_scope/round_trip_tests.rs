@@ -1778,8 +1778,10 @@ fn round_trip_with(
 /// `ChoiceAnswerValue` and `TextAnswerValue` (SUB-2494); `4df3e80e`
 /// takes away four: `Map` and `Set` are classes (SUB-489), which are
 /// their own values, so the values `Map` and `Set` and their constructor
-/// interfaces `MapConstructor` and `SetConstructor` are gone.
-const RUNTIME_ENTRIES: usize = 306;
+/// interfaces `MapConstructor` and `SetConstructor` are gone; `e319ffe7`
+/// adds `submilli:human`'s `DismissCondition` and `DismissParamValue` (an
+/// alias, with its alias namespace's entry; SUB-2700).
+const RUNTIME_ENTRIES: usize = 309;
 
 /// The entries of the alias namespaces the kitchen package's aliases add
 /// (`Keys`, bounded, among them).

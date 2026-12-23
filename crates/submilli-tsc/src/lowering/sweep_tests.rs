@@ -407,7 +407,7 @@ const INTERNAL_ONLY: [&str; 10] = [
 
 /// The types whose lowering is not the type their declaration holds
 /// (compared without the labels of aliases, [`plain`]).
-const NOT_AS_DECLARED: [&str; 8] = [
+const NOT_AS_DECLARED: [&str; 9] = [
     // `Question`, `Answer` and `AnswerValue`, aliases of unions of
     // interfaces, and
     // `Completion<T>`, an alias of a union of interfaces, which the
@@ -415,6 +415,8 @@ const NOT_AS_DECLARED: [&str; 8] = [
     // lowering writes out under the alias's label: the union the alias
     // stands for.
     "package.007.submilli-human.d.ts:submilli:human.Answers.answers: AnswerValue[] / AnswerValue[]",
+    // (`DismissParamValue`, an alias of a union, SUB-2700.)
+    "package.007.submilli-human.d.ts:submilli:human.DismissCondition.params: { [key: string]: DismissParamValue } / { [key: string]: DismissParamValue }",
     "package.007.submilli-human.d.ts:submilli:human.ask(0): Question / Question",
     "package.007.submilli-human.d.ts:submilli:human.ask(): Answer / Answer",
     // (Of `ask`'s overload, `ask(questions: Question[])`, INT-091.)
@@ -431,7 +433,7 @@ fn every_type_of_the_runtimes_declarations_lowers() {
     // packages and the standard library hold (a value's, each parameter
     // and result of a function, of a method and of a call signature, each
     // property, each alias's body) lowers, with the declaration's own
-    // type parameters by their names; and but for the eight listed it
+    // type parameters by their names; and but for the nine listed it
     // lowers to the type the declaration holds.
     let sweep = sweep(&[]);
     assert_eq!(sweep.unexpressed, INTERNAL_ONLY);

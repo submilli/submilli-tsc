@@ -41,7 +41,7 @@ use submilli_front_end::types::MappedModifier;
 use submilli_front_end::{
     AccessorSig, FieldSig, GenericParameters, IndexSignature, MangledName, MethodSig,
     NamespaceSymbol, ObjectField, PackageDeclaration, Param, PredicateKind, StaticAccessorSig,
-    Type, TypeKind, TypePredicate, TypeSymbol, ValueKind, ValueSymbol, Visibility,
+    Type, TypeKind, TypePredicate, TypeSymbol, ValueKind, ValueSymbol, Visibility, mangle,
 };
 
 use super::entries::{Entries, Symbol};
@@ -3683,16 +3683,18 @@ impl<'d> Renderer<'d> {
             .placeholders
             .entry((key, arity))
             .or_insert_with_key(|(key, _)| {
-                let own = match key {
+                // (A mangled name's last segment as the source writes it.)
+                let last = match key {
                     Unknown::Reference(mangled)
                     | Unknown::Circular(mangled)
-                    | Unknown::ReadonlyView(mangled) => {
-                        local_name(mangled.rsplit('#').next().unwrap_or(mangled))
-                    }
-                    Unknown::ReadonlyPastDepth => "readonly",
-                    Unknown::InvalidIndex => "index",
-                    Unknown::InvalidTemplate => "template",
+                    | Unknown::ReadonlyView(mangled) => mangle::unescape_segment(
+                        mangled.rsplit(mangle::SEP).next().unwrap_or(mangled),
+                    ),
+                    Unknown::ReadonlyPastDepth => "readonly".into(),
+                    Unknown::InvalidIndex => "index".into(),
+                    Unknown::InvalidTemplate => "template".into(),
                 };
+                let own = local_name(&last);
                 format!(
                     "{}{count}_{}",
                     super::internal::PLACEHOLDER_PREFIX,

@@ -1030,6 +1030,32 @@ fn a_message_naming_a_placeholder_names_the_type_it_stands_for() {
 }
 
 #[test]
+fn a_placeholders_type_of_escaped_segments_is_named_as_the_source_writes_it() {
+    let mut u = uuid_package("@acme/u", false);
+    let json = serde_json::to_string(&u.values.get("v4").unwrap().clone())
+        .unwrap()
+        .replace(
+            "\"ret\":\"String\"",
+            "\"ret\":{\"InterfaceRef\":{\"mangled\":\"@acme/un%23its#Unit%25u1\",\"package\":\"@acme/un#its\",\"name\":\"Unit\",\"args\":[]}}",
+        );
+    u.values
+        .insert("v4".to_string(), serde_json::from_str(&json).unwrap());
+    let found = script_with(
+        "import { v4 } from \"@acme/u\";\nconst n: number = v4();\n",
+        &[u],
+    );
+    let helps = one_of(&found, "TS2322");
+    assert!(
+        has(
+            &helps,
+            "note",
+            "stands for `Unit%u1` of `@acme/un#its`, a type no package of this compilation declares"
+        ),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn an_argument_of_a_parameter_of_a_placeholder_type_names_the_type_it_stands_for() {
     // I-114 (DIA-003): `validate` takes a type of a package this
     // compilation does not load; the pin's TS2345 names its placeholder,

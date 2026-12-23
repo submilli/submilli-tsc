@@ -162,6 +162,7 @@ mod script;
 mod spreads;
 mod statements;
 mod static_copies;
+mod static_names;
 mod static_shadows;
 mod stored_reads;
 mod strings;

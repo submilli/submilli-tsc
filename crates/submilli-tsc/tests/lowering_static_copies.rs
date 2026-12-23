@@ -117,7 +117,7 @@ fn main_of(name: &str) -> MangledName {
 }
 
 fn static_of(class: &str, key: &str) -> MangledName {
-    mangle::static_member(&main_of(class), key)
+    common::marked_static(&main_of(class), key)
 }
 
 fn has_function(typed_ast: &TypedAst, mangled: &MangledName) -> bool {
@@ -196,14 +196,13 @@ const REDECLARED: &str = "class B {\n  static s: number = 1;\n  static k(): numb
 #[test]
 fn a_static_method_that_reads_this_has_a_copy_in_each_subclass() {
     let typed_ast = lowered(REDECLARED);
-    // B's own reads B's static and calls B's method; D's copy, a static
-    // method of D, reads D's and calls D's.
+    // B's own reads B's static and calls B's method; D's copy, a function
+    // of D, reads D's and calls D's.
     let copy = static_of("D", "m#<copy>");
     assert!(has_function(&typed_ast, &copy));
-    assert_eq!(
-        class(&typed_ast, "D").static_methods.get("m#<copy>"),
-        Some(&Visibility::Public)
-    );
+    // (No static method the source declares: `D`'s are its own.)
+    let methods: Vec<&String> = class(&typed_ast, "D").static_methods.keys().collect();
+    assert_eq!(methods, ["k"]);
     assert_eq!(global_reads_of(&typed_ast, &static_of("B", "s")), 1);
     assert_eq!(global_reads_of(&typed_ast, &static_of("D", "s")), 1);
     assert_eq!(calls_of(&typed_ast, &static_of("B", "k")), 1);
@@ -279,13 +278,12 @@ fn every_subclass_has_a_copy_and_super_calls_the_running_classs() {
 
 #[test]
 fn an_accessors_halves_are_copied_with_their_suffix_last() {
-    // The validator knows a setter's call by `#<set>` at its key's end.
+    // The validator knows a setter's call by its function's last segment.
     let typed_ast = lowered(
         "class B {\n  static s: number = 1;\n  static get p(): number {\n    return this.s;\n  }\n  static set p(v: number) {\n    this.s = v;\n  }\n}\nclass D extends B {\n  static s: number = 5;\n}\nfunction main(): number {\n  D.p = 7;\n  return D.p + B.p;\n}\n",
     );
-    let d = class(&typed_ast, "D");
-    assert!(d.static_methods.contains_key("p#<copy>#<get>"));
-    assert!(d.static_methods.contains_key("p#<copy>#<set>"));
+    assert!(has_function(&typed_ast, &static_of("D", "p#<copy>#<get>")));
+    assert!(has_function(&typed_ast, &static_of("D", "p#<copy>#<set>")));
     assert_eq!(calls_of(&typed_ast, &static_of("D", "p#<copy>#<get>")), 1);
     assert_eq!(calls_of(&typed_ast, &static_of("D", "p#<copy>#<set>")), 1);
 }
@@ -296,9 +294,8 @@ fn a_half_that_reads_no_this_is_the_bases_half() {
     let typed_ast = lowered(
         "class B {\n  static s: number = 1;\n  static get p(): number {\n    return this.s;\n  }\n  static set p(v: number) {\n    B.s = v;\n  }\n}\nclass D extends B {}\nfunction main(): number {\n  D.p = 7;\n  return D.p;\n}\n",
     );
-    let d = class(&typed_ast, "D");
-    assert!(d.static_methods.contains_key("p#<copy>#<get>"));
-    assert!(!d.static_methods.contains_key("p#<copy>#<set>"));
+    assert!(has_function(&typed_ast, &static_of("D", "p#<copy>#<get>")));
+    assert!(!has_function(&typed_ast, &static_of("D", "p#<copy>#<set>")));
     assert_eq!(calls_of(&typed_ast, &static_of("B", "p#<set>")), 1);
     assert!(
         typed_ast
@@ -310,48 +307,43 @@ fn a_half_that_reads_no_this_is_the_bases_half() {
 }
 
 #[test]
-fn a_copys_key_takes_none_another_static_takes() {
-    // Statics literally named as a copy's key would be, an own property
+fn a_copys_function_is_no_static_the_source_names_as_it() {
+    // Statics named as a copy's function is, an own property
     // over a field, and an instance's method `static#m#<copy>`.
     let source = "class B {\n  static s: number = 1;\n  static m(): number {\n    return this.s;\n  }\n  static get p(): number {\n    return this.s;\n  }\n}\nclass D extends B {\n  static \"m#<copy>\"(): number {\n    return 2;\n  }\n  static \"p#<copy>#<get>\": number = 3;\n  \"static#m#<copy>#<copy>\"(): number {\n    return 4;\n  }\n  static w(): void {\n    D.s = 9;\n  }\n}\nfunction main(): number {\n  D.w();\n  return D.m() + D[\"m#<copy>\"]() + D.p + D[\"p#<copy>#<get>\"] + new D()[\"static#m#<copy>#<copy>\"]();\n}\n";
     let typed_ast = lowered(source);
     assert_functions_apart(&typed_ast, source);
-    let d = class(&typed_ast, "D");
-    assert!(
-        d.static_methods.contains_key("m#<copy>#<copy>#<copy>"),
-        "{:?}",
-        d.static_methods
-    );
-    assert!(
-        d.static_methods.contains_key("p#<copy>#<copy>#<get>"),
-        "{:?}",
-        d.static_methods
-    );
+    for function in [
+        static_of("D", "m#<copy>"),
+        mangle::static_member(&main_of("D"), "m#<copy>"),
+        static_of("D", "p#<copy>#<get>"),
+    ] {
+        assert!(has_function(&typed_ast, &function), "{function:?}");
+    }
+    let field = mangle::static_member(&main_of("D"), "p#<copy>#<get>");
+    assert!(typed_ast.globals.iter().any(|g| g.mangled_name == field));
 }
 
 #[test]
-fn a_copy_of_a_method_named_apart_keeps_its_key() {
-    // I-335: B's `sm` is `sm#<static>` past an instance's `static#sm`.
+fn a_copy_of_a_method_beside_an_instances_method_named_static_hash() {
+    // I-335: an instance's `static#sm` takes no static's name (SUB-2639).
     let typed_ast = lowered(
         "class B {\n  static s: number = 1;\n  static sm(): number {\n    return this.s;\n  }\n  \"static#sm\"(): number {\n    return 2;\n  }\n}\nclass D extends B {}\nfunction main(): number { return D.sm(); }\n",
     );
-    assert!(has_function(
-        &typed_ast,
-        &static_of("D", "sm#<static>#<copy>")
-    ));
+    assert!(has_function(&typed_ast, &static_of("D", "sm#<copy>")));
 }
 
 #[test]
-fn a_private_static_copy_is_private() {
+fn a_private_static_has_a_copy_too() {
     let typed_ast = lowered(
         "class B {\n  static s: number = 1;\n  private static h(): number {\n    return this.s;\n  }\n  static open(): number {\n    return this.h();\n  }\n}\nclass D extends B {}\nfunction main(): number { return D.open(); }\n",
     );
-    let d = class(&typed_ast, "D");
-    assert_eq!(d.static_methods.get("h#<copy>"), Some(&Visibility::Private));
-    assert_eq!(
-        d.static_methods.get("open#<copy>"),
-        Some(&Visibility::Public)
-    );
+    assert!(has_function(&typed_ast, &static_of("D", "h#<copy>")));
+    assert!(has_function(&typed_ast, &static_of("D", "open#<copy>")));
+    // The visibility the class holds is its declaration's.
+    let b = class(&typed_ast, "B");
+    assert_eq!(b.static_methods.get("h"), Some(&Visibility::Private));
+    assert_eq!(b.static_methods.get("open"), Some(&Visibility::Public));
 }
 
 #[test]
@@ -415,12 +407,7 @@ fn a_write_through_this_gives_each_class_it_runs_on_its_own_property() {
     // copies call; B's own writes B's field.
     assert!(has_function(&typed_ast, &static_of("D", "s#<own>#<set>")));
     assert!(has_function(&typed_ast, &static_of("E", "s#<own>#<set>")));
-    assert!(
-        !class(&typed_ast, "B")
-            .static_methods
-            .keys()
-            .any(|key| key.contains("<own>"))
-    );
+    assert!(!has_function(&typed_ast, &static_of("B", "s#<own>#<set>")));
 }
 
 #[test]
@@ -430,12 +417,10 @@ fn super_writes_a_base_static_field_as_the_running_classs_own_property() {
     // B's and C's own properties; Own's own field, its global.
     assert!(has_function(&typed_ast, &static_of("B", "s#<own>#<set>")));
     assert!(has_function(&typed_ast, &static_of("C", "s#<own>#<set>")));
-    assert!(
-        !class(&typed_ast, "Own")
-            .static_methods
-            .keys()
-            .any(|key| key.contains("<own>"))
-    );
+    assert!(!has_function(
+        &typed_ast,
+        &static_of("Own", "s#<own>#<set>")
+    ));
     // The reads of `super.s` are A's.
     assert!(global_reads_of(&typed_ast, &static_of("A", "s")) >= 4);
 }
@@ -504,11 +489,6 @@ fn a_super_write_below_an_inherited_accessor_defines_an_own_property() {
     );
     let define = static_of("E", "s#<own>#<define>#<set>");
     assert!(has_function(&typed_ast, &define));
-    assert!(
-        class(&typed_ast, "E")
-            .static_methods
-            .contains_key("s#<own>#<define>#<set>")
-    );
     assert!(has_function(&typed_ast, &static_of("E", "s#<own>#<get>")));
     assert!(has_function(&typed_ast, &static_of("E", "s#<own>#<set>")));
     // The copy of `put` for `E` defines it; `C`'s copy throws.
@@ -799,11 +779,7 @@ fn a_copy_writes_a_static_its_class_redeclares_at_its_own_type() {
     };
     // Its initializer's, and the copy's write.
     assert_eq!(writes(&static_of("R", "s")), 2);
-    assert!(
-        class(&typed_ast, "R")
-            .static_methods
-            .contains_key("set#<copy>")
-    );
+    assert!(has_function(&typed_ast, &static_of("R", "set#<copy>")));
 }
 
 #[test]

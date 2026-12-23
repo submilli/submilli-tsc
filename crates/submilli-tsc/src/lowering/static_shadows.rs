@@ -55,24 +55,13 @@ use submilli_front_end::{
 use super::classes::{ClassMember, ClassMemberKind};
 use super::declarations::{ScriptType, ShadowOver, StaticAccessor, StaticShadow};
 use super::script::{Lowerer, Step, Stop};
+use super::static_names;
 use crate::prelude::{ModifierFlags, Node, SymbolId, SyntaxKind};
 
-/// The mark of a shadow's halves' keys among the class's statics, before a
-/// static accessor's own suffix (`#<get>`, `#<set>`), by which the
-/// validator knows a setter's call.
-const HALF_MARK: &str = "#<own>";
-/// The suffix of the name of a shadow's value's global.
-const VALUE_SUFFIX: &str = "#<own>";
-/// The suffix of the name of the global of whether a shadow is present.
-pub(super) const PRESENT_SUFFIX: &str = "#<present>";
 /// The role of the temporary that holds the inherited static a field
 /// narrows, read before its initializer has run (`#narrowed_<n>`,
 /// `Lowerer::checked_inherited_return`).
 pub(super) const NARROWED_TEMPORARY: &str = "narrowed";
-/// The mark of the key of the function that defines a shadow over an
-/// accessor (`ShadowOver::Accessor`), before the setter's suffix.
-const DEFINE_MARK: &str = "#<define>";
-
 /// An own property's globals, each with the name a read of it carries:
 /// whether it is present, and its value (`Lowerer::lower_own_shadow`,
 /// `Lowerer::lower_accessor_shadow`).
@@ -94,7 +83,7 @@ fn parent_of(class: &TypeSymbol) -> Option<MangledName> {
 }
 
 /// What the walk found an own property to be over (`ShadowOver`, before
-/// its keys are taken).
+/// its functions are named).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Under {
     Field,
@@ -478,7 +467,7 @@ impl<'l> Lowerer<'l, '_> {
                 script_type.built(),
                 written.remove(&script_type.entry().mangled_name),
             ) {
-                (Some(entry), Some(fields)) => shadows_of(script_type, entry, fields),
+                (Some(entry), Some(fields)) => shadows_of(entry, fields),
                 _ => BTreeMap::new(),
             };
             script_type.note_static_shadows(shadows);
@@ -527,7 +516,7 @@ impl<'l> Lowerer<'l, '_> {
             if !seen.insert(&class.mangled_name) {
                 break;
             }
-            for name in super::inherited_statics::static_names(class) {
+            for name in super::inherited_statics::declared_statics(class) {
                 if decided.contains(name) {
                     continue;
                 }
@@ -947,7 +936,7 @@ impl<'l> Lowerer<'l, '_> {
             // Whether it is present: not yet.
             let absent = self.push_expr(TypedExprKind::Boolean(false), span, Type::Boolean)?;
             let present_ident = Ident {
-                name: format!("{label}{PRESENT_SUFFIX}"),
+                name: static_names::label(&label, static_names::PRESENT),
                 span,
             };
             let assignment = self.push_stmt(
@@ -961,7 +950,7 @@ impl<'l> Lowerer<'l, '_> {
             )?;
             self.typed_ast.top_level_statements.push(assignment);
             let value_ident = Ident {
-                name: format!("{label}{VALUE_SUFFIX}"),
+                name: static_names::label(&label, static_names::OWN),
                 span,
             };
             // (The class's own field's value is its global, which the field
@@ -1055,11 +1044,7 @@ impl<'l> Lowerer<'l, '_> {
                     name: format!("{class_name}.get {name}"),
                     span,
                 },
-                mangled_name: super::classes::static_accessor_function(
-                    class,
-                    &shadow.accessor,
-                    true,
-                ),
+                mangled_name: shadow.accessor.function(true).clone(),
                 generics: GenericParameters::default(),
                 params: Vec::new(),
                 return_type: ty.clone(),
@@ -1081,7 +1066,7 @@ impl<'l> Lowerer<'l, '_> {
             let body = self.push_stmt(TypedStmtKind::Block(stmts), span)?;
             self.push_setter_function(
                 format!("{class_name}.set {name}"),
-                super::classes::static_accessor_function(class, &shadow.accessor, false),
+                shadow.accessor.function(false).clone(),
                 (&param, &ty),
                 body,
                 span,
@@ -1224,7 +1209,7 @@ impl<'l> Lowerer<'l, '_> {
                 name: format!("{class_name}.get {name}"),
                 span,
             },
-            mangled_name: super::classes::static_accessor_function(class, &shadow.accessor, true),
+            mangled_name: shadow.accessor.function(true).clone(),
             generics: GenericParameters::default(),
             params: Vec::new(),
             return_type: ty.clone(),
@@ -1259,7 +1244,7 @@ impl<'l> Lowerer<'l, '_> {
         };
         self.push_setter_function(
             format!("{class_name}.set {name}"),
-            super::classes::static_accessor_function(class, &shadow.accessor, false),
+            shadow.accessor.function(false).clone(),
             (&param, ty),
             body,
             span,
@@ -1460,7 +1445,7 @@ impl<'l> Lowerer<'l, '_> {
         &mut self,
         (script_type, entry, statement): (&'l ScriptType, &'l TypeSymbol, Node),
         (name, shadow): (&str, &StaticShadow),
-        (owner, define): (&MangledName, &str),
+        (owner, define): (&MangledName, &MangledName),
         own: &OwnGlobals,
         ty: &Type,
     ) -> Step<()> {
@@ -1513,7 +1498,7 @@ impl<'l> Lowerer<'l, '_> {
                 name: format!("{class_name}.get {name}"),
                 span,
             },
-            mangled_name: super::classes::static_accessor_function(class, &shadow.accessor, true),
+            mangled_name: shadow.accessor.function(true).clone(),
             generics: GenericParameters::default(),
             params: Vec::new(),
             return_type: ty.clone(),
@@ -1536,7 +1521,7 @@ impl<'l> Lowerer<'l, '_> {
         )?;
         self.push_setter_function(
             format!("{class_name}.set {name}"),
-            super::classes::static_accessor_function(class, &shadow.accessor, false),
+            shadow.accessor.function(false).clone(),
             (&param, ty),
             setter,
             span,
@@ -1545,7 +1530,7 @@ impl<'l> Lowerer<'l, '_> {
         let define_body = self.push_stmt(TypedStmtKind::Block(stmts), span)?;
         self.push_setter_function(
             format!("{class_name}.define {name}"),
-            submilli_front_end::mangle::static_member(class, define),
+            define.clone(),
             (&param, ty),
             define_body,
             span,
@@ -1719,14 +1704,14 @@ impl<'l> Lowerer<'l, '_> {
                     present: (
                         above.present.clone(),
                         Ident {
-                            name: format!("{label}{PRESENT_SUFFIX}"),
+                            name: static_names::label(&label, static_names::PRESENT),
                             span,
                         },
                     ),
                     value: (
                         above.value.clone(),
                         Ident {
-                            name: format!("{label}{VALUE_SUFFIX}"),
+                            name: static_names::label(&label, static_names::OWN),
                             span,
                         },
                     ),
@@ -1797,11 +1782,7 @@ impl<'l> Lowerer<'l, '_> {
                 .and_then(|script| script.of_entry(class))
                 .and_then(|script_type| script_type.static_shadow(name))
             {
-                let mangled = super::classes::static_accessor_function(
-                    &class.mangled_name,
-                    &shadow.accessor,
-                    true,
-                );
+                let mangled = shadow.accessor.function(true).clone();
                 return Ok(TypedExprKind::Call {
                     mangled,
                     args: Vec::new(),
@@ -1839,173 +1820,68 @@ impl<'l> Lowerer<'l, '_> {
     }
 }
 
-/// The key of each static method's function among a class's statics, by
-/// its name, a held one's too (`held`, a static method a write names,
-/// `static_shadows`), with the set of the keys and names taken, which the
-/// static accessors' halves take theirs past (`static_accessor_keys`). A
-/// static method keeps its name as its key unless an instance's method
-/// `static#<name>` takes that function's name too (upstream composes a
-/// method's as `<class>#<method>`, I-335), when [`STATIC_METHOD_SUFFIX`] is
-/// written after it until the key is taken by nothing; a held one's key is
-/// its name and [`HELD_SUFFIX`], written again likewise. Every key is then
-/// taken, in the order of the names, so no two are equal; the statics'
-/// names are taken from the start, so no key is another static's name.
-/// Each key takes at most one more suffix than there are keys taken.
-pub(super) fn static_function_keys(
-    statics: &BTreeMap<String, MethodSig>,
-    held: &std::collections::BTreeSet<String>,
-    static_fields: &BTreeMap<String, FieldSig>,
-    methods: &BTreeMap<String, MethodSig>,
-) -> (BTreeMap<String, String>, std::collections::BTreeSet<String>) {
-    let instance_static = format!("static{}", submilli_front_end::mangle::SEP);
-    let instance: std::collections::BTreeSet<&str> = methods
-        .keys()
-        .filter_map(|name| name.strip_prefix(instance_static.as_str()))
-        .collect();
-    let mut taken: std::collections::BTreeSet<String> = statics
-        .keys()
-        .chain(static_fields.keys())
-        .cloned()
-        .chain(instance.iter().map(|name| (*name).to_string()))
-        .collect();
-    let mut keys = BTreeMap::new();
-    for name in statics.keys() {
-        let key = if instance.contains(name.as_str()) {
-            let mut key = format!("{name}{STATIC_METHOD_SUFFIX}");
-            while taken.contains(&key) {
-                key.push_str(STATIC_METHOD_SUFFIX);
-            }
-            key
-        } else {
-            name.clone()
-        };
-        taken.insert(key.clone());
-        keys.insert(name.clone(), key);
-    }
-    for name in held {
-        let mut key = format!("{name}{HELD_SUFFIX}");
-        while taken.contains(&key) {
-            key.push_str(HELD_SUFFIX);
-        }
-        taken.insert(key.clone());
-        keys.insert(name.clone(), key);
-    }
-    (keys, taken)
-}
-
-/// The suffix of a held static method's function's key
-/// ([`static_function_keys`]).
-const HELD_SUFFIX: &str = "#<held>";
-
-/// The suffix a static method's key takes past a clash
-/// ([`static_function_keys`]).
-const STATIC_METHOD_SUFFIX: &str = "#<static>";
-
 impl Lowerer<'_, '_> {
     /// The function of the tree the static method `name` of the class
-    /// `owner` is, a held one's too: `<class>#static#<key>` (upstream's
-    /// `mangle::static_member`), its key the one its class's entry noted
-    /// (`static_function_keys`); of a class of the global scope, its name.
+    /// `owner` is: `<class>#static#<name>` (upstream's
+    /// `mangle::static_member`), with a mark after it for a held one, whose
+    /// field's global has that name.
     pub(super) fn static_method_function(&self, owner: &TypeSymbol, name: &str) -> MangledName {
-        let key = self
+        let held = self
             .library
             .script()
             .and_then(|script| script.of_entry(owner))
-            .and_then(|script_type| script_type.static_key(name))
-            .unwrap_or(name);
-        submilli_front_end::mangle::static_member(&owner.mangled_name, key)
+            .is_some_and(|script_type| script_type.is_held_static(name));
+        let marks: &[&str] = if held { &[static_names::HELD] } else { &[] };
+        static_names::marked(&owner.mangled_name, name, marks)
     }
 }
 
-/// The own properties of the class `script_type` (`entry`) over the static
-/// fields `fields` (by name, each of its type), each with its accessor's
-/// keys and its globals' names apart from every other static of the class
-/// (each suffix written again while a static is so named: a static of a
-/// string name may be, `static "s#<own>#<get>"`).
+/// The own properties of the class `entry` over the static fields `fields`
+/// (by name, each of its type), each with its accessor's functions and its
+/// globals (`static_names`).
 fn shadows_of(
-    script_type: &ScriptType,
     entry: &TypeSymbol,
     fields: BTreeMap<String, (Type, Under)>,
 ) -> BTreeMap<String, StaticShadow> {
-    let TypeKind::Class {
-        methods,
-        statics,
-        static_fields,
-        ..
-    } = &entry.kind
-    else {
+    let TypeKind::Class { static_fields, .. } = &entry.kind else {
         return BTreeMap::new();
     };
-    let instance_static = format!("static{}", submilli_front_end::mangle::SEP);
-    let mut taken: std::collections::BTreeSet<String> = statics
-        .keys()
-        .chain(static_fields.keys())
-        .cloned()
-        .chain(
-            methods
-                .keys()
-                .filter_map(|name| name.strip_prefix(instance_static.as_str()))
-                .map(str::to_string),
-        )
-        .collect();
-    // (Every static method's key, a held one's too.)
-    if let Some(keys) = script_type.static_keys() {
-        taken.extend(keys.values().cloned());
-    }
-    if let Some(accessors) = script_type.static_accessors() {
-        for accessor in accessors.values() {
-            taken.extend(accessor.keys.iter().cloned());
-        }
-    }
-    let mut key_of = |name: &str, suffix: &str| {
-        let mut key = format!("{name}{suffix}");
-        while taken.contains(&key) {
-            key.push_str(suffix);
-        }
-        taken.insert(key.clone());
-        key
-    };
+    let class = &entry.mangled_name;
     fields
         .into_iter()
         .map(|(name, (ty, under))| {
-            let keys = [true, false].map(|is_getter| {
-                let suffix = format!(
-                    "{HALF_MARK}{}",
-                    super::classes::static_accessor_suffix(is_getter)
-                );
-                key_of(&name, &suffix)
-            });
+            let marked = |marks: &[&str]| static_names::marked(class, &name, marks);
+            let functions = [true, false]
+                .map(|is_getter| marked(&[static_names::OWN, static_names::half(is_getter)]));
             // (The class's own field's value is its global.)
             let value = match under {
-                Under::Own => name.clone(),
-                _ => key_of(&name, VALUE_SUFFIX),
+                Under::Own => marked(&[]),
+                _ => marked(&[static_names::OWN]),
             };
-            let present = key_of(&name, PRESENT_SUFFIX);
-            // (A setter's key ends with the setter's suffix, by which the
-            // validator knows a setter's call.)
+            let present = marked(&[static_names::PRESENT]);
             let over = match under {
                 Under::Field => ShadowOver::Field,
                 Under::Own => ShadowOver::Own,
-                Under::Accessor(owner) => {
-                    let suffix = format!(
-                        "{HALF_MARK}{DEFINE_MARK}{}",
-                        super::classes::static_accessor_suffix(false)
-                    );
-                    ShadowOver::Accessor {
-                        owner,
-                        define: key_of(&name, &suffix),
-                    }
-                }
+                // (The defining function ends with the setter's mark, by
+                // which the validator knows a setter's call.)
+                Under::Accessor(owner) => ShadowOver::Accessor {
+                    owner,
+                    define: marked(&[
+                        static_names::OWN,
+                        static_names::DEFINE,
+                        static_names::half(false),
+                    ]),
+                },
             };
             let shadow = StaticShadow {
                 accessor: StaticAccessor {
                     getter: Some(ty.clone()),
                     setter: Some(ty),
-                    keys,
+                    functions,
                     private_name: static_fields.get(&name).is_some_and(|sig| sig.private_name),
                 },
-                value: submilli_front_end::mangle::static_member(&entry.mangled_name, &value),
-                present: submilli_front_end::mangle::static_member(&entry.mangled_name, &present),
+                value,
+                present,
                 over,
             };
             (name, shadow)

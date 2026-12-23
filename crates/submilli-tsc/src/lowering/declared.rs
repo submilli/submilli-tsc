@@ -715,13 +715,13 @@ pub(super) fn instance_methods(
 }
 
 /// The names a refusal quotes of the type `mangled`: its own (the names
-/// of its namespaces before it) and its package's, each shortened. A
-/// declaration's names are as long as the declaration wrote: what is
-/// quoted of the type's own name is cut before it is rewritten.
+/// of its namespaces before it) and its package's, each as the source
+/// writes it (`mangle` escapes a segment) and shortened: a declaration's
+/// names are as long as the declaration wrote.
 pub(super) fn quoted_names(mangled: &str) -> Option<(String, String)> {
     let (package, own) = mangled.split_once(mangle::SEP)?;
-    let own = crate::quoting::shortened(own).replace(mangle::SEP, ".");
-    Some((own, crate::quoting::shortened(package)))
+    let shown = crate::quoting::shortened_name;
+    Some((shown(own), shown(package)))
 }
 
 /// Whether `ty` holds a refinement (`Type::Refined`) or a reference to an
@@ -1597,5 +1597,25 @@ fn member_name(ast: &crate::ast::Ast, declaration: Node) -> Option<String> {
         SyntaxKind::Identifier => Some(literal_text(name.text(ast))),
         SyntaxKind::StringLiteral => Some(literal_text(name.text(ast))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quoted_names;
+    use submilli_front_end::mangle;
+
+    #[test]
+    fn a_mangled_names_segments_are_quoted_as_the_source_writes_them() {
+        let names = |mangled: &mangle::MangledName| quoted_names(mangled.as_str());
+        let quoted = |own: &str, package: &str| Some((own.to_string(), package.to_string()));
+        let kit = |name: &str| mangle::package_symbol("@acme/a#b", name);
+        assert_eq!(names(&kit("Box")), quoted("Box", "@acme/a#b"));
+        // A name of a namespace, and one that holds the separator.
+        assert_eq!(
+            names(&mangle::extend(&kit("ns"), "x#y%z")),
+            quoted("ns.x#y%z", "@acme/a#b")
+        );
+        assert_eq!(quoted_names("bare"), None);
     }
 }

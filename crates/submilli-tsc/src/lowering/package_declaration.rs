@@ -117,9 +117,9 @@ impl ModuleSurface {
 pub(super) type Statics<'v> = FxHashMap<&'v str, Vec<&'v ValueSymbol>>;
 
 /// The statics of `values`, each under its class ([`Statics`]), read once
-/// for the whole package. A static's own name may hold the segment (`static
-/// "a#static#b"` of `C` is `C#static#a#static#b`), so a value is put under
-/// the name before each of its segments: the class's is one of them, and a
+/// for the whole package. A module may be named `static` (its class `C` is
+/// `mod:<package>#static#C`), so a value is put under the name before each
+/// of its static segments: the class's is one of them, and a
 /// lookup reads only a class's (linear in the names' length).
 pub(super) fn statics_by_class(values: &BTreeMap<MangledName, ValueSymbol>) -> Statics<'_> {
     let mut statics: Statics<'_> = FxHashMap::default();

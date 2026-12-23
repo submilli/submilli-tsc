@@ -552,6 +552,36 @@ fn a_dependency_may_not_take_a_name_of_the_package_it_is_compiled_for() {
 }
 
 #[test]
+fn a_package_whose_name_holds_the_separator_owns_its_names() {
+    // The contract escapes a package's name in its mangled names
+    // (SUB-2639): `@acme/a#b`'s `f` is `@acme/a%23b#f`, which a dependency
+    // may not take, and `@acme/a`'s own is not one of them. The package's
+    // own function is lowered and exported under it.
+    let source =
+        "import { g } from \"@acme/kit\";\nexport function f(): number {\n  return g();\n}\n";
+    let dependency = |mangled_name| {
+        kit(
+            vec![function("g", mangled_name, Vec::new(), Type::Number)],
+            Vec::new(),
+        )
+    };
+    assert_eq!(
+        check_package(
+            "@acme/a#b",
+            source,
+            &[&dependency(mangled("@acme/a#b", "f"))]
+        ),
+        Err(malformed(
+            "the value `g` of `@acme/kit` is declared under `@acme/a%23b#f`, a name of the package being compiled (`@acme/a#b`)"
+        ))
+    );
+    assert_eq!(
+        check_package("@acme/a#b", source, &[&dependency(mangled("@acme/a", "b"))]),
+        Ok(Vec::new())
+    );
+}
+
+#[test]
 fn a_reference_of_the_wrong_kind_is_rejected() {
     // I-120's repro: `type Num = number`, and an alias whose body names
     // `Num` as an interface.

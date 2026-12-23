@@ -3,14 +3,15 @@ Adopted 2026-10-28 from a read-only survey of ~/git/submilli-public at e983a4f3.
 This describes the contract this compiler implements and produces for the
 runtime ("upstream"). Since D-224 (INT-018) the contract is upstream's crate
 `submilli-front-end`, which this repository's product crates depend on at
-the pin; every divergence needs the operator's approval in
+the pin (D-994: its crates.io release); every divergence needs the operator's approval in
 docs/contract-divergences.md. Moving the pin to a newer upstream commit is
-its own change: re-survey, update this file and the `rev`s that
-`scripts/check-contract.py` holds to CONTRACT_PIN, and propose a row for
+its own change: re-survey, update this file, the versions and the three
+lines of `scripts/fetch-references.sh` that `scripts/check-contract.py`
+holds the manifests, the locks and the releases to, and propose a row for
 anything that cannot follow upstream.
-PIN: 19268bf9 (2026-12-07, "SUB-2645: Support overloaded package
-functions as values"), INT-128's re-pin (D-750; upstream main at its
-start). Section 13 lists every contract change from b13b1727 to
+PIN: e319ffe7 (2026-12-23, "Release v0.6.6"), INT-150's re-pin (D-994,
+D-996): the source of `submilli-engine` 0.6.6, and of `submilli-front-end`
+0.7.0 (made from 7420ff50, whose contract sources are the pin's). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
 change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
 to 00c48549, section 16 every change from 00c48549 to fe70ef28, section 17
@@ -18,8 +19,8 @@ every change from fe70ef28 to 15a099b1, section 18 every change from
 15a099b1 to e8c43808, section 19 every change from e8c43808 to d9907470,
 section 20 every change from d9907470 to a9c910fb, section 21 every
 change from a9c910fb to 465e9495, section 22 every change from
-465e9495 to 4df3e80e, and section 23 every change from 4df3e80e to the
-pin. Sections 1 to 7 and
+465e9495 to 4df3e80e, section 23 every change from 4df3e80e to 19268bf9,
+and section 24 every change from 19268bf9 to the pin. Sections 1 to 7 and
 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
@@ -28,10 +29,10 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin 19268bf9)
+# Submilli compiler/runtime contract (submilli-public, pin e319ffe7)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `19268bf9`
-(2026-12-07, "SUB-2645: Support overloaded package functions as values"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `e319ffe7`
+(2026-12-23, "Release v0.6.6"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
@@ -39,8 +40,8 @@ are §13 (INT-018), those to `3f7ba121` §14 (INT-029), those to `00c48549`
 §15 (INT-041), those to `fe70ef28` §16 (INT-043), those to `15a099b1`
 §17 (INT-045), those to `e8c43808` §18 (INT-024), those to `d9907470`
 §19 (INT-054), those to `a9c910fb` §20 (INT-070), those to `465e9495`
-§21 (INT-091), those to `4df3e80e` §22 (INT-123), and those to the pin
-§23 (INT-128). Paths below are under `crates/interpreter/src/` unless
+§21 (INT-091), those to `4df3e80e` §22 (INT-123), those to `19268bf9`
+§23 (INT-128), and those to the pin §24 (INT-150). Paths below are under `crates/interpreter/src/` unless
 they name another crate; sections 1 to 7 cite lines at `b13b1727`.
 Signatures are abbreviated (`PD` = `PackageDeclaration`).
 
@@ -836,9 +837,11 @@ Codegen "never re-infers". The producer must supply all of the following.
   and no `extends` entry for it (D-420).
 - Class members (INT-066, D-424, D-425): a static accessor's halves are
   `TypedFunction`s `<class>#static#<p>#<get>` and `<class>#static#<p>#<set>`
-  (the suffix written again past a static of that name), listed in the
-  declaration's `static_methods` (so codegen guards their calls before the
-  class is declared, `init_guard`), whose `Call`s the property's reads and
+  (each mark a segment of its own, which no name a source writes is, as
+  `mangle` escapes a name's `#`, §24.1), whose calls codegen guards before
+  the class is declared by that name (`init_guard`); the declaration's
+  `static_methods` lists the class's own static methods alone, each by its
+  name (D-996). Their `Call`s the property's reads and
   writes are (a write's value held, the setter's call its store); a static
   block is a `Block` among the top-level statements where the class is
   declared, in the order of the source with the static fields'
@@ -859,7 +862,7 @@ Codegen "never re-infers". The producer must supply all of the following.
   written is the instance's `AssignField`.
 - Statics per class (INT-069, D-435; INT-074, D-492): a static member
   that reads `this` has a copy in each subclass, a static function of it
-  (`<m>#<copy>`), its `this` that class; a static a copy reaches below the
+  (`<class>#static#<m>#<copy>`), its `this` that class; a static a copy reaches below the
   checker's is read at its own type and held at the checker's in a
   `Sequence` of a `Const` (`#redeclared_n`), which the back end converts
   as it does an argument; `new this(…)` of a copy is the `Call` of the
@@ -3915,3 +3918,71 @@ name, target and kind once, as upstream's front end writes no
 `type_only` and gives a type's entry at each name it is exported under
 (D-751).
 
+## 24. Drift, 19268bf9 to e319ffe7 (surveyed 2026-12-23)
+
+`19268bf9` is an ancestor of `e319ffe7` (2026-12-23, "Release v0.6.6"),
+nineteen commits. The contract crate is released on its own since
+SUB-2779 (#531): `submilli-front-end` 0.7.0 is made from `7420ff50`, and
+`submilli-engine` 0.6.6 from `e319ffe7`; the two commits between them change
+neither crate's sources. This repository depends on the releases (D-994).
+Method as in §17.
+
+**24.1 The contract crate.** No type's shape changes.
+
+- `mangle` (SUB-2639, #516): each segment of a mangled name is
+  percent-encoded (`%` is `%25`, `#` is `%23`), so `#` joins segments alone.
+  `extend_name`, `package_of`, `last_segment` and `unescape_segment` are new.
+  A private name's static is `<class>#static#%23n`, a type of a block
+  `<package>#Box%2512%251`, the prelude's internal functions
+  `submilli:prelude#ObjectConstructor#%23getField`. A name made of several
+  segments is built by `extend`, one at a time: a static accessor's half is
+  `extend(static_member(C, "p"), "<get>")`, whose text is unchanged. This
+  compiler builds the names it makes beside a class's statics so
+  (`lowering/static_names.rs`, D-996), and shows a name's segments
+  unescaped. A module path and an export name that hold `#` stay refused
+  until INT-137.
+- A declaration may hold another package's class, function or variable
+  under that package's mangled name, with no `ExportEntry` (SUB-2675, #517;
+  CD-041's form, which INT-136 builds).
+- `TypedAst::spread_mask_fields` is kept for front ends and read by no
+  codegen (SUB-2695, #528): a spread copies every own property of the value,
+  as JavaScript does. This compiler still writes it.
+- `runtime_type_is_testable` admits a bigint literal (SUB-2464);
+  `rename_capturing_binders` counts a `GenericParam`'s name (SUB-2400).
+
+**24.2 The engine.**
+
+- The runtime's fixes, each with its row of `docs/divergences.md` §12:
+  SUB-2343, SUB-2430, SUB-2431 (and with it SUB-2451), SUB-2464, SUB-2465
+  (and with it SUB-2688), SUB-2466, SUB-2483, SUB-2490, SUB-2634, SUB-2676;
+  SUB-2653 is a row of §11.
+- A `Cast` of no check of a type parameter's erased value is tested against
+  its type argument (SUB-2465's fix): row `erased-view-check`, I-868.
+- The engine's rules reject a named property written onto an array, by an
+  assignment or by `Object.assign` (SUB-2357, SUB-2391, #522): row
+  `built-in-expando-property`.
+- A global `<class>#static#<field>` that the class's `static_fields` does not
+  list is a static slot of the subclass that reads its parent's until it is
+  written (SUB-2695). No global this compiler writes is one: the ones it
+  makes have a mark's segment after the field's.
+- A declared field with no initializer is an own property holding
+  `undefined`, a field's narrowing guard tests the declared type, and an
+  object rest of an indexed source leaves its names out (SUB-2695), as this
+  compiler's trees already ran.
+- Each function's prologue checks the call stack, and past the limit a
+  `RangeError` is thrown (SUB-2430).
+
+**24.3 The runtime's declarations.** The prelude's thirteen internal
+functions of `ObjectConstructor` have the escaped names; `Map` and `Set` give
+each type parameter the default `unknown` (SUB-2653); `NoAnswerError`'s
+reason may be `"dismissed"`, and `submilli:human`'s `AskOptions` has
+`dismissWhen?: DismissCondition` with the types `DismissCondition` and
+`DismissParamValue` (SUB-2700). Nothing else differs.
+
+**24.4 The parity ledger.** Eight entries leave it: scripts 241, 553, 852,
+853, 961, 962 and 982 and the package case `static_setter_writes_its_field`.
+Four fail earlier (236, 253, 334 and 366, rejected by the engine's rules).
+Three join it (374, 459 and 496, I-868). Eight scripts are added for fixes
+whose rows had none (`1057` to `1064`), SUB-2451's among them, and run with
+no entry. Of upstream's package fixtures five are its new texts and three are
+new.

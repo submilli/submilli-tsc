@@ -1028,8 +1028,8 @@ fn a_field_of_a_host_calls_result_is_read_off_the_call() {
     // the alias `Answer`, which the call keeps as its type (D-200, round
     // 4: the back end keeps such a value as a reference of no shape), and
     // its field is read off the call itself, in a `try` and out of one.
-    // The tree is valid; that the pinned back end's module does not load
-    // is upstream's defect (row `alias-reference-field`).
+    // (The back end's module did not load until `e319ffe7`, row
+    // `alias-reference-field`.)
     for body in [
         "try {\n    return ask({ text: \"q?\", answer: \"text\" }).answer;\n  } catch (e) {\n    return \"c\";\n  }",
         "return ask({ text: \"q?\", answer: \"text\" }).answeredBy;",

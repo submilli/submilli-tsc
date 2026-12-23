@@ -2,6 +2,9 @@
 // A rest parameter of a type parameter's type, called in the type
 // parameter's scope with a spread of a value of it (INT-050): the callee
 // gets a copy, as JavaScript packs it, so its writes are its own.
+// Since `e319ffe7` the back end tests a value viewed through its type
+// parameter's bound against the type argument (I-868, row
+// `erased-view-check`): in the ledger.
 function run<T extends number[]>(...xs: T): number {
   const f = (...ys: T): number => ys.length;
   return f(...xs);

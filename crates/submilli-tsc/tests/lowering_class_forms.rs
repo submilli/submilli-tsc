@@ -173,35 +173,20 @@ fn assert_checker_errors_alone(source: &str) {
 }
 
 #[test]
-fn a_static_methods_function_is_named_apart_from_an_instances_method_named_static_hash() {
+fn a_static_methods_function_is_no_instances_method_named_static_hash() {
     // I-335: an instance's method `static#sm` is upstream's function
-    // `<class>#static#sm`, which the static `sm`'s would be too.
+    // `<class>#static%23sm` (SUB-2639), the static `sm`'s
+    // `<class>#static#sm`.
     let typed_ast = lowered(
         "class A {\n  static sm(): number {\n    return 1;\n  }\n  \"static#sm\"(): number {\n    return 2;\n  }\n}\nclass B extends A {}\nfunction main(): number {\n  const f = A.sm;\n  return A.sm() + B.sm() + f() + new A()[\"static#sm\"]();\n}\n",
     );
-    let apart = mangle::static_member(&main_of("A"), "sm#<static>");
+    let apart = mangle::static_member(&main_of("A"), "sm");
     assert!(has_function(&typed_ast, &apart));
-    assert!(!has_function(
-        &typed_ast,
-        &mangle::static_member(&main_of("A"), "sm")
-    ));
     assert_eq!(calls_of(&typed_ast, &apart), 2);
     assert!(exprs(&typed_ast).iter().any(
         |e| matches!(&e.kind, TypedExprKind::FunctionRef { mangled, .. } if *mangled == apart)
     ));
-    assert!(
-        class(&typed_ast, "A")
-            .static_methods
-            .contains_key("sm#<static>")
-    );
-    // With no such method, the plain key.
-    let typed_ast = lowered(
-        "class A {\n  static sm(): number {\n    return 1;\n  }\n}\nfunction main(): number { return A.sm(); }\n",
-    );
-    assert!(has_function(
-        &typed_ast,
-        &mangle::static_member(&main_of("A"), "sm")
-    ));
+    assert!(class(&typed_ast, "A").static_methods.contains_key("sm"));
 }
 
 #[test]
@@ -400,16 +385,16 @@ fn a_static_field_written_through_a_subclass_is_the_subclasss_own_property() {
         "class B {\n  static s: number = 1;\n}\nclass D extends B {\n  static {\n    this.s = 20;\n  }\n}\nclass E extends D {}\nclass F extends B {}\nfunction main(): number {\n  E.s++;\n  D.s -= 1;\n  const x = (E.s = 100);\n  return B.s + D.s + E.s + F.s + x;\n}\n",
     );
     let d = main_of("D");
-    let getter = mangle::static_member(&d, "s#<own>#<get>");
-    let setter = mangle::static_member(&d, "s#<own>#<set>");
-    let e_getter = mangle::static_member(&main_of("E"), "s#<own>#<get>");
+    let getter = common::marked_static(&d, "s#<own>#<get>");
+    let setter = common::marked_static(&d, "s#<own>#<set>");
+    let e_getter = common::marked_static(&main_of("E"), "s#<own>#<get>");
     assert!(has_function(&typed_ast, &getter));
     assert!(has_function(&typed_ast, &setter));
     assert!(has_function(&typed_ast, &e_getter));
     // `D`'s own: a value and whether it is present, `false` where `D` is
     // defined.
-    let present = mangle::static_member(&d, "s#<present>");
-    let value = mangle::static_member(&d, "s#<own>");
+    let present = common::marked_static(&d, "s#<present>");
+    let value = common::marked_static(&d, "s#<own>");
     for global in [&present, &value] {
         assert!(typed_ast.globals.iter().any(|g| g.mangled_name == *global));
         assert!(typed_ast.rebindable_globals.contains_key(global));
@@ -418,15 +403,12 @@ fn a_static_field_written_through_a_subclass_is_the_subclasss_own_property() {
         TypedStmtKind::AssignGlobal { mangled, value, .. }
             if *mangled == present
                 && matches!(typed_ast.try_expr(*value).unwrap().kind, TypedExprKind::Boolean(false)))));
-    assert!(
-        class(&typed_ast, "D")
-            .static_methods
-            .contains_key("s#<own>#<get>")
-    );
+    // The class's static methods are those the source declares.
+    assert!(class(&typed_ast, "D").static_methods.is_empty());
     // `F`, written through by none, reads `B.s` as it is.
     assert!(!has_function(
         &typed_ast,
-        &mangle::static_member(&main_of("F"), "s#<own>#<get>")
+        &common::marked_static(&main_of("F"), "s#<own>#<get>")
     ));
     // `E`'s getter reads `D`'s own where `E` has none.
     assert!(calls_of(&typed_ast, &getter) >= 2);
@@ -440,7 +422,7 @@ fn a_static_method_a_write_names_is_held_in_a_static_field() {
     );
     let c = main_of("C");
     let field = mangle::static_member(&c, "sm");
-    let function = mangle::static_member(&c, "sm#<held>");
+    let function = common::marked_static(&c, "sm#<held>");
     assert!(has_function(&typed_ast, &function));
     assert!(typed_ast.globals.iter().any(|g| g.mangled_name == field));
     // The field holds the function from where the class is defined, before
@@ -464,7 +446,7 @@ fn a_static_method_a_write_names_is_held_in_a_static_field() {
     // Through `D`, `D`'s own property's setter.
     assert!(has_function(
         &typed_ast,
-        &mangle::static_member(&main_of("D"), "sm#<own>#<set>")
+        &common::marked_static(&main_of("D"), "sm#<own>#<set>")
     ));
 }
 
@@ -578,7 +560,7 @@ fn many_statics_written_through_subclasses_and_statics_this_lower_in_bounded_tim
     let elapsed = started.elapsed();
     assert!(has_function(
         &typed_ast,
-        &mangle::static_member(&main_of("K200"), "s#<own>#<get>")
+        &common::marked_static(&main_of("K200"), "s#<own>#<get>")
     ));
     assert!(elapsed.as_secs() < 20, "{elapsed:?}");
 }
@@ -606,26 +588,29 @@ fn the_statics_the_lowering_writes_keep_apart_from_statics_named_so() {
         "class C {\n  static \"sm#<held>\"(): number {\n    return 7;\n  }\n  static sm(): number {\n    return 1;\n  }\n}\nclass B {\n  static s: number = 1;\n  static \"s#<own>\"(): number {\n    return 3;\n  }\n}\nclass D extends B {\n  static \"s#<own>#<get>\"(): number {\n    return 4;\n  }\n  static \"s#<present>\"(): number {\n    return 5;\n  }\n}\nfunction main(): number {\n  C.sm = (): number => 2;\n  D.s = 6;\n  return C.sm() + C[\"sm#<held>\"]() + B[\"s#<own>\"]() + D[\"s#<own>#<get>\"]() + D[\"s#<present>\"]() + D.s;\n}\n",
         &["C.sm"],
     );
-    // The held method's function past the static of its key.
-    assert!(has_function(
-        &typed_ast,
-        &mangle::static_member(&main_of("C"), "sm#<held>#<held>")
-    ));
-    assert!(has_function(
-        &typed_ast,
-        &mangle::static_member(&main_of("C"), "sm#<held>")
-    ));
-    // `D`'s own property's getter past the static of its key; its present
-    // global past the static of its name.
+    // The held method's function and the static the source names as it.
+    let c = main_of("C");
+    let held = common::marked_static(&c, "sm#<held>");
+    let written = mangle::static_member(&c, "sm#<held>");
+    assert_ne!(held, written);
+    assert!(has_function(&typed_ast, &held) && has_function(&typed_ast, &written));
+    // `D`'s own property's getter and whether it is present, and the
+    // statics the source names as them.
     let d = main_of("D");
-    assert!(has_function(
-        &typed_ast,
-        &mangle::static_member(&d, "s#<own>#<get>#<own>#<get>")
-    ));
-    assert!(typed_ast
-        .globals
-        .iter()
-        .any(|global| global.mangled_name == mangle::static_member(&d, "s#<present>#<present>")));
+    for getter in [
+        common::marked_static(&d, "s#<own>#<get>"),
+        mangle::static_member(&d, "s#<own>#<get>"),
+        mangle::static_member(&d, "s#<present>"),
+    ] {
+        assert!(has_function(&typed_ast, &getter), "{getter:?}");
+    }
+    let present = common::marked_static(&d, "s#<present>");
+    assert!(
+        typed_ast
+            .globals
+            .iter()
+            .any(|global| global.mangled_name == present && global.ty == Type::Boolean)
+    );
 }
 
 #[test]
@@ -638,10 +623,10 @@ fn a_static_written_through_this_of_a_subclasss_static_method_is_its_own_propert
     assert!(
         calls_of(
             &typed_ast,
-            &mangle::static_member(&main_of("D"), "s#<own>#<set>")
+            &common::marked_static(&main_of("D"), "s#<own>#<set>")
         ) >= 1
     );
-    assert!(calls_of(&typed_ast, &mangle::static_member(&main_of("B"), "p#<set>")) >= 1);
+    assert!(calls_of(&typed_ast, &common::marked_static(&main_of("B"), "p#<set>")) >= 1);
 }
 
 /// The refusals at each guard's edge of INT-067's forms: a computed name
@@ -858,7 +843,7 @@ fn the_round_two_forms_lower() {
     );
     assert!(has_function(
         &typed_ast,
-        &mangle::static_member(&main_of("C"), "sm#<held>")
+        &common::marked_static(&main_of("C"), "sm#<held>")
     ));
     lowered_writing_methods(
         "class A {\n  static s: number = 1;\n  static sm(): number {\n    return 1;\n  }\n}\nclass D extends A {\n  static r(): number {\n    return super.s + super.sm();\n  }\n}\nfunction main(): number {\n  A.sm = (): number => 2;\n  D.s = 5;\n  return D.r();\n}\n",

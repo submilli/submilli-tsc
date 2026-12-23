@@ -64,8 +64,7 @@
 //! base's pair has a setter that throws JavaScript's `TypeError`; a static
 //! method a write names is held in a static field of its own, and a
 //! static field written through a subclass is the subclass's own property
-//! (`static_shadows`); a static method's function is named apart from an
-//! instance's method `static#<name>` (I-335).
+//! (`static_shadows`).
 //!
 //! What a class does not lower is refused with its owner: at the class,
 //! a decorator (row `decorators`, PRF-001); at
@@ -219,7 +218,7 @@ fn is_static_this(ast: &crate::ast::Ast, node: Node) -> bool {
 }
 
 /// The halves a static accessor's property declares, as the walk meets
-/// them, before their functions are named (`static_accessor_keys`).
+/// them, before their functions are named ([`named_static_accessors`]).
 #[derive(Default)]
 struct StaticHalves {
     /// The getter's result.
@@ -444,17 +443,9 @@ impl Lowerer<'_, '_> {
                 }
             }
         }
-        // One key for each static's function among the class's statics,
-        // each apart from every other (I-335): the static methods', the held
-        // ones', then the static accessors' halves.
-        let (keys, mut taken) =
-            super::static_shadows::static_function_keys(&statics, &held, &static_fields, &methods);
-        script_type.note_static_keys(keys);
-        let (static_accessors, static_accessor_sigs) = static_accessor_keys(
-            static_accessors,
-            &mut taken,
-            &script_type.entry().mangled_name,
-        );
+        script_type.note_held_statics(held);
+        let (static_accessors, static_accessor_sigs) =
+            named_static_accessors(static_accessors, &script_type.entry().mangled_name);
         script_type.note_static_accessors(static_accessors);
         // A class with no constructor of its own takes its base's
         // (`inheritance`).
@@ -893,7 +884,7 @@ impl Lowerer<'_, '_> {
                 return Err(self.refuse(member, &construct));
             }
             // A static accessor's halves are functions of the tree
-            // (`static_accessor_function`), which its property's reads and
+            // (`static_names`), which its property's reads and
             // writes call; the entry holds each half with its function
             // (`static_accessors`, CD-038).
             SyntaxKind::GetAccessor | SyntaxKind::SetAccessor if is_static => {
@@ -1823,7 +1814,10 @@ impl Lowerer<'_, '_> {
             let mark = self.push_stmt(
                 submilli_front_end::typed_ast::TypedStmtKind::AssignGlobal {
                     ident: submilli_front_end::Ident {
-                        name: format!("{name}.{field}{}", super::static_shadows::PRESENT_SUFFIX),
+                        name: super::static_names::label(
+                            &format!("{name}.{field}"),
+                            super::static_names::PRESENT,
+                        ),
                         span,
                     },
                     mangled: shadow,
@@ -1855,7 +1849,7 @@ impl Lowerer<'_, '_> {
         let (_, shadow) = script_type.static_shadow(field)?;
         (shadow.over == super::declarations::ShadowOver::Own
             && crate::ast::is_node_descendant_of(self.ast, node, script_type.declaration))
-        .then(|| static_accessor_function(&owner.mangled_name, &shadow.accessor, false))
+        .then(|| shadow.accessor.function(false).clone())
     }
 
     /// The global of whether the static field `field` of the class `class`
@@ -3027,33 +3021,10 @@ impl Lowerer<'_, '_> {
             constructor,
             methods,
             accessors,
-            static_accessors,
         } = lowered;
-        // Each static method under its key (`static_function_keys`), as the
-        // back end names its function from it.
-        let mut static_methods: BTreeMap<String, Visibility> = static_visibility
-            .iter()
-            .map(|(name, visibility)| {
-                let key = script_type.static_key(name).unwrap_or(name);
-                (key.to_string(), *visibility)
-            })
-            .collect();
-        static_methods.extend(static_accessors);
-        // The halves of its own properties over inherited static fields
-        // (`static_shadows`).
-        if let Some(shadows) = script_type.static_shadows() {
-            for shadow in shadows.values() {
-                for key in &shadow.accessor.keys {
-                    static_methods.insert(key.clone(), Visibility::Public);
-                }
-                if let super::declarations::ShadowOver::Accessor { define, .. } = &shadow.over {
-                    static_methods.insert(define.clone(), Visibility::Public);
-                }
-            }
-        }
         // Its copies of the statics of its own class and of the classes it
         // extends that read `this` (`static_copies`).
-        self.lower_static_copies(script_type, entry, &mut static_methods)?;
+        self.lower_static_copies(script_type, entry)?;
         // The parameter properties are defined first, as JavaScript defines
         // them (TypeScript writes their declarations before the class's
         // own fields).
@@ -3095,7 +3066,10 @@ impl Lowerer<'_, '_> {
                 _ => GenericParameters::default(),
             },
             fields: all,
-            static_methods,
+            // (By its name, as the back end names its function: a static
+            // accessor's halves and what the lowering makes beside a
+            // static are no static methods, and a held one is a field.)
+            static_methods: static_visibility.clone(),
             static_fields: static_fields.clone(),
             constructor,
             inherited_ctor_params,
@@ -3136,18 +3110,13 @@ impl Lowerer<'_, '_> {
                 if is_static && super::auto_accessors::is_auto_accessor(ast, member) =>
             {
                 let name = self.member_ident(member)?;
-                let class = &script_type.entry().mangled_name;
                 let Some((_, accessor)) = script_type.static_accessor(&name.name) else {
                     return Err(Stop::Failed(internal(
                         "a class's static auto-accessor is not noted",
                     )));
                 };
                 for is_getter in [true, false] {
-                    lowered.static_accessors.insert(
-                        accessor.key(is_getter).to_string(),
-                        member_visibility(ast, member),
-                    );
-                    let mangled = static_accessor_function(class, accessor, is_getter);
+                    let mangled = accessor.function(is_getter).clone();
                     let function =
                         self.auto_accessor_function(script_type, member, is_getter, mangled)?;
                     self.typed_ast.functions.push(function);
@@ -3355,24 +3324,18 @@ impl Lowerer<'_, '_> {
                     doc: self.doc_of(member)?,
                 });
             }
-            // A static accessor's half: a function of the tree, listed with
-            // the class's static methods (the back end guards a call of one
-            // before the class is declared, as JavaScript's class binding
-            // throws there).
+            // A static accessor's half: a function of the tree (the back end
+            // guards a call of one before the class is declared, as
+            // JavaScript's class binding throws there).
             SyntaxKind::GetAccessor | SyntaxKind::SetAccessor if is_static => {
                 let name = self.member_ident(member)?;
                 let is_getter = member.kind(ast) == SyntaxKind::GetAccessor;
-                let class = &script_type.entry().mangled_name;
                 let Some((_, accessor)) = script_type.static_accessor(&name.name) else {
                     return Err(Stop::Failed(internal(
                         "a class's static accessor is not noted",
                     )));
                 };
-                lowered.static_accessors.insert(
-                    accessor.key(is_getter).to_string(),
-                    member_visibility(ast, member),
-                );
-                let mangled = static_accessor_function(class, accessor, is_getter);
+                let mangled = accessor.function(is_getter).clone();
                 let function = self.lower_static_function(script_type, member, mangled)?;
                 self.typed_ast.functions.push(function);
             }
@@ -3787,55 +3750,31 @@ struct LoweredMembers {
     constructor: Option<submilli_front_end::typed_ast::TypedClassConstructor>,
     methods: Vec<submilli_front_end::typed_ast::TypedClassMethod>,
     accessors: Vec<submilli_front_end::typed_ast::TypedClassAccessor>,
-    /// The visibility of each static accessor's half, by its key among the
-    /// static methods (`StaticAccessor::key`, [`static_accessor_keys`]).
-    static_accessors: BTreeMap<String, Visibility>,
 }
 
-/// The suffix of the key of a static accessor's half among its class's
-/// static methods (its getter where `is_getter` says, else its setter):
-/// `#<get>`, `#<set>`; the `#` and the angle brackets are written as
-/// upstream's own reserved names are (`mangle::closure_cache`).
-pub(super) fn static_accessor_suffix(is_getter: bool) -> String {
-    let half = if is_getter { "<get>" } else { "<set>" };
-    format!("{}{half}", submilli_front_end::mangle::SEP)
-}
-
-/// The static accessors `accessors` of a class, each with the keys of its
-/// halves among the static methods: `<name>#<get>` and `<name>#<set>`,
-/// the suffix written again while the key is `taken` (another static's
-/// key or name: a static of a string name may be named so, `static
-/// "x#<get>"()`; or that of an instance's method named `static#<key>`,
-/// I-335), each key then taken. Each key takes at most one more suffix
-/// than there are keys taken. Beside them, each half as the entry of the
-/// class `class` holds it (CD-038): its signature, its function and its
+/// The static accessors `accessors` of the class `class`, each with its
+/// halves' functions (`static_names`). Beside them, each half as the
+/// class's entry holds it (CD-038): its signature, its function and its
 /// visibility and doc, by the property's name, the getter first.
-fn static_accessor_keys(
+fn named_static_accessors(
     accessors: BTreeMap<String, StaticHalves>,
-    taken: &mut std::collections::BTreeSet<String>,
     class: &MangledName,
 ) -> (
     BTreeMap<String, StaticAccessor>,
     Vec<submilli_front_end::StaticAccessorSig>,
 ) {
+    use super::static_names;
     let mut sigs = Vec::new();
     let accessors = accessors
         .into_iter()
         .map(|(name, halves)| {
-            let mut key_of = |is_getter: bool| {
-                let suffix = static_accessor_suffix(is_getter);
-                let mut key = format!("{name}{suffix}");
-                while taken.contains(&key) {
-                    key.push_str(&suffix);
-                }
-                taken.insert(key.clone());
-                key
-            };
-            let keys = [key_of(true), key_of(false)];
+            let functions = [true, false].map(|is_getter| {
+                static_names::marked(class, &name, &[static_names::half(is_getter)])
+            });
             let accessor = StaticAccessor {
                 getter: halves.getter,
                 setter: halves.setter,
-                keys,
+                functions,
                 private_name: halves.private_name,
             };
             let mut halves = halves.sigs;
@@ -3843,7 +3782,7 @@ fn static_accessor_keys(
             sigs.extend(halves.into_iter().map(|(half, visibility, doc)| {
                 let is_getter = matches!(half, AccessorSig::Getter { .. });
                 submilli_front_end::StaticAccessorSig {
-                    function: static_accessor_function(class, &accessor, is_getter),
+                    function: accessor.function(is_getter).clone(),
                     accessor: half,
                     visibility,
                     doc,
@@ -3884,16 +3823,6 @@ fn auto_accessor_halves(
             abstract_member,
         },
     ]
-}
-
-/// The function of the tree a static accessor's half is: the static
-/// method of its key (`StaticAccessor::key`) of the class `class`.
-pub(super) fn static_accessor_function(
-    class: &MangledName,
-    accessor: &StaticAccessor,
-    is_getter: bool,
-) -> MangledName {
-    submilli_front_end::mangle::static_member(class, accessor.key(is_getter))
 }
 
 /// An internal failure of the lowering of classes.
@@ -4003,7 +3932,7 @@ pub(super) enum ClassMemberKind<'l> {
     /// A static method, a function of its own.
     StaticMethod(&'l str, &'l MethodSig),
     /// A static accessor's property, each half a function of its own
-    /// ([`static_accessor_function`]).
+    /// (`static_names`).
     StaticAccessor(&'l str, &'l StaticAccessor),
 }
 
@@ -4256,8 +4185,8 @@ impl<'l> Lowerer<'l, '_> {
     /// field, which the subclass listing it would declare unlike its
     /// declaring class for TypeScript's checks (CD-046, owner INT-138); a
     /// `name` or a `length`, which JavaScript gives each class as its own
-    /// (I-661, owner INT-098); or one whose listed name holds `#` and is
-    /// another's (owner INT-137).
+    /// (I-661, owner INT-098); or one that a declaration another compiler
+    /// wrote does not list, as one this compiler writes does.
     pub(super) fn refuse_through_package_subclass(
         &mut self,
         node: Node,
@@ -4292,7 +4221,8 @@ impl<'l> Lowerer<'l, '_> {
             )
         } else {
             format!(
-                "the static's name holds `#`, and the name the package would list it under is another function's or global's of the package, which the lowering supports once upstream decides how a mangled name holds `#` (SUB-2639, INT-137): name the static through `{owner}`, or give it a name without `#`"
+                "the package's declaration does not list the static as `{}`'s own, though its class inherits it (another compiler wrote the declaration: this one lists it): name the static through `{owner}`",
+                subclass.name
             )
         };
         self.refuse_with_note(node, &construct, note)
@@ -4511,10 +4441,7 @@ impl<'l> Lowerer<'l, '_> {
                 for half in [Half::Getter, Half::Setter] {
                     if !self.is_copy(member, half) {
                         self.static_receivers.insert(
-                            (
-                                span,
-                                static_accessor_function(class, accessor, half == Half::Getter),
-                            ),
+                            (span, accessor.function(half == Half::Getter).clone()),
                             subclass.mangled_name.clone(),
                         );
                     }
@@ -4522,7 +4449,7 @@ impl<'l> Lowerer<'l, '_> {
                 if self.is_copy(member, Half::Getter) {
                     return Ok(());
                 }
-                static_accessor_function(class, accessor, true)
+                accessor.function(true).clone()
             }
             ClassMemberKind::Field(..) | ClassMemberKind::Method(..) => return Ok(()),
         };
@@ -4667,11 +4594,7 @@ impl<'l> Lowerer<'l, '_> {
                     && shadow.over == super::declarations::ShadowOver::Own
                     && crate::ast::is_node_descendant_of(self.ast, node, script_type.declaration)
                 {
-                    let mangled = static_accessor_function(
-                        &member.owner.mangled_name,
-                        &shadow.accessor,
-                        true,
-                    );
+                    let mangled = shadow.accessor.function(true).clone();
                     return Ok((
                         TypedExprKind::Call {
                             mangled,
@@ -6503,9 +6426,7 @@ impl<'l> Lowerer<'l, '_> {
             .of_entry(member.owner)?
             .static_shadow(member.name())?;
         match &shadow.over {
-            super::declarations::ShadowOver::Accessor { define, .. } => Some(
-                submilli_front_end::mangle::static_member(&member.owner.mangled_name, define),
-            ),
+            super::declarations::ShadowOver::Accessor { define, .. } => Some(define.clone()),
             super::declarations::ShadowOver::Field | super::declarations::ShadowOver::Own => None,
         }
     }

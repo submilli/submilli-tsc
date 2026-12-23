@@ -1,5 +1,5 @@
 // Ported from upstream's `crates/interpreter/src/authority.rs` at the contract
-// pin (19268bf9), its tests of a source through a front end, run
+// pin (e319ffe7), its tests of a source through a front end, run
 // through `harness` (INT-008): the paths of upstream's `test_util` read
 // `crate::harness`; any other change is noted where it is. Left out: the test of the
 // analysis's own budget helpers (`check_limit`, `checked_authority_budget`),
@@ -15,7 +15,9 @@
 // function field) are ported with `export type` in
 // `a_type_only_class_keeps_its_constructor_and_statics_private` and
 // `static_function_fields_through_a_value_subclass`, less its quoted names holding
-// `#` (INT-137).
+// `#` (INT-137). Restated for our tree:
+// `inherited_mutable_static_function_preserves_effects_and_rebindability`
+// (`an_inherited_static_function_written_through_a_subclass_is_unresolved`).
 
 mod tests {
     // Upstream's `use super::*` read the module's own items: the public
@@ -454,6 +456,51 @@ export function unchecked(): void { get("https://example.com"); }
                         == Some("function-valued global target is not directly recoverable")
                 })
         }));
+    }
+
+    #[test]
+    fn an_inherited_static_function_written_through_a_subclass_is_unresolved() {
+        // Upstream's `inherited_mutable_static_function_preserves_effects_and_rebindability`:
+        // its front end reads `Sub.run` as a global of `Sub`'s own that
+        // codegen links to `Base`'s, whose closures' effects the analysis
+        // follows. Our tree reads it through `Sub`'s getter
+        // (`SUBCLASS_STATIC_ACCESSORS`), so the closure called is one the
+        // analysis does not name: each route through it is unresolved, never
+        // free of effects.
+        crate::harness::expect_difference(crate::harness::SUBCLASS_STATIC_ACCESSORS);
+        let map = compile(&[(
+            "lib",
+            r#"
+                import { get } from "submilli:secrets";
+                class Base {
+                    static run: () => void = (): void => { get("BASE_SECRET"); };
+                }
+                export class Sub extends Base {}
+                const alias: () => void = Sub.run;
+                Sub.run = (): void => { get("SUB_SECRET"); };
+                export function invoke(): void { Sub.run(); }
+                export function callAlias(): void { alias(); }
+            "#,
+        )]);
+        for (name, reason) in [
+            ("#invoke", "dynamic closure target"),
+            (
+                "#callAlias",
+                "function-valued global target is not directly recoverable",
+            ),
+        ] {
+            let route = route(&map, name);
+            assert!(
+                route.effects.iter().any(|effect| {
+                    effect.effect.unresolved && effect.effect.reason.as_deref() == Some(reason)
+                }),
+                "{name}: {route:#?}"
+            );
+        }
+        // The subclass's halves are its public callables.
+        for half in ["#Sub#static#run#<own>#<get>", "#Sub#static#run#<own>#<set>"] {
+            route(&map, half);
+        }
     }
 
     #[test]

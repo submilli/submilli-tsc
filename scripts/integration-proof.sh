@@ -21,7 +21,7 @@ tests that inspect the typed tree call) go through `EngineFrontEnd` and
 the engine's Submilli rules, so every caller of upstream (its compile
 entry points, its tests, the package builder, the server and the CLI)
 compiles through this compiler.
-`submilli-front-end` is unified (a `[patch]` of the git source with the
+`submilli-front-end` is unified (a `[patch]` of crates.io's with the
 workspace's own crate), and this compiler's crates build optimized, as
 this repository's gate tests them (release), while upstream's build as
 its CI builds them.
@@ -37,14 +37,12 @@ its CI builds them.
   packages    its curated packages' tests: submilli build test --skip-network
 
 and two diagnostic passes, which show what a first failure hides (the
-report keeps their counts apart from the suites'):
+report keeps their counts apart from the suites'; upstream's TypeScript
+runner reads a per-read `Narrowed` past the slot load it shares its span
+with since SUB-2693, so no pass does):
 
   ecma262-behind  `ecma262` with the harness's `catch (e: Error)` written
                   `catch` (harness.ts, restored after the run)
-  typescript-narrowed
-                  `typescript` with the runner's types read past the slot
-                  load a per-read `Narrowed` shares its span with
-                  (typescript.rs, restored after the run)
   packages-each   `packages` one package at a time (`build test -p`), so
                   that a package that does not compile stops only itself
 
@@ -67,12 +65,12 @@ setup() {
   mkdir -p "$tree"
   git -C "$public" archive "$pin" | tar -x -C "$tree" || exit 1
 
-  # One crate `submilli-front-end`: this compiler's git dependency is the
-  # workspace's own crate.
+  # One crate `submilli-front-end`: this compiler's dependency (the
+  # crates.io release) is the workspace's own crate.
   cat >>"$tree/Cargo.toml" <<'TOML'
 
 # INT-009: this compiler's dependency on the contract crate is this one.
-[patch."https://github.com/submilli/submilli-runtime"]
+[patch.crates-io]
 submilli-front-end = { path = "crates/submilli-front-end" }
 
 # INT-009: this compiler's crates as its gate tests them (release).
@@ -239,19 +237,6 @@ run_suite() {
         grep -q '} catch {' "$harness" || { echo "ecma262-behind: no typed catch in $harness at the pin" >&2; exit 2; }
         SUBMILLI_TEST_NIGHTLY_ONLY=1 cargo test -p conformance --test conformance --no-fail-fast "${features[@]}"
         ;;
-      typescript-narrowed)
-        # The runner keeps the first reference at a span; in a per-read
-        # `Narrowed` (D-305) that is the slot load, of the declared type.
-        # The pass skips that load, as the runner skips a parameter's
-        # input. The export's runner is put back from upstream at the pin
-        # however the run ends.
-        local runner=crates/conformance/tests/typescript.rs
-        trap 'git -C "$public" show "$pin:$runner" >"$runner"' EXIT
-        git -C "$public" show "$pin:$runner" >"$runner" || exit 1
-        perl -0pi -e 's/(    let conversions = implicit_string_conversion_nodes\(typed\);\n)/$1    let narrowed_sources: std::collections::BTreeSet<ExprId> = (0..typed.exprs_len())\n        .filter_map(|i| {\n            let narrowed = typed.try_expr(ExprId(i as u32)).ok()?;\n            let TypedExprKind::Narrowed { source, .. } = &narrowed.kind else { return None };\n            (typed.try_expr(*source).ok()?.span == narrowed.span).then_some(*source)\n        })\n        .collect();\n/; s/parameter_inputs\.contains\(&id\) \|\| conversions\.contains\(&id\)/parameter_inputs.contains(&id) || conversions.contains(&id) || narrowed_sources.contains(&id)/' "$runner"
-        [[ $(grep -c 'narrowed_sources' "$runner") == 2 ]] || { echo "typescript-narrowed: the runner at the pin no longer has the patched lines" >&2; exit 2; }
-        SUBMILLI_TEST_NIGHTLY_ONLY=1 cargo test -p conformance --test typescript --no-fail-fast "${features[@]}"
-        ;;
       packages)
         # As upstream's `packages.yml`: the two packages with required
         # build settings are installed first, into this run's own store.
@@ -260,9 +245,10 @@ run_suite() {
           && cargo run -p submilli "${features[@]}" -- build test --skip-network
         ;;
       packages-each)
-        cargo run -p submilli "${features[@]}" -- build publish-local -p @submilli/salesforce --config orgUrl=https://example.my.salesforce.com \
-          && cargo run -p submilli "${features[@]}" -- build publish-local -p @submilli/zendesk --config accountUrl=https://example.zendesk.com \
-          || exit 1
+        # (One that does not compile stops only its own tests, too.)
+        cargo build -p submilli "${features[@]}" || exit 1
+        "$CARGO_TARGET_DIR/debug/submilli" build publish-local -p @submilli/salesforce --config orgUrl=https://example.my.salesforce.com
+        "$CARGO_TARGET_DIR/debug/submilli" build publish-local -p @submilli/zendesk --config accountUrl=https://example.zendesk.com
         local package config_arg
         for package in $(sed -n 's|^path = "packages/\(.*\)"$|\1|p' submilli.toml); do
           config_arg=()

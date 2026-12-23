@@ -532,19 +532,20 @@ fn a_class_extends_a_host_made_class_named_by_a_literal_key() {
 }
 
 #[test]
-fn a_subclass_of_map_with_no_type_arguments_is_the_checkers_error_alone() {
-    // The prelude's `Map` and `Set` are classes of type parameters with
-    // no defaults, where TypeScript's library gives the base by the
-    // constructor's `new (): Map<any, any>` (I-632, SUB-2653): the bare
-    // base is the checker's error, none of the lowering's own.
-    let source = "class C extends Map {}\nclass D extends Set {}\nfunction main(): number {\n  return 0;\n}\n";
-    assert_eq!(
-        messages(source),
-        [
-            "Generic type 'Map<K, V>' requires 2 type argument(s).",
-            "Generic type 'Set<T>' requires 1 type argument(s)."
-        ]
-    );
+fn a_subclass_of_map_with_no_type_arguments_is_a_map_of_unknown() {
+    // The prelude's `Map` and `Set` give each type parameter the default
+    // `unknown` (SUB-2653, I-632), where TypeScript's library gives the
+    // base by the constructor's `new (): Map<any, any>`.
+    let source = "class C extends Map {}\nclass D extends Set {}\nfunction main(): number {\n  const c = new C();\n  c.set(\"a\", 1);\n  const d = new D();\n  d.add(2);\n  return c.size + d.size;\n}\n";
+    let typed_ast = lowered(source);
+    for (name, base, arguments) in [
+        ("C", "Map", vec![Type::Unknown, Type::Unknown]),
+        ("D", "Set", vec![Type::Unknown]),
+    ] {
+        let extends = class(&typed_ast, name).extends.as_ref().unwrap();
+        assert_eq!(extends.parent, mangle::prelude(base));
+        assert_eq!(extends.args, arguments);
+    }
 }
 
 #[test]

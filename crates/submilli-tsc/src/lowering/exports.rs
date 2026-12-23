@@ -474,20 +474,15 @@ impl Lowerer<'_, '_> {
     /// The refusal at `node` (an export specifier, or a star export that
     /// gives the name) of the name `public` that the script or a
     /// package's root module exports and that holds the mangled names'
-    /// separator: its name (`<package>#<public>`) could be another
-    /// declaration's, a class's static (`<class>#static#<name>`) or a
-    /// closure cache (`<function>#<closure>`), as a module path holding
-    /// one could (D-725). A planned refusal until upstream decides an
-    /// escape (I-650, SUB-2639; CD-040 rejected for now, D-727; owner
-    /// INT-137).
+    /// separator, as a module path holding one is refused (D-725). The
+    /// contract escapes it (`<package>#a%23b`) since SUB-2639, so the name
+    /// is no other declaration's (I-650); its lowering is INT-137's.
     fn refuse_separated_export_name(&mut self, node: Node, public: &str) -> Stop {
         self.refuse_with_note(
             node,
             &format!("the export name `{public}`, which holds `#`,"),
-            "a package's mangled names join its names by `#` (`<package>#<name>`, a class's \
-             static `<class>#static#<name>`), so an exported name that holds one could take \
-             another declaration's name (I-650, as a module path's, D-725; CD-040, an escape, \
-             is rejected for now, D-727; owner INT-137): export the name without `#`"
+            "a package's mangled names join its names by `#`, and the lowering does not write an \
+             exported name that holds one yet (INT-137): export the name without `#`"
                 .to_string(),
         )
     }

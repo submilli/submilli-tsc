@@ -221,12 +221,21 @@ impl Hinter<'_, '_, '_, '_> {
 }
 
 /// A mangled name as a help shows it: `` `Point` of `@acme/geo` `` for
-/// `@acme/geo#Point`.
+/// `@acme/geo#Point`, each as the source writes it (`mangle` escapes a
+/// segment).
 fn shown_mangled(mangled: &str) -> String {
+    use submilli_front_end::mangle;
     // A module's type is `mod:<package>#<module>#<name>`.
     let unprefixed = mangled.strip_prefix("mod:").unwrap_or(mangled);
-    match (unprefixed.split_once('#'), unprefixed.rsplit_once('#')) {
-        (Some((package, _)), Some((_, name))) => format!("`{name}` of `{package}`"),
+    match (
+        unprefixed.split_once(mangle::SEP),
+        unprefixed.rsplit_once(mangle::SEP),
+    ) {
+        (Some((package, _)), Some((_, name))) => format!(
+            "`{}` of `{}`",
+            mangle::unescape_segment(name),
+            mangle::unescape_segment(package)
+        ),
         _ => format!("`{mangled}`"),
     }
 }

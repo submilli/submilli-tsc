@@ -2489,12 +2489,12 @@ fn a_narrowed_property_and_a_narrowed_value_are_narrowed_reads() {
     for (source, value, narrowed) in [
         (
             "function f(): number {\n  if (Math.PI === 3) {\n    return Math.PI;\n  }\n  return 0;\n}\n",
-            "Math#PI",
+            submilli_front_end::mangle::extend(&prelude("Math"), "PI"),
             3.0,
         ),
         (
             "function f(): number {\n  if (Infinity === 1) {\n    return Infinity;\n  }\n  return 0;\n}\n",
-            "Infinity",
+            prelude("Infinity"),
             1.0,
         ),
     ] {
@@ -2510,7 +2510,7 @@ fn a_narrowed_property_and_a_narrowed_value_are_narrowed_reads() {
         let TypedExprKind::GlobalRef { mangled, .. } = &read.kind else {
             panic!("{read:?}");
         };
-        assert_eq!(*mangled, prelude(value), "{source}");
+        assert_eq!(*mangled, value, "{source}");
         assert_eq!(
             *path,
             ReferencePath::root(BindingId::Global(mangled.clone())),

@@ -55,10 +55,6 @@ use super::script::{Lowerer, Step};
 use crate::ast::Ast;
 use crate::prelude::{ModifierFlags, Node, SymbolFlags, SyntaxKind};
 
-/// The key among a class's statics of the global of whether it is defined,
-/// written again while a static is so keyed.
-pub(super) const DEFINED_KEY: &str = "#<defined>";
-
 /// A use of a class's outer binding that may run while the class is
 /// defined: the class's name (the identifier), its guard global and the
 /// name the global's reads carry.
@@ -315,7 +311,10 @@ impl Lowerer<'_, '_> {
         Some(OuterUse {
             ident,
             guard: guard.clone(),
-            label: format!("{}.{DEFINED_KEY}", script_type.name()),
+            label: super::static_names::label(
+                &format!("{}.", script_type.name()),
+                super::static_names::DEFINED,
+            ),
         })
     }
 
@@ -449,7 +448,10 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let span = self.span(statement.name(ast))?;
         let ident = Ident {
-            name: format!("{class_name}.{DEFINED_KEY}"),
+            name: super::static_names::label(
+                &format!("{class_name}."),
+                super::static_names::DEFINED,
+            ),
             span,
         };
         let yes = self.push_expr(TypedExprKind::Boolean(true), span, Type::Boolean)?;

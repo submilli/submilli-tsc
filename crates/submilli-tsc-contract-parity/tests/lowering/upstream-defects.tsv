@@ -40,26 +40,27 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 361_interface_over_an_array.ts	SUB-2390	codegen	type nesting exceeds the compiler limit of 512 levels
 223_in_inherited_member.ts	SUB-2340	result	1	(nothing)
 246_in_uint8array.ts	SUB-1834	throws	TypeError: property receiver must be an object	(nothing)
-253_intersection_member_of_a_built_in.ts	SUB-2357	throws	TypeError: Cannot set property 'tag' of a built-in value	(nothing)
-236_array_method_write.ts	SUB-2391	throws	TypeError: Object.assign cannot add named properties to an array	(nothing)
-241_uint8array_write_out_of_range.ts	SUB-2343	throws	RangeError: index 5 is out of range	(nothing)
+253_intersection_member_of_a_built_in.ts	SUB-2357	codegen	cannot assign to named property `tag` on an array
+236_array_method_write.ts	SUB-2391	codegen	cannot assign named property `push` onto an array with `Object.assign`
 297_match_array_element_through_a_bound.ts	SUB-2296	throws	TypeError: type mismatch: expected string, got number	(nothing)
 320_plus_of_a_string_and_an_object.ts	SUB-2376	load	type mismatch: expected (ref $type)
-334_compound_write_of_a_built_in_expando.ts	SUB-2357	throws	TypeError: Cannot set property 'extra' of a built-in value	(nothing)
-366_object_assign_onto_an_array.ts	SUB-2391	throws	TypeError: Object.assign cannot add named properties to an array	(nothing)
+334_compound_write_of_a_built_in_expando.ts	SUB-2357	codegen	cannot assign to named property `extra` on an array
+366_object_assign_onto_an_array.ts	SUB-2391	codegen	cannot assign named property `extra` onto an array with `Object.assign`
+# 374, 459 and 496: since `e319ffe7` the back end tests a type parameter's
+# runtime type argument at a `Cast` of no check of an erased value (I-868,
+# SUB-2465's fix).
+374_arithmetic_on_type_parameters.ts	SUB-2465	throws	type mismatch: expected T & number, got number	(nothing)
 383_omitted_argument_through_a_function_type.ts	SUB-2115	result	1	1\n2\n3\n
 385_rest_closure_at_an_optional_type.ts	SUB-2115	result	1	1\n2\n
 386_fixed_function_in_a_dispatched_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (arg0: number, ...arg1: number[]) => number, got function	(nothing)
 420_tuple_rest_function_at_an_optional_type.ts	SUB-2115	result	1	1\n
 424_fixed_function_in_a_dispatched_tuple_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (...arg0: [number, number]) => number, got function	(nothing)
+459_rest_parameter_of_a_type_parameter_in_its_scope.ts	SUB-2465	throws	type mismatch: expected T & number[], got array	(nothing)
 485_written_method_of_a_built_in_at_the_script_interface.ts	SUB-2357	throws	TypeError: Cannot set property 'join' of a built-in value	(nothing)
+496_intersection_callees.ts	SUB-2465	throws	cannot validate an unresolved type operator at runtime	(nothing)
 498_function_length_of_optional_parameters.ts	SUB-1829	result	1	1\n2\n3\n
 500_built_in_function_length.ts	SUB-1829	result	1	1\n2\n5\n
 509_for_in_key_order.ts	SUB-2168	result	1	1\n2\n
-# 553: since INT-142 an object type's test names a match array's carrier
-# where TypeScript relates one to it and no array carrier admits it (I-673,
-# D-784), which the back end tests by the object's `groups` (I-307).
-553_casts_of_values_at_object_types.ts	SUB-2466	codegen	regex array declares groups
 628_class_method_read_unbound.ts	SUB-2495	result	11	(nothing)
 660_super_to_string_own.ts	SUB-2504	result	own|own|own	(nothing)
 661_accessor_over_abstract_over_method.ts	SUB-2505	result	1,1,1	(nothing)
@@ -69,8 +70,6 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 800_inherited_object_member_by_name.ts	SUB-2526	throws	non-null assertion failed	(nothing)
 805_spread_class_methods_in.ts	SUB-2578	result	1	(nothing)
 806_interface_to_string_arguments.ts	SUB-2579	result	t	(nothing)
-852_static_narrowed_to_a_bigint_literal.ts	SUB-2464	throws	field `s` holds a value its declaration does not admit	(nothing)
-853_cast_to_a_bigint_literal.ts	SUB-2464	result	7	(nothing)
 892_field_over_a_host_class_method.ts	SUB-2649	result	2	2\n
 893_json_of_a_host_class_subclass.ts	SUB-2599	result	1	1\n2\n
 894_field_over_a_host_class_accessor.ts	SUB-2649	result	1	1\n2\n3\n5\n
@@ -83,10 +82,6 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 943_private_static_brand_check_before_its_initializer.ts	SUB-2659	result	true true	(nothing)
 944_brand_check_before_the_field_is_defined.ts	SUB-2618	result	true true	(nothing)
 packages/modules/synthesized_alias_export	SUB-2640	codegen	uses private type `Partial`
-packages/modules/static_setter_writes_its_field	SUB-2676	load	type mismatch: expected (ref null $type), found f64
-961_match_array_held_at_an_interface.ts	SUB-2466	codegen	regex array declares groups
-962_cast_of_a_match_to_an_interface.ts	SUB-2466	codegen	regex array declares groups
-982_aliased_object_type_tests.ts	SUB-2688	result	3	1\n2\n3\n
 985_literal_field_test_of_a_host_value.ts	SUB-2689	result	1	1\n
 986_required_object_member_of_a_structural_value.ts	SUB-2526	result	1	1\n
 1003_held_chain_receivers_name_their_receiver.ts	SUB-2702	result	4	1: a member\n2: a member's member\n3: a `let` assigned after its declaration\n4: a variable the checker narrowed\n

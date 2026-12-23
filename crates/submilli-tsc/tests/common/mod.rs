@@ -4,7 +4,8 @@
 
 use submilli_front_end::compiler_error::CompileError;
 use submilli_front_end::{
-    CheckedScript, Diagnostic, FileId, FrontEnd, PackageDeclaration, ScriptRequest, TypedAst,
+    CheckedScript, Diagnostic, FileId, FrontEnd, MangledName, PackageDeclaration, ScriptRequest,
+    TypedAst, mangle,
 };
 use submilli_tsc::{FeaturedFrontEnd, Features};
 
@@ -415,4 +416,15 @@ pub fn lowered_reading_unnarrowed(source: &str, file: FileId, reads: &[&str]) ->
     let (typed_ast, others) = typecheck_reading_unnarrowed(source, file, reads);
     assert!(others.is_empty(), "{source}\n{others:#?}");
     typed_ast
+}
+
+/// The name of what the lowering makes beside the static `<name>` of the
+/// class `class`, `marked` its name and the marks after it
+/// (`s#<own>#<get>`), each mark a segment of its own (`static_names`).
+pub fn marked_static(class: &MangledName, marked: &str) -> MangledName {
+    let mut segments = marked.split("#<");
+    let name = segments.next().unwrap();
+    segments.fold(mangle::static_member(class, name), |name, mark| {
+        mangle::extend(&name, &format!("<{mark}"))
+    })
 }

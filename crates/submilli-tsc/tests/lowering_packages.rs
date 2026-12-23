@@ -1210,7 +1210,7 @@ fn a_utility_applied_inside_its_own_argument_lowers_in_a_package() {
         ),
     ]);
     assert!(checked.declaration.values.contains_key("count"));
-    let alias = &checked.declaration.runtime_types["mod:@acme/p#lib#Partial%u1"];
+    let alias = &checked.declaration.runtime_types["mod:@acme/p#lib#Partial%25u1"];
     assert!(matches!(alias.kind, TypeKind::Alias { .. }), "{alias:?}");
 }
 
@@ -1503,7 +1503,7 @@ fn an_exported_classs_static_accessors_are_in_its_entry_and_its_exports() {
         (
             "#hidden",
             true,
-            function("#hidden#<get>"),
+            function("%23hidden#<get>"),
             Visibility::Private,
         ),
         ("auto", true, function("auto#<get>"), Visibility::Public),
@@ -3104,10 +3104,10 @@ fn a_packages_static_accessor_halves_are_the_getters_first_whatever_the_order() 
 }
 
 #[test]
-fn a_packages_static_getter_whose_name_a_method_takes_is_renamed_apart() {
-    // D-425's key `f#<get>` is the method's: the getter's function is
-    // renamed apart, and a consumer reads it by the declared name
-    // (`static_accessors`' parity case runs both).
+fn a_packages_static_getter_beside_a_method_of_its_functions_name_lowers() {
+    // The getter's function is `T#static#f#<get>`; the method named
+    // `f#<get>` has a name of its own, its `#` escaped (SUB-2639), and a
+    // consumer reads each (`static_accessors`' parity case runs both).
     let package = [(
         "lib",
         "export class T {\n  static get f(): number { return 1; }\n  static \"f#<get>\"(): number { return 2; }\n}\n",
@@ -3127,13 +3127,128 @@ fn a_packages_static_getter_whose_name_a_method_takes_is_renamed_apart() {
         .iter()
         .map(|half| half.function.as_str())
         .collect();
-    assert_eq!(halves, ["@acme/p#T#static#f#<get>#<get>"]);
+    assert_eq!(halves, ["@acme/p#T#static#f#<get>"]);
     assert_eq!(
         script_messages(
             &package,
             "import { T } from \"@acme/p\";\nfunction main(): number {\n  return T.f + T[\"f#<get>\"]();\n}\n"
         ),
         Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_consumer_calls_a_static_accessors_half_by_the_function_its_declaration_names() {
+    // The contract names a half's function by convention alone
+    // (`StaticAccessorSig::function`): one of another name among its
+    // class's statics is the one a read and a write call.
+    let mut package = lowered(&STATIC_ACCESSORS).declaration;
+    let Some(symbol) = package.types.get_mut("Box") else {
+        panic!("{:#?}", package.types);
+    };
+    let class = symbol.mangled_name.clone();
+    let getter = submilli_front_end::mangle::static_member(&class, "read#count");
+    let setter = common::marked_static(&class, "count#<write>");
+    let TypeKind::Class {
+        static_accessors, ..
+    } = &mut symbol.kind
+    else {
+        panic!("{symbol:#?}");
+    };
+    for half in static_accessors.iter_mut() {
+        if half.accessor.name() == "count" {
+            half.function = match half.accessor {
+                AccessorSig::Getter { .. } => getter.clone(),
+                AccessorSig::Setter { .. } => setter.clone(),
+            };
+        }
+    }
+    let source = "import { Box } from \"@acme/p\";\nfunction main(): number {\n  Box.count = 2;\n  return Box.count;\n}\n";
+    let [prelude, host, stdlib] = runtime_groups();
+    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let dependencies = [&package];
+    let request = ScriptRequest {
+        stdlib: &stdlib,
+        dependencies: &dependencies,
+        ..ScriptRequest::new(&prelude, &host)
+    };
+    let checked = FRONT_END
+        .parse_script(source.to_string(), FileId(0))
+        .check(&request)
+        .unwrap();
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let tree = format!("{:?}", checked.typed_ast);
+    for function in [&getter, &setter] {
+        assert!(
+            tree.contains(&format!("mangled: {function:?}")),
+            "{function:?}"
+        );
+    }
+}
+
+#[test]
+fn a_package_whose_name_is_escaped_exports_under_other_names() {
+    // The package's name is escaped in its mangled names (SUB-2639): a
+    // renamed function or constant, a value of another module and a class's
+    // static are exported under names of the package.
+    for package in ["@acme/a#b", "@acme/a%b"] {
+        for modules in [
+            &[(
+                "lib",
+                "function f(): number { return 1; }\nconst c: number = 1;\nexport { f as g, c as d };\n",
+            )][..],
+            &[
+                ("lib", "export { f, C } from \"./m\";\n"),
+                (
+                    "m",
+                    "export function f(): number { return 1; }\nexport class C {\n  static s: number = 1;\n  static m(): number { return C.s; }\n}\n",
+                ),
+            ],
+        ] {
+            assert_eq!(
+                messages_of(package, modules),
+                Vec::<String>::new(),
+                "{package}: {modules:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_static_a_declaration_does_not_list_on_a_subclass_is_a_planned_refusal() {
+    // A declaration another compiler wrote lists on `Sub` no static it
+    // inherits: a consumer's call of one through `Sub` is refused, its note
+    // naming the declaration.
+    let mut package = lowered(&[(
+        "lib",
+        "export class Base {\n  static m(): number { return 7; }\n}\nexport class Sub extends Base {}\n",
+    )])
+    .declaration;
+    let TypeKind::Class { statics, .. } = &mut package.types.get_mut("Sub").unwrap().kind else {
+        panic!("a class");
+    };
+    assert!(statics.remove("m").is_some());
+    let helps: Vec<_> = script_diagnostics_against(
+        &package,
+        "import { Sub } from \"@acme/p\";\nfunction main(): number {\n  return Sub.m();\n}\n",
+    )
+    .into_iter()
+    .map(help_and_notes)
+    .collect();
+    let [(message, notes)] = helps.as_slice() else {
+        panic!("{helps:?}");
+    };
+    assert_eq!(
+        *message,
+        not_lowered("the static `Base.m` through `Sub`, a package's class that inherits it")
+    );
+    assert!(
+        notes.iter().any(|note| note
+            .contains("the package's declaration does not list the static as `Sub`'s own")
+            && note.contains("name the static through `Base`")),
+        "{notes:?}"
     );
 }
 
@@ -3155,7 +3270,7 @@ fn a_static_accessor_half_named_outside_its_class_is_a_malformed_declaration() {
     else {
         panic!("{symbol:#?}");
     };
-    let elsewhere = submilli_front_end::mangle::static_member(
+    let elsewhere = common::marked_static(
         &submilli_front_end::mangle::package_symbol("@acme/p", "Other"),
         "count#<get>",
     );
@@ -3368,11 +3483,11 @@ fn a_packages_class_lists_its_inherited_statics_but_the_private_and_its_own() {
 }
 
 #[test]
-fn a_listed_static_whose_name_the_tree_holds_is_not_listed() {
+fn a_listed_static_named_as_an_own_propertys_function_is_listed_apart() {
     // `Sub`'s own property over `s` has the function
-    // `Sub#static#s#<own>#<get>`, the name `Base`'s method of that name
-    // would be listed under: the method is not listed, and a consumer's
-    // call of it through `Sub` is the chain's refusal.
+    // `Sub#static#s#<own>#<get>`; `Base`'s method of that name is listed
+    // under a name of its own, its `#` escaped (SUB-2639), and a consumer
+    // calls it through `Sub`.
     let package = [(
         "lib",
         "export class Base {\n  static s: number = 1;\n  static \"s#<own>#<get>\"(): number { return 7; }\n}\nexport class Sub extends Base {}\n",
@@ -3384,6 +3499,7 @@ fn a_listed_static_whose_name_the_tree_holds_is_not_listed() {
         listed,
         [
             "get s -> Sub#static#s#<own>#<get>",
+            "s#<own>#<get>()",
             "set s -> Sub#static#s#<own>#<set>",
         ]
     );
@@ -3392,23 +3508,7 @@ fn a_listed_static_whose_name_the_tree_holds_is_not_listed() {
             &package,
             "import { Sub } from \"@acme/p\";\nfunction main(): number {\n  return Sub[\"s#<own>#<get>\"]() + Sub.s;\n}\n"
         ),
-        [not_lowered(
-            "the static `Base.s#<own>#<get>` through `Sub`, a package's class that inherits it"
-        )]
-    );
-    // Its note names the cause, a name holding `#` (INT-137), not another
-    // package's class (CD-042).
-    let helps = script_helps(
-        &package,
-        "import { Sub } from \"@acme/p\";\nfunction main(): number {\n  return Sub[\"s#<own>#<get>\"]();\n}\n",
-    );
-    assert!(
-        helps.len() == 1
-            && helps[0]
-                .1
-                .iter()
-                .any(|help| help.contains("(SUB-2639, INT-137)") && !help.contains("CD-042")),
-        "{helps:?}"
+        Vec::<String>::new()
     );
 }
 

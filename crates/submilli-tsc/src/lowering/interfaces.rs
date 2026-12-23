@@ -999,9 +999,7 @@ impl<'l> Lowerer<'l, '_> {
     /// the order of their types, read once: a host value exists only where
     /// an expression of its interface's type (or of a type holding it)
     /// made it, and every expression is lowered before the tests are
-    /// built. (The back end's test of a match array's carrier reads the
-    /// tested interface's `groups`, which another interface may lack:
-    /// upstream note I-307.)
+    /// built.
     fn host_instances(&mut self) -> Rc<[HostInstance<'l>]> {
         if let Some(hosts) = &self.interfaces.hosts {
             return Rc::clone(hosts);

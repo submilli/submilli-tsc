@@ -3,6 +3,9 @@
 // value (`t * 2`, `T extends number`; I-193, INT-042): the value viewed
 // through its bound, as TypeScript reads it; the compound assignments and
 // updates of names, properties and elements that read one.
+// Since `e319ffe7` the back end tests a value viewed through its type
+// parameter's bound against the type argument (I-868, row
+// `erased-view-check`): in the ledger.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

@@ -5,10 +5,10 @@
 // `RegExpExecArray` to `Patch`, whose members are all optional and share
 // `index` (no weak-type error), so a value of `Patch` may be a match array,
 // and the interface's runtime test admits the host's match array (I-110).
-// JavaScript reads the array's `index` through `Patch`. The engine at the
-// pin fails in codegen: its test of a match-array carrier reads the members
-// of `RegExpExecArray`'s own test (`groups`) from the interface's test
-// (I-307, SUB-2466, fixed upstream after the pin).
+// JavaScript reads the array's `index` through `Patch`. The engine failed
+// in codegen until `e319ffe7`: its test of a match-array carrier read the
+// members of `RegExpExecArray`'s own test (`groups`) from the interface's
+// test (I-307, SUB-2466).
 interface Patch {
   index?: number;
   title?: string;

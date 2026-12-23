@@ -623,8 +623,8 @@ pub(super) fn validate(
 
 /// Whether `public` names a static of a class of `types`: it is the
 /// class's mangled name, the static segment and a name
-/// (`mangle::static_member`), at any of its static segments (a class's
-/// own name holds none, but a static's may).
+/// (`mangle::static_member`), at any of its static segments (a module's
+/// path, a segment of its class's name, may be `static`).
 fn names_static_of(public: &str, types: &BTreeSet<&str>) -> bool {
     const SEGMENT: &str = "#static#";
     public
@@ -670,14 +670,13 @@ fn exports_are_held(
     if typed_ast.exports.is_empty() {
         return Ok(());
     }
-    let package = typed_ast.package_name.as_str();
     let types: BTreeSet<MangledName> = typed_ast
         .types
         .iter()
         .map(|declaration| declared_name(modules, declaration))
         .collect();
     let type_names: BTreeSet<&str> = types.iter().map(MangledName::as_str).collect();
-    let prefix = format!("{package}#");
+    let prefix = submilli_front_end::mangle::package_symbol(&typed_ast.package_name, "");
     // A function's and a global's entries share the module's export names.
     let mut public: BTreeSet<(bool, &MangledName)> = BTreeSet::new();
     for entry in &typed_ast.exports {
@@ -686,9 +685,9 @@ fn exports_are_held(
         }
         // A value's public name is the package's, or, of a class's static
         // (`<class>#static#<name>`), its own name of the class's module,
-        // or one the class lists of a static it inherits, which another
-        // function or global holds (`inherited_statics`).
-        let value_public = entry.public_name.as_str().starts_with(&prefix)
+        // or one the class lists of a static it inherits, whose target is
+        // the static of the class that declares it (`inherited_statics`).
+        let value_public = entry.public_name.as_str().starts_with(prefix.as_str())
             || (modules.is_own(entry.public_name.as_str())
                 && (entry.public_name == entry.target
                     || names_static_of(entry.public_name.as_str(), &type_names)));
@@ -2052,23 +2051,19 @@ impl<'t> Validator<'t> {
     }
 
     /// The argument of the call `call`, where it is the call of a static
-    /// accessor's setter of the tree (`classes`' `static_accessor_function`:
-    /// a function whose key among its class's static methods ends in
-    /// `#<set>`, of one argument), or of one of the global scope's classes
-    /// (`Externals::static_setters`). (A static method the source names so,
-    /// `static "x#<set>"(n)`, passes too: the tree tells it from a setter
-    /// by nothing, and the lowering writes no held store of one.)
+    /// accessor's setter of the tree (a function of one argument named as
+    /// one, `static_names::is_setter`), or of one of the global scope's
+    /// classes (`Externals::static_setters`).
     fn static_setter_call(&self, call: ExprId) -> Result<Option<ExprId>, CompilerFailure> {
         let expression = self.typed_ast.try_expr(call).map_err(arena)?;
         let TypedExprKind::Call { mangled, args, .. } = &expression.kind else {
             return Ok(None);
         };
-        let setter = super::classes::static_accessor_suffix(false);
         let [value] = args.as_slice() else {
             return Ok(None);
         };
-        let of_tree = self.function_params.contains_key(mangled)
-            && mangled.as_str().ends_with(setter.as_str());
+        let of_tree =
+            self.function_params.contains_key(mangled) && super::static_names::is_setter(mangled);
         Ok((of_tree || self.externals.static_setters.contains(mangled)).then_some(*value))
     }
 
@@ -8257,12 +8252,14 @@ mod tests {
 
     #[test]
     fn a_static_is_named_by_a_class_of_the_tree_before_a_static_segment() {
-        let types: BTreeSet<&str> = ["mod:@acme/p#a#C", "@acme/p#D"].into_iter().collect();
-        // A class's static, at its first or a later static segment (a
-        // static's own name may hold one).
+        let types: BTreeSet<&str> = ["mod:@acme/p#a#C", "@acme/p#D", "mod:@acme/p#static#C"]
+            .into_iter()
+            .collect();
+        // A class's static, at its first or a later static segment (of a
+        // module named `static`).
         assert!(names_static_of("mod:@acme/p#a#C#static#m", &types));
         assert!(names_static_of("@acme/p#D#static#x#<own>#<get>", &types));
-        assert!(names_static_of("@acme/p#D#static#a#static#b", &types));
+        assert!(names_static_of("mod:@acme/p#static#C#static#b", &types));
         // No class of the tree before it, or no static segment.
         assert!(!names_static_of("mod:@acme/p#a#Z#static#m", &types));
         assert!(!names_static_of("mod:@acme/p#a#g", &types));

@@ -422,7 +422,7 @@ fn outer_source(use_: &str, members: &str) -> String {
 }
 
 fn defined(class: &str) -> MangledName {
-    mangle::static_member(&main_of(class), "#<defined>")
+    common::marked_static(&main_of(class), "#<defined>")
 }
 
 /// The reads of the global of whether the class `class` is defined.
@@ -571,20 +571,22 @@ fn only_static_initialization_that_runs_code_gives_an_outer_binding() {
 }
 
 #[test]
-fn the_outer_binding_s_key_takes_none_a_static_takes() {
-    // A static of the key itself: the global's key is written again.
+fn the_outer_binding_s_name_is_no_static_s() {
+    // A static named as the global's mark has a name of its own (`mangle`
+    // escapes its `#`, SUB-2639).
     let typed_ast = lowered(&outer_source(
         "return D.t;",
         "static \"#<defined>\": number = 5;\n  static x: number = readT();",
     ));
-    let moved = mangle::static_member(&main_of("D"), "#<defined>#<defined>");
+    let written = mangle::static_member(&main_of("D"), "#<defined>");
+    assert_ne!(written, defined("D"));
     assert!(
         typed_ast
             .globals
             .iter()
-            .any(|global| global.mangled_name == moved && global.ty == Type::Boolean)
+            .any(|global| global.mangled_name == written && global.ty == Type::Number)
     );
-    assert!(!has_guard(&typed_ast, "D"));
+    assert!(has_guard(&typed_ast, "D"));
 }
 
 #[test]

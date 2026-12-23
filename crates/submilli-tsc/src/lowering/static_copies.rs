@@ -5,16 +5,16 @@
 //! called through: `D.m()` runs `B`'s `m` with `this` `D`, and so do
 //! `this.m()` of a static member that runs on `D`, and `super.m()` of a
 //! static of `D`. Upstream's contract has each static method as one
-//! function of its class (`<class>#static#<key>`), with no class as a
+//! function of its class (`<class>#static#<name>`), with no class as a
 //! value, so a body that reads `this` (`this.s`, `this.k()`, `this.s =
 //! v`) or passes it on through `super` (`super.m()`, `super.p`, `super.s =
 //! v`) can mean one class in each function of the tree. Where a class of
 //! the script has subclasses in it, each of its static methods and
 //! accessors' halves that reads `this` so
 //! (`class_rules::reads_this_of_its_own`) has a copy in each of them: a
-//! static method of the subclass (listed with its statics under a key
-//! apart from every other: a method's own key with `#<copy>` after it, an
-//! accessor's half's `<p>#<copy>#<get>` or `#<set>`),
+//! static method of the subclass (its function the static's name in the
+//! subclass with `#<copy>` after it, an accessor's half's
+//! `<p>#<copy>#<get>` or `#<set>`, `static_names`),
 //! whose body is the member's, lowered with `this` the subclass
 //! (`ClassContext::running`, which `receivers`' `static_this_class`
 //! reads). The member's own function then runs on its own class alone.
@@ -60,17 +60,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use submilli_front_end::{MangledName, TypeKind, TypeSymbol};
+use submilli_front_end::{MangledName, TypeKind, TypeSymbol, mangle};
 
 use super::classes::{ClassMember, ClassMemberKind};
 use super::declarations::ScriptType;
 use super::script::{Lowerer, Step, Stop};
+use super::static_names;
 use crate::prelude::{ModifierFlags, Node, SyntaxKind};
-
-/// The mark of a copy's key among its class's statics, written after the
-/// copied method's own key, or before an accessor's half's suffix (again
-/// while the key is taken).
-const COPY_SUFFIX: &str = "#<copy>";
 
 /// A read's kind and its type, not yet pushed.
 pub(super) type ViewedRead = (
@@ -212,15 +208,12 @@ impl<'l> Lowerer<'l, '_> {
             .collect()
     }
 
-    /// Notes each class's copies of `plan`, each with its key among the
-    /// class's statics: the copied method's own key with [`COPY_SUFFIX`]
-    /// after it, or an accessor's half's property name with it and the
-    /// half's suffix (`p#<copy>#<set>`), the mark written again while the
-    /// key is taken (a static's name, a static method's or an accessor's
-    /// half's key, an own property's keys, an instance's method
-    /// `static#<key>`, or a copy's before it), in the order of the copies.
-    /// After the own properties (`static_shadows`), whose keys these keys
-    /// keep apart from.
+    /// Notes each class's copies of `plan`, each with its function's name:
+    /// the static's in the class with the copy's mark (`static_names::COPY`)
+    /// after it, and an accessor's half's after that, the copy's mark
+    /// written again where a copy before it, of another class's static of
+    /// the name, has the name (`super.m()` of a copy), in the order of the
+    /// copies.
     pub(super) fn note_static_copies(&mut self, plan: &CopyPlan) {
         let Some(script) = self.library.script() else {
             return;
@@ -240,27 +233,13 @@ impl<'l> Lowerer<'l, '_> {
                 script_type.note_outer_guard(None);
                 continue;
             };
-            let mut taken = taken_static_keys(script_type, entry);
             let copies = match plan.get(&entry.mangled_name) {
-                Some(copied) => copied
-                    .iter()
-                    .map(|copied| {
-                        let (mut stem, tail) = self.copied_key(copied);
-                        stem.push_str(COPY_SUFFIX);
-                        let mut key = format!("{stem}{tail}");
-                        while taken.contains(&key) {
-                            stem.push_str(COPY_SUFFIX);
-                            key = format!("{stem}{tail}");
-                        }
-                        taken.insert(key.clone());
-                        (copied.clone(), key)
-                    })
-                    .collect(),
+                Some(copied) => copied_functions(&entry.mangled_name, copied),
                 None => BTreeMap::new(),
             };
             script_type.note_static_copies(copies);
-            // The global of whether the class is defined, apart from every
-            // key above (`outer_bindings`, I-425).
+            // The global of whether the class is defined (`outer_bindings`,
+            // I-425).
             let guard = used
                 .as_ref()
                 .filter(|used| {
@@ -271,51 +250,19 @@ impl<'l> Lowerer<'l, '_> {
                             used,
                         )
                 })
-                .map(|_| {
-                    let mut key = super::outer_bindings::DEFINED_KEY.to_string();
-                    while taken.contains(&key) {
-                        key.push_str(super::outer_bindings::DEFINED_KEY);
-                    }
-                    submilli_front_end::mangle::static_member(&entry.mangled_name, &key)
-                });
+                .map(|_| static_names::marked(&entry.mangled_name, "", &[static_names::DEFINED]));
             self.outer_guarded |= guard.is_some();
             script_type.note_outer_guard(guard);
         }
     }
 
-    /// The key of `copied`'s own function among its class's statics, as
-    /// the stem a copy's key writes [`COPY_SUFFIX`] after and the tail it
-    /// ends with: a static method's key (`static_function_keys`) and
-    /// nothing; an accessor's half's property name and the half's suffix
-    /// (`#<get>`, `#<set>`), which a copy's key ends with too (the
-    /// validator knows a setter's call by it).
-    fn copied_key(&self, copied: &Copied) -> (String, String) {
-        match copied.half {
-            Half::Method => {
-                let key = self
-                    .library
-                    .script()
-                    .and_then(|script| script.of_mangled(&copied.owner))
-                    .and_then(|owner| owner.static_key(&copied.name))
-                    .unwrap_or(&copied.name);
-                (key.to_string(), String::new())
-            }
-            Half::Getter | Half::Setter => (
-                copied.name.clone(),
-                super::classes::static_accessor_suffix(copied.half == Half::Getter),
-            ),
-        }
-    }
-
     /// The copies of the class `script_type` (built as `entry`), each a
     /// function of the tree of the copied member's parameters and body,
-    /// lowered with `this` the class, its key in `static_methods` with
-    /// the member's visibility.
+    /// lowered with `this` the class.
     pub(super) fn lower_static_copies(
         &mut self,
         script_type: &ScriptType,
         entry: &TypeSymbol,
-        static_methods: &mut BTreeMap<String, submilli_front_end::Visibility>,
     ) -> Step<()> {
         let Some(copies) = script_type.static_copies() else {
             return Ok(());
@@ -323,7 +270,7 @@ impl<'l> Lowerer<'l, '_> {
         let Some(script) = self.library.script() else {
             return Ok(());
         };
-        for (copied, key) in copies {
+        for (copied, function) in copies {
             let Some(owner) = script.of_mangled(&copied.owner) else {
                 return Err(Stop::Failed(internal(
                     "a copied static's class is not the script's",
@@ -345,7 +292,7 @@ impl<'l> Lowerer<'l, '_> {
             // reported once at each place (`script`'s `sorted_refusals`).
             let receivers = std::mem::take(&mut self.static_receivers);
             let reported = self.errors_reported();
-            let mangled = submilli_front_end::mangle::static_member(&entry.mangled_name, key);
+            let mangled = function.clone();
             let lowered = if super::auto_accessors::is_auto_accessor(self.ast, member) {
                 self.auto_accessor_function(owner, member, copied.half == Half::Getter, mangled)
             } else {
@@ -355,10 +302,6 @@ impl<'l> Lowerer<'l, '_> {
             self.static_receivers = receivers;
             self.class_context = around;
             self.typed_ast.functions.push(lowered?);
-            static_methods.insert(
-                key.clone(),
-                super::classes::member_visibility(self.ast, member),
-            );
         }
         Ok(())
     }
@@ -481,19 +424,13 @@ impl<'l> Lowerer<'l, '_> {
         member: ClassMember<'l>,
         half: Half,
     ) -> MangledName {
-        if let Some(key) = self.copy_key(member, half) {
-            if let Some(runs_on) = member.runs_on {
-                return submilli_front_end::mangle::static_member(&runs_on.mangled_name, key);
-            }
+        if let Some(copy) = self.copy_function(member, half) {
+            return copy.clone();
         }
         match (member.kind, half) {
             (ClassMemberKind::StaticAccessor(_, accessor), Half::Getter | Half::Setter) => {
                 let is_getter = half == Half::Getter;
-                let mangled = super::classes::static_accessor_function(
-                    &member.owner.mangled_name,
-                    accessor,
-                    is_getter,
-                );
+                let mangled = accessor.function(is_getter).clone();
                 let of_script = self
                     .library
                     .script()
@@ -520,9 +457,9 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
-    /// The key of the copy of the half `half` of the static `member` that
-    /// the class it runs on has (none where it runs on its own class).
-    fn copy_key(&self, member: ClassMember<'l>, half: Half) -> Option<&'l str> {
+    /// The function of the copy of the half `half` of the static `member`
+    /// that the class it runs on has (none where it runs on its own class).
+    fn copy_function(&self, member: ClassMember<'l>, half: Half) -> Option<&'l MangledName> {
         let runs_on = member.runs_on?;
         if runs_on.mangled_name == member.owner.mangled_name {
             return None;
@@ -541,7 +478,7 @@ impl<'l> Lowerer<'l, '_> {
     /// is that class's copy of its half `half` (no read of a subclass's
     /// static: the copy is the class's own static).
     pub(super) fn is_copy(&self, member: ClassMember<'l>, half: Half) -> bool {
-        self.copy_key(member, half).is_some()
+        self.copy_function(member, half).is_some()
     }
 
     /// The class whose static member's body the walk is in, where it is a
@@ -1533,54 +1470,30 @@ fn static_write_type(kind: ClassMemberKind<'_>) -> Option<submilli_front_end::Ty
     }
 }
 
-/// The keys the class `script_type` (built as `entry`) takes among its
-/// statics before its copies: its statics' names, an instance's method's
-/// `static#<key>` name, its static methods' keys, its static accessors'
-/// halves' keys, and its own properties' keys (their halves', their
-/// value's and their presence's globals').
-fn taken_static_keys(script_type: &ScriptType, entry: &TypeSymbol) -> BTreeSet<String> {
-    let mut taken = BTreeSet::new();
-    let TypeKind::Class {
-        methods,
-        statics,
-        static_fields,
-        ..
-    } = &entry.kind
-    else {
-        return taken;
-    };
-    let instance_static = format!("static{}", submilli_front_end::mangle::SEP);
-    taken.extend(statics.keys().cloned());
-    taken.extend(static_fields.keys().cloned());
-    taken.extend(
-        methods
-            .keys()
-            .filter_map(|name| name.strip_prefix(instance_static.as_str()))
-            .map(str::to_string),
-    );
-    if let Some(keys) = script_type.static_keys() {
-        taken.extend(keys.values().cloned());
+/// The functions of the copies `copied` of statics that the class `class`
+/// has ([`Lowerer::note_static_copies`]): each copy of a static's name and
+/// half one mark more than the one before it, made from that one's name.
+fn copied_functions<'c>(
+    class: &MangledName,
+    copied: impl IntoIterator<Item = &'c Copied>,
+) -> BTreeMap<Copied, MangledName> {
+    // The last copy's name of each static's name and half, less the half's
+    // mark.
+    let mut last: BTreeMap<(&str, Half), MangledName> = BTreeMap::new();
+    let mut functions = BTreeMap::new();
+    for copied in copied {
+        let stem = last
+            .entry((copied.name.as_str(), copied.half))
+            .or_insert_with(|| mangle::static_member(class, &copied.name));
+        *stem = mangle::extend(stem, static_names::COPY);
+        let function = match copied.half {
+            Half::Method => stem.clone(),
+            Half::Getter => mangle::extend(stem, static_names::half(true)),
+            Half::Setter => mangle::extend(stem, static_names::half(false)),
+        };
+        functions.insert(copied.clone(), function);
     }
-    if let Some(accessors) = script_type.static_accessors() {
-        for accessor in accessors.values() {
-            taken.extend(accessor.keys.iter().cloned());
-        }
-    }
-    if let Some(shadows) = script_type.static_shadows() {
-        let prefix = submilli_front_end::mangle::static_member(&entry.mangled_name, "");
-        for shadow in shadows.values() {
-            taken.extend(shadow.accessor.keys.iter().cloned());
-            if let super::declarations::ShadowOver::Accessor { define, .. } = &shadow.over {
-                taken.insert(define.clone());
-            }
-            for global in [&shadow.value, &shadow.present] {
-                if let Some(key) = global.as_str().strip_prefix(prefix.as_str()) {
-                    taken.insert(key.to_string());
-                }
-            }
-        }
-    }
-    taken
+    functions
 }
 
 /// An internal failure of the lowering of a static's copies.

@@ -61,6 +61,9 @@ use crate::sources::{Files, literal_text, text_of};
 /// The modules of a lowering, in their evaluation order.
 pub(crate) struct ModuleSet {
     package: String,
+    /// What every public name of the package begins with
+    /// ([`mangle::package_symbol`]).
+    prefix: MangledName,
     modules: Vec<Module>,
     /// The index in `modules` of each module, by its root.
     by_root: FxHashMap<Node, usize>,
@@ -109,6 +112,7 @@ impl ModuleSet {
         by_file.insert(file, 0);
         Self {
             package: package.to_string(),
+            prefix: mangle::package_symbol(package, ""),
             modules: vec![Module {
                 root,
                 file,
@@ -224,6 +228,7 @@ impl ModuleSet {
             .collect();
         Self {
             package: package.to_string(),
+            prefix: mangle::package_symbol(package, ""),
             modules,
             by_root,
             by_file,
@@ -419,10 +424,7 @@ impl ModuleSet {
     /// Whether `mangled` is a name of the lowering's package: a script's or
     /// a package's (`<package>#…`), or a module's (`mod:<package>#…`).
     pub(crate) fn is_own(&self, mangled: &str) -> bool {
-        let own = |rest: &str| {
-            rest.strip_prefix(self.package.as_str())
-                .is_some_and(|rest| rest.starts_with(mangle::SEP))
-        };
+        let own = |rest: &str| rest.starts_with(self.prefix.as_str());
         own(mangled) || mangled.strip_prefix("mod:").is_some_and(own)
     }
 }

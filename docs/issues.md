@@ -2175,21 +2175,9 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-157 — Upstream note: a `Uint8Array` write past its length throws
 
-- Program: `const u = new Uint8Array(2); u[5] = 3; return u.length;` (found
-  by INT-030's review, round 2, 2026-11-16, through upstream's back end at
-  `3f7ba121`; our tree is `AssignIndex` on the `Uint8Array`).
-- JavaScript: `2`: a typed array never grows, and an out-of-range write
-  is ignored.
-- The back end: `RangeError: index 5 is out of range for u (length 2);
-  indexed writes require an existing element`.
-- Proposed fix (a runtime change): an `AssignIndex` on a `Uint8Array`
-  outside `0..length` (or at a non-integer index) does nothing.
-- Upstream issue: SUB-2343. Records: row `uint8array-write-out-of-range`
-  (§12); parity script `tests/lowering/241_uint8array_write_out_of_range.ts`,
-  in the ledger. (A missing `Uint8Array` element read is row
-  `missing-value`'s, INT-010, whose row names it since INT-030; lowered
-  by INT-010, parity `956_missing_reads_of_each_element_kind.ts`.)
-
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2343).
+  Row `uint8array-write-out-of-range` (§12) holds the program and what the back end gave before; parity
+  `241_uint8array_write_out_of_range.ts` runs with no ledger entry.
 
 ## I-158 — Codegen rejects `||` of `&&` on a type parameter narrowed to `boolean`
 
@@ -2300,6 +2288,15 @@ fixes an entry removes it in the same change. IDs are never reused.
   a method's write is rejected, so the script's interfaces declare fields
   of function types (`join: (separator?: string) => string`), which hold
   the built-ins' methods; the write and the failure are the same.
+- Since `e319ffe7` (INT-150's re-pin, D-996; upstream's #522) the engine's rules
+  reject each write at the check ("cannot assign to named property `tag` on
+  an array"; "cannot assign named property `extra` onto an array with
+  `Object.assign`"), as they reject a method's since `fe70ef28` (I-155),
+  and SUB-2357 and SUB-2391 are closed so. JavaScript runs these programs
+  and TypeScript accepts them, so the defect stays: scripts 236, 253, 334
+  and 366 stay in the ledger with the rejection, 485 (a write through the
+  script's interface) with its run's failure. To do in Linear (this session
+  had no access): reopen SUB-2357 and SUB-2391 with the rejection.
 
 ## I-165 — Members of an intersection with a built-in part, and keys that are names, refused for INT-031
 
@@ -3366,50 +3363,15 @@ INT-030.
 
 ## I-226 — Upstream note: the back end's call stack is far shallower than JavaScript's
 
-- Program (found by INT-046's review, round 1, 2026-11-20, through
-  upstream's back end at `fe70ef28`): `function main(): number { const r
-  = (n: number): number => (n <= 0 ? 0 : 1 + r(n - 1)); return r(2000);
-  }`; and through a method of the global scope, `const r = (n: number):
-  number => (n <= 0 ? 0 : [n].map((m: number) => r(m - 1))[0] + 1);
-  return r(100);`, or 120 `map` closures nested in one another.
-- JavaScript: `2000` and `100` (node runs some ten thousand frames).
-- The back end: `call stack exhausted: wasm backtrace: …`. A closure
-  that calls itself runs at depth 1,000 and fails at 2,000; a script
-  function still runs at 4,000; through `map` (a host frame between
-  each two closures) it runs at 90 and fails at 100. No program of the
-  lowered subset is refused for it (D-190).
-- Proposed fix (a runtime change): a call stack, for closures and for
-  re-entry through the host's methods, at least as deep as JavaScript
-  engines give (V8's default, about 10,000 frames of such a function),
-  or a `RangeError` (JavaScript's "Maximum call stack size exceeded") at
-  the limit, which a program can catch.
-- Upstream issue: SUB-2430 (filed 2026-11-22, the Submilli team's `interpreter` project).
-  Records: row `call-depth` (§12). The parity script waits for the
-  issue's id (D-219): `tests/lowering/<n>_deep_recursion_of_a_closure.ts`
-  with the first program, `// result: 2000`, and its ledger entry
-  `<issue>	throws	call stack exhausted	(nothing)`.
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2430).
+  Row `call-depth` (§12) holds the program and what the back end gave before; parity
+  `1059_deep_recursion_of_a_closure.ts`.
 
 ## I-227 — Upstream note: `BigInt.fromString` of a spread argument does not load
 
-- Program (found by INT-044's review, round 1, 2026-11-20, through
-  upstream's back end at `fe70ef28`): `function main(): string { const t:
-  [string] = ["12"]; return String(BigInt.fromString(...t)); }`. Our tree
-  is `IntrinsicCall BigIntFromString` of the read of position 0 of the
-  array of the call's arguments (`call_spread_index_reads`, typed
-  `string`; D-315).
-- JavaScript: the call is `BigInt.fromString("12")` (the prelude's
-  intrinsic; without the spread the back end gives `"12"`).
-- The back end: the module does not load, `type mismatch: expected (ref
-  null $type), found (ref null $type)`: its codegen of the intrinsic
-  takes the argument as a `$string` (`StructGet`) without converting the
-  read, which is in the erased slot of the array's `unknown` elements.
-- Proposed fix (a runtime change): convert the intrinsic's argument to
-  its parameter's slot (`emit_cast_to`), as a call's argument is.
-- Upstream issue: SUB-2431 (filed 2026-11-22, the Submilli team's `interpreter` project).
-  Records: row `bigint-from-string-spread` (§12). The parity script
-  waits for the issue's id (D-219):
-  `tests/lowering/<n>_bigint_from_string_spread.ts` with the program,
-  `// result: 12`, and its ledger entry `<issue>	throws	type mismatch	(nothing)`.
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2431).
+  Row `bigint-from-string-spread` (§12) holds the program and what the back end gave before; parity
+  `1058_bigint_from_string_spread.ts`.
 
 ## I-228 — Upstream note: a rest function held at a type of as many fixed parameters is called unpacked
 
@@ -4209,32 +4171,10 @@ INT-030.
 
 ## I-268 — Upstream note: a function that calls the BigInt intrinsic read as a value does not load
 
-- Programs (found by INT-052's review, round 1, 2026-11-22, through
-  upstream's back end at `15a099b1`): `function g(s: string): bigint {
-  return BigInt.fromString(s); } function main(): string { const f = g;
-  return String(f("12")); }`; and `const f = BigInt.fromString;
-  String(f("12"))`, which INT-052 lowers as the `FunctionRef` of a
-  function of the tree that calls the intrinsic (D-353), and `typeof
-  BigInt.fromString`.
-- JavaScript (with Submilli's `BigInt.fromString` a decimal parse):
-  `"12"`, `"12"`, `"function"`.
-- The back end: the module does not load, `type mismatch: expected (ref
-  null $type), found (ref null $type)`. A call of `g` or of
-  `BigInt.fromString` runs; a function of a `bigint` result that calls no
-  intrinsic read as a value runs.
-- Cause, as observed: the closure adapter codegen builds for a function
-  read as a value (`emit_function_ref`, `adapter_func_idx`) and the
-  intrinsic `BigIntFromString` in its body give two types the validator
-  of the module does not take as one.
-- Proposed fix (a runtime change): emit the adapter of such a function
-  with the type the intrinsic's call has.
-- Upstream issue: SUB-2451 (filed 2026-11-23, the Submilli team's `interpreter` project).
-  Records: row `big-int-intrinsic-function-value` (§12). The parity
-  script waits for the issue's id (D-219):
-  `tests/lowering/<n>_big_int_from_string_as_a_value.ts` with the first
-  program (`// result: 12`) and its ledger entry `<issue>	unloaded	type
-  mismatch`.
-
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2451, by SUB-2431's fix).
+  Row `big-int-intrinsic-function-value` (§12) holds the program and what the back end gave before; parity
+  `1057_big_int_from_string_as_a_value.ts` runs with no ledger entry. To do in
+  Linear (this session had no access): comment on SUB-2451 and set it Done.
 
 ## I-271 — A built-in method held at an object type, called as the field's function
 
@@ -5291,82 +5231,24 @@ INT-030.
 
 ## I-305 — Upstream note: a checked cast to a bigint literal type always throws
 
-- Program (found by INT-023's behavior review, round 1, 2026-11-24,
-  through upstream's back end at `15a099b1`): `function main(): number {
-  const u: unknown = 5n; try { const v = u as 5n; return Number(v); }
-  catch { return 7; } }`.
-- JavaScript `5`; TypeScript accepts it, and the value is a `5n` (O-40's
-  check passes it).
-- The back end: `7`: its structural test (`emit_structural_test_inner`,
-  `codegen/cast_check.rs` at the pin) has no arm of `BigIntLiteral` and
-  answers false (upstream's own front end rejects the target, "bigint
-  literal types aren't supported as `as` targets").
-- Proposed fix (a runtime change): test a bigint literal as a number
-  literal is tested, by its value.
-- Upstream issue: SUB-2464 (filed 2026-11-24, the Submilli team's `interpreter` project). Records: row `cast-bigint-literal` (§12);
-  parity `853_cast_to_a_bigint_literal.ts` (the program above, `// result:
-  5`) with its ledger entry (`result 7`), and, since INT-121, the getter's
-  check of a static narrowed to a bigint literal read before its
-  initializer (I-422: `class D extends B { static override s: 1n | 2n = 1n;
-  … }` over `static s: bigint = 1n`, JavaScript `1`; the back end throws
-  the field's `TypeError`), parity `852_static_narrowed_to_a_bigint_literal.ts`
-  with its ledger entry (INT-121's rust review, round 3).
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2464).
+  Row `cast-bigint-literal` (§12) holds the program and what the back end gave before; parity
+  `853_cast_to_a_bigint_literal.ts` and
+  `852_static_narrowed_to_a_bigint_literal.ts` run with no ledger entry.
 
 ## I-306 — Upstream note: a checked cast of `null` to `T & {}` traps
 
-- Program (found by INT-023's behavior review, round 1, 2026-11-24):
-  `function nn<T>(x: T): T & {} { return x as T & {}; } function main():
-  number { try { nn<number | null>(null); return 1; } catch { return 2;
-  } }`.
-- JavaScript `1` (the cast is nothing); O-40: the check of `T & {}`
-  fails for `null`, a catchable `TypeError`, so `2`.
-- The back end: an uncatchable Wasm trap, `null reference`: the test of
-  the intersection's type parameter part dereferences the value before
-  the `{}` part rules `null` out.
-- Proposed fix (a runtime change): test an intersection's parts with the
-  `null` and `undefined` checks first, or the type parameter's descriptor
-  test on a null value without a dereference.
-- Upstream issue: SUB-2465 (filed 2026-11-24, the Submilli team's `interpreter` project). Records: row `cast-generic-intersection-null`
-  (§12); the parity script waits for the issue's id (D-219):
-  `tests/lowering/<n>_cast_of_null_to_a_generic_intersection.ts` with the
-  program above (`// result: 2`) and its ledger entry `<issue>	throws
-  null reference	(nothing)`.
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2465).
+  Row `cast-generic-intersection-null` (§12) holds the program and what the back end gave before; parity
+  `1062_cast_of_null_to_a_generic_intersection.ts`. The fix brought I-868.
 
 ## I-307 — Upstream note: a match array's carrier in another interface's test fails codegen
 
-- Program (found by INT-023's behavior review, round 1, 2026-11-24):
-  `interface Hit { index: number; input: string } function main(): number
-  { const u: unknown = /b/.exec("abc"); try { const h = u as Hit; return
-  h.index + h.input.length; } catch { return 70; } }`.
-- JavaScript `4`; TypeScript accepts it (`const h: Hit = r` checks), and
-  the value is a `Hit` (O-40's check passes it).
-- Our tree: `Hit`'s runtime test names the `RegExpMatch` carrier (I-110,
-  D-399: a host value whose interface TypeScript relates to the instance;
-  no array carrier admits it, as `Hit` requires `index`).
-- The back end: codegen fails, internal failure "regex array declares
-  groups": its test of a match array's carrier reads the tested
-  interface's `groups` member (`cast_check.rs` at the pin), which only the
-  match arrays' own interfaces have (also `interface HasIndex { index:
-  number; length: number }`, whose `length` the match's `Array` base
-  gives, round 2). (Where an array carrier admits the
-  value, as at `Object` or `{ length: number }`, the lowering names no
-  match-array carrier, which would add nothing.)
-- Proposed fix (a runtime change): test a match-array carrier by the
-  match's own fields, not by the tested interface's members.
-- Upstream issue: SUB-2466 (filed 2026-11-24, the Submilli team's `interpreter` project; Done upstream on 2026-12-08, after the contract pin `19268bf9`). Records: row `match-array-carrier` (§12); the
-  parity scripts `962_cast_of_a_match_to_an_interface.ts` (the program
-  above, `// result: 4`) and `961_match_array_held_at_an_interface.ts`
-  (INT-009: upstream's curated package `@submilli/google-sheets` fails
-  codegen on our tree by this cause, for `interface SheetPropertiesPatch`,
-  all of whose members are optional, one `index?: number`, in a package
-  that calls `RegExp#exec`), each listed in the ledger under SUB-2466; the
-  re-pin that brings the fix removes them. Since INT-142 an object type's
-  test names the carrier too where no array carrier admits the value
-  (I-673, D-784): `553_casts_of_values_at_object_types.ts` (`(match as {
-  index: number }).index`) is in the ledger under SUB-2466 as well. Since
-  PRF-025 (D-962) the package stops before codegen at row
-  `path-narrowing-across-calls`'s errors, so the curated comparison no
-  longer shows the codegen line; the two parity scripts keep the cause.
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2466).
+  Row `match-array-carrier` (§12) holds the program and what the back end gave before; parity
+  `961_match_array_held_at_an_interface.ts`,
+  `962_cast_of_a_match_to_an_interface.ts` and
+  `553_casts_of_values_at_object_types.ts` run with no ledger entry.
 
 ## I-308 — A cast of a value that holds a generic and a plain function is refused
 
@@ -5569,23 +5451,9 @@ INT-030.
 
 ## I-317 — Upstream note: `JSON.stringify` of a class's instance writes its accessors
 
-- Program (found by INT-024's behavior review, round 1, 2026-11-24,
-  through upstream's back end at `e8c43808`): `class P { n = 1; get dbl():
-  number { return this.n * 2; } } function main(): number {
-  console.log(JSON.stringify(new P())); return 0; }`.
-- JavaScript: `{"n":1}`: `JSON.stringify` writes an object's own
-  enumerable properties, and an accessor of a class is its prototype's.
-- The back end: `{"dbl":2,"n":1}`. `Object.keys`, a spread, `for…in` and
-  `Object.values` leave the accessor out, as JavaScript does.
-- Our tree: upstream's own form of a class with an accessor (the
-  property in the entry's `fields`, its `AccessorSig` beside it; the
-  `TypedClassDecl`'s `accessors`), as upstream's `infer/classes.rs`
-  writes it.
-- Proposed fix (a runtime change): let `JSON.stringify`'s walk of a
-  class's instance skip the accessors' names, as its key enumeration
-  does.
-- Upstream issue: SUB-2483 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `json-stringify-class-getter`
-  (§12); the parity script waits for the issue's id (D-219).
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2483).
+  Row `json-stringify-class-getter` (§12) holds the program and what the back end gave before; parity
+  `1060_json_stringify_of_a_class_getter.ts`.
 
 ## I-318 — Upstream note: a `private` field is hidden from `in` and `JSON.stringify`
 
@@ -5905,24 +5773,9 @@ INT-030.
 
 ## I-337 — Upstream note: a method named `constructor` duplicates the constructor's export
 
-- Program (found by INT-067, 2026-11-25): `class C { v: number = 2;
-  ["constructor"](): number { return 1; } } function main(): void {
-  const c = new C(); console.log(c.constructor(), c.v); }`.
-- JavaScript: `1 2`: a computed name `["constructor"]` defines a method of
-  the prototype named `constructor` (no constructor), which the call reads.
-- Back end at `e8c43808`: does not load the module ("duplicate export name
-  `main#C#constructor` already defined"): `codegen/classes.rs`
-  (`exported_funcs`) exports a class's constructor as `<class>#constructor`
-  and each method as `<class>#<method>`, which a method named
-  `constructor` shares.
-- Ours: upstream's own form, a `TypedClassMethod` named `constructor`
-  (`lowering_class_forms`), which the validator accepts.
-- Proposed fix (a runtime change): name the constructor's export apart from
-  any method's (a name no method can have), or a method's apart from the
-  constructor's.
-- Upstream issue: SUB-2490 (filed 2026-11-25, the Submilli team's `interpreter` project). Records: row `constructor-method-export` (§12);
-  the parity script waits for the issue's id (D-219): the program above,
-  `// console: 1 2`, its entry the failure above at `codegen`.
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2490).
+  Row `constructor-method-export` (§12) holds the program and what the back end gave before; parity
+  `1061_method_named_constructor.ts`.
 
 ## I-338 — Upstream note: a method over a bodyless optional method is an own property
 
@@ -10258,52 +10111,9 @@ said:
 
 ## I-582 — A field of a host call's result returned in a `try` gives a module that does not load
 
-- Program (found by INT-091 while writing parity `860_*.ts`, 2026-12-04;
-  the base at `a9c910fb` has it): `import { ask } from "submilli:human";
-  function main(): string { try { return ask({ text: "q?", answer:
-  "text" }).answeredBy; } catch (e) { return "c"; } }`, and `….answer`
-  of the same call.
-- JavaScript: the harness's host reaches no person, so `ask` throws
-  `NoAnswerError` and `main` gives `"c"`.
-- Ours: the back end's module does not load (`type mismatch: expected
-  (ref $type), found (ref null $type)`). The call bound to a local first
-  (`const a = ask(…); return a.answer;`) runs, and so does a field of a
-  script function's result returned in a `try`.
-- Not decided whose (the tree of a field read of an extern call's result
-  in a `try`'s `return`, or the back end's codegen of it): the owner
-  decides and records it as D-190 says (an upstream note, a Linear
-  issue, a `runtime` row and a ledger entry where the tree is valid).
-- Owner: INT-123 (the next re-pin, which re-runs the parity crate and
-  the host packages' calls).
-- Decided by INT-123 at `4df3e80e` (D-708): **upstream's defect**, and
-  no `try` is needed. Any field read off the call itself fails so
-  (`return ask(…).answer;`, a `const s: string = ask(…).answer`, an
-  argument `console.log(ask(…).answer)`, in `f()` called from a `try`);
-  bound to a local first it runs. `ask`'s declaration types its result
-  by a bare reference to the alias `Answer` (`Type::AliasRef`, a union
-  of `ChoiceAnswer` and `TextAnswer`), and the call keeps the
-  declaration's form as its type (D-200, round 4): the back end keeps
-  such a value as a reference of no shape. Writing the checker's form
-  instead (`Type::Alias` with its body, upstream's own front end's)
-  makes this program run but breaks `kit.aka` of an alias of `string`
-  (`tests/callers.rs`, `a_declaration_by_an_alias_reference_compiles_and_loads`:
-  "expected (ref null $type), found (ref $type)"), so the tree is right
-  and the back end's `FieldAccess` of a receiver so typed is wrong: the
-  field read of SUB-2273's class (fixed at `b13b1727` for a method call
-  and an operator, not for a field).
-- Proposed fix (a runtime change): codegen's `FieldAccess` casts a
-  receiver of a bare alias reference's representation to the alias's
-  body (as SUB-2273 did for a method's receiver and an operand).
-- Upstream issue: SUB-2634 (filed 2026-12-05). Records: row
-  `alias-reference-field` (§12); a tree-level test
-  (`crates/submilli-tsc/tests/lowering_calls_and_chains.rs`,
-  `a_field_of_a_host_calls_result_is_read_off_the_call`). The parity
-  script and its ledger entry wait for the issue's id (D-219):
-  `870_host_call_field_read.ts` with `// result: c` and the program
-  above (`try { return ask({ text: "q?", answer: "text" }).answer; }
-  catch (e) { return "c"; }`), entry `870_host_call_field_read.ts
-  SUB-<n> load type mismatch: expected (ref $type), found (ref null
-  $type)`.
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2634).
+  Row `alias-reference-field` (§12) holds the program and what the back end gave before; parity
+  `1063_host_call_field_read.ts`.
 
 ## I-583 — An element of a union of a type parameter's value and a tuple fails internally
 
@@ -11048,6 +10858,11 @@ said:
   such a path once SUB-2639 is decided. Test:
   `crates/submilli-tsc/tests/lowering_packages.rs`
   (`a_module_whose_path_holds_the_names_separator_is_a_planned_refusal`).
+- Since `e319ffe7` (INT-150's re-pin, D-996; SUB-2639) `mangle` escapes `#` and
+  `%` within each segment of a name (`mod:<package>#a%23C%23static#s`), so
+  the two declarations have two names. INT-137 (`Ready`) lifts the
+  refusal; upstream's own fixture `packages/mangle_hash_segments` is the
+  case.
 
 ## I-620 — A star chain of interfaces makes `internal_modules` grow faster than the package
 
@@ -11322,23 +11137,9 @@ said:
 
 ## I-632 — Upstream note: `class C extends Map {}` is TS2314 under the prelude
 
-- Program (INT-071's behavior review, round 1, 2026-12-06; the base
-  `74b150793` reports the same): `class C extends Map {} class D extends
-  Set {}`.
-- TypeScript (with its library): accepted, the base given by
-  `MapConstructor`'s `new (): Map<any, any>` (the pin's case
-  `tests/cases/compiler/extendingCollectionsWithCheckJs.ts`).
-- Ours (`submilli` mode): the pin's TS2314 ("Generic type 'Map<K, V>'
-  requires 2 type argument(s)."): the prelude declares `declare class
-  Map<K, V>` and `Set<T>` with no defaults. The checker's error alone
-  (test `a_subclass_of_map_with_no_type_arguments_is_the_checkers_error_alone`
-  of `crates/submilli-tsc/tests/lowering_host_classes.rs`).
-- Proposed fix (upstream): defaults of the type parameters, or another
-  declaration of what the bare name constructs.
-- Linear: SUB-2653 (filed 2026-12-06). Row
-  `map-set-type-argument-defaults` (§11).
-- Owner: the re-pin that brings the declaration (INT-098 checks the test
-  then).
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2653).
+  Row `map-set-type-argument-defaults` (§11) holds the program and what the back end gave before; parity
+  `1064_subclass_of_map_with_no_type_arguments.ts`.
 
 ## I-633 — The generic-conversions walk spends its budget on a dense cycle of types (the `Temporal` types)
 
@@ -11774,6 +11575,8 @@ said:
   `a_modules_export_name_that_holds_the_separator_is_its_own_surfaces`),
   `tests/lowering_modules.rs`
   (`a_class_exported_under_several_names_has_each_entry_once`).
+- Since `e319ffe7` (INT-150's re-pin, D-996; SUB-2639) `mangle` escapes the
+  name (`<package>#C%23static%23m`): INT-137 (`Ready`) lifts the refusal.
 
 ## I-651 — Upstream note: the type-limit preflight does not measure index keys
 
@@ -11845,6 +11648,9 @@ said:
 - Owner: INT-136 (builds CD-041 once approved, with the parity cases
   `reexports_across_packages`, `8 1 2 base 2 3 6`, and
   `reexport_used_across_packages`, `8 4`).
+- Since `e319ffe7` (INT-150's re-pin, D-996; SUB-2675) codegen imports a symbol
+  from the package its mangled name names, CD-041's form. INT-136 builds
+  it once a re-pin brings SUB-2673 (I-653).
 
 ## I-653 — Upstream note: a package test's surface drops the values a module re-exports from another package
 
@@ -11872,6 +11678,8 @@ said:
   itself, and the surface needs it.
 - Owner: INT-136 (builds CD-041 once approved, with the parity case
   `package_test_reexports`, `8 3 1 4`).
+- At `e319ffe7` (INT-150's re-pin, D-996) `own_test_surface` is unchanged:
+  INT-136 waits for this alone.
 
 ## I-654 — `imported_packages` holds what JavaScript evaluates, not every package whose code the Wasm imports
 
@@ -11926,31 +11734,10 @@ said:
 
 ## I-656 — A script reading a package class's static field does not load when the class's static setter writes the field (upstream)
 
-- Program (found by INT-135, 2026-12-07): package `@test/lib` with
-  `export class Settings { static level: number = 1; static set named(v: string) { Settings.level = v.length; } }`;
-  a script ``import { Settings } from "@test/lib"; function main(): string { const before = Settings.level; Settings.named = "abc"; return `${before} ${Settings.level}`; }``.
-- JavaScript (`tsc`, then node): `1 3`.
-- Back end at the contract pin `19268bf9`: the script's module does not
-  load, `type mismatch: expected (ref null $type), found f64` in `main`.
-  The script's tree is a plain `GlobalRef` of
-  `@test/lib#Settings#static#level` at `number`; codegen gives `main` the
-  result type `(ref null 2)`. With an empty setter the script loads and
-  runs. The package's declaration is the same from upstream's own front
-  end and from this compiler's, and the defect is there without INT-135's
-  listing (checked with the listing off).
-- A second symptom (INT-135's behavior review, round 2): of a `string`
-  field (`export class Base { static t: string = "bt"; static set
-  shown(v: string) { Base.t = v; } }`, a script reading `Base.t`), the
-  script does not link: "imported global type mismatch"; an empty setter
-  makes it run. The same cause: the setter's write retypes the field's
-  global for a consumer.
-- Proposed fix (runtime): codegen types a script's functions by their own
-  `return_type` whatever a dependency's static setter writes, and imports
-  the field's global at its declared type.
-- Upstream issue SUB-2676; runtime row `static-setter-field-load`
-  (`docs/divergences.md` §12); parity case
-  `packages/modules/static_setter_writes_its_field` with its ledger entry
-  (stage `load`). Picked up at the re-pin that brings the fix.
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2676).
+  Row `static-setter-field-load` (§12) holds the program and what the back end gave before; parity
+  case `packages/modules/static_setter_writes_its_field` runs with no ledger
+  entry.
 
 ## I-657 — A package test's view of a module's class has no statics
 
@@ -12263,6 +12050,15 @@ said:
   packages are upstream's sources): an item of INT-009's adoption list,
   the packages rewritten in TypeScript before the switch to this
   compiler. The curated comparison records each error (cause `I-671`).
+- Since `e319ffe7` (INT-150's re-pin, D-996; SUB-2692) the packages import
+  `delete as del` and narrow the `unknown` before `in`, so neither form is
+  left. Behind them, `gmail`, `google-calendar` and `google-drive` pass an
+  interface's value (`DraftRequest`, `FileCreateBody`) as an HTTP body of
+  the type `{ [x: string]: unknown }`, which TypeScript rejects (TS2345,
+  "Index signature for type 'string' is missing in type 'DraftRequest'"):
+  the bodies' types are to be type aliases, or the declaration's body
+  type `object`. Upstream issue: to file (SUB-2692 is closed). `github` and
+  `notion` stop at row `path-narrowing-across-calls` alone.
 
 ## I-672 — A generic `main`'s entry type arguments had no runtime test
 
@@ -12993,30 +12789,10 @@ said:
 
 ## I-708 — Upstream note: a checked cast to an alias of an object type skips the type's interface test
 
-- Program (found by INT-142's rust review, round 1, 2026-12-09):
-  `type L = { length: number }; function f(x: unknown): number { return
-  (x as L).length; } function main(): number { return f("abc"); }`; the
-  same with `Readonly<{ length: number }>` and `type L = { length: number
-  } & { a?: number }`.
-- JavaScript `3`; TypeScript relates `string` to `{ length: number }`
-  under any name, and O-40's check passes what TypeScript's assignability
-  admits.
-- Our tree: the object type's `Interface` test, keyed by the peeled type
-  as both front ends key every test (upstream's
-  `record_runtime_type_test_inner` keys by `ty.peel()`), names the
-  `String` carrier (I-673, D-784); the cast's `check` is the `Alias` of
-  that object type. Written inline (`x as { length: number }`) it runs.
-- The back end: `TypeError: type mismatch: expected L, got string`:
-  `emit_structural_test_inner`'s `Type::Object` arm (`cast_check.rs` at
-  the pin) matches on `ty.lowered()` but looks the test up with
-  `runtime_type_tests.get(ty)`, the alias, misses it and tests the shape
-  alone.
-- Proposed fix (a runtime change): look the test up by `ty.lowered()` in
-  that arm, as the file's other lookups do.
-- Upstream issue: SUB-2688 (filed 2026-12-09, the Submilli team's
-  `interpreter` project). Records: row `aliased-object-test` (§12); parity
-  `982_aliased_object_type_tests.ts`, in the ledger (checks 1 to 3 fail at
-  the pin).
+- Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2688, by SUB-2465's change).
+  Row `aliased-object-test` (§12) holds the program and what the back end gave before; parity
+  `982_aliased_object_type_tests.ts` runs with no ledger entry. To do in
+  Linear (this session had no access): comment on SUB-2688 and set it Done.
 
 ## I-709 — A computed key joined from two lone surrogate halves names no property the lowering finds
 
@@ -16346,3 +16122,58 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript's own unsoundness, kept in both modes until the operator
   decides (rule 4).
 - Owner: PRF-030.
+
+## I-868 — Upstream note: a type parameter's value viewed through its bound is tested against its type argument
+
+- Programs (INT-150's re-pin, 2026-12-23, through upstream's back end at
+  `e319ffe7`; each runs at `19268bf9`):
+  1. `function f<T extends number>(x: T): number { x++; return x * 1; }
+     function main(): number { return f(1); }`; the same of a field
+     (`o.n++` of `{ n: T }`), of an element (`--xs[0]` of a `T[]`), and of
+     `ys.push(1)` of a rest parameter `...ys: T` of `T extends number[]`.
+  2. `function held<F extends ((x: number) => number) & { tag?: 2 }>(o: { g:
+     F }): number { return o.g(4); }`, called `held({ g: twice })` with `const
+     twice: ((x: number) => number) & { tag?: 2 } = (x: number): number => x
+     * 2`.
+- JavaScript: `2`, `8`; TypeScript accepts each.
+- The back end: (1) `TypeError: type mismatch: expected T & number, got
+  number`; (2) `TypeError: cannot validate an unresolved type operator at
+  runtime; pass a concrete type or a type parameter directly`.
+- Our tree: the operand or the callee is a `Cast` of no check of the value
+  to the refinement `T & number` (the contract: "`None` for a
+  statically-proven upcast (repr-only narrow, no runtime test)").
+- Cause: where the value is in an erased slot, `emit_cast`
+  (`codegen/cast_check.rs`) tests it (`emit_checked_cast_on_stack`), and
+  since SUB-2465's fix (`40f8dff76`) `emit_checked_value_test` of a refined
+  type parameter tests the type parameter's descriptor beside the
+  refinement. `T` is `1` in (1), which the incremented value is not; (2)'s
+  type argument is an intersection of a function and an object type, whose
+  descriptor always throws (`contains_unresolved_operator`; so does a
+  written cast `v as F` of such an `F`, at `19268bf9` too).
+- Proposed fix (a runtime change): test a view of no check by its
+  representation (the refinement's inner type) alone, and the descriptor
+  only where the cast has a `check`; and give an intersection with a
+  function part a descriptor of its parts' tests.
+- Upstream issue: to file (beside SUB-2465, whose fix brought it). Records:
+  row `erased-view-check` (§12); parity
+  `374_arithmetic_on_type_parameters.ts`,
+  `459_rest_parameter_of_a_type_parameter_in_its_scope.ts` and
+  `496_intersection_callees.ts`, in the ledger under SUB-2465 until the
+  issue has an id.
+
+## I-869 — A subclass's own static could be the contract's own slot
+
+- Since `e319ffe7` (SUB-2695) upstream's codegen gives a class of the tree a
+  static slot of its own over a writable static field it inherits: a
+  global `<class>#static#<field>` that the class's `static_fields` does not
+  list, which reads its parent's until it is written. This compiler writes
+  the same meaning itself: a value and a presence global behind a getter
+  and a setter of the subclass (`static_shadows`, INT-067, D-428).
+- What the slot would give: the authority analysis follows a function held
+  in it (`Sub.run = …`), where it leaves a call through our getter
+  unresolved (`rules/authority.rs`,
+  `an_inherited_static_function_written_through_a_subclass_is_unresolved`);
+  and less code. It does not cover an own property over an accessor
+  (I-352), nor a redeclared field read early (I-354).
+- Nothing is wrong today: both run as JavaScript. Owner: INT-138 (a
+  dependency's statics on a consumer's class, the same slots).

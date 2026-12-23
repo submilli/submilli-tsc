@@ -3,8 +3,10 @@
 Upstream's own suites and conformance run with this compiler as the
 engine's front end, the engine's analyses compared on both trees over
 upstream's curated packages, and what upstream would need to adopt. Run on
-2026-12-08 against upstream at the contract pin
-`19268bf96cd6f791624fb1f45351f857338472d6`.
+2026-12-08 against upstream at `19268bf96cd6f791624fb1f45351f857338472d6`,
+and, for what SUB-2692, SUB-2693 and SUB-2695 changed, on 2026-12-23 at the
+contract pin `e319ffe731a7b10b8926f81026bc2ab359ed943f` (§ "Since the
+re-pin to `e319ffe7`"). The tables below are the first run's.
 
 ## How it ran (D-772)
 
@@ -30,16 +32,18 @@ log's counts. The suites are upstream's CI's:
 | `ecma262` | `SUBMILLI_TEST_NIGHTLY_ONLY=1 cargo test -p conformance --test conformance` |
 | `packages` | `submilli build publish-local` of the two packages with required settings, then `submilli build test --skip-network` |
 
-Three diagnostic passes show what a first failure or the runner hides.
+Two diagnostic passes show what a first failure or the runner hides.
 Their counts are kept apart from the suites':
 - `ecma262-behind` runs `ecma262` with upstream's harness's one
   `catch (e: Error)` written `catch`.
 - `packages-each` runs `build test -p` one package at a time.
-- `typescript-narrowed` runs `typescript` with the runner reading a
-  read's narrowed type: it skips the slot load that a per-read `Narrowed`
-  (D-305) shares its span with, as it skips a parameter's input. A type
-  line it no longer gives is `runner-narrowed`; one where it still
-  differs at that line and name takes the class of what it gives there.
+
+A third, `typescript-narrowed`, ran `typescript` with the runner reading a
+read's narrowed type: it skipped the slot load that a per-read `Narrowed`
+(D-305) shares its span with, as it skips a parameter's input. A type
+line it no longer gave is `runner-narrowed`; one where it still
+differed at that line and name takes the class of what it gave there.
+Upstream's runner does so itself since SUB-2693, and the pass is gone.
 
 A difference is a test that passes in `engine` and fails in `tsc`. The
 `engine` configuration passes every suite, so every `tsc` failure below
@@ -63,6 +67,45 @@ fixes (§ "Fixed in INT-009"). The run before them, made before the
 engine's `typecheck_*` functions went through ours, failed three more
 fixtures and the same workspace tests as the run after them with that
 routing.
+
+## Since the re-pin to `e319ffe7` (INT-150)
+
+The `tsc` configuration of `typescript`, `packages-each` and `workspace` run
+again on 2026-12-23. The rows of PRF-013 to PRF-029 landed since the first
+run, so the counts of `workspace` and its fixtures move with them too; those
+failures were not classed again, and PRF-010 restates them.
+
+- **SUB-2693** (the TypeScript conformance runner): its baselines are the
+  pin's TypeScript's under this compiler's fixed options, its types are
+  compared as types, and it reads a `Narrowed` and a held chain's parts. Of
+  24,984 types compared 385 differ (24,429 and 1,623 before); 10 of `tsc`'s
+  error lines agree with none of ours (189), and 996 of ours are not
+  `tsc`'s (774: the rules of the profile report more). 38 of 40 tests pass:
+  `typescript_baselines` fails on those lines, and
+  `syntax_and_named_gaps_lack_support_and_other_errors_do_not` on `any`,
+  which upstream names a gap and ours rejects with a rule. The classes
+  `runner-narrowed`, `runner-held-chain`, `runner-same-span`,
+  `runner-support`, `case-options`, `baseline-version`, `baseline-target`
+  and the text half of `type-rendering` were the runner's, and their
+  adoption is done.
+- **SUB-2692** (the curated packages): no package imports `delete` or uses
+  `in` on `unknown`. Behind those forms `gmail`, `google-calendar` and
+  `google-drive` pass an interface's value at a type of an index signature,
+  TypeScript's TS2345 (I-671), and `github` and `notion` stop at row
+  `path-narrowing-across-calls`. Of the 27 packages 11 compile, and every
+  one of their 151 tests passes; the other 16 stop at the rows of PRF-020
+  and PRF-025 (I-801, `path-narrowing-across-calls`) and at I-671, each
+  line in `curated-outcomes.tsv`.
+- **SUB-2695** (the `js-*` fixtures): each states JavaScript's result now.
+  Four of the eight pass (`issue_2484_private_field_in_and_json`,
+  `static_mutable_inherited_write`, `static_mutable_postfix`,
+  `optional_present_null`); three no longer reach the run, as rules built
+  since reject them (`field_redeclared_narrowing_write_throws`,
+  `object_spread_integration`, `in_accessors`), and
+  `static_mutable_cross_package` runs a package's static on a script's
+  subclass, a planned refusal (INT-138). The classes `js-*` are empty.
+- `workspace`: 6,797 passed, 179 failed. Upstream's fixtures: 1,940 of
+  3,153 pass, 1,213 fail.
 
 ## Suite counts
 
@@ -206,7 +249,7 @@ PRF-012 built (`named-iterator-protocol` 5, `catch-binding-error` 3,
 authority items differ by I-664 (53 lines). I-662 and I-666,
 which INT-008's review found, have no line: no curated package reaches
 them. `google-sheets` fails in the engine's codegen on our tree with the
-match-array carrier defect fixed upstream after the pin (I-307, SUB-2466;
+match-array carrier defect fixed upstream at `e319ffe7` (I-307, SUB-2466;
 parity scripts 961 and 962).
 
 ## The adoption list
@@ -245,16 +288,17 @@ The earlier `Approved` rows are `Implemented` at the pin.
 
 ### Upstream's sources, tests and fixtures
 
-- I-671: the curated packages rewritten where TypeScript rejects them
-  (`import { delete }`, `in` of `unknown`).
+- I-671: the curated packages rewritten where TypeScript rejects them.
+  Done for `import { delete }` and `in` of `unknown` (SUB-2692); left: an
+  interface's value as an HTTP body.
 - `ts-rejects`, `wording`, `diagnostic-count`: tests and fixtures
   restated in TypeScript's terms (D-173).
 - `upstream-rejects`: a fixture that expects an error TypeScript does not
   give is restated in TypeScript's terms, unless its rule is a row of
   ours: the `planned:<row>` fixtures keep their expected error, which our
   PRF row builds, and I-682 lists the rest for the operator (PRF-010).
-- Upstream's TypeScript conformance runner (§ "The TypeScript
-  conformance"): baselines from the pin's TypeScript rather than `tsc`
+- Done (SUB-2693): upstream's TypeScript conformance runner (§ "The
+  TypeScript conformance"): baselines from the pin's TypeScript rather than `tsc`
   5.9.3; a same-span `Narrowed`'s `source` skipped as a parameter's input
   is; a chain paired by its parts; types compared as types, not text; and
   an error judged a syntax gap by its own source, not by upstream's parser
@@ -267,14 +311,13 @@ The earlier `Approved` rows are `Implemented` at the pin.
 - Tests that call `typecheck_to_typed_ast` and then edit or inspect the
   tree's shape (`hand-built`, `codegen-shape`) build their tree with the
   front end they test.
-- The fixtures that assert upstream's own semantics where JavaScript's
+- Done (SUB-2695): the fixtures that assert upstream's own semantics where JavaScript's
   differs (`js-*` classes above): a declared field exists, a subclass's
   write makes its own static, a spread of a cast value copies the value,
   and a guard tests only the declared type.
 - I-070: the prelude declares TypeScript's signatures (predicate
   overloads, `Array.from`, `flat`, `Object.assign`).
-- I-307: fixed upstream after the pin (SUB-2466); the next re-pin
-  brings it.
+- I-307: fixed upstream (SUB-2466), at the pin since INT-150.
 
 ### The runtime's documents (D24)
 

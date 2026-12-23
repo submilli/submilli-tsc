@@ -22,10 +22,10 @@ Stages, in order:
                the hook table of docs/divergences.md places every row that
                changes what `submilli` mode reports (scripts/check-hook-table.py
                selftest and check; D-853)
-  contract     every git dependency on submilli-runtime (the contract crate
-               submilli-front-end, the engine) at CONTRACT_PIN of
-               scripts/fetch-references.sh, in the manifests and the locks,
-               and no feature of submilli-front-end in cargo's resolution
+  contract     the contract crate submilli-front-end and the engine are the
+               crates.io releases scripts/fetch-references.sh names, one of
+               each, made from CONTRACT_PIN's sources, and no feature of
+               submilli-front-end in cargo's resolution
                (scripts/check-contract.py selftest and check); the parity
                table docs/diagnostics-parity.tsv is the runtime's diagnostics
                at that pin (scripts/diagnostics-parity.py selftest and check)
@@ -134,7 +134,6 @@ stage_refs() {
   }
 }
 
-# The contract is upstream's crate at the pin (D-224, INT-018).
 # The hook table of docs/divergences.md places every row that changes what
 # `submilli` mode reports (PRF-000, D-853).
 stage_interventions() {
@@ -142,6 +141,7 @@ stage_interventions() {
     python3 scripts/check-hook-table.py selftest && python3 scripts/check-hook-table.py check
 }
 
+# The contract is upstream's released crate at the pin (D-994, INT-150).
 # The parity table's generated columns are the runtime's diagnostics at
 # the contract pin (DIA-002, principle 8 of docs/diagnostics.md).
 stage_contract() {

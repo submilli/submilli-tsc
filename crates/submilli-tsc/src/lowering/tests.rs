@@ -13885,8 +13885,8 @@ fn the_validators_guards_of_the_class_members_hold() {
     let (typed_ast, externals) = lowered_tree(CLASS_MEMBERS);
     assert_eq!(defect_with(&typed_ast, &externals), "valid");
     let a = name("A");
-    let setter = submilli_front_end::mangle::static_member(&a, "x#<set>");
-    let getter = submilli_front_end::mangle::static_member(&a, "x#<get>");
+    let setter = super::static_names::marked(&a, "x", &["<set>"]);
+    let getter = super::static_names::marked(&a, "x", &["<get>"]);
     let setter_call = |t: &TypedAst| {
         expression_ids(
             t,
@@ -13919,7 +13919,7 @@ fn the_validators_guards_of_the_class_members_hold() {
         }),
         "an assignment used as a value writes nothing"
     );
-    let outside = submilli_front_end::mangle::static_member(&name("Elsewhere"), "x#<set>");
+    let outside = super::static_names::marked(&name("Elsewhere"), "x", &["<set>"]);
     assert_eq!(
         defect_after(CLASS_MEMBERS, |t| {
             let id = setter_call(t);

@@ -136,18 +136,17 @@ const STATIC_ACCESSORS: &str = "class T {\n  static c: number = 20;\n  static ge
 fn a_static_accessors_halves_are_functions_of_the_class_its_reads_and_writes_call() {
     let typed_ast = lowered(STATIC_ACCESSORS);
     let t = class(&typed_ast, "T");
-    // The getter's key takes its suffix again past the static of its
-    // name (`f#<get>`); the setter's is `f#<set>`.
-    let getter = mangle::static_member(&main_of("T"), "f#<get>#<get>");
-    let setter = mangle::static_member(&main_of("T"), "f#<set>");
+    // Each half's name is no static's a source writes: the method named
+    // `f#<get>` has its own (`mangle` escapes a name's `#`, SUB-2639).
+    let getter = common::marked_static(&main_of("T"), "f#<get>");
+    let written = mangle::static_member(&main_of("T"), "f#<get>");
+    assert_ne!(written, getter);
+    assert!(has_function(&typed_ast, &written));
+    let setter = common::marked_static(&main_of("T"), "f#<set>");
     assert!(has_function(&typed_ast, &getter) && has_function(&typed_ast, &setter));
-    assert!(
-        t.static_methods.contains_key("f#<get>#<get>")
-            && t.static_methods.contains_key("f#<set>")
-            && t.static_methods.contains_key("f#<get>"),
-        "{:?}",
-        t.static_methods
-    );
+    // The class's static methods are those the source declares, by name.
+    let methods: Vec<&String> = t.static_methods.keys().collect();
+    assert_eq!(methods, ["f#<get>"]);
     // No accessor of the instance's, no field of the entry.
     assert!(t.accessors.is_empty() && t.fields.is_empty());
     // Reads: `T.f += 1`, `T.f++`, the final `T.f` and `K.f`; writes: `=`,
@@ -177,7 +176,7 @@ fn a_static_block_runs_where_the_class_is_declared_and_its_this_is_the_class() {
     let a = mangle::static_member(&main_of("C"), "a");
     let b = mangle::static_member(&main_of("C"), "b");
     let d = mangle::static_member(&main_of("D"), "d");
-    let defined = |class: &str| mangle::static_member(&main_of(class), "#<defined>");
+    let defined = |class: &str| common::marked_static(&main_of(class), "#<defined>");
     // C's top-level statements in the order of the source: `a`'s
     // initializer, a block, `b`'s, a block, then its outer binding, which
     // `main` reads (I-425); then D's `d` and its outer binding.
@@ -671,7 +670,7 @@ fn a_static_read_in_an_optional_chain_is_of_its_own_type() {
     let typed_ast = lowered(
         "class C {\n  static v: number = 1;\n  static get p(): number {\n    return C.v;\n  }\n  static m(): number {\n    return 7;\n  }\n}\nclass D extends C {}\nfunction main(): number {\n  const f = C?.[\"m\"];\n  return (C?.[\"p\"] ?? 0) + (D?.[\"p\"] ?? 0) + f();\n}\n",
     );
-    let getter = mangle::static_member(&main_of("C"), "p#<get>");
+    let getter = common::marked_static(&main_of("C"), "p#<get>");
     for e in exprs(&typed_ast) {
         match &e.kind {
             TypedExprKind::Call { mangled, .. } if *mangled == getter => {

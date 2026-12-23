@@ -11,7 +11,7 @@
 //! initializes in the place of the declaration among the fields. Each half's body is the one
 //! JavaScript gives it: the getter reads the storage of `this`, the setter
 //! writes it. A static one is a static accessor (its halves functions of
-//! the tree, `classes`' `static_accessor_function`) over a private static
+//! the tree, `static_names`) over a private static
 //! storage field; its copy for a subclass (`static_copies`) throws the
 //! `TypeError` JavaScript's halves throw there, since `this`, the
 //! subclass, has no storage of its own.

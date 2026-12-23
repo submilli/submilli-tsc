@@ -32,9 +32,10 @@
 //! package has not: what it runs on a class of the package is a
 //! dependency's static run on a class of the tree, refused until the
 //! declaration says whether it reads `this`, CD-042, INT-138) are not
-//! listed; nor a static whose name would be another function's or
-//! global's of the tree (a name holding `#`, INT-137), nor `name` and
-//! `length`, which JavaScript gives each class as its own (I-661).
+//! listed; nor `name` and `length`, which JavaScript gives each class as
+//! its own (I-661). (A listed static's name is no other function's or
+//! global's of the tree: the class declares no static of the name, and
+//! `mangle` escapes every other name, `static_names`.)
 //!
 //! The listing is the declaration's alone: the tree's functions and
 //! globals are the copies and own properties the package's own code runs,
@@ -71,6 +72,7 @@ use submilli_front_end::{
 use super::declarations::{ScriptType, ShadowOver};
 use super::script::Lowerer;
 use super::static_copies::{Copied, Half};
+use super::static_names;
 
 /// The statics a class of the package inherits that its declaration
 /// lists as its own (see the module documentation), in the order of their
@@ -181,20 +183,6 @@ impl<'l> Lowerer<'l, '_> {
         let Some(script) = self.library.script() else {
             return;
         };
-        // (A listed static's name is apart from each function and global
-        // of the tree, and from each other listed one's.)
-        let mut taken: FxHashSet<MangledName> = self
-            .typed_ast
-            .functions
-            .iter()
-            .map(|function| function.mangled_name.clone())
-            .chain(
-                self.typed_ast
-                    .globals
-                    .iter()
-                    .map(|global| global.mangled_name.clone()),
-            )
-            .collect();
         // (A class no module exports is listed by no surface: none.)
         let exported = self.exported_symbols();
         let mut listings = Listings::default();
@@ -205,7 +193,7 @@ impl<'l> Lowerer<'l, '_> {
             let Some(entry) = script_type.built() else {
                 continue;
             };
-            let listing = self.listing_of(script_type, entry, &mut taken);
+            let listing = self.listing_of(script_type, entry);
             if !listing.statics.is_empty() {
                 listings.insert(entry.mangled_name.clone(), listing);
             }
@@ -213,16 +201,10 @@ impl<'l> Lowerer<'l, '_> {
         self.inherited_statics = listings;
     }
 
-    /// The listing of the class `script_type` (built as `entry`), each
-    /// name it lists taken in `taken`.
-    fn listing_of(
-        &mut self,
-        script_type: &ScriptType,
-        entry: &'l TypeSymbol,
-        taken: &mut FxHashSet<MangledName>,
-    ) -> Listing {
+    /// The listing of the class `script_type` (built as `entry`).
+    fn listing_of(&mut self, script_type: &ScriptType, entry: &'l TypeSymbol) -> Listing {
         let class = &entry.mangled_name;
-        let own = static_names(entry);
+        let own = declared_statics(entry);
         // The nearest class up the chain that declares each name the class
         // does not.
         let mut inherited: BTreeMap<&'l str, &'l TypeSymbol> = BTreeMap::new();
@@ -233,7 +215,7 @@ impl<'l> Lowerer<'l, '_> {
             if !seen.insert(&ancestor.mangled_name) {
                 break;
             }
-            for name in static_names(ancestor) {
+            for name in declared_statics(ancestor) {
                 // (JavaScript gives each class its own `name` and
                 // `length`, which an inherited static of either name does
                 // not reach through the subclass: I-661.)
@@ -251,25 +233,24 @@ impl<'l> Lowerer<'l, '_> {
             let owner_halves = halves
                 .entry(&owner.mangled_name)
                 .or_insert_with(|| halves_by_name(owner));
-            let listed = match shadows.and_then(|shadows| shadows.get(name)) {
+            let listed: Vec<Listed> = match shadows.and_then(|shadows| shadows.get(name)) {
                 Some(shadow) if shadow.over != ShadowOver::Own => {
                     if shadow.accessor.private_name || !is_listed_own(owner, owner_halves, name) {
                         continue;
                     }
-                    let keys = &shadow.accessor.keys;
                     let halves = [
-                        (true, shadow.accessor.getter.as_ref(), keys.first()),
-                        (false, shadow.accessor.setter.as_ref(), keys.get(1)),
+                        (true, shadow.accessor.getter.as_ref()),
+                        (false, shadow.accessor.setter.as_ref()),
                     ];
                     halves
                         .into_iter()
-                        .filter_map(|(is_getter, ty, key)| {
+                        .filter_map(|(is_getter, ty)| {
                             Some(Listed {
                                 name: name.to_string(),
                                 owner: owner.mangled_name.clone(),
                                 what: ListedKind::Own {
                                     is_getter,
-                                    function: mangle::static_member(class, key?),
+                                    function: shadow.accessor.function(is_getter).clone(),
                                     ty: ty?.clone(),
                                 },
                             })
@@ -279,20 +260,6 @@ impl<'l> Lowerer<'l, '_> {
                 _ if !self.is_script_entry(owner) => continue,
                 _ => self.listed_inherited(script_type, class, name, owner, owner_halves),
             };
-            // A name another function or global of the tree holds is not
-            // listed (a consumer reads it as the chain's, refused).
-            // (A copy's own function is its name already.)
-            let publics: Vec<&MangledName> = listed
-                .iter()
-                .filter(|listed| !listed.is_own_named())
-                .map(Listed::public)
-                .collect();
-            if publics.iter().any(|public| taken.contains(*public)) {
-                continue;
-            }
-            for public in publics {
-                taken.insert(public.clone());
-            }
             listing.statics.extend(listed);
         }
         listing
@@ -334,7 +301,7 @@ impl<'l> Lowerer<'l, '_> {
                 half: Half::Method,
             };
             let target = match script_type.static_copy(&copied) {
-                Some(key) => mangle::static_member(class, key),
+                Some(copy) => copy.clone(),
                 None => self.static_method_function(owner, name),
             };
             return vec![listed(ListedKind::Method {
@@ -377,17 +344,11 @@ impl<'l> Lowerer<'l, '_> {
                     },
                 };
                 let (public, target) = match script_type.static_copy(&copied) {
-                    Some(key) => {
-                        let copy = mangle::static_member(class, key);
-                        (copy.clone(), copy)
-                    }
-                    None => {
-                        let suffix = super::classes::static_accessor_suffix(is_getter);
-                        (
-                            mangle::static_member(class, &format!("{name}{suffix}")),
-                            half.function.clone(),
-                        )
-                    }
+                    Some(copy) => (copy.clone(), copy.clone()),
+                    None => (
+                        static_names::marked(class, name, &[static_names::half(is_getter)]),
+                        half.function.clone(),
+                    ),
                 };
                 listed(ListedKind::Half {
                     is_getter,
@@ -563,7 +524,7 @@ impl<'l> Lowerer<'l, '_> {
 
 /// The names of the statics the class `class` declares: its static
 /// methods', fields' and accessors' properties'.
-pub(super) fn static_names(class: &TypeSymbol) -> FxHashSet<&str> {
+pub(super) fn declared_statics(class: &TypeSymbol) -> FxHashSet<&str> {
     let TypeKind::Class {
         statics,
         static_fields,

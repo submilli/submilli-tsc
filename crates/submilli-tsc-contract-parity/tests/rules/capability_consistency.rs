@@ -1,5 +1,5 @@
 // Ported from upstream's `crates/interpreter/src/typechecker/rules/capability_consistency.rs` at the contract
-// pin (19268bf9), its tests of a source through a front end, run
+// pin (e319ffe7), its tests of a source through a front end, run
 // through `harness` (INT-008): the paths of upstream's `test_util` read
 // `crate::harness`; any other change is noted where it is.
 

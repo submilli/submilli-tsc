@@ -10,11 +10,8 @@
 #   (its receiver keeps `undefined`);
 # - I-670: a built-in constructed (`new TextEncoder()`), an unresolved direct
 #   call target on the engine's front end's tree, a runtime's callable on ours;
-# - I-307: upstream's codegen fails on an interface whose runtime test admits
-#   a match array (our tree's carriers are TypeScript's assignability, I-110;
-#   SUB-2466, fixed upstream after the pin);
-# - I-671: upstream's dialect TypeScript rejects (a reserved word bound by an
-#   import, `in` of an `unknown` value);
+# - I-671: upstream's dialect TypeScript rejects (an interface's value at a
+#   type of a string index signature);
 # - I-801: a package's program that the rows of PRF-020 (D-933) reject, as the
 #   operator approved them (an options object at a type of more optional
 #   members, a typed object at `Record<string, unknown>`, an array of a
@@ -25,20 +22,21 @@
 #   (each error's note names the call or the write), the package then
 #   compiling on the engine's tree alone; it stops `fathom`, `google-slides`,
 #   `posthog`, `scrapecreators` and `xai`, which compiled before (their
-#   authority lines, I-664's and I-670's, are no longer compared), and
-#   `google-sheets` before its codegen (I-307's line);
+#   authority lines, I-664's and I-670's, are no longer compared),
+#   `google-sheets`, and, since `e319ffe7` took I-671's first forms away
+#   (SUB-2692), `github` and `notion`;
 # (The rows `catch-binding-error`, `typed-multi-catch` and
 # `named-iterator-protocol` stopped three packages until PRF-012 built them,
 # D-791: `browserbase-stagehand`, `google-docs` and `posthog` compile since,
 # and their record reads are I-664's.)
 @submilli/browserbase-stagehand	compiles	the engine's alone compiles	I-801
-@submilli/browserbase-stagehand	errors	lib:554: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
-@submilli/browserbase-stagehand	errors	lib:555: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
-@submilli/browserbase-stagehand	errors	lib:556: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
-@submilli/browserbase-stagehand	errors	lib:557: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
-@submilli/browserbase-stagehand	errors	stagehand:245: 'request.viewport' is possibly 'undefined'.	path-narrowing-across-calls
-@submilli/browserbase-stagehand	errors	stagehand:713: Type 'unknown' is not assignable to type 'string'.	path-narrowing-across-calls
-@submilli/browserbase-stagehand	errors	stagehand:714: Type 'unknown' is not assignable to type 'string'.	path-narrowing-across-calls
+@submilli/browserbase-stagehand	errors	lib:576: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
+@submilli/browserbase-stagehand	errors	lib:577: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
+@submilli/browserbase-stagehand	errors	lib:578: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
+@submilli/browserbase-stagehand	errors	lib:579: Argument of type '{ matchJson: { id: number; }; timeoutMs: number; }' is not assignable to parameter of type 'ExchangeOptions'.	I-801
+@submilli/browserbase-stagehand	errors	stagehand:372: 'request.viewport' is possibly 'undefined'.	path-narrowing-across-calls
+@submilli/browserbase-stagehand	errors	stagehand:840: Type 'unknown' is not assignable to type 'string'.	path-narrowing-across-calls
+@submilli/browserbase-stagehand	errors	stagehand:841: Type 'unknown' is not assignable to type 'string'.	path-narrowing-across-calls
 @submilli/fathom	compiles	the engine's alone compiles	path-narrowing-across-calls
 @submilli/fathom	errors	response:206: Argument of type 'WireSummary | null | undefined' is not assignable to parameter of type 'WireSummary'.	path-narrowing-across-calls
 @submilli/fathom	errors	response:374: 'raw.recorded_by' is possibly 'null' or 'undefined'.	path-narrowing-across-calls
@@ -54,12 +52,19 @@
 @submilli/fathom	errors	response:515: Type 'number | null | undefined' is not assignable to type 'number | null'.	path-narrowing-across-calls
 @submilli/fathom	errors	response:546: 'raw.speaker' is possibly 'null' or 'undefined'.	path-narrowing-across-calls
 @submilli/fathom	errors	response:547: 'raw.speaker' is possibly 'null' or 'undefined'.	path-narrowing-across-calls
-@submilli/github	compiles	the engine's alone compiles	I-671
-@submilli/github	errors	lib:1: Identifier expected.	I-671
+@submilli/github	compiles	the engine's alone compiles	path-narrowing-across-calls
+@submilli/github	errors	lib:2629: 'data.total_count' is possibly 'null' or 'undefined'.	path-narrowing-across-calls
+@submilli/github	errors	lib:3096: Argument of type 'string | Uint8Array | undefined' is not assignable to parameter of type 'string'.	path-narrowing-across-calls
 @submilli/gmail	compiles	the engine's alone compiles	I-671
-@submilli/gmail	errors	lib:1: Identifier expected.	I-671
+@submilli/gmail	errors	lib:582: Argument of type 'DraftRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/gmail	errors	lib:652: Argument of type 'RawMessageRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/gmail	errors	lib:702: Argument of type 'LabelCreateRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/gmail	errors	lib:728: Argument of type 'LabelModifyRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/gmail	errors	lib:756: Argument of type 'LabelModifyRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
 @submilli/google-calendar	compiles	the engine's alone compiles	I-671
-@submilli/google-calendar	errors	lib:1: Identifier expected.	I-671
+@submilli/google-calendar	errors	lib:588: Argument of type 'EventCreateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-calendar	errors	lib:667: Argument of type 'EventUpdateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-calendar	errors	lib:828: Argument of type 'FreeBusyRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
 @submilli/google-docs	compiles	the engine's alone compiles	I-801
 @submilli/google-docs	errors	helpers:188: Type '{ startIndex: number; endIndex: number; segmentId: string | undefined; tabId: string | undefined; }[]' is not assignable to type 'DocRange[]'.	I-801
 @submilli/google-docs	errors	helpers:327: Argument of type 'Bullet | undefined' is not assignable to parameter of type 'Bullet'.	path-narrowing-across-calls
@@ -85,8 +90,14 @@
 @submilli/google-docs	errors	request:879: Argument of type 'TableCellBorderInput | undefined' is not assignable to parameter of type 'TableCellBorderInput'.	path-narrowing-across-calls
 @submilli/google-docs	errors	request:913: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.	path-narrowing-across-calls
 @submilli/google-drive	compiles	the engine's alone compiles	I-671
-@submilli/google-drive	errors	lib:6: Identifier expected.	I-671
-@submilli/google-drive	errors	lib:833: Expression expected.	I-671
+@submilli/google-drive	errors	lib:1022: Argument of type 'ContentUpdateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:585: Argument of type 'FileUploadMetadata' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:636: Argument of type 'FileCreateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:656: Argument of type 'FileCopyBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:774: Argument of type 'PermissionCreateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:922: Argument of type 'CommentCreateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:947: Argument of type 'ContentUpdateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:995: Argument of type 'ReplyCreateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
 @submilli/google-sheets	compiles	the engine's alone compiles	path-narrowing-across-calls
 @submilli/google-sheets	errors	lib:680: 'spec.headers' is possibly 'undefined'.	path-narrowing-across-calls
 @submilli/google-sheets	errors	lib:688: 'spec.headers' is possibly 'undefined'.	path-narrowing-across-calls
@@ -106,11 +117,8 @@
 @submilli/google-slides	errors	request:558: Argument of type 'number | undefined' is not assignable to parameter of type 'number'.	path-narrowing-across-calls
 @submilli/linear	authority	callable Function buildPageVars: direct ours alone: unresolved structural property may invoke an accessor; transitive ours alone: unresolved structural property may invoke an accessor	I-665
 @submilli/linear	authority	edge ours alone: edge Function buildPageVars -> ? unresolved structural property may invoke an accessor	I-665
-@submilli/notion	compiles	the engine's alone compiles	I-671
-@submilli/notion	errors	discovery:202: 'value' is of type 'unknown'.	I-671
-@submilli/notion	errors	discovery:212: 'item' is of type 'unknown'.	I-671
+@submilli/notion	compiles	the engine's alone compiles	path-narrowing-across-calls
 @submilli/notion	errors	pages:110: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.	path-narrowing-across-calls
-@submilli/notion	errors	views:160: 'raw' is of type 'unknown'.	I-671
 @submilli/posthog	compiles	the engine's alone compiles	path-narrowing-across-calls
 @submilli/posthog	errors	request:443: 'query.cursor' is possibly 'null'.	path-narrowing-across-calls
 @submilli/salesforce	compiles	the engine's alone compiles	I-801

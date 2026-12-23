@@ -10,9 +10,9 @@ submilli-tsc-syntax = { path = "../submilli-tsc-syntax" }
 submilli-tsc-binder = { path = "../submilli-tsc-binder" }
 submilli-tsc-program = { path = "../submilli-tsc-program" }
 submilli-tsc-checker = { path = "../submilli-tsc-checker" }
-# The runtime contract: upstream's crate at the contract pin, `CONTRACT_PIN`
-# of scripts/fetch-references.sh (D-224; the `contract` stage checks `rev`).
-submilli-front-end = { git = "https://github.com/submilli/submilli-runtime", rev = "19268bf96cd6f791624fb1f45351f857338472d6" }
+# The runtime contract: upstream's released crate, `CONTRACT_FRONT_END` of
+# scripts/fetch-references.sh (D-994; the `contract` stage checks it).
+submilli-front-end = "0.7"
 rustc-hash = "=2.1.2"
 indexmap = "=2.14.0"
 # global_scope: the runtime's declarations, embedded as serde JSON (INT-002).

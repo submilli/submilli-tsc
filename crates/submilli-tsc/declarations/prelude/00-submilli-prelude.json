@@ -3510,9 +3510,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##classValue": {
+    "submilli:prelude#ObjectConstructor#%23classValue": {
       "name": "#classValue",
-      "mangled_name": "submilli:prelude#ObjectConstructor##classValue",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23classValue",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3546,9 +3546,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##deleteField": {
+    "submilli:prelude#ObjectConstructor#%23deleteField": {
       "name": "#deleteField",
-      "mangled_name": "submilli:prelude#ObjectConstructor##deleteField",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23deleteField",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3582,9 +3582,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##getField": {
+    "submilli:prelude#ObjectConstructor#%23getField": {
       "name": "#getField",
-      "mangled_name": "submilli:prelude#ObjectConstructor##getField",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23getField",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3618,9 +3618,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##hasField": {
+    "submilli:prelude#ObjectConstructor#%23hasField": {
       "name": "#hasField",
-      "mangled_name": "submilli:prelude#ObjectConstructor##hasField",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23hasField",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3654,9 +3654,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##insertField": {
+    "submilli:prelude#ObjectConstructor#%23insertField": {
       "name": "#insertField",
-      "mangled_name": "submilli:prelude#ObjectConstructor##insertField",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23insertField",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3697,9 +3697,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##matchesKeyDomain": {
+    "submilli:prelude#ObjectConstructor#%23matchesKeyDomain": {
       "name": "#matchesKeyDomain",
-      "mangled_name": "submilli:prelude#ObjectConstructor##matchesKeyDomain",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23matchesKeyDomain",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3733,9 +3733,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##quotedRecordKeys": {
+    "submilli:prelude#ObjectConstructor#%23quotedRecordKeys": {
       "name": "#quotedRecordKeys",
-      "mangled_name": "submilli:prelude#ObjectConstructor##quotedRecordKeys",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23quotedRecordKeys",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3776,9 +3776,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##recordValues": {
+    "submilli:prelude#ObjectConstructor#%23recordValues": {
       "name": "#recordValues",
-      "mangled_name": "submilli:prelude#ObjectConstructor##recordValues",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23recordValues",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3812,9 +3812,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##setField": {
+    "submilli:prelude#ObjectConstructor#%23setField": {
       "name": "#setField",
-      "mangled_name": "submilli:prelude#ObjectConstructor##setField",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23setField",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3855,9 +3855,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##spread": {
+    "submilli:prelude#ObjectConstructor#%23spread": {
       "name": "#spread",
-      "mangled_name": "submilli:prelude#ObjectConstructor##spread",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23spread",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3915,9 +3915,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##staticValue": {
+    "submilli:prelude#ObjectConstructor#%23staticValue": {
       "name": "#staticValue",
-      "mangled_name": "submilli:prelude#ObjectConstructor##staticValue",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23staticValue",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3944,9 +3944,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##toJson": {
+    "submilli:prelude#ObjectConstructor#%23toJson": {
       "name": "#toJson",
-      "mangled_name": "submilli:prelude#ObjectConstructor##toJson",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23toJson",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -3973,9 +3973,9 @@
         }
       }
     },
-    "submilli:prelude#ObjectConstructor##toObject": {
+    "submilli:prelude#ObjectConstructor#%23toObject": {
       "name": "#toObject",
-      "mangled_name": "submilli:prelude#ObjectConstructor##toObject",
+      "mangled_name": "submilli:prelude#ObjectConstructor#%23toObject",
       "declaration_span": {
         "file": 4294967295,
         "start": 0,
@@ -17902,7 +17902,11 @@
               "K",
               "V"
             ],
-            "constraints": {}
+            "constraints": {},
+            "defaults": {
+              "K": "Unknown",
+              "V": "Unknown"
+            }
           },
           "fields": {
             "[[MapData]]": {
@@ -18739,6 +18743,9 @@
                     "StringLiteral": "declined"
                   },
                   {
+                    "StringLiteral": "dismissed"
+                  },
+                  {
                     "StringLiteral": "expired"
                   },
                   {
@@ -18785,6 +18792,9 @@
                     "StringLiteral": "declined"
                   },
                   {
+                    "StringLiteral": "dismissed"
+                  },
+                  {
                     "StringLiteral": "expired"
                   },
                   {
@@ -18809,9 +18819,9 @@
             "span": {
               "file": 4294967295,
               "start": 0,
-              "end": 272
+              "end": 348
             },
-            "summary": "A question `ask` (`submilli:human`) put to a person got no answer (`extends Error`, `name` = `\"NoAnswerError\"`). Branch on `reason`; for `\"declined\"`, `message` holds what the person said instead. Catch it to carry on without the answer: `catch (e: NoAnswerError)`.",
+            "summary": "A question `ask` (`submilli:human`) put to a person got no answer (`extends Error`, `name` = `\"NoAnswerError\"`). Branch on `reason`; for `\"declined\"`, `message` holds what the person said instead, and for `\"dismissed\"`, `message` explains why the declared blocker cleared. Catch it to carry on without the answer: `catch (e: NoAnswerError)`.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -22134,7 +22144,10 @@
             "names": [
               "T"
             ],
-            "constraints": {}
+            "constraints": {},
+            "defaults": {
+              "T": "Unknown"
+            }
           },
           "fields": {
             "[[SetData]]": {

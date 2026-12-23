@@ -277,11 +277,10 @@ fixtures	fixtures	classes/extends_cross_package_private	ts-rejects
 fixtures	fixtures	classes/extends_cycle.ts	wording
 fixtures	fixtures	classes/extends_non_class.ts	wording
 fixtures	fixtures	classes/field_redeclared_in_subclass.ts	ts-rejects
-fixtures	fixtures	classes/field_redeclared_narrowing_write_throws.ts	js-narrowed-guard
+fixtures	fixtures	classes/field_redeclared_narrowing_write_throws.ts	submilli-rules
 fixtures	fixtures	classes/field_redeclared_private_cross_package	ts-rejects
 fixtures	fixtures	classes/field_redeclared_without_initializer.ts	ts-rejects
 fixtures	fixtures	classes/field_redeclared_without_initializer_cross_package	ts-rejects
-fixtures	fixtures	classes/issue_2484_private_field_in_and_json.ts	js-declared-field
 fixtures	fixtures	classes/issue_2488_override_extra_params.ts	not-lowered
 fixtures	fixtures	classes/issue_2488_required_before_rest_error.ts	upstream-rejects
 fixtures	fixtures	classes/issue_967_checked_return_abi.ts	not-lowered
@@ -297,9 +296,7 @@ fixtures	fixtures	classes/protected_member.ts	wording
 fixtures	fixtures	classes/readonly_write_outside_ctor.ts	wording
 fixtures	fixtures	classes/static_classref_cross_package	not-lowered
 fixtures	fixtures	classes/static_cross_package	not-lowered
-fixtures	fixtures	classes/static_mutable_cross_package	js-static-field
-fixtures	fixtures	classes/static_mutable_inherited_write.ts	js-static-field
-fixtures	fixtures	classes/static_mutable_postfix.ts	js-static-field
+fixtures	fixtures	classes/static_mutable_cross_package	not-lowered
 fixtures	fixtures	classes/static_mutable_private.ts	ts-rejects
 fixtures	fixtures	classes/temporal_subclass.ts	not-lowered
 fixtures	fixtures	classes/this_outside_method.ts	wording
@@ -857,7 +854,7 @@ fixtures	fixtures	issue_regressions/expect_error_polymorphic_contravariance.ts	w
 fixtures	fixtures	issue_regressions/expect_error_polymorphic_mismatch.ts	wording
 fixtures	fixtures	issue_regressions/expect_error_switch_try_falls.ts	wording
 fixtures	fixtures	issue_regressions/literal_equality_aliases.ts	not-lowered
-fixtures	fixtures	issue_regressions/object_spread_integration.ts	js-spread-of-cast
+fixtures	fixtures	issue_regressions/object_spread_integration.ts	submilli-rules
 fixtures	fixtures	iterator_own_keys.ts	ts-rejects
 fixtures	fixtures	json/annotated_parse.ts	global-scope
 fixtures	fixtures	json/expect_error_bare_json.subm	not-lowered
@@ -1090,7 +1087,6 @@ fixtures	fixtures	objects/expect_error_optional_not_assignable_to_value_nullable
 fixtures	fixtures	objects/expect_error_union_missing_field.subm	wording
 fixtures	fixtures	objects/expect_error_unknown_string_bracket_field.subm	wording
 fixtures	fixtures	objects/expect_error_value_nullable_not_assignable_to_optional.subm	wording
-fixtures	fixtures	objects/optional_present_null.ts	js-declared-field
 fixtures	fixtures	optional_chain_nullable_host_property.ts	json-stringify-undefined
 fixtures	fixtures	optional_chaining/expect_error_chain_nullable_step.ts	wording
 fixtures	fixtures	optional_chaining/expect_error_optional_call_binding.ts	wording
@@ -1106,7 +1102,7 @@ fixtures	fixtures	property_regressions/expect_error_inherited_write_only.ts	plan
 fixtures	fixtures	property_regressions/expect_error_optional_write_only.ts	planned:setter-only-read
 fixtures	fixtures	property_regressions/expect_error_write_only_assignment.ts	planned:setter-only-read
 fixtures	fixtures	property_regressions/expect_error_write_only_implements.ts	planned:setter-only-read
-fixtures	fixtures	property_regressions/in_accessors.ts	js-declared-field
+fixtures	fixtures	property_regressions/in_accessors.ts	submilli-rules
 fixtures	fixtures	property_regressions/in_erased_presence.ts	i671-dialect
 fixtures	fixtures	property_regressions/inherited_accessors.ts	submilli-rules
 fixtures	fixtures	property_regressions/postfix_package	ts-rejects

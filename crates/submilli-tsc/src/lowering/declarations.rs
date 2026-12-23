@@ -149,15 +149,16 @@ pub(super) struct ScriptType {
     /// their name (`classes`' `StaticShadow`): noted once for every class,
     /// before any static is lowered.
     static_shadows: OnceCell<std::collections::BTreeMap<String, StaticShadow>>,
-    /// The keys of a class's static methods' functions among its statics,
-    /// by the method's name, a held one's too (`classes`'
-    /// `static_function_keys`): noted where the entry is built.
-    static_keys: OnceCell<std::collections::BTreeMap<String, String>>,
+    /// The names of a class's static methods a write names, each held in a
+    /// static field (`static_shadows`), whose functions are named apart
+    /// from the fields' globals (`static_names::HELD`): noted where the
+    /// entry is built.
+    held_statics: OnceCell<std::collections::BTreeSet<String>>,
     /// The copies a class has of the static methods and accessors' halves
     /// that read `this`, of its own class and of the classes it extends
-    /// (`static_copies`), each with its key among the class's statics:
-    /// noted once for every class, before any static is lowered.
-    static_copies: OnceCell<std::collections::BTreeMap<super::static_copies::Copied, String>>,
+    /// (`static_copies`), each with its function's name: noted once for
+    /// every class, before any static is lowered.
+    static_copies: OnceCell<std::collections::BTreeMap<super::static_copies::Copied, MangledName>>,
     /// The global of whether a class of the top level whose static
     /// initialization may run code is defined, which each use of its name
     /// outside its body in a function reads first (`outer_bindings`,
@@ -212,11 +213,11 @@ pub(super) enum ShadowOver {
     Field,
     /// A static accessor of the class `owner`, whose getter and setter run
     /// on the class while no own property is along the chain; a write
-    /// through `super` defines the property by its own function, under
-    /// the key `define` among the class's static methods.
+    /// through `super` defines the property by its own function,
+    /// `define`.
     Accessor {
         owner: submilli_front_end::MangledName,
-        define: String,
+        define: submilli_front_end::MangledName,
     },
     /// The class's own static field, which redeclares a static the class
     /// inherits and which code of its class may read before its
@@ -236,10 +237,10 @@ pub(super) struct StaticAccessor {
     pub(super) getter: Option<submilli_front_end::Type>,
     /// The setter's parameter's type, where it declares one.
     pub(super) setter: Option<submilli_front_end::Type>,
-    /// The keys of its getter and its setter among the class's static
-    /// methods (`classes`' `static_accessor_keys`), apart from every other
-    /// static's name.
-    pub(super) keys: [String; 2],
+    /// The names of its getter's and its setter's functions
+    /// (`static_names`; a package's class's, the ones its declaration
+    /// gives).
+    pub(super) functions: [submilli_front_end::MangledName; 2],
     /// Whether the property is a private name (`static get #g()`, `static
     /// accessor #a`).
     pub(super) private_name: bool,
@@ -247,9 +248,8 @@ pub(super) struct StaticAccessor {
 
 /// The static accessors of the classes `types` of the global scope, each
 /// class's by its mangled name, then by the property's: each half's type,
-/// and its key among the class's statics, its function's name past
-/// `<class>#static#` (CD-038, the halves the script's own classes name,
-/// D-425). A private name's is none (the renderer writes it nowhere); nor a
+/// and its function (CD-038, `<class>#static#…` as the halves the script's
+/// own classes name, D-425). A private name's is none (the renderer writes it nowhere); nor a
 /// property of a half whose function is not so named, which a consumer
 /// would not call (a caller's malformed declaration, which
 /// `global_scope::check_well_formed` rejects before the scope is built,
@@ -270,24 +270,25 @@ fn declared_static_accessors<'t>(
             continue;
         }
         let prefix = submilli_front_end::mangle::static_member(&symbol.mangled_name, "");
-        let mut halves: BTreeMap<&str, [Option<(&Type, &str)>; 2]> = BTreeMap::new();
+        let mut halves: BTreeMap<&str, [Option<(&Type, &MangledName)>; 2]> = BTreeMap::new();
         let mut malformed: BTreeSet<&str> = BTreeSet::new();
         for half in static_accessors {
             let name = half.accessor.name();
             if half.accessor.private_name() {
                 continue;
             }
-            let Some(key) = half.function.as_str().strip_prefix(prefix.as_str()) else {
+            if !half.function.as_str().starts_with(prefix.as_str()) {
                 malformed.insert(name);
                 continue;
-            };
+            }
+            let function = &half.function;
             let [getter, setter] = halves.entry(name).or_default();
             match &half.accessor {
                 submilli_front_end::AccessorSig::Getter { ret_ty, .. } => {
-                    *getter = Some((ret_ty, key));
+                    *getter = Some((ret_ty, function));
                 }
                 submilli_front_end::AccessorSig::Setter { param, .. } => {
-                    *setter = Some((&param.ty, key));
+                    *setter = Some((&param.ty, function));
                 }
             }
         }
@@ -295,21 +296,19 @@ fn declared_static_accessors<'t>(
             .into_iter()
             .filter(|(name, _)| !malformed.contains(name))
             .map(|(name, [getter, setter])| {
-                let key = |half: Option<(&Type, &str)>, is_getter: bool| {
+                let function = |half: Option<(&Type, &MangledName)>, is_getter: bool| {
                     half.map_or_else(
                         || {
-                            format!(
-                                "{name}{}",
-                                super::classes::static_accessor_suffix(is_getter)
-                            )
+                            let half = super::static_names::half(is_getter);
+                            super::static_names::marked(&symbol.mangled_name, name, &[half])
                         },
-                        |(_, key)| key.to_string(),
+                        |(_, function)| function.clone(),
                     )
                 };
                 let accessor = StaticAccessor {
                     getter: getter.map(|(ty, _)| ty.clone()),
                     setter: setter.map(|(ty, _)| ty.clone()),
-                    keys: [key(getter, true), key(setter, false)],
+                    functions: [function(getter, true), function(setter, false)],
                     private_name: false,
                 };
                 (name.to_string(), accessor)
@@ -323,10 +322,9 @@ fn declared_static_accessors<'t>(
 }
 
 impl StaticAccessor {
-    /// The key of its getter (where `is_getter` says) or its setter among
-    /// the class's static methods.
-    pub(super) fn key(&self, is_getter: bool) -> &str {
-        let [getter, setter] = &self.keys;
+    /// The function of its getter (where `is_getter` says) or its setter.
+    pub(super) fn function(&self, is_getter: bool) -> &MangledName {
+        let [getter, setter] = &self.functions;
         if is_getter { getter } else { setter }
     }
 }
@@ -373,21 +371,18 @@ impl ScriptType {
         let _ = self.static_accessors.set(accessors);
     }
 
-    /// The key of the function of the static method `name` among the
-    /// class's statics, once its entry is built.
-    pub(super) fn static_key(&self, name: &str) -> Option<&str> {
-        self.static_keys.get()?.get(name).map(String::as_str)
+    /// Whether the static method `name` of the class is held in a static
+    /// field, once its entry is built.
+    pub(super) fn is_held_static(&self, name: &str) -> bool {
+        self.held_statics
+            .get()
+            .is_some_and(|held| held.contains(name))
     }
 
-    /// The keys of its static methods' functions, once its entry is built.
-    pub(super) fn static_keys(&self) -> Option<&std::collections::BTreeMap<String, String>> {
-        self.static_keys.get()
-    }
-
-    /// Notes the keys of its static methods' functions (the first build's,
+    /// Notes the names of its held static methods (the first build's,
     /// which every later one repeats).
-    pub(super) fn note_static_keys(&self, keys: std::collections::BTreeMap<String, String>) {
-        let _ = self.static_keys.set(keys);
+    pub(super) fn note_held_statics(&self, held: std::collections::BTreeSet<String>) {
+        let _ = self.held_statics.set(held);
     }
 
     /// The own property `name` of the class over a static field, where it
@@ -419,23 +414,26 @@ impl ScriptType {
         let _ = self.static_shadows.set(shadows);
     }
 
-    /// The key among the class's statics of its copy of `copied`, where it
-    /// has one, once noted (`static_copies`).
-    pub(super) fn static_copy(&self, copied: &super::static_copies::Copied) -> Option<&str> {
-        self.static_copies.get()?.get(copied).map(String::as_str)
+    /// The function of the class's copy of `copied`, where it has one, once
+    /// noted (`static_copies`).
+    pub(super) fn static_copy(
+        &self,
+        copied: &super::static_copies::Copied,
+    ) -> Option<&MangledName> {
+        self.static_copies.get()?.get(copied)
     }
 
     /// The class's copies of statics that read `this`, once noted.
     pub(super) fn static_copies(
         &self,
-    ) -> Option<&std::collections::BTreeMap<super::static_copies::Copied, String>> {
+    ) -> Option<&std::collections::BTreeMap<super::static_copies::Copied, MangledName>> {
         self.static_copies.get()
     }
 
     /// Notes the class's copies of statics that read `this` (once).
     pub(super) fn note_static_copies(
         &self,
-        copies: std::collections::BTreeMap<super::static_copies::Copied, String>,
+        copies: std::collections::BTreeMap<super::static_copies::Copied, MangledName>,
     ) {
         let _ = self.static_copies.set(copies);
     }
@@ -921,7 +919,7 @@ impl ScriptTypes {
                 built: OnceCell::new(),
                 static_accessors: OnceCell::new(),
                 static_shadows: OnceCell::new(),
-                static_keys: OnceCell::new(),
+                held_statics: OnceCell::new(),
                 static_copies: OnceCell::new(),
                 outer_guard: OnceCell::new(),
             });
@@ -4281,6 +4279,7 @@ mod tests {
         // A defence: `global_scope::check_well_formed` rejects such a
         // declaration before a scope is built (INT-133); a scope built
         // without it keeps the class's other accessors and drops this one.
+        use super::super::static_names;
         use submilli_front_end::{
             AccessorSig, FileId, GenericParameters, Span, StaticAccessorSig, Type, TypeKind,
             TypeSymbol, Visibility, mangle,
@@ -4314,12 +4313,13 @@ mod tests {
                 static_visibility: std::collections::BTreeMap::new(),
                 static_fields: std::collections::BTreeMap::new(),
                 static_accessors: vec![
-                    getter("size", mangle::static_member(&class, "size#<get>")),
+                    getter("size", static_names::marked(&class, "size", &["<get>"])),
                     getter(
                         "count",
-                        mangle::static_member(
+                        static_names::marked(
                             &mangle::package_symbol("@acme/kit", "Other"),
-                            "count#<get>",
+                            "count",
+                            &["<get>"],
                         ),
                     ),
                 ],

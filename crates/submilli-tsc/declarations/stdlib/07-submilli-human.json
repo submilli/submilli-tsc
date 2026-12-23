@@ -490,6 +490,34 @@
           },
           "methods": {},
           "properties": {
+            "dismissWhen": {
+              "ty": {
+                "InterfaceRef": {
+                  "mangled": "submilli:human#DismissCondition",
+                  "package": "submilli:human",
+                  "name": "DismissCondition",
+                  "args": []
+                }
+              },
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967267,
+                  "start": 0,
+                  "end": 190
+                },
+                "summary": "Optional host-evaluated condition that auto-dismisses the question with `NoAnswerError` (`reason = \"dismissed\"`) if the blocker clears while unanswered and no human has taken control.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
             "timeout": {
               "ty": "String",
               "readonly": true,
@@ -548,9 +576,9 @@
             "span": {
               "file": 4294967267,
               "start": 0,
-              "end": 46
+              "end": 90
             },
-            "summary": "Whom `ask` asks, and how long it waits.",
+            "summary": "Whom `ask` asks, how long it waits, and when a cleared blocker may auto-dismiss it.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -1054,6 +1082,165 @@
               "end": 51
             },
             "summary": "A question answered by picking from choices.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "DismissCondition": {
+      "name": "DismissCondition",
+      "mangled_name": "submilli:human#DismissCondition",
+      "declaration_span": {
+        "file": 4294967267,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "kind": {
+              "ty": "String",
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967267,
+                  "start": 0,
+                  "end": 93
+                },
+                "summary": "Host-supported blocker-cleared condition name (for example, `\"browser.page_cleared\"`).",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "params": {
+              "ty": {
+                "Object": {
+                  "fields": {},
+                  "index": {
+                    "string_keyof_includes_number": false,
+                    "key": "String",
+                    "value": {
+                      "AliasRef": {
+                        "mangled": "submilli:human#DismissParamValue",
+                        "package": "submilli:human",
+                        "name": "DismissParamValue",
+                        "args": []
+                      }
+                    },
+                    "readonly": false
+                  }
+                }
+              },
+              "readonly": true,
+              "optional": false,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967267,
+                  "start": 0,
+                  "end": 107
+                },
+                "summary": "Structured, non-secret predicate parameters validated by the host evaluator (at most 2 KiB as JSON).",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "settleSeconds": {
+              "ty": "Number",
+              "readonly": true,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967267,
+                  "start": 0,
+                  "end": 124
+                },
+                "summary": "Whole seconds (0 to 60) the condition must stay cleared before auto-dismissing; defaults to the host's settle window.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967267,
+              "start": 0,
+              "end": 179
+            },
+            "summary": "Optional declarative condition allowing the host to auto-dismiss an unanswered question when its blocker clears on its own, provided no human has taken interactive control.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "DismissParamValue": {
+      "name": "DismissParamValue",
+      "mangled_name": "submilli:human#DismissParamValue",
+      "declaration_span": {
+        "file": 4294967267,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Alias": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "ty": {
+            "Union": [
+              "Number",
+              "String",
+              "Boolean",
+              {
+                "Array": "String"
+              }
+            ]
+          },
+          "doc": {
+            "span": {
+              "file": 4294967267,
+              "start": 0,
+              "end": 79
+            },
+            "summary": "Scalar or string-array parameter value inside `DismissCondition.params`.",
             "params": [],
             "returns": null,
             "capabilities": [],
