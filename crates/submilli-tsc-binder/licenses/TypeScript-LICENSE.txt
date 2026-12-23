@@ -1,0 +1,1 @@
+../../../licenses/TypeScript-LICENSE.txt

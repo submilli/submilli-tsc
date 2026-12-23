@@ -1,0 +1,224 @@
+name: Release
+
+# Publishes the compiler's crates to crates.io and creates the GitHub
+# release on a pushed `vX.Y.Z` tag (or `workflow_dispatch` for an existing
+# tag).
+#
+# Publishing uses crates.io Trusted Publishing (GitHub OIDC): no token is
+# stored. Each crate's crates.io settings name this repository, this
+# workflow (`release.yml`) and the `crates-io` environment as its trusted
+# publisher. The `crates-io` environment waits for a reviewer's approval and
+# allows `v*` tags only.
+#
+# A crate's first version cannot be published through Trusted Publishing
+# (crates.io requires the crate to exist): 0.1.0 was published by hand, and
+# this workflow skips every crate already published from the tagged commit,
+# so a rerun of a partly published release finishes it.
+
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  # Dependency order: each crate depends only on those before it.
+  CRATES: >-
+    submilli-tsc-core
+    submilli-tsc-syntax
+    submilli-tsc-binder
+    submilli-tsc-program
+    submilli-tsc-checker
+    submilli-tsc
+
+jobs:
+  verify:
+    name: Verify release
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate tag and require commit on main
+        id: tag
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Invalid release tag: $RELEASE_TAG (expected vX.Y.Z)"
+            exit 1
+          fi
+          commit=$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$commit" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $RELEASE_TAG points to $commit, not pushed commit $GITHUB_SHA"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::Tagged commit $commit is not on main"
+            exit 1
+          fi
+          git checkout --detach "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+
+      # The toolchain comes from rust-toolchain.toml (D-011).
+      - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Require tag version to match every crate's version
+        env:
+          TAG_VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          metadata=$(cargo metadata --format-version 1 --no-deps --locked)
+          for crate in $CRATES; do
+            version=$(jq -r --arg c "$crate" '.packages[] | select(.name == $c) | .version' <<<"$metadata")
+            if [ "$version" != "$TAG_VERSION" ]; then
+              echo "::error::Tag $RELEASE_TAG expects $TAG_VERSION, but $crate has $version"
+              exit 1
+            fi
+          done
+
+      - name: Rustfmt
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: |
+          for crate in $CRATES; do
+            cargo test --release --locked -p "$crate" --lib
+          done
+
+      - name: Package dry run
+        run: cargo publish --dry-run --locked --workspace --exclude submilli-tsc-conformance --exclude ts_ast_codegen --exclude ts_diagnostics_codegen
+
+  publish:
+    name: Publish to crates.io
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: publish-submilli-tsc
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.98.1
+
+      - name: Find the crates this version still needs
+        id: needed
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          agent='submilli-tsc-ci (https://github.com/submilli/submilli-tsc)'
+          head=$(git rev-parse HEAD)
+          needed=''
+          for crate in $CRATES; do
+            body=$(mktemp)
+            status=$(curl -s -o "$body" -w '%{http_code}' -A "$agent" \
+              "https://crates.io/api/v1/crates/$crate/$VERSION")
+            echo "$crate $VERSION: crates.io answered $status"
+            case "$status" in
+              200)
+                if [ "$(jq -r '.version.yanked' "$body")" != "false" ]; then
+                  echo "::error::$crate $VERSION is yanked; bump the version"
+                  exit 1
+                fi
+                source=$(curl -sfL -A "$agent" \
+                  "https://static.crates.io/crates/$crate/$crate-$VERSION.crate" \
+                  | tar -xzO "$crate-$VERSION/.cargo_vcs_info.json" \
+                  | jq -r '.git.sha1 // empty') || true
+                if [ "$source" != "$head" ]; then
+                  echo "::error::$crate $VERSION was published from ${source:-an unknown commit}, not $head; bump the version"
+                  exit 1
+                fi
+                ;;
+              404) needed="$needed $crate" ;;
+              *)
+                echo "::error::crates.io answered $status for $crate $VERSION"
+                exit 1
+                ;;
+            esac
+          done
+          echo "crates=${needed# }" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate with crates.io (Trusted Publishing)
+        if: steps.needed.outputs.crates != ''
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish
+        if: steps.needed.outputs.crates != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          NEEDED: ${{ steps.needed.outputs.crates }}
+        run: |
+          for crate in $NEEDED; do
+            cargo publish --locked -p "$crate"
+          done
+
+  release:
+    name: Create GitHub release
+    needs: [verify, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          tag_commit=$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")
+          if [ "$tag_commit" != "$EXPECTED_COMMIT" ]; then
+            echo "::error::Tag $RELEASE_TAG now points to $tag_commit, not verified commit $EXPECTED_COMMIT"
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "GitHub release $RELEASE_TAG already exists; leaving it unchanged"
+            exit 0
+          fi
+          args=("$RELEASE_TAG" --verify-tag --title "submilli-tsc v${VERSION}")
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          notes=$(git for-each-ref --format='%(contents:body)' "refs/tags/$RELEASE_TAG")
+          if [ -n "${notes//[[:space:]]/}" ]; then
+            args+=(--notes "$notes")
+          else
+            args+=(--generate-notes)
+          fi
+          gh release create "${args[@]}"

@@ -15,10 +15,13 @@ resolver = "3"
 exclude = ["crates/submilli-tsc-contract-parity"]
 
 [workspace.package]
-version = "7.0.0-dev"
+version = "0.1.0"
 edition = "2024"
 license = "MIT AND Apache-2.0"
-repository = "https://github.com/microsoft/typescript-go"
+repository = "https://github.com/submilli/submilli-tsc"
+homepage = "https://github.com/submilli/submilli-tsc"
+rust-version = "1.98"
+readme = "README.md"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

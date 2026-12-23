@@ -4,11 +4,17 @@ name = "submilli-tsc-binder"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish = false
+description = "Binder of submilli-tsc, Submilli's TypeScript compiler front end (a Rust port of TypeScript 7)."
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+readme = "../../README.md"
+keywords = ["typescript", "compiler", "type-checker", "submilli"]
+categories = ["compilers", "development-tools"]
 
 [dependencies]
-submilli-tsc-core = { path = "../submilli-tsc-core" }
-submilli-tsc-syntax = { path = "../submilli-tsc-syntax" }
+submilli-tsc-core = { path = "../submilli-tsc-core", version = "=0.1.0" }
+submilli-tsc-syntax = { path = "../submilli-tsc-syntax", version = "=0.1.0" }
 xxhash-rust = { version = "=0.8.15", features = ["xxh3"] }
 
 [dev-dependencies]

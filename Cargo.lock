@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-tsc"
-version = "7.0.0-dev"
+version = "0.1.0"
 dependencies = [
  "indexmap",
  "rustc-hash 2.1.2",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-tsc-binder"
-version = "7.0.0-dev"
+version = "0.1.0"
 dependencies = [
  "submilli-tsc-core",
  "submilli-tsc-syntax",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-tsc-checker"
-version = "7.0.0-dev"
+version = "0.1.0"
 dependencies = [
  "memchr",
  "rustc-hash 2.1.2",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-tsc-conformance"
-version = "7.0.0-dev"
+version = "0.1.0"
 dependencies = [
  "dhat",
  "indexmap",
@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-tsc-core"
-version = "7.0.0-dev"
+version = "0.1.0"
 dependencies = [
  "getrandom",
  "indexmap",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-tsc-program"
-version = "7.0.0-dev"
+version = "0.1.0"
 dependencies = [
  "memchr",
  "rustc-hash 2.1.2",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "submilli-tsc-syntax"
-version = "7.0.0-dev"
+version = "0.1.0"
 dependencies = [
  "indexmap",
  "memchr",
@@ -498,7 +498,7 @@ checksum = "3bf63baf9f5039dadc247375c29eb13706706cfde997d0330d05aa63a77d8820"
 
 [[package]]
 name = "ts_ast_codegen"
-version = "7.0.0-dev"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "ts_diagnostics_codegen"
-version = "7.0.0-dev"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",

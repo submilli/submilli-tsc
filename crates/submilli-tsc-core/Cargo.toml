@@ -3,8 +3,14 @@
 name = "submilli-tsc-core"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
-publish = false
+license = "MIT AND Apache-2.0 AND BSD-3-Clause AND Unicode-3.0"
+description = "Core of submilli-tsc, Submilli's TypeScript compiler front end: the AST data, diagnostics, text, paths and the ported parts of Go's standard library it uses."
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+readme = "../../README.md"
+keywords = ["typescript", "compiler", "type-checker", "submilli"]
+categories = ["compilers", "development-tools"]
 
 [dependencies]
 # failure.rs: the runtime's failure, stage and span types (INT-001), from

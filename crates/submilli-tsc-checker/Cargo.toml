@@ -5,13 +5,19 @@ name = "submilli-tsc-checker"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish = false
+description = "Type checker of submilli-tsc, Submilli's TypeScript compiler front end (a Rust port of TypeScript 7)."
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+readme = "../../README.md"
+keywords = ["typescript", "compiler", "type-checker", "submilli"]
+categories = ["compilers", "development-tools"]
 
 [dependencies]
-submilli-tsc-core = { path = "../submilli-tsc-core" }
-submilli-tsc-syntax = { path = "../submilli-tsc-syntax" }
-submilli-tsc-binder = { path = "../submilli-tsc-binder" }
-submilli-tsc-program = { path = "../submilli-tsc-program" }
+submilli-tsc-core = { path = "../submilli-tsc-core", version = "=0.1.0" }
+submilli-tsc-syntax = { path = "../submilli-tsc-syntax", version = "=0.1.0" }
+submilli-tsc-binder = { path = "../submilli-tsc-binder", version = "=0.1.0" }
+submilli-tsc-program = { path = "../submilli-tsc-program", version = "=0.1.0" }
 rustc-hash = "=2.1.2"
 memchr = "=2.8.2"
 smallvec = "=1.15.2"

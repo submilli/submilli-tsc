@@ -29,7 +29,10 @@ mode; deterministic output; maintainable Rust; speed last.
 
 Work only on `main`: never create a branch or a worktree, and commit
 directly to `main` (the operator's rule; it overrides any default to branch
-first). The fork's `origin` remote is the upstream project: never push.
+first). The fork's `origin` remote is the upstream project: never push to
+it. The public repository is the `github` remote (`submilli/submilli-tsc`):
+only a release pushes there, `main` and its `vX.Y.Z` tag, through the
+`release` skill on the operator's request (D-997). A plan issue never pushes.
 
 ## Required reading
 
@@ -401,8 +404,8 @@ from current output.
   microsoft/typescript-go (the operator, 2026-11-15). A defect of TypeScript
   itself is recorded in this repository only: its `docs/divergences.md` row and
   `docs/issues.md`.
-- Preserve unrelated user changes; never rewrite history; never push; no
-  branches or worktrees, only `main`.
+- Preserve unrelated user changes; never rewrite history; never push (a
+  release alone pushes, D-997); no branches or worktrees, only `main`.
 
 ## Definition of done
 

@@ -1,16 +1,35 @@
 # Submilli's TypeScript compiler front end
 
-This repository is a fork of [ts-rust](https://github.com/pingdotgg/ts-rust), a complete Rust port
-of the native TypeScript 7 compiler (Go, `microsoft/TypeScript` under `tsc/`). We are turning it
-into the compiler front end of Submilli: a type checker with no JavaScript emit, memory safe and
-free of panics on untrusted input, written as idiomatic Rust, enforcing Submilli's stricter
-language, and producing the runtime's `TypedAst`, `PackageDeclaration` and diagnostics that LLMs
-can act on. The compiler runs in the host process; only the compiled program runs in Wasm.
+This is Submilli's compiler front end: TypeScript 7's type checker as safe Rust, with no
+JavaScript emit. It checks a program as TypeScript at the pin does, adds Submilli's own rules in
+`submilli` mode, and hands the program to the Submilli runtime as its `TypedAst` and
+`PackageDeclaration`s, with diagnostics an LLM can act on in one turn. The compiler runs in the
+host process; only the compiled program runs in Wasm. It is memory safe (`unsafe_code` is
+forbidden) and built to return an error, never panic, on untrusted input.
 
-The work is planned issue by issue in [docs/plan.md](docs/plan.md). Today the code is still the
-fork point's port, with the upstream project's process and infrastructure removed: the language
-service, emit, command line, Effect diagnostics and the other subsystems a checker does not need
-are deleted by the plan's DEL issues.
+It started as a fork of [ts-rust](https://github.com/pingdotgg/ts-rust), a complete Rust port of
+the native TypeScript 7 compiler (Go, `microsoft/TypeScript` under `tsc/`). The work since is
+planned issue by issue in [docs/plan.md](docs/plan.md): the subsystems a checker does not need
+(the language service, emit, the command line's build modes) are deleted, the port's Go idioms
+are turned into Rust, and the lowering to the runtime's contract and the Submilli rules are added.
+
+**Status: pre-1.0.** The API follows the runtime's contract crate,
+[`submilli-front-end`](https://crates.io/crates/submilli-front-end), and changes with it.
+
+## Using it
+
+`submilli_tsc::TscFrontEnd` implements the runtime's `submilli_front_end::FrontEnd` trait. The
+runtime ([`submilli-engine`](https://crates.io/crates/submilli-engine)) takes a `FrontEnd` and
+calls it to parse and check scripts and packages:
+
+```toml
+[dependencies]
+submilli-tsc = "0.1"
+submilli-front-end = "0.7"
+```
+
+The crates: `submilli-tsc` (the facade, the API and the command line), and below it
+`submilli-tsc-checker`, `-program`, `-binder`, `-syntax` and `-core`.
 
 ## Two modes
 

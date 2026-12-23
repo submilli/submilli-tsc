@@ -3,13 +3,22 @@ name = "submilli-tsc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Submilli's TypeScript compiler front end: TypeScript 7's type checker in safe Rust, producing the Submilli runtime's TypedAst, PackageDeclarations and diagnostics."
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+readme = "../../README.md"
+keywords = ["typescript", "compiler", "type-checker", "submilli"]
+categories = ["compilers", "development-tools"]
+# The integration tests read the repository's docs and fixtures.
+exclude = ["tests/"]
 
 [dependencies]
-submilli-tsc-core = { path = "../submilli-tsc-core" }
-submilli-tsc-syntax = { path = "../submilli-tsc-syntax" }
-submilli-tsc-binder = { path = "../submilli-tsc-binder" }
-submilli-tsc-program = { path = "../submilli-tsc-program" }
-submilli-tsc-checker = { path = "../submilli-tsc-checker" }
+submilli-tsc-core = { path = "../submilli-tsc-core", version = "=0.1.0" }
+submilli-tsc-syntax = { path = "../submilli-tsc-syntax", version = "=0.1.0" }
+submilli-tsc-binder = { path = "../submilli-tsc-binder", version = "=0.1.0" }
+submilli-tsc-program = { path = "../submilli-tsc-program", version = "=0.1.0" }
+submilli-tsc-checker = { path = "../submilli-tsc-checker", version = "=0.1.0" }
 # The runtime contract: upstream's released crate, `CONTRACT_FRONT_END` of
 # scripts/fetch-references.sh (D-994; the `contract` stage checks it).
 submilli-front-end = "0.7"
