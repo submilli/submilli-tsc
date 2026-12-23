@@ -12,8 +12,9 @@ name: Release
 #
 # A crate's first version cannot be published through Trusted Publishing
 # (crates.io requires the crate to exist): 0.1.0 was published by hand, and
-# this workflow skips every crate already published from the tagged commit,
-# so a rerun of a partly published release finishes it.
+# this workflow skips every crate already published from the tagged commit
+# (or from an earlier commit with the same package), so a rerun of a partly
+# published release finishes it.
 
 on:
   push:
@@ -97,6 +98,16 @@ jobs:
             fi
           done
 
+      # The unit tests read TypeScript's lib files from the pinned checkout
+      # (crates/submilli-tsc-core/src/frontend/bundled/pinned.rs), as ci.yml.
+      - name: Cache the reference checkout
+        uses: actions/cache@v4
+        with:
+          path: ~/git/refs/typescript
+          key: refs-typescript-${{ hashFiles('scripts/fetch-references.sh') }}
+      - name: Fetch the reference checkout
+        run: scripts/fetch-references.sh
+
       - name: Rustfmt
         run: cargo fmt --all --check
 
@@ -127,6 +138,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.verify.outputs.commit }}
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@1.98.1
@@ -154,9 +166,19 @@ jobs:
                   "https://static.crates.io/crates/$crate/$crate-$VERSION.crate" \
                   | tar -xzO "$crate-$VERSION/.cargo_vcs_info.json" \
                   | jq -r '.git.sha1 // empty') || true
+                # Published from this commit, or from an earlier commit on
+                # its history whose package is the same: the crate's
+                # directory and the root files it takes (the workspace
+                # manifest, the lock, the license texts, the readme).
                 if [ "$source" != "$head" ]; then
-                  echo "::error::$crate $VERSION was published from ${source:-an unknown commit}, not $head; bump the version"
-                  exit 1
+                  if [ -z "$source" ] \
+                    || ! git merge-base --is-ancestor "$source" "$head" 2>/dev/null \
+                    || ! git diff --quiet "$source" "$head" -- "crates/$crate" \
+                         Cargo.toml Cargo.lock LICENSE NOTICE.md README.md licenses; then
+                    echo "::error::$crate $VERSION was published from ${source:-an unknown commit}, whose package differs from $head's; bump the version"
+                    exit 1
+                  fi
+                  echo "$crate $VERSION was published from $source, the same package"
                 fi
                 ;;
               404) needed="$needed $crate" ;;
