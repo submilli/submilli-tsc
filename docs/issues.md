@@ -12806,6 +12806,7 @@ said:
 
 ## I-697 — A closure's read of a parameter with a default is typed without `undefined` whatever the parameter holds
 
+- Decided (D-995): approved as O-194 (row `closure-parameter-default`); PRF-030 builds it.
 - Program and results: row `closure-parameter-default` of
   `docs/divergences.md` (`Proposed`, INT-141's review): `p ?? 7` in a
   closure after `p = undefined` gives `undefined` at `number` where
@@ -15943,6 +15944,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-844 — A jump out of a `try` block does not see its `finally`'s assignments
 
+- Closed (D-995): the operator kept TypeScript's flow (O-198, row `finally-jump-narrowing` dropped).
 - Program (PRF-026 review round 1, behavior): `function f(c1: boolean):
   string { let z: string | number = 2; L: { try { if (c1) { break L; } }
   finally { z = "a"; } z = 2; } const q: number = z; return typeof z; }`.
@@ -16028,6 +16030,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-847 — A loop inside a `finally` is typed from the `try`'s normal completion only
 
+- Closed (D-995): the operator kept TypeScript's flow (O-199, row `finally-loop-narrowing` dropped).
 - Program (PRF-026 review round 2, behavior):
   `function f(c: boolean): string { let y: number | boolean = true; let
   acc = ""; let i = 0; while (i < 2) { i = i + 1; try { if (c) { throw
@@ -16080,6 +16083,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-849 — An equality with a `NaN` enum member narrows it away
 
+- Closed (D-995): the operator kept TypeScript's behavior (O-200, row `nan-literal-equality` dropped).
 - Programs and results: row `nan-literal-equality` of
   `docs/divergences.md` (`Proposed`, PRF-027): `if (e === E.A) { return
   null; } return e;` gives `NaN` at `E.B`, and a `switch` over the
@@ -16091,6 +16095,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-850 — A brand's phantom member read through a type parameter has the member's type
 
+- Closed (D-995): the operator kept TypeScript's behavior (O-201, row `generic-brand-member` dropped).
 - Programs and results: row `generic-brand-member` of
   `docs/divergences.md` (`Proposed`, PRF-027): `get(id, "__brand")` of a
   `get<T, K extends keyof T>(o: T, k: K): T[K]`, and `x.__brand` of an `x:
@@ -16162,6 +16167,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-856 — A getter read through a type that declares a property keeps its narrowing
 
+- Closed (D-995): the operator kept TypeScript's behavior (O-197, row `getter-behind-property-view` dropped).
 - Program (found by PRF-028, 2026-12-23): `interface P { p: string | null }
   class C { n = 0; get p(): string | null { this.n = this.n + 1; return
   this.n === 1 ? "a" : null; } } function f(x: P): number { if (x.p !==
@@ -16211,6 +16217,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-859 — A write of a member a class lacks through a narrowed value that is no literal `this`
 
+- Decided (D-995): approved as O-195 (row `narrowed-view-member-write`); PRF-030 builds it.
 - Program: `class C {} class D extends C { z = 4; } function f(c: C): void {
   if ("z" in c) { c.z = "s"; } }`, `f(new D())`; the same through `const me =
   this`.
@@ -16333,6 +16340,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-867 — An enum's member with no initializer is a key of its own name
 
+- Closed (D-995): the operator kept TypeScript's naming (O-202, row `enum-member-key-name` dropped).
 - Program and results: row `enum-member-key-name` of `docs/divergences.md`,
   `Proposed`: `t[E.A] = 1` narrows `t.A`, though it writes `t[0]`.
 - TypeScript's own unsoundness, kept in both modes until the operator
