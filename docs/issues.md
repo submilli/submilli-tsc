@@ -16494,3 +16494,39 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   assignable to their intersection; an answer for a union's members together;
   a type kept for a constant key's name.
 - Owner: HRD-002.
+
+## I-885 — `JSON.stringify(v) ?? ""` throws where `v` is `undefined`
+
+- Program (upstream's fixture `json/stringify_undefined_recovery.ts`, found by
+  INT-156's behavior review, 2026-12-24): `function format(value: string |
+  undefined): string { return (JSON.stringify(value) ?? "").slice(0, 400); }`,
+  called with `undefined`.
+- TypeScript: accepts it; JavaScript gives `""`, and upstream's front end the
+  same on the same back end. Ours: the run throws `MissingValueError:
+  JSON.stringify: undefined has no JSON text; ... use JSON.stringify(value) ??
+  …`, the repair the program already has.
+- Row `json-stringify-result` (O-126, D-198) covers the throw of the call as a
+  `string`, decided before the back end had the form that reads a missing text
+  as absent (SUB-2190); under `??` (and `?.`) that form gives JavaScript's
+  result.
+- Fix: lower the call as upstream's front end does where its result may be
+  missing and the use handles it, as for the reads of INT-140.
+- Owner: INT-157.
+
+## I-886 — Rows O-127 and O-136 follow a rule upstream no longer has
+
+- Programs (upstream's fixtures, INT-156's behavior review, 2026-12-24):
+  - `narrowing/call_rereads_field_path.ts` and `narrowing/global_field_paths.ts`:
+    a property path tested, then a call that may write it, then a read at the
+    narrowed type (row `path-narrowing-across-calls`, O-136).
+  - `narrowing/global_write_before_call.ts`: a global that another function
+    assigns, read at its narrowed type with no writing call between the test
+    and the read: `if (typeof globalValue === "string") { const length =
+    globalValue.length; setGlobal(); ... }`. Row `narrowing-across-calls`
+    (O-127) gives such a variable no narrowing at all there, a wider refusal.
+- TypeScript: accepts these reads. Ours: TS2531, TS18047 and TS2339 at them,
+  by the two rows, decided "As upstream". Upstream's front end at the pin
+  accepts them, and tests the value again at a read a call may have changed.
+- Fix: for the operator, whether the rows follow upstream (keep TypeScript's
+  narrowing, with a check at the run).
+- Owner: INT-157, which brings it to the operator.

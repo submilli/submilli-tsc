@@ -33,10 +33,12 @@
     clippy::cast_precision_loss
 )]
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
-use submilli_front_end::{Diagnostic, FileId, ScriptRequest};
+use submilli_front_end::source::SourceError;
+use submilli_front_end::{Diagnostic, FileId, PackageRequest, ScriptRequest};
 use submilli_tsc_core::options::Profile;
 
 use crate::front_end::{Library, SCRIPT_PATH, SourceModule, program_options_with};
@@ -193,6 +195,84 @@ fn check_submilli_here(
         &importable,
         request.transitive,
         None,
+        crate::features::Features::BUILT,
+    )?;
+    Ok(Some(diagnostics))
+}
+
+/// The syntax errors of `source`, structured (`diagnostic`): the pin's
+/// parser's, with their codes, which [`crate::TscFrontEnd`]'s parse reports
+/// projected. The harness of upstream's suites names them (INT-156).
+///
+/// # Errors
+///
+/// The parse's failure.
+pub fn syntax_errors(
+    source: &str,
+    file: FileId,
+) -> Result<Vec<crate::diagnostic::Diagnostic>, CompileError> {
+    crate::compile_thread::run("submilli-tsc-oracle", || {
+        crate::front_end::read_parsed(source, file, |_, _, _| Ok(()))
+            .map(|((), diagnostics)| diagnostics)
+    })
+    .unwrap_or_else(|failure| Err(failure.into()))
+}
+
+/// [`check_submilli`] of the package `request`, each module's text as its
+/// author wrote it: the overrides of a `config` module are not substituted.
+/// `None` for a package with a syntax error or of no root module, whose
+/// check stops there.
+///
+/// # Errors
+///
+/// The program's failure: an internal failure or a limit.
+pub fn check_submilli_package(
+    request: &PackageRequest<'_>,
+) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
+    crate::compile_thread::run("submilli-tsc-oracle", || {
+        check_submilli_package_here(request)
+    })
+    .unwrap_or_else(|failure| Err(failure.into()))
+}
+
+fn check_submilli_package_here(
+    request: &PackageRequest<'_>,
+) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
+    if !request
+        .modules
+        .iter()
+        .any(|module| module.path == request.root_module)
+    {
+        return Ok(None);
+    }
+    let mut trees = Vec::with_capacity(request.modules.len());
+    for module in request.modules {
+        let source = request.sources.get(module.file).ok_or_else(|| {
+            SourceError::UnknownFile { file: module.file }
+                .into_compiler_failure(CompilerStage::Parse)
+        })?;
+        let (tree, syntax) = SyntaxTree::parse(source.text(), module.file)?;
+        if crate::front_end::has_errors(&syntax) {
+            return Ok(None);
+        }
+        trees.push((module, tree));
+    }
+    let (importable, transitive) = crate::compile::package_declarations(request);
+    crate::typechecker::infer::check_declaration_types(
+        importable.values().chain(transitive.values()),
+    )?;
+    let modules = trees
+        .iter()
+        .map(|(module, tree)| (module.path.clone(), module.file, tree))
+        .collect();
+    let (_, _, diagnostics) = crate::typechecker::infer::infer_modules_structured(
+        request.name,
+        request.root_module,
+        modules,
+        (request.sources, &BTreeMap::new()),
+        &importable,
+        &transitive,
+        request.surface,
         crate::features::Features::BUILT,
     )?;
     Ok(Some(diagnostics))

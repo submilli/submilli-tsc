@@ -1,0 +1,95 @@
+# The counts of upstream's suites through this compiler (INT-156): the cases
+# of each suite by outcome, and the lines of ledger.tsv by reason (a line of
+# two reasons counts at both). Written by the update, as ledger.tsv.
+fixtures	cases	3153
+fixtures	pass	2564
+fixtures	refused	75
+fixtures	rejected	207
+fixtures	accepted	105
+fixtures	differs	182
+fixtures	fails	20
+snapshots	cases	45
+snapshots	pass	39
+snapshots	accepted	2
+snapshots	differs	4
+test262	cases	714
+test262	pass	704
+test262	rejected	8
+test262	differs	1
+test262	fails	1
+typescript	cases	995
+typescript	pass	820
+typescript	diverges	175
+reason	dropped annotations-required	3
+reason	dropped finally-jump-narrowing	1
+reason	dropped generic-defaults	1
+reason	dropped namespace-function-value	1
+reason	dropped nested-destructuring	1
+reason	dropped nested-function-tdz	7
+reason	dropped plus-no-coercion	1
+reason	dropped spread-host-backed	1
+reason	dropped string-escapes	1
+reason	dropped unknown-condition	2
+reason	owner EXT-001	30
+reason	owner INT-047	1
+reason	owner INT-098	34
+reason	owner INT-101	1
+reason	owner INT-116	2
+reason	owner INT-127	2
+reason	owner INT-138	5
+reason	owner INT-157	299
+reason	owner PRF-006	63
+reason	owner PRF-008	23
+reason	owner PRF-009	1
+reason	owner PRF-031	3
+reason	owner PRF-032	38
+reason	row accessor-half-redefinition	4
+reason	row and-falsy-operand	2
+reason	row any-ban	6
+reason	row array-from-array-like	4
+reason	row array-invariance	25
+reason	row builtin-namespace-write	1
+reason	row cast-call-missing-argument	1
+reason	row cast-erased	1
+reason	row cast-targets	4
+reason	row class-forms	1
+reason	row empty-object-type	8
+reason	row eq-null	2
+reason	row function-expando	13
+reason	row generic-function-expressions	1
+reason	row generic-limits	7
+reason	row generic-value-conversions	3
+reason	row host-generics	4
+reason	row import-cycles	1
+reason	row index-variance	11
+reason	row json-stringify-result	14
+reason	row method-parameter-variance	1
+reason	row method-slot-write	10
+reason	row missing-return	17
+reason	row no-evolving-any	18
+reason	row no-function-type	3
+reason	row nominal-classes	1
+reason	row nominal-enums	3
+reason	row nominal-method-interfaces	1
+reason	row optional-member-width	32
+reason	row product-intrinsics	2
+reason	row readonly-member-view	35
+reason	row regex-features	6
+reason	row relational-same-type	1
+reason	row rest-and-overrides	3
+reason	row setter-only-read	7
+reason	row setter-over-getter	1
+reason	row spread-built-in	3
+reason	row stable-predicate-reference	10
+reason	row static-field-init	1
+reason	row suppression-directives	4
+reason	row throw-error-only	1
+reason	row to-string-shape	7
+reason	row tuple-mutators	2
+reason	row union-member-write	2
+reason	row unreachable-code	17
+reason	row update-write-soundness	4
+reason	row user-predicates	10
+reason	row void-position	7
+reason	row writable-member-invariance	53
+reason	typescript	199

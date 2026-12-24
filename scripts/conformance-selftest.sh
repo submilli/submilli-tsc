@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The selftest of the gate's reporting of both modes (PRF-000, D-852):
 # scripts/conformance.sh's `submilli` step and `check`, and scripts/check.sh's
-# `typed` and `interventions` stages, each run with stubs of `cargo` and
+# `typed`, `upstream` and `interventions` stages, each run with stubs of `cargo` and
 # `python3` first on the PATH, so that a failing step is shown to fail the
 # stage, the caller's environment is shown not to pick cases, and the
 # `interventions` stage is shown to run the hook table's selftest and check.
@@ -18,7 +18,8 @@ mkdir -p "$tmp/bin" "$tmp/out"
 # result and exits $STUB_PIN; the `submilli_mode` test prints its summary on
 # the line libtest starts (as under RUST_TEST_THREADS=1), logs whether a case
 # filter reached it, and exits $STUB_SUBMILLI; the `typed_ast` test exits
-# $STUB_TYPED; anything else exits 0.
+# $STUB_TYPED; the `upstream` test logs what reached it of the variables that
+# change its run and exits $STUB_UPSTREAM; anything else exits 0.
 cat >"$tmp/bin/cargo" <<'STUB'
 #!/usr/bin/env bash
 case " $* " in
@@ -38,6 +39,9 @@ case " $* " in
     fi
     exit "${STUB_SUBMILLI:-0}" ;;
   *" --test typed_ast "*) exit "${STUB_TYPED:-0}" ;;
+  *" test "*" --test upstream "*)
+    echo "upstream: ${UPSTREAM_FILTER-}${UPSTREAM_UPDATE-}${UPSTREAM_REPORT-}all"
+    exit "${STUB_UPSTREAM:-0}" ;;
 esac
 exit 0
 STUB
@@ -110,6 +114,10 @@ expect "typed of a failing runner unit test" fail "== typed: FAILED" \
 expect "typed runs the runner's unit tests without its corpus run" pass \
   "arguments: test --release --locked -p submilli-tsc-conformance --test submilli_mode -- --skip submilli_mode --exact" \
   scripts/check.sh --only typed
+expect "upstream of a failing case" fail "== upstream: FAILED" \
+  env STUB_UPSTREAM=1 scripts/check.sh --only upstream
+expect "upstream runs every case and writes nothing" pass "upstream: all" \
+  env UPSTREAM_FILTER=x UPSTREAM_UPDATE=1 UPSTREAM_REPORT=y scripts/check.sh --only upstream
 # The `interventions` stage runs the hook table's selftest and check.
 : >"$STUB_PYTHON_LOG"
 PATH="$tmp/bin:$PATH" scripts/check.sh --only interventions >/dev/null 2>&1

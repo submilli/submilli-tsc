@@ -327,7 +327,8 @@ pub fn infer_package_checked<'a>(
 /// `infer_package_checked` on the calling thread, of the modules' texts
 /// `sources`, each made of the caller's by its file's `edits` (a `config`
 /// module's substitution, `package_config`; none for any other), for the
-/// build `surface`, with the gate of `features` lifted.
+/// build `surface`, with the gate of `features` lifted. A package of no
+/// root module is checked no further.
 pub(crate) fn infer_modules(
     package_name: &str,
     root_module: &ModulePath,
@@ -343,21 +344,10 @@ pub(crate) fn infer_modules(
             .values()
             .chain(transitive_packages.values()),
     )?;
-    // Upstream keys the modules by path, a later module replacing an earlier
-    // one of the same path; this compiler checks them in the caller's order.
-    let mut last: BTreeMap<&ModulePath, usize> = BTreeMap::new();
-    for (index, (path, _, _)) in modules.iter().enumerate() {
-        last.insert(path, index);
-    }
-    let ordered: Vec<(&ModulePath, FileId, &SyntaxTree)> = modules
-        .iter()
-        .enumerate()
-        .filter(|(index, (path, _, _))| last.get(path) == Some(index))
-        .map(|(_, (path, file, ast))| (path, *file, *ast))
-        .collect();
-    if !last.contains_key(root_module) {
-        let names: Vec<String> = last
-            .keys()
+    if !modules.iter().any(|(path, _, _)| path == root_module) {
+        let paths: BTreeSet<&ModulePath> = modules.iter().map(|(path, _, _)| path).collect();
+        let names: Vec<String> = paths
+            .iter()
             .map(|path| format!("`{}`", path.as_str()))
             .collect();
         let help = if names.is_empty() {
@@ -372,6 +362,55 @@ pub(crate) fn infer_modules(
             help,
         ));
     }
+    let (typed_ast, declaration, diagnostics) = infer_modules_structured(
+        package_name,
+        root_module,
+        modules,
+        (sources, edits),
+        external_packages,
+        transitive_packages,
+        surface,
+        features,
+    )?;
+    Ok((
+        typed_ast,
+        declaration,
+        crate::diagnostic::project_all(&diagnostics),
+    ))
+}
+
+/// [`infer_modules`] of a package that has its root module, with its
+/// diagnostics structured (`diagnostic`), before their projection. The
+/// caller checked the declarations' types ([`check_declaration_types`]).
+pub(crate) fn infer_modules_structured(
+    package_name: &str,
+    root_module: &ModulePath,
+    modules: Vec<(ModulePath, FileId, &SyntaxTree)>,
+    (sources, edits): (&Sources, &BTreeMap<FileId, Vec<Edit>>),
+    external_packages: &BTreeMap<String, PackageDeclaration>,
+    transitive_packages: &BTreeMap<String, PackageDeclaration>,
+    surface: PackageSurface,
+    features: Features,
+) -> Result<
+    (
+        TypedAst,
+        PackageDeclaration,
+        Vec<crate::diagnostic::Diagnostic>,
+    ),
+    CompileError,
+> {
+    // Upstream keys the modules by path, a later module replacing an earlier
+    // one of the same path; this compiler checks them in the caller's order.
+    let mut last: BTreeMap<&ModulePath, usize> = BTreeMap::new();
+    for (index, (path, _, _)) in modules.iter().enumerate() {
+        last.insert(path, index);
+    }
+    let ordered: Vec<(&ModulePath, FileId, &SyntaxTree)> = modules
+        .iter()
+        .enumerate()
+        .filter(|(index, (path, _, _))| last.get(path) == Some(index))
+        .map(|(_, (path, file, ast))| (path, *file, *ast))
+        .collect();
     for (_, file, ast) in &ordered {
         if let Some(source) = sources.get(*file) {
             ast.validate_source(source.text(), *file)
@@ -412,7 +451,7 @@ pub(crate) fn infer_modules(
     Ok((
         typed_ast,
         declaration.unwrap_or_else(|| PackageDeclaration::with_package(package_name)),
-        crate::diagnostic::project_all(&diagnostics),
+        diagnostics,
     ))
 }
 

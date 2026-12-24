@@ -63,7 +63,7 @@ checkout is read-only test data:
 
 ```sh
 scripts/fetch-references.sh          # ~/git/refs/typescript and the submilli-public contract pin
-scripts/check.sh                     # plan, selftest, refs, contract, fmt, codegen, clippy, tests, baselines, soak, ratchet, crashes, parity
+scripts/check.sh                     # plan, selftest, refs, contract, fmt, codegen, clippy, tests, baselines, soak, ratchet, crashes, parity, upstream
 scripts/check.sh --conformance       # plus the corpus floor in pin mode
 ```
 

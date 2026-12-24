@@ -357,22 +357,7 @@ fn check_package_here(
             .copied(),
     )
     .map_err(|failure| CompileError::from(failure).with_prior_diagnostics(&diagnostics))?;
-    let mut importable: BTreeMap<String, PackageDeclaration> = BTreeMap::new();
-    for declaration in request
-        .stdlib
-        .iter()
-        .chain(request.prelude)
-        .chain(request.host)
-        .chain(request.dependencies)
-    {
-        importable.insert(declaration.package_name.clone(), (*declaration).clone());
-    }
-    let transitive: BTreeMap<String, PackageDeclaration> = request
-        .transitive
-        .iter()
-        .filter(|declaration| !importable.contains_key(&declaration.package_name))
-        .map(|declaration| (declaration.package_name.clone(), (*declaration).clone()))
-        .collect();
+    let (importable, transitive) = package_declarations(request);
     let modules = trees
         .iter()
         .map(|(PackageModule { path, file }, tree)| ((*path).clone(), *file, tree))
@@ -408,6 +393,35 @@ fn check_package_here(
         declaration,
         diagnostics,
     })
+}
+
+/// The declarations a package is checked against, by package name: those
+/// its modules may import (the standard library's, the prelude's, the
+/// host's and the dependencies', a later one of a name winning), and the
+/// rest of the dependencies' closure.
+pub(crate) fn package_declarations(
+    request: &PackageRequest<'_>,
+) -> (
+    BTreeMap<String, PackageDeclaration>,
+    BTreeMap<String, PackageDeclaration>,
+) {
+    let mut importable: BTreeMap<String, PackageDeclaration> = BTreeMap::new();
+    for declaration in request
+        .stdlib
+        .iter()
+        .chain(request.prelude)
+        .chain(request.host)
+        .chain(request.dependencies)
+    {
+        importable.insert(declaration.package_name.clone(), (*declaration).clone());
+    }
+    let transitive: BTreeMap<String, PackageDeclaration> = request
+        .transitive
+        .iter()
+        .filter(|declaration| !importable.contains_key(&declaration.package_name))
+        .map(|declaration| (declaration.package_name.clone(), (*declaration).clone()))
+        .collect();
+    (importable, transitive)
 }
 
 /// `sources` with the text of each file of `texts` replaced, under the

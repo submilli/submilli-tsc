@@ -154,7 +154,7 @@ pub(crate) fn substituted(
     // otherwise, leaves the reader's: never an error of no diagnostic.)
     let ((read, scanner_error), syntax) = crate::front_end::read_parsed(source, file, parameters)?;
     if !syntax.is_empty() && (scanner_error || read.is_ok()) {
-        return Err(syntax.into());
+        return Err(crate::diagnostic::project_all(&syntax).into());
     }
     let parameters = read.map_err(IntoError::into_error)?;
     let values = resolve(&parameters, inputs, file)?;

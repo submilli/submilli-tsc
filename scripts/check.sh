@@ -57,6 +57,12 @@ Stages, in order:
                through this compiler's FrontEnd, the run tests, the facade
                beside the engine, the detectors of the run-time causes and
                the differential fuzz, which need node on the PATH; D-238)
+  upstream     upstream's own test suites at the contract pin through this
+               compiler, by upstream's own runners: its fixtures, diagnostic
+               snapshots, test262 and TypeScript suites; every case gives
+               upstream's outcome or has its line in
+               conformance/upstream/ledger.tsv (the parity crate's `upstream`
+               test; INT-156, D-1005)
   conformance  only with --conformance: the corpus floor in pin mode
                (scripts/conformance.sh; conformance/baseline.tsv.gz, exclusions.tsv),
                and the corpus in submilli mode, classified, with the inclusion
@@ -220,6 +226,19 @@ stage_parity() {
   )
 }
 
+# Upstream's suites (INT-156): `upstream` is `test = false`, so the `parity`
+# stage skips it. The stage runs every case and writes nothing, whatever the
+# caller's environment asks of the test. The engine writes a line of its audit
+# log for each host call of a case, some 1,700, which are left out.
+stage_upstream() {
+  (
+    unset UPSTREAM_FILTER UPSTREAM_UPDATE UPSTREAM_REPORT
+    cd crates/submilli-tsc-contract-parity &&
+      cargo clippy --release --locked --test upstream -- -D warnings &&
+      cargo test --release --locked --test upstream 2>&1 | grep -v '^\[security\] '
+  )
+}
+
 # The soak test has its own stage and target: it measures its whole process.
 stage_soak() { cargo test --release --locked -p submilli-tsc-conformance --test soak; }
 
@@ -243,6 +262,7 @@ gate soak stage_soak
 gate ratchet stage_ratchet
 gate crashes stage_crashes
 gate parity stage_parity
+gate upstream stage_upstream
 gate conformance stage_conformance
 
 if ((${#failures[@]})); then

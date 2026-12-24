@@ -106,8 +106,8 @@ pub(crate) fn parse_edited(
 /// Parses `source` alone as the file `file` and reads its tree with
 /// `read` (the program's syntax trees, the file's node and its sources,
 /// which locate a node in the caller's text): what `read` gives, with the
-/// parse's syntactic diagnostics (`read` reads a tree with errors too; the
-/// caller orders the two).
+/// parse's syntactic diagnostics, structured (`read` reads a tree with
+/// errors too; the caller orders the two).
 ///
 /// # Errors
 ///
@@ -116,7 +116,7 @@ pub(crate) fn read_parsed<T>(
     source: &str,
     file: FileId,
     read: impl FnOnce(&Ast, Node, &Files<'_>) -> Result<T, CompilerFailure>,
-) -> Result<(T, Vec<Diagnostic>), CompileError> {
+) -> Result<(T, Vec<crate::diagnostic::Diagnostic>), CompileError> {
     let module = SourceModule {
         path: SCRIPT_PATH,
         file,
@@ -130,8 +130,7 @@ pub(crate) fn read_parsed<T>(
         let files = Files::of(program, &modules, CompilerStage::Parse)?;
         let root = files.only()?;
         let diagnostics = files.project_all(&program::get_syntactic_diagnostics(program, root))?;
-        read(program.ast(), root, &files)
-            .map(|read| (read, crate::diagnostic::project_all(&diagnostics)))
+        read(program.ast(), root, &files).map(|read| (read, diagnostics))
     })
     .map_err(|failure| located(failure, &modules))?;
     read.map_err(CompileError::from)

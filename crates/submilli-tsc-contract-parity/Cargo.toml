@@ -18,6 +18,13 @@ publish = false
 [profile.dev]
 debug = "line-tables-only"
 
+# Upstream's own suites through this compiler (INT-156), which
+# `scripts/check.sh` runs in a stage of its own (`upstream`).
+[[test]]
+name = "upstream"
+path = "tests/upstream/main.rs"
+test = false
+
 [dependencies]
 # Upstream's releases at the contract pin (D-081, D-994): `CONTRACT_ENGINE`
 # and `CONTRACT_FRONT_END` of scripts/fetch-references.sh (the `contract`
