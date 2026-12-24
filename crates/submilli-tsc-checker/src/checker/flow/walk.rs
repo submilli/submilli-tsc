@@ -1275,17 +1275,18 @@ impl<'a> Checker<'a> {
         };
         // If we have previously computed the control flow type for the reference at
         // this flow loop junction, return the cached type.
-        if let Some(&cached) = self.flow_loop_cache.get(&key) {
-            if cached.is_some() {
-                // SUBMILLI INTERVENTION (O-136): the cached type's ends are
-                // met (`meet_loop_ends`); Go:
-                // checker/flow.go:getTypeAtFlowLoopLabel
-                self.meet_loop_ends(f, key);
-                return FlowType {
-                    t: cached,
-                    incomplete: false,
-                };
-            }
+        // SUBMILLI INTERVENTION (O-130): in a walk for a note, the type the
+        // pin cached (`cached_loop_type`, row `loop-incomplete-narrowing`);
+        // Go: checker/flow.go:getTypeAtFlowLoopLabel
+        if let Some(cached) = self.cached_loop_type(f, key) {
+            // SUBMILLI INTERVENTION (O-136): the cached type's ends are
+            // met (`meet_loop_ends`); Go:
+            // checker/flow.go:getTypeAtFlowLoopLabel
+            self.meet_loop_ends(f, key);
+            return FlowType {
+                t: cached,
+                incomplete: false,
+            };
         }
         // If this flow loop junction and reference are already being processed, return
         // the union of the types computed for each branch so far, marked as incomplete.

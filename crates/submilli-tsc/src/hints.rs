@@ -428,7 +428,11 @@ pub(crate) fn attach(
                 _ => Vec::new(),
             };
             if let Some(&node) = nodes.get(&index).or_else(|| enclosing.get(&index)) {
-                helps.extend(hinter.refused_narrowings(&refused, node, &mut related)?);
+                helps.extend(hinter.refused_narrowings(
+                    &refused,
+                    (node, diagnostic.code),
+                    &mut related,
+                )?);
             }
             if let Some(target) = projected.get(index)
                 && names_rendered(target, &helps)

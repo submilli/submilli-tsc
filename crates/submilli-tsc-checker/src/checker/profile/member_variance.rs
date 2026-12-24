@@ -392,15 +392,30 @@ impl Checker<'_> {
 
     /// Whether a value of `source` is held only where the relation holds
     /// it (D-933): an object literal's fresh type, an array literal's (a
-    /// call's packed rest arguments are one), outside an aliased run.
+    /// call's packed rest arguments are one), outside an aliased run; and
+    /// the type of an object literal written in the site's value that the
+    /// pin no longer marks fresh, as it relates the regular type of a
+    /// literal, and of each literal in it, to a union's members (I-855).
     pub(super) fn is_held_here(&mut self, source: TypeId) -> bool {
         !self.strict_check.aliased
-            && (self.strict_check.held_source == Some(source)
+            && (self.is_of_held_source(source)
                 || self
                     .ty(source)
                     .object_flags
                     .intersects(ObjectFlags::FRESH_LITERAL | ObjectFlags::ARRAY_LITERAL)
-                    && !self.is_below_assignment(source))
+                    && !self.is_below_assignment(source)
+                || self.is_literal_value_type(source))
+    }
+
+    /// Whether `source` is the type held alone (`held_source`), or a member
+    /// of it where a function returns one of several literals
+    /// ([`Checker::enter_held_return`]).
+    pub(super) fn is_of_held_source(&self, source: TypeId) -> bool {
+        self.strict_check.held_source.is_some_and(|held| {
+            held == source
+                || self.ty(held).flags.intersects(TypeFlags::UNION)
+                    && self.ty(held).types().contains(&source)
+        })
     }
 
     /// Whether, in a run whose value has an assignment's value below a
@@ -1077,8 +1092,8 @@ impl Checker<'_> {
 
     /// Whether every return of the function `declaration` (not a
     /// generator's nor an async function's) is an object or array literal
-    /// written there, through parentheses and a comma's last operand: an
-    /// arrow's expression body, or
+    /// written there, through parentheses, a comma's last operand and both
+    /// branches of a conditional: an arrow's expression body, or
     /// each `return` of its body, one at least. Each declaration's answer
     /// is found once (its returns walked once).
     fn returns_only_literals(&mut self, declaration: Node) -> bool {
@@ -1086,26 +1101,28 @@ impl Checker<'_> {
             return known;
         }
         let ast = self.ast;
-        // (Through parentheses and a comma's last operand.)
         let is_literal = |node: Node| {
-            let mut node = node;
-            loop {
+            let mut pending = vec![node];
+            while let Some(node) = pending.pop() {
                 if node.is_nil() {
                     return false;
                 }
-                node = skip_parentheses(ast, node);
+                let node = skip_parentheses(ast, node);
                 match node.kind(ast) {
-                    SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression => {
-                        return true;
-                    }
+                    SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression => {}
                     SyntaxKind::BinaryExpression
                         if node.operator_token(ast).kind(ast) == SyntaxKind::CommaToken =>
                     {
-                        node = node.right(ast);
+                        pending.push(node.right(ast));
+                    }
+                    SyntaxKind::ConditionalExpression => {
+                        pending.push(node.when_true(ast));
+                        pending.push(node.when_false(ast));
                     }
                     _ => return false,
                 }
             }
+            true
         };
         let body = is_function_like_declaration(ast, declaration)
             .then(|| declaration.body(ast))

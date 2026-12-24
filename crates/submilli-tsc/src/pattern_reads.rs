@@ -174,6 +174,19 @@ fn target(ast: &Ast, element: Node) -> Option<Node> {
     }
 }
 
+/// The target that the element `element` of an assignment's pattern writes;
+/// `None` of a binding's element, a pattern, or an element with a default.
+pub(crate) fn assigned(ast: &Ast, element: Node) -> Option<Node> {
+    let default = element.kind(ast) == SyntaxKind::ShorthandPropertyAssignment
+        && element.object_assignment_initializer(ast).is_some();
+    if element.kind(ast) == SyntaxKind::BindingElement || default {
+        return None;
+    }
+    target(ast, element).filter(|&target| {
+        !is_pattern(ast, target) && target.kind(ast) != SyntaxKind::BinaryExpression
+    })
+}
+
 /// The name of the property that the element `element` of an object's
 /// pattern reads.
 fn property_name(ast: &Ast, element: Node) -> Node {

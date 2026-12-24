@@ -25,10 +25,12 @@
 //! that assigns the variable (O-187), a `??` condition that narrows nothing
 //! (O-128), and a loop whose finished analysis gives a type that
 //! TypeScript's lacks (O-130). TypeScript's type past a loop is what its
-//! analysis's order left in its caches: the walks for notes, whose loops
-//! the pin's analysis types with caches of their own, give TypeScript's
-//! where no other read's order changes it, and a wider one elsewhere, for
-//! which no note is given.
+//! analysis's order left in its caches: the walk for a note, whose loops
+//! the pin's analysis types with caches of their own, gives TypeScript's
+//! where no other read's order changes it. Where it gives the check's, a
+//! second takes each loop's type from the first pass the check itself made
+//! over it, in the order of the check's questions (`WalkKind::Kept`). Both
+//! may give a wider type than TypeScript's, for which no note is given.
 //!
 //! The walks for notes take their work from an allowance of their own
 //! (`Checker::start_note_work`): past it no read has a note.
@@ -88,6 +90,9 @@ pub enum WalkKind {
     /// which no row ends and whose loops are typed as the pin's analysis
     /// types them (`FinishedLoops::as_pin`): it reports no error.
     Pinned,
+    /// One made as `Pinned` is, whose loops have the types that the check's
+    /// first pass over each found (`Checker::cached_loop_type`).
+    Kept,
     /// One made for a note after the check, which the rows end as they
     /// ended the check's: it keeps the ends it meets, and reports no error.
     Noted,
@@ -202,12 +207,18 @@ impl WalkEnds {
 impl<'a> FlowState<'a> {
     /// Whether the walk is one that no row ends.
     pub(crate) fn is_second(&self) -> bool {
-        matches!(self.walk, WalkKind::Unended | WalkKind::Pinned)
+        matches!(
+            self.walk,
+            WalkKind::Unended | WalkKind::Pinned | WalkKind::Kept
+        )
     }
 
     /// Whether the walk is one made for a note, after the check.
     pub(crate) fn is_for_a_note(&self) -> bool {
-        matches!(self.walk, WalkKind::Pinned | WalkKind::Noted)
+        matches!(
+            self.walk,
+            WalkKind::Pinned | WalkKind::Kept | WalkKind::Noted
+        )
     }
 
     /// The walk meets an end of `kind` at `at`, which lets through `reach`;
@@ -219,7 +230,7 @@ impl<'a> FlowState<'a> {
             // (Only a loop's end of the check's walk has no node.)
             WalkKind::Noted if at.is_some() => self.ends.keep(WalkEnd { at, kind, reach }),
             WalkKind::Noted => {}
-            WalkKind::Unended | WalkKind::Pinned => {}
+            WalkKind::Unended | WalkKind::Pinned | WalkKind::Kept => {}
         }
     }
 
@@ -343,7 +354,7 @@ impl<'a> Checker<'a> {
                 }
                 result
             }
-            WalkKind::Unended | WalkKind::Pinned => result,
+            WalkKind::Unended | WalkKind::Pinned | WalkKind::Kept => result,
             WalkKind::Noted => {
                 let key = FlowLoopKey {
                     walk: if f.path.is_some() {
@@ -500,7 +511,8 @@ impl<'a> Checker<'a> {
         node: Node,
         assume_true: bool,
     ) -> FlowType {
-        if f.walk != WalkKind::Pinned || node.is_nil() || !is_coalescing(self.ast, node) {
+        if !(f.is_second() && f.is_for_a_note()) || node.is_nil() || !is_coalescing(self.ast, node)
+        {
             return flow_type;
         }
         match self.pins_coalescing_type(f, flow_type.t, node, assume_true) {
@@ -578,10 +590,12 @@ impl<'a> Checker<'a> {
             f.path = note.path.clone();
         }
         let around = self.walk_as_the_pin(f.is_for_a_note());
+        let pinned = self.take_pinned_loops(walk == WalkKind::Kept);
         // (Its steps weigh as the first walk's: `charge_loop_step`.)
         let outer = self.enter_walk(reference, note.declared_type);
         let t = self.get_type_at_flow_node(&mut f, note.flow_node).t;
         self.leave_walk(outer);
+        self.take_pinned_loops(pinned);
         self.walk_as_the_pin(around);
         self.shared_flows.truncate(start);
         (t, f.ends.kept)
@@ -625,11 +639,20 @@ impl<'a> Checker<'a> {
     /// The end that gives the read `read` of `note` its type where
     /// TypeScript gives another, if one does.
     fn end_of_note(&mut self, read: Node, note: &WalkNote) -> Option<WalkEnd> {
-        let (pinned, _) = self.walk_again(read, note, WalkKind::Pinned);
+        // (TypeScript's type of a loop is what the first question of it found:
+        // in the walk's own order, or else in the check's.)
+        let (mut pinned, _) = self.walk_again(read, note, WalkKind::Pinned);
+        if pinned == note.evolved && note.grown {
+            (pinned, _) = self.walk_again(read, note, WalkKind::Kept);
+        }
         // (The error type is no type: the walk met its limit.)
         if pinned == note.evolved || pinned == self.error_type {
             return None;
         }
+        // (A literal of the first pass may be a fresh one, no other type.)
+        let evolved = self.get_regular_type_of_literal_type(note.evolved);
+        let pinned = self.get_regular_type_of_literal_type(pinned);
+        self.members_beyond(evolved, pinned)?;
         let (_, ends) = self.walk_again(read, note, WalkKind::Noted);
         if let Some(end) = self.end_beyond(&ends, note.evolved, pinned) {
             return Some(end);

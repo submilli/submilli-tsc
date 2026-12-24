@@ -88,7 +88,7 @@ struct State {
 /// the key `K` of what they look for.
 pub(crate) struct FlowWalks<K> {
     /// Whether what the key's walks look for reaches the state.
-    answers: FxHashMap<(K, State), bool>,
+    answers: FxHashMap<K, FxHashMap<State, bool>>,
     /// The stacks of reduce labels the walks go below, interned so a
     /// walk's state is a number: at each index, the stack's innermost
     /// reduce label and the index of the stack around it; index 0 the
@@ -134,6 +134,12 @@ impl<K: Copy + Eq + Hash> FlowWalks<K> {
         }
     }
 
+    /// Lets go of the answers of the walks of `key`, of which no other is to
+    /// come (one that does walks again).
+    pub(crate) fn forget(&mut self, key: K) {
+        self.answers.remove(&key);
+    }
+
     /// Whether the walk back from `start` finds a node that `visit` says is
     /// [`Visit::Found`], sharing the answers of the walks of `key` (`None`:
     /// a walk that shares none).
@@ -152,7 +158,7 @@ impl<K: Copy + Eq + Hash> FlowWalks<K> {
             below: 0,
         };
         if let Some(key) = key
-            && let Some(&known) = self.answers.get(&(key, first))
+            && let Some(&known) = self.answers.get(&key).and_then(|of| of.get(&first))
         {
             return known;
         }
@@ -165,7 +171,7 @@ impl<K: Copy + Eq + Hash> FlowWalks<K> {
             let State { flow, below } = state;
             if state != first
                 && let Some(key) = key
-                && let Some(&known) = self.answers.get(&(key, state))
+                && let Some(&known) = self.answers.get(&key).and_then(|of| of.get(&state))
             {
                 if known {
                     found = Some(state);
@@ -203,19 +209,20 @@ impl<K: Copy + Eq + Hash> FlowWalks<K> {
         let Some(key) = key else {
             return found.is_some();
         };
+        let answers = self.answers.entry(key).or_default();
         match found {
             Some(at) => {
                 // The path back to the read: each of its states reaches it.
                 let mut at = Some(at);
                 while let Some(state) = at {
-                    self.answers.insert((key, state), true);
+                    answers.insert(state, true);
                     at = from.get(&state).copied().flatten();
                 }
                 true
             }
             None => {
                 for &visited in from.keys() {
-                    self.answers.insert((key, visited), false);
+                    answers.insert(visited, false);
                 }
                 false
             }

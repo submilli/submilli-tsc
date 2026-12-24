@@ -1154,7 +1154,7 @@ impl Checker<'_> {
         } else {
             key
         };
-        let held = self.strict_check.held_source == Some(source)
+        let held = self.is_of_held_source(source)
             || !self.strict_check.written.is_empty()
                 && self
                     .object_literal_of(source)

@@ -29,7 +29,8 @@
 //!   body changes what TypeScript narrows as one run of it ([`callables`]).
 //!
 //! STC0081, at a write or a `delete` (`narrowed-this-member-write`,
-//! O-173, [`this_writes`]).
+//! O-173, [`this_writes`]; `narrowed-view-member-write`, O-195,
+//! [`view_writes`]).
 //!
 //! The lowering lowers the reads and the calls as TypeScript means them,
 //! so STC0079 and STC0080 cover none of its refusals (`front_end`'s
@@ -56,8 +57,11 @@
 
 mod callables;
 mod predicates;
+mod stores;
 pub(crate) mod this_writes;
 mod uses;
+mod view_origins;
+mod view_writes;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
@@ -132,10 +136,11 @@ pub(crate) fn check(
         accessors: FxHashMap::default(),
         reported: FxHashSet::default(),
         never: callables::NeverCalls::default(),
+        stores: stores::Stores::new(),
         functions: FxHashMap::default(),
         found: Vec::new(),
     };
-    let mut classes = None;
+    let mut classes = this_writes::Classes::default();
     let mut diagnostics = Vec::new();
     for root in files.roots() {
         rules.walk(root);
@@ -199,6 +204,7 @@ struct Rules<'c, 'a, 's> {
     /// The accesses that a reported read of a longer path holds.
     reported: FxHashSet<Node>,
     never: callables::NeverCalls,
+    stores: stores::Stores,
     /// Whether a type holds the checker's `Function`
     /// (`function_type_rules`).
     functions: FxHashMap<TypeId, bool>,
@@ -720,7 +726,10 @@ impl Rules<'_, '_, '_> {
             let Some((held, by)) = held else {
                 continue;
             };
-            if held == read.narrowed {
+            if held == read.narrowed
+                || crate::pattern_reads::assigned(ast, read.element)
+                    .is_some_and(|target| uses::target_takes(self.checker, ast, target, held))
+            {
                 continue;
             }
             let start = get_token_pos_of_node(ast, read.element, root, false);

@@ -100,7 +100,7 @@ row	generic-limits	70
 row	generic-value-conversions	53
 row	getter-narrowing	5
 row	import-equals	186
-row	index-variance	38
+row	index-variance	37
 row	loose-eq-as-strict	3
 row	method-parameter-variance	16
 row	method-slot-write	17

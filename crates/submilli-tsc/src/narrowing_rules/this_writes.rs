@@ -5,7 +5,10 @@
 //! subclass declares it: a written value that the subclass's declaration
 //! does not hold, a `delete` of what it declares required. TypeScript
 //! types the member by its narrowing alone (`unknown` after `"z" in
-//! this`), and the instance's class is then lied to.
+//! this`), and the instance's class is then lied to. A write through any
+//! other value a test narrowed so is row `narrowed-view-member-write`'s
+//! (the operator's O-195, D-995): [`super::view_writes`] finds it, and
+//! the finding is made here.
 //!
 //! The lowering writes and deletes such a member by the instance's class
 //! (`lowering`'s `class_writes`, `deletes`) and refuses the same forms by
@@ -29,8 +32,11 @@
     clippy::cast_precision_loss
 )]
 
-use rustc_hash::FxHashMap;
+use std::rc::Rc;
 
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::view_writes::{Views, named_members, subclass_at_instance, view_writes};
 use super::{Finding, parts};
 use crate::ast::Ast;
 use crate::diagnostic::Stc;
@@ -43,67 +49,168 @@ use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::{Files, port_text, text_of};
 use crate::this_construct::instance_of_class;
 
-/// The row of `docs/divergences.md`.
-const ROW: &str = "narrowed-this-member-write";
+/// The rows of `docs/divergences.md`: of a literal `this`, and of any
+/// other value.
+const THIS_ROW: &str = "narrowed-this-member-write";
+const VIEW_ROW: &str = "narrowed-view-member-write";
 
 /// The classes of the caller's sources, and those that extend each.
+#[derive(Default)]
 pub(super) struct Classes {
-    /// Each class's declared type.
-    all: Vec<TypeId>,
+    /// Each class's declared type, found at the first narrowed value
+    /// written.
+    all: Option<Vec<TypeId>>,
     /// Of a class's declared type, those of the classes that extend it.
-    extending: FxHashMap<TypeId, Vec<TypeId>>,
+    extending: FxHashMap<TypeId, Rc<[TypeId]>>,
+    /// What the classes that extend a value's declare of a member.
+    demands: FxHashMap<Asked, Rc<[Demand]>>,
+    /// The values that each of a member's demands takes
+    /// ([`WriteOf::key`]).
+    taken: FxHashMap<Asked, FxHashSet<TypeId>>,
+    /// What the writes through other values than `this` ask of a type.
+    views: Views,
 }
 
-impl Classes {
-    /// The classes of `files`.
-    fn of(checker: &mut Checker<'_>, ast: &Ast, files: &Files<'_>) -> Self {
-        let mut all = Vec::new();
-        for root in files.roots() {
-            let mut stack = vec![root];
-            while let Some(node) = stack.pop() {
-                node.for_each_child(ast, |child| {
-                    stack.push(child);
-                    false
-                });
-                if is_class_like(ast, node) {
-                    let symbol = checker.get_symbol_of_declaration(node);
-                    if symbol.is_some() {
-                        all.push(checker.get_declared_type_of_symbol(symbol));
-                    }
+/// A member of a value of a class, whose subclasses are asked for it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Asked {
+    /// The class's instance, or a literal `this`'s declared class.
+    instance: TypeId,
+    /// Whether it is a literal `this`'s.
+    this: bool,
+    /// The member's name.
+    name: String,
+}
+
+/// A subclass's declaration of a member: the first of those that take the
+/// same values.
+struct Demand {
+    /// The subclass's declared type.
+    sub: TypeId,
+    /// It as an instance of the value's class may be one of it.
+    at: TypeId,
+}
+
+/// What tells the values two subclasses' declarations take apart: the
+/// member's type, at the subclass and at the class's own type parameters,
+/// the class's instance the subclass extends, and whether it is required.
+type Takes = (TypeId, TypeId, TypeId, bool);
+
+/// The declared types of the classes of `files`.
+fn all_classes(checker: &mut Checker<'_>, ast: &Ast, files: &Files<'_>) -> Vec<TypeId> {
+    let mut all = Vec::new();
+    for root in files.roots() {
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+            if is_class_like(ast, node) {
+                let symbol = checker.get_symbol_of_declaration(node);
+                if symbol.is_some() {
+                    all.push(checker.get_declared_type_of_symbol(symbol));
                 }
             }
         }
-        Classes {
-            all,
-            extending: FxHashMap::default(),
-        }
     }
+    all
+}
 
-    /// The declared types of the classes that extend the class of the
-    /// declared type `class`.
-    fn extending(&mut self, checker: &mut Checker<'_>, class: TypeId) -> Vec<TypeId> {
+impl Classes {
+    /// The declared types of the classes of `files` that extend the class
+    /// of the declared type `class`.
+    fn extending(
+        &mut self,
+        checker: &mut Checker<'_>,
+        ast: &Ast,
+        files: &Files<'_>,
+        class: TypeId,
+    ) -> Rc<[TypeId]> {
         if let Some(known) = self.extending.get(&class) {
-            return known.clone();
+            return Rc::clone(known);
         }
-        let found: Vec<TypeId> = self
+        let found: Rc<[TypeId]> = self
             .all
+            .get_or_insert_with(|| all_classes(checker, ast, files))
             .iter()
             .copied()
             .filter(|&other| other != class && instance_of_class(checker, other, class).is_some())
             .collect();
-        self.extending.insert(class, found.clone());
+        self.extending.insert(class, Rc::clone(&found));
         found
+    }
+
+    /// The declarations of the member `asked` of the subclasses of the
+    /// class of the declared type `class`, one of those that take the same
+    /// values (a write of each value is then compared with each once).
+    fn demands(
+        &mut self,
+        checker: &mut Checker<'_>,
+        ast: &Ast,
+        files: &Files<'_>,
+        class: TypeId,
+        asked: Asked,
+    ) -> Rc<[Demand]> {
+        if let Some(known) = self.demands.get(&asked) {
+            return Rc::clone(known);
+        }
+        let name = port_text(&asked.name);
+        let mut found = Vec::new();
+        let mut seen: FxHashSet<Takes> = FxHashSet::default();
+        for &sub in self.extending(checker, ast, files, class).iter() {
+            let Some(member) = own_member(checker, sub, &asked.name) else {
+                continue;
+            };
+            let required = is_required_property(checker, member);
+            let (at, takes) = if asked.this {
+                let mapped = subclass_at_class_parameters(checker, sub, class);
+                let through = instance_of_class(checker, sub, class).unwrap_or(TypeId::NIL);
+                let at_class = checker.get_type_of_property_of_type_exported(mapped, &name);
+                let own = checker.get_type_of_property_of_type_exported(sub, &name);
+                (sub, (own, at_class, through, required))
+            } else {
+                let Some(at) =
+                    subclass_at_instance(checker, &mut self.views, sub, class, asked.instance)
+                else {
+                    continue;
+                };
+                let own = checker.get_type_of_property_of_type_exported(at, &name);
+                (at, (own, TypeId::NIL, TypeId::NIL, required))
+            };
+            if seen.insert(takes) {
+                found.push(Demand { sub, at });
+            }
+        }
+        let found: Rc<[Demand]> = found.into();
+        self.demands.insert(asked, Rc::clone(&found));
+        found
+    }
+
+    /// Whether each demand of `asked` is known to take what `write` writes.
+    fn is_taken(&self, asked: &Asked, write: &WriteOf) -> bool {
+        let taken = self.taken.get(asked);
+        taken
+            .zip(write.key())
+            .is_some_and(|(taken, key)| taken.contains(&key))
+    }
+
+    /// Notes that each demand of `asked` takes what `write` writes.
+    fn note_taken(&mut self, asked: Asked, write: &WriteOf) {
+        if let Some(key) = write.key() {
+            self.taken.entry(asked).or_default().insert(key);
+        }
     }
 }
 
-/// The findings of the source `root`; `classes` the classes of the caller's
-/// sources, found at the first narrowed `this` written.
+/// The findings of the source `root`; `classes` what one program's sources
+/// share.
 pub(super) fn findings(
     checker: &mut Checker<'_>,
     ast: &Ast,
     files: &Files<'_>,
     root: Node,
-    classes: &mut Option<Classes>,
+    classes: &mut Classes,
 ) -> Vec<Finding> {
     let mut targets = Vec::new();
     // An explicit stack: a source nests as deep as the parser allows.
@@ -118,35 +225,138 @@ pub(super) fn findings(
     let mut found = Vec::new();
     for (target, access) in targets {
         let target = skip_outer_expressions(ast, target, reference_kinds());
-        let Some((class, name)) = lacking_member(checker, ast, target) else {
+        if !super::is_access(ast, target) {
             continue;
-        };
-        let classes = classes.get_or_insert_with(|| Classes::of(checker, ast, files));
-        for sub in classes.extending(checker, class) {
-            if let Some(finding) =
-                finding(checker, ast, root, (target, access), (class, sub), &name)
-            {
-                found.push(finding);
-                // (One error at a target, of the first class.)
-                break;
-            }
         }
+        // (Each target's own: the instantiations of a program's writes sum
+        // to no limit of one check.)
+        checker.begin_query();
+        let write = WriteOf {
+            target,
+            access,
+            value: match access {
+                Access::Write => written_type(checker, ast, target),
+                Access::Delete => None,
+            },
+        };
+        if access == Access::Delete && !is_optional_operand(checker, target) {
+            continue;
+        }
+        found.extend(match this_of_member(checker, ast, target) {
+            Some((this, class)) => {
+                this_finding(checker, ast, (files, root), classes, &write, (this, class))
+            }
+            None => view_finding(checker, ast, (files, root), classes, &write),
+        });
     }
     found
 }
 
-/// The class (its declared type) and the member's name of the write target
-/// or `delete` operand `target`, where its receiver is a `this` of an
-/// instance's member narrowed to no subclass of the class, which lacks the
-/// member.
-fn lacking_member(checker: &mut Checker<'_>, ast: &Ast, target: Node) -> Option<(TypeId, String)> {
-    if !super::is_access(ast, target) {
-        return None;
+/// A write or a `delete` of a member.
+struct WriteOf {
+    /// The target of the write, the operand of the `delete`.
+    target: Node,
+    access: Access,
+    /// The type of the written value, where TypeScript gives one.
+    value: Option<TypeId>,
+}
+
+impl WriteOf {
+    /// What a member that takes this write takes: every value of the
+    /// type written, or a `delete` (nil); `None` of a value of no type,
+    /// which none takes.
+    fn key(&self) -> Option<TypeId> {
+        match self.access {
+            Access::Write => self.value,
+            Access::Delete => Some(TypeId::NIL),
+        }
     }
+}
+
+/// The finding at a write or a `delete` of a member of `this`, a literal
+/// one of a member of the class of the declared type `class`.
+fn this_finding(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    (files, root): (&Files<'_>, Node),
+    classes: &mut Classes,
+    write: &WriteOf,
+    (this, class): (Node, TypeId),
+) -> Option<Finding> {
+    for name in lacking_members(checker, ast, write.target, this, class) {
+        let asked = Asked {
+            instance: class,
+            this: true,
+            name: name.clone(),
+        };
+        if classes.is_taken(&asked, write) {
+            continue;
+        }
+        let demands = classes.demands(checker, ast, files, class, asked.clone());
+        for demand in demands.iter() {
+            let otherwise = Otherwise {
+                sub: demand.sub,
+                at: demand.at,
+                class: Some(class),
+                receiver: None,
+                row: THIS_ROW,
+            };
+            let found = finding(checker, ast, root, write, &otherwise, &name);
+            // (One error at a target, of the first class.)
+            if found.is_some() {
+                return found;
+            }
+        }
+        classes.note_taken(asked, write);
+    }
+    None
+}
+
+/// The finding at a write or a `delete` of a member of any other value
+/// that a test narrowed ([`super::view_writes`]).
+fn view_finding(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    (files, root): (&Files<'_>, Node),
+    classes: &mut Classes,
+    write: &WriteOf,
+) -> Option<Finding> {
+    for view in view_writes(checker, ast, files, &mut classes.views, write.target) {
+        for instance in view.instances {
+            let class = checker.get_target_type(instance);
+            let asked = Asked {
+                instance,
+                this: false,
+                name: view.name.clone(),
+            };
+            if classes.is_taken(&asked, write) {
+                continue;
+            }
+            let demands = classes.demands(checker, ast, files, class, asked.clone());
+            for demand in demands.iter() {
+                let otherwise = Otherwise {
+                    sub: demand.sub,
+                    at: demand.at,
+                    class: None,
+                    receiver: Some(write.target.expression(ast)),
+                    row: VIEW_ROW,
+                };
+                let found = finding(checker, ast, root, write, &otherwise, &view.name);
+                if found.is_some() {
+                    return found;
+                }
+            }
+            classes.note_taken(asked, write);
+        }
+    }
+    None
+}
+
+/// The literal `this` that the receiver of the access `target` is, in a
+/// member that runs on an instance of a class, and that class's declared
+/// type.
+fn this_of_member(checker: &mut Checker<'_>, ast: &Ast, target: Node) -> Option<(Node, TypeId)> {
     let this = this_through_commas(ast, target.expression(ast))?;
-    let facts = checker.typed_facts();
-    let member = facts.expression(target).and_then(|facts| facts.symbol)?;
-    let narrowed = facts.expression(this).map(|facts| facts.ty)?;
     let container = checker.get_this_container(this, false, false);
     if container.is_nil()
         || container
@@ -163,16 +373,34 @@ fn lacking_member(checker: &mut Checker<'_>, ast: &Ast, target: Node) -> Option<
     if symbol.is_nil() {
         return None;
     }
-    let declared = checker.get_declared_type_of_symbol(symbol);
-    if !narrowed_to_no_subclass(checker, narrowed, declared) {
-        return None;
+    Some((this, checker.get_declared_type_of_symbol(symbol)))
+}
+
+/// The names of the members that the write target or `delete` operand
+/// `target` may name of `this`, narrowed to no subclass of its class, whose
+/// declared type is `class` and which lacks them.
+fn lacking_members(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    target: Node,
+    this: Node,
+    class: TypeId,
+) -> Vec<String> {
+    let facts = checker.typed_facts();
+    let Some(narrowed) = facts.expression(this).map(|facts| facts.ty) else {
+        return Vec::new();
+    };
+    if !narrowed_to_no_subclass(checker, narrowed, class) {
+        return Vec::new();
     }
-    let name = text_of(ast.names.text(&checker.sym(member).name));
-    let apparent = checker.get_apparent_type_exported(declared);
-    checker
-        .get_property_of_type_exported(apparent, &port_text(&name))
-        .is_nil()
-        .then_some((declared, name))
+    let apparent = checker.get_apparent_type_exported(class);
+    let mut names = named_members(checker, ast, target);
+    names.retain(|name| {
+        checker
+            .get_property_of_type_exported(apparent, &port_text(name))
+            .is_nil()
+    });
+    names
 }
 
 /// Whether the type `narrowed` of a `this` of the class of the declared
@@ -212,31 +440,72 @@ fn narrowed_to_no_subclass(checker: &mut Checker<'_>, narrowed: TypeId, class: T
     found
 }
 
-/// The finding at the target `target` of the write or the `delete`
-/// `access` (the operand, as TypeScript's errors of a `delete`), of the member `name` that the class `class` lacks, where the
-/// class `sub` that extends it declares the member otherwise.
+/// A class that declares a written member otherwise than the narrowing
+/// gives it.
+struct Otherwise {
+    /// Its declared type.
+    sub: TypeId,
+    /// That type at the instance the value is of: `sub` itself where
+    /// [`holds`] maps it by `class`.
+    at: TypeId,
+    /// The class of the declared type whose members a literal `this` is
+    /// in, by whose type parameters [`holds`] reads the written value.
+    class: Option<TypeId>,
+    /// The narrowed value; `None` for a literal `this`.
+    receiver: Option<Node>,
+    /// The row that holds the write.
+    row: &'static str,
+}
+
+/// The property `name` that the class of the declared type `sub` itself
+/// declares.
+fn own_member(checker: &mut Checker<'_>, sub: TypeId, name: &str) -> Option<SymbolId> {
+    let member = checker.get_property_of_type_exported(sub, &port_text(name));
+    let owner = checker.ty(sub).symbol;
+    (!member.is_nil() && checker.sym(member).parent == owner).then_some(member)
+}
+
+/// The finding at the target of `write` (the operand, as TypeScript's
+/// errors of a `delete`), of the member `name` that the value's class
+/// lacks, where the class of `otherwise` declares the member otherwise.
 fn finding(
     checker: &mut Checker<'_>,
     ast: &Ast,
     root: Node,
-    (target, access): (Node, Access),
-    (class, sub): (TypeId, TypeId),
+    write: &WriteOf,
+    otherwise: &Otherwise,
     name: &str,
 ) -> Option<Finding> {
-    let member = checker.get_property_of_type_exported(sub, &port_text(name));
-    let owner = checker.ty(sub).symbol;
-    if member.is_nil() || checker.sym(member).parent != owner {
+    let Otherwise {
+        sub,
+        at,
+        class,
+        receiver,
+        row,
+    } = otherwise;
+    let WriteOf {
+        target,
+        access,
+        value,
+    } = *write;
+    let member = own_member(checker, *sub, name)?;
+    let kept = match access {
+        Access::Write => value.is_some_and(|value| holds(checker, value, *at, name, *class)),
+        Access::Delete => !is_required_property(checker, member),
+    };
+    if kept {
         return None;
     }
+    let owner = checker.ty(*sub).symbol;
     let text = crate::quoting::quoted_source(ast, root, target);
     let class_name = checker.symbol_to_string(owner);
+    let receiver = match receiver {
+        Some(receiver) => crate::quoting::quoted_source(ast, root, *receiver),
+        None => "this".to_string(),
+    };
     match access {
         Access::Write => {
-            let value = written_type(checker, ast, target);
-            if value.is_some_and(|value| holds(checker, value, sub, name, Some(class))) {
-                return None;
-            }
-            let declared = checker.get_type_of_symbol(member);
+            let declared = checker.get_type_of_property_of_type_exported(*at, &port_text(name));
             let declared = crate::quoting::shortened(&checker.type_to_string(declared));
             let value = match value {
                 Some(value) => format!(
@@ -249,32 +518,27 @@ fn finding(
                 start: get_token_pos_of_node(ast, target, root, false),
                 end: target.end(ast),
                 code: Stc::NarrowedThisWrite,
-                row: ROW,
+                row,
                 message: format!(
-                    "'{text}' writes {value} to a member of a narrowed 'this' that the class '{class_name}', which 'this' may be an instance of, declares as '{declared}'."
+                    "'{text}' writes {value} to a member of a narrowed '{receiver}' that the class '{class_name}', which '{receiver}' may be an instance of, declares as '{declared}'."
                 ),
                 repair: format!(
-                    "write through the class's own instance after `this instanceof {class_name}`, or write a value of the declared type (`{declared}`)"
+                    "write through the class's own instance after `{receiver} instanceof {class_name}`, or write a value of the declared type (`{declared}`)"
                 ),
             })
         }
-        Access::Delete => {
-            if !is_required_property(checker, member) || !is_optional_operand(checker, target) {
-                return None;
-            }
-            Some(Finding {
-                start: get_token_pos_of_node(ast, target, root, false),
-                end: target.end(ast),
-                code: Stc::NarrowedThisWrite,
-                row: ROW,
-                message: format!(
-                    "'delete {text}' removes a member of a narrowed 'this' that the class '{class_name}', which 'this' may be an instance of, declares required."
-                ),
-                repair: format!(
-                    "declare the member optional in `{class_name}` (`{name}?: T`), or delete it through the instance of a class that declares it optional, after `this instanceof`"
-                ),
-            })
-        }
+        Access::Delete => Some(Finding {
+            start: get_token_pos_of_node(ast, target, root, false),
+            end: target.end(ast),
+            code: Stc::NarrowedThisWrite,
+            row,
+            message: format!(
+                "'delete {text}' removes a member of a narrowed '{receiver}' that the class '{class_name}', which '{receiver}' may be an instance of, declares required."
+            ),
+            repair: format!(
+                "declare the member optional in `{class_name}` (`{name}?: T`), or delete it through the instance of a class that declares it optional, after `{receiver} instanceof`"
+            ),
+        }),
     }
 }
 
@@ -289,7 +553,7 @@ fn is_required_property(checker: &Checker<'_>, member: SymbolId) -> bool {
 }
 
 /// Whether the `delete`'s operand `target` names an optional member of the
-/// narrowed `this`; any other is row `delete`'s error.
+/// narrowed value; any other is row `delete`'s error.
 fn is_optional_operand(checker: &Checker<'_>, target: Node) -> bool {
     checker
         .typed_facts()

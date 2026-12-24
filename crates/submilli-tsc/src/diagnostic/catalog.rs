@@ -317,7 +317,7 @@ impl Stc {
             Stc::MethodSlotWrite => "a write to a method",
             Stc::UnstableNarrowing => "a narrowing of an unstable read",
             Stc::CallFlow => "a call whose flow TypeScript misreads",
-            Stc::NarrowedThisWrite => "a write of a narrowed `this`",
+            Stc::NarrowedThisWrite => "a write of a narrowed class's value",
         }
     }
 
@@ -415,7 +415,7 @@ impl Stc {
                 "closure-assignment-extent",
             ],
             Stc::CallFlow => &["declared-never-calls", "self-referencing-iife"],
-            Stc::NarrowedThisWrite => &["narrowed-this-member-write"],
+            Stc::NarrowedThisWrite => &["narrowed-this-member-write", "narrowed-view-member-write"],
         }
     }
 

@@ -100,7 +100,10 @@
 //!   the declared type, not the flow walk's;
 //! - `hook_call_endings` (row `narrowing-across-own-calls`, O-132): the
 //!   flow walk of a read of a variable of the top level that only the
-//!   reading function assigns ends at a call that may run that function.
+//!   reading function assigns ends at a call that may run that function;
+//! - `hook_parameter_default_undone` (row `closure-parameter-default`,
+//!   O-194): a closure's read of a parameter with a default that an
+//!   assignment may set to `undefined` starts at the declared type.
 //!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
@@ -132,10 +135,12 @@ mod absorbed;
 mod brand_members;
 pub(crate) use brand_members::BrandReads;
 mod case_writes;
+mod defined_values;
 mod finished_loops;
 mod held_arrays;
 mod member_variance;
 mod overloads;
+mod parameter_defaults;
 mod path_ranges;
 mod paths;
 mod primitive_views;
@@ -144,6 +149,7 @@ mod shared_type_parameters;
 mod stability;
 mod undetermined;
 mod walk_ends;
+mod written_aliases;
 mod written_types;
 
 pub(crate) use case_writes::CaseWrites;

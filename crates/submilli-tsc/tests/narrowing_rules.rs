@@ -16,10 +16,11 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use submilli_front_end::{
-    Diagnostic, FileId, FrontEnd, GenericParameters, PackageDeclaration, Param, PredicateKind,
-    PredicateSubject, ScriptRequest, Span, Type, TypePredicate, ValueKind, ValueSymbol,
+    Diagnostic, FileId, FrontEnd, GenericParameters, ModulePath, PackageDeclaration, PackageModule,
+    PackageRequest, PackageSurface, Param, PredicateKind, PredicateSubject, ScriptRequest, Sources,
+    Span, Type, TypePredicate, ValueKind, ValueSymbol,
 };
-use submilli_tsc::{FeaturedFrontEnd, Features};
+use submilli_tsc::{FeaturedFrontEnd, Features, TscFrontEnd};
 
 const FILE: FileId = FileId(0);
 
@@ -41,8 +42,52 @@ fn diagnostics(source: &str) -> Vec<Diagnostic> {
     }
 }
 
+/// The messages of the package of `modules`, whose root is `lib`.
+fn package_messages(modules: &[(&str, &str)]) -> Vec<String> {
+    let mut sources = Sources::new();
+    let files: Vec<(ModulePath, FileId)> = modules
+        .iter()
+        .map(|(path, text)| (ModulePath::from(*path), sources.add(*path, *text).unwrap()))
+        .collect();
+    let modules: Vec<PackageModule<'_>> = files
+        .iter()
+        .map(|(path, file)| PackageModule { path, file: *file })
+        .collect();
+    let [prelude, host, stdlib] = common::runtime_groups();
+    let checked = TscFrontEnd.check_package(&PackageRequest {
+        name: "@acme/app",
+        root_module: &ModulePath::from("lib"),
+        modules: &modules,
+        sources: &sources,
+        prelude: &prelude.iter().collect::<Vec<_>>(),
+        host: &host.iter().collect::<Vec<_>>(),
+        stdlib: &stdlib.iter().collect::<Vec<_>>(),
+        dependencies: &[],
+        transitive: &[],
+        config: None,
+        surface: PackageSurface::Public,
+    });
+    let diagnostics = match checked {
+        Ok(checked) => checked.diagnostics,
+        Err(error) => error.into_diagnostics(FILE),
+    };
+    diagnostics
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect()
+}
+
 /// The row a message is of, by the words only it has.
 fn row(message: &str) -> &'static str {
+    // (Of any other value than a literal `this`.)
+    if !message.contains("a narrowed 'this'") {
+        if message.contains("to a member of a narrowed '") {
+            return "view write";
+        }
+        if message.contains("removes a member of a narrowed '") {
+            return "view delete";
+        }
+    }
     for (words, row) in [
         ("reads the getter", "getter"),
         ("reads an element, which", "element"),
@@ -609,14 +654,23 @@ const TAKEN: &[&str] = &[
     "if (b) { return xs[0]; }",
     "(xs[0], 1);",
     "void xs[0];",
+    // A place of a union type that nothing reads after.
+    "const t: string | null = xs[0];",
+    "let u: string | null = null; u = xs[0];",
+    // The type of a tested element that no code changed is its value's.
+    "len(xs[0] as string);",
+    "len(<string>xs[0]);",
+    // A union that another property tells apart.
+    "const t: { k: 1; v: string | null } | { k: 2; w: number } = { k: 1, v: xs[0] };",
+    "take(xs[0] satisfies string | null);",
+    "take((xs[0]) satisfies unknown);",
+    "const t: unknown = [xs[0], 1];",
+    "const t: unknown = { a: [{ v: (xs[0]) }] };",
 ];
 
 /// Those that need the type the test gives.
 const NEEDED: &[&str] = &[
     "len(xs[0]);",
-    // A cast that the narrowed type proves.
-    "len(xs[0] as string);",
-    "len(<string>xs[0]);",
     // An equality that narrows another value by the read's type.
     "if (y === xs[0]) {}",
     "if (xs[0] !== y) {}",
@@ -644,9 +698,16 @@ const NEEDED: &[&str] = &[
     "for (const c of xs[0]) {}",
     "const t = b && xs[0];",
     "const t: string = xs[0] satisfies string;",
-    "const t: string | null = xs[0];",
-    "let u: string | null = null; u = xs[0];",
     "if (b) { throw new Error(xs[0]); }",
+    "len(xs[0] satisfies string | null);",
+    "take(xs[0] satisfies string);",
+    "const t = xs[0] satisfies string | null;",
+    "len((b ? xs[0] : s) as string);",
+    // A union told apart by the value's own property, or by none.
+    "const t: { v: string } | { v: null; w: number } = { v: xs[0] };",
+    "const t: { v: string | null } | { w: number } = { v: xs[0] };",
+    "const t: { k: 1; v: string } | { k: 2; v: string | null } = { k: 1, v: xs[0] };",
+    "const t: [string | null] | [number, number] = [xs[0]];",
 ];
 
 #[test]
@@ -671,8 +732,9 @@ fn a_use_that_takes_the_type_before_the_test_is_accepted() {
         ("any(os[0] || n);", true),
         ("any(os[0] && n);", true),
         ("const t: false = !os[0];", false),
+        ("const t: boolean = !os[0];", true),
         // (`t` is narrowed to what is written.)
-        ("const t: boolean = !os[0];", false),
+        ("const t: boolean = !os[0]; const z: false = t;", false),
         ("const t: O = os[0] || n;", false),
         ("const t: O = os[0] ?? n;", false),
         ("const t: number = os[0] && n;", false),
@@ -700,6 +762,258 @@ fn a_use_that_takes_the_type_before_the_test_is_accepted() {
             .to_string(),
         vec![("xs[0]", "element")],
     ));
+    check(&rows);
+}
+
+/// Each program, of the class `C` with a getter `g: string | null`, gives as
+/// many errors at `c.g`, and its other errors, by their texts.
+#[track_caller]
+fn beside_a_getter(programs: &[(&str, usize)]) {
+    let rows: Vec<(String, Vec<(&str, &str)>)> = programs
+        .iter()
+        .map(|(program, errors)| {
+            (
+                format!("class C {{ get g(): string | null {{ return null; }} }}\n{program}"),
+                vec![("c.g", "getter"); *errors],
+            )
+        })
+        .collect();
+    check(&rows);
+}
+
+#[test]
+fn a_store_takes_the_type_before_the_test_where_each_read_after_it_does() {
+    let f = |body: &str| {
+        format!(
+            "class H {{ last: string | null = null; }}\nfunction f(xs: (string | null)[], b: boolean, h: H, r: Record<string, string | null>, k: string): string | number | null {{ {body} return null; }}"
+        )
+    };
+    let taken = |body: &str| (f(body), Vec::new());
+    let needed = |body: &str| (f(body), vec![("xs[0]", "element")]);
+    check(&[
+        // A read that takes the declared type, and one that does not.
+        taken("if (xs[0] !== null) { const t: string | null = xs[0]; take(t); return t; }"),
+        needed("if (xs[0] !== null) { const t: string | null = xs[0]; return t.length; }"),
+        needed("if (xs[0] !== null) { const t: string | null = xs[0]; return t ?? 1; }"),
+        needed("if (xs[0] !== null) { const t: string | null = xs[0]; const q = { t }; q; }"),
+        needed(
+            "if (xs[0] !== null) { const t: string | null = xs[0]; const q: typeof t = \"a\"; q; }",
+        ),
+        needed(
+            "if (xs[0] !== null) { const t: string | null = xs[0]; const q: typeof t.length = 1; q; }",
+        ),
+        // Past a test of its own, whatever the store gave it.
+        taken(
+            "let u: string | null = null; if (xs[0] !== null) { u = xs[0]; } if (u !== null) { return u.length; }",
+        ),
+        taken(
+            "let u: string | null = null; if (xs[0] !== null) { u = xs[0]; } if (u) { return u.length; }",
+        ),
+        taken(
+            "let u: string | null = null; for (let i = 0; i < 2; i++) { if (u !== null) { len(u); } if (xs[0] !== null) { u = xs[0]; } }",
+        ),
+        // (A loop's later turn reads what the store gave.)
+        needed(
+            "let u: string | null = \"a\"; for (let i = 0; i < 2; i++) { len(u); if (xs[0] !== null) { u = xs[0]; } }",
+        ),
+        // Another assignment of the place, or of what holds it.
+        taken("if (xs[0] !== null) { let t: string | null = xs[0]; t = \"b\"; return t.length; }"),
+        needed(
+            "if (xs[0] !== null) { let t: string | null = xs[0]; if (b) { t = \"b\"; } return t.length; }",
+        ),
+        // Stored on: in a place whose reads take it, or not.
+        taken(
+            "if (xs[0] !== null) { let t: string | null = xs[0]; let u: string | null = t; t = u; }",
+        ),
+        needed(
+            "if (xs[0] !== null) { let t: string | null = xs[0]; let u: string | null = t; return u.length; }",
+        ),
+        // A function created past the store reads its type, but for a test.
+        needed(
+            "if (xs[0] !== null) { const t: string | null = xs[0]; const g = (): number => t.length; g(); }",
+        ),
+        taken(
+            "if (xs[0] !== null) { const t: string | null = xs[0]; const g = (): number => t === null ? 0 : t.length; g(); }",
+        ),
+        taken(
+            "if (xs[0] !== null) { const t: string | null = xs[0]; const g = (): string | null => t; g(); }",
+        ),
+        // A property, by a name, a string, and in parentheses.
+        taken("if (xs[0] !== null) { h.last = xs[0]; return h.last; }"),
+        needed("if (xs[0] !== null) { h.last = xs[0]; return h.last.length; }"),
+        needed("if (xs[0] !== null) { (h.last) = xs[0]; return h[\"last\"].length; }"),
+        // (Another object's.)
+        taken(
+            "const o = new H(); if (o.last !== null && xs[0] !== null) { h.last = xs[0]; } if (o.last !== null) { return o.last.length; }",
+        ),
+        // An element by a key of no known name.
+        taken("if (xs[0] !== null) { r[k] = xs[0]; }"),
+        needed("if (xs[0] !== null) { r[k] = xs[0]; return r[k].length; }"),
+        // The value of the assignment itself.
+        needed("let u: string | null = null; if (xs[0] !== null) { return (u = xs[0]); }"),
+    ]);
+    // A pattern takes the property's type.
+    holds(&[
+        (
+            "class H { last: string | null = null; put(xs: (string | null)[]): number { if (xs[0] !== null) { this.last = xs[0]; const { last } = this; return last.length; } return 0; } }",
+            &[("xs[0]", "element")],
+        ),
+        (
+            "class H { last: string | null = null; put(xs: (string | null)[]): number { if (xs[0] !== null) { this.last = xs[0]; let z = \"\"; ({ last: z } = this); return z.length; } return 0; } }",
+            &[("xs[0]", "element")],
+        ),
+        // A literal's property of the name takes nothing; another method's
+        // read is not reached.
+        (
+            "class H { last: string | null = null; put(xs: (string | null)[]): { last: number } { if (xs[0] !== null) { this.last = xs[0]; return { last: 1 }; } return { last: 2 }; } len(): number { const { last } = this; if (this.last !== null) { return this.last.length; } return last === null ? 0 : last.length; } }",
+            &[],
+        ),
+        // The script's own flow.
+        (
+            "const xs: (string | null)[] = [\"a\"]; let u: string | null = null; if (xs[0] !== null) { u = xs[0]; } function g(): number { return u === null ? 0 : u.length; }",
+            &[],
+        ),
+        (
+            "const xs: (string | null)[] = [\"a\"]; if (xs[0] !== null) { const t: string | null = xs[0]; len(t); }",
+            &[("xs[0]", "element")],
+        ),
+        // A function called where it is written is in the flow around it.
+        (
+            "function f(xs: (string | null)[]): number { let u: string | null = \"\"; if (xs[0] !== null) { (() => { u = xs[0]; })(); } return u === null ? 0 : 1; }",
+            &[],
+        ),
+    ]);
+}
+
+/// The names that a source's stores are read by: a hole of an array's
+/// pattern has none.
+#[test]
+fn a_store_is_read_beside_patterns_with_holes() {
+    let program = |body: &str| {
+        format!(
+            "type S = {{ last: string | null }};\nfunction f(xs: (string | null)[], ps: [number, string][], s: S): string | null {{\n  {body}\n  if (xs[0] !== null) {{ s.last = xs[0]; }}\n  return s.last;\n}}\n"
+        )
+    };
+    for body in [
+        "const [, second] = xs; second;",
+        "const g = ([, b]: [number, string]): string => b; g;",
+        "for (const [, b] of ps) { b; }",
+        "const [, , ...rest] = xs; rest;",
+        "let last: string | null; [, last] = xs; last;",
+    ] {
+        assert_eq!(found(&program(body)), [], "{body}");
+    }
+    // An element of the member's name is a read of any object's.
+    for body in [
+        "const { last } = s; last;",
+        "const { last: [, b] } = { last: xs }; b;",
+    ] {
+        let source = program(body);
+        let errors = found(&source);
+        assert_eq!(errors.len(), 1, "{body} {errors:#?}");
+    }
+}
+
+#[test]
+fn a_function_of_no_return_type_takes_what_its_place_says_it_returns() {
+    beside_a_getter(&[
+        (
+            "function f(c: C): string | null { const h: () => string | null = () => { if (c.g !== null) { return c.g; } return null; }; return h(); }",
+            0,
+        ),
+        (
+            "function f(c: C): string | null { const h: () => string | null = function () { if (c.g !== null) { return c.g; } return null; }; return h(); }",
+            0,
+        ),
+        (
+            "function f(c: C): void { const h: (() => string | null) | null = () => c.g !== null ? c.g : null; h(); }",
+            0,
+        ),
+        (
+            "function run(h: () => { v: string | null }): void { h(); }\nfunction f(c: C): void { run(() => { if (c.g !== null) { return { v: c.g }; } return { v: null }; }); }",
+            0,
+        ),
+        // Its place says a narrower one, none, or one the value gives.
+        (
+            "function f(c: C): number { const h: () => string = () => { if (c.g !== null) { return c.g; } return \"\"; }; return h().length; }",
+            1,
+        ),
+        (
+            "function f(c: C): number { const h = () => { if (c.g !== null) { return c.g; } return \"\"; }; return h().length; }",
+            1,
+        ),
+        (
+            "function f(c: C, ns: number[]): number { return ns.map(() => { if (c.g !== null) { return c.g; } return \"\"; })[0].length; }",
+            1,
+        ),
+        // Called where it is written.
+        (
+            "function f(c: C): number { return (() => { if (c.g !== null) { return c.g; } return \"\"; })().length; }",
+            1,
+        ),
+        // A union of functions.
+        (
+            "function f(c: C): void { const h: (() => string | null) | ((x: number) => number) = () => { if (c.g !== null) { return c.g; } return null; }; h; }",
+            1,
+        ),
+        // A method's and a getter's are no expression's.
+        (
+            "function f(c: C): void { const o: { m(): string | null } = { m() { if (c.g !== null) { return c.g; } return null; } }; o.m(); }",
+            1,
+        ),
+    ]);
+}
+
+#[test]
+fn a_pattern_of_an_assignment_takes_what_its_target_says() {
+    let rows: Vec<(String, Vec<(&str, &str)>)> = [
+        ("let u: unknown = 1; ({ g: u } = c); u;", None),
+        ("let g: string | null = null; ({ g } = c); g;", None),
+        ("let u: string | null = null; ({ g: (u) } = c); u;", None),
+        ("({ g: h.last } = c);", None),
+        ("let u = \"\"; ({ g: u } = c); u;", Some("g: u")),
+        ("let u; ({ g: u } = c); u;", Some("g: u")),
+        ("let u: unknown = 1; ({ g: u = 2 } = c); u;", Some("g: u = 2")),
+        ("let g: unknown = 1; ({ g = 2 } = c); g;", Some("g = 2")),
+        ("const { g } = c; g;", Some("g")),
+    ]
+    .into_iter()
+    .map(|(body, error)| {
+        (
+            format!(
+                "class C {{ get g(): string | null {{ return null; }} }}\nfunction f(c: C, h: {{ last: string | null }}): void {{ if (c.g !== null) {{ {body} }} }}"
+            ),
+            error.map(|text| (text, "getter")).into_iter().collect(),
+        )
+    })
+    .collect();
+    check(&rows);
+}
+
+#[test]
+fn a_member_of_a_wider_receiver_is_held_at_its_own_type() {
+    const TYPES: &str = "type S = { k: \"a\"; n: number } | { k: \"b\"; n: number };
+class D { get s(): S { return { k: \"b\", n: 1 }; } }
+class P { v: number = 1; } class Q { v: number = 2; w: string = \"\"; } class R { v: string = \"\"; }
+class E { get p(): P | Q { return new Q(); } }
+function run(): void {}
+";
+    let rows: Vec<(String, Vec<(&str, &str)>)> = [
+        ("function f(d: D): boolean { if (d.s.k === \"a\") { return d.s.k === \"a\"; } return false; }", None),
+        ("function f(d: D): \"a\" | \"b\" { if (d.s.k === \"a\") { return d.s.k; } return \"b\"; }", None),
+        ("function f(d: D): \"a\" { if (d.s.k === \"a\") { return d.s.k; } return \"a\"; }", Some(("d.s", "getter"))),
+        // A discriminant kept before a call.
+        ("function f(o: { s: S }): boolean { const k = o.s.k; run(); return k === \"a\" && o.s.k === \"a\"; }", None),
+        // A class's field: of an element no code changed, whose class is
+        // the test's.
+        ("function f(xs: (P | Q)[]): number { if (xs[0] instanceof P) { return xs[0].v; } return 0; }", None),
+        ("function f(xs: (P | R)[]): number { if (xs[0] instanceof P) { return xs[0].v; } return 0; }", Some(("xs[0]", "element"))),
+        ("function f(xs: (P | Q | null)[]): number { if (xs[0] instanceof P) { return xs[0].v; } return 0; }", Some(("xs[0]", "element"))),
+        ("function f(e: E): number { if (e.p instanceof P) { return e.p.v; } return 0; }", Some(("e.p", "getter"))),
+    ]
+    .into_iter()
+    .map(|(program, error)| (format!("{TYPES}{program}"), error.into_iter().collect()))
+    .collect();
     check(&rows);
 }
 
@@ -1335,6 +1649,504 @@ class D extends C { z?: string; }",
             &[],
         ),
     ]);
+}
+
+/// Of the class `C`, which lacks `z`, and `D`, which declares `z: number`.
+#[test]
+fn a_view_of_a_class_writes_what_every_subclass_declares() {
+    const CLASSES: &str = "class C { n: number = 0; }
+class D extends C { z: number = 4; w: string | number = 1; y?: number; }
+interface Z { z: string | number }
+interface OZ { z?: number }
+interface OY { y?: number }
+function isZ(x: unknown): x is Z { return true; }
+function isOZ(x: unknown): x is OZ { return true; }
+function isOY(x: unknown): x is OY { return true; }
+class G<T> { v?: T; }
+class H extends G<string> { q: number = 1; }
+class I<U> extends G<U> { k?: U; }
+function id<T>(x: T): T { return x; }
+";
+    let write = |text: &'static str| vec![(text, "view write")];
+    let rows: Vec<(String, Vec<(&str, &str)>)> = [
+        // A test, a guard, of a variable, a property, an element, a type
+        // parameter's value, and through a `const`.
+        ("function f(c: C): void { if (\"z\" in c) { c.z = \"s\"; } }", write("c.z")),
+        ("function f(c: C): void { if (isZ(c)) { c.z = \"s\"; } }", write("c.z")),
+        ("function f(c: C | null): void { if (c !== null && \"z\" in c) { c[\"z\"] = \"s\"; } }", write("c[\"z\"]")),
+        ("function f(o: { c: C }): void { if (\"z\" in o.c) { o.c.z = \"s\"; } }", write("o.c.z")),
+        ("function f<T extends C>(c: T): void { if (\"z\" in c) { c.z = \"s\"; } }", write("c.z")),
+        ("function f(c: C): void { if (\"z\" in c) { const d = c; d.z = \"s\"; } }", write("d.z")),
+        ("function f(c: C): void { if (\"z\" in c) { const d = id(c); d.z = \"s\"; } }", write("d.z")),
+        ("function f(c: C): void { if (\"z\" in c) { [c.z] = [\"s\"]; } }", write("c.z")),
+        ("function f(cs: C[]): void { for (const c of cs) { if (\"z\" in c) { c.z = \"s\"; } } }", write("c.z")),
+        ("function f(this: C): void { if (\"z\" in this) { this.z = \"s\"; } }", vec![("this.z", "this write"), ("this: C", "not lowered")]),
+        // A value every subclass declares, the class's own member, and an
+        // instance of the subclass.
+        ("function f(c: C): void { if (\"z\" in c) { c.z = 5; } }", vec![]),
+        ("function f(c: C): void { if (\"w\" in c) { c.w = \"s\"; } }", vec![]),
+        ("function f(c: C): void { if (isZ(c)) { c.n = 5; } }", vec![]),
+        ("function f(c: C): void { if (c instanceof D) { c.z = 5; } }", vec![]),
+        // No class's value.
+        ("function f(c: { n: number }): void { if (\"z\" in c) { c.z = \"s\"; } }", vec![]),
+        // A `delete` of what the subclass requires, and of what it does not.
+        ("function f(c: C): void { if (isOZ(c)) { delete c.z; } }", vec![("c.z", "view delete")]),
+        ("function f(c: C): void { if (isOY(c)) { delete c.y; } }", vec![]),
+        // Of a generic class, the subclasses its type arguments leave.
+        ("function f(c: G<number>): void { if (\"q\" in c) { c.q = \"s\"; } }", vec![]),
+        ("function f(c: G<string>): void { if (\"q\" in c) { c.q = \"s\"; } }", write("c.q")),
+        ("function f(c: G<number>): void { if (\"k\" in c) { c.k = 1; } }", vec![]),
+        ("function f(c: G<number>): void { if (\"k\" in c) { c.k = \"s\"; } }", write("c.k")),
+        // What a declaration states no test gave.
+        ("function f(c: C & Z): void { c.z = \"s\"; }", vec![]),
+        ("function f(c: C): void { const v = c as C & Z; v.z = \"s\"; }", vec![]),
+        ("function f(o: { c: C & Z }): void { o.c.z = \"s\"; const { c } = o; c.z = \"s\"; }", vec![]),
+        ("function f(cs: (C & Z)[]): void { for (const c of cs) { c.z = \"s\"; } cs[0].z = \"s\"; cs.forEach((c) => { c.z = \"s\"; }); const [d] = cs; d.z = \"s\"; }", vec![]),
+        ("function mk(): C & Z { throw new Error(\"\"); }\nfunction f(): void { const v = mk(); v.z = \"s\"; mk().z = \"s\"; }", vec![]),
+        ("function f(this: C & Z): void { this.z = \"s\"; }", vec![("this: C & Z", "not lowered")]),
+        // A copy of a tested value in a literal states nothing.
+        ("function f(c: C): void { if (\"z\" in c) { const o = { c }; o.c.z = \"s\"; const cs = [c]; for (const d of cs) { d.z = \"s\"; } } }", vec![("o.c.z", "view write"), ("d.z", "view write")]),
+    ]
+    .into_iter()
+    .map(|(program, errors)| (format!("{CLASSES}{program}"), errors))
+    .collect();
+    check(&rows);
+    // Two classes neither of which extends the other are no one value's.
+    holds(&[(
+        "class A { a: number = 0; } class B { b: number = 0; } class A2 extends A { z: number = 1; }\nfunction isB(x: unknown): x is B & { z: string } { return true; }\nfunction f(c: A): void { if (isB(c)) { c.z = \"s\"; } }",
+        &[],
+    )]);
+}
+
+/// The classes of the tests of a view's origin.
+const VIEW_CLASSES: &str = "class C { n: number = 0; }
+class D extends C { z: number = 4; }
+interface Z { z: string }
+type CZ = C & Z;
+type H = (x: CZ) => void;
+class Both extends C { z: string = \"b\"; }
+class Held<T> { constructor(public v: T) {} get(): T { return this.v; } }
+function pick<T, S extends T>(xs: T[], guard: (x: T) => x is S): S { throw new Error(\"\"); }
+function id<T>(x: T): T { return x; }
+function run(g: (x: CZ) => void): void {}
+function isZ(x: unknown): x is Z { return true; }
+function allZ(x: unknown): x is Z[] { return true; }
+";
+
+/// Of the class `C`, which lacks `z`, and `D`, which declares `z: number`:
+/// a type that a declaration states, in a program that tests nothing and in
+/// one that does elsewhere.
+#[test]
+fn a_view_is_told_from_a_declared_type_by_the_reads_it_comes_from() {
+    let elsewhere = "function other(q: C): void { if (isZ(q)) { q.z; } }\n";
+    let stated = [
+        "const h: H = (x) => { x.z = \"s\"; };",
+        "function f(m: Map<string, CZ>): void { m.get(\"a\")!.z = \"s\"; for (const [, v] of m) { v.z = \"s\"; } for (const v of m.values()) { v.z = \"s\"; } }",
+        "function f(s: Set<CZ>): void { for (const v of s) { v.z = \"s\"; } }",
+        "function f(cs: CZ[]): void { const c = cs.find((x) => x.n > 0); if (c) { c.z = \"s\"; } cs.filter((x) => x.n > 0)[0].z = \"s\"; cs.pop()!.z = \"s\"; }",
+        "function f(r: Record<string, CZ>, k: string): void { r[k].z = \"s\"; }",
+        "function f(t: [CZ, number]): void { t[0].z = \"s\"; }",
+        "function f(b: Held<CZ>): void { b.v.z = \"s\"; b.get().z = \"s\"; const v = b.v; v.z = \"s\"; }",
+        "function f(b: boolean, c: CZ, d: CZ): void { const a = b ? c : d; a.z = \"s\"; }",
+        "function f(c: CZ | null, d: CZ): void { const a = c ?? d; a.z = \"s\"; }",
+        "function f(cs: CZ[]): void { const ds = [...cs]; ds[0].z = \"s\"; }",
+        "function f(c: CZ): void { id(c).z = \"s\"; const o = { c }; o.c.z = \"s\"; new Held(c).v.z = \"s\"; }",
+        "run((x) => { x.z = \"s\"; });",
+        "function f(c: CZ): void { const mk = () => c; mk().z = \"s\"; const xs = [1].map(() => c); xs[0].z = \"s\"; }",
+        "function f(c: CZ): void { const xs = []; xs.push(c); xs[0].z = \"s\"; let v; v = c; v.z = \"s\"; }",
+        "function f(cs: CZ[]): void { for (const { a } of cs.map((c) => ({ a: c }))) { a.z = \"s\"; } }",
+        "function f(c: CZ | null): void { if (c !== null) { c.z = \"s\"; } }",
+        "function f(c: CZ): void { const o = { a: 1, b: \"s\", c, d: null, e: [c, c] as const }; o.c.z = \"s\"; o.e[0].z = \"s\"; }",
+        "function f(c: CZ, b: boolean): void { (id(b), c).z = \"s\"; (c)!.z = \"s\"; }",
+        "function f(o: { c: CZ, d: CZ[] }): void { const { c, d: [e] } = o; c.z = \"s\"; e.z = \"s\"; }",
+        "function f(o: { c: CZ | null }): void { if (o.c !== null) { const { c } = o; c.z = \"s\"; } }",
+        "class K { c = new Held<CZ>(new Both()); d: CZ = new Both(); t(): void { this.c.v.z = \"s\"; this.d.z = \"s\"; const { d } = this; d.z = \"s\"; } }",
+        "run(((x) => { x.z = \"s\"; })); const fs: H[] = [(x) => { x.z = \"s\"; }]; const o: { h: H } = { h: (x) => { x.z = \"s\"; } };",
+        "function f(b: boolean): void { run(b ? (x) => { x.z = \"s\"; } : (x) => { x.z = \"t\"; }); }",
+        // The test gave another member than the one written.
+        "function f(c: CZ): void { if (\"w\" in c) { c.z = \"s\"; } }",
+        "function f(c: Z): void { if (c instanceof C) { c.z = \"s\"; } }",
+        "function f(c: C & { [k: string]: unknown }): void { c.z = \"s\"; }",
+    ];
+    let mut rows: Vec<(String, Vec<(&str, &str)>)> = Vec::new();
+    for program in stated {
+        rows.push((format!("{VIEW_CLASSES}{program}"), vec![]));
+        // (`xs = []` and `let v;` hold what a test may have made: see
+        // below.)
+        if !program.contains("const xs = []") {
+            rows.push((format!("{VIEW_CLASSES}{elsewhere}{program}"), vec![]));
+        }
+    }
+    check(&rows);
+}
+
+/// The same places where a test made the type.
+#[test]
+fn a_view_that_a_test_made_is_followed_to_where_it_is_written() {
+    let mut rows: Vec<(String, Vec<(&str, &str)>)> = Vec::new();
+    let guard = "function isCZ(x: C): x is C & Z { return true; }\n";
+    let tested = [
+        ("isZ(c)", "id(c).z", "id(c).z = \"s\";"),
+        ("isZ(c)", "v.z", "const v = new Held(c).v; v.z = \"s\";"),
+        (
+            "isZ(c)",
+            "v.z",
+            "const v = b ? c : null; if (v) { v.z = \"s\"; }",
+        ),
+        (
+            "isZ(c)",
+            "v.z",
+            "const v = (b ? null : c) ?? c; v.z = \"s\";",
+        ),
+        (
+            "isZ(c)",
+            "v.z",
+            "const mk = () => { if (b) { return c; } return c; }; const v = mk(); v.z = \"s\";",
+        ),
+        (
+            "isZ(c)",
+            "x.z",
+            "[1].map(() => c).forEach((x) => { x.z = \"s\"; });",
+        ),
+        ("isZ(c)", "a.z", "const [{ a }] = [{ a: c }]; a.z = \"s\";"),
+        (
+            "isZ(c)",
+            "xs[0].z",
+            "const xs = []; xs.push(c); xs[0].z = \"s\";",
+        ),
+        ("isZ(c)", "v.z", "let v; v = c; v.z = \"s\";"),
+        ("isZ(c)", "ds[0].z", "const ds = [...[c]]; ds[0].z = \"s\";"),
+        ("isZ(c) && \"w\" in c", "c.z", "c.z = \"s\";"),
+        // A guard among the arguments claims it, by name and as inferred.
+        ("b", "pick(cs, isCZ).z", "pick(cs, isCZ).z = \"s\";"),
+        (
+            "b",
+            "v.z",
+            "const v = pick(cs, (x) => isZ(x)); v.z = \"s\";",
+        ),
+        // What a pattern takes apart, whose member TypeScript narrows.
+        ("\"z\" in o.c", "v.z", "const { c: v } = o; v.z = \"s\";"),
+        (
+            "\"z\" in w.a.c",
+            "v.z",
+            "const { a: { c: v } } = w; v.z = \"s\";",
+        ),
+        (
+            "\"z\" in w.a.c",
+            "v.z",
+            "const { c: v } = w.a; v.z = \"s\";",
+        ),
+        (
+            "\"z\" in o.c",
+            "v.z",
+            "const { c: v } = o; const e = v; e.n; v.z = \"s\";",
+        ),
+        // A comma, an assertion that states no type, a `null` first.
+        ("isZ(c)", "(id(b), c).z", "(id(b), c).z = \"s\";"),
+        (
+            "isZ(c)",
+            "v[0].z",
+            "const v = [c] as const; v[0].z = \"s\";",
+        ),
+        ("isZ(c)", "v.z", "let v = null; v = c; v.z = \"s\";"),
+        ("isZ(c)", "x.z", "[c].forEach(((x) => { x.z = \"s\"; }));"),
+        // A guard of the array that holds it.
+        ("allZ(cs)", "cs[0].z", "cs[0].z = \"s\";"),
+        // The class beside the intersection is what the guard narrows.
+        ("isZ(u)", "u.z", "u.z = \"s\";"),
+        // A value with no type before its test.
+        ("any instanceof C && isZ(any)", "any.z", "any.z = \"s\";"),
+    ];
+    for (test, at, program) in tested {
+        rows.push((
+            format!(
+                "{VIEW_CLASSES}{guard}function f(c: C, cs: C[], u: C | (C & Z), any: unknown, b: boolean, o: {{ c: C }}, w: {{ a: {{ c: C }} }}, t: [C, number]): void {{ if ({test}) {{ {program} }} }}"
+            ),
+            vec![(at, "view write")],
+        ));
+    }
+    // A `this` of a class, held.
+    rows.push((
+        "class C { n = 0; t(): void { if (\"z\" in this) { const me = this; me.z = \"s\"; } } }\nclass D extends C { z = 4; }".to_string(),
+        vec![("me.z", "view write")],
+    ));
+    // A `this` with an annotation, and an element a pattern takes, whose
+    // other rows' errors stand beside.
+    rows.push((
+        format!("{VIEW_CLASSES}function f(this: CZ): void {{ const me = this; me.z = \"s\"; }}"),
+        vec![("this: CZ", "not lowered")],
+    ));
+    rows.push((
+        format!("{VIEW_CLASSES}function f(t: [C, number]): void {{ if (\"z\" in t[0]) {{ const [v] = t; v.z = \"s\"; }} }}"),
+        vec![("v", "element"), ("v.z", "view write")],
+    ));
+    // A field of a class, taken apart and typed by its initializer.
+    rows.push((
+        format!(
+            "{VIEW_CLASSES}class K {{ c: C = new C(); t(): void {{ if (\"z\" in this.c) {{ const {{ c }} = this; c.z = \"s\"; }} }} }}"
+        ),
+        vec![("c.z", "view write")],
+    ));
+    check(&rows);
+}
+
+/// Of an exported variable or function, in its own module and through each
+/// form of import: the value a test narrowed, and one declared.
+#[test]
+fn a_view_is_followed_through_a_packages_exports() {
+    const LIB: &str = "class C { n: number = 0; }
+class D extends C { z: number = 4; }
+interface Z { z: string }
+function isZ(x: unknown): x is Z { return x instanceof D; }
+const c: C = new D();
+const d: (C & Z) | null = null;
+export const v = isZ(c) ? c : null;
+export const w: (C & Z) | null = d;
+export function got(a: C) { if (isZ(a)) { return a; } return null; }
+";
+    const WRITE: &str = "if (x !== null) { x.z = \"s\"; }";
+    let view = |module: &str, uses: &str| {
+        let lib = format!("{LIB}{}", if module.is_empty() { uses } else { "" });
+        let mut modules = vec![("lib", lib.as_str()), ("mid", module)];
+        if !module.is_empty() {
+            modules.push(("use", uses));
+        }
+        package_messages(&modules)
+            .iter()
+            .filter(|message| row(message) == "view write")
+            .count()
+    };
+    let write =
+        |value: &str| format!("export function f(): void {{ const x = {value}; {WRITE} }}\n");
+    assert_eq!(view("", &write("v")), 1);
+    assert_eq!(view("", &write("w")), 0);
+    assert_eq!(
+        view(
+            "",
+            "export function f(): void { if (v !== null) { v.z = \"s\"; } }\n"
+        ),
+        1
+    );
+    let middle = "export { v as v2, w as w2, got } from \"./lib\";\nimport { v } from \"./lib\";\nexport default v;\n";
+    for (import, value, count) in [
+        ("import { v2 } from \"./mid\";", "v2", 1),
+        ("import { w2 } from \"./mid\";", "w2", 0),
+        ("import { v } from \"./lib\";", "v", 1),
+        ("import { v as q } from \"./lib\";", "q", 1),
+        ("import { w } from \"./lib\";", "w", 0),
+        ("import * as m from \"./lib\";", "m.v", 1),
+        ("import * as m from \"./lib\";", "m.w", 0),
+        ("import q from \"./mid\";", "q", 1),
+    ] {
+        let uses = format!("{import}\n{}", write(value));
+        assert_eq!(view(middle, &uses), count, "{uses}");
+    }
+}
+
+/// Row `closure-parameter-default` (O-194) reads what a value imported from
+/// another module is declared, and types no expression for it: the type of
+/// an `export default` of one may be the type being asked for.
+#[test]
+fn an_import_a_defaulted_parameter_takes_is_read_by_its_declaration() {
+    let undone = |message: &String| message.contains("undefined");
+    // The default is a member's value, whose type is the function's result.
+    let a = "import d from \"./b\";\nexport function f(p: number | undefined = 1) { const r = () => p; p = d; return r; }\n";
+    let b = "import { f } from \"./lib\";\nconst o = { v: f(2)() };\nexport default o.v;\n";
+    for modules in [[("lib", a), ("b", b)], [("b", b), ("lib", a)]] {
+        let messages = package_messages(&modules);
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message.contains("Circular definition")
+                    || message.contains("implicitly has")),
+            "{messages:#?}"
+        );
+    }
+    // Each form of import and re-export, of a value that has no `undefined`
+    // and of one that has.
+    let c = "export const sure: number = 1;\nexport const may: number | undefined = undefined;\nexport type Sure = number;\nexport type May = number | undefined;\nexport default sure;\nexport namespace N { export const sure: number = 1; export const may: number | undefined = undefined; export type Sure = number; export type May = number | undefined; }\n";
+    let d = "export const sure: number = 1;\nexport const may: number | undefined = undefined;\nexport { sure as s, may as m };\n";
+    let bar = "import { sure as s, may as m } from \"./c\";\nexport { s, m };\nexport * from \"./c\";\nexport * as ns from \"./c\";\nexport { may as default } from \"./c\";\n";
+    for (import, sure, may) in [
+        (
+            "import { sure, may } from \"./c\";",
+            "p = sure;",
+            "p = may;",
+        ),
+        ("import { s, m } from \"./bar\";", "p = s;", "p = m;"),
+        (
+            "import { sure, may } from \"./bar\";",
+            "p = sure;",
+            "p = may;",
+        ),
+        (
+            "import { ns } from \"./bar\";",
+            "p = ns.sure;",
+            "p = ns.may;",
+        ),
+        (
+            "import * as ns from \"./bar\";",
+            "p = ns.sure;",
+            "p = ns.may;",
+        ),
+        ("import { N } from \"./bar\";", "p = N.sure;", "p = N.may;"),
+        ("import * as ns from \"./d\";", "p = ns.s;", "p = ns.m;"),
+        (
+            "import { type Sure, type May, may } from \"./bar\";",
+            "const k: Sure = 1; p = k;",
+            "const k: May = may; p = k;",
+        ),
+        (
+            "import { N } from \"./bar\"; import * as ns from \"./c\";",
+            "const k: N.Sure = 1; const j: ns.N.Sure = 1; p = k; p = j;",
+            "const k: N.May = N.may; p = k;",
+        ),
+        (
+            "import x from \"./c\"; import y from \"./bar\";",
+            "p = x;",
+            "p = y;",
+        ),
+    ] {
+        for (body, count) in [(sure, 0), (may, 1)] {
+            let uses = format!(
+                "{import}\nexport function f(p: number | undefined = 0): number {{ const g = (): number => p; {body} return g(); }}\n"
+            );
+            let messages = package_messages(&[("lib", &uses), ("c", c), ("bar", bar), ("d", d)]);
+            assert_eq!(
+                messages.iter().filter(|message| undone(message)).count(),
+                count,
+                "{uses}{messages:#?}"
+            );
+            // (The others' refuse the forms this profile excludes.)
+            assert!(
+                !messages
+                    .iter()
+                    .any(|message| message.contains("Cannot find")
+                        || message.contains("exported member")),
+                "{uses}{messages:#?}"
+            );
+        }
+    }
+    // Names that name each other end, and name nothing.
+    let messages = package_messages(&[
+        (
+            "lib",
+            "import { q } from \"./x\";\nexport function f(p: number | undefined = 0): number { const g = (): number => p; p = q; return g(); }\n",
+        ),
+        ("x", "export { q } from \"./y\";\n"),
+        ("y", "export { q } from \"./x\";\n"),
+    ]);
+    assert!(!messages.is_empty());
+}
+
+#[test]
+fn an_import_through_the_export_stars_of_a_module_is_read_by_its_declaration() {
+    let undone = |message: &String| message.contains("undefined");
+    // Modules of a module's `export *`: two that give one name, one that
+    // is not there.
+    let lib = "import { q } from \"./x\";\nexport function f(p: number | undefined = 0): number { const g = (): number => p; p = q; return g(); }\n";
+    let one = "export const q: number = 1;\n";
+    for (modules, refused) in [
+        (vec![("x", "export * from \"./y\";\n"), ("y", one)], false),
+        // (One declaration by two ways is one name.)
+        (
+            vec![
+                ("x", "export * from \"./y\";\nexport * from \"./z\";\n"),
+                ("y", one),
+                ("z", "export * from \"./y\";\n"),
+            ],
+            false,
+        ),
+        // (Of two, TypeScript exports none.)
+        (
+            vec![
+                ("x", "export * from \"./y\";\nexport * from \"./z\";\n"),
+                ("y", one),
+                ("z", "export const q: number | undefined = undefined;\n"),
+            ],
+            true,
+        ),
+        (vec![("x", "export * from \"./gone\";\n")], true),
+    ] {
+        let mut all = vec![("lib", lib)];
+        all.extend(modules.iter().copied());
+        let messages = package_messages(&all);
+        assert_eq!(
+            messages.iter().any(undone),
+            refused,
+            "{modules:#?}{messages:#?}"
+        );
+        assert_eq!(!messages.is_empty(), refused, "{modules:#?}{messages:#?}");
+    }
+    // Modules that name each other are the package's own error.
+    for q in ["", "export const q: number = 1;\n"] {
+        let cycle = format!("export * from \"./x\";\n{q}");
+        let messages = package_messages(&[
+            ("lib", lib),
+            ("x", "export * from \"./y\";\n"),
+            ("y", &cycle),
+        ]);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("circular import")),
+            "{messages:#?}"
+        );
+    }
+}
+
+/// Members that an index signature, or a key of more than one name, names.
+#[test]
+fn a_view_with_an_index_signature_writes_what_every_subclass_declares() {
+    const CLASSES: &str = "class C { n: number = 0; }
+class D extends C { z: number = 4; y: number = 5; }
+interface ZY { z: string; y: string }
+function isRec(x: unknown): x is Record<string, unknown> { return true; }
+function isText(x: unknown): x is { [k: string]: string } { return true; }
+function isZY(x: unknown): x is ZY { return true; }
+";
+    let rows: Vec<(String, Vec<(&str, &str)>)> = [
+        ("if (isRec(c)) { c.z = \"s\"; }", vec![("c.z", "view write")]),
+        ("if (isRec(c)) { c[\"z\"] = \"s\"; }", vec![("c[\"z\"]", "view write")]),
+        ("if (isRec(c)) { const r = c; r.z = \"s\"; }", vec![("r.z", "view write")]),
+        ("if (isRec(c) && \"z\" in c) { c.z = \"s\"; }", vec![("c.z", "view write")]),
+        ("if (isText(c)) { c.z = \"s\"; }", vec![("c.z", "view write")]),
+        // (Row `delete`'s own error.)
+        ("if (isRec(c)) { delete c.z; }", vec![("delete c.z", "'delete' of anything but an optional property is excluded from this language profile.")]),
+        ("if (isZY(c)) { c[k] = \"s\"; }", vec![("c[k]", "view write")]),
+        ("if (isZY(c)) { c[g] = \"s\"; }", vec![("c[g]", "view write")]),
+        // A value the subclass takes, and a member no subclass has.
+        ("if (isRec(c)) { c.z = 5; c.q = \"s\"; }", vec![]),
+    ]
+    .into_iter()
+    .map(|(body, errors)| {
+        (
+            format!("{CLASSES}function f<G extends \"z\" | \"y\">(c: C, k: \"z\" | \"y\", g: G): void {{ {body} }}"),
+            errors,
+        )
+    })
+    .collect();
+    check(&rows);
+    check(&[(
+        "class C { n = 0; t(k: \"z\" | \"y\"): void { if (isZY(this)) { this[k] = \"s\"; } } }\nclass D extends C { z = 4; }\ninterface ZY { z: string; y: string }\nfunction isZY(x: unknown): x is ZY { return true; }".to_string(),
+        vec![("this[k]", "this write")],
+    )]);
+}
+
+#[test]
+fn a_write_of_a_view_says_the_receiver_and_the_repair() {
+    let source = "class C {}\nclass D extends C { z: number = 4; }\nfunction f(o: { c: C }): void { if (\"z\" in o.c) { o.c.z = \"s\"; } }\n";
+    let (message, help) = one(source);
+    assert_eq!(
+        message,
+        "'o.c.z' writes a value of the type '\"s\"' to a member of a narrowed 'o.c' that the class 'D', which 'o.c' may be an instance of, declares as 'number'."
+    );
+    assert_eq!(
+        help,
+        [
+            "write through the class's own instance after `o.c instanceof D`, or write a value of the declared type (`number`)"
+        ]
+    );
 }
 
 #[test]
@@ -2352,6 +3164,175 @@ fn many_classes_and_writes_of_a_narrowed_this_are_checked_in_bounded_time() {
         let _ = writeln!(source, "class D{n} extends C {{ z: string = \"\"; }}");
     }
     assert!(in_bounded_time("classes", &source).is_empty());
+}
+
+#[test]
+fn many_stores_and_reads_of_their_places_are_checked_in_bounded_time() {
+    // Stores of one place, each before reads of it, in ten functions.
+    let stores = |each: usize| {
+        let mut source = String::from("function take(x: string | null): void {}\n");
+        for n in 0..10 {
+            let _ = writeln!(
+                source,
+                "function f{n}(xs: (string | null)[]): void {{\n  let u: string | null = null;"
+            );
+            for _ in 0..each {
+                source.push_str("  if (xs[0] !== null) { u = xs[0]; take(u); }\n");
+            }
+            source.push_str("}\n");
+        }
+        source
+    };
+    assert!(in_bounded_time("stores", &stores(100)).is_empty());
+    // Past the walks' steps a store needs the narrowed type.
+    let past = in_bounded_time("more stores", &stores(300)).len();
+    assert!((1..3000).contains(&past), "{past}");
+
+    // Each read within functions one in another, and deep in an operator.
+    let mut deep = String::from(
+        "function f(xs: (string | null)[]): void {\n  let u: string | null = null;\n  if (xs[0] !== null) { u = xs[0]; }\n",
+    );
+    for depth in 0..60 {
+        let _ = writeln!(
+            deep,
+            "  const g{depth} = (): void => {{ if (u !== null) {{ u.length; }}"
+        );
+    }
+    deep.push_str(&"};\n".repeat(60));
+    let _ = writeln!(
+        deep,
+        "  const all = \"\"{};\n}}",
+        " + (u ?? \"\")".repeat(400)
+    );
+    assert!(in_bounded_time("deep reads", &deep).is_empty());
+
+    // A chain of stores: each is taken as far as the rule follows them.
+    let chain = |length: usize| {
+        let mut chain = String::from(
+            "function f(xs: (string | null)[]): string | null {\n  if (xs[0] === null) { return null; }\n  const k0: string | null = xs[0];\n",
+        );
+        for at in 1..length {
+            let _ = writeln!(chain, "  const k{at}: string | null = k{};", at - 1);
+        }
+        let _ = writeln!(chain, "  return k{};\n}}", length - 1);
+        chain
+    };
+    assert!(in_bounded_time("a chain", &chain(16)).is_empty());
+    assert_eq!(in_bounded_time("a chain", &chain(17)).len(), 1);
+    assert_eq!(in_bounded_time("a chain", &chain(400)).len(), 1);
+}
+
+/// The flow queries that tests of stored places ask, one a store here, end
+/// at 4,096 of a program: each store past them needs the narrowed type.
+#[test]
+fn many_tests_of_stored_places_end_at_the_programs_queries() {
+    let program = |count: usize| {
+        let mut source = String::new();
+        for n in 0..count {
+            let _ = writeln!(
+                source,
+                "function f{n}(xs: (string | null)[]): void {{ let u: string | null = null; if (xs[0] !== null) {{ u = xs[0]; }} if (u !== null) {{ u.length; }} }}"
+            );
+        }
+        source
+    };
+    assert_eq!(in_bounded_time("at the limit", &program(4096)).len(), 0);
+    assert_eq!(in_bounded_time("past the limit", &program(4098)).len(), 2);
+}
+
+#[test]
+fn many_writes_of_a_view_are_checked_in_bounded_time() {
+    // Each write through its own test, and a chain of variables that hold
+    // the view.
+    let mut source = String::from("class C { n: number = 0; }\n");
+    for n in 0..300 {
+        let _ = writeln!(source, "class D{n} extends C {{ z: number = {n}; }}");
+    }
+    source.push_str("function f(c: C): void {\n");
+    for _ in 0..200 {
+        source.push_str("  if (\"z\" in c) { c.z = \"s\"; }\n");
+    }
+    source.push_str("}\nfunction g(c: C): void { if (\"z\" in c) {\n  const k0 = c;\n");
+    for at in 1..300 {
+        let _ = writeln!(
+            source,
+            "  const k{at} = k{}; k{at}.z = 1; k{at}.z = \"s\";",
+            at - 1
+        );
+    }
+    source.push_str("} }\n");
+    assert_eq!(in_bounded_time("views", &source).len(), 200 + 299);
+    // Writes that every subclass takes, of a class and of a generic one,
+    // whose instantiations of all the writes sum to no limit.
+    for (parameters, arguments) in [("", ""), ("<T>", "<number>")] {
+        let mut source = format!("class C{parameters} {{ n: number = 0; }}\n");
+        for n in 0..1200 {
+            let _ = writeln!(
+                source,
+                "class D{n}{parameters} extends C{parameters} {{ z: number = {n}; }}"
+            );
+        }
+        let _ = writeln!(
+            source,
+            "function f(c: C{arguments}): void {{\n  if (\"z\" in c) {{"
+        );
+        source.push_str(&"    c.z = 5;\n".repeat(1500));
+        source.push_str("  }\n}\n");
+        assert_eq!(in_bounded_time("taken writes", &source).len(), 0);
+    }
+    // As many classes, names of a key and writes, each of its own value,
+    // of a value a test narrowed and of one declared so far back that the
+    // way to its declaration ends.
+    let count = 500;
+    let mut source = String::from("class C { n: number = 0; }\n");
+    for n in 0..count {
+        let _ = writeln!(
+            source,
+            "class D{n} extends C {{ z{n}: string = \"a\"; y: number = 0; }}"
+        );
+    }
+    let names: Vec<String> = (0..count).map(|n| format!("\"k{n}\"")).collect();
+    let _ = writeln!(
+        source,
+        "type K = {} | \"y\";\nfunction isR(x: unknown): x is Record<K, number> {{ return true; }}\nfunction f(c: C, k: K): void {{\n  if (isR(c)) {{",
+        names.join(" | ")
+    );
+    for n in 0..count {
+        let _ = writeln!(source, "    c[k] = {n};");
+    }
+    source.push_str("  }\n}\nfunction g(c0: C & Record<K, number>, k: K): void {\n");
+    for at in 1..2100 {
+        let _ = writeln!(source, "  const c{at} = c{};", at - 1);
+    }
+    for n in 0..count {
+        let _ = writeln!(source, "  c2099[k] = {n};");
+    }
+    source.push_str("}\n");
+    assert_eq!(in_bounded_time("writes of many names", &source).len(), 0);
+}
+
+/// A value whose declaration is past the budget of the way back to it is
+/// taken as a test's where a test makes its type, and as declared where
+/// none does.
+#[test]
+fn a_long_way_back_to_a_declaration_ends() {
+    let program = |links: usize, test: &str| {
+        let mut source = format!(
+            "class C {{ n: number = 0; }}\nclass D extends C {{ z: number = 4; }}\ninterface Z {{ z: string }}\nfunction isZ(x: unknown): x is Z {{ return true; }}\nfunction f(c: C & Z, d: C): void {{\n  {test}\n  const k0 = c;\n"
+        );
+        for at in 1..links {
+            let _ = writeln!(source, "  const k{at} = k{};", at - 1);
+        }
+        let _ = writeln!(source, "  k{}.z = \"s\";\n}}", links - 1);
+        source
+    };
+    let test = "if (isZ(d)) { d.n; }";
+    for links in [100, 600] {
+        assert_eq!(in_bounded_time("declared", &program(links, "")).len(), 0);
+        assert_eq!(in_bounded_time("declared", &program(links, test)).len(), 0);
+    }
+    assert_eq!(in_bounded_time("declared", &program(3000, "")).len(), 0);
+    assert_eq!(in_bounded_time("declared", &program(3000, test)).len(), 1);
 }
 
 #[test]

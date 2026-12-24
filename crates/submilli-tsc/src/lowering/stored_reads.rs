@@ -2111,7 +2111,9 @@ impl<'a> Lowerer<'_, 'a> {
     /// the flow container being `container`, as the parameter is assigned
     /// after it), whichever value it holds when the closure runs: any store
     /// of a missing value into it, the default or an assignment, may reach
-    /// the read.
+    /// the read. (Row `closure-parameter-default`, O-194: only where each
+    /// value assigned is defined by its written type, as a missing one is;
+    /// otherwise the read has the declared type.)
     fn outer_parameter_store(&mut self, rep: Node, container: Node) -> Option<Node> {
         let ast = self.ast;
         if rep.kind(ast) != SyntaxKind::Identifier {

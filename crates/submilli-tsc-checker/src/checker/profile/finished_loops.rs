@@ -261,6 +261,9 @@ pub(crate) struct FinishedLoops {
     /// Whether the walk is the second one of a read, whose loops are typed
     /// as the pin's analysis types them (`Checker::settle_walk_notes`).
     as_pin: bool,
+    /// Whether the walks from here take loops' types from `pinned`
+    /// (`WalkKind::Kept`).
+    with_pinned: bool,
     /// How many of the analyses running are charged
     /// (`LoopAnalysis::charged`): the work within them is.
     charged: usize,
@@ -280,6 +283,15 @@ pub(crate) struct FinishedLoops {
     /// (`end_loop_analysis`).
     withheld_loops: FxHashMap<FlowLoopKey, u32>,
     withheld_types: u64,
+    /// Of each loop the pin keeps another type for, the types that its one
+    /// pass found: the first pass of the check's first analysis, in the
+    /// order in which the check asked. The walks for notes, made after the
+    /// check, take TypeScript's type of the loop from them
+    /// (`Checker::cached_loop_type`, I-862).
+    pinned: FxHashMap<FlowLoopKey, PinnedLoop>,
+    /// How many of the analyses running are of a loop that the pin had
+    /// cached (`LoopAnalysis::again`): it does not ask what they ask.
+    again: usize,
     /// The numbers of analyses, of each content of a frame and of each
     /// prefix of the stack met (`frame_content`, `frame_prefix`).
     numbers: FrameNumbers,
@@ -303,6 +315,15 @@ pub(crate) struct FinishedLoops {
     /// `Checker::type_reads` up to which the charged work has counted the
     /// types read (`charge_new_types`).
     reads_seen: u64,
+}
+
+/// What the pin's one pass over a loop found
+/// (`FinishedLoops::pinned`).
+#[derive(Clone)]
+struct PinnedLoop {
+    types: Rc<[TypeId]>,
+    /// How the union of them is reduced.
+    reduction: UnionReduction,
 }
 
 /// SUBMILLI INTERVENTION (O-130): the reference of the running walk, at
@@ -380,6 +401,8 @@ pub(crate) struct LoopAnalysis {
     least_read: Option<usize>,
     next: usize,
     first_pass: Option<usize>,
+    /// Whether it analyses again a loop the pin would have cached.
+    again: bool,
 }
 
 impl LoopAnalysis {
@@ -1231,7 +1254,7 @@ impl<'a> Checker<'a> {
     /// checker/flow.go:getTypeAtFlowLoopLabel
     pub(crate) fn unfinished_loop_type(
         &mut self,
-        f: &mut FlowState<'_>,
+        f: &mut FlowState<'a>,
         key: FlowLoopKey,
     ) -> KeptLoop {
         if !self.holds_to_analyses() {
@@ -1272,6 +1295,69 @@ impl<'a> Checker<'a> {
         KeptLoop::Answer(self.new_flow_type(flow_type, true /*incomplete*/))
     }
 
+    /// Keeps the first types that the analysis `analysis` of the check found
+    /// for its loop, in the order of `types`, where the pin caches their
+    /// union as the loop's and the check gives it another
+    /// (`FinishedLoops::pinned`): the first analysis of the loop, asked for
+    /// within none that the pin does not make (`FinishedLoops::again`).
+    fn keep_pinned_loop(&mut self, f: &FlowState<'_>, analysis: &LoopAnalysis, types: &[TypeId]) {
+        if analysis.key.walk != WalkKind::Reference
+            || self.finished_loops.pinned.contains_key(&analysis.key)
+        {
+            return;
+        }
+        let first = analysis.first_pass.unwrap_or(types.len());
+        let types: Rc<[TypeId]> = types.iter().copied().take(first).collect();
+        let subsets = types
+            .iter()
+            .all(|&t| self.is_type_subset_of(t, f.initial_type));
+        let reduction = if subsets {
+            UnionReduction::LITERAL
+        } else {
+            UnionReduction::SUBTYPE
+        };
+        self.finished_loops
+            .pinned
+            .insert(analysis.key, PinnedLoop { types, reduction });
+    }
+
+    /// SUBMILLI INTERVENTION (O-130): the type cached for the loop `key` of
+    /// the walk `f`. Within a note's walk of kind `WalkKind::Kept` it is
+    /// what the check's first pass found, where it kept that
+    /// (`FinishedLoops::pinned`), of a read that the walk's assignments ask
+    /// about too, else the check's; Go:
+    /// checker/flow.go:getTypeAtFlowLoopLabel
+    pub(crate) fn cached_loop_type(
+        &mut self,
+        f: &mut FlowState<'a>,
+        key: FlowLoopKey,
+    ) -> Option<TypeId> {
+        let cached = self.flow_loop_cache.get(&key).copied();
+        let cached = cached.filter(|cached| cached.is_some());
+        if !self.finished_loops.with_pinned
+            || !matches!(key.walk, WalkKind::Reference | WalkKind::Kept)
+        {
+            return cached;
+        }
+        let checked = FlowLoopKey {
+            walk: WalkKind::Reference,
+            ..key
+        };
+        if let Some(PinnedLoop { types, reduction }) =
+            self.finished_loops.pinned.get(&checked).cloned()
+        {
+            return Some(self.get_union_or_evolving_array_type(f, &types, reduction));
+        }
+        let finished = self.flow_loop_cache.get(&checked).copied();
+        cached.or(finished.filter(|finished| finished.is_some()))
+    }
+
+    /// Whether the walks from here take the types of loops from the check's
+    /// first pass over them (`with`); whether they did.
+    pub(super) fn take_pinned_loops(&mut self, with: bool) -> bool {
+        std::mem::replace(&mut self.finished_loops.with_pinned, with)
+    }
+
     /// SUBMILLI INTERVENTION (O-130): the analysis of the loop `key`
     /// starts, its frames to be pushed at the top of the flow loop stack:
     /// its note starts, it gets its number, and where it analyses again a
@@ -1282,14 +1368,19 @@ impl<'a> Checker<'a> {
     pub(crate) fn start_loop_analysis(&mut self, key: FlowLoopKey) -> LoopAnalysis {
         let before = self.start_flow_question();
         self.finished_loops.analyses = self.finished_loops.analyses.saturating_add(1);
-        let charged = self
+        let times = self
             .finished_loops
             .withheld_loops
             .get_mut(&key)
-            .is_some_and(|again| {
-                *again = again.saturating_add(1);
-                *again > FREE_ANALYSES_AGAIN
+            .map(|times| {
+                *times = times.saturating_add(1);
+                *times
             });
+        let again = times.is_some();
+        if again {
+            self.finished_loops.again = self.finished_loops.again.saturating_add(1);
+        }
+        let charged = times.is_some_and(|times| times > FREE_ANALYSES_AGAIN);
         if charged {
             self.start_charged();
         }
@@ -1307,6 +1398,7 @@ impl<'a> Checker<'a> {
             least_read: None,
             next: 0,
             first_pass: None,
+            again,
         }
     }
 
@@ -1437,6 +1529,9 @@ impl<'a> Checker<'a> {
             self.charge_new_types();
             self.finished_loops.charged = self.finished_loops.charged.saturating_sub(1);
         }
+        if analysis.again {
+            self.finished_loops.again = self.finished_loops.again.saturating_sub(1);
+        }
         self.forget_frame_numbers();
     }
 
@@ -1490,6 +1585,12 @@ impl<'a> Checker<'a> {
         };
         if !self.holds_to_analyses() {
             return false;
+        }
+        if entry == LoopEntry::Complete
+            && self.finished_loops.again == 0
+            && (unfinished || analysis.first_pass.is_some_and(|first| first < types.len()))
+        {
+            self.keep_pinned_loop(f, &analysis, types);
         }
         if entry == LoopEntry::Withheld || (unfinished && entry == LoopEntry::Complete) {
             self.finished_loops.withheld_loops.entry(key).or_insert(0);

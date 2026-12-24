@@ -1955,8 +1955,8 @@ fn patterns_of_error_programs_lower_with_the_pins_errors_alone() {
 
 /// Only an `=`'s left operand is a destructuring pattern
 /// (`note_pattern`): an array literal under another operator (`[p] +
-/// ""`) stores nothing into its element, so a closure's read of the
-/// parameter is no stored read's; the same literal under `=` is a store.
+/// ""`) stores nothing into its element, so a read of the parameter is no
+/// stored read's; the same literal under `=` is a store.
 /// A shorthand member's default in a literal that is no pattern (the
 /// pin's TS1312) stores nothing either.
 #[test]
@@ -1967,7 +1967,13 @@ fn only_a_destructuring_target_stores_into_its_elements() {
         )
     };
     assert!(rejected(&function("const s = [p] + \"\"; s;")).is_empty());
-    assert_eq!(rejected(&function("[p] = xs;")), ["p"]);
+    let own = |body: &str| {
+        format!(
+            "function f(xs: number[], p: number | undefined = 1): number {{ {body} return p + 1; }}"
+        )
+    };
+    assert!(rejected(&own("const s = [p] + \"\"; s;")).is_empty());
+    assert_eq!(rejected(&own("[p] = xs;")), ["p"]);
     for body in [
         "const o = { p = xs[5] }; o;",
         "// @ts-ignore\n  const o = { p = xs[5] }; o;",
@@ -2591,16 +2597,30 @@ fn a_later_rounds_store_walks_only_the_reads_it_may_reach() {
         "{diagnostics:#?}"
     );
     accepted(&parameter("p ?? 2"));
-    // A store into a parameter a later round finds reaches a closure's
-    // read of it from anywhere (`outer_parameter_store`): here the store
-    // is in the parameter's own function, after the closure.
+    // A store into the parameter in its own function, after the closure,
+    // reaches the closure's read too (`outer_parameter_store`), which has
+    // the declared type where the value stored may be `undefined` by its
+    // written type (row `closure-parameter-default`, O-194): the pin's
+    // TS18048.
     let own = |read: &str| {
         format!(
             "{prefix}const xs: number[] = [];\nexport function f(p: number | undefined = 1): number {{\n  const get = (): number => {read};\n  G = xs[5]; p = G;\n  return get();\n}}\n"
         )
     };
-    assert_eq!(rejected(&own("p + 1")), ["p"]);
+    let source = own("p + 1");
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    assert_eq!(rule_errors(&source, &diagnostics), []);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message == "'p' is possibly 'undefined'."),
+        "{diagnostics:#?}"
+    );
     accepted(&own("p ?? 2"));
+    assert_eq!(
+        rejected(&own("p + 1").replace("p = G;", "p = xs[5];")),
+        ["p"]
+    );
     accepted(&format!(
         "{prefix}export function f(xs: number[]): () => number {{ let v: number | undefined = 0; G = xs[5]; v = G; return () => v ?? 2; }}"
     ));

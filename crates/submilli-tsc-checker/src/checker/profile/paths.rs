@@ -29,9 +29,13 @@
 //!   checker names no property of): any property, as is a path's step by
 //!   such a key (`o[k]`), which any write of a property may name; but a key
 //!   that is a `number` by its written type (`a[i]`) writes a numeric name
-//!   alone (`WrittenKey::Number`, I-840, D-991);
+//!   alone (`WrittenKey::Number`, I-840, D-991), and a constant that the
+//!   flow walk alone types (`const k = kk` where `kk` was narrowed), of the
+//!   write or of the path, names the pin's property at the pin's own
+//!   assignment node, where the walk that asks is within no loop's analysis
+//!   (`Checker::named_write_ends`, I-866, D-1001);
 //! - **a write of a namespace's mutable export by its bare name** (`g =
-//!   null` under `N.g`).
+//!   null` under `N.g`; `(g as T) = null` too, whose node is the binder's).
 //!
 //! A `delete` of the path or of any prefix of it that the pin's binder makes
 //! no flow node for (`delete o["v"]`, `delete (o.v)`) is row
@@ -66,7 +70,7 @@
 use std::rc::Rc;
 
 use rustc_hash::FxHashSet;
-use submilli_tsc_binder::binder::written_access;
+use submilli_tsc_binder::binder::{past_wrappers, written_access};
 
 use super::call_node_antecedent;
 use super::stability::is_namespace_export;
@@ -95,6 +99,11 @@ pub struct PathReads {
     /// Whether a step reads a key that names no one property (`o[k]`,
     /// a binding): any write of a property may be of it.
     pub(super) any_key: bool,
+    /// The accesses of the steps by such a key, all of them unless the path
+    /// is longer than [`PATH_STEPS`] (none is then): what a flow walk may
+    /// name at an assignment node of the pin's
+    /// (`Checker::path_write_ends`).
+    unnamed: Vec<Node>,
     /// Whether a step reads an element by an array index, which a write of
     /// `length` may remove.
     pub(super) element: bool,
@@ -106,6 +115,16 @@ pub struct PathReads {
     pub(super) numeric: bool,
     /// The name `length`.
     pub(super) length_name: Name,
+}
+
+impl PathReads {
+    /// Notes that a step reads the property `name`.
+    fn note(&mut self, ast: &Ast, name: Name) {
+        self.length |= name == self.length_name;
+        self.element |= array_index_name(ast, name);
+        self.numeric |= is_numeric_literal_name(ast.names.text(&name));
+        self.names.insert(name);
+    }
 }
 
 /// What a write of a property writes, by its key.
@@ -140,6 +159,9 @@ pub(crate) struct PathRuns {
     /// The name of the constant each key asked names
     /// (`Checker::constant_name`).
     constant_names: FxHashMap<Node, Option<Name>>,
+    /// The name the pin gives a key that no declaration names, if any
+    /// (`Checker::flow_name`), asked within no unfinished analysis.
+    flow_names: FxHashMap<Node, Option<Name>>,
     /// Of a path's reference, the keys of the path and of its prefixes,
     /// whose `delete` it passes (`Checker::path_prefix_keys`).
     prefixes: FxHashMap<Node, PrefixKeys>,
@@ -434,11 +456,15 @@ impl Checker<'_> {
                 )
             {
                 reads.any_key = true;
+                reads.unnamed = Vec::new();
                 break;
             }
             let name = match at.kind(ast) {
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
                     let name = self.sure_name(at);
+                    if name.is_none() {
+                        reads.unnamed.push(at);
+                    }
                     at = at.expression(ast);
                     name
                 }
@@ -458,12 +484,7 @@ impl Checker<'_> {
             steps = steps.saturating_add(1);
             match name {
                 None => reads.any_key = true,
-                Some(name) => {
-                    reads.length |= name == length_name;
-                    reads.element |= array_index_name(ast, name);
-                    reads.numeric |= is_numeric_literal_name(ast.names.text(&name));
-                    reads.names.insert(name);
-                }
+                Some(name) => reads.note(ast, name),
             }
         }
         (steps > 0).then(|| Rc::new(reads))
@@ -475,10 +496,21 @@ impl Checker<'_> {
     /// parentheses) that the path reads (`write_may_write`); not a `delete`
     /// of the path or of a prefix (row `delete-element-narrowing`,
     /// `Proposed`); Go: checker/flow.go:getTypeAtFlowAssignment
-    fn path_write_ends(&mut self, reference: Node, reads: &PathReads, target: Node) -> bool {
+    /// `assigned`: at an assignment node of the pin's, where its walk asks
+    /// the name of the written property too (`isMatchingReference`), as it
+    /// does not at a write node of the binder's.
+    fn path_write_ends(
+        &mut self,
+        reference: Node,
+        reads: &PathReads,
+        target: Node,
+        assigned: bool,
+    ) -> bool {
         let ast = self.ast;
         let Some(written) = written_access(ast, target) else {
-            return self.writes_a_namespaces_export(reads, target);
+            return self
+                .written_export(target)
+                .is_some_and(|name| write_may_write(ast, reads, WrittenKey::Named(name)));
         };
         if target.parent(ast).kind(ast) == SyntaxKind::DeleteExpression
             && self.is_path_or_prefix(reference, written)
@@ -486,26 +518,123 @@ impl Checker<'_> {
             return false;
         }
         let key = self.written_key(written);
-        write_may_write(ast, reads, key)
+        if !write_may_write(ast, reads, key) {
+            return false;
+        }
+        !assigned || self.named_write_ends(reference, reads, written, key)
     }
 
-    /// SUBMILLI INTERVENTION (O-136): whether the write of the name
-    /// `target` writes a property the path reads: inside a namespace, its
-    /// mutable export is written by its bare name (`g = null` under
-    /// `N.g`), in parentheses or under `!` too; Go:
-    /// checker/flow.go:getTypeAtFlowAssignment
-    fn writes_a_namespaces_export(&mut self, reads: &PathReads, target: Node) -> bool {
+    /// SUBMILLI INTERVENTION (O-136): whether the write of the access
+    /// `written` at an assignment node of the pin's, by `key` as a
+    /// declaration names it, ends the narrowing of the path `reference`
+    /// (which reads `reads`) once the keys that no declaration names, its
+    /// own and the path's, have the names the pin's walk gives them
+    /// (`Self::flow_name`). They are asked here alone, where the pin's walk
+    /// has asked them itself: the type of a key asked elsewhere may be the
+    /// very one that is being resolved (`const k = g()` whose `g` returns
+    /// `o[k]`), which TypeScript accepts; Go:
+    /// checker/flow.go:isMatchingReference
+    fn named_write_ends(
+        &mut self,
+        reference: Node,
+        reads: &PathReads,
+        written: Node,
+        key: WrittenKey,
+    ) -> bool {
         let ast = self.ast;
-        let mut name = target;
-        while matches!(
-            name.kind(ast),
-            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
-        ) {
-            name = name.expression(ast);
+        // (The pin asks the name of the written property only of a path
+        // whose own last one it has a name for.)
+        if !self.names_its_step(reference) {
+            return true;
         }
-        name.kind(ast) == SyntaxKind::Identifier
-            && (reads.any_key || reads.names.contains(&name.text_name(ast)))
-            && self.is_a_namespaces_export(name)
+        let mut steps = PathReads {
+            length_name: reads.length_name,
+            ..PathReads::default()
+        };
+        if reads.any_key {
+            if reads.unnamed.is_empty() {
+                return true;
+            }
+            for &step in &reads.unnamed {
+                let Some(name) = self.flow_name(step) else {
+                    return true;
+                };
+                steps.note(ast, name);
+            }
+        }
+        let key = match key {
+            WrittenKey::Named(_) => key,
+            _ => self.flow_name(written).map_or(key, WrittenKey::Named),
+        };
+        names_may_write(ast, reads, key) || names_may_write(ast, &steps, key)
+    }
+
+    /// SUBMILLI INTERVENTION (O-136): whether the last property of the path
+    /// `reference` has a name, a declaration's or the pin's
+    /// (`Self::flow_name`), by which alone the pin asks for the name of a
+    /// written one to match them; Go:
+    /// checker/flow.go:isMatchingReference
+    fn names_its_step(&mut self, reference: Node) -> bool {
+        let ast = self.ast;
+        let mut at = reference;
+        while matches!(
+            at.kind(ast),
+            SyntaxKind::NonNullExpression
+                | SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::SatisfiesExpression
+        ) {
+            at = at.expression(ast);
+        }
+        at.kind(ast) != SyntaxKind::ElementAccessExpression
+            || self.sure_name(at).is_some()
+            || self.flow_name(at).is_some()
+    }
+
+    /// SUBMILLI INTERVENTION (O-136): the name the pin gives the property
+    /// that the access `access` names by a constant whose value no
+    /// declaration states (`Self::sure_name`): by the type of its
+    /// initializer, which a flow walk may narrow (`const k = kk` after `kk
+    /// === "w"`, I-866). Asked only where no loop's analysis is
+    /// unfinished, whose union so far may leave out a name, and only by
+    /// `Self::named_write_ends`, where the pin's walk asks; not of a member
+    /// of an enum, which the pin names by its own name, not by its value;
+    /// Go: checker/flow.go:getAccessedPropertyName
+    fn flow_name(&mut self, access: Node) -> Option<Name> {
+        let ast = self.ast;
+        if access.kind(ast) != SyntaxKind::ElementAccessExpression
+            || !self.flow_loop_stack.is_empty()
+        {
+            return None;
+        }
+        let key = access.argument_expression(ast);
+        if !is_entity_name_expression(ast, key) {
+            return None;
+        }
+        if let Some(&known) = self.path_runs.flow_names.get(&key) {
+            return known;
+        }
+        let symbol = self.resolve_entity_name(key, SymbolFlags::VALUE, true, false, Node::NIL);
+        let name = if symbol.is_nil() || self.sym(symbol).flags.intersects(SymbolFlags::ENUM_MEMBER)
+        {
+            None
+        } else {
+            let (name, ok) = self.get_accessed_property_name(access);
+            ok.then_some(name)
+        };
+        self.path_runs.flow_names.insert(key, name);
+        name
+    }
+
+    /// SUBMILLI INTERVENTION (O-136): the property of a namespace's object
+    /// that the write of the name `target` writes: inside a namespace, its
+    /// mutable export is written by its bare name (`g = null` under
+    /// `N.g`), through parentheses, `!` and assertions too; `None` for any
+    /// other target; Go: checker/flow.go:getTypeAtFlowAssignment
+    fn written_export(&mut self, target: Node) -> Option<Name> {
+        let ast = self.ast;
+        let name = past_wrappers(ast, target);
+        (name.kind(ast) == SyntaxKind::Identifier && self.is_a_namespaces_export(name))
+            .then(|| name.text_name(ast))
     }
 
     /// Whether the identifier `name` names a variable that a namespace
@@ -681,15 +810,16 @@ impl Checker<'_> {
         reads: &PathReads,
         data: &FlowNode,
     ) -> Option<PathEnd> {
-        let writes = if call_node_antecedent(data).is_some() {
+        let (writes, assigned) = if call_node_antecedent(data).is_some() {
             if !data.flags.intersects(FlowFlags::SUBMILLI_WRITE) {
                 return self.range_end(reference, reads, data.node);
             }
-            true
+            (true, false)
         } else {
-            data.flags.intersects(FlowFlags::ASSIGNMENT)
+            (data.flags.intersects(FlowFlags::ASSIGNMENT), true)
         };
-        (writes && self.path_write_ends(reference, reads, data.node)).then_some(PathEnd {
+        let ends = writes && self.path_write_ends(reference, reads, data.node, assigned);
+        ends.then_some(PathEnd {
             at: data.node,
             write: true,
         })
@@ -979,16 +1109,16 @@ impl Checker<'_> {
         for &node in chain.iter().rev() {
             let data = node.get_flow(ast);
             let target = data.node;
-            let written = data
-                .flags
-                .intersects(FlowFlags::SUBMILLI_WRITE)
-                .then(|| written_access(ast, target))
-                .flatten();
-            let write = written.map(|written| {
+            let write = if !data.flags.intersects(FlowFlags::SUBMILLI_WRITE) {
+                None
+            } else if let Some(written) = written_access(ast, target) {
                 let deleted = (target.parent(ast).kind(ast) == SyntaxKind::DeleteExpression)
                     .then(|| self.deleted_key(written));
-                (self.written_key(written), deleted)
-            });
+                Some((self.written_key(written), deleted))
+            } else {
+                self.written_export(target)
+                    .map(|name| (WrittenKey::Named(name), None))
+            };
             writes.push((node, write));
         }
         // (Such a walk may have indexed a part of the chain, or more of the
@@ -1156,14 +1286,18 @@ fn step_above(ast: &Ast, step: Node, reference: Node) -> Option<Node> {
 /// it reads `length`, or a key that names no one property (of a `number`:
 /// a numeric name, or an element).
 fn write_may_write(ast: &Ast, reads: &PathReads, key: WrittenKey) -> bool {
-    reads.any_key
-        || match key {
-            WrittenKey::Any => true,
-            WrittenKey::Number => reads.numeric || reads.length,
-            WrittenKey::Named(name) => {
-                reads.names.contains(&name)
-                    || reads.element && name == reads.length_name
-                    || reads.length && array_index_name(ast, name)
-            }
+    reads.any_key || names_may_write(ast, reads, key)
+}
+
+/// [`write_may_write`], of the steps of `reads` that have a name.
+fn names_may_write(ast: &Ast, reads: &PathReads, key: WrittenKey) -> bool {
+    match key {
+        WrittenKey::Any => true,
+        WrittenKey::Number => reads.numeric || reads.length,
+        WrittenKey::Named(name) => {
+            reads.names.contains(&name)
+                || reads.element && name == reads.length_name
+                || reads.length && array_index_name(ast, name)
         }
+    }
 }

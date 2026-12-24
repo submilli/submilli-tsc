@@ -112,6 +112,7 @@
 use std::rc::Rc;
 
 use super::held_arrays::is_name;
+use super::parameter_defaults::DefaultWrites;
 use super::written_types::{TYPE_BUDGET, WrittenNames};
 use crate::prelude::*;
 
@@ -201,6 +202,10 @@ pub enum RefusedNarrowing {
     /// assignments, is one the flow walk cannot type at the read (row
     /// `evolving-variable-fallback`, O-186).
     Undetermined { declaration: Node },
+    /// The parameter has a default, and the assignment of it at `at` may
+    /// store `undefined` before the closure that reads it runs (row
+    /// `closure-parameter-default`, O-194).
+    DefaultUndone { at: Node },
     /// The read is of a member of a branded primitive that no value of the
     /// primitive has (row `brand-member`, O-135).
     BrandMember,
@@ -209,11 +214,15 @@ pub enum RefusedNarrowing {
 impl RefusedNarrowing {
     /// Whether a test of the read right before its use narrows it no more
     /// than the refused one: not where a `case`'s test, a `??` or a later
-    /// turn of a loop undid that one alone.
+    /// turn of a loop undid that one alone, nor where an assignment undid a
+    /// parameter's default.
     pub fn refuses_every_test(self) -> bool {
         !matches!(
             self,
-            Self::CaseTestWrite { .. } | Self::CoalescingCondition { .. } | Self::LaterTurn { .. }
+            Self::CaseTestWrite { .. }
+                | Self::CoalescingCondition { .. }
+                | Self::LaterTurn { .. }
+                | Self::DefaultUndone { .. }
         )
     }
 }
@@ -271,6 +280,9 @@ pub(crate) struct Stability {
     /// How the program may write a namespace's mutable export but by its
     /// bare name.
     namespaces: NamespaceWrites,
+    /// The writes of the parameters that have a default (row
+    /// `closure-parameter-default`).
+    pub(super) defaults: DefaultWrites,
 }
 
 /// What the walk keeps of each container.
@@ -871,7 +883,7 @@ fn is_members_object(ast: &Ast, node: Node) -> bool {
 
 /// The outermost expression of the value of `node` through parentheses,
 /// `!` and assertions, and its parent.
-fn past_assertions(ast: &Ast, node: Node) -> (Node, Node) {
+pub(super) fn past_assertions(ast: &Ast, node: Node) -> (Node, Node) {
     let mut top = node;
     let mut parent = node.parent(ast);
     while matches!(
@@ -903,10 +915,10 @@ pub(super) fn is_deleted(ast: &Ast, node: Node) -> bool {
     past_assertions(ast, node).1.kind(ast) == SyntaxKind::DeleteExpression
 }
 
-/// The value the write of the element access `access` may leave there:
+/// The value the write of `access`, an access or a name, may leave there:
 /// that of an assignment's right side, none (a primitive) for an
 /// arithmetic one and an update; `None` for a write by a pattern or a loop.
-fn written_value(ast: &Ast, access: Node) -> Option<Option<Node>> {
+pub(super) fn written_value(ast: &Ast, access: Node) -> Option<Option<Node>> {
     let (top, parent) = past_assertions(ast, access);
     match parent.kind(ast) {
         SyntaxKind::BinaryExpression if parent.left(ast) == top => {
@@ -1393,7 +1405,7 @@ impl<'a> Checker<'a> {
 
     /// The analysis of the program (the module documentation), made on
     /// first use.
-    pub(super) fn stability(&mut self) -> &Stability {
+    pub(super) fn stability(&mut self) -> &mut Stability {
         let stability = match self.stability.take() {
             Some(made) => made,
             None => Box::new(self.analyze_stability()),
@@ -1784,6 +1796,9 @@ impl<'a> Checker<'a> {
         let mut stability = Stability::default();
         for &(symbol, write) in &walked.raw_writes {
             let declaration = self.sym(symbol).value_declaration;
+            stability
+                .defaults
+                .add(self.ast, (symbol, declaration), write.at);
             let declaring = walked.declared_in.get(&declaration).copied();
             if let Some(declaring) = declaring {
                 stability.declaring.insert(symbol, declaring);

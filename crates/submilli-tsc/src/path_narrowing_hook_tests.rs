@@ -952,14 +952,23 @@ fn a_key_a_flow_walk_types_names_no_one_property() {
         );
         assert_eq!(!has(&submilli(&source), "TS2322"), named, "{source}");
     }
-    for (constants, named) in [(31, true), (32, false)] {
+    // (Past it the flow walk names the key, but within no loop.)
+    for (constants, within, named) in [
+        (31, "for (let i = 0; i < 3; i++) ", true),
+        (32, "for (let i = 0; i < 3; i++) ", false),
+        (32, "", true),
+    ] {
         let chain: String = (1..=constants)
             .map(|at| format!("const k{at} = k{};\n", at - 1))
             .collect();
         let source = format!(
-            "{types}const k0 = \"w\";\n{chain}export function f(o: B, p: B): string {{\n  if (o.v === null) return \"\";\n  p[k{constants}] = null;\n  return o.v;\n}}\n"
+            "{types}const k0 = \"w\";\n{chain}export function f(o: B, p: B): string {{\n  if (o.v === null) return \"\";\n  {within}{{ p[k{constants}] = null; }}\n  return o.v;\n}}\n"
         );
-        assert_eq!(!has(&submilli(&source), "TS2322"), named, "{constants}");
+        assert_eq!(
+            !has(&submilli(&source), "TS2322"),
+            named,
+            "{constants} {within}"
+        );
     }
     // An enum's member, a number and a symbol of its own.
     for (key, write) in [
@@ -1285,6 +1294,127 @@ fn a_bare_write_of_a_namespaces_export_ends_its_qualified_path() {
         &program("{ let g: number | null = 1; g = null; void g; }"),
         "number",
     );
+}
+
+#[test]
+fn a_bare_write_through_an_assertion_ends_a_namespaces_qualified_path() {
+    // I-863.
+    let program = |body: &str| {
+        format!(
+            "namespace N {{\n  export let g: number | null = 1;\n  export let h: number | null = 1;\n  export function main(): void {{\n    if (N.g !== null) {{\n      {body}\n      const probe = N.g;\n    }}\n  }}\n}}\nN.main();\n"
+        )
+    };
+    for write in [
+        "(g as number | null) = null;",
+        "(<number | null>g) = null;",
+        "(g satisfies number | null) = null;",
+        "((g as number | null)) = null;",
+        "[(g as number | null)] = [null];",
+        "for ((g as number | null) of [null]) { }",
+    ] {
+        ended(&program(write), "number", "number | null");
+    }
+    // Another export's, and a local's of the name.
+    kept_probes(&program("(h as number | null) = null;"), "number");
+    kept_probes(
+        &program("{ let g: number | null = 1; (g as number | null) = null; void g; }"),
+        "number",
+    );
+}
+
+#[test]
+fn a_write_by_a_key_a_test_narrowed_ends_only_the_paths_of_that_key() {
+    // I-866: `k` holds the one key a test leaves of `kk`'s union, though
+    // TypeScript's reference names no property by it.
+    let program = |body: &str| {
+        format!(
+            "interface B {{ v: string | null; w: string | null }}\nfunction f(o: B, p: B, kk: \"v\" | \"w\", b: boolean): void {{\n  if (o.v !== null && o.w !== null) {{\n    {body}\n  }}\n}}\n"
+        )
+    };
+    let narrowed = |path: &str| {
+        program(&format!(
+            "if (kk === \"w\") {{ const k = kk; p[k] = null; const probe = {path}; }}"
+        ))
+    };
+    kept(&narrowed("o.v"), "string");
+    ended(&narrowed("o.w"), "string", "string | null");
+    // The whole union names both.
+    let whole = |path: &str| program(&format!("const k = kk; p[k] = null; const probe = {path};"));
+    ended(&whole("o.v"), "string", "string | null");
+    ended(&whole("o.w"), "string", "string | null");
+    // A key the initializer alone gives.
+    let given = |path: &str| {
+        program(&format!(
+            "const k = b ? \"w\" : \"w\"; p[k] = null; const probe = {path};"
+        ))
+    };
+    kept(&given("o.v"), "string");
+    ended(&given("o.w"), "string", "string | null");
+    // The read's own key.
+    let read = |write: &str| {
+        program(&format!(
+            "if (kk === \"w\") {{ const k = kk; if (o[k] !== null) {{ {write} const probe = o[k]; }} }}"
+        ))
+    };
+    kept(&read("p.v = null;"), "string");
+    ended(&read("p.w = null;"), "string", "string | null");
+    // A path with no name of its own asks for no written key's: the
+    // question would be of the very type that is being resolved (TS7023).
+    let map = "type M = { [x: string]: string | null };\nconst t: M = {};\n";
+    for (write, k) in [
+        ("o[k]", "reset({}, \"q\") ?? \"z\""),
+        ("t[k]", "reset({ v: null }, \"q\") ? \"v\" : \"v\""),
+    ] {
+        kept(
+            &format!(
+                "{map}function reset(o: M, i: string) {{ if (o[i] !== null) {{ {write} = \"a\"; return o[i]; }} return \"c\"; }}\nconst k = {k};\nconst probe = typeof k;\n"
+            ),
+            "\"bigint\" | \"boolean\" | \"function\" | \"number\" | \"object\" | \"string\" | \"symbol\" | \"undefined\"",
+        );
+    }
+}
+
+#[test]
+fn a_reads_key_is_typed_by_no_walk_the_pin_does_not_type_it_in() {
+    // The key of the read is what the read is a part of (TS7022, TS7023,
+    // TS7024): TypeScript asks its name only at an assignment node.
+    for source in [
+        "const cache: Record<string, number | null> = { a: 1 };\nfunction register<T>(run: () => T): string { run; return \"a\"; }\nconst id: string = register(() => cache[id] ?? 0);\nid;\n",
+        "const reg: { names: Record<string, number | null>; add<T>(run: () => T): string } = { names: {}, add(run) { run; return \"a\"; } };\nconst id: string = reg.add(() => { const n = reg.names[id]; return n === null || n === undefined ? 0 : n; });\nid;\n",
+        "const o: Record<string, string | null> = {};\nconst k: string = g();\nfunction g() { return o[k] ?? \"b\"; }\nk;\n",
+        "const o: Record<string, string | null> = {};\nconst k: \"v\" | \"w\" = g();\nfunction g() { return o[k] === null ? \"v\" as const : \"w\" as const; }\nk;\n",
+    ] {
+        for checked in [pin(source), submilli(source)] {
+            assert!(checked.diagnostics.is_empty(), "{source}\n{checked:#?}");
+        }
+    }
+}
+
+#[test]
+fn a_paths_unnamed_keys_are_named_at_an_assignment_alone() {
+    let program = |path: &str, write: &str| {
+        format!(
+            "interface B {{ v: string | null; w: string | null; n: {{ v: string | null }} }}\nfunction f(o: Record<\"a\" | \"b\", B>, p: B, kk: \"a\" | \"b\", kv: \"v\" | \"w\", key: string, q: Record<string, B>): void {{\n  if (kk === \"a\" && kv === \"v\") {{\n    const k = kk; const j = kv;\n    if ({path} !== null) {{ {write} const probe = {path}; }}\n  }}\n}}\nf;\n"
+        )
+    };
+    // A key of a prefix, of both, and one no walk names either.
+    for (path, write, stays) in [
+        ("o[k].v", "p.w = null;", true),
+        ("o[k].v", "p.v = null;", false),
+        ("o[k][j]", "p.w = null;", true),
+        ("o[k][j]", "p.v = null;", false),
+        ("o[k][j]", "p[j] = null;", false),
+        ("q[key].v", "key.length;", true),
+        ("q[key].v", "p.w = null;", false),
+        // (No node of the pin's: any key may be the read's.)
+        ("o[k].v", "(p.w as string | null) = null;", false),
+    ] {
+        if stays {
+            kept(&program(path, write), "string");
+        } else {
+            ended(&program(path, write), "string", "string | null");
+        }
+    }
 }
 
 #[test]

@@ -13,10 +13,12 @@
 //! declarations: a variable's, a parameter's, a field's or a function's
 //! annotation, a literal's own type, a member of a written type literal, an
 //! interface or a class. A name resolves with no diagnostic and through no
-//! alias (`Checker::stability_name`). What they do not tell (a contextual
-//! parameter, an inferred result, a generic's instantiation, a member a
-//! heritage clause gives, an import) is unknown, and each caller takes that
-//! as the worst case.
+//! alias (`Checker::stability_name`), but for a question that asks to read
+//! through imports ([`WrittenNames::follow_aliases`], whose answer types no
+//! expression either: [`super::written_aliases`]). What they do not tell (a
+//! contextual parameter, an inferred result, a generic's instantiation, a
+//! member a heritage clause gives, an import) is unknown, and each caller
+//! takes that as the worst case.
 //!
 //! Each question reads at most a budget of nodes, its caller's.
 //!
@@ -45,6 +47,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::stability::Asked;
+use super::written_aliases::WAY;
 use crate::prelude::*;
 
 /// The lookup of the names a written type or an analysis of the program
@@ -54,7 +57,7 @@ use crate::prelude::*;
 /// target, and notes it in `aliased`. What it found is kept by node.
 pub(crate) struct WrittenNames<'a> {
     resolver: NameResolver<'a>,
-    aliased: Rc<Cell<bool>>,
+    aliased: Rc<Cell<Option<SymbolId>>>,
     /// Whether each source file is one of the default library's.
     files: FxHashMap<Node, bool>,
     /// The variable or function each identifier of an expression surely
@@ -62,6 +65,17 @@ pub(crate) struct WrittenNames<'a> {
     values: FxHashMap<Node, Option<SymbolId>>,
     /// The type each identifier of a type surely names.
     types: FxHashMap<Node, Option<SymbolId>>,
+    /// Whether a name that may be an alias's target is that target, and a
+    /// namespace's member is read (`Self::follow_aliases`).
+    through_aliases: bool,
+}
+
+impl WrittenNames<'_> {
+    /// Reads the names of imports, and those of namespaces' members, as what
+    /// they name, for a question of types alone.
+    pub(super) fn follow_aliases(&mut self) {
+        self.through_aliases = true;
+    }
 }
 
 /// What an identifier names for the analysis (`Checker::stability_name`).
@@ -71,22 +85,14 @@ pub(super) struct Named {
     /// where each alias the lookup passed over has no value: the pin's
     /// where it passed over none.
     pub(super) symbol: Option<SymbolId>,
-    /// Whether the lookup passed over an alias: the name may be the
-    /// alias's target instead.
-    aliased: bool,
-}
-
-impl Named {
-    /// The symbol the name surely is: none where it may be an alias's
-    /// target.
-    fn sure(self) -> Option<SymbolId> {
-        if self.aliased { None } else { self.symbol }
-    }
+    /// The first alias the lookup passed over, if any: the name may be its
+    /// target instead.
+    pub(super) alias: Option<SymbolId>,
 }
 
 /// The type of an expression as far as the program writes it.
 #[derive(Clone, Copy)]
-enum Written {
+pub(super) enum Written {
     /// The type a type node states.
     Type(Node),
     /// The type of an expression that states its own: a literal, an
@@ -146,6 +152,10 @@ const CALLS_ITS_ARGUMENT: [&str; 7] = [
     "isDisjointFrom",
 ];
 
+/// The methods of a primitive that may find no value, and then give
+/// `undefined`.
+pub(super) const FINDS_NONE: [&str; 2] = ["at", "codePointAt"];
+
 /// Most nodes a question of the written types reads.
 pub(super) const TYPE_BUDGET: usize = 256;
 
@@ -154,7 +164,7 @@ pub(super) const TYPE_BUDGET: usize = 256;
 const PARTS: usize = TYPE_BUDGET + 1;
 
 /// Takes a node of `budget`; `None` where none is left.
-fn charge(budget: &mut usize) -> Option<()> {
+pub(super) fn charge(budget: &mut usize) -> Option<()> {
     *budget = budget.checked_sub(1)?;
     Some(())
 }
@@ -210,7 +220,7 @@ impl<'a> Checker<'a> {
     /// The lookup of written names (`WrittenNames`): the checker's
     /// resolver with a lookup that never resolves an alias's target.
     pub(super) fn written_names(&self) -> WrittenNames<'a> {
-        let aliased = Rc::new(Cell::new(false));
+        let aliased = Rc::new(Cell::new(None));
         let noted = Rc::clone(&aliased);
         let mut resolver = self.create_name_resolver();
         let lookup: NameResolverLookupFn = Rc::new(
@@ -228,7 +238,7 @@ impl<'a> Checker<'a> {
                         return symbol;
                     }
                     if flags.intersects(SymbolFlags::ALIAS) {
-                        noted.set(true);
+                        noted.set(noted.get().or(Some(symbol)));
                     }
                 }
                 SymbolId::NIL
@@ -241,6 +251,7 @@ impl<'a> Checker<'a> {
             files: FxHashMap::default(),
             values: FxHashMap::default(),
             types: FxHashMap::default(),
+            through_aliases: false,
         }
     }
 
@@ -255,8 +266,13 @@ impl<'a> Checker<'a> {
         named
     }
 
-    fn name_of(&mut self, node: Node, meaning: SymbolFlags, names: &WrittenNames<'_>) -> Named {
-        names.aliased.set(false);
+    pub(super) fn name_of(
+        &mut self,
+        node: Node,
+        meaning: SymbolFlags,
+        names: &WrittenNames<'_>,
+    ) -> Named {
+        names.aliased.set(None);
         let text = self.resolver_name_text(node.text_name(self.ast));
         let symbol = names.resolver.resolve(
             self, node, text, meaning, None, false, /*isUse*/
@@ -264,7 +280,7 @@ impl<'a> Checker<'a> {
         );
         Named {
             symbol: (!symbol.is_nil()).then_some(symbol),
-            aliased: names.aliased.get(),
+            alias: names.aliased.get(),
         }
     }
 
@@ -279,23 +295,62 @@ impl<'a> Checker<'a> {
         if let Some(&known) = names.values.get(&node) {
             return known;
         }
-        let symbol = self.stability_name(node, names).sure();
+        let named = self.stability_name(node, names);
+        let symbol = match named.alias {
+            Some(alias) => self.name_through_alias(alias, SymbolFlags::VALUE, names),
+            None => named.symbol,
+        };
         names.values.insert(node, symbol);
         symbol
     }
 
     /// The type the identifier `node` of a type surely names, kept in
     /// `names`.
-    fn sure_type(&mut self, node: Node, names: &mut WrittenNames<'_>) -> Option<SymbolId> {
-        if node.kind(self.ast) != SyntaxKind::Identifier {
-            return None;
-        }
+    pub(super) fn sure_type(
+        &mut self,
+        node: Node,
+        names: &mut WrittenNames<'_>,
+    ) -> Option<SymbolId> {
         if let Some(&known) = names.types.get(&node) {
             return known;
         }
-        let symbol = self.name_of(node, SymbolFlags::TYPE, names).sure();
+        if node.kind(self.ast) == SyntaxKind::QualifiedName {
+            let symbol = if names.through_aliases {
+                let mut budget = WAY;
+                self.written_entity_name(node, names, &mut budget)
+                    .filter(|&found| self.sym(found).flags.intersects(SymbolFlags::TYPE))
+            } else {
+                None
+            };
+            names.types.insert(node, symbol);
+            return symbol;
+        }
+        if node.kind(self.ast) != SyntaxKind::Identifier {
+            return None;
+        }
+        let named = self.name_of(node, SymbolFlags::TYPE, names);
+        let symbol = match named.alias {
+            Some(alias) => self.name_through_alias(alias, SymbolFlags::TYPE, names),
+            None => named.symbol,
+        };
         names.types.insert(node, symbol);
         symbol
+    }
+
+    /// What a name that the lookup passed over the alias `alias` of names of
+    /// `meaning`, where `names` reads through imports: the alias's target.
+    fn name_through_alias(
+        &mut self,
+        alias: SymbolId,
+        meaning: SymbolFlags,
+        names: &WrittenNames<'_>,
+    ) -> Option<SymbolId> {
+        if !names.through_aliases {
+            return None;
+        }
+        let mut budget = WAY;
+        let target = self.past_written_aliases(alias, names, &mut budget)?;
+        self.sym(target).flags.intersects(meaning).then_some(target)
     }
 
     /// Whether `symbol` is the default library's: each of its declarations
@@ -497,7 +552,7 @@ impl<'a> Checker<'a> {
 
     /// The type that the type reference `node` names, of an alias of the
     /// program with no type parameters.
-    fn alias_of(&mut self, node: Node, names: &mut WrittenNames<'_>) -> Option<Node> {
+    pub(super) fn alias_of(&mut self, node: Node, names: &mut WrittenNames<'_>) -> Option<Node> {
         let ast = self.ast;
         let symbol = self.sure_type(node.type_name(ast), names)?;
         let declaration = self.one_declaration(symbol)?;
@@ -508,7 +563,7 @@ impl<'a> Checker<'a> {
 
     /// The type of `expression` as the program writes it; `None` where it
     /// does not, or `budget` does not reach.
-    fn written_type(
+    pub(super) fn written_type(
         &mut self,
         expression: Node,
         names: &mut WrittenNames<'_>,
@@ -599,7 +654,7 @@ impl<'a> Checker<'a> {
     /// or a member states: its annotation, or its initializer's; `None`
     /// for one a pattern binds or a context types, and for one TypeScript
     /// types by its assignments.
-    fn declared_type(&self, declaration: Node) -> Option<Written> {
+    pub(super) fn declared_type(&self, declaration: Node) -> Option<Written> {
         let ast = self.ast;
         if declaration.is_nil()
             || !matches!(
@@ -652,7 +707,7 @@ impl<'a> Checker<'a> {
     /// written type is `stated`: of a type literal, of an interface or a
     /// class of one declaration of it (through an alias, and past `null`
     /// and `undefined`), or of the class whose `this` it is.
-    fn written_member(
+    pub(super) fn written_member(
         &mut self,
         object: Node,
         stated: Written,
@@ -728,7 +783,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The declaration of `symbol`, of one alone.
-    fn one_declaration(&self, symbol: SymbolId) -> Option<Node> {
+    pub(super) fn one_declaration(&self, symbol: SymbolId) -> Option<Node> {
         let mut declarations = self.sym(symbol).declarations.iter();
         match (declarations.next(), declarations.next()) {
             (Some(&declaration), None) => Some(declaration),
@@ -737,7 +792,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The symbol that holds the members of the type node `stated`.
-    fn written_holder(
+    pub(super) fn written_holder(
         &mut self,
         stated: Node,
         names: &mut WrittenNames<'_>,
@@ -783,7 +838,7 @@ impl<'a> Checker<'a> {
 
     /// The type of an element of a value of the type `stated`: an array's,
     /// a record's, a string's.
-    fn written_element(
+    pub(super) fn written_element(
         &mut self,
         stated: Written,
         names: &mut WrittenNames<'_>,
@@ -894,7 +949,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a value of the type `stated` is a primitive alone.
-    fn is_primitive(
+    pub(super) fn is_primitive(
         &mut self,
         stated: Written,
         names: &mut WrittenNames<'_>,
@@ -939,7 +994,7 @@ impl<'a> Checker<'a> {
     /// Whether a value of the type `stated` is a primitive or one of the
     /// default library's whose methods run no function of the program
     /// (`CONTAINERS`).
-    fn is_container(
+    pub(super) fn is_container(
         &mut self,
         stated: Written,
         names: &mut WrittenNames<'_>,
@@ -1002,7 +1057,12 @@ impl<'a> Checker<'a> {
 
     /// Whether `symbol` is the default library's and has one of the names
     /// of `lists`.
-    fn is_one_of(&self, symbol: SymbolId, lists: &[&[&str]], names: &mut WrittenNames<'_>) -> bool {
+    pub(super) fn is_one_of(
+        &self,
+        symbol: SymbolId,
+        lists: &[&[&str]],
+        names: &mut WrittenNames<'_>,
+    ) -> bool {
         let name = self.ast.names.text(&self.sym(symbol).name);
         lists.iter().any(|list| list.contains(&name)) && self.is_librarys(symbol, names)
     }
@@ -1276,6 +1336,16 @@ pub(super) fn is_unique_symbol_type_node(ast: &Ast, node: Node) -> bool {
     node.is_some()
         && node.kind(ast) == SyntaxKind::TypeOperator
         && node.operator(ast) == SyntaxKind::UniqueKeyword
+}
+
+/// Whether `declaration` is a parameter's or a member's with a `?`.
+pub(super) fn is_optional(ast: &Ast, declaration: Node) -> bool {
+    declaration.is_some()
+        && matches!(
+            declaration.kind(ast),
+            SyntaxKind::Parameter | SyntaxKind::PropertyDeclaration | SyntaxKind::PropertySignature
+        )
+        && has_question_token(ast, declaration)
 }
 
 /// Whether the type node `node` is `null` or `undefined`.

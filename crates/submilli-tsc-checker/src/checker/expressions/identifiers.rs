@@ -217,7 +217,20 @@ impl<'a> Checker<'a> {
             initial_type =
                 self.hook_automatic_non_null_start(t, flow_container != declaration_container);
         } else if assume_initialized && is_parameter {
-            initial_type = self.remove_optionality_from_declared_type(t, declaration);
+            let defaulted = self.remove_optionality_from_declared_type(t, declaration);
+            // SUBMILLI INTERVENTION (O-194): in `submilli` mode a closure's
+            // read of a parameter with a default that an assignment may set
+            // to `undefined` starts at the declared type
+            // (`hook_parameter_default_undone`, row
+            // `closure-parameter-default`); Go: checker.go:checkIdentifier
+            initial_type = if defaulted != t
+                && flow_container != declaration_container
+                && self.hook_parameter_default_undone(node, local_or_export_symbol)
+            {
+                t
+            } else {
+                defaulted
+            };
         } else if assume_initialized {
             initial_type = t;
         } else if type_is_automatic {

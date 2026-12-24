@@ -890,6 +890,249 @@ fn a_read_a_loops_later_turn_widens_names_the_loop() {
     assert_eq!(row_notes(&alike, "TS2322", "loop-incomplete-narrowing"), []);
 }
 
+#[test]
+fn a_read_another_variables_loop_widens_names_the_loop() {
+    // I-862: the type that reaches the read comes through another
+    // variable, whose loop TypeScript cached before the end of its
+    // analysis (ways (a) and (c) of `loop_condition_hook_tests`).
+    for (source, name) in [
+        (
+            "export function f(p: number): string { let acc = \"\"; let b: boolean | string = \"q\"; let k1 = 0; while (k1 < 2) { k1 = k1 + 1; b = b; let k3 = 0; while (k3 < 1) { k3 = k3 + 1; const probe: string = b; acc = acc.concat(String(b), \",\"); } if (p > 0) { b = true; } } return acc; }",
+            "b",
+        ),
+        (
+            "export function f(): string { let a: string | boolean = false; let b: string | boolean = false; let k1 = 0; while (k1 < 2) { k1 = k1 + 1; a = b; let k2 = 0; while (k2 < 2) { k2 = k2 + 1; if (a === b) { const probe: false = a; b = a; b = \"t\"; } } } return String(a).concat(String(b)); }",
+            "a",
+        ),
+    ] {
+        let noted = row_notes(source, "TS2322", "loop-incomplete-narrowing");
+        assert_eq!(noted.len(), 1, "{:#?}", structured(source));
+        assert!(
+            noted[0]
+                .0
+                .starts_with(&format!("`{name}` holds no narrowing"))
+        );
+        assert!(noted[0].1.starts_with("while ("), "{noted:?}");
+    }
+    // An error TypeScript has too gets none: the read is widened in its
+    // own analysis.
+    let alike = "export function f(p: number): string { let acc = \"\"; let b: boolean | string = \"q\"; let k1 = 0; while (k1 < 2) { k1 = k1 + 1; const probe: string = b; acc = acc.concat(String(b)); if (p > 0) { b = true; } } return acc; }";
+    assert_eq!(structured(alike).len(), 1);
+    assert_eq!(row_notes(alike, "TS2322", "loop-incomplete-narrowing"), []);
+}
+
+#[test]
+fn a_loop_analysed_again_gives_no_note_at_a_read_typed_as_typescript_types_it() {
+    // A random program two of whose loops are analysed more than once: the
+    // later analysis's first pass finds less than the pin's one does, and is
+    // no type the pin kept. The two reads have the pin's type.
+    let source = r#"function f(c: boolean): void {
+ let x: string | number | boolean | null = "q";
+ let y: string | number | boolean | null = "q";
+ let z: string | number | boolean | null = 1;
+ let k1 = 0;
+ while (k1 < 2) { k1 = k1 + 1;
+  z = x;
+ }
+ z = x;
+ x = true;
+ let k = 0;
+ while (k < 3) { k = k + 1;
+  if (x === z) {
+   let k101 = 0;
+   while (k101 < 2) { k101 = k101 + 1;
+    if (x) {
+     { const first: never = x; }
+     x = (y || "b");
+    } else {
+     const v102: string | number | boolean | null = y; x = v102;
+     y = null;
+     if (c) { break; }
+    }
+    let k103 = 0;
+    while (k103 < 2) { k103 = k103 + 1;
+     x = y;
+    }
+   }
+   { const probe: never = z; }
+   z = y;
+   { const second: never = x; }
+   if (c) { continue; }
+  } else {
+   { const probe: never = x; }
+   x = x;
+  }
+  if (x === null) {
+   y = y;
+   if (c) { continue; }
+   let k104 = 0;
+   while (k104 < 2) { k104 = k104 + 1;
+    z = "a";
+    if (c) {
+     z = z;
+     const v105: string | number | boolean | null = x; z = v105;
+    } else {
+     { const probe: never = z; }
+    }
+    const v106: string | number | boolean | null = z; y = v106;
+   }
+   x = z;
+   let k107 = 0;
+   while (k107 < 2) { k107 = k107 + 1;
+    y = y;
+    let k108 = 0;
+    while (k108 < 2) { k108 = k108 + 1;
+     y = 5;
+     { const probe: never = x; }
+     { const probe: never = x; }
+    }
+    z = (y || "b");
+   }
+  }
+  if (c) { break; }
+  let k109 = 0;
+  while (k109 < 2) { k109 = k109 + 1;
+   z = x;
+   { const probe: never = y; }
+  }
+ }
+ { const probe: never = x; }
+ { const probe: never = y; }
+ { const probe: never = z; }
+}
+"#;
+    let noted: Vec<bool> = ["first", "second"]
+        .into_iter()
+        .map(|name| {
+            let at = source.find(name).unwrap();
+            let diagnostics = structured(source);
+            let diagnostic = diagnostics
+                .iter()
+                .find(|diagnostic| diagnostic.span.start as usize == at)
+                .unwrap();
+            diagnostic.help.iter().any(|help| {
+                matches!(help, Help::Note { text } if text.contains("loop-incomplete-narrowing"))
+            })
+        })
+        .collect();
+    assert_eq!(noted, [false, false]);
+}
+
+#[test]
+fn a_closures_read_of_a_defaulted_parameter_names_the_assignment() {
+    // Row `closure-parameter-default`.
+    let source = "export function f(p: number | undefined = 0): number {\n  const g = (): number => p + 1;\n  p = 2;\n  p = undefined;\n  return g();\n}\n";
+    assert_eq!(
+        row_notes(source, "TS18048", "closure-parameter-default"),
+        [(
+            "`p` may be `undefined` when this function runs, though it has a default: an assignment may store `undefined` in it first (row `closure-parameter-default`); test `p` or give a fallback here (`p ?? …`), or assign it a value whose stated type has no `undefined` (a variable's annotation, a function's return type)".to_string(),
+            "p".to_string(),
+            "this may store `undefined` in `p`".to_string()
+        )]
+    );
+    // The location is the assignment that may, not the first one.
+    let [diagnostic] = structured(source).try_into().unwrap();
+    let start = diagnostic.related[0].span.start as usize;
+    assert!(source[start..].starts_with("p = undefined;"));
+    // Each repair checks.
+    for repaired in [
+        source.replace("=> p + 1", "=> (p ?? 0) + 1"),
+        source.replace("=> p + 1", "=> p === undefined ? 0 : p + 1"),
+        source.replace("p = undefined;", "p = 3;"),
+    ] {
+        assert_eq!(structured(&repaired), [], "{repaired}");
+    }
+    // A value whose type nothing written tells, and the type stated.
+    let untold = format!(
+        "export class A {{ v: number = 1; }}\nexport class B extends A {{}}\n{}",
+        source
+            .replace("p = undefined;", "p = b.v;")
+            .replace("f(p", "f(b: B, p")
+    );
+    assert_eq!(
+        row_notes(&untold, "TS18048", "closure-parameter-default").len(),
+        1
+    );
+    let stated = untold.replace("p = b.v;", "const v: number = b.v; p = v;");
+    assert_eq!(structured(&stated), [], "{stated}");
+    // A read whose own test gave it a value has another error's helps only.
+    let tested = source.replace(
+        "=> p + 1",
+        "=> { if (p === undefined) { return 0; } const s: string = p; return s.length; }",
+    );
+    assert_eq!(structured(&tested).len(), 1);
+    assert_eq!(
+        row_notes(&tested, "TS2322", "closure-parameter-default"),
+        []
+    );
+    // So has a read that its own function set or tested to `undefined`, one
+    // whose `undefined` its use takes, and one of an error of another cause.
+    let of = |ty: &str, first: &str, read: &str| {
+        format!(
+            "export function f(q: string | undefined, p: {ty} | undefined = {first}): void {{\n  const g = (): number => {{ {read} }};\n  p = undefined;\n  g();\n}}\n"
+        )
+    };
+    for (source, code) in [
+        (of("number", "0", "p = undefined; return p;"), "TS2322"),
+        (
+            of(
+                "string",
+                "\"\"",
+                "if (p === undefined) { return p; } return 0;",
+            ),
+            "TS2322",
+        ),
+        (
+            of("string", "\"\"", "return p!.length + q.length;"),
+            "TS18048",
+        ),
+        (
+            of("string", "\"\"", "return ((p) ?? \"\").length + q.length;"),
+            "TS18048",
+        ),
+        (
+            of("string", "\"\"", "return (p || \"\").length + q.length;"),
+            "TS18048",
+        ),
+        (
+            of("string", "\"\"", "return (typeof p).length + q.length;"),
+            "TS18048",
+        ),
+        (
+            of("\"a\" | \"b\"", "\"a\"", "return p === \"c\" ? 1 : 2;"),
+            "TS2367",
+        ),
+        (of("{ a: number }", "{ a: 1 }", "return p?.b;"), "TS2339"),
+    ] {
+        assert!(
+            structured(&source)
+                .iter()
+                .any(|diagnostic| diagnostic.code.to_string() == code),
+            "{source}"
+        );
+        assert_eq!(
+            row_notes(&source, code, "closure-parameter-default"),
+            [],
+            "{source}"
+        );
+    }
+    for source in [
+        of("string", "\"\"", "return (q ?? p).length;"),
+        of("number", "0", "return p;"),
+    ] {
+        let code = if source.contains("??") {
+            "TS2532"
+        } else {
+            "TS2322"
+        };
+        assert_eq!(
+            row_notes(&source, code, "closure-parameter-default").len(),
+            1,
+            "{source}"
+        );
+    }
+}
+
 /// Every help of the one diagnostic of `source`, whose code is `code`, in
 /// words (a rewrite as its replacement), and the text of each related
 /// location with its message.

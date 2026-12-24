@@ -115,8 +115,9 @@ row `array-length-constructor`, O-180) and the reads and calls this
 profile's flow analysis takes otherwise (`narrowing_rules`, PRF-028, D-989:
 STC0079 to STC0081 for rows `stable-predicate-reference`,
 `getter-narrowing`, `closure-assignment-extent`, `declared-never-calls`,
-`self-referencing-iife` and `narrowed-this-member-write`, O-37 to O-39 and
-O-173, the last by the criterion the lowering shares; each read against the
+`self-referencing-iife`, `narrowed-this-member-write` and
+`narrowed-view-member-write`, O-37 to O-39, O-173 and O-195, that of a `this`
+by the criterion the lowering shares; each read against the
 pin's narrowed type, a finding only where its use needs that type), projects
 the pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids

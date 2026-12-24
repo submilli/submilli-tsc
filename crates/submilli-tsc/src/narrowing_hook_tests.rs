@@ -5,7 +5,9 @@
 //! other than the reading one assigns holds no narrowing, and
 //! `narrowing-across-own-calls` (O-132), the narrowing of a variable of
 //! the top level that only the reading function assigns ends at a call
-//! that may run that function again.
+//! that may run that function again. Row `closure-parameter-default`
+//! (O-194, PRF-030): a closure's read of a parameter that has a default
+//! holds the declared type where an assignment may store `undefined`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -1821,6 +1823,468 @@ fn a_new_of_a_function_expression_runs_it() {
         "{pinned:?}"
     );
     assert!(has(&submilli(&source), LENGTH), "{:?}", submilli(&source));
+}
+
+// ---------------------------------------------------------------------
+// O-194: a parameter with a default, read in a closure
+
+/// A function whose closure `g` reads `p`, which has a default, around
+/// the assignments `body`.
+fn defaulted(body: &str) -> String {
+    format!(
+        "type Maybe = number | undefined;\ntype Sure = number | (1 & Col);\nclass W {{ x?: number; y = 1; z(): number {{ return 1; }} }}\ninterface O {{ a: number; b?: number; m(): number; q(): Maybe }}\nenum Col {{ Red, Blue }}\nfunction f(o: O, n: O | null, xs: number[], s: string, b: boolean, p: Maybe = 0): number {{\n  const g = (): number => p + 1;\n  {body}\n  return g();\n}}\nf;\n"
+    )
+}
+
+#[test]
+fn a_closures_read_of_a_defaulted_parameter_may_find_an_undefined_stored_later() {
+    const POSSIBLY_UNDEFINED: &str = "TS18048";
+    for body in [
+        "p = undefined;",
+        "p = o.b;",
+        "p = n?.a;",
+        "p = o.q();",
+        "p = b ? 1 : undefined;",
+        "p = b ? undefined : 1;",
+        "p = o.b ?? undefined;",
+        "p = (s.length, undefined);",
+        "p = xs.at(0);",
+        "p = s.codePointAt(0);",
+        "p = void 0;",
+        "p = new W().x;",
+        "const m: Maybe = undefined; p = m;",
+        "p = o.a && o.b;",
+        // (A result with no written type.)
+        "const r = () => o.b; p = r();",
+        // (A pattern's value is not told.)
+        "[p] = [undefined];",
+        "[p = 1] = xs;",
+        "for (p of [undefined]) { }",
+        // One of the writes suffices.
+        "p = 1; p = undefined; p = 2;",
+        // (A type parameter's value may be `undefined`.)
+        "const id = <T>(x: T): T => x; p = id(undefined);",
+        // (Constants that name each other tell nothing.)
+        "const k = (): Maybe => p; p = k();",
+    ] {
+        refused(&defaulted(body), POSSIBLY_UNDEFINED);
+    }
+    for body in [
+        "",
+        "p = 3; p += 2; p++; --p;",
+        "p = o.a;",
+        "p = o.m();",
+        "p = o.b ?? 3;",
+        "p = o.b || 3;",
+        "p = o.b!;",
+        "p = b ? 1 : (2);",
+        "p = s.length;",
+        "p = xs.length;",
+        "p = Math.max(p, 2);",
+        "p = Col.Red;",
+        "const y: Sure = 1; p = y;",
+        "const w: W = new W(); p = w.y; p = w.z();",
+        "p = (o.m(), 1);",
+        "const k = 5; p = k;",
+        "const r = () => 1; p = r();",
+        "p = xs.map((x) => x + 1).length;",
+        "p = xs[0];",
+        "p = o.a + 1;",
+        "p ??= 1;",
+    ] {
+        kept(&defaulted(body));
+    }
+    // A function's, a class's and an enum's name is a value.
+    for (stated, value) in [
+        ("() => number", "k"),
+        ("typeof W", "W"),
+        ("typeof Col", "Col"),
+    ] {
+        let source = format!(
+            "class W {{ y = 1; }}\nenum Col {{ Red }}\nfunction k(): number {{ return 1; }}\nfunction f(d: {stated}, p: ({stated}) | undefined = d): {stated} {{ const g = () => p; p = {value}; return g(); }}\nf;\n"
+        );
+        kept(&source);
+    }
+    // The closure's own test, a fallback, and a read of the function's own.
+    let source = defaulted("p = undefined;");
+    for read in ["(p ?? 7) + 1", "p === undefined ? 0 : p + 1"] {
+        kept(&source.replace("=> p + 1;", &format!("=> {read};")));
+    }
+    kept(
+        "function f(p: number | undefined = 0): number { const n = p + 1; p = undefined; return n; }\nf();\n",
+    );
+    // A parameter with no default has its declared type in both modes, and
+    // one no code assigns keeps the default's.
+    let source = "function f(p: number | undefined = 0): number { const g = (): number => p + 1; return g(); }\nf();\n";
+    kept(source);
+    let error = pin(&source.replace("number | undefined = 0", "number | undefined"));
+    assert!(has(&error, POSSIBLY_UNDEFINED));
+    // A nested closure, a method and an accessor read it as well.
+    for reader in [
+        "const g = (): number => { const h = (): number => p + 1; return h(); };",
+        "function g(): number { return p + 1; }",
+        "class K { static m(): number { return p + 1; } } const g = K.m;",
+        "const w = { get v(): number { return p + 1; } }; const g = (): number => w.v;",
+    ] {
+        let source = defaulted("p = undefined;").replace("const g = (): number => p + 1;", reader);
+        refused(&source, POSSIBLY_UNDEFINED);
+    }
+}
+
+/// A closure that reads the parameter `p`, of the type `string |
+/// undefined` with a default, which `body` assigns.
+fn default_text(body: &str) -> String {
+    format!(
+        r#"interface O {{ a: string; b?: string; m(): string; q(): string | undefined; n: {{ b?: string }}; f?: () => string }}
+type Fn = (x: number) => string;
+type Mb = (x: number) => string | undefined;
+type Maybe<T> = T | undefined;
+interface Called {{ (x: number): string }}
+interface CalledMb {{ (x: number): string | undefined }}
+class W {{ static s: string = "a"; static mk(): string {{ return "a"; }} static nk(): string | undefined {{ return "a"; }} get gg(): string {{ return "a"; }} get hh(): string | undefined {{ return "a"; }} x?: string; y = "a"; }}
+class B<T> {{ constructor(public v: T) {{}} get(): T {{ return this.v; }} }}
+class BB extends B<string> {{}}
+namespace N {{ export function mk(): string {{ return "a"; }} export function nk(): string | undefined {{ return "a"; }} export type S = string; export type M = string | undefined; export let t: string = "a"; }}
+import mk = N.mk; import nk = N.nk; import S = N.S; import M = N.M;
+function first<T>(d: T, xs: T[]): T {{ return d; }}
+function id<T>(x: T): T {{ return x; }}
+function made<T>(mk: () => T, d: T): T {{ return d; }}
+function two<T>(x: T, h: (v: T, w: T) => T): T {{ return h(x, x); }}
+function none<T>(): T {{ throw new Error(""); }}
+function guard(x: unknown): x is string {{ return true; }}
+function ens(x: unknown): asserts x is string {{}}
+function f(o: O, q: string[], u: (string | undefined)[], b: boolean, fn: Fn, mb: Mb, w: W, bs: B<string>, bu: B<string | undefined>, m: Map<string, string>, c: string | undefined, r: Record<string, string>, ca: Called, cm: CalledMb, bb: BB, n: O | null, p: string | undefined = ""): string {{
+  const g = (): string => p;
+  {body}
+  return g();
+}}
+f;
+"#
+    )
+}
+
+/// What a value's declarations tell of an assigned value (D-999): each
+/// form's two sides.
+#[test]
+fn a_defaults_writes_are_read_by_the_types_the_program_writes() {
+    const NOT_ASSIGNABLE: &str = "TS2322";
+    for body in [
+        // Results: the library's, a variable's, a signature's, a static's.
+        "p = q.join(\",\");",
+        "p = q.map((x) => x).join(\"\");",
+        "p = [1, 2].map((x) => String(x)).join(\"\");",
+        "p = o.a.trim().split(\",\").join(\"\");",
+        "p = String(q);",
+        "p = o.a.length.toString().trim().padStart(3);",
+        "p = JSON.stringify(q);",
+        "p = q.reduce((x, y) => x + y, \"\");",
+        "const h = (): string => \"a\"; p = h();",
+        "const h = function (): string { return \"a\"; }; p = h();",
+        "p = fn(1);",
+        "p = ca(1);",
+        "p = W.mk();",
+        "p = N.mk();",
+        "p = mk();",
+        "p = W.s;",
+        "p = N.t;",
+        "p = guard(o) ? \"a\" : \"b\";",
+        // Members and elements, a pattern's and a loop's.
+        "p = w.gg;",
+        "p = w.y;",
+        "const { a } = o; p = a;",
+        "const { a: k } = o; p = k;",
+        "const { b: k = \"a\" } = o; p = k;",
+        "for (const x of q) { p = x; }",
+        "for (p of q) { }",
+        "for (p in o) { }",
+        "p = r.a;",
+        // Type parameters: a receiver's, an argument's, a written one.
+        "p = bs.v;",
+        "p = bs.get();",
+        "p = id(\"a\");",
+        "p = id<string>(\"a\");",
+        // Names of imports and of namespaces.
+        "const k: S = \"a\"; p = k;",
+        "const k: N.S = \"a\"; p = k;",
+        "const k: NonNullable<string | undefined> = \"a\"; p = k;",
+        "const k: Readonly<string> = \"a\"; p = k;",
+        // The parameter itself.
+        "p = o.b ?? p;",
+        "p = b ? p : \"x\";",
+        // Tests around the value.
+        "if (o.b !== undefined) p = o.b;",
+        "if (o.b !== undefined) { p = o.b; }",
+        "if (o.b) { p = o.b; }",
+        "if (b && (o.n.b !== undefined)) { p = o.n.b; }",
+        "if (typeof o.b === \"string\") { p = o.b; }",
+        "if (typeof c !== \"undefined\") { q.push(\"a\"); p = c; }",
+        "if (c && b) { q.push(\"a\"); p = c; }",
+        "const d = o.b; if (d !== undefined) { for (const x of q) { p = d; } }",
+        "p = o.b !== undefined ? o.b : \"a\";",
+        "o.b && (p = o.b);",
+        // A callback that takes the type parameter and writes no type of its own.
+        "p = q.reduce((x, y) => { return x + y; }, \"\");",
+        // An inferred result: an expression's, each `return`'s, a getter's.
+        "const h = () => \"a\"; p = h();",
+        "function k() { if (b) { return \"a\"; } for (const x of q) { return x; } if (q.length > 1) { try { return \"b\"; } catch { return \"c\"; } } switch (q.length) { case 1: { return \"d\"; } } throw new Error(\"\"); } p = k();",
+        "function k() { const inner = (): string | undefined => { return c; }; function other() { return c; } inner(); other(); return \"a\"; } p = k();",
+        "const w2 = { get v() { return \"a\"; } }; p = w2.v;",
+        // A member of an object literal, by a name, a string and a pattern.
+        "const l = { v: \"a\", \"w\": 1 }; p = l.v;",
+        "const l = { v: \"a\" }; const { v } = l; p = v;",
+        "const v = \"a\"; const l = { v }; p = l.v;",
+        "const l = { m() { return \"a\"; } }; const t = l; p = typeof t.m;",
+        // Elements: an array literal's, a tuple's, a set's, one by an index.
+        "const xs = [\"a\", \"b\"]; for (const x of xs) { p = x; }",
+        "const t: [string, string] = [\"a\", \"b\"]; p = t[1];",
+        "const t: readonly [x: string, y: string] = [\"a\", \"b\"]; const [, y] = t; p = y;",
+        "const s = new Set<string>(); const t: Set<string> = s; for (const x of t) { p = x; }",
+        "const t: (readonly string[]) = q; p = t[0];",
+        "const [e] = q; p = e;",
+        // The rest of an object or an array is a value.
+        "const { a, ...rest } = o; p = typeof rest;",
+        // A chain of calls whose length is read.
+        "p = String(q.map((x) => x).length);",
+        "const n2: number | undefined = q.map((x) => x).length; p = String(n2);",
+        // An assertion, an operator, a class's, a function's and an enum's name.
+        "p = c as string;",
+        "p = \"a\" as const;",
+        "p = o.a + 1;",
+        "p = typeof W;",
+        // Tests: an early exit, the other branch, a negation, `||`.
+        "if (c === undefined) { return \"\"; } p = c;",
+        "if (c === undefined) return \"\"; q.push(\"a\"); p = c;",
+        "if (!c) { throw new Error(\"\"); } p = c;",
+        "for (const x of q) { if (c === undefined) { continue; } p = c; }",
+        "for (const x of q) { if (c === undefined) break; p = c; }",
+        "if (o.b === undefined) { return \"\"; } p = o.b;",
+        "if (o.b === undefined) { } else { p = o.b; }",
+        "p = o.b === undefined ? \"a\" : o.b;",
+        "if (b || o.b === undefined) { } else { p = o.b; }",
+        "if (c === undefined || b) { return \"\"; } p = c;",
+        "o.b === undefined || (p = o.b);",
+        "if (!(typeof c === \"undefined\")) { p = c; }",
+    ] {
+        kept(&default_text(body));
+    }
+    for body in [
+        "p = q.find((x) => x === \"a\");",
+        "p = q.pop();",
+        "p = m.get(\"a\");",
+        "p = q.reduce<string | undefined>((x, y) => x, \"\");",
+        "const h = (): string | undefined => \"a\"; p = h();",
+        "p = mb(1);",
+        "p = cm(1);",
+        "p = W.nk();",
+        "p = N.nk();",
+        "p = nk();",
+        "p = o.q();",
+        "p = o.f?.();",
+        "p = w.hh;",
+        "p = w.x;",
+        "const { b: k } = o; p = k;",
+        "const { b: k = c } = o; p = k;",
+        "for (const x of u) { p = x; }",
+        "for (p of u) { }",
+        "p = bu.v;",
+        "p = bu.get();",
+        "p = id(c);",
+        "p = id<string | undefined>(\"a\");",
+        // (What a callback's result or an array's elements give a type
+        // parameter too, and one nothing gives.)
+        "p = first<string | undefined>(\"a\", u);",
+        "p = made(() => c, \"a\");",
+        "p = none();",
+        "const k: M = c; p = k;",
+        "const k: N.M = c; p = k;",
+        "const k: Maybe<string> = c; p = k;",
+        "const k: Readonly<string | undefined> = c; p = k;",
+        "p = o.b ?? c;",
+        "p = b ? c : \"x\";",
+        "p = p; p = undefined;",
+        // Tests that do not tell, or may no longer.
+        "if (o.b !== undefined) { o.m(); p = o.b; }",
+        "if (o.b !== undefined && o.m()) { p = o.b; }",
+        "if (o.n.b !== undefined) { p = o.b; }",
+        "if (o.b !== null) { p = o.b; }",
+        "if (o.b === undefined) { p = o.b; }",
+        "if (typeof c === \"undefined\") { p = c; }",
+        "if (typeof o.b !== \"string\") { p = o.b; }",
+        "if (w.hh !== undefined) { p = w.hh; }",
+        "if (o.b !== undefined) { } else { p = o.b; }",
+        "p = o.b !== undefined ? \"a\" : o.b;",
+        "let d = c; if (d !== undefined) { d = c; p = d; }",
+        "for (const x of q) { if (o.b !== undefined) { for (const y of q) { p = o.b; } o.b = c; } }",
+        // A callback whose own types give the type parameter more.
+        "p = q.reduce((x, y): string | undefined => c, \"\");",
+        "p = q.reduce(function (x, y): string | undefined { return c; }, \"\");",
+        "p = two(\"a\", (x, y: string | undefined) => y ?? x);",
+        "p = two(\"a\", (x, y: string | undefined): string | undefined => y);",
+        // An inferred result one way of which gives none.
+        "const h = () => c; p = h();",
+        "function k() { if (b) { return c; } return \"a\"; } p = k();",
+        "function k() { try { return c; } catch { } return \"a\"; } p = k();",
+        "function k() { switch (q.length) { case 1: return c; default: return \"b\"; } } p = k();",
+        "function k() { if (b) { return; } return \"a\"; } p = k();",
+        "const w2 = { get v() { return c; } }; p = w2.v;",
+        "const l = { v: c }; p = l.v;",
+        "const l = { v: c }; const { v } = l; p = v;",
+        "const v = c; const l = { v }; p = l.v;",
+        "const l = { v: 1, ...o }; p = l.b;",
+        "const xs = [\"a\", c]; for (const x of xs) { p = x; }",
+        "const xs = [...u]; for (const x of xs) { p = x; }",
+        "const t: [string, string | undefined] = [\"a\", \"b\"]; p = t[1];",
+        "const t: [string, (string | undefined)?] = [\"a\"]; p = t[1];",
+        "const t: Set<string | undefined> = new Set<string | undefined>(); for (const x of t) { p = x; }",
+        "p = u[0];",
+        "const [e] = u; p = e;",
+        "p = q.at(0);",
+        "p = q.map((x) => x).at(0);",
+        "p = c as string | undefined;",
+        "p = n?.a.trim();",
+        // Tests that tell another value, or that a write may undo.
+        "if (c === undefined) { q.push(\"a\"); } p = c;",
+        "if (c === undefined) { return \"\"; } else { q.push(\"a\"); } p = u[0];",
+        "if (c !== undefined) { return \"\"; } p = c;",
+        "if (c) { return \"\"; } p = c;",
+        "if (c === undefined && b) { return \"\"; } p = c;",
+        "if (o.b === undefined) { return \"\"; } o.b = c; p = o.b;",
+        "if (o.b === undefined || o.m()) { } else { p = o.b; }",
+        "if (!(c === undefined)) { } else { p = c; }",
+        "if (typeof c > \"a\") { p = c; }",
+        "p = c || o.b;",
+        // (Over-refusals, which the types written do not tell: an inherited
+        // member's, a nested literal's.)
+        "const l = { n: { v: \"a\" } }; p = l.n.v;",
+        "p = bb.get();",
+    ] {
+        refused(&default_text(body), NOT_ASSIGNABLE);
+    }
+}
+
+/// What another variable, typed by the parameter's value or by a test's,
+/// may hold later is no value of the parameter's.
+#[test]
+fn a_defaults_writes_through_what_its_value_types_may_give_an_undefined() {
+    const NOT_ASSIGNABLE: &str = "TS2322";
+    // (After the call `p` has its declared type at the reads of `body`.)
+    let held = |body: &str| {
+        format!(
+            "type M = number | undefined;\nfunction id<T>(x: T): T {{ return x; }}\nfunction f(u: M, p: M = 0): number {{\n  const g = (): number => {{ const r: number = p; p = 1; return r; }};\n  g();\n  {body}\n  return g();\n}}\nf(undefined);\n"
+        )
+    };
+    for body in [
+        "let x = p; x = undefined; p = x;",
+        "const o = { v: p }; o.v = undefined; p = o.v;",
+        "const o = { p }; o.p = undefined; p = o.p;",
+        "const o = { v: p }; o.v = undefined; const { v } = o; p = v;",
+        "const o = { v: 1, get w() { return p; } }; p = o.w;",
+        "const o = { m() { return p; } }; p = o.m();",
+        "class A { m() { return p; } } class B extends A { override m() { return undefined; } } const a: A = new B(); p = a.m();",
+        "const xs = [p]; xs.push(undefined); for (const x of xs) { p = x; }",
+        "const xs = [p]; xs[0] = undefined; p = xs[0];",
+        "const k = () => p; let x = k(); x = undefined; p = x;",
+        "let k = () => p; k = () => undefined; p = k();",
+        "const o: { v?: number } = {}; let { v = p } = o; v = undefined; p = v;",
+        "p = id(p);",
+    ] {
+        // (TypeScript gives `p` its type without `undefined` past the call.)
+        let checked = submilli(&held(body));
+        assert!(has(&checked, NOT_ASSIGNABLE), "{body}\n{checked:#?}");
+    }
+    for body in [
+        "const saved = p; p = 5; p = saved;",
+        "const saved = b2 ? p : 1; p = saved;",
+        "const o: { v?: number } = {}; const { v = p } = o; p = v;",
+        "const k = () => p; p = k();",
+        "function k() { return p; } p = k();",
+        "p = p;",
+    ] {
+        kept(&held(body).replace("  g();\n", "  g(); const b2 = g() > 1;\n"));
+    }
+    // A test around a hoisted function, or one a class declares, which
+    // reads the parameter where it alone writes it.
+    let tested = |body: &str| {
+        let own = "{ if (n === 1) { p = u; return again(0); } const r: number = p; return r; }";
+        let body = body.replace("{ own }", own);
+        format!(
+            "type M = number | undefined;\nfunction f(u: M, q: number[], p: M = 0): number {{\n  let again = (n: number): number => n;\n  {body}\n  return 1;\n}}\nf(undefined, []);\n"
+        )
+    };
+    for body in [
+        "h(1); if (u === undefined) { return 1; } function h(n: number): number { own }",
+        "h(1); if (u !== undefined) { function h(n: number): number { own } h(0); } function h(n: number): number { return n; }",
+        "if (u === undefined) { return 1; } class C { static m(n: number): number { own } } C.m(1);",
+        "if (u !== undefined) { class C { m(n: number): number { own } } new C().m(1); }",
+    ] {
+        refused(&tested(body), NOT_ASSIGNABLE);
+    }
+    for body in [
+        "if (u === undefined) { return 1; } const h = (n: number): number => { own }; h(1);",
+        "if (u === undefined) { return 1; } const h = function (n: number): number { own }; h(1);",
+        "if (u !== undefined) { const o = { m(n: number): number { own } }; o.m(1); }",
+        "if (u !== undefined) { q.forEach((n) => { own }); }",
+        "function h(n: number): number { if (u === undefined) { return 1; } { own } } h(1);",
+        "class C { static m(n: number): number { if (u !== undefined) { own } return n; } } C.m(1);",
+    ] {
+        kept(&tested(body));
+    }
+    // The target of an assignment around the write runs after the test.
+    let around = |body: &str| {
+        format!(
+            "type M = number | undefined;\nfunction f(p: M = 0): number {{\n  const g = (): number => p;\n  let q: M = 1;\n  let z: M = 1;\n  const set = (): number => {{ q = undefined; return 0; }};\n  const ys: M[] = [1];\n  set(); z;\n  {body}\n  return g();\n}}\nf();\n"
+        )
+    };
+    for body in [
+        "if (q === undefined) { return 1; } ys[set()] = p = q;",
+        "if (q !== undefined) { ys[set()] = p = q; }",
+        "if (q !== undefined) { ys[set()] = (p = q); }",
+    ] {
+        refused(&around(body), NOT_ASSIGNABLE);
+    }
+    for body in [
+        "if (q === undefined) { return 1; } z = p = q;",
+        "if (q !== undefined) { z = (p = q); }",
+    ] {
+        kept(&around(body));
+    }
+}
+
+#[test]
+fn a_defaults_writes_by_values_that_name_each_other_end() {
+    // The initializers form a cycle (the pin's own errors in both modes).
+    let source = defaulted("const a = (b2); const b2 = (a); p = a;");
+    assert!(!pin(&source).diagnostics.is_empty());
+    assert!(!submilli(&source).diagnostics.is_empty());
+}
+
+#[test]
+fn many_writes_of_defaulted_parameters_are_read_in_linear_time() {
+    // 3,000 writes of one parameter that 3,000 closures read, and a chain
+    // of 3,000 constants the last of which is written.
+    let count = 3_000;
+    let writes = "  p = o.b ?? o.m();\n".repeat(count);
+    let reads: String = (0..count)
+        .map(|i| format!("  const g{i} = (): number => p + {i}; g{i}();\n"))
+        .collect();
+    let chain: String = (1..count)
+        .map(|i| format!("  const k{i} = k{};\n", i - 1))
+        .collect();
+    let chained = format!("const k0 = 1;\n{chain}  p = k{};", count - 1);
+    for source in [defaulted(&format!("{writes}{reads}")), defaulted(&chained)] {
+        let start = Instant::now();
+        let checked = submilli(&source);
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+        // (The chain is longer than the question follows.)
+        let expected = usize::from(source.contains("k2999"));
+        assert_eq!(
+            checked.diagnostics.len(),
+            expected,
+            "{:?}",
+            checked.diagnostics
+        );
+    }
 }
 
 #[test]

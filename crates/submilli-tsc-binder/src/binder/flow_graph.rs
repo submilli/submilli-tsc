@@ -247,17 +247,23 @@ impl<'a> Binder<'a> {
     // a property (`(p as T).v = …`, `q[k + 1] = …`, `f().v = …`, as an
     // operand of an assertion too: `(p.v as T) = …`), or the operand of a
     // `delete` that is no property access as written (`delete q["v"]`,
-    // `delete (q.v)`), is a call node (`note_call`) marked
-    // `SUBMILLI_WRITE`, with `target` as its node, so the checker's walk of
-    // a property path can end there the narrowing that the write may undo
-    // (row `path-narrowing-across-calls`). Nothing for any other target,
-    // and nothing in `pin` mode (`call_sites` off); Go:
-    // binder/binder.go:bindAssignmentTargetFlow
+    // `delete (q.v)`), or the target `(g as T) = …`, a name through an
+    // assertion, which may be a namespace's export (`N.g`, I-863), is a call
+    // node (`note_call`) marked `SUBMILLI_WRITE`, with `target` as its node,
+    // so the checker's walk of a property path can end there the narrowing
+    // that the write may undo (row `path-narrowing-across-calls`). Nothing
+    // for any other target, and nothing in `pin` mode (`call_sites` off);
+    // Go: binder/binder.go:bindAssignmentTargetFlow
     pub fn note_write(&mut self, target: Node) {
         if !self.call_sites {
             return;
         }
-        if written_access(self.ast, target).is_none() {
+        if !matches!(
+            past_wrappers(self.ast, target).kind(self.ast),
+            SyntaxKind::PropertyAccessExpression
+                | SyntaxKind::ElementAccessExpression
+                | SyntaxKind::Identifier
+        ) {
             return;
         }
         let before = self.current_flow;
@@ -2669,6 +2675,18 @@ pub fn is_narrowing_type_of_operands(ast: &Ast, expr1: Node, expr2: Node) -> boo
 /// (row `path-narrowing-across-calls`); Go:
 /// binder/binder.go:bindAssignmentTargetFlow
 pub fn written_access(ast: &Ast, target: Node) -> Option<Node> {
+    let written = past_wrappers(ast, target);
+    matches!(
+        written.kind(ast),
+        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+    )
+    .then_some(written)
+}
+
+/// SUBMILLI INTERVENTION (O-136): what the target `target` of a write is
+/// through parentheses, `!` and type assertions; Go:
+/// binder/binder.go:bindAssignmentTargetFlow
+pub fn past_wrappers(ast: &Ast, target: Node) -> Node {
     let mut written = target;
     while matches!(
         written.kind(ast),
@@ -2680,11 +2698,7 @@ pub fn written_access(ast: &Ast, target: Node) -> Option<Node> {
     ) {
         written = written.expression(ast);
     }
-    matches!(
-        written.kind(ast),
-        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-    )
-    .then_some(written)
+    written
 }
 
 /// SUBMILLI INTERVENTION (O-187): the tests of a `switch` whose writes a

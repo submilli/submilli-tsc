@@ -44,7 +44,7 @@
 
 use rustc_hash::FxHashSet;
 
-use super::Rules;
+use super::{Rules, stores};
 use crate::ast::Ast;
 use crate::prelude::{
     AssignmentKind, Checker, ContextFlags, Node, SymbolFlags, SyntaxKind, TypeData, TypeFacts,
@@ -74,9 +74,11 @@ pub(super) fn accepts(
     let read = Read { node, declared: ty };
     let mut at = node;
     let mut ty = ty;
-    // Whether `at` is a literal that holds the value.
-    let mut in_literal = false;
+    let mut narrowed = narrowed;
+    // What `at` is of the value.
+    let mut holder = Holder::Itself;
     for _ in 0..STEPS {
+        let in_literal = holder != Holder::Itself;
         let recorded = recorded(rules.checker, at);
         if !in_literal && recorded == Some(ty) {
             return true;
@@ -93,8 +95,18 @@ pub(super) fn accepts(
                 let Some(target) = self::recorded(rules.checker, parent) else {
                     return false;
                 };
-                return !is_const_type_reference(ast, parent.type_(ast))
-                    && rules.checker.is_type_assignable_in_profile(ty, target);
+                if is_const_type_reference(ast, parent.type_(ast)) {
+                    return false;
+                }
+                return rules.checker.is_type_assignable_in_profile(ty, target)
+                    || at == node && is_unchanged(rules, ast, read);
+            }
+            SyntaxKind::SatisfiesExpression if !in_literal => {
+                let target = rules.checker.get_type_from_type_node(parent.type_(ast));
+                if !rules.checker.is_type_assignable_in_profile(ty, target) {
+                    return false;
+                }
+                at = parent;
             }
             SyntaxKind::ExpressionStatement
             | SyntaxKind::VoidExpression
@@ -146,7 +158,7 @@ pub(super) fn accepts(
                 return !in_literal && is_one_primitive(rules.checker, ty, narrowed);
             }
             SyntaxKind::BinaryExpression => {
-                match binary(rules, ast, read, parent, at, (ty, narrowed), in_literal) {
+                match binary(rules, ast, read, parent, at, (ty, narrowed), holder) {
                     Flow::Accepts(accepts) => return accepts,
                     Flow::On(next) => {
                         ty = next;
@@ -163,44 +175,67 @@ pub(super) fn accepts(
                     && takes_equality(rules, ast, switch.expression(ast), narrowed);
             }
             SyntaxKind::PropertyAccessExpression if !in_literal => {
-                return parent.expression(ast) == at
-                    && is_only_read(ast, parent)
-                    && same_member(rules.checker, ast, parent, (ty, narrowed));
-            }
-            SyntaxKind::PropertyAssignment if parent.initializer(ast) == at => {
-                if !part_takes(rules.checker, at, ty, in_literal) {
+                if parent.expression(ast) != at || !is_only_read(ast, parent) {
                     return false;
                 }
-                in_literal = true;
+                let Some((member, own)) = member(rules, ast, read, parent, (ty, narrowed)) else {
+                    return false;
+                };
+                if member == own {
+                    return true;
+                }
+                (ty, narrowed) = (member, own);
+                at = parent;
+            }
+            SyntaxKind::PropertyAssignment if parent.initializer(ast) == at => {
+                if !part_takes(rules.checker, ast, at, ty, holder) {
+                    return false;
+                }
+                holder = Holder::Literal(parent);
                 at = parent.parent(ast);
             }
             SyntaxKind::ArrayLiteralExpression => {
-                if !part_takes(rules.checker, at, ty, in_literal) {
+                if !part_takes(rules.checker, ast, at, ty, holder) {
                     return false;
                 }
-                in_literal = true;
+                holder = Holder::Literal(at);
                 at = parent;
             }
             SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
                 return parent.expression(ast) != at
-                    && store_takes(rules.checker, at, ty, in_literal, Store::Kept);
+                    && store_takes(rules, ast, at, ty, holder, Store::Kept);
             }
-            SyntaxKind::ReturnStatement => {
-                let function = get_containing_function(ast, parent);
-                return function.is_some()
-                    && function.type_(ast).is_some()
-                    && store_takes(rules.checker, at, ty, in_literal, Store::Kept);
-            }
-            SyntaxKind::ArrowFunction => {
-                return parent.body(ast) == at
-                    && parent.type_(ast).is_some()
-                    && store_takes(rules.checker, at, ty, in_literal, Store::Kept);
+            SyntaxKind::ReturnStatement | SyntaxKind::ArrowFunction => {
+                let function = if parent.kind(ast) == SyntaxKind::ArrowFunction {
+                    parent
+                } else {
+                    get_containing_function(ast, parent)
+                };
+                if function.is_nil()
+                    || function == parent && parent.body(ast) != at
+                    || !store_takes(rules, ast, at, ty, holder, Store::Kept)
+                {
+                    return false;
+                }
+                if function.type_(ast).is_some() {
+                    return true;
+                }
+                // (Its return type is what it returns: a value of the place
+                // whose type gave the return its own.)
+                if !matches!(
+                    function.kind(ast),
+                    SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+                ) {
+                    return false;
+                }
+                holder = Holder::Function;
+                at = function;
             }
             SyntaxKind::VariableDeclaration => {
                 // (A pattern's variables take the value's parts, narrowed.)
                 return parent.type_(ast).is_some()
                     && parent.name(ast).kind(ast) == SyntaxKind::Identifier
-                    && store_takes(rules.checker, at, ty, in_literal, Store::Narrowed);
+                    && store_takes(rules, ast, at, ty, holder, Store::Narrowed(parent));
             }
             _ => return false,
         }
@@ -217,11 +252,24 @@ struct Read {
 
 /// Whether a value stored at a place narrows the reads after it there (an
 /// assignment and an initializer do, by the value's type, where the
-/// place's type is a union).
+/// place's type is a union), of the place that the flow graph names
+/// ([`stores::takes`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Store {
     Kept,
-    Narrowed,
+    Narrowed(Node),
+}
+
+/// What an expression above the read is of its value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    /// The value.
+    Itself,
+    /// A literal that holds it in this property or element.
+    Literal(Node),
+    /// A function of no written return type that returns it, or a literal
+    /// that holds it.
+    Function,
 }
 
 /// Where a value of an operator goes.
@@ -360,8 +408,9 @@ fn binary(
     node: Node,
     at: Node,
     (ty, narrowed): (TypeId, TypeId),
-    in_literal: bool,
+    holder: Holder,
 ) -> Flow {
+    let in_literal = holder != Holder::Itself;
     let left = node.left(ast) == at;
     let operator = node.operator_token(ast).kind(ast);
     let other = if left {
@@ -447,7 +496,7 @@ fn binary(
                     SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression
                 );
             Flow::Accepts(
-                dropped && store_takes(rules.checker, at, ty, in_literal, Store::Narrowed),
+                dropped && store_takes(rules, ast, at, ty, holder, Store::Narrowed(other)),
             )
         }
         _ => Flow::Accepts(false),
@@ -482,7 +531,14 @@ fn decided(rules: &mut Rules<'_, '_, '_>, ast: &Ast, read: Read, node: Node) -> 
     {
         return false;
     }
-    let unchanged = rules.is_element(read.node)
+    !is_unchanged(rules, ast, read)
+}
+
+/// Whether the read is of an element that no code changed since its test
+/// (O-136 ends its narrowing where one may): its value is of the narrowed
+/// type.
+fn is_unchanged(rules: &mut Rules<'_, '_, '_>, ast: &Ast, read: Read) -> bool {
+    rules.is_element(read.node)
         && rules.getter(read.node).is_none()
         && rules
             .predicates
@@ -493,8 +549,7 @@ fn decided(rules: &mut Rules<'_, '_, '_>, ast: &Ast, read: Read, node: Node) -> 
                 read.node,
                 read.declared,
             )
-            .is_none();
-    !unchanged
+            .is_none()
 }
 
 /// Whether the value of the operator `node` is only tested: a condition,
@@ -616,33 +671,36 @@ fn is_only_read(ast: &Ast, access: Node) -> bool {
         && at.parent(ast).kind(ast) != SyntaxKind::DeleteExpression
 }
 
-/// Whether the member that the access `access` names is the same one, of
-/// the same type, of a receiver of the first type of `types` as of the
-/// second, the one TypeScript narrows it to: of no class's instance, whose
-/// members are its own.
-fn same_member(
-    checker: &mut Checker<'_>,
+/// The type of the member that the access `access` names of a receiver of
+/// the first type of `types`, and of the second, the one TypeScript narrows
+/// it to: of no class's instance, whose members are its own, unless the
+/// receiver is the read, whose value is one of the second type
+/// ([`is_unchanged`]). `None` where the first lacks it, or a test narrows
+/// the member itself.
+fn member(
+    rules: &mut Rules<'_, '_, '_>,
     ast: &Ast,
+    read: Read,
     access: Node,
-    types: (TypeId, TypeId),
-) -> bool {
-    let (ty, narrowed) = types;
-    if checker.get_non_nullable_type(ty) != ty
-        || holds_instance(checker, ty)
-        || holds_instance(checker, narrowed)
+    (ty, narrowed): (TypeId, TypeId),
+) -> Option<(TypeId, TypeId)> {
+    if rules.checker.get_non_nullable_type(ty) != ty
+        || (holds_instance(rules.checker, ty) || holds_instance(rules.checker, narrowed))
+            && !(skip_parentheses(ast, access.expression(ast)) == read.node
+                && is_unchanged(rules, ast, read))
     {
-        return false;
+        return None;
     }
-    let Some(facts) = checker.typed_facts().expression(access).copied() else {
-        return false;
-    };
+    let checker = &mut *rules.checker;
+    let facts = checker.typed_facts().expression(access).copied()?;
     let name = access.name(ast);
     if name.kind(ast) != SyntaxKind::Identifier {
-        return false;
+        return None;
     }
     let apparent = checker.get_apparent_type_exported(ty);
     let member = checker.get_type_of_property_of_type(apparent, &name.text_name(ast));
-    member.is_some() && member == facts.declared.unwrap_or(facts.ty)
+    let own = facts.declared.unwrap_or(facts.ty);
+    (member.is_some() && (member == own || own == facts.ty)).then_some((member, own))
 }
 
 /// Whether the type `ty` holds an instance of a class the program or the
@@ -665,38 +723,122 @@ fn holds_instance(checker: &mut Checker<'_>, ty: TypeId) -> bool {
 
 /// Whether the property or the element of a literal that the value `at` is
 /// takes one of the type `ty`: its contextual type does, or, of a literal
-/// that holds the value, no union tells it apart by it.
-fn part_takes(checker: &mut Checker<'_>, at: Node, ty: TypeId, in_literal: bool) -> bool {
-    store_takes(checker, at, ty, in_literal, Store::Kept)
+/// that holds the value, no union tells it apart by it; or the outermost
+/// literal's place takes anything (`unknown`), which gives its parts no
+/// type.
+fn part_takes(checker: &mut Checker<'_>, ast: &Ast, at: Node, ty: TypeId, holder: Holder) -> bool {
+    match context_of(checker, at) {
+        Some(context) => context_takes(checker, ast, at, context, (ty, holder)),
+        None => is_within_unknown(checker, ast, at),
+    }
+}
+
+/// The type of the place the value `at` is stored at, if it has one.
+fn context_of(checker: &mut Checker<'_>, at: Node) -> Option<TypeId> {
+    let context = checker.get_contextual_type(at, ContextFlags::NONE);
+    context.is_some().then_some(context)
+}
+
+/// Whether the literals around the part `at` of one are stored at a place
+/// of the type `unknown`.
+fn is_within_unknown(checker: &mut Checker<'_>, ast: &Ast, at: Node) -> bool {
+    let mut at = at;
+    for _ in 0..STEPS {
+        let parent = at.parent(ast);
+        match parent.kind(ast) {
+            SyntaxKind::PropertyAssignment
+            | SyntaxKind::ObjectLiteralExpression
+            | SyntaxKind::ArrayLiteralExpression
+            | SyntaxKind::ParenthesizedExpression => at = parent,
+            _ => {
+                return context_of(checker, at).is_some_and(|context| {
+                    checker.ty(context).flags.intersects(TypeFlags::UNKNOWN)
+                });
+            }
+        }
+    }
+    false
 }
 
 /// Whether the place the value `at` is stored at takes one of the type
-/// `ty`, with no type inferred from it: the value itself, or the literal
-/// that holds it, whose property's or element's type took it
-/// ([`part_takes`]) and which no union tells apart by it. (The `any` of a
-/// variable or an array that TypeScript types by what is stored in it takes
-/// any type and keeps the narrowed one.)
+/// `ty`, with no type inferred from it: the value itself, or what holds it
+/// (`holder`), whose property's, element's or return's type took it
+/// ([`part_takes`]) and which no union tells apart by it. A place of a
+/// union type that the store narrows takes the value itself where each read
+/// after it does ([`stores::takes`]).
 fn store_takes(
-    checker: &mut Checker<'_>,
+    rules: &mut Rules<'_, '_, '_>,
+    ast: &Ast,
     at: Node,
     ty: TypeId,
-    in_literal: bool,
+    holder: Holder,
     store: Store,
 ) -> bool {
-    let context = checker.get_contextual_type(at, ContextFlags::NONE);
-    if context.is_nil() || checker.ty(context).flags.intersects(TypeFlags::ANY) {
+    let Some(context) = context_of(rules.checker, at) else {
+        return false;
+    };
+    if !context_takes(rules.checker, ast, at, context, (ty, holder)) {
         return false;
     }
-    if !in_literal && !checker.is_type_assignable_in_profile(ty, context) {
+    match store {
+        Store::Narrowed(place)
+            if holder == Holder::Itself
+                && matches!(rules.checker.ty(context).data, TypeData::Union(_)) =>
+        {
+            stores::takes(rules, ast, place, context)
+        }
+        Store::Kept | Store::Narrowed(_) => true,
+    }
+}
+
+/// Whether the place of the type `context`, at which the value `at` is
+/// stored, takes one of the type `ty`: the value itself, or what holds it.
+/// (The `any` of a variable or an array that TypeScript types by what is
+/// stored in it takes any type and keeps the narrowed one.)
+fn context_takes(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    at: Node,
+    context: TypeId,
+    (ty, holder): (TypeId, Holder),
+) -> bool {
+    if checker.ty(context).flags.intersects(TypeFlags::ANY) {
         return false;
     }
-    if !in_literal && store == Store::Kept {
+    if holder == Holder::Itself {
+        return checker.is_type_assignable_in_profile(ty, context);
+    }
+    let present = checker.get_non_nullable_type(context);
+    if !matches!(checker.ty(present).data, TypeData::Union(_)) {
         return true;
     }
-    let present = if in_literal {
-        checker.get_non_nullable_type(context)
-    } else {
-        context
+    // (A union that another property of the literal tells apart alone: the
+    // value's own is of the member's type.)
+    let Holder::Literal(part) = holder else {
+        return false;
     };
-    !matches!(checker.ty(present).data, TypeData::Union(_))
+    if at.kind(ast) != SyntaxKind::ObjectLiteralExpression
+        || part.kind(ast) != SyntaxKind::PropertyAssignment
+        || part.symbol(ast).is_nil()
+    {
+        return false;
+    }
+    let name = checker.sym(part.symbol(ast)).name.clone();
+    if checker.is_discriminant_property(present, &name) {
+        return false;
+    }
+    let member = checker.discriminate_contextual_type_by_object_members(at, present);
+    member.is_some() && !matches!(checker.ty(member).data, TypeData::Union(_))
+}
+
+/// Whether the target `target` of a pattern's element in an assignment
+/// takes a value of the type `ty`. (The reads after it have the type of the
+/// member, which no test of the read narrows: `getAssignedType`.)
+pub(super) fn target_takes(checker: &mut Checker<'_>, ast: &Ast, target: Node, ty: TypeId) -> bool {
+    let place = skip_parentheses(ast, target);
+    if place.kind(ast) != SyntaxKind::Identifier && !super::is_access(ast, place) {
+        return false;
+    }
+    recorded(checker, place)
+        .is_some_and(|declared| context_takes(checker, ast, place, declared, (ty, Holder::Itself)))
 }

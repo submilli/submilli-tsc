@@ -436,6 +436,93 @@ fn a_property_at_its_own_type_a_readonly_view_or_a_fresh_literal_is_accepted() {
 }
 
 #[test]
+fn a_fresh_literal_below_a_unions_member_is_accepted() {
+    // I-855: the literal's own members are what the union's member is
+    // compared with, at any depth.
+    const PLACES: &str = "type U = string | { a: { b: string | number } };
+function m(x: U): void {}
+type Opt = { retry?: { max?: number; on?: (string | number)[] }; tags?: Record<string, string | number> };
+function c(x: number | Opt): void {}
+function xs(x: string | { xs: { v: string | number }[] }): void {}
+";
+    const INNER: &str = "const inner = { b: \"x\" };\nconst outer = { a: { b: \"x\" } };\nfunction mk(): { b: string } { return inner; }\n";
+    for literal in [
+        "m({ a: { b: \"x\" } });",
+        "c({ retry: { max: 1, on: [\"a\"] }, tags: { k: \"v\" } });",
+        "c({ retry: {} });",
+        "xs({ xs: [{ v: 1 }] });",
+        "const q: { r: U } = { r: { a: { b: 1 } } };",
+        "const k: Opt | null = { retry: { on: [1] } };",
+    ] {
+        accepted(&format!("{PLACES}{literal}\n"));
+    }
+    // A value that something else holds is not.
+    for (kept, code, at) in [
+        ("m({ a: inner });", "TS2322", "a"),
+        ("m(outer);", "TS2345", "outer"),
+        ("m({ a: outer.a });", "TS2322", "a"),
+        ("m({ a: mk() });", "TS2322", "a"),
+        ("m({ ...outer });", "TS2345", "{ ...outer }"),
+    ] {
+        rejected(
+            &format!("{PLACES}{INNER}{kept}\n"),
+            code,
+            at,
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+}
+
+#[test]
+fn the_literals_a_function_returns_are_held_by_no_other() {
+    // One literal, or one on each way out: the function's caller alone
+    // holds what it returns.
+    const RUN: &str = "function run(h: () => { v: string | null }): void { h(); }
+function all(h: () => (string | null)[]): void { h(); }
+function parts(h: () => { a?: number; b?: number }): void { h(); }
+const kept = { v: \"a\" };
+const ks = [\"a\"];
+";
+    let call = |call: &str| format!("{RUN}function f(b: boolean): void {{ {call} }}\n");
+    for held in [
+        "run(() => { return { v: \"a\" }; });",
+        "run(() => { if (b) { return { v: \"a\" }; } return { v: null }; });",
+        "run(() => b ? { v: \"a\" } : { v: null });",
+        "all(() => b ? [\"a\"] : [null]);",
+        "parts(() => b ? { a: 1 } : { b: 2 });",
+        "parts(() => { if (b) { return { a: 1 }; } return {}; });",
+    ] {
+        accepted(&call(held));
+    }
+    // One way out returns what something else holds.
+    for (shared, code, at) in [
+        (
+            "run(() => { if (b) { return kept; } return { v: null }; });",
+            "TS2345",
+            "() => { if (b) { return kept; } return { v: null }; }",
+        ),
+        (
+            "run(() => b ? kept : { v: null });",
+            "TS2322",
+            "b ? kept : { v: null }",
+        ),
+        (
+            "run(() => b ? { v: null } : kept);",
+            "TS2322",
+            "b ? { v: null } : kept",
+        ),
+    ] {
+        rejected(&call(shared), code, at, WRITABLE_MEMBER_INVARIANCE);
+    }
+    rejected(
+        &call("all(() => b ? ks : [null]);"),
+        "TS2322",
+        "b ? ks : [null]",
+        ARRAY_INVARIANCE,
+    );
+}
+
+#[test]
 fn a_method_relates_as_the_pin_s() {
     // A method is no writable place: its calls dispatch.
     accepted(&animals(

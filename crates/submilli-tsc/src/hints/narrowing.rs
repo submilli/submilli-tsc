@@ -173,6 +173,10 @@ pub(super) struct Refused {
     files: FxHashSet<Node>,
 }
 
+/// The pin's errors of a member that a type lacks: TS2339, and TS2551 with a
+/// name like it.
+const NO_PROPERTY: [i32; 2] = [2339, 2551];
+
 /// Whether the check typed the read `read` as neither `undefined`, on some
 /// way, nor `never` (a read no value reaches): its error is of the value it
 /// has. A read of no type of its own (a pattern's name) has none.
@@ -181,6 +185,36 @@ fn has_a_value(checker: &Checker<'_>, read: Node) -> bool {
         !checker.maybe_type_of_kind(facts.ty, TypeFlags::UNDEFINED)
             && !checker.ty(facts.ty).flags.intersects(TypeFlags::NEVER)
     })
+}
+
+/// Whether the `undefined` that an earlier assignment may have stored in
+/// the parameter with a default that `read` reads is in the read's type and
+/// goes on to its use: a test or an assignment in the reading function may
+/// have left another type, or `undefined` alone, and `!`, a fallback, a
+/// comparison and `typeof` take it.
+fn gives_undefined(checker: &Checker<'_>, ast: &Ast, read: Node) -> bool {
+    let is_beside = checker.typed_facts().expression(read).is_some_and(|facts| {
+        checker.maybe_type_of_kind(facts.ty, TypeFlags::UNDEFINED)
+            && !checker.ty(facts.ty).flags.intersects(TypeFlags::UNDEFINED)
+    });
+    let mut at = read;
+    while at.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+        at = at.parent(ast);
+    }
+    let user = at.parent(ast);
+    is_beside
+        && match user.kind(ast) {
+            SyntaxKind::NonNullExpression | SyntaxKind::TypeOfExpression => false,
+            SyntaxKind::BinaryExpression => match user.operator_token(ast).kind(ast) {
+                SyntaxKind::QuestionQuestionToken | SyntaxKind::BarBarToken => user.left(ast) != at,
+                SyntaxKind::EqualsEqualsToken
+                | SyntaxKind::EqualsEqualsEqualsToken
+                | SyntaxKind::ExclamationEqualsToken
+                | SyntaxKind::ExclamationEqualsEqualsToken => false,
+                _ => true,
+            },
+            _ => true,
+        }
 }
 
 /// The innermost statement that holds `node` in its function, or the
@@ -384,7 +418,12 @@ impl Refused {
                 continue;
             };
             // (A brand's member that a test or an assignment gave a value.)
-            if matches!(cause, RefusedNarrowing::BrandMember) && has_a_value(checker, read) {
+            let told = match cause {
+                RefusedNarrowing::BrandMember => !has_a_value(checker, read),
+                RefusedNarrowing::DefaultUndone { .. } => gives_undefined(checker, ast, read),
+                _ => true,
+            };
+            if !told {
                 continue;
             }
             if let Some(statement) = statement_of(ast, at)
@@ -429,13 +468,13 @@ impl Refused {
 }
 
 impl Hinter<'_, '_, '_, '_> {
-    /// The notes of the refused reads in the statement of `node`, a
-    /// diagnostic's node, one per variable, and the related location of
-    /// each one's cause.
+    /// The notes of the refused reads in the statement of `node`, the node of
+    /// a diagnostic of the code `code`, one per variable, and the related
+    /// location of each one's cause.
     pub(super) fn refused_narrowings(
         &mut self,
         refused: &Refused,
-        node: Node,
+        (node, code): (Node, i32),
         related: &mut Vec<Related>,
     ) -> Result<Vec<Help>, CompilerFailure> {
         let ast = self.ast;
@@ -449,6 +488,12 @@ impl Hinter<'_, '_, '_, '_> {
         for read in reads {
             // (Narrowing the `const` changes only what takes its value.)
             if read.held_by.is_some() && !is_of_the_value(ast, node, read.at) {
+                continue;
+            }
+            // (Of a member that the type lacks, `undefined` is no cause.)
+            if matches!(read.cause, RefusedNarrowing::DefaultUndone { .. })
+                && NO_PROPERTY.contains(&code)
+            {
                 continue;
             }
             let (cause, name) = (read.cause, read.name.clone());
@@ -559,6 +604,12 @@ impl Hinter<'_, '_, '_, '_> {
                         declaration.name(ast),
                         format!("`{declared}` is declared here with no type"),
                     )),
+                ),
+                RefusedNarrowing::DefaultUndone { at } => (
+                    format!(
+                        "`{name}` may be `undefined` when this function runs, though it has a default: an assignment may store `undefined` in it first (row `closure-parameter-default`); test `{name}` or give a fallback here (`{name} ?? …`), or assign it a value whose stated type has no `undefined` (a variable's annotation, a function's return type)"
+                    ),
+                    Some((at, format!("this may store `undefined` in `{name}`"))),
                 ),
                 RefusedNarrowing::BrandMember => (
                     format!(

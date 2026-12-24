@@ -12611,6 +12611,7 @@ said:
 
 ## I-697 — A closure's read of a parameter with a default is typed without `undefined` whatever the parameter holds
 
+- Closed by PRF-030 (D-999): O-194 built.
 - Decided (D-995): approved as O-194 (row `closure-parameter-default`); PRF-030 builds it.
 - Program and results: row `closure-parameter-default` of
   `docs/divergences.md` (`Proposed`, INT-141's review): `p ?? 7` in a
@@ -15698,7 +15699,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`hook_call_endings`, `own_calls`) does not read it. Once
   `implicit-calls` is approved, O-132 can end there by listing the
   initializer's calls as the range's.
-- Owner: PRF-030 (D-968), on the operator's decision of `implicit-calls`.
+- Not built by PRF-030: `implicit-calls` is still `Proposed`.
+- Owner: PRF-031 (D-1002; was PRF-030, D-968), once the operator decides
+  `implicit-calls`.
 
 ## I-843 — No note names the cause of a read the flow rows of PRF-026 widen
 
@@ -15939,6 +15942,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-855 — A fresh literal nested two levels deep at a union is rejected by row `writable-member-invariance`
 
+- Closed by PRF-030: a literal's own member is compared as held at the
+  literal (`Checker::is_held_here`), at any depth of a union's member.
 - Program (PRF-027's behavior fix check, 2026-12-23): `declare function f(x:
   number | { d: { a: { b?: string } } }): string; f({ d: { a: { b: "s" } }
   });`.
@@ -15966,6 +15971,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-857 — STC0079 rejects uses that take the read's type before the test
 
+- Closed in part by PRF-030 (D-1000): each program above is accepted but those
+  the back end would run otherwise than JavaScript: `c.g ?? "d"` of a getter
+  tested not to be `null` (the lowering drops the right operand by the
+  narrowed type), `c.g as string` of a getter, a field read through a getter
+  past an `instanceof`; and `` `${[c.g].length}` ``, a literal in a
+  conditional's branch (`all(b ? [{ v: xs[0] }] : [])`), a function held at a
+  union of function types, and a method's or an accessor's inferred result.
 - Programs (PRF-028's behavior review, 2026-12-23), each past a test of
   `xs[0]` (`(string | null)[]`) or of a getter `c.g`: `this.last = xs[0]`
   where `last: string | null` and nothing reads `this.last` after it;
@@ -15984,7 +15996,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the round 2 review's criterion).
 - Fix: follow the reads after the store, the literal's discriminants and
   the target's type.
-- Owner: PRF-030.
+- Owner: PRF-031.
 
 ## I-858 — Past a budget of flow queries a path a predicate names is rejected
 
@@ -15996,12 +16008,22 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   later read is STC0079: an error that depends on the code before it. The
   walk before a function called where it is written has the same bound at
   4,096 (`callables.rs`).
+- Since PRF-030 (D-1000) a store's reads ask flow queries too, 4,096 in a
+  program (`narrowing_rules/stores.rs`), and each is a walk back to the
+  read's tests, which multiplies such a read's walk by at most that count:
+  a variable `v` stored from a getter `c.g` in each of 8 `case`s of a
+  `switch`, then 500 (1,000) statements `if (v === "l0") { return; }`, each
+  of its own literal, took 0.26 s (1.13 s) and takes 0.95 s (3.21 s); 64
+  such stores and 64 such tests of one variable with 4,000 (15,000)
+  assignments `q = 1;` between them took 0.03 s (0.08 s) and take 0.22 s
+  (0.69 s) (the performance review's `tests8` and `fill`).
 - Fix: with HRD-002's work budgets, price the queries by what they walk, or
   record the unstable narrowing in the flow walk itself.
 - Owner: HRD-002.
 
 ## I-859 — A write of a member a class lacks through a narrowed value that is no literal `this`
 
+- Closed by PRF-030 (D-999): O-195 built.
 - Decided (D-995): approved as O-195 (row `narrowed-view-member-write`); PRF-030 builds it.
 - Program: `class C {} class D extends C { z = 4; } function f(c: C): void {
   if ("z" in c) { c.z = "s"; } }`, `f(new D())`; the same through `const me =
@@ -16050,6 +16072,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-862 — A read a finished loop widens through another variable has no note of row `loop-incomplete-narrowing`
 
+- Closed in part by PRF-030 (D-1001): five of the eight programs of the first
+  ways have the note, by the type the pin keeps of each loop. What is left is a
+  type the pin takes from the order in which its check asks other reads: one
+  loop whose `x` asks `w` (`h` of `a_loops_cached_type_…`), and joins cached
+  by an earlier question.
 - Program (PRF-029, 2026-12-23): the first ways of row
   `loop-incomplete-narrowing`, whose wider member comes to the read from
   another variable's loop type or through a join's cached type
@@ -16063,10 +16090,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   reads, which the second walk, made after the check, does not repeat.
 - Fix: keep the pin's own type of each loop beside the finished one as the
   check runs.
-- Owner: PRF-030.
+- Owner: PRF-031.
 
 ## I-863 — A write of a namespace's export by its bare name through an assertion does not end its qualified path
 
+- Closed by PRF-030 (D-1001): a write node of the name through its wrappers.
+  A local so written is row `asserted-write-narrowing` (`Proposed`).
 - Program (PRF-029, 2026-12-23): `namespace N { export let g: string | null =
   "a"; export function f(): string { if (N.g !== null) { (g as string |
   null) = null; return N.g; } return ""; } }`.
@@ -16107,6 +16136,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-866 — A key that TypeScript names only by its flow walk names no one property
 
+- Closed by PRF-030 (D-1001) where no loop's analysis is unfinished; the rest
+  is I-879.
 - Program (PRF-029, 2026-12-23, D-993): `function f(o: B, p: B, kk: "v" |
   "w"): string { if (o.v === null) return ""; if (kk === "w") { const k = kk;
   p[k] = null; } return o.v; }`. The same for any `const` whose initializer
@@ -16351,3 +16382,115 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: declare such a class in its module (as `own_names` does one with a
   plain key), or give the hidden file a deferred form of the reference.
 - Owner: INT-152.
+
+## I-878 — A literal nested in a literal that a function returns is not taken as fresh
+
+- Programs (PRF-030, 2026-12-24; at the base too): `function run(h: () => { o:
+  { v: string | null } }): void { h(); } run(() => ({ o: { v: "a" } }));`,
+  the same with `return`, through `const h: () => { o: { v: string | null } }
+  = () => ({ o: { v: "a" } });`, of an array (`() => ({ o: ["a"] })` at `{ o:
+  (string | null)[] }`), and a call's result whose callback returns differing
+  literals: `function f(bs: boolean[]): { v: string | null }[] { return
+  bs.map((b) => { if (b) { return { v: "a" }; } return { v: null }; }); }`.
+- TypeScript: accepted. Ours: TS2322 (TS2345) by rows
+  `writable-member-invariance` and `array-invariance`, though nothing else
+  holds the literals. A literal nested in no other is accepted (D-933,
+  D-1002).
+- Cause: the function's inferred return type is widened, which drops the
+  literal flags of the types within; `returns_only_literals` tells the
+  returned value alone.
+- Fix: ask the written literals, down their own members, whether each part
+  the relation compares is a literal of the function's (as
+  `is_written_literal` does of an argument).
+- Owner: PRF-031, first: models write this form often.
+
+## I-879 — A key named by a flow walk within a loop's unfinished analysis names no one property
+
+- Program (PRF-030, 2026-12-24, I-866's remainder): `function f(o: B, p: B):
+  string { let kk: "v" | "w" = "w"; if (o.v === null) return ""; for (let i =
+  0; i < 2; i++) { const k = kk; p[k] = null; } return o.v; }`: `kk` is `"w"`
+  at each turn.
+- TypeScript: accepts it. Ours: TS2322, by row `path-narrowing-across-calls`:
+  the key's name is a union so far while the loop is analysed (D-993 (4)).
+- Fix: ask the key's name again once the loop's analysis has ended.
+- Owner: PRF-031.
+
+## I-880 — An error where a closure's inferred result carries a default's `undefined` has no note
+
+- Program (PRF-030's behavior review, 2026-12-24): `function f(p: number |
+  undefined = 1): number { const g = () => p; p = undefined; return g(); }`.
+- TypeScript: accepts it, and JavaScript returns `undefined` at `number`. Ours:
+  TS2322 at `return g()`, by row `closure-parameter-default` (O-194), as it
+  should be; but its note, which names the assignment and the repair, is
+  given only where the error is at the read itself, not where the closure's
+  inferred result takes the `undefined` out of it.
+- Fix: follow a call of a function of no return type to the reads it returns
+  (`hints/narrowing.rs`, `refused_narrowings`).
+- Owner: PRF-031.
+
+## I-881 — Row `closure-parameter-default` rejects some values that are never `undefined`
+
+- Programs (PRF-030's reviews, 2026-12-24), each write in `function f(…, p:
+  number | undefined = 0): number { const g = (): number => p; <write>;
+  return g(); }`: `p = b.v` or `p = b.m()` where a base class or interface
+  declares the member; `const b = new Box(1); p = b.v`; `p = s.v` of a union
+  whose every member has `v: number`, or of the member a test of `s.kind`
+  left; `const l = { n: { v: 1 } }; p = l.n.v`; `for (const [, x] of m) { p =
+  x; }` of a `Map<string, number>`, `m.values()`, `xs.entries()`; `xs.map((x)
+  => x + 1)[0]`; `Box2.of(1).get()` where `of` declares no result; a
+  contextual parameter (`xs.forEach((x) => { p = x; })`); a computed or
+  generic alias's type (`Maybe<number>["v"]`); a barrel whose two `export *`s
+  give one name; what the parameter's value types and nothing writes since
+  (`const o = { v: p }; p = o.v`, `p = id(p)`).
+- TypeScript: accepts them, and JavaScript stores a number. Ours: TS2322 at
+  the closure's read, with the repair (`const v: number = b.v; p = v;`).
+- Cause: the written types (D-999) do not follow these; asking the checker
+  for the value's type there may ask for the read being typed.
+- Fix: follow heritage clauses with their type arguments, a union's members
+  and a nested literal; or decide the row after the check, from the recorded
+  type of each assigned value, as the layer's rules do.
+- Owner: PRF-031.
+
+## I-882 — A read after an `instanceof` nested in an `in` test is an error
+
+- Program (PRF-030's behavior review, 2026-12-24; at its base too): `class C {
+  n = 0; } class D extends C { z = 4; } function f(c: C): number { if ("z" in
+  c) { if (c instanceof D) { console.log(c.z); } } return c.n; }`.
+- TypeScript: accepts it; JavaScript gives `0`. Ours: TS2322 at the last `c`,
+  "Type 'D' is not assignable to type 'C & Record<"z", unknown>'", by row
+  `writable-member-invariance` (O-21): the join of the two branches compares
+  the narrowed types as if a value were stored.
+- It matters more since O-195: STC0081's repair inside the `in` branch
+  (`c instanceof D`) gives it at any later read of `c`.
+- Fix: relate the types that a flow join unites as the pin does.
+- Owner: PRF-031.
+
+## I-883 — An arrow that returns `null` at a function type names a missing `Promise`
+
+- Program (PRF-030's rust review, 2026-12-24; at its base too): `const q: ()
+  => number = () => null;`.
+- TypeScript: TS2322 alone. Ours: also TS2318 "Cannot find global type
+  'Promise'." at an empty span (the elaboration of the arrow's result asks
+  for `Promise<T>`, which the prelude has no declaration of).
+- Fix: in `submilli` mode ask for the global `Promise` with no error where the
+  arrow is not `async`.
+- Owner: PRF-031.
+
+## I-884 — Work of the narrowing rules that grows faster than the source
+
+- Programs (PRF-030's third reviews, 2026-12-24), release, seconds, base /
+  candidate. Each ends.
+  - `if ("z" in c) { c.z = "a0"; c.z = "a1"; … }` through a class `C` of which `n`
+    subclasses each declare `z` of a type of its own (`z: string | 7`), `n`
+    writes of distinct literals: each value is compared with each type,
+    0.74 / 3.1 at 4,000 (writes of equal values are compared once).
+  - `type U = (C0 & R) | … | (Cn & R)`, each `Ci` with a subclass declaring
+    `z`, `if ("z" in u) { u.z = 0; … }` of `n` writes: each asks each member,
+    2.6 / 4.0 at 800.
+  - `const k = f([1, 2, …])` of `m` elements, `n` reads `o[k]` past
+    assignments: the pin types the initializer again at each assignment node
+    (`getTypeOfExpression` keeps none), 12 / 12 at 500 of each.
+- Fix: one comparison with the union of the declared types where the value is
+  assignable to their intersection; an answer for a union's members together;
+  a type kept for a constant key's name.
+- Owner: HRD-002.
