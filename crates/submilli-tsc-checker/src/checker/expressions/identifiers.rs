@@ -350,15 +350,17 @@ impl<'a> Checker<'a> {
         }
         // SUBMILLI INTERVENTION (O-127): such a read (above) of any other
         // variable has the declared type (of a parameter, with the
-        // `undefined` its default removes at the walk's start: another
-        // container may assign it), after the pin's test of its definite
-        // assignment by the walk; Go: checker.go:checkIdentifier
+        // `undefined` its default removes at the walk's start where another
+        // container may assign it, `hook_declared_read`), after the pin's
+        // test of its definite assignment by the walk; Go:
+        // checker.go:checkIdentifier
         let flow_type = match refused {
             Some(cause) if !type_is_automatic => {
-                if t != walked_type {
+                let held = self.hook_declared_read(t, declaration, local_or_export_symbol);
+                if held != walked_type {
                     self.refused_narrowings.insert(node, cause);
                 }
-                t
+                held
             }
             _ => flow_type,
         };

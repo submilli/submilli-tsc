@@ -11,7 +11,7 @@
 //! the value back to the reads it comes from ([`super::view_origins`]): a
 //! value whose annotation is an intersection (`c: C & { z: string }`) is
 //! taken at its word (one that a guard's view was stored in is row
-//! `narrowed-view-escape`'s, `Proposed`).
+//! `narrowed-view-escape`'s, dropped: O-204, TypeScript's behavior).
 //!
 //! The lowering writes the member as TypeScript types it: this rule covers
 //! no refusal of its own.

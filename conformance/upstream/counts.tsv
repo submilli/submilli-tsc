@@ -2,11 +2,11 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3153
-fixtures	pass	2564
+fixtures	pass	2567
 fixtures	refused	75
-fixtures	rejected	207
+fixtures	rejected	205
 fixtures	accepted	105
-fixtures	differs	182
+fixtures	differs	181
 fixtures	fails	20
 snapshots	cases	45
 snapshots	pass	39
@@ -18,8 +18,8 @@ test262	rejected	8
 test262	differs	1
 test262	fails	1
 typescript	cases	995
-typescript	pass	820
-typescript	diverges	175
+typescript	pass	822
+typescript	diverges	173
 reason	dropped annotations-required	3
 reason	dropped finally-jump-narrowing	1
 reason	dropped generic-defaults	1
@@ -41,13 +41,12 @@ reason	owner INT-157	299
 reason	owner PRF-006	63
 reason	owner PRF-008	23
 reason	owner PRF-009	1
-reason	owner PRF-031	3
 reason	owner PRF-032	38
 reason	row accessor-half-redefinition	4
 reason	row and-falsy-operand	2
 reason	row any-ban	6
 reason	row array-from-array-like	4
-reason	row array-invariance	25
+reason	row array-invariance	24
 reason	row builtin-namespace-write	1
 reason	row cast-call-missing-argument	1
 reason	row cast-erased	1
@@ -91,5 +90,5 @@ reason	row unreachable-code	17
 reason	row update-write-soundness	4
 reason	row user-predicates	10
 reason	row void-position	7
-reason	row writable-member-invariance	53
+reason	row writable-member-invariance	52
 reason	typescript	199

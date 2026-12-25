@@ -112,6 +112,9 @@ pub fn differences(source: &str, ours: &[Reported], pin: &[Reported]) -> Vec<Dif
     for reported in unmatched {
         match remaining.get_mut(&key(reported)).and_then(Vec::pop) {
             Some(ours) => found.push(difference(source, ours, Side::Message)),
+            // (Missing from the product's side alone: a dynamic import asks
+            // for `Promise` in both modes.)
+            None if is_probe_of_promise(source, reported) => {}
             None => found.push(difference(source, reported, Side::Missing)),
         }
     }
@@ -120,6 +123,19 @@ pub fn differences(source: &str, ours: &[Reported], pin: &[Reported]) -> Vec<Dif
     }
     found.sort();
     found
+}
+
+/// Whether the pin's diagnostic `reported` is only of the probe that its
+/// elaboration of an arrow's result makes for its `async` hint
+/// (`elaborateArrowFunction`): an unlocated TS2318 of `Promise`, which
+/// TypeScript's own library declares and the runtime's global scope does
+/// not. `submilli` mode makes no such probe (I-883). In a case that names
+/// `async` the type may be missing for the construct itself, and is
+/// compared.
+fn is_probe_of_promise(source: &str, reported: &Reported) -> bool {
+    reported.message == "Cannot find global type 'Promise'."
+        && reported.span.start == reported.span.end
+        && !source.contains("async")
 }
 
 fn difference(source: &str, reported: &Reported, side: Side) -> Difference {
@@ -205,6 +221,17 @@ mod tests {
         let found = differences("x", &[a.clone(), c], &[b, a]);
         let sides: Vec<Side> = found.iter().map(|d| d.side).collect();
         assert_eq!(sides, [Side::Message]);
+    }
+
+    #[test]
+    fn the_pins_probe_of_promise_is_no_difference() {
+        let missing = at(Code::Ts(2318), 0, 0);
+        let promise = saying("Cannot find global type 'Promise'.", &missing);
+        let other = saying("Cannot find global type 'IterableIterator'.", &missing);
+        let arrow = "const f: () => number = () => null;";
+        assert_eq!(differences(arrow, &[], std::slice::from_ref(&promise)), []);
+        assert_eq!(differences(arrow, &[], &[other]).len(), 1);
+        assert_eq!(differences("async () => 1;", &[], &[promise]).len(), 1);
     }
 
     #[test]

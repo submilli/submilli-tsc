@@ -150,7 +150,7 @@ impl Predicates {
         }
         let declaration = checker.sig(signature).declaration;
         if declaration.is_some()
-            && super::is_of_global_scope(ast, files, declaration)
+            && crate::getter_reads::is_of_global_scope(ast, files, declaration)
             && !takes_function(checker, signature)
         {
             return;

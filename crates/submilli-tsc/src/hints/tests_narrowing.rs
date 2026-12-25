@@ -921,6 +921,111 @@ fn a_read_another_variables_loop_widens_names_the_loop() {
     assert_eq!(row_notes(alike, "TS2322", "loop-incomplete-narrowing"), []);
 }
 
+/// The programs of `loop_condition_hook_tests` whose read the row changes,
+/// each with TypeScript's type of it.
+const WIDENED_READS: [(&str, &str); 8] = [
+    (
+        "function f(p: number): string { let acc = \"\"; let b: boolean | string = \"q\"; let k1 = 0; while (k1 < 2) { k1 = k1 + 1; b = b; let k3 = 0; while (k3 < 1) { k3 = k3 + 1; const probe = b; acc = acc.concat(String(b), \",\"); } if (p > 0) { b = true; } } return acc; }",
+        "string",
+    ),
+    (
+        "function f(): string { let a: string | boolean = false; let b: string | boolean = false; let k1 = 0; while (k1 < 2) { k1 = k1 + 1; a = b; let k2 = 0; while (k2 < 2) { k2 = k2 + 1; if (a === b) { const probe = a; b = a; b = \"t\"; } } } return String(a).concat(String(b)); }",
+        "false",
+    ),
+    (
+        "function h(c: boolean): string { let x: string | number | null = null; let w: string | number = 1; let acc = \"\"; let i = 0; while (i < 3) { i = i + 1; if (typeof w === \"number\") { } if (typeof x === \"number\") { } const v1: string | number = (x || 7); w = v1; if (c) { x = \"ab\"; } } const probe = w; return acc.concat(String(w)); }",
+        "number",
+    ),
+    (
+        "function f(c: boolean): string { let x: string | number | null = \"a\"; let acc = \"\"; let i = 0; while (i < 3) { i = i + 1; if (typeof x === \"string\") { acc = acc.concat(\"s\"); } const probe = x!; acc = acc.concat(String(x!), \",\"); if (c) { x = 5; } } return acc; }",
+        "string",
+    ),
+    (
+        "function f(): string { let x: string | number | null = \"a\"; let y: string | number | null = 2; let i = 0; while (i < 3) { i = i + 1; let k1 = 0; while (k1 < 2) { k1 = k1 + 1; let k2 = 0; while (k2 < 3) { k2 = k2 + 1; x = y; } } if (typeof x === \"string\") { } } const probe = x; return String(x); }",
+        "string",
+    ),
+    (
+        "function f(n: number, p: number | null): string { let acc = \"\"; let x: string | number | null = p === null ? n : p; let i = 0; while (i < 2) { i = i + 1; if (x) { const probe = x; acc = acc.concat(\"t\"); } let j = 0; while (j < 3) { j = j + 1; let k = 0; while (k < 3) { k = k + 1; x = acc; } } if (typeof x !== \"object\") { acc = acc.concat(\"o\"); } else { continue; } } return acc; }",
+        "number",
+    ),
+    (
+        "function f(): string { let x: string | boolean | null = null; let y: string | boolean | null = true; let z: string | boolean | null = true; let acc = \"\"; let k1 = 0; while (k1 < 1) { k1 = k1 + 1; x = x; x = \"\"; let k5 = 0; while (k5 < 2) { k5 = k5 + 1; z = (y || null); let k7 = 0; while (k7 < 3 - k5) { k7 = k7 + 1; y = z; z = (typeof x === \"string\" ? x : y); } x = y; } if (x !== true) { const probe = x; acc = acc.concat(String(x)); } } return acc; }",
+        "string",
+    ),
+    (
+        "function f(): string { let x: string | boolean | null = null; let y: string | boolean | null = null; let z: string | boolean | null = true; let acc = \"\"; let k1 = 0; while (k1 < 4) { k1 = k1 + 1; let k2 = 0; while (k2 < (k1 === 4 ? 1 : 0)) { k2 = k2 + 1; x = z; y = x; } if (y !== null && y !== true) { const probe = y; acc = acc.concat(String(y)); } if (k1 === 2) { x = (z || \"b\"); } else { z = x; } } return acc; }",
+        "never",
+    ),
+];
+
+#[test]
+fn each_read_the_loop_row_widens_names_a_loop() {
+    // I-862: whatever gave TypeScript its narrower type: the loop's own
+    // first pass, another variable's, a join, or the order of its check.
+    for (program, pinned) in WIDENED_READS {
+        let source = format!(
+            "export {}",
+            program.replace("const probe = ", &format!("const probe: {pinned} = "))
+        );
+        let noted = row_notes(&source, "TS2322", "loop-incomplete-narrowing");
+        assert_eq!(noted.len(), 1, "{source}\n{:#?}", structured(&source));
+        assert!(noted[0].1.starts_with("while ("), "{noted:?}");
+    }
+}
+
+/// A loop whose `w` TypeScript types a `number` by the order of its check.
+const WIDENED_BY_ORDER: &str = r#"let x: string | number | null = null; let w: string | number = 1; let i = 0;
+while (i < 3) { i = i + 1; if (typeof w === "number") { } if (typeof x === "number") { } const v: string | number = (x || 7); w = v; if (i > 1) { x = "ab"; } }"#;
+
+#[test]
+fn a_read_widened_by_the_order_of_the_check_is_noted_where_it_is_read() {
+    // At the top of a module, and after a block that holds the loop.
+    for source in [
+        format!("export {{}};\n{WIDENED_BY_ORDER}\nconst q: number = w;"),
+        format!("export function f(): void {{ {{ {WIDENED_BY_ORDER} const q: number = w; }} }}"),
+    ] {
+        let noted = row_notes(&source, "TS2322", "loop-incomplete-narrowing");
+        assert_eq!(noted.len(), 1, "{source}\n{:#?}", structured(&source));
+        assert!(noted[0].1.starts_with("while ("), "{noted:?}");
+    }
+    // Not at a read that is wrong in TypeScript too, nor in another function.
+    for source in [
+        format!("export function f(): void {{ {WIDENED_BY_ORDER} const q: boolean = i; }}"),
+        format!(
+            "export function f(): void {{ {WIDENED_BY_ORDER} }}\nexport function g(w: string | number): number {{ let i = 0; while (i < 3) {{ i = i + 1; }} return w; }}"
+        ),
+    ] {
+        let noted = row_notes(&source, "TS2322", "loop-incomplete-narrowing");
+        assert_eq!(noted, [], "{source}");
+        assert_eq!(structured(&source).len(), 1, "{source}");
+    }
+}
+
+/// The trial check of the loops, which finds the reads the order of the check
+/// widened, ends at its allowance: labelled loops in another function that
+/// jump to each other make its walk exponential in their depth.
+#[test]
+fn the_trial_check_of_the_loops_ends_at_its_allowance() {
+    let depth = 14;
+    let opened: String = (1..=depth)
+        .map(|level| format!("l{level}: while (c()) {{ "))
+        .collect();
+    let closed: String = (1..=depth)
+        .rev()
+        .map(|level| format!("for (; c();) {{ y = y; if (c()) break l{level}; }} }} "))
+        .collect();
+    let source = format!(
+        "function c(): boolean {{ return Math.random() > 0.5; }}\nexport function f(): void {{ {WIDENED_BY_ORDER} const q: boolean = i; }}\nexport function g(): void {{ let y: string | number | null = null; {opened}{closed}y; }}"
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(
+        row_notes(&source, "TS2322", "loop-incomplete-narrowing"),
+        []
+    );
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    assert_eq!(structured(&source).len(), 1);
+}
+
 #[test]
 fn a_loop_analysed_again_gives_no_note_at_a_read_typed_as_typescript_types_it() {
     // A random program two of whose loops are analysed more than once: the
@@ -1019,6 +1124,139 @@ fn a_loop_analysed_again_gives_no_note_at_a_read_typed_as_typescript_types_it() 
 }
 
 #[test]
+fn a_call_that_returns_a_defaulted_parameter_names_the_assignment() {
+    // I-880: the closure writes no result, so the error is at its call.
+    let source = "export function f(p: number | undefined = 1): number {\n  const g = () => p;\n  p = undefined;\n  return g();\n}\n";
+    let row = "closure-parameter-default";
+    let note = |call: &str| {
+        (
+            format!(
+                "`{call}` returns the value of `p`, which may be `undefined` when that function runs, though it has a default: an assignment may store `undefined` in it first (row `closure-parameter-default`); give the function a return type, and there test `p` or give a fallback (`p ?? …`)"
+            ),
+            "p".to_string(),
+            "this may store `undefined` in `p`".to_string(),
+        )
+    };
+    assert_eq!(row_notes(source, "TS2322", row), [note("g()")]);
+    // Its repair checks.
+    let repaired = source.replace("() => p", "(): number => p ?? 1");
+    assert_eq!(structured(&repaired), [], "{repaired}");
+    // Each form of the function, of the value it returns and of its use.
+    for (function, call) in [
+        ("function g() { return p; }", "g()"),
+        ("const g = function () { return (p); };", "g()"),
+        ("const g = (n = 1) => n > 0 ? p : 2;", "g()"),
+        (
+            "const g = () => { if (p === 3) { return 2; } return p; };",
+            "g()",
+        ),
+        ("const h = () => p; const g = () => h();", "g()"),
+        ("const g = () => { const v = p; return v; };", "g()"),
+        ("const o = { g: () => p };", "o.g()"),
+        ("const o = { g() { return p; } };", "o.g()"),
+        ("class C { static g() { return p; } }", "C.g()"),
+        ("class C { static g = function () { return p; }; }", "C.g()"),
+        ("const g = () => (n1(), p);", "g()"),
+        ("const g = () => q1 ?? p;", "g()"),
+        ("const g = () => q1 || p;", "g()"),
+        ("const g = () => n1() && p;", "g()"),
+        ("const g = () => (p satisfies number | undefined);", "g()"),
+        ("const g = (() => p);", "g()"),
+        // One note, whatever the number of its returns.
+        (
+            "const g = () => { if (n1() > 1) { return p; } return p; };",
+            "g()",
+        ),
+    ] {
+        let source = source
+            .replace("const g = () => p;", function)
+            .replace("g();", &format!("{call};"));
+        let source = format!(
+            "{source}let q1: number | undefined = undefined;\nfunction n1() {{ return 1; }}\n"
+        );
+        assert_eq!(row_notes(&source, "TS2322", row), [note(call)], "{source}");
+    }
+    // None where what is called has a type of its own.
+    for (function, call) in [
+        ("const g: () => number | undefined = () => p;", "g()"),
+        (
+            "const o: { g: () => number | undefined } = { g: () => p };",
+            "o.g()",
+        ),
+        (
+            "class C { static g: () => number | undefined = () => p; }",
+            "C.g()",
+        ),
+        ("const o = { get v() { return p; } };", "o.v"),
+        ("const g = () => () => p;", "g()()"),
+        ("const g = () => ({ p });", "g().p"),
+    ] {
+        let source = source
+            .replace("const g = () => p;", function)
+            .replace("g();", &format!("{call};"));
+        assert_eq!(row_notes(&source, "TS2322", row), [], "{source}");
+        assert!(!structured(&source).is_empty(), "{source}");
+    }
+    for (used, code) in [
+        ("const v: number = g(); return v;", "TS2322"),
+        ("const v = g(); return v;", "TS2322"),
+        ("return g() + 1;", "TS2532"),
+        ("return Math.max(g(), 1);", "TS2345"),
+        ("return g().toFixed(1).length;", "TS2532"),
+    ] {
+        let source = source.replace("return g();", used);
+        assert_eq!(row_notes(&source, code, row), [note("g()")], "{source}");
+    }
+    // An error of another cause, a use that takes the `undefined`, a value
+    // that the function tested or does not return, and one it types itself.
+    for (function, used, code) in [
+        (
+            "const g = () => p;",
+            "const s: string = g() ?? 1; return s.length;",
+            "TS2322",
+        ),
+        (
+            "const g = () => p;",
+            "g(); const s: string = 1; return s.length;",
+            "TS2322",
+        ),
+        (
+            "const g = () => p;",
+            "const v = { a: g(), b: q }; const w: number = v.b; return w;",
+            "TS2322",
+        ),
+        (
+            "const g = () => { console.log(p); return q; };",
+            "return g();",
+            "TS2322",
+        ),
+        (
+            "const g = () => p === undefined ? q : p;",
+            "return g();",
+            "TS2322",
+        ),
+        ("const g = () => (p, q);", "return g();", "TS2322"),
+        (
+            "const g = () => p! + (q as number);",
+            "const s: string = g(); return s.length;",
+            "TS2322",
+        ),
+    ] {
+        let source = source
+            .replace("(p:", "(q: number | undefined, p:")
+            .replace("const g = () => p;", function)
+            .replace("return g();", used);
+        assert!(
+            structured(&source)
+                .iter()
+                .any(|diagnostic| diagnostic.code.to_string() == code),
+            "{source}"
+        );
+        assert_eq!(row_notes(&source, code, row), [], "{source}");
+    }
+}
+
+#[test]
 fn a_closures_read_of_a_defaulted_parameter_names_the_assignment() {
     // Row `closure-parameter-default`.
     let source = "export function f(p: number | undefined = 0): number {\n  const g = (): number => p + 1;\n  p = 2;\n  p = undefined;\n  return g();\n}\n";
@@ -1044,7 +1282,7 @@ fn a_closures_read_of_a_defaulted_parameter_names_the_assignment() {
     }
     // A value whose type nothing written tells, and the type stated.
     let untold = format!(
-        "export class A {{ v: number = 1; }}\nexport class B extends A {{}}\n{}",
+        "export class A {{ v = Math.max(1, 2); }}\nexport class B extends A {{}}\n{}",
         source
             .replace("p = undefined;", "p = b.v;")
             .replace("f(p", "f(b: B, p")

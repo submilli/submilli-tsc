@@ -247,12 +247,12 @@ impl<'a> Binder<'a> {
     // a property (`(p as T).v = …`, `q[k + 1] = …`, `f().v = …`, as an
     // operand of an assertion too: `(p.v as T) = …`), or the operand of a
     // `delete` that is no property access as written (`delete q["v"]`,
-    // `delete (q.v)`), or the target `(g as T) = …`, a name through an
-    // assertion, which may be a namespace's export (`N.g`, I-863), is a call
+    // `delete (q.v)`), is a call
     // node (`note_call`) marked `SUBMILLI_WRITE`, with `target` as its node,
     // so the checker's walk of a property path can end there the narrowing
     // that the write may undo (row `path-narrowing-across-calls`). Nothing
-    // for any other target, and nothing in `pin` mode (`call_sites` off);
+    // for any other target (a name through an assertion is an assignment's
+    // node, `asserted_name`), and nothing in `pin` mode (`call_sites` off);
     // Go: binder/binder.go:bindAssignmentTargetFlow
     pub fn note_write(&mut self, target: Node) {
         if !self.call_sites {
@@ -260,9 +260,7 @@ impl<'a> Binder<'a> {
         }
         if !matches!(
             past_wrappers(self.ast, target).kind(self.ast),
-            SyntaxKind::PropertyAccessExpression
-                | SyntaxKind::ElementAccessExpression
-                | SyntaxKind::Identifier
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
         ) {
             return;
         }
@@ -734,6 +732,15 @@ impl<'a> Binder<'a> {
                     // `case-test-assignment`); Go:
                     // binder/binder.go:bindAssignmentTargetFlow
                     self.note_case_test_write(self.current_flow, node);
+                } else if let Some(name) = self.asserted_name(node) {
+                    // SUBMILLI INTERVENTION (O-203): a write of a name
+                    // through an assertion is an assignment's node of the
+                    // name (`asserted_name`, row
+                    // `asserted-write-narrowing`); Go:
+                    // binder/binder.go:bindAssignmentTargetFlow
+                    self.current_flow =
+                        self.create_flow_mutation(FlowFlags::ASSIGNMENT, self.current_flow, name);
+                    self.note_case_test_write(self.current_flow, name);
                 } else {
                     // SUBMILLI INTERVENTION (O-136): a write of a property
                     // the pin makes no flow node for is a write node in
@@ -743,6 +750,16 @@ impl<'a> Binder<'a> {
                 }
             }
         }
+    }
+
+    // SUBMILLI INTERVENTION (O-203): the name that a write whose target
+    // `target` is no narrowable reference writes through an assertion
+    // (`(x satisfies T) = …`, `[(x as T)] = …`, `(<T>x)++`); `None` for any
+    // other target and in `pin` mode (`call_sites` off); Go:
+    // binder/binder.go:bindAssignmentTargetFlow
+    fn asserted_name(&self, target: Node) -> Option<Node> {
+        let written = past_wrappers(self.ast, target);
+        (self.call_sites && written.kind(self.ast) == SyntaxKind::Identifier).then_some(written)
     }
 
     // Go: binder/binder.go:1850 bindDestructuringTargetFlow

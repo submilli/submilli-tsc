@@ -162,6 +162,26 @@ struct OrientationMark {
     hash: u64,
 }
 
+impl OrientationMark {
+    /// The mark of the pairs related with the functions of the set `number`
+    /// (below 2^19) known (D-1006, `StrictCheck::sure`): an answer for that
+    /// set alone. The bits 2 to 20 of a plain key.
+    const fn of_set(number: u32) -> Self {
+        Self {
+            state: number << 2,
+            hash: 0xc0ac_29b7_c97c_50dd ^ ((number as u64) << 32),
+        }
+    }
+}
+
+/// A pair whose source is the type of a class's method, on a value of the
+/// class (D-1006, `StrictCheck::known_function`): no answer for another
+/// value of the type.
+const KNOWN_FUNCTION: OrientationMark = OrientationMark {
+    state: 1 << 22,
+    hash: 0x801f_2e28_58ef_c166,
+};
+
 /// The cast's value at the key's source.
 const VALUE_AT_SOURCE: OrientationMark = OrientationMark {
     state: 1 << 30,
@@ -306,6 +326,8 @@ struct SavedSite {
     pin_signatures: bool,
     in_fresh_instance: bool,
     held_source: Option<TypeId>,
+    sure: Option<super::fresh_values::Sure>,
+    known_function: Option<TypeId>,
     written: Vec<(Node, Node)>,
     wrote_empty_array: bool,
 }
@@ -500,6 +522,15 @@ pub struct StrictCheck {
     /// (`held_literal_source`, `enter_held_regular`). The pairs of which
     /// it is the source are held by keys of their own (`oriented_key`).
     pub(super) held_source: Option<TypeId>,
+    /// While the values of a site are related again (D-1006): the functions
+    /// they surely are or hold ([`Checker::sure_functions`]). The pairs of
+    /// such a run are held by keys of the set's own (`oriented_key`).
+    pub(super) sure: Option<super::fresh_values::Sure>,
+    /// While a member's types are related: its type, where the value there
+    /// surely is the function a class declares
+    /// ([`Checker::class_member_function`], D-1006). The pairs of which it
+    /// is the source are held by keys of their own (`oriented_key`).
+    pub(super) known_function: Option<TypeId>,
     /// The site's values, each with the top of its spine
     /// ([`Checker::site_spine`], D-933): a literal type the pin does not
     /// mark fresh is held at the site alone only where its literal is
@@ -520,6 +551,8 @@ pub struct StrictCheck {
     /// Whether each function declaration's returns are all literals
     /// written there (`returns_only_literals`, D-933).
     pub(super) literal_returns: FxHashMap<Node, bool>,
+    /// What the program's type nodes ask the checker for (`named_types`).
+    pub(super) named: super::named_types::NamedTypes,
     /// The type of each assignment's target the strict check met, by the
     /// assignment (`note_assignment_target`), for a site whose value is
     /// the assignment's.
@@ -583,6 +616,12 @@ pub struct StrictCheck {
     /// and a resolution it starts, of a function's return type from its
     /// body, note their own).
     pub(super) absorbing_held: Option<(Node, usize)>,
+    /// The join of a reference's types that is being made
+    /// (`Checker::join_ways`, I-882).
+    pub(super) joining: Option<super::absorbed::Joining>,
+    /// By join: whether each value was held at its type before
+    /// (`Checker::was_held_before`), which each read past the join asks.
+    pub(super) joins_held: FxHashMap<super::absorbed::Join, bool>,
     /// The evolving arrays the flow walk made final at a read of a union
     /// element type, in `submilli` mode (`getFlowTypeOfReference`, D-924):
     /// by the read's source file, each read with its evolving array type,
@@ -625,6 +664,9 @@ pub struct StrictCheck {
     /// the target is weak and shares no property with the primitive's
     /// apparent type, of the two types alone.
     pub(super) weak_comparisons: FxHashMap<(TypeId, TypeId), bool>,
+    /// What `profile::fresh_values` found of the program's functions and
+    /// values.
+    pub(super) fresh: super::fresh_values::FreshValues,
 }
 
 /// What made a pair of a strict cache fail: the first hook that fired in
@@ -883,12 +925,15 @@ impl Default for StrictCheck {
             pin_signatures: false,
             in_fresh_instance: false,
             held_source: None,
+            sure: None,
+            known_function: None,
             written: Vec::new(),
             spine_tops: FxHashMap::default(),
             spine_facts: FxHashMap::default(),
             spine_holds: FxHashMap::default(),
             wrote_empty_array: false,
             literal_returns: FxHashMap::default(),
+            named: super::named_types::NamedTypes::default(),
             assignment_targets: FxHashMap::default(),
             containers: FxHashMap::default(),
             container_overrides: FxHashMap::default(),
@@ -905,6 +950,8 @@ impl Default for StrictCheck {
             absorbing: Vec::new(),
             absorbing_held: None,
             evolving_reads: FxHashMap::default(),
+            joining: None,
+            joins_held: FxHashMap::default(),
             evolving_seen: FxHashSet::default(),
             last_dropped: None,
             cached_dropped: FxHashMap::default(),
@@ -915,6 +962,7 @@ impl Default for StrictCheck {
             shared_type_parameter_values: FxHashSet::default(),
             brands: FxHashMap::default(),
             weak_comparisons: FxHashMap::default(),
+            fresh: super::fresh_values::FreshValues::default(),
         }
     }
 }
@@ -1164,6 +1212,15 @@ impl Checker<'_> {
         } else {
             key
         };
+        let key = if self.strict_check.known_function == Some(source) {
+            Self::marked_key(key, KNOWN_FUNCTION)
+        } else {
+            key
+        };
+        let key = match &self.strict_check.sure {
+            Some(sure) => Self::marked_key(key, OrientationMark::of_set(sure.number())),
+            None => key,
+        };
         let mark = match self.strict_check.cast_value {
             Some(CastValue::Source) => VALUE_AT_SOURCE,
             Some(CastValue::Target) => VALUE_AT_TARGET,
@@ -1332,6 +1389,20 @@ impl Checker<'_> {
     /// [`Checker::leave_fired_scope`].
     pub(crate) fn enter_fired_scope(&mut self) -> Option<FiredScope> {
         (self.strict_check.running > 0).then(|| FiredScope(self.strict_check.run.take_scoped()))
+    }
+
+    /// `relate`'s relation, apart from the relations around it, and whether
+    /// a hook turned it false: what it found is dropped, as the caller
+    /// relates again, or as it holds.
+    pub(super) fn relate_apart(
+        &mut self,
+        relate: impl FnOnce(&mut Self) -> Ternary,
+    ) -> (Ternary, bool) {
+        let scope = self.enter_fired_scope();
+        let related = relate(self);
+        let by_hook = self.strict_check.run.fired.is_some();
+        self.leave_fired_scope(scope, true);
+        (related, by_hook)
     }
 
     /// The relation [`Checker::enter_fired_scope`] began ends, `held` or
@@ -1532,6 +1603,9 @@ impl Checker<'_> {
                 break;
             }
             for site in sites {
+                // (Each site has the pin's allowance of instantiations of
+                // its own, as each expression has.)
+                self.instantiation_count = 0;
                 match site {
                     DeferredSite::Related {
                         source,
@@ -1926,9 +2000,80 @@ impl Checker<'_> {
         }
         // (A failure the strict caches held names the hook that caused it,
         // `note_cached_failure`.)
-        let Some(fired) = run.fired else {
+        let Some(mut fired) = run.fired else {
             return Outcome::Held;
         };
+        // D-1006: what the type of the value does not tell, where a hook made
+        // the failure: the functions the value surely is or holds, and the
+        // parts of it that a call makes (`fresh_values`). The pair is asked
+        // again with them, and its own failure by a hook is then the site's.
+        let stated = source;
+        let mut source = source;
+        let mut sure = None;
+        if kind == RelationKind::Assignable && cast.is_none() && fired.row != RELATION_DEPTH {
+            let fresh = match self.fresh_site_source(source) {
+                Err(Undecided) => return Outcome::Undecided,
+                Ok(fresh) => fresh,
+            };
+            if self.strict_check.deciding {
+                sure = self.sure_functions(target);
+            }
+            if fresh.is_some() || sure.is_some() {
+                let again = fresh.unwrap_or(source);
+                let around = std::mem::replace(&mut self.strict_check.sure, sure.clone());
+                let run = self.run_strict(again, target, kind, cast.into(), None, None, None);
+                self.strict_check.sure = around;
+                if run.related {
+                    return Outcome::Held;
+                }
+                if run.undecided {
+                    return Outcome::Undecided;
+                }
+                match run.fired.filter(|again| again.row != RELATION_DEPTH) {
+                    Some(again_fired) => {
+                        source = again;
+                        fired = again_fired;
+                    }
+                    None => sure = None,
+                }
+            }
+        }
+        // (The type built of the value may name twice what the pin's names
+        // once, a part made there beside one held elsewhere: the error then
+        // names the pin's.)
+        if source != stated
+            && self.type_to_string_exported(source) != self.type_to_string_exported(stated)
+        {
+            let around = std::mem::replace(&mut self.strict_check.sure, sure.clone());
+            let run = self.run_strict(stated, target, kind, cast.into(), None, None, None);
+            self.strict_check.sure = around;
+            if let Some(again) = run.fired.filter(|again| again.row != RELATION_DEPTH) {
+                source = stated;
+                fired = again;
+            }
+        }
+        let around = std::mem::replace(&mut self.strict_check.sure, sure);
+        let outcome = self.report_strict_failure(
+            (source, target),
+            (kind, cast),
+            (error_node, expr, head_message),
+            &fired,
+            output,
+        );
+        self.strict_check.sure = around;
+        outcome
+    }
+
+    /// Reports the relation from `source` to `target` that the hook `fired`
+    /// made fail ([`Checker::strict_check_runs`]).
+    fn report_strict_failure(
+        &mut self,
+        (source, target): (TypeId, TypeId),
+        (kind, cast): (RelationKind, Option<CastValue>),
+        (error_node, expr, head_message): (Node, Node, Option<&'static Message>),
+        fired: &Fired,
+        output: Option<&mut Vec<Diagnostic>>,
+    ) -> Outcome {
         if fired.row == RELATION_DEPTH {
             // A reported run would elaborate a link per level of the
             // relation, each with the types of its level: the error is its
@@ -3338,7 +3483,7 @@ impl Checker<'_> {
     /// `RegExp`, `TextEncoder`, the `Temporal` types, a package's class
     /// beside a value of its name), which `SubmilliScope::class_interfaces`
     /// names by its file and its path of names. Kept per type.
-    fn is_class_type(&mut self, declared: TypeId) -> bool {
+    pub(super) fn is_class_type(&mut self, declared: TypeId) -> bool {
         let data = self.ty(declared);
         if data.object_flags.intersects(ObjectFlags::CLASS) {
             return true;
@@ -3424,12 +3569,17 @@ impl Checker<'_> {
     /// ([`Checker::is_plain_object_type`]).
     fn is_plain_object_member(&self, ty: TypeId) -> bool {
         let data = self.ty(ty);
+        // (The type built of what a call makes tells who holds it, not that
+        // the literal is written at the place: `fresh_values`, D-1006.)
+        let written = if data.object_flags.intersects(ObjectFlags::HELD_HERE) {
+            ObjectFlags::NONE
+        } else {
+            ObjectFlags::OBJECT_LITERAL
+        };
         if !data.flags.intersects(TypeFlags::OBJECT)
-            || data.object_flags.intersects(
-                ObjectFlags::CLASS_OR_INTERFACE
-                    | ObjectFlags::REFERENCE
-                    | ObjectFlags::OBJECT_LITERAL,
-            )
+            || data
+                .object_flags
+                .intersects(ObjectFlags::CLASS_OR_INTERFACE | ObjectFlags::REFERENCE | written)
         {
             return false;
         }
@@ -4005,6 +4155,8 @@ impl Checker<'_> {
             pin_signatures: std::mem::take(&mut check.pin_signatures),
             in_fresh_instance: std::mem::take(&mut check.in_fresh_instance),
             held_source: check.held_source.take(),
+            sure: check.sure.take(),
+            known_function: check.known_function.take(),
             written: std::mem::take(&mut check.written),
             wrote_empty_array: std::mem::take(&mut check.wrote_empty_array),
         }
@@ -4020,6 +4172,8 @@ impl Checker<'_> {
         check.pin_signatures = saved.pin_signatures;
         check.in_fresh_instance = saved.in_fresh_instance;
         check.held_source = saved.held_source;
+        check.sure = saved.sure;
+        check.known_function = saved.known_function;
         check.written = saved.written;
         check.wrote_empty_array = saved.wrote_empty_array;
     }

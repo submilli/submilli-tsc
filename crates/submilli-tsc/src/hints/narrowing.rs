@@ -16,7 +16,7 @@
 //! `case-test-assignment` (O-187), `coalesce-condition-narrowing` (O-128)
 //! and `loop-incomplete-narrowing` (O-130) (I-843). A read whose value a
 //! `const` holds is noted where that `const` is read un-narrowed
-//! (`held_reads`), as its error is there.
+//! (`reached_reads`), as its error is there.
 //!
 //! Two rows of PRF-027 give a read another type than TypeScript's and are
 //! noted the same way: `evolving-variable-fallback` (O-186), a read of a
@@ -37,7 +37,86 @@ use crate::prelude::{
     Checker, Node, NodeFlags, RefusedNarrowing, SymbolId, SyntaxKind, TypeFlags, TypeId,
     is_function_like_kind, is_statement, is_string_or_numeric_literal_like, is_synthetic_node,
 };
+use crate::program::Program;
 use crate::sources::text_of;
+
+/// Notes the reads that a loop widened in a way that only the order of
+/// TypeScript's own check tells: `grown` are reads whose walk met such a loop
+/// (`Checker::settle_walk_notes`), and where a diagnostic of `reported` is in
+/// the function of one, or in its file where it is in none, such a check of
+/// the program is made again, once, for the reads there
+/// (`Checker::note_reads_by_order`).
+pub(super) fn note_reads_by_order(
+    program: &Program,
+    checker: &mut Checker<'_>,
+    grown: &[Node],
+    reported: &[crate::prelude::Diagnostic],
+) {
+    let ast = program.ast();
+    let holders: FxHashSet<Node> = grown.iter().map(|&read| holder_of(ast, read)).collect();
+    let mut asked: Vec<Node> = Vec::new();
+    for &holder in &holders {
+        let file = crate::ast::get_source_file_of_node(ast, holder);
+        let holds_one = reported.iter().any(|diagnostic| {
+            diagnostic.file == file
+                && holder.pos(ast) <= diagnostic.pos
+                && diagnostic.end <= holder.end(ast)
+        });
+        if holds_one {
+            reads_in(ast, holder, &mut asked);
+        }
+    }
+    asked.sort_unstable();
+    let asked_files: FxHashSet<Node> = asked
+        .iter()
+        .map(|&read| crate::ast::get_source_file_of_node(ast, read))
+        .collect();
+    let files: Vec<Node> = program
+        .files
+        .iter()
+        .map(|file| file.root)
+        .filter(|&file| {
+            !crate::ast::with_source_file_info(ast, file, |info| info.is_declaration_file)
+        })
+        .collect();
+    let last = files.iter().rposition(|file| asked_files.contains(file));
+    if let Some(checked) = last.and_then(|last| files.get(..=last)) {
+        checker.note_reads_by_order(&asked, checked);
+    }
+}
+
+/// The function `node` is in, its file where it is in none.
+fn holder_of(ast: &Ast, node: Node) -> Node {
+    let function = crate::ast::get_containing_function(ast, node);
+    if function.is_some() {
+        function
+    } else {
+        crate::ast::get_source_file_of_node(ast, node)
+    }
+}
+
+/// Adds the names and accesses in `holder` to `reads`, but for those in a
+/// function within it: one walk, by an explicit stack.
+fn reads_in(ast: &Ast, holder: Node, reads: &mut Vec<Node>) {
+    let mut stack = vec![holder];
+    while let Some(node) = stack.pop() {
+        if node != holder && crate::ast::is_function_like(ast, node) {
+            continue;
+        }
+        if matches!(
+            node.kind(ast),
+            SyntaxKind::Identifier
+                | SyntaxKind::PropertyAccessExpression
+                | SyntaxKind::ElementAccessExpression
+        ) {
+            reads.push(node);
+        }
+        node.for_each_child(ast, |child| {
+            stack.push(child);
+            false
+        });
+    }
+}
 
 /// Notes the reads of each variable that a pattern binds to a brand's
 /// phantom member (`tag` of `({ tag }: Id) => tag`) as the pattern's own
@@ -84,48 +163,194 @@ pub(super) fn note_pattern_reads(ast: &Ast, checker: &mut Checker<'_>) {
     }
 }
 
-/// The reads of the `const`s that hold a refused read's value
-/// (`const k = o.v`, `const { v } = o`, `const { v: k } = o`), each with
-/// that read: where the type of the read is the `const`'s, no test of the
-/// `const` narrowed it, so an error there is of the narrowing the first
-/// read did not hold (I-839). One walk of each file that holds such a
-/// `const`, by an explicit stack.
-fn held_reads(ast: &Ast, checker: &mut Checker<'_>) -> Vec<(Node, Node)> {
-    let refused: Vec<Node> = checker
+/// A place where the value of the refused read `read` is.
+#[derive(Clone, Copy)]
+struct Reached {
+    /// The refused read, a read of the `const` that holds its value, or a
+    /// call that returns it.
+    at: Node,
+    read: Node,
+    /// Whether `at` reads a `const` that holds the value.
+    held: bool,
+    /// The last call, of a function of no written return type, that
+    /// returned the value on its way to `at`.
+    call: Option<Node>,
+}
+
+impl Reached {
+    const fn read(read: Node) -> Reached {
+        Reached {
+            at: read,
+            read,
+            held: false,
+            call: None,
+        }
+    }
+}
+
+/// Where the values of the refused reads are read again. The reads of the
+/// `const`s that hold one (`const k = o.v`, `const { v } = o`, `const { v:
+/// k } = o`): where the type of such a read is the `const`'s, no test of the
+/// `const` narrowed it, so an error there is of the narrowing the first read
+/// did not hold (I-839). And, of a parameter whose default an assignment may
+/// undo, the calls of the functions that return it with no return type of
+/// their own, through others that return such a call (I-880): the
+/// `undefined` is in the call's type. One walk of each file that holds a
+/// value so passed on, by an explicit stack; each place once.
+fn reached_reads(ast: &Ast, checker: &mut Checker<'_>) -> Vec<Reached> {
+    let mut work: Vec<Reached> = checker
         .refused_narrowings
         .iter()
         .filter(|(_, cause)| !matches!(cause, RefusedNarrowing::BrandMember))
-        .map(|(&read, _)| read)
+        .map(|(&read, _)| Reached::read(read))
         .collect();
-    let mut held: FxHashMap<Node, FxHashMap<SymbolId, (TypeId, Node)>> = FxHashMap::default();
-    for read in refused {
-        if let Some(declaration) = holding_const(ast, read) {
-            let symbol = declaration.symbol(ast);
-            let declared = checker.get_type_of_symbol(symbol);
-            held.entry(crate::ast::get_source_file_of_node(ast, read))
-                .or_default()
-                .insert(symbol, (declared, read));
+    // (By place, so that the first read of a call that returns two is the
+    // same in every run.)
+    work.sort_unstable_by_key(|value| std::cmp::Reverse((value.read.pos(ast), value.read.0)));
+    let mut uses: FxHashMap<Node, FxHashMap<Node, Vec<Node>>> = FxHashMap::default();
+    let mut seen: FxHashSet<Node> = FxHashSet::default();
+    // (By file: the functions whose calls are reached.)
+    let mut called: FxHashSet<(Node, Node)> = FxHashSet::default();
+    let mut reached = Vec::new();
+    while let Some(value) = work.pop() {
+        let mut next = Vec::new();
+        if !value.held
+            && let Some(declaration) = holding_const(ast, value.at)
+        {
+            let declared = checker.get_type_of_symbol(declaration.symbol(ast));
+            for &at in uses_of(ast, checker, &mut uses, value.read, declaration) {
+                if at.kind(ast) == SyntaxKind::Identifier
+                    && checker
+                        .typed_facts()
+                        .expression(at)
+                        .is_some_and(|facts| facts.ty == declared)
+                {
+                    next.push(Reached {
+                        at,
+                        held: true,
+                        ..value
+                    });
+                }
+            }
+        }
+        if matches!(
+            checker.refused_narrowings.get(&value.read),
+            Some(RefusedNarrowing::DefaultUndone { .. })
+        ) && gives_undefined(checker, ast, value.at)
+            && let Some(function) = returning_function(ast, value.at)
+            && called.insert((
+                crate::ast::get_source_file_of_node(ast, value.read),
+                function,
+            ))
+        {
+            for &at in uses_of(ast, checker, &mut uses, value.read, function) {
+                if at.kind(ast) == SyntaxKind::CallExpression && gives_undefined(checker, ast, at) {
+                    next.push(Reached {
+                        at,
+                        read: value.read,
+                        held: false,
+                        call: Some(at),
+                    });
+                }
+            }
+        }
+        work.extend(next.into_iter().filter(|value| seen.insert(value.at)));
+        if value.at != value.read {
+            reached.push(value);
         }
     }
-    let mut reads = Vec::new();
-    for (root, symbols) in &held {
-        let mut stack = vec![*root];
+    reached
+}
+
+/// The identifiers that read what `declaration` declares and the calls whose
+/// callee it is, in the file of `read`, whose uses are gathered into `uses`
+/// once.
+fn uses_of<'u>(
+    ast: &Ast,
+    checker: &Checker<'_>,
+    uses: &'u mut FxHashMap<Node, FxHashMap<Node, Vec<Node>>>,
+    read: Node,
+    declaration: Node,
+) -> &'u [Node] {
+    let root = crate::ast::get_source_file_of_node(ast, read);
+    let of_file = uses.entry(root).or_insert_with(|| {
+        let mut gathered: FxHashMap<Node, Vec<Node>> = FxHashMap::default();
+        let mut stack = vec![root];
         while let Some(node) = stack.pop() {
-            if node.kind(ast) == SyntaxKind::Identifier
-                && let Some(facts) = checker.typed_facts().expression(node)
-                && let Some(symbol) = facts.symbol
-                && let Some(&(declared, first)) = symbols.get(&symbol)
-                && declared == facts.ty
+            let named = match node.kind(ast) {
+                SyntaxKind::Identifier => node,
+                SyntaxKind::CallExpression => node.expression(ast),
+                _ => Node::NIL,
+            };
+            if named.is_some()
+                && let Some(symbol) = checker
+                    .typed_facts()
+                    .expression(named)
+                    .and_then(|facts| facts.symbol)
             {
-                reads.push((node, first));
+                let declaration = checker.sym(symbol).value_declaration;
+                gathered.entry(declaration).or_default().push(node);
             }
             node.for_each_child(ast, |child| {
                 stack.push(child);
                 false
             });
         }
+        gathered
+    });
+    of_file.get(&declaration).map_or(&[], Vec::as_slice)
+}
+
+/// The declaration by which a call names the function of no written return
+/// type that returns the value of `value` as its own: a function's or a
+/// method's, or that of the variable or the property which an arrow or a
+/// function expression initializes.
+fn returning_function(ast: &Ast, value: Node) -> Option<Node> {
+    let mut at = value;
+    let function = loop {
+        let parent = at.parent(ast);
+        match parent.kind(ast) {
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression => {}
+            SyntaxKind::ConditionalExpression if parent.condition(ast) != at => {}
+            SyntaxKind::BinaryExpression
+                if matches!(
+                    parent.operator_token(ast).kind(ast),
+                    SyntaxKind::AmpersandAmpersandToken
+                        | SyntaxKind::BarBarToken
+                        | SyntaxKind::QuestionQuestionToken
+                        | SyntaxKind::CommaToken
+                ) && parent.right(ast) == at => {}
+            SyntaxKind::ArrowFunction if parent.body(ast) == at => break parent,
+            SyntaxKind::ReturnStatement => {
+                break crate::ast::get_containing_function(ast, parent);
+            }
+            _ => return None,
+        }
+        at = parent;
+    };
+    if function.is_nil() || function.type_(ast).is_some() {
+        return None;
     }
-    reads
+    match function.kind(ast) {
+        SyntaxKind::FunctionDeclaration | SyntaxKind::MethodDeclaration => Some(function),
+        SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => {
+            let mut held = function;
+            while held.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+                held = held.parent(ast);
+            }
+            let holder = held.parent(ast);
+            match holder.kind(ast) {
+                SyntaxKind::VariableDeclaration | SyntaxKind::PropertyDeclaration
+                    if holder.type_(ast).is_nil() =>
+                {
+                    Some(holder)
+                }
+                SyntaxKind::PropertyAssignment => Some(holder),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The declaration of the `const` that the read `read` gives its value and
@@ -164,6 +389,15 @@ struct RefusedRead {
     name: String,
     /// The `const` that holds its value, where `at` reads that.
     held_by: Option<String>,
+    /// The call that returned its value, where one did on its way to `at`.
+    returned_by: Option<String>,
+}
+
+impl RefusedRead {
+    /// Whether `at` is not the refused read itself.
+    const fn is_elsewhere(&self) -> bool {
+        self.held_by.is_some() || self.returned_by.is_some()
+    }
 }
 
 /// The refused reads of a program, by the statement that holds each.
@@ -407,13 +641,19 @@ impl Refused {
     pub(super) fn new(ast: &Ast, checker: &mut Checker<'_>) -> Refused {
         let mut by_statement: FxHashMap<Node, Vec<RefusedRead>> = FxHashMap::default();
         let mut files = FxHashSet::default();
-        let held = held_reads(ast, checker);
+        let reached = reached_reads(ast, checker);
         let reads = checker
             .refused_narrowings
             .keys()
-            .map(|&read| (read, read))
-            .chain(held);
-        for (at, read) in reads {
+            .map(|&read| Reached::read(read))
+            .chain(reached);
+        for Reached {
+            at,
+            read,
+            held,
+            call,
+        } in reads
+        {
             let Some(&cause) = checker.refused_narrowings.get(&read) else {
                 continue;
             };
@@ -437,7 +677,10 @@ impl Refused {
                         at,
                         cause,
                         name,
-                        held_by: (at != read).then(|| text_of(at.text(ast))),
+                        held_by: held.then(|| text_of(at.text(ast))),
+                        returned_by: call.map(|call| {
+                            source_text(ast, call).unwrap_or_else(|| "this call".into())
+                        }),
                     });
             }
         }
@@ -447,12 +690,12 @@ impl Refused {
         // [`HELD_READS`], as which of them an error is of depends on where
         // the read is, `is_of_the_value`.)
         for reads in by_statement.values_mut() {
-            reads.sort_unstable_by_key(|read| (read.at.pos(ast), read.held_by.is_some()));
+            reads.sort_unstable_by_key(|read| (read.at.pos(ast), read.is_elsewhere()));
             let mut seen: FxHashMap<String, usize> = FxHashMap::default();
             reads.retain(|read| {
                 let count = seen.entry(read.name.clone()).or_default();
                 *count = count.saturating_add(1);
-                *count == 1 || read.held_by.is_some() && *count <= HELD_READS
+                *count == 1 || read.is_elsewhere() && *count <= HELD_READS
             });
         }
         Refused {
@@ -487,7 +730,7 @@ impl Hinter<'_, '_, '_, '_> {
         let mut helps = Vec::new();
         for read in reads {
             // (Narrowing the `const` changes only what takes its value.)
-            if read.held_by.is_some() && !is_of_the_value(ast, node, read.at) {
+            if read.is_elsewhere() && !is_of_the_value(ast, node, read.at) {
                 continue;
             }
             // (Of a member that the type lacks, `undefined` is no cause.)
@@ -604,6 +847,13 @@ impl Hinter<'_, '_, '_, '_> {
                         declaration.name(ast),
                         format!("`{declared}` is declared here with no type"),
                     )),
+                ),
+                RefusedNarrowing::DefaultUndone { at } if read.returned_by.is_some() => (
+                    format!(
+                        "`{}` returns the value of `{name}`, which may be `undefined` when that function runs, though it has a default: an assignment may store `undefined` in it first (row `closure-parameter-default`); give the function a return type, and there test `{name}` or give a fallback (`{name} ?? …`)",
+                        read.returned_by.as_deref().unwrap_or_default()
+                    ),
+                    Some((at, format!("this may store `undefined` in `{name}`"))),
                 ),
                 RefusedNarrowing::DefaultUndone { at } => (
                     format!(

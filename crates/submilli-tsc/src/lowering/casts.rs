@@ -145,9 +145,12 @@ impl Lowerer<'_, '_> {
         value_ty: Type,
     ) -> Step<(ExprId, Type)> {
         let facts = self.checker.typed_facts();
-        let source = facts
-            .expression(skip_parentheses(self.ast, operand))
-            .map(|facts| facts.ty);
+        let operand = skip_parentheses(self.ast, operand);
+        let source = self
+            .getter_reads
+            .get(&operand)
+            .map(|taken| taken.ty)
+            .or_else(|| facts.expression(operand).map(|facts| facts.ty));
         let target = facts.expression(node).map(|facts| facts.ty);
         let (Some(source), Some(target)) = (source, target) else {
             return Err(self.refuse_kind(node));
@@ -1049,7 +1052,9 @@ impl Lowerer<'_, '_> {
     /// Whether the cast `node` is to its operand's own type, by the
     /// checker's records of the two.
     pub(super) fn is_identity_cast(&self, node: Node) -> bool {
-        crate::call_like::is_identity_cast(self.checker, self.ast, node)
+        let operand = skip_parentheses(self.ast, node.expression(self.ast));
+        !self.getter_reads.contains_key(&operand)
+            && crate::call_like::is_identity_cast(self.checker, self.ast, node)
     }
 }
 

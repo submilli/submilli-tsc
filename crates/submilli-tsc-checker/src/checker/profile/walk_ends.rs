@@ -609,15 +609,19 @@ impl<'a> Checker<'a> {
     /// question the walks ask may meet the pin's limit of a walk: the
     /// function's flow analysis stays as the check left it, and the error
     /// is none of the program's, whose diagnostics are already taken. None
-    /// where a limit stopped the check.
-    pub fn settle_walk_notes(&mut self, files: &FxHashSet<Node>) {
+    /// where a limit stopped the check. The reads whose walk met a loop that
+    /// TypeScript may type otherwise, in order: it may type other reads of
+    /// their functions otherwise too, by the order in which its own check
+    /// asks them ([`Checker::note_reads_by_order`]).
+    pub fn settle_walk_notes(&mut self, files: &FxHashSet<Node>) -> Vec<Node> {
         let ast = self.ast;
+        let mut grown = Vec::new();
         let mut notes: Vec<(Node, WalkNote)> = std::mem::take(&mut self.walk_notes)
             .into_iter()
             .filter(|&(read, _)| files.contains(&get_source_file_of_node(ast, read)))
             .collect();
         if notes.is_empty() || ast.budget().failure().is_some() {
-            return;
+            return grown;
         }
         notes.sort_unstable_by_key(|&(read, _)| read);
         self.start_note_work();
@@ -632,8 +636,110 @@ impl<'a> Checker<'a> {
             if let Some(end) = end {
                 self.refused_narrowings.entry(read).or_insert(end.cause());
             }
+            if note.grown {
+                grown.push(read);
+            }
         }
         self.end_note_work();
+        grown
+    }
+
+    /// Notes each of `reads` that has no note and whose narrowed type holds a
+    /// member that TypeScript's own check does not give it: a check of
+    /// `files` (the program's, in the order they were checked) by a second
+    /// checker whose loops are typed as the pin types them, in the order it
+    /// asks (I-862). A read whose declared type the two checks give apart is
+    /// no such one: the read that gave it that is. The second check has a
+    /// budget of its own (`Budget::try_out`) and the allowance of the notes'
+    /// walks (`Checker::start_note_work`: the pin's analysis of nested loops
+    /// may be exponential, I-845), and where it meets either nothing is
+    /// noted.
+    pub fn note_reads_by_order(&mut self, reads: &[Node], files: &[Node]) {
+        let program = self.program;
+        let Some(typed) = self
+            .ast
+            .budget()
+            .try_out(|| types_with_the_pins_loops(program, reads, files))
+            .flatten()
+        else {
+            return;
+        };
+        let ours = self.texts_of_reads(reads);
+        let mut grown: FxHashMap<(usize, usize), bool> = FxHashMap::default();
+        for ((&read, ours_at), pinned_at) in reads.iter().zip(ours.reads).zip(typed.reads) {
+            let (Some(ours_at), Some(pinned_at)) = (ours_at, pinned_at) else {
+                continue;
+            };
+            let grown = *grown.entry((ours_at, pinned_at)).or_insert_with(|| {
+                ours.texts
+                    .get(ours_at)
+                    .zip(typed.texts.get(pinned_at))
+                    .is_some_and(|(ours, pinned)| {
+                        ours.declared == pinned.declared && !ours.members.is_subset(&pinned.members)
+                    })
+            });
+            if !grown {
+                continue;
+            }
+            let around = enclosing_loop(self.ast, read);
+            let at = if around.is_some() {
+                around
+            } else {
+                loop_before(self.ast, read)
+            };
+            if at.is_some() {
+                self.refused_narrowings
+                    .entry(read)
+                    .or_insert(RefusedNarrowing::LaterTurn { at });
+            }
+        }
+    }
+
+    /// The types the check gave each of `reads`, as text, each pair of
+    /// types once.
+    fn texts_of_reads(&mut self, reads: &[Node]) -> TypesRead {
+        let mut found = TypesRead::default();
+        let mut known: FxHashMap<(TypeId, TypeId), usize> = FxHashMap::default();
+        for &read in reads {
+            let types = self
+                .typed_facts
+                .expression(read)
+                .and_then(|facts| Some((facts.ty, facts.symbol?)));
+            // (It typed none, or found no declaration.)
+            let Some((ty, symbol)) = types else {
+                found.reads.push(None);
+                continue;
+            };
+            let declared = self.get_type_of_symbol(symbol);
+            let at = if let Some(&at) = known.get(&(declared, ty)) {
+                at
+            } else {
+                let at = found.texts.len();
+                found.texts.push(self.texts_of(declared, ty));
+                known.insert((declared, ty), at);
+                at
+            };
+            found.reads.push(Some(at));
+        }
+        found
+    }
+
+    /// The text of the declared type `declared` and of each member of the
+    /// type `ty`.
+    fn texts_of(&mut self, declared: TypeId, ty: TypeId) -> ReadTexts {
+        let ty = self.get_regular_type_of_literal_type(ty);
+        let members = if self.ty(ty).flags.intersects(TypeFlags::UNION) {
+            self.ty(ty).types().to_vec()
+        } else {
+            vec![ty]
+        };
+        ReadTexts {
+            declared: self.type_to_string_exported(declared),
+            members: members
+                .into_iter()
+                .map(|member| self.type_to_string_exported(member))
+                .collect(),
+        }
     }
 
     /// The end that gives the read `read` of `note` its type where
@@ -709,6 +815,74 @@ impl WalkEnd {
             EndKind::Loop => RefusedNarrowing::LaterTurn { at },
         }
     }
+}
+
+/// The types of a read as text: what two checkers have in common.
+struct ReadTexts {
+    /// The declared type of what it reads.
+    declared: String,
+    /// The members of its narrowed type.
+    members: FxHashSet<String>,
+}
+
+/// The types a check gave some reads.
+#[derive(Default)]
+struct TypesRead {
+    texts: Vec<ReadTexts>,
+    /// By read, in order: its types' place in `texts`, where it has any.
+    reads: Vec<Option<usize>>,
+}
+
+/// The types that a check of `files` gives `reads`, by a checker whose loops
+/// are typed as the pin types them; none where it spent the notes'
+/// allowance.
+fn types_with_the_pins_loops(
+    program: &Program,
+    reads: &[Node],
+    files: &[Node],
+) -> Option<TypesRead> {
+    let mut checker = Box::new(Checker::new(program, 0));
+    checker.analyse_loops_as_the_pin();
+    checker.start_note_work();
+    for &file in files {
+        checker.check_source_file(file, false);
+        if checker.note_work_spent() {
+            return None;
+        }
+    }
+    checker.end_note_work();
+    Some(checker.texts_of_reads(reads))
+}
+
+/// The last loop statement that ends before `node` in its function or its
+/// file, nil where there is none: of the statements before each one around
+/// it, the nearest first.
+fn loop_before(ast: &Ast, node: Node) -> Node {
+    let mut at = node;
+    while at.is_some() && !is_function_like_kind(at.kind(ast)) {
+        let holder = at.parent(ast);
+        if holder.is_some()
+            && matches!(
+                holder.kind(ast),
+                SyntaxKind::Block | SyntaxKind::SourceFile | SyntaxKind::ModuleBlock
+            )
+        {
+            let mut found = Node::NIL;
+            for statement in holder.statements(ast) {
+                if statement == at {
+                    break;
+                }
+                if is_iteration_statement(ast, statement, true) {
+                    found = statement;
+                }
+            }
+            if found.is_some() {
+                return found;
+            }
+        }
+        at = holder;
+    }
+    Node::NIL
 }
 
 /// The innermost loop statement around `node` in its function, nil where

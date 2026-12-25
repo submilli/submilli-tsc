@@ -62,20 +62,20 @@ impl Checker<'_> {
             let declaration = self.one_declaration(at)?;
             let next = match declaration.kind(ast) {
                 SyntaxKind::ImportClause => {
-                    self.imported_export(declaration, &Name::DEFAULT, budget)?
+                    self.imported_export(declaration, &Name::DEFAULT, names, budget)?
                 }
                 SyntaxKind::NamespaceImport | SyntaxKind::NamespaceExport => {
                     self.written_module(declaration)?
                 }
                 SyntaxKind::ImportSpecifier => {
                     let name = declaration.property_name_or_name(ast);
-                    self.imported_export(declaration, &name.text_name(ast), budget)?
+                    self.imported_export(declaration, &name.text_name(ast), names, budget)?
                 }
                 SyntaxKind::ExportSpecifier => {
                     let name = declaration.property_name_or_name(ast);
                     let export = declaration.parent(ast).parent(ast);
                     if export.module_specifier(ast).is_some() {
-                        self.imported_export(declaration, &name.text_name(ast), budget)?
+                        self.imported_export(declaration, &name.text_name(ast), names, budget)?
                     } else {
                         self.written_alias_or_value(name, names)?
                     }
@@ -131,7 +131,8 @@ impl Checker<'_> {
         let first = named.alias.or(named.symbol)?;
         let mut found = self.past_written_aliases(first, names, budget)?;
         for right in rights.into_iter().rev() {
-            let member = self.written_member_of_module(found, &right.text_name(ast), budget)?;
+            let member =
+                self.written_member_of_module(found, &right.text_name(ast), names, budget)?;
             found = self.past_written_aliases(member, names, budget)?;
         }
         Some(found)
@@ -166,10 +167,11 @@ impl Checker<'_> {
         &mut self,
         declaration: Node,
         name: &Name,
+        names: &WrittenNames<'_>,
         budget: &mut usize,
     ) -> Option<SymbolId> {
         let module = self.written_module(declaration)?;
-        self.written_member_of_module(module, name, budget)
+        self.written_member_of_module(module, name, names, budget)
     }
 
     /// The export `name` of the module or the namespace `module`: its own,
@@ -178,6 +180,7 @@ impl Checker<'_> {
         &mut self,
         module: SymbolId,
         name: &Name,
+        names: &WrittenNames<'_>,
         budget: &mut usize,
     ) -> Option<SymbolId> {
         let mut found: Option<SymbolId> = None;
@@ -199,7 +202,11 @@ impl Checker<'_> {
                 if seen.len() == 1 {
                     return Some(own);
                 }
-                if found.is_some_and(|found| found != own) {
+                // (Two of them give one name where it is the same one's.)
+                if let Some(found) = found.filter(|&found| found != own)
+                    && self.past_written_aliases(found, names, budget)?
+                        != self.past_written_aliases(own, names, budget)?
+                {
                     return None;
                 }
                 found = Some(own);

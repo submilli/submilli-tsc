@@ -898,8 +898,9 @@ fn a_range_ends_the_paths_a_write_in_it_may_write_alone() {
 
 #[test]
 fn a_key_a_flow_walk_types_names_no_one_property() {
-    // The name of such a key would be of the union so far in a loop, or
-    // asked by the very walk that asks for it.
+    // The name of such a key would be of the union so far in a loop (`kk`
+    // is `"v"` from the second turn on), or asked by the very walk that asks
+    // for it.
     let types = "interface B { v: string | null; w: string | null }\n";
     let looped = |key: &str, write: &str| {
         format!(
@@ -952,22 +953,27 @@ fn a_key_a_flow_walk_types_names_no_one_property() {
         );
         assert_eq!(!has(&submilli(&source), "TS2322"), named, "{source}");
     }
-    // (Past it the flow walk names the key, but within no loop.)
-    for (constants, within, named) in [
-        (31, "for (let i = 0; i < 3; i++) ", true),
-        (32, "for (let i = 0; i < 3; i++) ", false),
-        (32, "", true),
+    // (Past it the flow walk names the key at an assignment of the pin's,
+    // within a loop too, but not at the binder's node of a write through an
+    // assertion.)
+    for (constants, within, target, named) in [
+        (31, "for (let i = 0; i < 3; i++) ", "p[k]", true),
+        (32, "for (let i = 0; i < 3; i++) ", "p[k]", true),
+        (32, "", "p[k]", true),
+        (31, "", "(p[k] as string | null)", true),
+        (32, "", "(p[k] as string | null)", false),
     ] {
+        let target = target.replace("[k]", &format!("[k{constants}]"));
         let chain: String = (1..=constants)
             .map(|at| format!("const k{at} = k{};\n", at - 1))
             .collect();
         let source = format!(
-            "{types}const k0 = \"w\";\n{chain}export function f(o: B, p: B): string {{\n  if (o.v === null) return \"\";\n  {within}{{ p[k{constants}] = null; }}\n  return o.v;\n}}\n"
+            "{types}const k0 = \"w\";\n{chain}export function f(o: B, p: B): string {{\n  if (o.v === null) return \"\";\n  {within}{{ {target} = null; }}\n  return o.v;\n}}\n"
         );
         assert_eq!(
             !has(&submilli(&source), "TS2322"),
             named,
-            "{constants} {within}"
+            "{constants} {within}{target}"
         );
     }
     // An enum's member, a number and a symbol of its own.
@@ -1320,6 +1326,40 @@ fn a_bare_write_through_an_assertion_ends_a_namespaces_qualified_path() {
         &program("{ let g: number | null = 1; (g as number | null) = null; void g; }"),
         "number",
     );
+}
+
+#[test]
+fn a_write_in_a_loop_by_a_key_no_loop_changes_ends_only_the_paths_of_that_key() {
+    // I-879: the key's type reads no union so far of the loops around it.
+    let types = "interface B { v: string | null; w: string | null }\n";
+    let looped = |path: &str, turn: &str| {
+        format!(
+            "{types}export function f(o: B, p: B, n: number): string {{\n  let kk: \"v\" | \"w\" = \"w\";\n  if ({path} === null) return \"\";\n  for (let i = 0; i < 3; i++) {{ {turn} }}\n  return {path};\n}}\n"
+        )
+    };
+    for turn in [
+        "const k = kk; p[k] = null;",
+        "while (n > 1) { const k = kk; p[k] = null; }",
+        "const k = kk; while (n > 1) { p[k] = null; }",
+        "kk = \"w\"; const k = kk; p[k] = null;",
+        "const k = kk; p[k] = null; if (n > i) { p[k] = \"a\"; }",
+    ] {
+        let kept = looped("o.v", turn);
+        assert!(!has(&submilli(&kept), "TS2322"), "{kept}");
+        refused(&looped("o.w", turn), "TS2322");
+    }
+    // One a loop changes, after the write, in the same loop or in the outer
+    // one, or to what the read's own path has.
+    for turn in [
+        "const k = kk; p[k] = null; kk = \"v\";",
+        "while (n > 1) { const k = kk; p[k] = null; } kk = \"v\";",
+        "const k = kk; p[k] = null; if (o.v === \"z\") { kk = \"v\"; }",
+        "const k = kk; p[k] = null; kk = o.v === \"z\" ? \"w\" : \"v\";",
+        "for (const x of [1, 2]) { const k = kk; p[k] = null; if (x > 1) { kk = \"v\"; } }",
+    ] {
+        refused(&looped("o.v", turn), "TS2322");
+        refused(&looped("o.w", turn), "TS2322");
+    }
 }
 
 #[test]

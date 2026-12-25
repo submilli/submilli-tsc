@@ -188,7 +188,7 @@ fn makes_a_primitive(kind: SyntaxKind) -> bool {
 
 /// Whether the operator `kind` of a binary expression gives a number (or a
 /// `bigint`, whose key is a number's too).
-fn makes_a_number(kind: SyntaxKind) -> bool {
+pub(super) fn makes_a_number(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::MinusToken
@@ -720,7 +720,12 @@ impl<'a> Checker<'a> {
             Written::Value(this) if this.kind(ast) == SyntaxKind::ThisKeyword => {
                 let container = get_this_container(ast, this, false, false);
                 let class = container.parent(ast);
-                if !is_class_like(ast, class) || is_static(ast, container) {
+                // (A `this` that the member declares is of the type it writes.)
+                if !is_class_like(ast, class)
+                    || is_static(ast, container)
+                    || is_function_like(ast, container)
+                        && get_this_parameter(ast, container).is_some()
+                {
                     return None;
                 }
                 class.symbol(ast)

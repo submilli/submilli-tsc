@@ -436,12 +436,29 @@ impl<'a> Checker<'a> {
                 if related == Ternary::FALSE {
                     // SUBMILLI INTERVENTION (D-933): a function whose
                     // returns are literals written there returns a value
-                    // held by the call alone (`enter_held_return`); Go:
+                    // held by the call alone (`enter_held_return`), at any
+                    // depth (`relate_fresh_return`, D-1006); Go:
                     // checker/relater.go:compareSignaturesRelated.
-                    let held = self.enter_held_return(hooks, source, source_return_type);
-                    related =
-                        compare_types(self, source_return_type, target_return_type, report_errors);
-                    self.leave_held_regular(held);
+                    let source_return = self.relate_fresh_return(
+                        hooks,
+                        source,
+                        (source_return_type, target_return_type),
+                        &compare_types,
+                    );
+                    related = match source_return {
+                        crate::checker::profile::FreshReturn::Held(related) => related,
+                        crate::checker::profile::FreshReturn::Related(source_return_type) => {
+                            let held = self.enter_held_return(hooks, source, source_return_type);
+                            let related = compare_types(
+                                self,
+                                source_return_type,
+                                target_return_type,
+                                report_errors,
+                            );
+                            self.leave_held_return(held);
+                            related
+                        }
+                    };
                 }
                 // SUBMILLI INTERVENTION (O-24): a failure the pin's try from
                 // target to source would have held is the row's

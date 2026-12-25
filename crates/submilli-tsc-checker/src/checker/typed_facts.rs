@@ -609,7 +609,9 @@ impl Checker<'_> {
     // SUBMILLI INTERVENTION (D-230): the recording point takes the token
     // of the check's start and ends that check in the table, which
     // decides whether and when the record is made (before: a later check
-    // of the node replaced the record); Go: checker.go:checkExpressionEx
+    // of the node replaced the record), after the strict check kept the
+    // type of a part of a value it checks again (`keep_checked`, D-1006;
+    // nothing in `pin` mode); Go: checker.go:checkExpressionEx
     /// The recording point (D-156): `checkExpression` of `node` in
     /// `check_mode` gave `ty`, and `entered` is the token of its start
     /// ([`Self::enter_expression`]). Records it with the contextual type
@@ -624,6 +626,7 @@ impl Checker<'_> {
         check_mode: CheckMode,
         entered: usize,
     ) {
+        self.keep_checked(node, ty, check_mode);
         if !self.typed_facts.recording {
             return;
         }

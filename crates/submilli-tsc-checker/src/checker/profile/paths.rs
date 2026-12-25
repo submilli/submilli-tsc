@@ -32,8 +32,9 @@
 //!   alone (`WrittenKey::Number`, I-840, D-991), and a constant that the
 //!   flow walk alone types (`const k = kk` where `kk` was narrowed), of the
 //!   write or of the path, names the pin's property at the pin's own
-//!   assignment node, where the walk that asks is within no loop's analysis
-//!   (`Checker::named_write_ends`, I-866, D-1001);
+//!   assignment node, where its type read no union so far of a loop whose
+//!   analysis is unfinished (`Checker::named_write_ends`, I-866, I-879,
+//!   D-1001, D-1008);
 //! - **a write of a namespace's mutable export by its bare name** (`g =
 //!   null` under `N.g`; `(g as T) = null` too, whose node is the binder's).
 //!
@@ -160,7 +161,7 @@ pub(crate) struct PathRuns {
     /// (`Checker::constant_name`).
     constant_names: FxHashMap<Node, Option<Name>>,
     /// The name the pin gives a key that no declaration names, if any
-    /// (`Checker::flow_name`), asked within no unfinished analysis.
+    /// (`Checker::flow_name`), of a type that read no unfinished analysis.
     flow_names: FxHashMap<Node, Option<Name>>,
     /// Of a path's reference, the keys of the path and of its prefixes,
     /// whose `delete` it passes (`Checker::path_prefix_keys`).
@@ -594,16 +595,15 @@ impl Checker<'_> {
     /// that the access `access` names by a constant whose value no
     /// declaration states (`Self::sure_name`): by the type of its
     /// initializer, which a flow walk may narrow (`const k = kk` after `kk
-    /// === "w"`, I-866). Asked only where no loop's analysis is
-    /// unfinished, whose union so far may leave out a name, and only by
+    /// === "w"`, I-866). Where the type read the union so far of a loop
+    /// whose analysis is unfinished, which may leave out a name, there is
+    /// none (`Self::unfinished_dependency`, I-879). Asked only by
     /// `Self::named_write_ends`, where the pin's walk asks; not of a member
     /// of an enum, which the pin names by its own name, not by its value;
     /// Go: checker/flow.go:getAccessedPropertyName
     fn flow_name(&mut self, access: Node) -> Option<Name> {
         let ast = self.ast;
-        if access.kind(ast) != SyntaxKind::ElementAccessExpression
-            || !self.flow_loop_stack.is_empty()
-        {
+        if access.kind(ast) != SyntaxKind::ElementAccessExpression {
             return None;
         }
         let key = access.argument_expression(ast);
@@ -618,7 +618,13 @@ impl Checker<'_> {
         {
             None
         } else {
+            let before = self.start_flow_question();
             let (name, ok) = self.get_accessed_property_name(access);
+            let unfinished = self.unfinished_dependency().is_some();
+            self.end_flow_question(before);
+            if unfinished {
+                return None;
+            }
             ok.then_some(name)
         };
         self.path_runs.flow_names.insert(key, name);

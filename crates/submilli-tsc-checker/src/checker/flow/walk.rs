@@ -4,7 +4,7 @@
 use crate::prelude::*;
 use std::borrow::Cow;
 
-use super::super::profile::{KeptLoop, LoopEntry};
+use super::super::profile::{JoinedWays, KeptLoop, LoopEntry};
 
 // Go: checker/flow.go:19 FlowType
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -822,6 +822,11 @@ impl<'a> Checker<'a> {
                     incomplete: false,
                 };
             }
+            // SUBMILLI INTERVENTION (O-203): the node of a name written
+            // through an assertion stands for the target around it
+            // (`written_target`, row `asserted-write-narrowing`); Go:
+            // checker/flow.go:getTypeAtFlowAssignment
+            let node = written_target(self.ast, node);
             if get_assignment_target_kind(self.ast, node) == AssignmentKind::COMPOUND {
                 let flow_type = self.get_type_at_flow_node(f, flow_data.antecedent);
                 let base = self.get_base_type_of_literal_type(flow_type.t);
@@ -1196,15 +1201,21 @@ impl<'a> Checker<'a> {
             }
         }
         let types: Vec<TypeId> = self.antecedent_types[antecedent_start..].to_vec();
-        let union_or_evolving = self.get_union_or_evolving_array_type(
-            f,
-            &types,
-            if subtype_reduction {
-                UnionReduction::SUBTYPE
-            } else {
-                UnionReduction::LITERAL
-            },
-        );
+        // SUBMILLI INTERVENTION (D-924): the join notes no member it drops
+        // where each value was held at its type before the branches
+        // (`join_ways`, I-882); Go: checker/flow.go:getTypeAtFlowBranchLabel
+        let ways = JoinedWays::Branches(antecedents);
+        let union_or_evolving = self.join_ways(f, ways, |checker, f| {
+            checker.get_union_or_evolving_array_type(
+                f,
+                &types,
+                if subtype_reduction {
+                    UnionReduction::SUBTYPE
+                } else {
+                    UnionReduction::LITERAL
+                },
+            )
+        });
         let result = self.new_flow_type(union_or_evolving, seen_incomplete);
         self.antecedent_types.truncate(antecedent_start);
         result
@@ -1439,15 +1450,21 @@ impl<'a> Checker<'a> {
         }
         // The result is incomplete if the first antecedent (the non-looping control flow path)
         // is incomplete.
-        let result = self.get_union_or_evolving_array_type(
-            f,
-            &antecedent_types,
-            if subtype_reduction {
-                UnionReduction::SUBTYPE
-            } else {
-                UnionReduction::LITERAL
-            },
-        );
+        // SUBMILLI INTERVENTION (D-924): the join notes no member it drops
+        // where each value was held at its type before the loop
+        // (`join_ways`, I-882); Go: checker/flow.go:getTypeAtFlowLoopLabel
+        let ways = JoinedWays::Loop(first_antecedent_type.t);
+        let result = self.join_ways(f, ways, |checker, f| {
+            checker.get_union_or_evolving_array_type(
+                f,
+                &antecedent_types,
+                if subtype_reduction {
+                    UnionReduction::SUBTYPE
+                } else {
+                    UnionReduction::LITERAL
+                },
+            )
+        });
         // SUBMILLI INTERVENTION (O-130): the loop is an end of the walk
         // where the pin may keep another type for it, and has the check's
         // type in the walk for a note (`meet_loops_end`); Go:

@@ -68,6 +68,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 
 use crate::ast::Ast;
 use crate::diagnostic::{Diagnostic, Stc};
+use crate::getter_reads::Getters;
 use crate::prelude::{
     AssignmentKind, Checker, ExpressionFacts, ModifierFlags, Node, ObjectFlags, SymbolFlags,
     SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId, get_assignment_target_kind,
@@ -132,8 +133,8 @@ pub(crate) fn check(
         ast,
         files,
         predicates,
-        getters: FxHashMap::default(),
-        accessors: FxHashMap::default(),
+        getters: Getters::default(),
+        read_anew: FxHashMap::default(),
         reported: FxHashSet::default(),
         never: callables::NeverCalls::default(),
         stores: stores::Stores::new(),
@@ -197,10 +198,10 @@ struct Rules<'c, 'a, 's> {
     ast: &'s Ast,
     files: &'s Files<'s>,
     predicates: predicates::Predicates,
-    /// Of an access, the getter its path goes through, if any.
-    getters: FxHashMap<Node, Option<SymbolId>>,
-    /// Whether a member read on a receiver's type is a getter's.
-    accessors: FxHashMap<(TypeId, SymbolId), bool>,
+    getters: Getters,
+    /// By the read of a getter: what the lowering takes at its type before
+    /// the test (`getter_reads::taken`).
+    read_anew: FxHashMap<Node, FxHashSet<Node>>,
     /// The accesses that a reported read of a longer path holds.
     reported: FxHashSet<Node>,
     never: callables::NeverCalls,
@@ -533,119 +534,17 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The getter that the path of the access `node` goes through, the
-    /// nearest to the read; each access asked once.
+    /// nearest to the read.
     fn getter(&mut self, node: Node) -> Option<SymbolId> {
-        let ast = self.ast;
-        let mut asked = Vec::new();
-        let mut at = node;
-        let below = loop {
-            if is_access(ast, at) {
-                if let Some(&known) = self.getters.get(&at) {
-                    break known;
-                }
-                asked.push(at);
-            } else if !is_path_step(ast, at) {
-                break None;
-            }
-            at = at.expression(ast);
-        };
-        let mut found = below;
-        for access in asked.into_iter().rev() {
-            if let Some(own) = self.own_getter(access) {
-                found = Some(own);
-            }
-            self.getters.insert(access, found);
-        }
-        found
-    }
-
-    /// The getter the access `node` itself reads.
-    fn own_getter(&mut self, node: Node) -> Option<SymbolId> {
-        let facts = self.checker.typed_facts();
-        let member = facts.expression(node).and_then(|facts| facts.symbol)?;
-        let receiver = facts
-            .expression(skip_parentheses(self.ast, node.expression(self.ast)))
-            .map(|facts| facts.ty);
-        self.is_getter(receiver, member).then_some(member)
+        self.getters
+            .of_path(self.checker, self.ast, self.files, node)
     }
 
     /// Whether the member `member`, read on a value of the type `receiver`,
-    /// is a getter's: of an accessor's declaration (a `get`, an
-    /// auto-accessor) in a class, an interface or a type, or in an object
-    /// literal where the receiver is that literal's object (a spread of it
-    /// copies the value). One of the global scope (`Map.size`) runs no code
-    /// of the program and gives the same value until a call, which ends a
-    /// path's narrowing (O-136): it is a property's.
+    /// is a getter's.
     fn is_getter(&mut self, receiver: Option<TypeId>, member: SymbolId) -> bool {
-        let key = (receiver.unwrap_or(TypeId::NIL), member);
-        if let Some(&known) = self.accessors.get(&key) {
-            return known;
-        }
-        let ast = self.ast;
-        let holders: Vec<Node> = self
-            .checker
-            .sym(member)
-            .declarations
-            .iter()
-            .filter(|declaration| {
-                (declaration.kind(ast) == SyntaxKind::GetAccessor
-                    || declaration.kind(ast) == SyntaxKind::PropertyDeclaration
-                        && declaration
-                            .modifier_flags(ast)
-                            .intersects(ModifierFlags::ACCESSOR))
-                    && !is_of_global_scope(ast, self.files, **declaration)
-            })
-            .map(|declaration| declaration.parent(ast))
-            .collect();
-        let getter = !holders.is_empty()
-            && receiver.is_none_or(|receiver| self.holds_accessor(receiver, &holders));
-        self.accessors.insert(key, getter);
-        getter
-    }
-
-    /// Whether a value of `receiver` has the accessor that one of
-    /// `holders` declares, and no copy of its value: a part of the type is
-    /// no object literal's, or is the literal that declares it.
-    fn holds_accessor(&mut self, receiver: TypeId, holders: &[Node]) -> bool {
-        let mut pending = vec![receiver];
-        let mut seen: FxHashSet<TypeId> = FxHashSet::default();
-        while let Some(ty) = pending.pop() {
-            if !seen.insert(ty) {
-                continue;
-            }
-            let inner = parts(self.checker, ty);
-            if !inner.is_empty() {
-                pending.extend(inner);
-                continue;
-            }
-            let data = self.checker.ty(ty);
-            let symbol = data.symbol;
-            // (A variable's literal is widened, which keeps its symbol
-            // alone.)
-            let literal = data
-                .object_flags
-                .intersects(ObjectFlags::OBJECT_LITERAL | ObjectFlags::OBJECT_REST_TYPE)
-                || symbol.is_some()
-                    && self
-                        .checker
-                        .sym(symbol)
-                        .flags
-                        .intersects(SymbolFlags::OBJECT_LITERAL);
-            if !literal {
-                return true;
-            }
-            if symbol.is_some()
-                && self
-                    .checker
-                    .sym(symbol)
-                    .declarations
-                    .iter()
-                    .any(|declaration| holders.contains(declaration))
-            {
-                return true;
-            }
-        }
-        false
+        self.getters
+            .is_getter(self.checker, self.ast, self.files, receiver, member)
     }
 
     /// Whether the access `node` reads an element of an array or a tuple:
@@ -791,16 +690,9 @@ impl Rules<'_, '_, '_> {
     }
 }
 
-/// Whether the runtime's global scope declares `declaration`: a file that is
-/// neither the caller's nor a package's module.
-fn is_of_global_scope(ast: &Ast, files: &Files<'_>, declaration: Node) -> bool {
-    let file = get_source_file_of_node(ast, declaration);
-    file.is_some() && !files.is_source(file) && !is_external_module(ast, file)
-}
-
 /// The members of a union's or an intersection's type `ty`; none of any
 /// other.
-fn parts(checker: &Checker<'_>, ty: TypeId) -> Vec<TypeId> {
+pub(crate) fn parts(checker: &Checker<'_>, ty: TypeId) -> Vec<TypeId> {
     match &checker.ty(ty).data {
         TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
         TypeData::Intersection(intersection) => intersection.union_or_intersection.types.to_vec(),
@@ -809,7 +701,7 @@ fn parts(checker: &Checker<'_>, ty: TypeId) -> Vec<TypeId> {
 }
 
 /// Whether `node` is a property or an element access.
-fn is_access(ast: &Ast, node: Node) -> bool {
+pub(crate) fn is_access(ast: &Ast, node: Node) -> bool {
     matches!(
         node.kind(ast),
         SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
@@ -818,7 +710,7 @@ fn is_access(ast: &Ast, node: Node) -> bool {
 
 /// Whether `node` is a step of a path: an access, or what TypeScript reads
 /// a reference through.
-fn is_path_step(ast: &Ast, node: Node) -> bool {
+pub(crate) fn is_path_step(ast: &Ast, node: Node) -> bool {
     is_access(ast, node)
         || matches!(
             node.kind(ast),

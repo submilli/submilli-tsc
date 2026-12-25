@@ -129,16 +129,25 @@ pub(crate) enum ReadonlyHeld {
 /// Whether the member and container hooks run in the relation of a
 /// member's types ([`Checker::enter_member_hooks`], D-933).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MemberHooks {
+pub(crate) struct MemberHooks {
+    held: HeldMember,
+    /// What the member's relation replaced of `StrictCheck::known_function`,
+    /// to give back.
+    known: Option<TypeId>,
+}
+
+/// How a member is held where its types are related.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeldMember {
     Run,
     /// A method of an array literal held at its site alone.
-    HeldMethod,
+    Method,
     /// A member a class redeclares over a base class's (O-163).
     CheckedRedeclaration,
     /// A function expression written as a property of an object literal
     /// held at its site alone, held there as the literal is (I-799): the
     /// type held before, to give back.
-    HeldFunction(Option<TypeId>),
+    Function(Option<TypeId>),
 }
 
 /// How [`Checker::enter_assigned_hold`] holds an object literal written
@@ -215,9 +224,18 @@ enum Below {
 }
 
 /// The type held at the site alone that [`Checker::enter_held_regular`]
-/// or [`Checker::enter_held_return`] replaced, to give back.
+/// replaced, to give back.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SavedHeld(Option<TypeId>);
+
+/// What [`Checker::enter_held_return`] replaced, to give back: the type held
+/// at the site alone, and the function known (which what it returns, of the
+/// same type, need not be).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SavedReturn {
+    held: Option<TypeId>,
+    known: Option<TypeId>,
+}
 
 /// What a site's written spine replaced ([`Checker::enter_written`]).
 pub(super) struct SavedWritten {
@@ -254,27 +272,33 @@ impl Checker<'_> {
         source: TypeId,
         (source_prop, target_prop): (SymbolId, SymbolId),
     ) -> MemberHooks {
+        let known = self.strict_check.known_function;
         if !self.member_hooks_run(r) {
-            return MemberHooks::Run;
+            return MemberHooks {
+                held: HeldMember::Run,
+                known,
+            };
         }
-        let hooks = if self
+        // (D-1006: a class's method, on a value of the class.)
+        self.strict_check.known_function = self.class_member_function(source, source_prop);
+        let held = if self
             .ty(source)
             .object_flags
             .intersects(ObjectFlags::ARRAY_LITERAL)
             && self.is_held_here(source)
             && self.sym(source_prop).flags.intersects(SymbolFlags::METHOD)
         {
-            MemberHooks::HeldMethod
+            HeldMember::Method
         } else if self.is_checked_redeclaration(source_prop, target_prop) {
-            MemberHooks::CheckedRedeclaration
+            HeldMember::CheckedRedeclaration
         } else if let Some(function) = self.held_member_function(source, source_prop) {
-            let saved = self.strict_check.held_source.replace(function);
-            return MemberHooks::HeldFunction(saved);
+            HeldMember::Function(self.strict_check.held_source.replace(function))
         } else {
-            return MemberHooks::Run;
+            HeldMember::Run
         };
-        self.strict_check.unhooked = true;
-        hooks
+        self.strict_check.unhooked =
+            matches!(held, HeldMember::Method | HeldMember::CheckedRedeclaration);
+        MemberHooks { held, known }
     }
 
     /// The type of the function expression or arrow that the property
@@ -381,10 +405,11 @@ impl Checker<'_> {
 
     /// After [`Checker::enter_member_hooks`].
     pub(crate) fn leave_member_hooks(&mut self, hooks: MemberHooks) {
-        match hooks {
-            MemberHooks::Run => {}
-            MemberHooks::HeldFunction(saved) => self.strict_check.held_source = saved,
-            MemberHooks::HeldMethod | MemberHooks::CheckedRedeclaration => {
+        self.strict_check.known_function = hooks.known;
+        match hooks.held {
+            HeldMember::Run => {}
+            HeldMember::Function(saved) => self.strict_check.held_source = saved,
+            HeldMember::Method | HeldMember::CheckedRedeclaration => {
                 self.strict_check.unhooked = false;
             }
         }
@@ -397,14 +422,17 @@ impl Checker<'_> {
     /// pin no longer marks fresh, as it relates the regular type of a
     /// literal, and of each literal in it, to a union's members (I-855).
     pub(super) fn is_held_here(&mut self, source: TypeId) -> bool {
-        !self.strict_check.aliased
-            && (self.is_of_held_source(source)
-                || self
-                    .ty(source)
-                    .object_flags
-                    .intersects(ObjectFlags::FRESH_LITERAL | ObjectFlags::ARRAY_LITERAL)
-                    && !self.is_below_assignment(source)
-                || self.is_literal_value_type(source))
+        if self.strict_check.aliased {
+            return false;
+        }
+        if self.is_of_held_source(source) {
+            return true;
+        }
+        let flags = self.ty(source).object_flags;
+        flags.intersects(ObjectFlags::HELD_HERE)
+            || flags.intersects(ObjectFlags::FRESH_LITERAL | ObjectFlags::ARRAY_LITERAL)
+                && !self.is_below_assignment(source)
+            || self.is_literal_value_type(source)
     }
 
     /// Whether `source` is the type held alone (`held_source`), or a member
@@ -1059,35 +1087,50 @@ impl Checker<'_> {
     /// type is a view of the literals, which may leave out members they
     /// hold (`function f(): {} { return { b: 5 }; }` at `() => { b?:
     /// string }`): held only where it is a mutable array's, whose members
-    /// are an array literal's (D-933 (14)). Returns the held
-    /// type to restore, for [`Checker::leave_held_regular`].
+    /// are an array literal's (D-933 (14)); and only where the value surely
+    /// is that function ([`Checker::returns_its_own`], D-1006). The caller
+    /// leaves with [`Checker::leave_held_return`].
     pub(crate) fn enter_held_return(
         &mut self,
         hooks: SignatureHooks,
         source: SignatureId,
         source_return: TypeId,
-    ) -> Option<SavedHeld> {
-        if !matches!(
+    ) -> SavedReturn {
+        let saved = SavedReturn {
+            held: self.strict_check.held_source,
+            known: self.strict_check.known_function,
+        };
+        if self.may_hold_a_return(hooks) {
+            let declaration = self.declared_as(source);
+            if declaration.is_some()
+                && self.returns_only_literals(declaration)
+                && self.returns_its_own(declaration, false)
+                && (declaration.type_(self.ast).is_nil()
+                    || self.is_array_type(source_return)
+                        && !self.is_readonly_array_type(source_return))
+            {
+                self.strict_check.held_source = Some(source_return);
+            }
+        }
+        self.strict_check.known_function = None;
+        saved
+    }
+
+    /// After [`Checker::enter_held_return`].
+    pub(crate) fn leave_held_return(&mut self, saved: SavedReturn) {
+        self.strict_check.held_source = saved.held;
+        self.strict_check.known_function = saved.known;
+    }
+
+    /// Whether, in a relation of signatures under `hooks`, a source's return
+    /// may be a value its call alone holds.
+    pub(super) fn may_hold_a_return(&self, hooks: SignatureHooks) -> bool {
+        matches!(
             hooks,
             SignatureHooks::Assignable | SignatureHooks::AssignableUnderPreludeMethod
-        ) || self.strict_check.proving_cast
-            || self.strict_check.unhooked
-            || self.strict_check.aliased
-        {
-            return None;
-        }
-        let declaration = self.sig(source).declaration;
-        if declaration.is_nil()
-            || !self.returns_only_literals(declaration)
-            || declaration.type_(self.ast).is_some()
-                && !(self.is_array_type(source_return)
-                    && !self.is_readonly_array_type(source_return))
-        {
-            return None;
-        }
-        Some(SavedHeld(
-            self.strict_check.held_source.replace(source_return),
-        ))
+        ) && !self.strict_check.proving_cast
+            && !self.strict_check.unhooked
+            && !self.strict_check.aliased
     }
 
     /// Whether every return of the function `declaration` (not a
@@ -1096,7 +1139,7 @@ impl Checker<'_> {
     /// branches of a conditional: an arrow's expression body, or
     /// each `return` of its body, one at least. Each declaration's answer
     /// is found once (its returns walked once).
-    fn returns_only_literals(&mut self, declaration: Node) -> bool {
+    pub(super) fn returns_only_literals(&mut self, declaration: Node) -> bool {
         if let Some(&known) = self.strict_check.literal_returns.get(&declaration) {
             return known;
         }
@@ -1151,8 +1194,7 @@ impl Checker<'_> {
         answer
     }
 
-    /// After [`Checker::enter_held_regular`] or
-    /// [`Checker::enter_held_return`].
+    /// After [`Checker::enter_held_regular`].
     pub(crate) fn leave_held_regular(&mut self, saved: Option<SavedHeld>) {
         if let Some(SavedHeld(saved)) = saved {
             self.strict_check.held_source = saved;
@@ -1647,7 +1689,7 @@ impl Checker<'_> {
             );
             return Ternary::FALSE;
         }
-        if hooks == MemberHooks::CheckedRedeclaration
+        if hooks.held == HeldMember::CheckedRedeclaration
             || self.is_held_here(source)
             || self.is_primitive_apparent_type(source)
         {

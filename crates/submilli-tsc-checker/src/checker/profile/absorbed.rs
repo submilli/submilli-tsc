@@ -8,8 +8,9 @@
 //! conditional's branches, the operands of `||`, `??`, `||=` and `??=`,
 //! the returns of a function of no written return type, the writes of an
 //! evolving array at a read of it (`getFinalArrayType`), a reference's
-//! types where branches of the flow join, a union of signatures' return
-//! types, a spread's optional properties, a union's property or iterated
+//! types where branches of the flow join (but where each value was held at
+//! the joined type before, `Checker::join_ways`), a union of signatures'
+//! return types, a spread's optional properties, a union's property or iterated
 //! element. `[new K(), { x: 3 }]` is a `K[]` where `class K { x = 1; }`,
 //! and `c ? new K() : { x: 1 }` a `K`: the object literal's value is held
 //! at the class's type, which row `nominal-classes` (O-30) forbids, and no
@@ -45,6 +46,7 @@
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, with no
 //! counterpart in the pin; its calls in the pin's code (`getUnionTypeEx`
 //! and its cache, `checkSourceFile`, `getFlowTypeOfReference`,
+//! `getTypeAtFlowBranchLabel`, `getTypeAtFlowLoopLabel`,
 //! `getFinalArrayType`, the inference's unions in `getCovariantInference`,
 //! `unionObjectAndArrayLiteralCandidates` and `getTypeFromInference`, and
 //! `getCandidateForOverloadFailure`) are marked and listed in
@@ -69,7 +71,41 @@
 )]
 
 use super::relations::Outcome;
+use super::walk_ends::WalkKind;
+use crate::checker::flow::{FlowState, SharedFlow};
 use crate::prelude::*;
+
+/// The ways that lead to a join of the flow.
+#[derive(Clone, Copy)]
+pub(crate) enum JoinedWays<'w> {
+    /// A branch label's antecedents.
+    Branches(&'w [FlowNodeId]),
+    /// A loop's: the type the reference has where the loop is entered.
+    Loop(TypeId),
+}
+
+/// The members that the reductions of a join's own union dropped, with where
+/// that union is made: the node being checked and the depth of type
+/// resolutions there.
+pub(crate) struct Joining {
+    at: (Node, usize),
+    noted: Vec<AbsorbingUnion>,
+}
+
+/// A join of what a walk finds of a name: the name (nil of `this`), the
+/// joined type, the walk's own initial type and kind, and the ways into it.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct Join {
+    named: SymbolId,
+    joined: TypeId,
+    initial: TypeId,
+    walk: WalkKind,
+    ways: Box<[FlowNodeId]>,
+}
+
+/// Most flow nodes that [`Checker::was_held_before`] looks at; past it a
+/// join's dropped members are noted.
+const WAYS: usize = 256;
 
 /// A union of subtype reduction that dropped members: the node the check
 /// was at and what the reduction dropped.
@@ -371,7 +407,7 @@ fn cached_key(types: &[TypeId]) -> Option<(TypeId, TypeId)> {
     Some(if a <= b { (a, b) } else { (b, a) })
 }
 
-impl Checker<'_> {
+impl<'a> Checker<'a> {
     /// The members of a union's set before its subtype reduction, where
     /// what the reduction drops is to be kept: in `submilli` mode, of a set
     /// the reduction may shrink.
@@ -441,10 +477,15 @@ impl Checker<'_> {
         if !self.notes_absorbed() {
             return;
         }
-        self.strict_check.absorbing.push(AbsorbingUnion {
+        let noted = AbsorbingUnion {
             node: self.current_node,
             dropped: dropped.clone(),
-        });
+        };
+        let at = (self.current_node, self.type_resolutions.len());
+        match &mut self.strict_check.joining {
+            Some(joining) if joining.at == at => joining.noted.push(noted),
+            _ => self.strict_check.absorbing.push(noted),
+        }
     }
 
     /// Before `getUnionTypeEx` makes the union its cache of a union with
@@ -524,6 +565,163 @@ impl Checker<'_> {
         let result = run(self);
         self.strict_check.absorbing_held = held;
         result
+    }
+
+    /// The type `union` makes of the types that the reference of the walk `f`
+    /// has on `ways` into a join, in `submilli` mode with no member that it
+    /// drops noted where each value was held at that type before
+    /// ([`Checker::was_held_before`]): the tests on the ways gave other views
+    /// of it, and the join gives back the first (I-882).
+    pub(crate) fn join_ways(
+        &mut self,
+        f: &mut FlowState<'a>,
+        ways: JoinedWays<'_>,
+        union: impl FnOnce(&mut Self, &mut FlowState<'a>) -> TypeId,
+    ) -> TypeId {
+        if self.compiler_options.submilli_scope().is_none() {
+            return union(self, f);
+        }
+        let around = self.strict_check.joining.replace(Joining {
+            at: (self.current_node, self.type_resolutions.len()),
+            noted: Vec::new(),
+        });
+        let joined = union(self, f);
+        let joining = std::mem::replace(&mut self.strict_check.joining, around);
+        let noted = joining.map(|joining| joining.noted).unwrap_or_default();
+        if !noted.is_empty() && !self.was_held_before(f, joined, ways) {
+            self.strict_check.absorbing.extend(noted);
+        }
+        joined
+    }
+
+    /// Whether each value that `ways` lead to a join of the walk `f` with was
+    /// held at `joined` before the tests on them: it is the reference's
+    /// declared type, or the reference is a name, and each way passes a
+    /// point where the walk found that very type, with no assignment after
+    /// it. Not where that is not known. (What another function assigns has
+    /// its declared type, row `narrowing-across-calls`.)
+    fn was_held_before(
+        &mut self,
+        f: &mut FlowState<'a>,
+        joined: TypeId,
+        ways: JoinedWays<'_>,
+    ) -> bool {
+        if joined == f.declared_type {
+            return true;
+        }
+        let reference = f.reference;
+        let (constant, named) = match f.reference_kind {
+            SyntaxKind::ThisKeyword => (true, SymbolId::NIL),
+            SyntaxKind::Identifier => {
+                let symbol = self.get_resolved_symbol(reference);
+                let constant = self.is_constant_reference(reference);
+                if !constant
+                    && (f.call_ends.is_some()
+                        || !self.is_parameter_or_mutable_local_variable(symbol))
+                {
+                    return false;
+                }
+                (constant, symbol)
+            }
+            _ => return false,
+        };
+        let ways = match ways {
+            // (Each turn of a loop starts from where it was entered.)
+            JoinedWays::Loop(entered) => return constant && entered == joined,
+            JoinedWays::Branches(ways) => ways,
+        };
+        let join = Join {
+            named,
+            joined,
+            initial: f.initial_type,
+            walk: f.walk,
+            ways: Box::from(ways),
+        };
+        if let Some(&known) = self.strict_check.joins_held.get(&join) {
+            return known;
+        }
+        let held = self.passes_the_type(f, joined, ways);
+        // (Where a loop on the way is not finished, the answer is of what
+        // the walk has found of it so far.)
+        if self
+            .walk_entries(f)
+            .iter()
+            .all(|entry| entry.dependency.is_none())
+        {
+            self.strict_check.joins_held.insert(join, held);
+        }
+        held
+    }
+
+    /// The types that the walk `f` keeps of the shared nodes it passed.
+    fn walk_entries(&self, f: &FlowState<'a>) -> &[SharedFlow] {
+        usize::try_from(f.shared_flow_start)
+            .ok()
+            .and_then(|start| self.shared_flows.get(start..))
+            .unwrap_or(&[])
+    }
+
+    /// Whether each of `ways`, back from a join of the walk `f`, passes a
+    /// point where the walk found its reference, a name, of the type
+    /// `joined`, before any assignment of it.
+    fn passes_the_type(
+        &mut self,
+        f: &mut FlowState<'a>,
+        joined: TypeId,
+        ways: &[FlowNodeId],
+    ) -> bool {
+        let ast = self.ast;
+        let reference = f.reference;
+        let mut pending = ways.to_vec();
+        // (The points where the walk found the type, among those that more
+        // than one way passes, which it keeps: not a type of a loop whose
+        // analysis has ended since, which found another.)
+        let held: FxHashSet<FlowNodeId> = self
+            .walk_entries(f)
+            .iter()
+            .filter(|entry| entry.flow_type.t == joined && self.is_of_now(entry.dependency))
+            .map(|entry| entry.flow)
+            .collect();
+        if held.is_empty() {
+            return false;
+        }
+        let mut seen = FxHashSet::default();
+        // (A way around a loop is one only after a way into it.)
+        while let Some(flow) = pending.pop() {
+            if !seen.insert(flow) {
+                continue;
+            }
+            if seen.len() > WAYS || flow.is_nil() {
+                return false;
+            }
+            let mut guard = None;
+            let data = self.flow_data(f, flow, &mut guard);
+            let flags = data.flags;
+            if held.contains(&flow) {
+                continue;
+            }
+            if flags.intersects(
+                FlowFlags::START | FlowFlags::UNREACHABLE | FlowFlags::SUBMILLI_CASE_WRITES,
+            ) {
+                return false;
+            }
+            if flags.intersects(FlowFlags::BRANCH_LABEL | FlowFlags::LOOP_LABEL) {
+                if data.antecedents.is_empty() {
+                    return false;
+                }
+                pending.extend_from_slice(&data.antecedents);
+                continue;
+            }
+            // (Its declaration, before which it has no value, or a write.)
+            let (node, antecedent) = (data.node, data.antecedent);
+            if flags.intersects(FlowFlags::ASSIGNMENT)
+                && self.is_matching_reference_kind(reference, node, node.kind(ast))
+            {
+                return false;
+            }
+            pending.push(antecedent);
+        }
+        true
     }
 
     /// Notes, in `submilli` mode, the evolving array `evolving` the flow
@@ -1083,7 +1281,7 @@ impl Checker<'_> {
     }
 
     /// The members of `ty`: of a union its types, else itself.
-    fn union_members(&self, ty: TypeId) -> Vec<TypeId> {
+    pub(super) fn union_members(&self, ty: TypeId) -> Vec<TypeId> {
         if self.ty(ty).flags.intersects(TypeFlags::UNION) {
             self.ty(ty).types_list().to_vec()
         } else {

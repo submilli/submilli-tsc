@@ -261,6 +261,10 @@ pub(crate) struct FinishedLoops {
     /// Whether the walk is the second one of a read, whose loops are typed
     /// as the pin's analysis types them (`Checker::settle_walk_notes`).
     as_pin: bool,
+    /// Whether every walk of the checker types its loops so: one made to
+    /// tell the types that TypeScript's own check finds, in its order
+    /// (`Checker::types_with_the_pins_loops`).
+    all_as_pin: bool,
     /// Whether the walks from here take loops' types from `pinned`
     /// (`WalkKind::Kept`).
     with_pinned: bool,
@@ -623,6 +627,12 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// Every walk of this checker, which has checked nothing yet, types its
+    /// loops as the pin's analysis does.
+    pub(super) fn analyse_loops_as_the_pin(&mut self) {
+        self.finished_loops.all_as_pin = true;
+    }
+
     /// SUBMILLI INTERVENTION (O-130): whether the notes hold answers to
     /// the analyses they read: in `submilli` mode, until a limit latches
     /// or the pin's walk disables the flow analysis of the function
@@ -632,6 +642,7 @@ impl<'a> Checker<'a> {
     fn holds_to_analyses(&self) -> bool {
         self.compiler_options.submilli_scope().is_some()
             && !self.finished_loops.as_pin
+            && !self.finished_loops.all_as_pin
             && !self.flow_analysis_disabled
             && self.ast.budget().failure().is_none()
     }
@@ -676,6 +687,13 @@ impl<'a> Checker<'a> {
             }
         }
         true
+    }
+
+    /// Whether an answer kept with `dependency` is one of the loops as they
+    /// are now: it read no loop's union so far, or read those of analyses
+    /// that still run ([`Checker::holds_unfinished`], noting no read).
+    pub(super) fn is_of_now(&self, dependency: Option<FlowDependency>) -> bool {
+        dependency.is_none_or(|dependency| self.frame_holds(dependency).is_some())
     }
 
     /// SUBMILLI INTERVENTION (O-130): the number given to `numbered`, the
@@ -1346,7 +1364,10 @@ impl<'a> Checker<'a> {
         if let Some(PinnedLoop { types, reduction }) =
             self.finished_loops.pinned.get(&checked).cloned()
         {
-            return Some(self.get_union_or_evolving_array_type(f, &types, reduction));
+            // (The check's own analysis noted what the loop's join dropped.)
+            return Some(self.with_absorbing_held(|checker| {
+                checker.get_union_or_evolving_array_type(f, &types, reduction)
+            }));
         }
         let finished = self.flow_loop_cache.get(&checked).copied();
         cached.or(finished.filter(|finished| finished.is_some()))

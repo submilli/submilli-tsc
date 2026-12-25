@@ -99,7 +99,9 @@ pub(super) fn accepts(
                     return false;
                 }
                 return rules.checker.is_type_assignable_in_profile(ty, target)
-                    || at == node && is_unchanged(rules, ast, read);
+                    || skip_parentheses(ast, at) == node
+                        && (is_unchanged(rules, ast, read)
+                            || is_read_anew(rules, ast, read, read.node));
             }
             SyntaxKind::SatisfiesExpression if !in_literal => {
                 let target = rules.checker.get_type_from_type_node(parent.type_(ast));
@@ -144,8 +146,11 @@ pub(super) fn accepts(
                 if parent.condition(ast) == at {
                     return true;
                 }
+                // (A literal that holds the value, at the conditional's own
+                // place.)
                 if in_literal {
-                    return false;
+                    at = parent;
+                    continue;
                 }
                 let Some(joined) = joined(rules.checker, parent, ty) else {
                     return false;
@@ -195,6 +200,9 @@ pub(super) fn accepts(
                 at = parent.parent(ast);
             }
             SyntaxKind::ArrayLiteralExpression => {
+                if is_only_counted(ast, parent) {
+                    return true;
+                }
                 if !part_takes(rules.checker, ast, at, ty, holder) {
                     return false;
                 }
@@ -228,7 +236,7 @@ pub(super) fn accepts(
                 ) {
                     return false;
                 }
-                holder = Holder::Function;
+                holder = Holder::Function((holder == Holder::Itself).then_some(ty));
                 at = function;
             }
             SyntaxKind::VariableDeclaration => {
@@ -267,9 +275,9 @@ enum Holder {
     Itself,
     /// A literal that holds it in this property or element.
     Literal(Node),
-    /// A function of no written return type that returns it, or a literal
-    /// that holds it.
-    Function,
+    /// A function of no written return type that returns it, of this type,
+    /// or a literal that holds it (none).
+    Function(Option<TypeId>),
 }
 
 /// Where a value of an operator goes.
@@ -531,7 +539,26 @@ fn decided(rules: &mut Rules<'_, '_, '_>, ast: &Ast, read: Read, node: Node) -> 
     {
         return false;
     }
-    !is_unchanged(rules, ast, read)
+    !is_unchanged(rules, ast, read) && !is_read_anew(rules, ast, read, left)
+}
+
+/// Whether the lowering takes `node`, the read of a getter or an operator
+/// on it, at its type by the getter's before the test (`getter_reads`).
+fn is_read_anew(rules: &mut Rules<'_, '_, '_>, ast: &Ast, read: Read, node: Node) -> bool {
+    if rules.getter(read.node).is_none() {
+        return false;
+    }
+    if let Some(known) = rules.read_anew.get(&read.node) {
+        return known.contains(&node);
+    }
+    let taken: FxHashSet<Node> = crate::getter_reads::taken(rules.checker, ast, read.node)
+        .into_iter()
+        .flatten()
+        .map(|taken| taken.node)
+        .collect();
+    let anew = taken.contains(&node);
+    rules.read_anew.insert(read.node, taken);
+    anew
 }
 
 /// Whether the read is of an element that no code changed since its test
@@ -657,6 +684,19 @@ fn is_sure_string(rules: &mut Rules<'_, '_, '_>, ast: &Ast, node: Node) -> bool 
     false
 }
 
+/// Whether only the `length` of the array literal `literal` is read.
+fn is_only_counted(ast: &Ast, literal: Node) -> bool {
+    let mut value = literal;
+    while value.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+        value = value.parent(ast);
+    }
+    let access = value.parent(ast);
+    access.kind(ast) == SyntaxKind::PropertyAccessExpression
+        && access.expression(ast) == value
+        && access.name(ast).text(ast) == "length"
+        && is_only_read(ast, access)
+}
+
 /// Whether the member the access `access` names is only read: a write or a
 /// `delete` is checked by the narrowed receiver's member.
 fn is_only_read(ast: &Ast, access: Node) -> bool {
@@ -687,7 +727,7 @@ fn member(
     if rules.checker.get_non_nullable_type(ty) != ty
         || (holds_instance(rules.checker, ty) || holds_instance(rules.checker, narrowed))
             && !(skip_parentheses(ast, access.expression(ast)) == read.node
-                && is_unchanged(rules, ast, read))
+                && (is_unchanged(rules, ast, read) || is_read_anew(rules, ast, read, read.node)))
     {
         return None;
     }
@@ -812,6 +852,9 @@ fn context_takes(
     if !matches!(checker.ty(present).data, TypeData::Union(_)) {
         return true;
     }
+    if let Holder::Function(Some(result)) = holder {
+        return some_function_takes(checker, at, present, result);
+    }
     // (A union that another property of the literal tells apart alone: the
     // value's own is of the member's type.)
     let Holder::Literal(part) = holder else {
@@ -829,6 +872,28 @@ fn context_takes(
     }
     let member = checker.discriminate_contextual_type_by_object_members(at, present);
     member.is_some() && !matches!(checker.ty(member).data, TypeData::Union(_))
+}
+
+/// Whether a member of the union `context` is a function type that takes the
+/// function expression `function` with the result `result`.
+fn some_function_takes(
+    checker: &mut Checker<'_>,
+    function: Node,
+    context: TypeId,
+    result: TypeId,
+) -> bool {
+    let Some(own) = recorded(checker, function) else {
+        return false;
+    };
+    super::parts(checker, context).into_iter().any(|member| {
+        let signature = checker.get_single_call_signature(member);
+        if signature.is_nil() {
+            return false;
+        }
+        let stated = checker.get_return_type_of_signature(signature);
+        checker.is_type_assignable_in_profile(result, stated)
+            && checker.is_type_assignable_in_profile(own, member)
+    })
 }
 
 /// Whether the target `target` of a pattern's element in an assignment

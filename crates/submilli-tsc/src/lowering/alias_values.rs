@@ -682,10 +682,14 @@ impl Lowerer<'_, '_> {
                 present(target.initializer(ast)).map(|value| vec![value])
             }
             SyntaxKind::BindingElement => self.initializer_element(target),
-            // (`(x) = …` is an assignment of the parenthesized target.)
+            // (`(x) = …` is an assignment of the parenthesized target, and
+            // `(x satisfies T) = …` one of the name, O-203.)
             SyntaxKind::Identifier | SyntaxKind::ParenthesizedExpression => {
                 let mut at = target;
-                while at.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
+                while matches!(
+                    at.parent(ast).kind(ast),
+                    SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
+                ) {
                     at = at.parent(ast);
                 }
                 let assignment = at.parent(ast);

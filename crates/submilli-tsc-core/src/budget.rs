@@ -690,6 +690,11 @@ pub struct Budget {
     /// bind stopped (I-027, DIA-001). Another limit of no span keeps none:
     /// what checks next need not be where its work ran out.
     late_span: OnceCell<Span>,
+    /// Whether work whose failure is none of the program's runs
+    /// ([`Budget::try_out`]).
+    trying: Cell<bool>,
+    /// The first failure of such work.
+    trial_failure: OnceCell<Fatal>,
 }
 
 impl Budget {
@@ -737,7 +742,7 @@ impl Budget {
         value: u64,
         locate: impl FnOnce() -> Span,
     ) -> Result<(), Fatal> {
-        if let Some(failure) = self.failure.get() {
+        if let Some(failure) = self.failure() {
             // The binder's work limit is located at the first place that
             // checks after it: the next node the bind enters.
             if let Fatal::Limit(limit) = failure
@@ -801,7 +806,36 @@ impl Budget {
     /// [`Self::checkpoint`] adds.
     #[must_use]
     pub fn failure(&self) -> Option<&Fatal> {
-        self.failure.get()
+        self.failure_cell().get()
+    }
+
+    /// Runs `work`, which answers a question about a program whose result is
+    /// known (a hint's), on allowances of its own: its counters start at
+    /// zero, those of the program are as they were after it, and a failure
+    /// it meets is none of the program's. `None` where it failed, where the
+    /// program has failed, and within other such work. A program has one
+    /// such failure at most: after it no other work is tried.
+    pub fn try_out<R>(&self, work: impl FnOnce() -> R) -> Option<R> {
+        if self.trying.get() || self.failure.get().is_some() || self.trial_failure.get().is_some() {
+            return None;
+        }
+        let spent = Counter::ALL.map(|counter| self.spent_cell(counter).replace(0));
+        self.trying.set(true);
+        let result = work();
+        self.trying.set(false);
+        for (counter, spent) in Counter::ALL.into_iter().zip(spent) {
+            self.spent_cell(counter).set(spent);
+        }
+        self.trial_failure.get().is_none().then_some(result)
+    }
+
+    /// Where the failure of the work that runs latches.
+    const fn failure_cell(&self) -> &OnceCell<Fatal> {
+        if self.trying.get() {
+            &self.trial_failure
+        } else {
+            &self.failure
+        }
     }
 
     /// Fails with the first failure, if any: the binder's work limit is
@@ -812,7 +846,7 @@ impl Budget {
     ///
     /// The latched failure.
     pub fn checkpoint(&self) -> Result<(), Fatal> {
-        match self.failure.get() {
+        match self.failure() {
             Some(failure) => Err(match (failure, self.late_span.get()) {
                 (Fatal::Limit(limit), Some(span)) => Fatal::Limit(limit.with_span(*span)),
                 _ => failure.clone(),
@@ -866,7 +900,7 @@ impl Budget {
 
     /// Keeps `failure` unless one is kept already, and gives the kept one.
     fn latch(&self, failure: Fatal) -> Fatal {
-        self.failure.get_or_init(|| failure).clone()
+        self.failure_cell().get_or_init(|| failure).clone()
     }
 }
 
@@ -885,6 +919,38 @@ mod tests {
 
     fn bound_limit(bound: Bound, max: u64) -> Fatal {
         LimitExceeded::new(LimitReason::Bound { bound, max }).into()
+    }
+
+    // Work that is tried out has allowances and a failure of its own.
+    #[test]
+    fn work_tried_out_leaves_the_program_s_state_as_it_was() {
+        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::TypeWork, 10));
+        assert_eq!(budget.charge(Counter::TypeWork, 8), Ok(()));
+        let tried = budget.try_out(|| {
+            assert_eq!(budget.try_out(|| 1), None);
+            (
+                budget.charge(Counter::TypeWork, 9),
+                budget.spent(Counter::TypeWork),
+            )
+        });
+        assert_eq!(tried, Some((Ok(()), 9)));
+        assert_eq!(budget.spent(Counter::TypeWork), 8);
+        let failed = budget.try_out(|| {
+            assert!(budget.charge(Counter::TypeWork, 11).is_err());
+            assert!(budget.failure().is_some());
+            assert!(budget.checkpoint().is_err());
+        });
+        assert_eq!(failed, None);
+        assert_eq!(budget.failure(), None);
+        assert_eq!(budget.checkpoint(), Ok(()));
+        assert_eq!(budget.spent(Counter::TypeWork), 8);
+        assert_eq!(budget.charge(Counter::TypeWork, 2), Ok(()));
+        assert_eq!(budget.try_out(|| 1), None);
+        // Nor is any tried once the program failed.
+        let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::TypeWork, 10));
+        assert!(budget.charge(Counter::TypeWork, 11).is_err());
+        assert_eq!(budget.try_out(|| 1), None);
+        assert!(budget.failure().is_some());
     }
 
     // A measure at the maximum passes, and one more fails.

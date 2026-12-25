@@ -216,6 +216,8 @@ fn reaches(
         path: checker.hook_path_reads(read, declared),
         ..FlowState::default()
     };
+    // (The node of a name written through an assertion is the name, O-203.)
+    let written = crate::binder::past_wrappers(ast, place);
     let steps = &mut stores.steps;
     let key = Some((place, inner));
     stores
@@ -249,7 +251,7 @@ fn reaches(
             }
             if !data.flags.intersects(FlowFlags::ASSIGNMENT) {
                 Visit::Past
-            } else if data.node == place {
+            } else if data.node == place || data.node == written {
                 Visit::Found
             } else if checker.is_matching_reference(read, data.node)
                 || checker.contains_matching_reference(read, data.node)

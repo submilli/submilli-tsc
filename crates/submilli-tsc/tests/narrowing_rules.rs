@@ -1009,7 +1009,11 @@ function run(): void {}
         ("function f(xs: (P | Q)[]): number { if (xs[0] instanceof P) { return xs[0].v; } return 0; }", None),
         ("function f(xs: (P | R)[]): number { if (xs[0] instanceof P) { return xs[0].v; } return 0; }", Some(("xs[0]", "element"))),
         ("function f(xs: (P | Q | null)[]): number { if (xs[0] instanceof P) { return xs[0].v; } return 0; }", Some(("xs[0]", "element"))),
-        ("function f(e: E): number { if (e.p instanceof P) { return e.p.v; } return 0; }", Some(("e.p", "getter"))),
+        ("function f(e: E): number { if (e.p instanceof P) { return e.p.v; } return 0; }", None),
+        ("function f(e: E): string { if (e.p instanceof Q) { return e.p.w; } return \"\"; }", Some(("e.p", "getter"))),
+        ("class M { get p(): P | R { return new R(); } } function f(e: M): number { if (e.p instanceof P) { return e.p.v; } return 0; }", Some(("e.p", "getter"))),
+        ("class M { get p(): P | null { return null; } } function f(e: M): number { if (e.p !== null) { return e.p.v; } return 0; }", Some(("e.p", "getter"))),
+        ("function f(e: E): void { if (e.p instanceof P) { e.p.v = 3; } }", Some(("e.p", "getter"))),
     ]
     .into_iter()
     .map(|(program, error)| (format!("{TYPES}{program}"), error.into_iter().collect()))
@@ -2228,12 +2232,16 @@ fn a_literal_that_holds_a_read_needs_the_type_of_its_place() {
         "new K(xs[0]);",
         "all([{ v: xs[0] }]);",
         "if (b ? xs[0] : b) {}",
+        "all(b ? [{ v: xs[0] }] : []);",
+        "const n: string = `${[xs[0]].length}`;",
+        "const h: (() => string | null) | (() => number) = () => { if (xs[0] === null) { return null; } return xs[0]; };",
     ] {
         rows.push((program(statement), vec![]));
     }
     for statement in [
-        // (A nesting the rule does not follow: an over-refusal.)
-        "all(b ? [{ v: xs[0] }] : []);",
+        "const o: { v: string }[] = b ? [{ v: xs[0] }] : [];",
+        "const n = [xs[0]].concat([]);",
+        "const h: (() => string) | (() => string | number) = () => { if (xs[0] === null) { return \"z\"; } return xs[0]; };",
         "for (const c = xs[0]; b;) {}",
         "const t = { v: xs[0] } as const;",
         "const { length } = xs[0];",
@@ -2566,6 +2574,65 @@ fn reads_c_g(programs: &[(&str, usize)]) {
     check(&rows);
 }
 
+/// The forms a getter's read is taken anew in (I-857), and those beside
+/// them that keep the row's answer.
+#[test]
+fn a_getters_value_is_taken_anew_in_each_form_that_checks_it() {
+    const TYPES: &str = r#"enum Co { A, B }
+class P { v: number = 1; o?: number; m(): number { return 1; } get w(): number { return 1; } }
+class Q extends P { u: number = 2; }
+class R { v: string = ""; }
+class G { get g(): "a" | "b" | null { return null; } }
+class V { get g(): Co { return Co.A; } }
+class Y { get g(): boolean { return true; } }
+class M { get g(): string | number | undefined { return 1; } }
+class A { get g(): number[] | string { return ""; } }
+class F { get g(): (() => number) | null { return null; } }
+class I { get g(): P { return new P(); } }
+class J { get g(): P | R { return new P(); } }
+class N { get g(): string | null { return null; } }
+class X { accessor g: string | null = null; }
+class W { get g(): { t: string | null } { return { t: null }; } }
+"#;
+    let rows: Vec<(String, Vec<(&str, &str)>)> = [
+        (r#"function f(c: G): "a" { if (c.g === "a") { return c.g as "a"; } return "a"; }"#, "c.g", 0),
+        (r#"function f(c: G): "a" { if (c.g === "a") { return <"a">c.g; } return "a"; }"#, "c.g", 0),
+        (r#"function f(c: G): "a" { if (c.g === "a") { return (c.g) as "a"; } return "a"; }"#, "c.g", 0),
+        (r"function f(c: V): Co { if (c.g === Co.A) { return c.g as Co.A; } return Co.B; }", "c.g", 0),
+        (r"function f(c: Y): boolean { if (c.g) { return c.g as true; } return false; }", "c.g", 0),
+        (r"function f(c: M): undefined { if (c.g === undefined) { return c.g as undefined; } return undefined; }", "c.g", 0),
+        (r"function f(c: M): string | number { if (c.g !== undefined) { return c.g as string | number; } return 1; }", "c.g", 0),
+        (r#"function f(c: A): number[] { if (typeof c.g !== "string") { return c.g as number[]; } return []; }"#, "c.g", 1),
+        (r"function f(c: F): number { if (c.g !== null) { return c.g(); } return 0; }", "c.g", 1),
+        (r"function f(c: I): number { if (c.g instanceof Q) { return c.g.v; } return 0; }", "c.g", 0),
+        (r"function f(c: I): number { if (c.g instanceof Q) { return (c.g).v; } return 0; }", "c.g", 0),
+        (r"function f(c: I): number { if (c.g instanceof Q) { return c.g.m(); } return 0; }", "c.g", 1),
+        (r#"function f(c: I): number { if (c.g instanceof Q) { return c.g["v"]; } return 0; }"#, "c.g", 1),
+        (r"function f(c: I): number { if (c.g instanceof Q) { return c.g.w; } return 0; }", "c.g", 0),
+        (r"function f(c: I): number { if (c.g instanceof Q) { return c.g.o ?? 1; } return 0; }", "c.g", 0),
+        (r"function f(c: I): number { if (c.g instanceof Q) { return c.g.u; } return 0; }", "c.g", 1),
+        (r"function f(c: I): number { if (c.g instanceof Q) { c.g.v += 1; return 1; } return 0; }", "c.g", 1),
+        (r"function f(c: I): number { if (c.g instanceof Q) { c.g.v++; return 1; } return 0; }", "c.g", 1),
+        (r"function f(c: I): number { if (c.g instanceof Q) { [c.g.v] = [1]; return 1; } return 0; }", "c.g", 1),
+        (r"function f(c: I): number { if (c.g instanceof Q) { return c.g!.v; } return 0; }", "c.g", 1),
+        (r"function f(c: J): number { if (c.g instanceof P) { return c.g.v; } return 0; }", "c.g", 1),
+        (r"function f(c: N): number { if (c.g !== null) { return [c.g].length; } return 0; }", "c.g", 0),
+        (r"function f(c: N): number { if (c.g !== null) { return ([c.g]).length; } return 0; }", "c.g", 0),
+        (r"function f(c: N): number { if (c.g !== null) { [c.g].length = 1; return 1; } return 0; }", "c.g", 1),
+        (r"function f(c: N): number { if (c.g !== null) { return c.g?.length; } return 0; }", "c.g", 1),
+        (r#"function f(c: X): string { if (c.g !== null) { return c.g ?? "d"; } return ""; }"#, "c.g", 0),
+        (r#"function f(c: X): string { if (c.g !== null) { return c.g; } return ""; }"#, "c.g", 1),
+        (r"function f(c: W): number { if (c.g.t !== null) { return c.g.t.length; } return 0; }", "c.g.t", 1),
+        (r#"function f(c: W): string { if (c.g.t !== null) { return c.g.t ?? "d"; } return ""; }"#, "c.g.t", 0),
+    ]
+    .into_iter()
+    .map(|(program, read, errors)| {
+        (format!("{TYPES}{program}"), vec![(read, "getter"); errors])
+    })
+    .collect();
+    check(&rows);
+}
+
 #[test]
 fn a_string_joined_to_a_read_is_one_without_the_other_reads() {
     reads_c_g(&[
@@ -2675,10 +2742,12 @@ fn a_negation_is_a_boolean_where_its_value_is_kept() {
 
 #[test]
 fn an_operator_that_the_narrowed_type_decides_needs_it() {
+    // (A getter's value is taken anew, by its type before the test: the
+    // right operand runs where it gives a value the test ruled out.)
     reads_c_g(&[
         (
             "function f(c: N): string { if (c.g !== null) { return c.g ?? \"d\"; } return \"\"; }",
-            1,
+            0,
         ),
         // (A string may be empty.)
         (
@@ -2687,15 +2756,15 @@ fn an_operator_that_the_narrowed_type_decides_needs_it() {
         ),
         (
             "function f(c: O): number { if (c.g !== null) { return (c.g || { a: 2 }).a; } return 0; }",
-            1,
+            0,
         ),
         (
             "function f(c: N): string | number | null { if (c.g === null) { return c.g && 1; } return 0; }",
-            1,
+            0,
         ),
         (
             "function f(c: N, s: string): number { if (c.g !== null) { if (c.g ?? s) { return 1; } } return 0; }",
-            1,
+            0,
         ),
         // Through a negation, and one operator in another.
         (
@@ -2708,7 +2777,7 @@ fn an_operator_that_the_narrowed_type_decides_needs_it() {
         ),
         (
             "function f(c: O, y: boolean): number { if (c.g === null) { if ((c.g && y) || y) { return 1; } } return 0; }",
-            1,
+            0,
         ),
     ]);
     check(&[(
@@ -2762,10 +2831,28 @@ fn a_read_of_never_or_a_cast_the_narrowed_type_proves_is_no_wider_ones() {
         ),
         (
             "function f(c: N): string { if (c.g !== null) { return c.g as string; } return \"\"; }",
-            1,
+            0,
         ),
         (
             "function f(c: N): unknown { if (c.g !== null) { return c.g as unknown; } return \"\"; }",
+            0,
+        ),
+        // (Of an object, no test tells what a cast gives.)
+        (
+            "function f(c: O): number { if (c.g !== null) { return (c.g as { a: number }).a; } return 0; }",
+            1,
+        ),
+        (
+            "function f(c: N): string { if (c.g !== null) { return ((c.g ?? null) ?? \"d\"); } return \"\"; }",
+            0,
+        ),
+        // What the operator then gives is held to its own use.
+        (
+            "function f(c: N): string { if (c.g !== null) { return c.g ?? 5; } return \"\"; }",
+            1,
+        ),
+        (
+            "function f(c: N): string | number { if (c.g !== null) { return c.g ?? 5; } return \"\"; }",
             0,
         ),
     ]);
@@ -2822,7 +2909,7 @@ function push(x: { xs: (number | string)[] }): void { x.xs.push(\"s\"); }
         ),
         (
             "function f(c: S): number { if (c.g instanceof P) { return c.g.v; } return 0; }",
-            1,
+            0,
         ),
         (
             "function f(c: U): string { if (isT(c.g)) { return c.g.a ?? \"\"; } return \"\"; }",

@@ -66,7 +66,6 @@
 @submilli/google-calendar	errors	lib:667: Argument of type 'EventUpdateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
 @submilli/google-calendar	errors	lib:828: Argument of type 'FreeBusyRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
 @submilli/google-docs	compiles	the engine's alone compiles	I-801
-@submilli/google-docs	errors	helpers:188: Type '{ startIndex: number; endIndex: number; segmentId: string | undefined; tabId: string | undefined; }[]' is not assignable to type 'DocRange[]'.	I-801
 @submilli/google-docs	errors	helpers:327: Argument of type 'Bullet | undefined' is not assignable to parameter of type 'Bullet'.	path-narrowing-across-calls
 @submilli/google-docs	errors	request:1128: Type 'URL' is not assignable to type '{ protocol: string; host: string; port?: number | undefined; path: string; }'.	I-801
 @submilli/google-docs	errors	request:595: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.	path-narrowing-across-calls

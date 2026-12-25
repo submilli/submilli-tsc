@@ -10,7 +10,9 @@
 //! read then starts at the declared type
 //! ([`Checker::hook_parameter_default_undone`]), as row
 //! `narrowing-across-calls` (O-127) gives a variable that another function
-//! assigns no narrowing.
+//! assigns no narrowing. A read that this other row gives the declared type
+//! keeps the default's where no assignment may store `undefined`
+//! ([`Checker::hook_declared_read`], I-881): no one narrowed it.
 //!
 //! Which assignment may store it is told by what the program writes, as
 //! the analysis of the writers is ([`super::stability`]): asking the
@@ -78,26 +80,49 @@ impl Checker<'_> {
         if self.compiler_options.submilli_scope().is_none() {
             return false;
         }
-        let defaults = &self.stability().defaults;
-        let undone = match defaults.asked.get(&symbol) {
-            Some(&known) => known,
-            None => {
-                let writes = defaults.writes.get(&symbol).cloned().unwrap_or_default();
-                let mut names = self.written_names();
-                names.follow_aliases();
-                let undone = writes
-                    .into_iter()
-                    .find(|&at| !self.writes_defined(at, symbol, &mut names));
-                self.stability().defaults.asked.insert(symbol, undone);
-                undone
-            }
-        };
+        let undone = self.undone_default(symbol);
         if let Some(at) = undone {
             self.refused_narrowings
                 .entry(node)
                 .or_insert(RefusedNarrowing::DefaultUndone { at });
         }
         undone.is_some()
+    }
+
+    /// Row `narrowing-across-calls` (O-127): the type of a read of the
+    /// variable `symbol`, declared by `declaration` at the type `declared`,
+    /// which another function assigns: `declared`, but of a parameter with a
+    /// default without the `undefined` that the default takes, where no
+    /// assignment of the program may store one (row
+    /// `closure-parameter-default`).
+    pub(crate) fn hook_declared_read(
+        &mut self,
+        declared: TypeId,
+        declaration: Node,
+        symbol: SymbolId,
+    ) -> TypeId {
+        let defaulted = self.remove_optionality_from_declared_type(declared, declaration);
+        if defaulted == declared || self.undone_default(symbol).is_some() {
+            return declared;
+        }
+        defaulted
+    }
+
+    /// The first write of the parameter with a default `symbol` that may
+    /// store `undefined`.
+    fn undone_default(&mut self, symbol: SymbolId) -> Option<Node> {
+        let defaults = &self.stability().defaults;
+        if let Some(&known) = defaults.asked.get(&symbol) {
+            return known;
+        }
+        let writes = defaults.writes.get(&symbol).cloned().unwrap_or_default();
+        let mut names = self.written_names();
+        names.follow_aliases();
+        let undone = writes
+            .into_iter()
+            .find(|&at| !self.writes_defined(at, symbol, &mut names));
+        self.stability().defaults.asked.insert(symbol, undone);
+        undone
     }
 
     /// Whether the write whose target is the identifier `at`, of the

@@ -565,7 +565,14 @@ impl<'a> Checker<'a> {
             return false;
         }
         let return_expression = node.body(self.ast);
-        let source_return = self.get_return_type_of_signature(source_sig);
+        let mut source_return = self.get_return_type_of_signature(source_sig);
+        // SUBMILLI INTERVENTION (D-1006): in the strict check's elaboration,
+        // the return type that tells what the call alone holds of the value
+        // (`fresh_return`), so that only a part held elsewhere is an error's;
+        // Go: checker/relater.go:elaborateArrowFunction.
+        if self.is_strict_check_elaborating() {
+            source_return = self.fresh_return(source_sig).unwrap_or(source_return);
+        }
         let mut target_return_types: Vec<TypeId> = Vec::with_capacity(target_signatures.len());
         for &sig in &target_signatures {
             target_return_types.push(self.get_return_type_of_signature(sig));
@@ -612,17 +619,16 @@ impl<'a> Checker<'a> {
                     args![],
                 )));
             }
-            // SUBMILLI INTERVENTION (I-030): in the strict check's
-            // elaboration of an error (I-783), the probe of a promise of
-            // the result runs only where the global scope declares
-            // `Promise` (the runtime's has none), so the strict error adds
-            // no unlocated TS2318 the pin did not give; Go:
+            // SUBMILLI INTERVENTION (I-030): in `submilli` mode the probe of
+            // a promise of the result runs only where the global scope
+            // declares `Promise` (the runtime's has none), so the error adds
+            // no unlocated TS2318 the pin's does not have (I-883); Go:
             // checker/relater.go:elaborateArrowFunction.
             if !get_function_flags(self.ast, node).intersects(FunctionFlags::ASYNC)
                 && self
                     .get_type_of_property_of_type(source_return, &Name::THEN)
                     .is_nil()
-                && (!self.is_strict_check_elaborating()
+                && (self.compiler_options.submilli_scope().is_none()
                     || self.get_global_promise_type() != self.empty_generic_type)
             {
                 let promise_type = self.create_promise_type(source_return);

@@ -2848,21 +2848,24 @@ fn is_storing_operator(ast: &crate::ast::Ast, node: Node) -> bool {
     )
 }
 
-/// `node` out of its parentheses and `!`s (`G! = …` stores into `G`, as
-/// TypeScript's `isMatchingReference` reads it).
+/// `node` out of its parentheses, `!`s and `satisfies` (`G! = …` stores into
+/// `G`, as TypeScript's `isMatchingReference` reads it, and `(G satisfies T)
+/// = …` by row `asserted-write-narrowing`, O-203).
 fn skip_outer(ast: &crate::ast::Ast, node: Node) -> Node {
     let mut node = node;
     // (Each step is one wrapper in: as deep as the source nests.)
     while matches!(
         node.kind(ast),
-        SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+        SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::NonNullExpression
+            | SyntaxKind::SatisfiesExpression
     ) {
         node = node.expression(ast);
     }
     node
 }
 
-/// `node` out of its parentheses and `!`s, and what holds it there: a
+/// `node` out of its parentheses, `!`s and `satisfies`, and what holds it there: a
 /// write's target as the flow node names it, in its place.
 fn outside_wrappers(ast: &crate::ast::Ast, node: Node) -> (Node, Node) {
     let mut child = node;
@@ -2870,7 +2873,9 @@ fn outside_wrappers(ast: &crate::ast::Ast, node: Node) -> (Node, Node) {
     // (Each step is one wrapper out: as deep as the source nests.)
     while matches!(
         parent.kind(ast),
-        SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+        SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::NonNullExpression
+            | SyntaxKind::SatisfiesExpression
     ) {
         child = parent;
         parent = parent.parent(ast);

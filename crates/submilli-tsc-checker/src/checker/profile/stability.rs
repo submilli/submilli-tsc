@@ -901,6 +901,15 @@ pub(super) fn past_assertions(ast: &Ast, node: Node) -> (Node, Node) {
     (top, parent)
 }
 
+/// SUBMILLI INTERVENTION (O-203): the target of the write that the
+/// assignment's flow node of `node` stands for: `node`, or what the
+/// assertions around it make of a name written through them, whose node is
+/// the name (`Binder::asserted_name`, row `asserted-write-narrowing`); Go:
+/// checker/flow.go:getTypeAtFlowAssignment
+pub(crate) fn written_target(ast: &Ast, node: Node) -> Node {
+    past_assertions(ast, node).0
+}
+
 /// Whether the key `node` reads as one of the default library's symbols
 /// (`Symbol.iterator`), which is the name of no method called by a name.
 fn is_well_known_symbol(ast: &Ast, node: Node) -> bool {
@@ -1965,6 +1974,18 @@ pub(crate) fn ran_own_call(ast: &Ast, calls: &[Node], ran: Node) -> bool {
 }
 
 impl Checker<'_> {
+    /// SUBMILLI INTERVENTION (O-203): what the name `node` is written as,
+    /// where it is: in `submilli` mode the target around it, through the
+    /// assertions TypeScript's assignment takes (`written_target`, row
+    /// `asserted-write-narrowing`); Go:
+    /// checker/checker.go:markNodeAssignments
+    pub(crate) fn hook_marked_target(&self, node: Node) -> Node {
+        if self.compiler_options.submilli_scope().is_none() {
+            return node;
+        }
+        written_target(self.ast, node)
+    }
+
     /// Rows `narrowing-across-calls` (O-127) and `captured-reassignment`
     /// (O-36): in `submilli` mode, why the read `node` of the variable
     /// `symbol` (the merged symbol of its export, if any) holds no

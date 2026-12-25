@@ -342,30 +342,24 @@ fn a_site_an_elaboration_meets_first_is_checked() {
 }
 
 #[test]
-fn the_pins_own_elaboration_of_an_arrow_keeps_its_errors() {
-    // The pin's error of an arrow's result probes `Promise` for its
-    // `async` hint, and in `submilli` mode the runtime's global scope has
-    // none: the pin's unlocated TS2318 stays beside its TS2322 (D-852's
-    // inclusion invariant; I-030, DIA-005); only the strict check's own
-    // elaboration skips the probe.
-    let source = "export const f: (a: number) => number = (x) => \"s\";\n";
-    let codes = |pin: bool| -> Vec<String> {
-        checked(source, pin)
-            .iter()
-            .map(|diagnostic| diagnostic.code.to_string())
-            .collect()
-    };
-    assert_eq!(codes(false), codes(true));
-    assert!(
-        codes(false).contains(&"TS2318".to_string()),
-        "{:?}",
-        codes(false)
-    );
-    assert!(
-        codes(false).contains(&"TS2322".to_string()),
-        "{:?}",
-        codes(false)
-    );
+fn an_arrows_error_names_no_missing_promise() {
+    // The pin's error of an arrow's result probes `Promise` for its `async`
+    // hint, and the runtime's global scope has none: `submilli` mode makes no
+    // probe and has TypeScript's error alone (I-883); `pin` mode over the same
+    // global scope keeps its unlocated TS2318.
+    for source in [
+        "export const f: (a: number) => number = (x) => \"s\";\n",
+        "export const q: () => number = () => null;\n",
+    ] {
+        let codes = |pin: bool| -> Vec<String> {
+            checked(source, pin)
+                .iter()
+                .map(|diagnostic| diagnostic.code.to_string())
+                .collect()
+        };
+        assert_eq!(codes(false), ["TS2322"], "{source}");
+        assert_eq!(codes(true), ["TS2318", "TS2322"], "{source}");
+    }
 }
 
 #[test]

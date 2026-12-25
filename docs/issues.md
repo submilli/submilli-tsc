@@ -15683,6 +15683,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-842 — O-132's walk does not end at a static field's initializer
 
+- Still open: `implicit-calls` is not decided (D-1011).
 - Program (PRF-025 review round 4, 2026-12-21): `let g: string | number
   = "a"; function f(n: number): number { if (n === 0) { g = 5; return 0;
   } if (typeof g === "string") { class K { static x = f(0); } return
@@ -15700,7 +15701,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `implicit-calls` is approved, O-132 can end there by listing the
   initializer's calls as the range's.
 - Not built by PRF-030: `implicit-calls` is still `Proposed`.
-- Owner: PRF-031 (D-1002; was PRF-030, D-968), once the operator decides
+- Owner: PRF-010 (D-1011; was PRF-031, D-1002), once the operator decides
   `implicit-calls`.
 
 ## I-843 — No note names the cause of a read the flow rows of PRF-026 widen
@@ -15971,6 +15972,17 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-857 — STC0079 rejects uses that take the read's type before the test
 
+- Closed by PRF-031 (D-1010) but for what stays rejected on purpose: a method's
+  or an accessor's inferred result past a test (`get h() { if (this.g !== null)
+  { return this.g; } … }` of no written result, whose type every other use
+  reads), and a read the test left `never`. Repair: write the result's type.
+- Also left (PRF-031's behavior review, 2026-12-25; at its base too), each a
+  use of a getter's read tested not to be `null`, or of a field `d.s: A | B`
+  past an `instanceof A`: `c["g"] ?? "d"`, an access by a literal key;
+  `(c.g ?? 1) as string`, a cast of the operator's value; `d["s"].k`,
+  `d.s["k"]`, `const { k } = d.s`, `const s: A | B = d.s; s.k` and
+  `(d.s ?? new B()).k`, the same shared field by another form. Repair: read
+  the getter once into a `const` before the test. Owner: PRF-010.
 - Closed in part by PRF-030 (D-1000): each program above is accepted but those
   the back end would run otherwise than JavaScript: `c.g ?? "d"` of a getter
   tested not to be `null` (the lowering drops the right operand by the
@@ -15996,7 +16008,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the round 2 review's criterion).
 - Fix: follow the reads after the store, the literal's discriminants and
   the target's type.
-- Owner: PRF-031.
+- Owner: PRF-010 (D-1011), for what is left.
 
 ## I-858 — Past a budget of flow queries a path a predicate names is rejected
 
@@ -16072,6 +16084,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-862 — A read a finished loop widens through another variable has no note of row `loop-incomplete-narrowing`
 
+- Closed by PRF-031 (D-1008 (3)): a second check of the program's files with the
+  pin's loops, where an error is in the function of such a read. All eight
+  programs have the note.
 - Closed in part by PRF-030 (D-1001): five of the eight programs of the first
   ways have the note, by the type the pin keeps of each loop. What is left is a
   type the pin takes from the order in which its check asks other reads: one
@@ -16095,7 +16110,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 ## I-863 — A write of a namespace's export by its bare name through an assertion does not end its qualified path
 
 - Closed by PRF-030 (D-1001): a write node of the name through its wrappers.
-  A local so written is row `asserted-write-narrowing` (`Proposed`).
+  A local so written is row `asserted-write-narrowing` (O-203, PRF-031).
 - Program (PRF-029, 2026-12-23): `namespace N { export let g: string | null =
   "a"; export function f(): string { if (N.g !== null) { (g as string |
   null) = null; return N.g; } return ""; } }`.
@@ -16385,6 +16400,57 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-878 — A literal nested in a literal that a function returns is not taken as fresh
 
+- Closed by PRF-031 (D-1006): both forms and their nestings are accepted. Left,
+  over-refusals with the rows' repair: a member of a call's result (`mk().o`),
+  a `const` that holds the result before it is returned (`const r = bs.map(…);
+  return r;`), a function of a written return type, a method called on a
+  receiver that its type alone tells (`(a: A) => a.m()`), an element read of a
+  made array (`ks.map(…)[0]`), a call through a second name of the function
+  (`const mk1 = mk; mk1()`), and more than 4,096 values: beside a table of
+  that many functions (of some 700, each an arrow and what it returns, held
+  by a `const` and named at the site), the arrow written at the site is
+  refused too (`{ t: table, h: () => ({ v: "a" }) }`). A table of data counts
+  as one.
+- Also left, accepted before PRF-031: a function beside a value whose type
+  holds more than 4,096 distinct types, or a conditional type that is not
+  resolved where it is declared (`interface L<T> { t: T extends string ? 1 : 2
+  }`); and a function given through a call that is not
+  followed to its argument, one whose function does more than return a
+  parameter: `id(id(() => ({ v: "a" })))`, a `const` of it (`const u = t;
+  return u;`), a parameter with a default beside it, a call whose type is
+  another argument's (`first(mk, () => ({ v: "b" }))`), or a library's or a
+  package's function. Of those the base accepted the unsound ones too
+  (`function as<T>(t: T): T { return last as T; }`).
+- Also left, accepted before PRF-031, each a function whose literal the place
+  widens: in a spread of a `const`'s literal (`const o = { mk: () => ({ v: "q"
+  }) }; { b: { ...o } }`), in a literal written `as const` (`const o = { mk } as
+  const; { b: o.mk }`), one that a `const` holds by a conditional (`const m =
+  flag ? mk : null; { b: m }`), and a member given to a call (`id(o.i.mk)`).
+- Also left, accepted before PRF-031: a function's name beside a value that is
+  not followed and whose type names that function, though the place's type asks
+  nothing of it: `{ a: mk, b: g }` at `{ a: () => { v: string | null }; b:
+  object }` with `g: typeof mk`, and a call of a generic function that is given
+  it (`{ a: mk, b: box(mk) }`). `{ a: mk, b: { t: mk } }` is accepted, and so
+  is an arrow written at `a`.
+- Also left, accepted before PRF-031: at a site where a function that makes a
+  value is one of two values (`c: [mk, () => ({ v: "b" })]`, `flag ? mk : g`),
+  any other place of the site with an unknown function beside another value (`b:
+  [p, q]`, a generic function beside another whose literal holds its argument);
+  and the spread, after a member that holds a function, of a value that may
+  hold one (`{ a: mk, ...p }` with `p: { h: () => number }`, or of a type
+  parameter's), which may give that member another value (the base accepted that
+  program too: `f({ a: other })`).
+- Also left, accepted before PRF-031 with the unsound programs they cannot be
+  told from by what the program writes (after `const use = (h: () => { v:
+  string | null }) => { h().v = null; }`): a function that an assigned `let`
+  holds (`let mk = () => ({ v: "a" }); mk = () => ({ v: "b" }); use(mk);`),
+  that an array holds (`for (const h of [() => ({ v: "a" })]) use(h);`, `const
+  l = [mk]; use(l[0]);`), a parameter's default (`(mk = () => ({ v: "a" })) =>
+  use(mk)`), and a member of a `const`'s literal (`use(api.make)`) where the
+  program writes any member of that name (`z.make = 2` of another class), or
+  writes members by names it does not tell: a key of a record of functions
+  (`r[k] = () => 1`), `Object.assign`. The repair is the return type written
+  where the function is (`make: (): V => ({ v: "a" })`).
 - Programs (PRF-030, 2026-12-24; at the base too): `function run(h: () => { o:
   { v: string | null } }): void { h(); } run(() => ({ o: { v: "a" } }));`,
   the same with `return`, through `const h: () => { o: { v: string | null } }
@@ -16402,10 +16468,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: ask the written literals, down their own members, whether each part
   the relation compares is a literal of the function's (as
   `is_written_literal` does of an argument).
-- Owner: PRF-031, first: models write this form often.
+- Owner: PRF-010 (D-1011), for what is left; the rest was PRF-031's.
 
 ## I-879 — A key named by a flow walk within a loop's unfinished analysis names no one property
 
+- Closed by PRF-031 (D-1008 (1)).
 - Program (PRF-030, 2026-12-24, I-866's remainder): `function f(o: B, p: B):
   string { let kk: "v" | "w" = "w"; if (o.v === null) return ""; for (let i =
   0; i < 2; i++) { const k = kk; p[k] = null; } return o.v; }`: `kk` is `"w"`
@@ -16417,6 +16484,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-880 — An error where a closure's inferred result carries a default's `undefined` has no note
 
+- Closed by PRF-031 (D-1008 (4)).
 - Program (PRF-030's behavior review, 2026-12-24): `function f(p: number |
   undefined = 1): number { const g = () => p; p = undefined; return g(); }`.
 - TypeScript: accepts it, and JavaScript returns `undefined` at `number`. Ours:
@@ -16430,6 +16498,18 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-881 — Row `closure-parameter-default` rejects some values that are never `undefined`
 
+- Closed by PRF-031 (D-1009): each program is accepted but `Box2.of(1).get()`.
+  Left, over-refusals
+  with their repair in the note, as TypeScript itself would type the read by
+  the read: a value no annotation states (a `typeof`'s type, a member with no
+  annotation whose value is no primitive literal, a value typed by the
+  parameter that a later write may change, a `this` that its method
+  declares), a member of an index signature, whose value may be missing, a
+  generic call of a function with no written result (`Box2.of(1).get()`), one
+  whose arguments do
+  not tell each type parameter of its result or one of whose callbacks writes
+  its parameter's type, and an `||` or `&&` whose left operand's type is
+  computed.
 - Programs (PRF-030's reviews, 2026-12-24), each write in `function f(…, p:
   number | undefined = 0): number { const g = (): number => p; <write>;
   return g(); }`: `p = b.v` or `p = b.m()` where a base class or interface
@@ -16449,10 +16529,14 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: follow heritage clauses with their type arguments, a union's members
   and a nested literal; or decide the row after the check, from the recorded
   type of each assigned value, as the layer's rules do.
-- Owner: PRF-031.
+- Owner: PRF-010 (D-1011), for what is left.
 
 ## I-882 — A read after an `instanceof` nested in an `in` test is an error
 
+- Closed by PRF-031 (D-1008 (2)). Left as an error: a join whose type is
+  neither the declared one nor one that each way passed: a property path
+  (`o.c`), a test at the start of a closure, and a `let` in a loop that
+  assigns it; the repair is a `const` of the declared type before the tests.
 - Program (PRF-030's behavior review, 2026-12-24; at its base too): `class C {
   n = 0; } class D extends C { z = 4; } function f(c: C): number { if ("z" in
   c) { if (c instanceof D) { console.log(c.z); } } return c.n; }`.
@@ -16467,6 +16551,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-883 — An arrow that returns `null` at a function type names a missing `Promise`
 
+- Closed by PRF-031 (D-1008 (5)).
 - Program (PRF-030's rust review, 2026-12-24; at its base too): `const q: ()
   => number = () => null;`.
 - TypeScript: TS2322 alone. Ours: also TS2318 "Cannot find global type
@@ -16530,3 +16615,198 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: for the operator, whether the rows follow upstream (keep TypeScript's
   narrowing, with a check at the run).
 - Owner: INT-157, which brings it to the operator.
+
+## I-887 — A function's type that flows through another function's is taken for the function
+
+- Closed by PRF-031 (D-1006): each program is rejected by the row. A function
+  the relation meets is followed only where the site's value surely holds it.
+- Programs (PRF-031's guard audit, 2026-12-24; at its base too), each after
+  `type V = { v: string | null }; const kept = { v: "a" }; const other = () =>
+  kept; const mk = () => ({ v: "a" }); function run(h: () => V): void { h().v
+  = null; }`, where `run` is given `other`, whose value `kept` it writes a
+  `null` in:
+  - a function's inferred result: `const get = () => mk; let h = get(); h =
+    other; run(h);`, `function hs() { return [() => ({ v: "a" })]; } const l =
+    hs(); l[0] = other;` then `run` of `l[0]`, `const hs = ks.map(() => mk);
+    hs.push(other);` then `run` of `hs[1]`;
+  - an inferred type argument: `function box<T>(t: T) { return { t }; } const b
+    = box(mk); b.t = other; run(b.t);`, a `new Box(mk)` the same way, `new
+    Map([["a", mk]])` with `m.set("b", other)`, `function first<T>(a: T, b: T):
+    T { return a; } run(first(other, mk));`.
+- TypeScript: accepts them (it relates no member back). Ours: accepted, where
+  rows `writable-member-invariance` and `array-invariance` (O-20, O-21) reject
+  `const h: () => V = other`.
+- Cause: a literal that a function returns is held by its call alone (D-933,
+  D-1002, D-1006), and the function is told by its type's declaration;
+  `Places` (`checker/profile/fresh_values.rs`) finds the places that may hold
+  another one from the names the program writes, not through an inferred
+  result or type argument.
+- Owner: PRF-031.
+
+## I-888 — A literal that a union's reduction drops is not related to its site's type
+
+- Programs (PRF-031's differential fuzz, 2026-12-24; at its base too), after
+  `type V = { v: string | null }; const kept = { v: "k" };`: `const x: { o: V
+  }[] = [{ o: { v: "a" } }, { o: kept }];`, and `const x: { o: V } = b ? { o:
+  { v: "a" } } : { o: kept };`. A later `x.o.v = null` writes `kept`, a `{ v:
+  string }`. So does the spread of an array literal, `[...[{ o: { v: "a" } }], {
+  o: kept }]`.
+- TypeScript: accepts them. Ours: accepted, where row
+  `writable-member-invariance` (O-21) rejects the same literals in the other
+  order (TS2322 at `o`), and `[{ v: "a" }, kept]`.
+- Cause: the literals' types are the same but for freshness, so the union
+  keeps the first, whose members are literals made at the site; the second's
+  absorption is checked against the union (D-924), which it is of, not against
+  the type of the site.
+- Fix: relate the dropped member to the site's own target where the site's
+  value holds the literal; `fresh_type` (`checker/profile/fresh_values.rs`)
+  already builds the type of each way out apart.
+- Owner: PRF-010.
+
+## I-889 — A generic rest call whose arguments are a missing read and an optional value publishes nothing
+
+- Program (PRF-031's differential fuzz, 2026-12-24; at its base too): `type M =
+  number | undefined; function arr<T>(...x: T[]): T[] { return x; } function
+  f(n: number[], u: M): void { arr(n[0], u); }`.
+- TypeScript: accepts it, and JavaScript runs it. Ours: `internal compiler
+  failure during Infer: lowering: the typed AST is invalid: a generic call's
+  rest argument is no array of its callee's declared elements`. `arr(n, u)` of
+  an `n: number`, and `arr(n[0], n[1])`, are lowered.
+- Cause: to find; the packed array's element type and the type argument
+  differ where one element is a read that may miss and another has an
+  `undefined` of its own.
+- Fix: pack the rest at the type argument the call infers.
+- Owner: INT-157.
+
+## I-890 — An `||` of two generic calls, the second of which has an error, publishes nothing
+
+- Program (PRF-031's differential fuzz, 2026-12-24; at its base too): `function
+  id<T>(x: T): T { return x; } const p = id(-1) || [1].reduce((a, b) => b);`.
+- TypeScript: accepts it. Ours: TS2554 at `reduce`, whose overload with no
+  initial value the prelude lacks, and beside it `internal compiler failure
+  during Infer: lowering: the record of the expression at 57..81 is of another
+  check than its operand's at 69..80`. With `n` for `id(-1)`, or the call
+  alone, TS2554 is the one error.
+- Cause: to find; the call that fails is checked again with the left operand's
+  type as its context, and the records of its callback are of two checks.
+- Fix: the record of a failed call's arguments is that of its last check.
+- Owner: INT-157.
+
+## I-891 — An enum's value `??` a read that may miss, as an operand of `||`, gives a tree the back end does not load
+
+- Program (PRF-031's causes fuzz, seed 3131, 2026-12-24; at its base too):
+  `enum E { A = 1, B } function f(a: E, xs: string[]): string { return
+  String((a ?? xs[1]) || true); } function main(): void {
+  console.log(f(E.A, [])); }`, and the same with the `??` held in a `const` of
+  the type `E | string | undefined` first.
+- JavaScript: `1`. Ours: the module does not load, "type mismatch: expected
+  (ref $type), found (ref $type)". With `a: number`, `a: E | undefined`, `a: {
+  n: number }`, or no `||` around it, it runs.
+- Cause: to find, in our tree (the type of a `??` whose left operand is never
+  nullish) or in the back end's code of it; if it is the back end's, an
+  upstream note and its Linear issue.
+- Owner: INT-157.
+
+## I-892 — An error of rows O-20 and O-21 at a function's result names no cause and no repair
+
+- Program (PRF-031's behavior review, 2026-12-24; the rows' errors at the
+  base too): `type V = { v: string | null }; function use(h: () => V): void {
+  h().v = null; } function run(mk = () => ({ v: "a" })): void { use(mk); }`.
+- Ours: TS2345 with the pin's chain of types (`Type 'string | null' is not
+  assignable to type 'string'`, the related types swapped), which does not say
+  that the function may be another one whose result is held elsewhere, nor
+  what to write (`(): V => ({ v: "a" })`, or `const mk: () => V`).
+- Fix: a note that names the row and the part held elsewhere, with a rewrite
+  that writes the wider type where the value is made.
+- Owner: DIA-004 (a rewrite for each profile rule).
+
+## I-893 — A literal's member that a computed key of the same literal may write again is taken as made there
+
+- Program (PRF-031's behavior review, 2026-12-24; at its base too): `type V =
+  { v: string | null }; const inner = { v: "k" }; const k: string = "o"; const
+  h: { o: V } = { o: { v: "a" }, [k]: inner }; h.o.v = null;`, after which
+  `inner.v` is `null`, typed `string`.
+- TypeScript: accepts it. Ours: accepted, where row
+  `writable-member-invariance` (O-21) rejects `{ o: inner }`. The literal a
+  call makes is not so taken (`fresh_object`, D-1006).
+- Cause: the pin's own fresh literal marks `o` by its declaration
+  (`Checker::is_held_here`), whatever a later computed key writes.
+- Fix: a member written before a computed key of the same literal is held
+  here only where the key's value is made there too.
+- Owner: PRF-010.
+
+## I-894 — The loop named for a read past many statements is looked for from the first one
+
+- Program (PRF-031's rust review, 2026-12-24): a function of one loop that
+  widens `w` by the order of the check, `n` assignments of another variable
+  and `n` statements `i; w;`, then an error at `const q: number = w`: 0.68 s at
+  the base, 1.58 s here at 8,000. It ends.
+- Cause: `loop_before` (`checker/profile/walk_ends.rs`) reads the statements
+  of the block for each read that the trial check finds widened, over the
+  flow walk's own cost of the reads, which is the base's.
+- Fix: the loops of a block listed once, by position.
+- Owner: HRD-002 (D-204, D-842).
+
+## I-895 — A chain of `??` whose operands are each of a type of their own is typed once a link
+
+- Program (PRF-031's performance review, 2026-12-24; at its base too): `c.g ??
+  a0 ?? a1 ?? … ?? an` with `ai: Ii | undefined` of `n` interfaces: 2.07 s at
+  the base and 1.04 s here at 400. It ends.
+- Cause: the lowering asks each link's type as a slot
+  (`generic_conversions::slot_type`), a union of every operand before it.
+- Fix: a slot's type kept by the link.
+- Owner: HRD-002 (D-204, D-842).
+
+## I-896 — A function that declares its `this` keeps a literal written at the site by its member
+
+- Program (PRF-031, 2026-12-25; at its base too): `type V = { v: string | null
+  }; let kept: { v: string } = { v: "k" }; function keep(this: { v: string }):
+  void { kept = this; } const x: V & { keep(): void } = { v: "a", keep };
+  x.keep(); x.v = null;`, after which `kept.v` is `null`, typed `string`.
+- TypeScript: accepts it. Ours: row `writable-member-invariance` (O-21) does
+  not reject it, as the literal is the pin's fresh one; the same literal that a
+  call makes is rejected (`may_hold_itself`, D-1006). Neither runs yet: the
+  lowering refuses a `this` parameter (STC0025).
+- A method read as a value (`{ v: "a", keep: h.keep }`) is the same function
+  where the member's type is the method's own, which a literal that a call
+  makes is rejected for (`may_read_this`); one held at a function type before
+  (`const f: () => void = h.keep;`) is not told. The lowering refuses a method
+  read as a value (STC0025), so neither runs yet.
+- Fix: a literal with a member whose function declares its `this` is held by
+  that function; to be done with, or before, the `this` parameter's lowering.
+- Owner: PRF-010, beside I-893.
+
+## I-897 — Calls of the members of a large literal cost with its members at each call
+
+- Program (PRF-031, 2026-12-25; at its base too): `const api = { m0: (): V =>
+  ({ v: "a" }), … };` of `n` members and `n` calls `export const xi: V =
+  api.mi();`: 77 s at the base at 4,000 and 1.3 s at 1,000. It ends.
+- Cause: to measure; the check of the program is not the cost of a call's own
+  member, so the likely one is the literal's type at each read of `api`.
+- Owner: HRD-002 (D-204, D-842).
+
+## I-898 — `fresh_values.rs` holds two concerns
+
+- PRF-031's third rust review: `checker/profile/fresh_values.rs` (some 2,600
+  lines) walks a site's written values for the functions they surely are
+  (`sure_functions`, `walk_sure`, `Places`), and builds the type of a value
+  again with what is made there marked (`fresh_type`, `fresh_result`,
+  `library_array`). Each asks the other at a few entries.
+- Fix: a module for each, with no change of behavior.
+- Owner: PRF-010, which works in both next.
+
+## I-899 — A large value beside a function of its own at each site is related at each
+
+- Program (PRF-031's performance fix check, 2026-12-25): `reg({ ctx: a, f: ()
+  => ({ s: "x1" }) });` at `n` sites, `a: A` of `M` members, each an
+  interface, and the target `B` of `M` others of the same shape: base / here
+  0.08 / 0.60 s at 1,000 by 1,000, 0.18 / 2.39 s at 2,000 by 2,000. It ends.
+- Cause: the key of a relation in the strict check holds the number of the
+  site's set of functions (`Checker::oriented_key`), so that each pair of the
+  context is related again for each set.
+- Also: a chain of 30 generic functions, each returning a literal of the one
+  before, called twice beside a function at each of 1,000 sites: base / here
+  0.03 / 1.04 s, 35 / 381 MB, linear in the sites (each builds the results
+  again).
+- Fix: the plain key where the source holds none of the set's functions.
+- Owner: HRD-002 (D-204, D-842).

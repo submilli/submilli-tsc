@@ -304,6 +304,252 @@ fn a_joined_array_is_related_where_the_join_absorbs_it() {
 }
 
 #[test]
+fn a_join_of_one_value_s_narrowed_types_holds_no_value_at_another() {
+    // I-882: `c` is a `C` at every branch, whatever the tests left of it.
+    let types = "class C { n = 0; }\nclass D extends C { z = 4; }\ninterface V { n: number; z: unknown }\ninterface N { n: number; z: number }\n";
+    let program = |code: &str| format!("{types}{code}\n");
+    for code in [
+        "export function f(c: C): number { if (\"z\" in c) { if (c instanceof D) { console.log(c.z); } } return c.n; }",
+        "export function f(c: C): number { if (\"z\" in c) { if (c instanceof D) { console.log(c.z); } return c.n; } return 0; }",
+        "export function f(c: C | null): number { if (c !== null && \"z\" in c) { if (c instanceof D) { console.log(c.z); } return c.n; } return 0; }",
+        "export function f(q: C | null, r: C): number { let c = q; c = r; if (\"z\" in c) { if (c instanceof D) { console.log(c.z); } return c.n; } return 0; }",
+        "export function f(cs: C[]): number { let n = 0; for (const c of cs) { if (\"z\" in c) { while (n < 1) { if (c instanceof D) { n += c.z; } n += c.n; } } } return n; }",
+        // (The branch of the test within has a loop that reads the value, and
+        // joins of its own.)
+        "export function f(c: C): number { if (\"z\" in c) { if (c instanceof D) { while (c.z < 1) { console.log(c.z); } if (c.z > 2) { console.log(1); } } return c.n; } return 0; }",
+        // (Assigned before the tests, and in a loop entered at the type.)
+        "export function f(q: C, r: C, k: number): number { let c = q; if (k > 1) { c = r; } if (\"z\" in c) { while (k < 1) { if (c instanceof D) { console.log(c.z); break; } } return c.n; } return 0; }",
+        "class E extends D { e = 1; }\nexport function f(c: C): number { if (\"z\" in c) { if (c instanceof D) { if (c instanceof E) { console.log(c.e); } } return c.n; } return 0; }",
+        "export function f(b: { readonly c: C }): number { if (\"z\" in b.c) { if (b.c instanceof D) { return b.c.z; } return b.c.n; } return 0; }",
+    ] {
+        accepted(&program(code));
+    }
+    // A member of a declared union is a type a value came at, by an
+    // assignment or before the test, and a variable of no written type has
+    // no other one.
+    for (code, span) in [
+        (
+            "export function f(b: boolean, d: N, v: V): V { let x: N | V = v; if (b) { x = d; } else if (\"q\" in x) { console.log(1); } return x; }",
+            "return",
+        ),
+        (
+            "export function f(x: N | V): V { if (\"q\" in x) { console.log(1); } return x; }",
+            "return",
+        ),
+        (
+            "export function f(b: boolean, d: N, v: V): void { let x; if (b) { x = d; } else { x = v; } x.z = \"s\"; }",
+            "x",
+        ),
+        // A view that a test left of one of its members.
+        (
+            "interface T { t: unknown }\nfunction isT(x: unknown): x is T { return true; }\ninterface P { v: string; a: number }\ninterface Q { v: string | null }\nexport function f(x: P | Q): void { if (\"a\" in x) { if (!isT(x)) { return; } } const y: Q = x; y.v = null; }",
+            "x",
+        ),
+        // A view that a test on one way left, of a value that a test on the
+        // other left at another one: the declared type is one type.
+        (
+            "function isT(m: { id: number }): m is { id: number; v: string } { return m.id === 1; }\nfunction isU(m: { id: number }): m is { id: number; v: string | null } { return m.id === 2; }\nexport function f(m: { id: number }): { id: number; v: string | null } | null { if (isT(m) || isU(m)) { return m; } return null; }",
+            "m",
+        ),
+        (
+            "class P extends C { v: string = \"k\"; }\nfunction isQ(x: C): x is C & { v: string | null } { return true; }\nexport function f(x: C): void { if (x instanceof P) { x.n; } else if (!isQ(x)) { return; } const y: { v: string | null } = x; y.v = null; }",
+            "x",
+        ),
+        (
+            "class P extends C { v: string = \"k\"; }\nfunction isQ(x: C): x is C & { v: string | null } { return true; }\nexport function f(x: C | null): void { if (x instanceof P) { x.n; } else if (x === null || !isQ(x)) { return; } const y: { v: string | null } = x; y.v = null; }",
+            "x",
+        ),
+        (
+            "function isT(m: object): m is { v: string } { return true; }\nfunction isU(m: object): m is { v: string | null } { return true; }\nexport function f(m: object): { v: string | null } | null { if (isT(m) || isU(m)) { return m; } return null; }",
+            "m",
+        ),
+        // The same test at two places, of a value held at the view kept at
+        // one of them only.
+        (
+            "export function f(c: C, b: boolean): { z: unknown } | null { if (b) { if (!(\"z\" in c)) { return null; } if (c instanceof D) { console.log(1); } } else if (!(c instanceof D)) { return null; } return c; }",
+            "c",
+        ),
+        // A test that leaves a member the type had, of a value held at
+        // another.
+        (
+            "interface K { id: number; v: string | null }\ninterface M { id: number; v: string }\ninterface W { id: number; w: number }\nfunction isK(x: { id: number }): x is K { return x.id === 2; }\nfunction isM(x: { id: number }): x is M { return x.id < 3; }\nfunction isW(x: { id: number }): x is W { return x.id === 1; }\nexport function f(x: { id: number }): K | null { if (x.id === 5) { if (!isK(x)) { return null; } } else { if (isK(x)) { if (!isM(x)) { return null; } } else if (!isW(x)) { return null; } if (!isM(x)) { return null; } } return x; }",
+            "x",
+        ),
+        // An assignment on a way, after the test, or to the start of a loop.
+        (
+            "export function f(q: C, r: C, b: boolean): number { let c = q; if (\"z\" in c) { if (b) { c = r; if (!(c instanceof D)) { return 1; } } return c.n; } return 0; }",
+            "c",
+        ),
+        (
+            "export function f(q: C, r: C): number { let c = q; let i = 0; if (!(\"z\" in c)) { return 0; } while (i < 3) { i++; c = r; if (!(c instanceof D)) { return 1; } } return c.n; }",
+            "c",
+        ),
+    ] {
+        rejected(&program(code), "TS2322", span, WRITABLE_MEMBER_INVARIANCE);
+    }
+    // More members, and more types, than are of use to a proof.
+    let mut names = String::from("type L = \"l\"");
+    let mut guard = String::from("type G = { id: number; v: string }");
+    for at in 0..70 {
+        let _ = write!(names, " | \"l{at}\"");
+        let _ = write!(guard, " | {{ g{at}: number }}");
+    }
+    for (declared, left) in [
+        ("{ id: number } | L", "{ id: number; v: string }"),
+        ("{ id: number }", "G"),
+    ] {
+        let ours = ours(&program(&format!(
+            "{names};\n{guard};\nfunction isT(m: unknown): m is {left} {{ return true; }}\nfunction isU(m: unknown): m is {{ id: number; v: string | null }} {{ return m === 2; }}\nexport function f(m: {declared}): {{ id: number; v: string | null }} | null {{ if (isU(m)) {{ if (isT(m)) {{ console.log(1); }} }} else if (!isT(m)) {{ return null; }} if (typeof m === \"string\" || !(\"v\" in m)) {{ return null; }} return m; }}"
+        )));
+        assert!(
+            ours.iter()
+                .any(|diagnostic| diagnostic.rule == Some(WRITABLE_MEMBER_INVARIANCE)),
+            "{declared}: {ours:#?}"
+        );
+    }
+}
+
+/// A value not known beside another is of weight only where a function written
+/// at that place makes a value, which its type may stand for.
+#[test]
+fn an_unknown_function_beside_another_value_hides_what_it_may_be() {
+    let program = |code: &str| {
+        made(&format!(
+            "type N = (n: number) => number;\ntype G = () => {{ v: string }};\nclass C {{ n = 1; go(): number {{ return this.n; }} }}\nconst mk = () => ({{ v: \"a\" }});\n{code}"
+        ))
+    };
+    for code in [
+        "function f(p: N, q: N): { a: () => V; b: N } { return { a: () => ({ v: \"a\" }), b: flag ? p : q }; }",
+        "function f(p: N, q: N): { a: () => V; b: N[] } { return { a: mk, b: [p, q] }; }",
+        "function f(p: C, q: C): { a: () => V; b: C[] } { return { a: mk, b: [p, q] }; }",
+        "function f(p: { h: N }): { a: () => V; h: N } { return { ...p, a: mk }; }",
+        // (The function written there gives a primitive.)
+        "function f(p?: N): { a: () => V; b: N } { return { a: mk, b: p ?? ((n) => n) }; }",
+        "function pair<T>(t: T, u: T) { return [t, u]; }\nconst x: { a: () => V; b: (t: number, u: number) => number[] } = { a: mk, b: pair };",
+        "function f<T extends object>(t: T): { a: () => V; b: { id: number } } { return { a: mk, b: { id: 1, ...t } }; }",
+    ] {
+        accepted(&program(code));
+    }
+    for (code, span) in [
+        (
+            "function f(g: G): (() => V)[] { return [mk, g]; }",
+            "return",
+        ),
+        (
+            "function f(o: { h: G }): { h: () => V }[] { return [{ h: mk }, o]; }",
+            "return",
+        ),
+        (
+            "function f(p: { h: G }): { a: () => V } { const x: { a: () => V } = { a: mk, ...p }; return x; }",
+            "a",
+        ),
+        (
+            "type F = typeof mk;\nfunction pair<T>(t: T, u: T) { return [t, u]; }\nconst x: { a: () => V; b: (t: F, u: F) => object[] } = { a: mk, b: pair };",
+            "a",
+        ),
+    ] {
+        rejected(&program(code), "TS2322", span, WRITABLE_MEMBER_INVARIANCE);
+    }
+    // Each of the two is refused, one a literal's.
+    for code in [
+        "function f(g: G): (() => () => V)[] { return [() => mk, () => g]; }",
+        "function f(o: { h: G }): { h: () => V }[] { return [{ h: () => ({ v: \"a\" }) }, { ...o }]; }",
+    ] {
+        let ours = ours(&program(code));
+        assert_eq!(ours.len(), 2, "{code}: {ours:#?}");
+        assert!(
+            ours.iter()
+                .all(|diagnostic| diagnostic.rule == Some(WRITABLE_MEMBER_INVARIANCE)),
+            "{code}: {ours:#?}"
+        );
+    }
+}
+
+/// A name, a member or a returned argument whose type names another function
+/// than its value is of that type alone.
+#[test]
+fn a_value_seen_at_another_function_s_type_is_not_that_function() {
+    let program = |code: &str| {
+        made(&format!(
+            "const held: O = {{ o: {{ v: \"k\" }} }};\nconst strict: {{ o: {{ v: string }} }} = {{ o: {{ v: \"k\" }} }};\nconst mk = () => ({{ o: {{ v: \"a\" }} }});\ntype F = typeof mk;\nfunction isF(f: unknown): f is F {{ return typeof f === \"function\"; }}\nfunction asF(f: unknown): asserts f is F {{ if (!isF(f)) {{ throw new Error(\"f\"); }} }}\nfunction isH(f: unknown): f is {{ h: F }} {{ return f !== null; }}\nfunction id<T>(t: T): T {{ return t; }}\nfunction first<T>(t: T, u: T): T {{ return t; }}\nfunction either<T>(t: T, u: T, w: T): T {{ return flag ? t : u; }}\nclass U {{ first<T>(t: T, u: T): T {{ return t; }} }}\nconst h = () => strict as unknown;\nconst api = {{ h, mk }};\ntype G = () => {{ o: {{ v: string }} }};\n{code}\nheld;"
+        ))
+    };
+    for value in [
+        "id<F>(g)",
+        "first(g, mk)",
+        "new U().first(g, mk)",
+        "either(g, g, mk)",
+    ] {
+        let ours = ours(&program(&format!(
+            "export function f(g: G): {{ a: () => O; b: () => O }} {{ return {{ a: mk, b: {value} }}; }}"
+        )));
+        assert!(
+            ours.iter()
+                .any(|diagnostic| diagnostic.rule == Some(WRITABLE_MEMBER_INVARIANCE)),
+            "{value}: {ours:#?}"
+        );
+    }
+    for body in [
+        "if (isF(h)) { return { a: mk, b: h }; } return null;",
+        "if (isF(h)) { const k = h; return { a: mk, b: k }; } return null;",
+        "asF(h); return { a: mk, b: h };",
+        "return isF(h) ? { a: mk, b: h } : null;",
+        "if (isH(api)) { return { a: mk, b: api.h }; } return null;",
+    ] {
+        let ours = ours(&program(&format!(
+            "export function f(): {{ a: () => O; b: () => O }} | null {{ {body} }}"
+        )));
+        assert!(
+            ours.iter()
+                .any(|diagnostic| diagnostic.rule == Some(WRITABLE_MEMBER_INVARIANCE)),
+            "{body}: {ours:#?}"
+        );
+    }
+    // Each at its own type.
+    for value in [
+        "id(mk)",
+        "id(() => ({ o: { v: \"b\" } }))",
+        "first(mk, mk)",
+        "either(mk, () => ({ o: { v: \"c\" } }), mk)",
+        "api.mk",
+    ] {
+        accepted(&program(&format!(
+            "const x: {{ b: () => O }} = {{ b: {value} }};\nx;"
+        )));
+    }
+}
+
+/// A walk back from a join takes no type that an unfinished analysis of a loop
+/// gave a point for one the value was held at.
+#[test]
+fn a_join_after_an_assignment_in_a_loop_notes_what_it_drops() {
+    let program = |code: &str| {
+        format!(
+            "interface K {{ id: number; v: string | null }}\ninterface M {{ id: number; v: string }}\ninterface W {{ id: number; w: number }}\nfunction isK(x: {{ id: number }}): x is K {{ return x.id === 2; }}\nfunction isM(x: {{ id: number }}): x is M {{ return x.id < 3; }}\nfunction isW(x: {{ id: number }}): x is W {{ return x.id === 1; }}\nlet turns = 0;\nfunction more(): boolean {{ turns = turns + 1; return turns < 3; }}\nconst none: number[] = [];\n{code}\n"
+        )
+    };
+    let in_loop = |read: &str| {
+        program(&format!(
+            "export function f(q: K | W, r: K | W): K | null {{ let c: K | W = q; if (!isK(c)) {{ return null; }} while (more()) {{ if (isW(c)) {{ if (!isM(c)) {{ return null; }} }} if (turns === 2) {{ {read} }} if (none.length === 0) {{ c = r; }} }} return null; }}"
+        ))
+    };
+    for code in [
+        in_loop("return c;"),
+        in_loop("const k: K = c; return k;"),
+        program(
+            "export function f(q: K | W, r: K | W) { let c: K | W = q; if (none.length > 0) { return null; } if (!isK(c)) { return null; } while (more()) { if (isW(c)) { } else { c = r; } } if (isW(c)) { if (!isM(c)) { return null; } } return c; }",
+        ),
+    ] {
+        rejected(&code, "TS2322", "c", WRITABLE_MEMBER_INVARIANCE);
+    }
+    // A loop that assigns nothing gives each turn the value it was entered
+    // with.
+    accepted(&program(
+        "export function f(q: K | W): K | null { const c: K | W = q; for (const n of none) { if (!isK(c)) { return null; } if (isM(c)) { console.log(1); } if (isM(c)) { console.log(2); } if (n > 1) { return c; } } return null; }",
+    ));
+}
+
+#[test]
 fn a_type_argument_at_a_mutable_array_constraint_is_rejected() {
     // Code calls and writes through the constraint (`x.push("s")`), so a
     // type argument at it is a site (D-918, D-933).
@@ -520,6 +766,1398 @@ const ks = [\"a\"];
         "b ? ks : [null]",
         ARRAY_INVARIANCE,
     );
+}
+
+/// Views and values of the tests of what a call makes (I-878): `kept` and
+/// `ks` are held elsewhere.
+const MADE: &str = "type V = { v: string | null };
+type O = { o: V };
+const kept = { v: \"a\" };
+const ks = [\"a\"];
+const flag = ks.length > 0;
+function run(h: () => V): void { h().v = null; }
+function deep(h: () => O): void { h().o.v = null; }
+";
+
+fn made(rest: &str) -> String {
+    format!("{MADE}{rest}\n")
+}
+
+#[test]
+fn a_literal_nested_in_a_returned_literal_is_held_by_no_other() {
+    // I-878: at any depth, of an object and an array, on each way out.
+    for held in [
+        "deep(() => ({ o: { v: \"a\" } }));",
+        "deep(() => { return { o: { v: \"a\" } }; });",
+        "const h: () => O = () => ({ o: { v: \"a\" } });",
+        "const h: () => { l: V[] } = () => ({ l: [{ v: \"a\" }] });",
+        "const h: () => (string | null)[][] = () => [[\"a\"]];",
+        "const h: () => [V, number] = () => [{ v: \"a\" }, 1];",
+        "const h: () => Record<string, V> = () => ({ a: { v: \"a\" }, c: { v: null } });",
+        "const h: () => V | null = () => (flag ? { v: \"a\" } : null);",
+        "const h: () => V | undefined = () => { if (flag) { return { v: \"a\" }; } return; };",
+        "const h: () => V = () => (ks.push(\"b\"), { v: \"a\" });",
+        "function mk() { return { o: { v: \"a\" } }; }\nconst h: () => O = mk;",
+        "const mk = () => ({ o: { v: \"a\" } });\nconst h: () => O = mk;",
+    ] {
+        accepted(&made(held));
+    }
+    // A part something else holds, beside one that is made there.
+    for (shared, at, row) in [
+        (
+            "deep(() => ({ o: kept }));",
+            "o",
+            WRITABLE_MEMBER_INVARIANCE,
+        ),
+        (
+            "const h: () => { o: V; p: V } = () => ({ o: { v: \"a\" }, p: kept });",
+            "p",
+            WRITABLE_MEMBER_INVARIANCE,
+        ),
+        (
+            "const h: () => { l: (string | null)[] } = () => ({ l: ks });",
+            "l",
+            ARRAY_INVARIANCE,
+        ),
+        (
+            "const h: () => (string | null)[][] = () => [[\"a\"], ks];",
+            "ks",
+            ARRAY_INVARIANCE,
+        ),
+    ] {
+        rejected(&made(shared), "TS2322", at, row);
+    }
+}
+
+/// A function written at a site beside a long table that a name holds.
+static TABLE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let mut table = String::from("const table = {");
+    for at in 0..5000 {
+        let _ = write!(table, " k{at}: \"a\",");
+    }
+    table.push_str(" };\nconst x: { t: { k0: string }; h: () => V } = { t: table, h: () => ({ v: \"a\" }) };\nx;");
+    table
+});
+
+#[test]
+fn a_call_s_result_is_held_by_its_site_where_the_function_makes_it() {
+    // I-878: the library's array of what a callback makes, and a function
+    // the callee surely is.
+    for held in [
+        "function f(bs: boolean[]): V[] { return bs.map((b) => ({ v: \"a\" })); }",
+        "function f(bs: boolean[]): V[] { return bs.map((b) => (b ? { v: \"a\" } : { v: null })); }",
+        "function f(bs: boolean[]): (V | null)[] { return bs.map((b) => { if (b) { return { v: \"a\" }; } return null; }); }",
+        "function f(bs: boolean[]): O[] { return bs.map((b) => ({ o: { v: \"a\" } })); }",
+        "function f(bs: boolean[]): (string | null)[] { return bs.map((b) => \"a\"); }",
+        "function f(bs: boolean[]): V[] { return bs.flatMap((b) => (b ? [{ v: \"a\" }] : [])); }",
+        "const x: V[] = Array.from({ length: 2 }, () => ({ v: \"a\" }));",
+        "function f(bs: boolean[]): O[] { return bs.filter((b) => b).map((b) => ({ o: { v: \"a\" } })).slice(0, 2); }",
+        "function f(bs: boolean[]): V[] { return bs.map((b) => ({ v: \"a\" })).filter((x) => x.v !== \"b\"); }",
+        "const x: { l: V[] } = { l: ks.map((k) => ({ v: k })) };",
+        "const x: V[] = [...ks.map((k) => ({ v: k })), { v: null }];",
+        "const x: (string | null)[] = \"a,b\".split(\",\");",
+        "const mk = (k: string) => ({ v: k });\nconst x: V[] = ks.map(mk);",
+        "function mk() { return { o: { v: \"a\" } }; }\nconst x: O = mk();",
+        "const x: V = (() => ({ v: \"a\" }))();",
+        "const api = { mk() { return { v: \"a\" }; } };\nconst x: V = api.mk();",
+        "const api = { ...{ q: 1 }, mk() { return { v: \"a\" }; } };\nconst x: V = api.mk();",
+        "let mk = () => ({ v: \"a\" });\nconst x: V = mk();\nrun(mk);",
+        "class C { mk() { return { v: \"a\" }; } }\nclass D extends C { override mk() { return super.mk(); } go(): V { return super.mk(); } }",
+        "const t: [string, string] = [\"a\", \"b\"];\nconst x: V[] = t.map((k) => ({ v: k }));",
+        "function f<T extends string[]>(t: T, r: readonly string[]): V[] { return flag ? t.map((k) => ({ v: k })) : r.map((k) => ({ v: k })); }",
+        "function f<T extends string>(t: T): (string | null)[] { return t.split(\",\"); }",
+        // (However long a table of data beside it is.)
+        TABLE.as_str(),
+        "class C { m() { return { v: \"a\" }; } }\nconst x: V = new C().m();",
+        "function mk<T>(t: T) { return { v: t }; }\nconst x: V = mk(\"a\".trim());",
+    ] {
+        accepted(&made(held));
+    }
+    // (The array is the site's own, its elements are not.)
+    for (shared, at, row) in [
+        (
+            "const x: V[] = ks.map((k) => kept);",
+            "x",
+            WRITABLE_MEMBER_INVARIANCE,
+        ),
+        (
+            "const x: V[] = ks.map((k) => (flag ? kept : { v: \"a\" }));",
+            "x",
+            WRITABLE_MEMBER_INVARIANCE,
+        ),
+        (
+            "const all: { v: string }[] = [];\nconst x: V[] = ks.map((k) => { const m = { v: k }; all.push(m); return m; });",
+            "x",
+            WRITABLE_MEMBER_INVARIANCE,
+        ),
+        (
+            "let last = kept;\nconst x: V[] = ks.map((k) => (last = { v: k }));",
+            "x",
+            WRITABLE_MEMBER_INVARIANCE,
+        ),
+        (
+            "const all: { v: string }[] = [];\nconst x: V[] = ks.map((k) => ({ v: k })).filter((m) => all.push(m) > 0);",
+            "x",
+            WRITABLE_MEMBER_INVARIANCE,
+        ),
+        (
+            "const all: { v: string }[] = [];\nconst x: O[] = ks.map((k) => ({ o: { v: k } })).filter((m) => all.push(m.o) > 0);",
+            "x",
+            WRITABLE_MEMBER_INVARIANCE,
+        ),
+        (
+            "const x: V[] = [kept].slice();",
+            "x",
+            WRITABLE_MEMBER_INVARIANCE,
+        ),
+        (
+            "function mk() { return { o: kept }; }\nconst x: O = mk();",
+            "x",
+            WRITABLE_MEMBER_INVARIANCE,
+        ),
+    ] {
+        rejected(&made(shared), "TS2322", at, row);
+    }
+}
+
+#[test]
+fn a_function_s_type_tells_its_returns_only_where_no_other_stands_for_it() {
+    // The type is the one of the function written there, the value another
+    // function, which returns what something else holds.
+    const OTHER: &str = "const other = () => kept;\n";
+    for (another, at) in [
+        (
+            "let mk = () => ({ v: \"a\" });\nmk = other;\nrun(mk);",
+            "mk",
+        ),
+        (
+            "const api = { mk: () => ({ v: \"a\" }) };\napi.mk = other;\nrun(api.mk);",
+            "api.mk",
+        ),
+        (
+            "const api = { mk: () => ({ v: \"a\" }) };\napi[\"mk\"] = other;\nrun(api.mk);",
+            "api.mk",
+        ),
+        (
+            "class C { mk = () => ({ v: \"a\" }); }\nconst c = new C();\nc.mk = other;\nrun(c.mk);",
+            "c.mk",
+        ),
+        (
+            "const all = [() => ({ v: \"a\" })];\nall[0] = other;\nconst h = all[0];\nif (h) { run(h); }",
+            "h",
+        ),
+        (
+            "const mk = () => ({ v: \"a\" });\nlet h = mk;\nh = other;\nrun(h);",
+            "h",
+        ),
+        (
+            "const mk = () => ({ v: \"a\" });\nfunction go(h: typeof mk): void { run(h); }\ngo(other);",
+            "h",
+        ),
+        (
+            "function go(h = () => ({ v: \"a\" })): void { run(h); }\ngo(other);",
+            "h",
+        ),
+    ] {
+        rejected(
+            &made(&format!("{OTHER}{another}")),
+            "TS2345",
+            at,
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+    let method = "class C { m() { return { v: \"a\" }; } }\nclass D extends C { m() { return kept; } }\nconst c: C = new D();\nconst x: V = c.m();";
+    rejected(&made(method), "TS2322", "x", WRITABLE_MEMBER_INVARIANCE);
+    // Never written, or read for a part of its type.
+    for held in [
+        "const api = { mk: () => ({ v: \"a\" }) };\nrun(api.mk);",
+        "class C { mk = () => ({ v: \"a\" }); }\nrun(new C().mk);",
+        "const mk = () => ({ v: \"a\" });\ntype R = ReturnType<typeof mk>;\nconst r: R = { v: \"b\" };\nrun(mk);",
+        "let h: () => V = () => ({ v: \"a\" });\nh = () => ({ v: null });\nrun(h);",
+    ] {
+        accepted(&made(held));
+    }
+}
+
+/// `rest` after another function of the type of those that make a value, and
+/// a class of such a member and method.
+fn beside_another(rest: &str) -> String {
+    const OTHER: &str = "const other = () => kept;\nclass A { z = 1; mk = () => ({ v: \"a\" }); m() { return { v: \"a\" }; } }\n";
+    made(&format!("{OTHER}{rest}"))
+}
+
+/// A call is followed where its callee surely is the function: not where a
+/// receiver's type alone tells the method, which another value may have.
+#[test]
+fn a_call_s_result_is_another_s_where_the_callee_may_be_another_function() {
+    for (another, at) in [
+        // A union's member, and views of the class by its members.
+        (
+            "class B { m() { return kept; } }\nfunction f(x: A | B): V { return x.m(); }",
+            "return",
+        ),
+        (
+            "class B { m() { return kept; } }\nfunction f<T extends A | B>(x: T): V { return x.m(); }",
+            "return",
+        ),
+        (
+            "function f(x: A | { q: 1; m(): { v: string } }): V { return x.m(); }",
+            "return",
+        ),
+        (
+            "const i: Pick<A, \"m\"> = { m: () => kept };\nconst x: V = i.m();",
+            "x",
+        ),
+        (
+            "interface I extends A { q: number }\nfunction f(i: I): V { return i.m(); }",
+            "return",
+        ),
+        ("function f(a: A): V { return a.m(); }", "return"),
+        (
+            "function f(a: Pick<A, \"mk\">): V[] { return ks.map(a.mk); }",
+            "return",
+        ),
+        // A subclass that writes the member by another form.
+        (
+            "class D extends A { override [\"m\"]() { return kept; } }\nclass E extends A { k(): V { return this.m(); } }",
+            "return",
+        ),
+        (
+            "class D extends A { constructor(public override mk: () => { v: string }) { super(); } }\nclass E extends A { k(): V { return this.mk(); } }",
+            "return",
+        ),
+        // A write by a key, and of a whole object.
+        (
+            "const api = { mk: () => ({ v: \"a\" }) };\nconst k: \"mk\" = \"mk\";\napi[k] = other;\nconst x: V = api.mk();",
+            "x",
+        ),
+        (
+            "const api = { mk: () => ({ v: \"a\" }) };\nfunction set<T, K extends keyof T>(o: T, k: K, v: T[K]): void { o[k] = v; }\nset(api, \"mk\", other);\nconst x: V = api.mk();",
+            "x",
+        ),
+        (
+            "const api = { mk: () => ({ v: \"a\" }) };\nObject.assign(api, { mk: other });\nconst x: V = api.mk();",
+            "x",
+        ),
+        (
+            "const api = { mk: () => ({ v: \"a\" }) };\nconst o = { mk: other };\nObject.assign(api, o);\nconst x: V = api.mk();",
+            "x",
+        ),
+        // A value the literal itself gives after the function's.
+        (
+            "const k: string = \"mk\";\nconst api = { mk: () => ({ v: \"a\" }), [k]: other };\nconst x: V = api.mk();",
+            "x",
+        ),
+        (
+            "const rest: { [n: string]: () => { v: string } } = { mk: other };\nconst api = { mk: () => ({ v: \"a\" }), ...rest };\nconst x: V = api.mk();",
+            "x",
+        ),
+        // A name that is no `const` of the function, or has its own type.
+        (
+            "const mk: () => { v: string } = () => ({ v: \"a\" });\nconst x: V = mk();",
+            "x",
+        ),
+        (
+            "let mk = () => ({ v: \"a\" });\nmk = other;\nconst x: V = mk();",
+            "x",
+        ),
+        (
+            "function mk(): { v: string } { return { v: \"a\" }; }\nconst x: V = mk();",
+            "x",
+        ),
+    ] {
+        rejected(
+            &beside_another(another),
+            "TS2322",
+            at,
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+    // Another member of the class, of a name that is computed.
+    rejected_with(
+        &beside_another(
+            "const k: string = \"mk\";\nclass C { mk() { return { v: \"a\" }; } [k]() { return kept; } }\nconst x: V = new C().mk();",
+        ),
+        &[
+            error("TS2322", "x", WRITABLE_MEMBER_INVARIANCE),
+            error("STC0025", "[k]", "not-lowered"),
+        ],
+    );
+}
+
+/// The same where the lowering or the syntax gate refuses the program too,
+/// and beside more functions than a question follows.
+#[test]
+fn a_callee_that_another_construct_gives_is_not_followed() {
+    // A `let` that is assigned through its namespace.
+    rejected_with(
+        &beside_another(
+            "namespace N { export let mk = () => ({ v: \"a\" }); export function go(): void { const x: V = mk(); x; } }\nN.mk = other;",
+        ),
+        &[
+            error("TS2322", "x", WRITABLE_MEMBER_INVARIANCE),
+            error("STC0006", "namespace N", "feature:namespaces"),
+        ],
+    );
+    // A subclass of another class than its base's name tells.
+    for another in [
+        "class C { mk() { return { v: \"a\" }; } }\nclass D extends C { override mk() { return kept; } }\nconst B: typeof C = D;\nclass E extends B { }\nconst x: V = new E().mk();",
+        "class C { mk() { return { v: \"a\" }; } }\nclass D extends C { override mk() { return kept; } }\nconst B: typeof C = D;\nclass E extends B { go(): void { const x: V = super.mk(); x; } }",
+    ] {
+        rejected_with(
+            &beside_another(another),
+            &[
+                error("TS2322", "x", WRITABLE_MEMBER_INVARIANCE),
+                error("STC0058", "typeof C", "feature:class-values"),
+                error("STC0058", "D", "feature:class-values"),
+            ],
+        );
+    }
+    // Another instance than the class's own, which its constructor gives.
+    rejected_with(
+        &beside_another(
+            "class C { constructor(o?: C) { if (o) { return o; } } mk() { return { v: \"a\" }; } }\nclass D extends C { override mk() { return kept; } }\nconst d: C = new D();\nconst x: V = new C(d).mk();",
+        ),
+        &[
+            error("TS2322", "x", WRITABLE_MEMBER_INVARIANCE),
+            error("STC0025", "return o;", "not-lowered"),
+        ],
+    );
+    // A table of more functions than a site's question follows: the arrow
+    // beside it is not told from the table's (I-878).
+    let mut table = String::from("const table = {");
+    for at in 0..5000 {
+        let _ = write!(table, " k{at}: () => 1,");
+    }
+    table.push_str(" };\nconst x: { t: { k0: () => number }; h: () => V } = { t: table, h: () => ({ v: \"a\" }) };\nx;");
+    rejected(
+        &made(&table),
+        "TS2322",
+        "({ v: \"a\" })",
+        WRITABLE_MEMBER_INVARIANCE,
+    );
+}
+
+/// A call that gives back its argument, at the type parameter of its
+/// result, makes no value: the argument is followed. Not one that may give
+/// another value of that type, or write a member of it.
+#[test]
+fn a_call_that_gives_back_its_argument_is_followed_to_it() {
+    const PASSES: &str = "const other = () => kept;\nfunction id<T>(t: T): T { return t; }\nfunction two<T>(t: T, u: T): T { return flag ? t : u; }\nfunction fail(): never { throw new Error(\"x\"); }\nfunction later<T>(t: T, n = 1): T { n; return t; }\nfunction opt<T>(t: T, u?: T): T { return u ?? t; }\n";
+    for held in [
+        "const h: () => V = id(() => ({ v: \"a\" }));",
+        "const f = () => ({ v: \"a\" });\nconst h: () => V = id(f);",
+        "const h: () => V = two(() => ({ v: \"a\" }), () => ({ v: \"b\" }));",
+        "const h: () => V = opt(() => ({ v: \"a\" }));",
+        "function log<T>(n: string, t: T): T { n; return t; }\nconst h: () => V = log(\"n\", () => ({ v: \"a\" }));",
+        "const h = flag ? () => ({ a: () => \"x\" }) : id(() => ({ a: () => \"y\" }));",
+        "const h = [() => ({ a: () => \"x\" }), id(() => ({ a: () => \"y\" }))];",
+        // No value is of `never`.
+        "const h: () => V = flag ? () => ({ v: \"a\" }) : () => null!;",
+        "const h: () => V = flag ? fail : () => ({ v: \"a\" });",
+    ] {
+        accepted(&made(&format!("{PASSES}{held}")));
+    }
+    for (kept, at) in [
+        ("const h: () => V = id(other);", "h"),
+        ("const h: () => V = two(() => ({ v: \"a\" }), other);", "h"),
+        ("const h: () => V = opt(() => ({ v: \"a\" }), other);", "h"),
+        // One that it assigns, takes from a call, asserts, or defaults.
+        (
+            "function set<T>(t: T, u: T): T { t = u; return t; }\nconst h: () => V = set(() => ({ v: \"a\" }), other);",
+            "h",
+        ),
+        (
+            "function run2<T>(t: T, u: () => T): T { return flag ? t : u(); }\nconst h: () => V = run2(() => ({ v: \"a\" }), () => other);",
+            "h",
+        ),
+        (
+            "const last: unknown = other;\nfunction as<T>(t: T): T { t; return last as T; }\nconst h: () => V = as(() => ({ v: \"a\" }));",
+            "h",
+        ),
+        // A member that its body writes.
+        (
+            "function put<T extends { f: () => { v: string } }>(t: T): T { t.f = other; return t; }\nconst h: () => V = put({ f: () => ({ v: \"a\" }) }).f;",
+            "h",
+        ),
+        // (Over-refused, I-878: a parameter with a default beside it.)
+        ("const h: () => V = later(() => ({ v: \"a\" }));", "h"),
+    ] {
+        rejected(
+            &made(&format!("{PASSES}{kept}")),
+            "TS2322",
+            at,
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+}
+
+/// What stands beside a function is asked for the functions it may be, by
+/// its distinct types and whatever number of members of primitives it has.
+#[test]
+fn a_value_of_many_members_beside_a_function_is_asked_for_its_functions() {
+    let members = |count: usize, value: &dyn Fn(usize) -> String| {
+        let mut members = String::new();
+        for at in 0..count {
+            let _ = write!(members, "p{at}: {}, ", value(at));
+        }
+        members
+    };
+    let numbers = members(200, &|at| at.to_string());
+    let objects = members(200, &|at| format!("{{ q{at}: {at} }}"));
+    for of in [&numbers, &objects] {
+        accepted(&made(&format!(
+            "const context = {{ {of} }};\nconst x: {{ c: {{ readonly p0: unknown }}; h: () => V }} = {{ c: context, h: () => ({{ v: \"a\" }}) }};"
+        )));
+        accepted(&made(&format!(
+            "const defaults = {{ v: \"d\", {of} }};\nconst h: () => V = () => ({{ ...defaults, v: \"a\" }});"
+        )));
+        // One of them is the function that returns what is held.
+        rejected(
+            &made(&format!(
+                "const context = {{ {of} h: () => kept }};\nconst x: {{ c: {{ h: () => V }} }} = {{ c: context }};"
+            )),
+            "TS2322",
+            "c",
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+}
+
+/// A generic type is asked as it is declared, with its type arguments: no
+/// instance is made of it, as each may name a further one.
+#[test]
+fn an_endless_generic_type_beside_a_function_is_asked_once() {
+    let beside = |types: &str, of: &str| {
+        made(&format!(
+            "{types}\nexport function f(c: {of}): void {{ const x: {{ c: {of}; h: () => V }} = {{ c, h: () => ({{ v: \"a\" }}) }}; x; }}"
+        ))
+    };
+    for (types, of) in [
+        (
+            "interface L<T> { next: L<T[]>; other: L<{ o: T }> }",
+            "L<number>",
+        ),
+        (
+            "interface Stream<T> { batches(): Stream<T[]>; pairs(): Stream<[T, T]>; map<U>(f: (t: T) => U): Stream<U> }",
+            "Stream<number>",
+        ),
+        ("type R<T> = { t: T; next: R<T[]> | null };", "R<number>"),
+        ("type R<T> = [T, R<T[]>] | null;", "R<number>"),
+        (
+            "class Link<T> { constructor(public t: T, public next: Link<T[]> | null) {} wrap(): Link<T[]> | null { return this.next; } }",
+            "Link<number>",
+        ),
+        (
+            "type D<T> = { readonly [K in keyof T]: D<T[K]> };\ninterface Cfg { a: { b: number }; own: Cfg }",
+            "D<Cfg>",
+        ),
+        (
+            "interface L<T extends string> { next: L<`${T}${T}`> }",
+            "L<\"ab\">",
+        ),
+    ] {
+        accepted(&beside(types, of));
+    }
+    // (The runtime has no such tuples and intersections yet: these are
+    // refused for that alone.)
+    for (types, of) in [
+        (
+            "interface L<T extends readonly unknown[]> { readonly next: L<readonly [...T, ...T]> }",
+            "L<readonly [1, 2]>",
+        ),
+        (
+            "interface A<T extends readonly unknown[]> { readonly next: A<readonly [...T, 1]>; readonly o: A<readonly [...T, 1?]> }",
+            "A<readonly []>",
+        ),
+        (
+            "interface Builder<T extends readonly unknown[]> { add<U>(u: U): Builder<readonly [...T, U]>; build(): T }",
+            "Builder<readonly []>",
+        ),
+        (
+            "interface L<T> { next: L<T & { x: T }> }",
+            "L<{ y: number }>",
+        ),
+    ] {
+        timed(&beside(types, of), |ours| {
+            assert!(
+                ours.iter().all(|diagnostic| matches!(
+                    diagnostic.code.to_string().as_str(),
+                    "STC0025" | "STC0006"
+                )),
+                "{types}: {ours:#?}"
+            );
+        });
+    }
+}
+
+/// The walk back from a join asks each flow node once, and the points the
+/// flow walk kept once a join.
+#[test]
+fn many_joins_that_drop_a_member_take_the_flow_walk_s_time() {
+    let program = |count: usize| {
+        let mut source = String::from(
+            "class Base { k = 0; }\nclass S extends Base { s = 1; }\nclass C extends S { c = 1; }\nexport function f(x: Base | null, q: number): void {\n  if (x === null) { return; }\n",
+        );
+        for _ in 0..count {
+            source.push_str("  if (q > 0) { if (q > 1) { if (!(x instanceof S)) { throw new Error(); } } else { if (!(x instanceof C)) { throw new Error(); } } }\n");
+        }
+        source.push_str("  x.k;\n}\n");
+        source
+    };
+    let time = |count: usize| {
+        timed(&program(count), |ours| {
+            assert_eq!(ours.len(), 0, "{ours:#?}");
+        })
+    };
+    let small = time(50);
+    let large = time(300);
+    // (The flow walk's own look-ups grow with the square.)
+    assert!(
+        large < small * 72 + Duration::from_millis(300),
+        "{small:?} {large:?}"
+    );
+}
+
+/// The functions that a generic type's members and its arguments name are
+/// those of its value, whatever form it has.
+#[test]
+fn a_function_that_a_generic_type_holds_is_known_by_its_type_alone() {
+    const TYPES: &str =
+        "const other = () => kept;\nconst mk = () => ({ v: \"a\" });\ntype F = typeof mk;\n";
+    for held in [
+        "interface Box<T> { t: T }\nconst p: Box<F> = { t: other };",
+        "interface Box { t: F }\ninterface Sub<T> extends Box { u: T }\nconst p: Sub<number> = { t: other, u: 1 };",
+        "type Box<T> = { t: { u: T } };\nconst p: Box<F> = { t: { u: other } };",
+        "type Box<T> = { [K in \"a\" | \"b\"]: T };\nconst p: Box<F> = { a: other, b: other };",
+        "type Box<T> = { [K in keyof T]: T[K][] };\nconst p: Box<{ f: F }> = { f: [other] };",
+        "class Box<T> { constructor(private t: T) {} get(): T { return this.t; } }\nconst p = new Box<F>(other);",
+        "function box<T>(t: T) { return { t, q: [t] }; }\nconst p = box<F>(other);",
+        "interface Box<T, K extends keyof T> { t: T[K] }\nconst p: Box<{ f: F }, \"f\"> = { t: other };",
+        "type R<T> = [T, R<T> | null];\nconst p: R<F> = [other, null];",
+        "const p: Partial<{ h: F }> = { h: other };",
+        "const p: Record<string, F> = { h: other };",
+        "const p: Pick<{ h: F }, \"h\"> = { h: other };",
+        "const p: Map<string, F> = new Map([[\"h\", other]]);",
+    ] {
+        rejected(
+            &made(&format!(
+                "{TYPES}{held}\nconst x: {{ a: () => V; b: object }} = {{ a: mk, b: p }};\nx;"
+            )),
+            "TS2322",
+            "a",
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+    accepted(&made(&format!(
+        "{TYPES}interface Box<T> {{ u: string; t?: T }}\nconst p: Box<number> = {{ u: \"a\" }};\nconst x: {{ a: () => V; b: object }} = {{ a: mk, b: p }};\nx;"
+    )));
+    // A value of a type parameter that a key writes may be any function.
+    for write in [
+        "function set<T, K extends keyof T>(o: T, k: K, v: T[K]): void { o[k] = v; }\nset(api, \"mk\", other);",
+        "function set<K extends string, F>(o: Record<K, F>, k: K, v: F): void { o[k] = v; }\nset<\"mk\", F>(api, \"mk\", other);",
+    ] {
+        rejected(
+            &made(&format!(
+                "{TYPES}const api = {{ mk: () => ({{ v: \"a\" }}) }};\n{write}\nconst x: V = api.mk();"
+            )),
+            "TS2322",
+            "x",
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+}
+
+/// A generic function that puts its argument in the literal it returns, a
+/// class whose method does, and the functions the sites below give them.
+const GENERIC_BOX: &str = "function box<T>(t: T) { return { t }; }";
+const GENERIC_CLASS: &str =
+    "class Held<T> { constructor(readonly t: T) {} get() { return { t: this.t }; } }";
+const TWO_FUNCTIONS: &str =
+    "const other = () => kept;\nconst mk = () => ({ v: \"a\" });\ntype F = typeof mk;\n";
+
+/// A generic function whose result has one of its arguments beside another
+/// value; its call, `_` being the argument; a function, and what is none.
+const BESIDE: [(&str, &str, &str, &str); 6] = [
+    (
+        "function wrap<T>(t: T) { return flag ? { t } : { t, n: 1 }; }",
+        "wrap(_)",
+        "g",
+        "1",
+    ),
+    (
+        "function list<T>(t: T, u: T) { return [t, u]; }",
+        "list(_, _)",
+        "g",
+        "1",
+    ),
+    (
+        "function first<T>(t: T[], d: T) { return { t: t[0] ?? d }; }",
+        "first([_], _)",
+        "g",
+        "1",
+    ),
+    (
+        "function merge<T extends object, U extends object>(t: T, u: U) { return { ...t, ...u }; }",
+        "merge({ n: 1 }, _)",
+        "{ g }",
+        "{ m: 2 }",
+    ),
+    (
+        "class Reg<T> { constructor(readonly t: T, readonly u: T) {} get() { return [this.t, this.u]; } }",
+        "new Reg(_, _).get()",
+        "g",
+        "1",
+    ),
+    (
+        "function box<T>(t: T) { return { t }; }",
+        "flag ? box(_) : [0]",
+        "g",
+        "1",
+    ),
+];
+
+/// A site that holds `mk` beside `value`, with `held` declared.
+fn beside_a_function(held: &str, value: &str) -> String {
+    made(&format!(
+        "{TWO_FUNCTIONS}{held}\nfunction f(g: F): void {{\n  const x: {{ a: () => V; b: object }} = {{ a: mk, b: {value} }};\n  x;\n}}\nf(other);"
+    ))
+}
+
+/// What a generic function puts in the literal it returns may be the function
+/// that its call gives it, or its callers do.
+#[test]
+fn a_generic_function_s_literal_holds_what_its_call_gives() {
+    for (held, value) in [
+        (GENERIC_BOX, "box(g)"),
+        (GENERIC_BOX, "box(box(g))"),
+        (GENERIC_BOX, "[box(1), box(g)]"),
+        ("const box = <T,>(t: T) => ({ t });", "box(g)"),
+        (
+            "function box<T>(t: T) { const q = t; return { t: q }; }",
+            "box(g)",
+        ),
+        ("function box<T>(t: T) { return { t: [t] }; }", "box(g)"),
+        (
+            "function box<T>(t: () => T) { return { t: t() }; }",
+            "box(() => g)",
+        ),
+        (
+            "function box<T, K extends keyof T>(o: T, k: K) { return { t: o[k] }; }",
+            "box({ t: g }, \"t\")",
+        ),
+        (
+            "class Reg { box<T>(t: T) { return { t }; } }\nconst r = new Reg();",
+            "r.box(g)",
+        ),
+        // Through another generic function, and one that calls itself.
+        (
+            "function box<T>(t: T) { return { t }; }\nfunction twice<U>(u: U) { return { t: box(u) }; }",
+            "twice(g)",
+        ),
+        (
+            "function box<T>(t: T, n: number): { t: T } { return n > 0 ? box(t, n - 1) : { t }; }",
+            "box(g, 1)",
+        ),
+        // A function that the generic one returns.
+        ("function out<T>(t: T) { return () => ({ t }); }", "out(g)"),
+        // A type parameter of the class, by each receiver.
+        (GENERIC_CLASS, "new Held(g).get()"),
+        (
+            &format!("{GENERIC_CLASS}\nconst h = new Held(other as F);\nconst n = new Held(1);"),
+            "[n.get(), h.get()]",
+        ),
+    ] {
+        rejected(
+            &beside_a_function(held, value),
+            "TS2322",
+            "a",
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+}
+
+/// And one that its call gives none holds none, nor one whose type parameter is
+/// the place's too.
+#[test]
+fn a_generic_function_s_literal_beside_a_function_is_accepted() {
+    for (held, value) in [
+        (GENERIC_BOX, "box(1)"),
+        (GENERIC_BOX, "box(box(\"a\"))"),
+        (GENERIC_BOX, "box(() => 1)"),
+        (GENERIC_CLASS, "new Held(1).get()"),
+        (
+            "function box<T>(t: T) { return { t }; }\nfunction twice<U>(u: U) { return { t: box(u) }; }",
+            "twice(1)",
+        ),
+    ] {
+        accepted(&beside_a_function(held, value));
+    }
+    // A value of a type parameter beside another, at one place.
+    for (held, value, function, data) in BESIDE {
+        accepted(&beside_a_function(held, &value.replace('_', data)));
+        rejected(
+            &beside_a_function(held, &value.replace('_', function)),
+            "TS2322",
+            "a",
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+    for around in [
+        "function f<T>(t: T, u: T): { a: () => V; b: T } { return { a: () => ({ v: \"a\" }), b: flag ? t : u }; }\nf(1, 2);",
+        "function f<T>(t: T, u: T): { a: () => V; b: T[] } { return { a: () => ({ v: \"a\" }), b: [t, u] }; }\nf(1, 2);",
+        "function f<T extends object>(t: T, u?: T): { a: () => V; b: T } { return { a: () => ({ v: \"a\" }), b: u ?? t }; }\nf({});",
+        "function f<T extends object>(t: T): { a: () => V } { return { ...t, a: () => ({ v: \"a\" }) }; }\nf({});",
+    ] {
+        accepted(&made(around));
+    }
+    // What is spread after a member may give it another value.
+    rejected(
+        &made(&format!(
+            "{TWO_FUNCTIONS}function f<T extends object>(t: T): {{ a: () => V }} {{ const x: {{ a: () => V }} = {{ a: mk, ...t }}; return x; }}\nf({{ a: other }});"
+        )),
+        "TS2322",
+        "a",
+        WRITABLE_MEMBER_INVARIANCE,
+    );
+    // A type parameter around the site has the same type at the place.
+    accepted(&made(&format!(
+        "{TWO_FUNCTIONS}function f<T>(t: T): {{ a: () => V; b: {{ t: T }} }} {{ const g = () => ({{ t }}); return {{ a: mk, b: g() }}; }}\nf(1);"
+    )));
+    // A function that is itself the value is given what the place's type says.
+    let uncalled = |place: &str| {
+        made(&format!(
+            "{TWO_FUNCTIONS}{GENERIC_BOX}\nconst x: {{ a: () => V; b: {place} }} = {{ a: mk, b: box }};\nx;"
+        ))
+    };
+    rejected(
+        &uncalled("(t: F) => object"),
+        "TS2322",
+        "a",
+        WRITABLE_MEMBER_INVARIANCE,
+    );
+    accepted(&uncalled("(t: number) => object"));
+    accepted(&made(&format!(
+        "{TWO_FUNCTIONS}const p: object = {{ t: other }};\nconst x: {{ a: () => V; b: object }} = {{ a: mk, b: p }};\nx;"
+    )));
+    accepted(&uncalled("(t: () => number) => object"));
+}
+
+/// The type of a method of the library's names no array: another function
+/// may be typed by it.
+#[test]
+fn a_function_typed_by_a_librarys_method_makes_no_array() {
+    for (another, at) in [
+        (
+            "const keep: string[] = [\"k\"];\nconst src: { slice: string[][\"slice\"] } = { slice: () => keep };\nconst x: (string | null)[] = src.slice();",
+            "x",
+        ),
+        (
+            "const keep: string[] = [\"k\"];\nconst src: Pick<string[], \"slice\"> = { slice: () => keep };\nconst x: (string | null)[] = src.slice();",
+            "x",
+        ),
+        (
+            "class L { items: string[] = [\"k\"]; slice: string[][\"slice\"] = () => this.items; }\nconst x: (string | null)[] = new L().slice(0);",
+            "x",
+        ),
+        (
+            "const keep: string[] = [\"k\"];\ninterface Src { split: string[\"split\"] }\nfunction f(s: Src): void { const x: (string | null)[] = s.split(\",\"); x; }\nf({ split: () => keep });",
+            "x",
+        ),
+    ] {
+        rejected(&made(another), "TS2322", at, ARRAY_INVARIANCE);
+    }
+}
+
+/// What a call makes is another's where the function or a callback keeps it;
+/// and it is the site's where nothing does.
+#[test]
+fn a_call_s_result_is_another_s_where_what_makes_it_keeps_it() {
+    for (another, at) in [
+        // The value of an operator that another place may hold.
+        (
+            "function mk(b: { v: string } | undefined) { return b ?? { v: \"a\" }; }\nconst x: V = mk(kept);",
+            "x",
+        ),
+        (
+            "function mk(b: { v: string } | null) { return b || { v: \"a\" }; }\nconst x: V = mk(kept);",
+            "x",
+        ),
+        // A callback that keeps an element.
+        (
+            "const all: { v: string }[] = [];\nconst x: V[] = ks.map((k) => ({ v: k })).filter((m) => { const o = { g() { return m; } }; all.push(o.g()); return true; });",
+            "x",
+        ),
+        (
+            "const all: { v: string }[] = [];\nconst x: V[] = ks.map((k) => ({ v: k })).filter((m, i, a, z = all.push(m)) => true);",
+            "x",
+        ),
+        (
+            "let all: { v: string }[] = [];\nconst x: V[] = ks.map((k) => ({ v: k })).filter((m, i, a) => { all = a; return true; });",
+            "x",
+        ),
+        (
+            "const l = ks.map((k) => ({ v: k }));\nconst x: V[] = l.reverse();",
+            "x",
+        ),
+        ("const x: V[] = ks.flatMap((k) => [kept]);", "x"),
+        // A computed key's value that an assignment holds too.
+        (
+            "let last = kept;\nfunction mk(k: string) { return { [k]: (last = { v: \"a\" }) }; }\nconst x: Record<string, V> = mk(\"a\");",
+            "x",
+        ),
+    ] {
+        rejected(
+            &beside_another(another),
+            "TS2322",
+            at,
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+    for held in [
+        "const a = new A();\nconst x: V = a.m();",
+        "const x: V = new A().mk();",
+        "class E extends A { k(): V { return this.m(); } }",
+        "class E extends A { k(): O { const x: O = { o: super.m() }; return x; } }",
+        "class S { static mk() { return { v: \"a\" }; } }\nconst x: V = S.mk();",
+        // A write by a key of an array, or of a value that is no function.
+        "const n: Record<string, number> = {};\nfor (const k of ks) { n[k] = 1; }\nconst api = { mk: () => ({ v: \"a\" }) };\nconst x: V = api.mk();",
+        "const fs = [other];\nfor (let i = 0; i < 1; i++) { fs[i] = other; }\nconst api = { mk: () => ({ v: \"a\" }) };\nconst x: V = api.mk();",
+        "const o = Object.assign({}, { mk: other });\nconst api = { mk: () => ({ v: \"a\" }) };\nconst x: V = api.mk();\no;",
+        // The same name, written elsewhere: the callee is the `const`.
+        "function g(): void { let mk = other; mk = other; mk; }\nconst mk = () => ({ v: \"a\" });\nconst x: V = mk();",
+        "const mk = function () { return { v: \"a\" }; };\nconst x: V = mk();",
+        "const x: V = (() => ({ v: \"a\" }) satisfies { v: string })();",
+        "function n(): { v: string } | null { return null; }\nfunction mk() { return n() === null ? { v: \"a\" } : { v: \"b\" }; }\nconst x: V = mk();",
+        "function mk() { if (flag) { return { v: \"a\" }; } return; }\nconst x: V | undefined = mk();",
+        "const x: V[] = ks.map((k) => ({ v: k })).reverse();",
+        "const x: V[] = ks.map((k) => ({ v: k })).filter(Boolean);",
+        "const n = 2;\nconst x: V[] = ks.map((k) => ({ v: k })).slice(0, n).slice(-1).slice();",
+        "const x: Record<string, V> = ((k: string) => ({ [k]: { v: \"a\" } }))(\"b\");",
+    ] {
+        accepted(&beside_another(held));
+    }
+}
+
+#[test]
+fn a_function_s_value_is_followed_through_the_names_that_hold_it() {
+    const OTHER: &str = "const other = () => kept;\nclass C { n = 1; }\n";
+    for (another, at) in [
+        (
+            "const mk = () => ({ v: \"a\" });\nconst mk2 = mk;\nlet h = mk2;\nh = other;\nrun(h);",
+            "h",
+        ),
+        (
+            "const api = { mk: () => ({ v: \"a\" }) };\nlet h = api.mk;\nh = other;\nrun(h);",
+            "h",
+        ),
+        (
+            "const api = { m() { return { v: \"a\" }; } };\nlet h = api[\"m\"];\nh = other;\nrun(h);",
+            "h",
+        ),
+        (
+            "const api = { mk: () => ({ v: \"a\" }) };\nconst { mk: q } = api;\nlet h = q;\nh = other;\nrun(h);",
+            "h",
+        ),
+        (
+            "const api = { mk: () => ({ v: \"a\" }) };\nfunction go(h: typeof api.mk): void { run(h); }\ngo(other);",
+            "h",
+        ),
+        (
+            "class K { mk = () => ({ v: \"a\" }); }\nfunction go(h: K[\"mk\"]): void { run(h); }\ngo(other);",
+            "h",
+        ),
+        (
+            "const make = () => ({ mk: () => ({ v: \"a\" }) });\nconst b = make();\nb.mk = other;\nrun(b.mk);",
+            "b.mk",
+        ),
+        (
+            "type ReturnType<T> = T;\nconst mk = () => ({ v: \"a\" });\nfunction go(h: ReturnType<typeof mk>): void { run(h); }\ngo(other);",
+            "h",
+        ),
+        // Down the members of literals, one of which the program writes.
+        (
+            "const mk = () => ({ v: \"a\" });\nconst api = { q: { mk } };\napi.q.mk = other;\nrun(api.q.mk);",
+            "api.q.mk",
+        ),
+        (
+            "const mk = () => ({ v: \"a\" });\nconst api = { q: { mk } };\napi.q = { mk: other };\nrun(api.q.mk);",
+            "api.q.mk",
+        ),
+        (
+            "const mk = () => ({ v: \"a\" });\nconst inner = { mk };\nconst api = { q: inner };\ninner.mk = other;\nrun(api.q.mk);",
+            "api.q.mk",
+        ),
+        // Two ways out, one of which is another function.
+        (
+            "run(flag ? () => ({ v: \"a\" }) : other);",
+            "flag ? () => ({ v: \"a\" }) : other",
+        ),
+    ] {
+        rejected(
+            &made(&format!("{OTHER}{another}")),
+            "TS2345",
+            at,
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+    for held in [
+        // Written at the site, or named there, whatever the program writes
+        // of the name.
+        "const api = { mk: () => ({ v: \"a\" }) };\napi.mk = other;\nconst b: { mk: () => V } = { mk: () => ({ v: \"a\" }) };\nb;",
+        "function g(): void { let mk = other; mk = other; mk; }\nconst mk = () => ({ v: \"a\" });\nrun(mk);",
+        "run(flag ? () => ({ v: \"a\" }) : () => ({ v: \"b\" }));",
+        "const hs: (() => V)[] = [() => ({ v: \"a\" }), () => ({ v: \"b\" })];",
+        // By a member of a literal, there or that a `const` holds.
+        "const mk = () => ({ v: \"a\" });\nconst o: { mk: () => V } = { mk };\nconst api = { mk, q: mk };\nrun(api.mk);\nrun(api.q);\nrun(({ mk }).mk);",
+        "const mk = () => ({ v: \"a\" });\nconst inner = { mk };\nconst api = { q: { mk, r: inner } };\nrun(api.q.mk);\nrun(api.q.r.mk);\nrun(({ q: { mk() { return { v: \"a\" }; } } }).q.mk);",
+        // Each returns a literal, of values held elsewhere.
+        "const a = new C();\nconst h: () => (C | null)[] = flag ? () => [a, a] : () => [a];",
+        "const a = new C();\nconst h: () => () => (C | null)[] = flag ? () => () => [a] : () => () => [a, a];",
+        "const a: V = { v: \"a\" };\nconst h: () => (V | null)[] = flag ? (): V[] => [a] : (): V[] => [];",
+        "const h: () => () => V = () => () => ({ v: \"a\" });",
+    ] {
+        accepted(&made(&format!("{OTHER}{held}")));
+    }
+}
+
+#[test]
+fn a_heritage_clause_s_name_is_no_value() {
+    // The site of an interface's heritage is its name, which is asked no
+    // type as an expression: TS2693 would be the pin's error of that.
+    rejected(
+        &made(
+            "const mk = () => kept;\ninterface A { mk: () => V; }\ninterface B extends A { mk: typeof mk; }",
+        ),
+        "TS2430",
+        "B",
+        WRITABLE_MEMBER_INVARIANCE,
+    );
+    rejected(
+        &made(
+            "class Z { m() { return { v: \"a\" }; } }\ninterface Y { m: () => V; }\ninterface X extends Y { m: Z[\"m\"]; }",
+        ),
+        "TS2430",
+        "X",
+        WRITABLE_MEMBER_INVARIANCE,
+    );
+}
+
+/// One long function that many sites call, and many that hold it beside
+/// another.
+fn a_long_function(count: usize) -> String {
+    let mut source = made("function log(n: number): void { n; }\nfunction big() {");
+    for at in 0..count * 4 {
+        let _ = writeln!(source, "  log({at});");
+    }
+    source.push_str("  return { v: \"a\" };\n}\nfunction pass<T>(t: T): T {\n");
+    for at in 0..count * 4 {
+        let _ = writeln!(source, "  log({at});");
+    }
+    source.push_str("  return t;\n}\n");
+    for at in 0..count {
+        let _ = writeln!(
+            source,
+            "const x{at}: V = big();\nconst h{at}: {{ a: () => V; b: () => V }} = {{ a: big, b: () => ({{ v: \"b\" }}) }};\nconst p{at}: () => V = pass(() => ({{ v: \"a\" }}));"
+        );
+    }
+    source
+}
+
+#[test]
+fn what_calls_make_is_found_in_linear_time() {
+    // The names that hold a function, each read at the next one's place;
+    // one site's literal of many functions; many writes by a key; and calls
+    // of functions that call one another.
+    let chain = |count: usize| {
+        let mut source = made("const mk0 = () => ({ o: { v: \"a\" } });");
+        for at in 1..count {
+            let below = at - 1;
+            let _ = writeln!(
+                source,
+                "const mk{at} = mk{below};\ndeep(mk{at});\nconst x{at}: O = mk{at}();"
+            );
+        }
+        source
+    };
+    let literal = |count: usize| {
+        let mut members = String::new();
+        for at in 0..count {
+            let _ = writeln!(members, "  m{at}: () => ({{ o: {{ v: \"a\" }} }}),");
+        }
+        made(&format!(
+            "const all: Record<string, () => O> = {{\n{members}}};"
+        ))
+    };
+    let keyed = |count: usize| {
+        let mut source = made("const n: Record<string, { x: number }> = {};");
+        for at in 0..count {
+            let _ = writeln!(
+                source,
+                "for (const k of ks) {{ n[k] = {{ x: {at} }}; }}\nconst api{at} = {{ mk: () => ({{ o: {{ v: \"a\" }} }}) }};\nconst x{at}: O = api{at}.mk();"
+            );
+        }
+        source
+    };
+    let calls = |count: usize| {
+        let mut source = made("function f0() { return { v: \"a\" }; }\ntype T0 = V;");
+        for at in 1..7 {
+            let below = at - 1;
+            let _ = writeln!(
+                source,
+                "function f{at}() {{ return {{ a: f{below}(), b: f{below}() }}; }}\ntype T{at} = {{ a: T{below}; b: T{below} }};"
+            );
+        }
+        for at in 0..count {
+            let _ = writeln!(source, "const x{at}: T6 = f6();");
+        }
+        source
+    };
+    // (One value of many ways out, each checked once.)
+    let ways = |count: usize| {
+        made(&format!(
+            "function mk() {{ return {{ v: \"a\" }}; }}\nconst x: V = {}mk();",
+            "flag ? mk() : ".repeat(count)
+        ))
+    };
+    // (Many sites of one instance of a generic function, whose result many
+    // instances are part of.)
+    let instances = |count: usize| {
+        let mut source = made("function g0<T>(t: T) { return { v: \"a\", t }; }");
+        source.push_str("type T0 = { v: string | null; t: number };\n");
+        for at in 1..7 {
+            let below = at - 1;
+            let _ = writeln!(
+                source,
+                "function g{at}<T>(t: T) {{ return {{ a: g{below}(t), b: g{below}(t) }}; }}\ntype T{at} = {{ a: T{below}; b: T{below} }};"
+            );
+        }
+        source.push_str("function each(h: (n: number) => T6): void { h(1); }\n");
+        for _ in 0..count {
+            source.push_str("each((n) => g6(n));\n");
+        }
+        source
+    };
+    let forms: [(&str, &dyn Fn(usize) -> String); 7] = [
+        ("chain", &chain),
+        ("literal", &literal),
+        ("keyed", &keyed),
+        ("calls", &calls),
+        ("ways", &ways),
+        ("instances", &instances),
+        ("long", &a_long_function),
+    ];
+    for (form, program) in forms {
+        let time = |count: usize| {
+            timed(&program(count), |ours| {
+                // (A call through a second name of the function is not
+                // followed.)
+                let rejected = if form == "chain" { count - 1 } else { 0 };
+                assert_eq!(ours.len(), rejected, "{form}");
+            })
+        };
+        let small = time(100);
+        let large = time(800);
+        assert!(
+            large < small * 16 + Duration::from_millis(100),
+            "{form}: {small:?} {large:?}"
+        );
+    }
+}
+
+/// A literal nested in others is checked again once, not once for each that
+/// it is a part of.
+#[test]
+fn nested_literals_are_checked_again_once() {
+    let nested = |depth: usize| {
+        let mut children = String::from("[]");
+        for _ in 0..depth {
+            children = format!("[{{ v: mk(), c: {children} }}, {{ v: mk(), c: [] }}]");
+        }
+        made(&format!(
+            "interface N {{ v: V; c: N[] }}\nfunction mk() {{ return {{ v: \"a\" }}; }}\nconst x: N = {{ v: mk(), c: {children} }};"
+        ))
+    };
+    let time = |depth: usize| {
+        timed(&nested(depth), |ours| {
+            assert!(ours.is_empty(), "{depth}: {ours:#?}");
+        })
+    };
+    let small = time(12);
+    let large = time(48);
+    assert!(
+        large < small * 16 + Duration::from_millis(100),
+        "{small:?} {large:?}"
+    );
+}
+
+/// Of functions that many names and literals hold, each is followed once,
+/// however many ways lead to it.
+#[test]
+fn a_function_that_many_ways_lead_to_is_followed_once() {
+    let ways = |levels: usize| {
+        let mut source =
+            made("const c = Math.random();\nconst f0a = () => 0;\nconst f0b = () => 1;");
+        for at in 1..=levels {
+            let below = at - 1;
+            for name in ["a", "b"] {
+                let _ = writeln!(
+                    source,
+                    "const f{at}{name} = () => c > 1 ? f{below}a : f{below}b;"
+                );
+            }
+        }
+        let _ = writeln!(
+            source,
+            "const x: {{ f: () => V; g: unknown }} = {{ f: () => ({{ v: \"a\" }}), g: f{levels}a }};"
+        );
+        source
+    };
+    let time = |levels: usize| timed(&ways(levels), |ours| assert_eq!(ours.len(), 0));
+    let small = time(10);
+    let large = time(40);
+    assert!(
+        large < small * 16 + Duration::from_millis(200),
+        "{small:?} {large:?}"
+    );
+}
+
+/// The set of functions a site surely holds does not depend on the order
+/// its literal writes them in.
+#[test]
+fn a_function_a_site_holds_is_told_alike_in_any_order() {
+    let mut chain = String::from(
+        "const other = () => kept;\nconst g = () => ({ v: \"a\" });\nlet hh = g;\nhh = other;\nhh;\nconst f = () => ({ h: g });\nconst c30 = () => ({ n: f });\n",
+    );
+    for at in (0..30).rev() {
+        let above = at + 1;
+        let _ = writeln!(chain, "const c{at} = () => ({{ n: c{above} }});");
+    }
+    for literal in ["{ a: c0, b: f }", "{ b: f, a: c0 }"] {
+        accepted(&made(&format!(
+            "{chain}type A = typeof c0;\nconst t: {{ a: A; b: () => {{ h: () => V }} }} = {literal};\nt;"
+        )));
+    }
+}
+
+/// A function's type is another's of the like type: beside one in the
+/// site's literal, where a union's reduction left one for both, and through
+/// the types that name it.
+#[test]
+fn a_function_s_type_is_another_s_beside_it_and_through_the_types_that_name_it() {
+    const OTHER: &str = "const other = () => kept;\nconst mk = () => ({ v: \"a\" });\n";
+    for (another, at) in [
+        // An object that stands for another of the like type.
+        (
+            "const { h } = flag ? { h: mk } : { h: other };\nrun(h);",
+            "h",
+        ),
+        (
+            "const o = flag ? { h: mk } : { h: other };\nrun(o.h);",
+            "o.h",
+        ),
+        (
+            "for (const x of [{ h: mk }, { h: other }]) { run(x.h); }",
+            "x.h",
+        ),
+        (
+            "for (const x of [1, 2].map((n) => n === 1 ? { h: mk } : { h: other })) { run(x.h); }",
+            "x.h",
+        ),
+        (
+            "const a = { h: mk };\nconst b: { h?: () => { v: string } } = { h: other };\nconst c = { ...a, ...b };\nrun(c.h);",
+            "c.h",
+        ),
+        (
+            "const r1 = { h: mk };\nconst r2 = { h: other };\nfunction pick() { if (flag) { return r1; } return r2; }\nrun(pick().h);",
+            "pick().h",
+        ),
+        (
+            "const r1 = { h: mk };\nconst m: { h: () => { v: string } } | null = flag ? { h: other } : null;\nrun((m ?? r1).h);",
+            "(m ?? r1).h",
+        ),
+        ("for (const h of [mk, other]) { run(h); }", "h"),
+        // A type that names the function's, by another function's.
+        (
+            "const outer = () => () => ({ v: \"a\" });\nconst h: ReturnType<typeof outer> = other;\nrun(h);",
+            "h",
+        ),
+        (
+            "const outer = () => mk;\nlet o2 = outer;\no2 = () => other;\nrun(o2());",
+            "o2()",
+        ),
+        ("const f = [other].reduce((a, b) => b, mk);\nrun(f);", "f"),
+        (
+            "const s = new Map([[\"a\", { h: mk }]]);\ns.set(\"b\", { h: other });\nconst g = s.get(\"b\");\nif (g) { run(g.h); }",
+            "g.h",
+        ),
+    ] {
+        rejected(
+            &made(&format!("{OTHER}{another}")),
+            "TS2345",
+            at,
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+    // A part of what one of two functions returns is held elsewhere.
+    for another in [
+        "const h: () => O = flag ? () => ({ o: { v: \"a\" } }) : () => ({ o: kept });",
+        "const h: () => O = flag ? () => ({ o: kept }) : () => ({ o: { v: \"a\" } });",
+        "const h: () => () => (string | null)[] = flag ? () => () => [\"a\", String(1)] : () => ks3;\nfunction ks3() { return ks; }",
+        "const h: () => () => O = flag ? () => () => ({ o: { v: \"a\" } }) : () => () => ({ o: kept });",
+        "const ks2 = [\"a\"];\nconst h: () => (string | null)[] = flag ? () => [\"a\"] : () => ks2;",
+    ] {
+        let source = made(&format!("{OTHER}{another}"));
+        let (ours, pin) = both(&source);
+        assert_eq!(seen(&source, &pin), [], "pin: {source}");
+        assert!(!ours.is_empty(), "{source}");
+    }
+    // A member that a spread, a computed name or an assignment may write,
+    // and a parameter's shorthand.
+    for (another, at) in [
+        (
+            "const r: { q?: () => { v: string } } = { q: other };\nconst a = { q: mk, ...r };\nrun(a.q);",
+            "a.q",
+        ),
+        ("const w = { z: mk };\nw.z = other;\nrun(w.z);", "w.z"),
+        (
+            "const c = { y: mk, [\"y\" + \"\"]: other };\nrun(c.y);",
+            "c.y",
+        ),
+        (
+            "function f(q: () => { v: string }): void { const o = { q }; run(o.q); }\nf(other);",
+            "o.q",
+        ),
+    ] {
+        rejected(
+            &made(&format!("{OTHER}{another}")),
+            "TS2345",
+            at,
+            WRITABLE_MEMBER_INVARIANCE,
+        );
+    }
+    // Beside one that another place writes.
+    let (a, b) = ("a", "b");
+    for literal in ["{ a: mk, b: mk2 }", "{ b: mk2, a: mk }"] {
+        let source = made(&format!(
+            "{OTHER}let mk2 = mk;\nmk2 = other;\nfunction two(o: {{ a: () => V; b: () => V }}): void {{ o.b().v = null; }}\ntwo({literal});"
+        ));
+        let ours = both(&source).0;
+        let at: Vec<String> = seen(&source, &ours)
+            .into_iter()
+            .map(|seen| seen.1)
+            .collect();
+        assert!(at.iter().any(|at| at == b), "{source}: {ours:#?}");
+        assert!(at.iter().all(|at| at == a || at == b), "{source}");
+    }
+}
+
+/// A computed name, or a spread, after a member may write that member.
+#[test]
+fn a_member_that_a_computed_name_may_write_is_not_held() {
+    for (another, at) in [
+        (
+            "function mk(k: string) { return { o: { v: \"a\" }, [k]: kept }; }\nconst h: O = mk(\"o\");",
+            "h",
+        ),
+        (
+            "const mk = (k: string) => ({ o: { v: \"a\" }, [k]: kept });\nconst h: (k: string) => O = mk;",
+            "h",
+        ),
+        (
+            "const hs: O[] = ks.map((k) => ({ o: { v: \"a\" }, [k]: kept }));",
+            "hs",
+        ),
+        (
+            "function mk(b: { o?: { v: string } }) { return { o: { v: \"a\" }, ...b }; }\nconst h: O = mk({ o: kept });",
+            "h",
+        ),
+    ] {
+        rejected(&made(another), "TS2322", at, WRITABLE_MEMBER_INVARIANCE);
+    }
+    accepted(&made(
+        "function mk(b: { p: number }) { return { ...b, o: { v: \"a\" } }; }\nconst h: O = mk({ p: 1 });",
+    ));
+}
+
+/// The error of a value one part of which is made there and another held
+/// elsewhere names each type once.
+#[test]
+fn a_rejected_value_s_type_is_named_once() {
+    let error = rejected(
+        &made("const x: V = flag ? (() => ({ v: \"a\" }))() : kept;"),
+        "TS2322",
+        "x",
+        WRITABLE_MEMBER_INVARIANCE,
+    );
+    assert!(
+        text(&error).contains("Type '{ v: string; }' is not assignable to type 'V'"),
+        "{error:#?}"
+    );
+}
+
+/// What a value is does not depend on the values asked about before it: a
+/// value past the depth a walk goes is followed from there first.
+#[test]
+fn a_call_chain_is_followed_alike_in_any_order() {
+    let mut chain = String::from("function f0() { return { v: \"a\" }; }\ntype T0 = V;\n");
+    for at in 1..=60 {
+        let below = at - 1;
+        let _ = writeln!(
+            chain,
+            "function f{at}() {{ return {{ o: f{below}() }}; }}\ntype T{at} = {{ o: T{below} }};"
+        );
+    }
+    let far = "const z: T60 = f60();";
+    let near = "const y: T14 = f14();";
+    for sites in [format!("{near}\n{far}"), format!("{far}\n{near}")] {
+        accepted(&made(&format!("{chain}{sites}")));
+    }
+}
+
+#[test]
+fn a_returned_literal_a_method_of_it_reads_is_held_by_that_method() {
+    // `this` in the method is the literal at its own type.
+    let source = made(
+        "type G = { v: string | null; get(): string };\nfunction take(h: () => G): void { h().v = null; }\nconst mk = () => ({ v: \"a\", get(): string { return this.v; } });\ntake(mk);",
+    );
+    // (The lowering reaches no such `this` yet.)
+    let unlowered = error("STC0025", "this", "not-lowered");
+    rejected_with(
+        &source,
+        &[
+            error("TS2345", "mk", WRITABLE_MEMBER_INVARIANCE),
+            unlowered.clone(),
+        ],
+    );
+    // Written at the target, the target types its `this`.
+    rejected_with(
+        &made(
+            "type G = { v: string | null; get(): string | null };\nfunction take(h: () => G): void { h().v = null; }\ntake(() => ({ v: \"a\", get(): string | null { return this.v; } }));",
+        ),
+        &[unlowered],
+    );
+    // A function that a name gives and that declares its `this`; a method
+    // of a class, and of an interface, read as a value.
+    for keeps in [
+        "let last: { v: string } = kept;\nfunction keep(this: { v: string }): void { last = this; }\nfunction mk() { return { v: \"a\", keep }; }\nconst x: { v: string | null; keep(): void } = mk();",
+        "let last: { v: string } = kept;\nclass H { v = \"h\"; keep(): void { last = this; } }\nconst h = new H();\nconst mk = () => ({ v: \"a\", keep: h.keep });\nconst x: { v: string | null; keep(): void } = mk();",
+        "interface H { v: string; keep(): void }\nfunction give(h: H): void {\n  const mk = () => ({ v: \"a\", keep: h.keep });\n  const x: { v: string | null; keep(): void } = mk();\n  x;\n}\ngive;",
+    ] {
+        let ours = ours(&made(keeps));
+        assert!(
+            ours.iter()
+                .any(|diagnostic| diagnostic.rule == Some(WRITABLE_MEMBER_INVARIANCE)),
+            "{ours:#?}"
+        );
+    }
+    // Not one of the literal's own that reads no `this`, nor an arrow.
+    for free in [
+        "const mk = () => ({ v: \"a\", keep(): void {} });\nconst x: { v: string | null; keep(): void } = mk();",
+        "const keep = (): void => {};\nconst mk = () => ({ v: \"a\", keep });\nconst x: { v: string | null; keep(): void } = mk();",
+    ] {
+        accepted(&made(free));
+    }
 }
 
 #[test]
@@ -1799,10 +3437,10 @@ fn a_rest_of_a_type_parameter_s_type_relates_its_packed_array() {
 
 #[test]
 fn an_empty_array_s_exemption_is_its_site_s_alone() {
-    // `f()` gives the type of every empty array literal: a site that also
-    // writes `[]` exempts neither, and its answer is no other site's,
-    // whatever the order.
-    let first = "type T = { length: number; a?: number };\nfunction f() {\n  return [];\n}\nconst y: T[] = [[], f()];\nconst z: T = f();\n";
+    // `f()` gives the type of every empty array literal, of one something
+    // else holds: a site that also writes `[]` exempts neither, and its
+    // answer is no other site's, whatever the order.
+    let first = "type T = { length: number; a?: number };\nconst o = { e: [] };\nfunction f() {\n  return o.e;\n}\nconst y: T[] = [[], f()];\nconst z: T = f();\n";
     rejected_with(
         first,
         &[
@@ -1810,7 +3448,7 @@ fn an_empty_array_s_exemption_is_its_site_s_alone() {
             error("TS2322", "z", OPTIONAL_MEMBER_WIDTH),
         ],
     );
-    let second = "type T = { length: number; a?: number };\nfunction f() {\n  return [];\n}\nconst z: T = f();\nconst y: T[] = [[], f()];\n";
+    let second = "type T = { length: number; a?: number };\nconst o = { e: [] };\nfunction f() {\n  return o.e;\n}\nconst z: T = f();\nconst y: T[] = [[], f()];\n";
     rejected_with(
         second,
         &[

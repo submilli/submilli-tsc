@@ -471,6 +471,11 @@ flag_set!(ObjectFlags, u32 {
     EVOLVING_ARRAY = 0x100; // ObjectFlagsEvolvingArray
     OBJECT_LITERAL_PATTERN_WITH_COMPUTED_PROPERTIES = 0x200; // ObjectFlagsObjectLiteralPatternWithComputedProperties
     REVERSE_MAPPED = 0x400; // ObjectFlagsReverseMapped
+    // SUBMILLI INTERVENTION (D-1006): new; set only on the types that
+    // `profile::fresh_values` builds in `submilli` mode, of a value no other
+    // place holds. The bit is the pin's `ObjectFlagsJsxAttributes`, which
+    // left with JSX; Go: checker/types.go:ObjectFlags
+    HELD_HERE = 0x800;
     FRESH_LITERAL = 0x2000; // ObjectFlagsFreshLiteral
     ARRAY_LITERAL = 0x4000; // ObjectFlagsArrayLiteral
     PRIMITIVE_UNION = 0x8000; // ObjectFlagsPrimitiveUnion

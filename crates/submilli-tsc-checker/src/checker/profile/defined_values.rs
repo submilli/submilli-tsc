@@ -17,12 +17,12 @@
 //! is not `undefined` is none. The parameter itself is none where no other
 //! of its writes stores one, each being asked about, but only where the
 //! value assigned is its own (`const saved = p; … p = saved`): what is
-//! typed by it (`let x = p`, `{ v: p }`, `[p]`) may be written an
-//! `undefined` later.
+//! typed by it (`let x = p`, `[p]`, a member of `{ v: p }` that the program
+//! writes) may be written an `undefined` later.
 //!
-//! What this does not tell may be `undefined`: a context's parameter, an
-//! inherited member, a union's member, a computed type, and whatever is
-//! past [`TYPE_BUDGET`] steps.
+//! Where a part of this does not tell, the type that the annotations state
+//! of the value may ([`super::stated_types`]). What neither tells may be
+//! `undefined`, and whatever is past [`TYPE_BUDGET`] steps.
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
 //! profile hooks' module, with no counterpart in the pin; Go: none.
@@ -45,6 +45,7 @@
     clippy::cast_precision_loss
 )]
 
+use super::stated_types::Stated;
 use super::written_types::{FINDS_NONE, TYPE_BUDGET, Written, WrittenNames, charge, is_optional};
 use crate::prelude::*;
 
@@ -67,6 +68,9 @@ struct Given {
     call: Option<(Node, Node)>,
     /// The type node of the value whose member the type is of.
     receiver: Option<Node>,
+    /// Whether the result of the call is of the value assigned itself
+    /// (`Question::own`): what it takes is then taken at the assignment.
+    own: bool,
 }
 
 /// A part that must hold no `undefined`.
@@ -148,27 +152,51 @@ impl Checker<'_> {
             SyntaxKind::ForInStatement => true,
             SyntaxKind::ForOfStatement => {
                 let mut question = Question::new(parameter);
-                self.element_of(iteration.expression(ast), &mut question, names)
+                let iterated = iteration.expression(ast);
+                self.element_of(iterated, &mut question, names)
                     .and_then(|()| self.answer(question, names))
                     .is_some()
+                    || self.iterates_stated(iterated, parameter, names)
             }
             _ => false,
         }
     }
 
     /// Reads each part of `question`; `None` at one that may hold
-    /// `undefined`, or past the budget.
+    /// `undefined`, or past the budget. Where a part does not tell, the
+    /// type that the annotations state of the value it is a part of may
+    /// ([`super::stated_types`]): of the innermost one first, outward.
     fn answer(&mut self, mut question: Question, names: &mut WrittenNames<'_>) -> Option<()> {
+        let mut stated = Stated::new(question.parameter);
+        // The values being read, each with the count of the parts left
+        // before its own.
+        let mut values: Vec<(usize, Node)> = Vec::new();
         while let Some(part) = question.parts.pop() {
-            charge(&mut question.budget)?;
-            match part {
+            let left = question.parts.len();
+            while values.last().is_some_and(|&(before, _)| before > left) {
+                values.pop();
+            }
+            let told = match part {
                 Part::Value(node, own) => {
+                    values.push((left, node));
                     question.own = own;
-                    self.defined_value(node, &mut question, names)?;
+                    charge(&mut question.budget)
+                        .and_then(|()| self.defined_value(node, &mut question, names))
                 }
                 Part::Type(node, given) => {
                     question.own = false;
-                    self.defined_type(node, given, &mut question, names)?;
+                    charge(&mut question.budget)
+                        .and_then(|()| self.defined_type(node, given, &mut question, names))
+                }
+            };
+            if told.is_some() {
+                continue;
+            }
+            loop {
+                let (before, value) = values.pop()?;
+                if self.states_defined(value, &mut stated, names) {
+                    question.parts.truncate(before);
+                    break;
                 }
             }
         }
@@ -391,10 +419,29 @@ impl Checker<'_> {
             return None;
         }
         if let Some(literal) = self.object_literal(whole) {
+            question.own &= self.keeps_its_member(declaration.initializer(ast), name, names);
             return self.literal_member(literal, name, question);
         }
         let member = self.written_member(Node::NIL, whole, name, names, &mut question.budget)?;
         self.defined_declaration(member, given_by(whole), question)
+    }
+
+    /// Whether the member `name` of the value of `object`, a constant that
+    /// an object literal initializes, has the value it has there: nothing
+    /// in the program writes a member of its name.
+    fn keeps_its_member(&mut self, object: Node, name: Node, names: &mut WrittenNames<'_>) -> bool {
+        let ast = self.ast;
+        let object = skip_parentheses(ast, object);
+        if object.kind(ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let Some(symbol) = self.sure_value(object, names) else {
+            return false;
+        };
+        let declaration = self.sym(symbol).value_declaration;
+        declaration.is_some()
+            && self.is_a_constant(declaration)
+            && !self.writes_a_member(&name.text_name(ast))
     }
 
     /// The object literal that a value of the written type `stated` is.
@@ -431,17 +478,25 @@ impl Checker<'_> {
         }
         let property = found?;
         match property.kind(ast) {
-            SyntaxKind::PropertyAssignment => question.typing(property.initializer(ast)),
-            SyntaxKind::ShorthandPropertyAssignment => question.typing(property.name(ast)),
+            SyntaxKind::PropertyAssignment => question.value(property.initializer(ast)),
+            SyntaxKind::ShorthandPropertyAssignment => question.value(property.name(ast)),
             _ => return self.defined_declaration(property, Given::default(), question),
         }
         Some(())
     }
 
     /// The parts of what the function `function`, of no declared result,
-    /// returns: each `return`'s value, where its body's last statement is
-    /// one or throws.
+    /// returns.
     fn returned(&mut self, function: Node, question: &mut Question) -> Option<()> {
+        for value in self.returned_values(function, &mut question.budget)? {
+            question.value(value);
+        }
+        Some(())
+    }
+
+    /// The values that the function `function` returns: its body's, or each
+    /// `return`'s, where its body's last statement is one or throws.
+    pub(super) fn returned_values(&self, function: Node, budget: &mut usize) -> Option<Vec<Node>> {
         let ast = self.ast;
         if !is_function_like_declaration(ast, function)
             || get_function_flags(ast, function) != FunctionFlags::NORMAL
@@ -453,8 +508,7 @@ impl Checker<'_> {
             return None;
         }
         if body.kind(ast) != SyntaxKind::Block {
-            question.value(body);
-            return Some(());
+            return Some(vec![body]);
         }
         let last = body.statements(ast).last()?;
         if !matches!(
@@ -463,15 +517,16 @@ impl Checker<'_> {
         ) {
             return None;
         }
+        let mut values = Vec::new();
         let mut stack = vec![body];
         while let Some(node) = stack.pop() {
-            charge(&mut question.budget)?;
+            charge(budget)?;
             if node.kind(ast) == SyntaxKind::ReturnStatement {
                 let value = node.expression(ast);
                 if value.is_nil() {
                     return None;
                 }
-                question.value(value);
+                values.push(value);
                 continue;
             }
             // (No expression but a function holds a `return`.)
@@ -493,7 +548,7 @@ impl Checker<'_> {
                 stack.len() > PARTS
             });
         }
-        Some(())
+        Some(values)
     }
 
     /// The parts of an element of the value of `expression`.
@@ -574,6 +629,7 @@ impl Checker<'_> {
             None => self.written_type(object, names, &mut question.budget)?,
         };
         if let Some(literal) = self.object_literal(stated) {
+            question.own &= self.keeps_its_member(object, name, names);
             return self.literal_member(literal, name, question);
         }
         if matches!(name.text(ast), "length" | "size")
@@ -611,7 +667,8 @@ impl Checker<'_> {
         }
         let member = if data.flags.intersects(SymbolFlags::VALUE_MODULE) {
             let budget = &mut question.budget;
-            let member = self.written_member_of_module(symbol, &name.text_name(ast), budget)?;
+            let member =
+                self.written_member_of_module(symbol, &name.text_name(ast), names, budget)?;
             self.past_written_aliases(member, names, budget)?
         } else {
             self.symbols.get(data.exports, &name.text_name(ast))
@@ -647,6 +704,7 @@ impl Checker<'_> {
             receiver = Some(stated);
         }
         let signatures = self.signatures_called(called, receiver, question, names)?;
+        let own = question.own;
         // (Another function may be stored in a variable or a property, or
         // override a method.)
         question.own &= self.is_a_functions_name(called, names);
@@ -660,6 +718,7 @@ impl Checker<'_> {
             let given = Given {
                 call: Some((call, signature)),
                 receiver: receiver.and_then(|stated| given_by(stated).receiver),
+                own,
             };
             question.type_(result, given);
         }
@@ -1064,7 +1123,9 @@ impl Checker<'_> {
                 return None;
             }
             if self.is_the_parameter(stated, symbol, names) {
-                question.typing(argument);
+                // (The result is of the type of the value taken now, whatever
+                // the argument's variable may hold later.)
+                question.parts.push(Part::Value(argument, given.own));
                 inferred = true;
             } else if !self.takes_the_parameter(stated, argument, symbol, names) {
                 return None;
@@ -1447,5 +1508,6 @@ fn given_by(stated: Written) -> Given {
             Written::Type(node) => Some(node),
             _ => None,
         },
+        own: false,
     }
 }

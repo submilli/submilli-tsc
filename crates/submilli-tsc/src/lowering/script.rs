@@ -491,6 +491,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// type TypeScript gives each at the variable's resolved type, which
     /// [`Self::expression_facts`] gives it (`note_circular_reads`, I-454).
     pub(super) circular_reads: FxHashMap<Node, crate::pattern_rules::Retyped>,
+    /// The narrowed reads of getters lowered at their type before the test,
+    /// and the operators and members around them (`note_getter_reads`).
+    pub(super) getter_reads: FxHashMap<Node, crate::getter_reads::Taken>,
     /// The view of each utility type over a type parameter
     /// (`named`' `utility_view`), found once each.
     pub(super) utility_views: FxHashMap<TypeId, Option<TypeId>>,
@@ -787,6 +790,7 @@ impl Lowerer<'_, '_> {
         self.covering
             .add_recovered(self.checker, self.files, &roots)?;
         self.note_circular_reads();
+        self.note_getter_reads();
         self.settle_mixed(false)?;
         self.declare_types()?;
         self.alias_causes.settle();
@@ -1196,6 +1200,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             unreached_pattern_values: FxHashSet::default(),
             unreached_held: FxHashMap::default(),
             circular_reads: FxHashMap::default(),
+            getter_reads: FxHashMap::default(),
             circular_places: crate::pattern_rules::Places::default(),
             utility_views: FxHashMap::default(),
             written_static_methods: None,
@@ -3004,6 +3009,15 @@ impl Lowerer<'_, '_> {
             }
             if let Some(symbol) = retyped.symbol {
                 facts.symbol = Some(symbol);
+            }
+        }
+        if let Some(taken) = self.getter_reads.get(&node) {
+            facts.ty = taken.ty;
+            if facts.declared.is_some() {
+                facts.declared = Some(taken.ty);
+            }
+            if let Some(member) = taken.member {
+                facts.symbol = Some(member);
             }
         }
         // A class's `this` type is the class (`classes`).

@@ -2153,12 +2153,681 @@ fn a_defaults_writes_are_read_by_the_types_the_program_writes() {
         "if (!(c === undefined)) { } else { p = c; }",
         "if (typeof c > \"a\") { p = c; }",
         "p = c || o.b;",
-        // (Over-refusals, which the types written do not tell: an inherited
-        // member's, a nested literal's.)
-        "const l = { n: { v: \"a\" } }; p = l.n.v;",
-        "p = bb.get();",
     ] {
         refused(&default_text(body), NOT_ASSIGNABLE);
+    }
+}
+
+/// What the annotations state of a value whose declarations alone do not
+/// tell (I-881): each form's two sides.
+#[test]
+fn a_defaults_writes_are_read_by_the_types_the_annotations_state() {
+    let program = |body: &str| {
+        format!(
+            r#"type M = number | undefined;
+type Maybe<T> = {{ v: T; w: T | undefined }};
+interface Base {{ v: number; w?: number; m(): number; q(): M; }}
+interface Sub extends Base {{ s: string; }}
+class Box<T> {{ constructor(public v: T) {{}} get(): T {{ return this.v; }} may(): T | undefined {{ return this.v; }} }}
+class Kid extends Box<number> {{ again(): number {{ return this.v; }} }}
+class Kid2 extends Box<M> {{}}
+class Plain {{ v = 1; w: M = 1; x = Math.max(1, 2); get g(): number {{ return 1; }} get h(): M {{ return 1; }} static of<T>(x: T) {{ return new Box2(x); }} static plain() {{ return new Plain(); }} }}
+class Box2<T> {{ constructor(public v: T) {{}} static of<T>(x: T) {{ return new Box2(x); }} get(): T {{ return this.v; }} }}
+class Kids extends Plain {{ f(p: M = 0): number {{ const g = (): number => p; p = this.v; return g(); }} }}
+class Kids2 extends Plain {{ static sv: number = 1; a = (): number => this.v; }}
+type S = {{ kind: "a"; v: number }} | {{ kind: "b"; v: number; w: M }} | {{ kind: "c"; u: string }};
+type R = {{ a: number }} | {{ a: M }};
+function apply<A, B>(x: A, h: (x: A) => B): B {{ return h(x); }}
+function lib<T>(x: T, y: T[]): T {{ return x; }}
+function f(b: Sub, k: Kid, k2: Kid2, s: S, r: R, m: Map<string, number>, mu: Map<string, M>, xs: number[], us: M[], u: M, n: Base | null, x2: Maybe<number>, p: M = 0): number {{
+  const g = (): number => p;
+  {body}
+  return g();
+}}
+f; Kids; Kids2;
+"#
+        )
+    };
+    let mut wrong = Vec::new();
+    for body in [
+        // An inherited member, and one of an instance.
+        "p = b.v;",
+        "p = b.m();",
+        "p = k.v;",
+        "p = k.get();",
+        "const c = new Box(1); p = c.v;",
+        "const c = new Box<number>(1); p = c.get();",
+        "const c = new Kid(1); p = c.again();",
+        "p = new Plain().v;",
+        "p = new Plain().g;",
+        "p = Plain.plain().v;",
+        "p = new Map<string, number>([[\"a\", 1]]).size;",
+        // A union's.
+        "if (s.kind !== \"c\") { p = s.v; }",
+        "if (s.kind === \"a\") { p = s.v; }",
+        "if (n !== null) { p = n.v; }",
+        "p = n!.v;",
+        "p = (xs.length > 1 ? b : k).v;",
+        // A nested literal's.
+        "const l = { n: { v: 1 } }; p = l.n.v;",
+        "const l = { n: { b } }; const c = { l: { b: new Box(1) } }; p = c.l.b.v; l;",
+        "const l = { n: { v: 1 } } as const; p = l.n.v;",
+        "const l = { \"n\": { \"v\": 1 } }; p = l[\"n\"][\"v\"];",
+        // Entries, a tuple's place.
+        "for (const [, x] of m) { p = x; }",
+        "const [x] = [...xs, 1] as [number, M]; p = x;",
+        // A callback's result and parameter.
+        "p = xs.map((x) => x + 1)[0];",
+        "p = xs.map((x) => x)[0];",
+        "p = xs.map((x) => x > 1 ? 1 : b.v)[0];",
+        "p = apply(1, (x) => x);",
+        "p = apply(\"a\", (x) => { return b.v; });",
+        "xs.forEach((x) => { p = x; });",
+        "xs.forEach((x, i) => { p = i; });",
+        "xs.forEach(function (x) { p = x; });",
+        "const h: (x: number) => void = (x) => { p = x; }; h(1);",
+        "p = lib(1, xs);",
+        // A computed type, and a generic alias's.
+        "const v: Maybe<number>[\"v\"] = 1; p = v;",
+        "p = x2.v;",
+        "const v: Pick<Sub, \"v\"> = b; p = v.v;",
+        "const v = b; p = v.v;",
+        "let v = b.v; v = 2; p = v;",
+        "const v = b.v ?? u; p = v;",
+        "const v = u ?? b.v; p = v;",
+        "const v = u || b.v; p = v;",
+        "p = Math.max(b.v, 1);",
+    ] {
+        let source = program(body);
+        let (ours, pinned) = (submilli(&source).diagnostics, pin(&source).diagnostics);
+        if !ours.is_empty() || !pinned.is_empty() {
+            wrong.push((body, ours, pinned));
+        }
+    }
+    for body in [
+        "p = b.w;",
+        "p = b.q();",
+        "p = k.may();",
+        "p = k2.v;",
+        "p = k2.get();",
+        "const c = new Box(u); p = c.v;",
+        "const c = new Box<M>(1); p = c.get();",
+        "p = new Plain().w;",
+        "p = new Plain().h;",
+        "if (s.kind === \"b\") { p = s.w; }",
+        "p = r.a;",
+        "const l = { n: { v: u } }; p = l.n.v;",
+        "const l = { n: { ...b } }; p = l.n.w;",
+        "const l: { n: { v: M } } = { n: { v: 1 } }; p = l.n.v;",
+        "for (const [, x] of mu) { p = x; }",
+        "p = xs.map((x) => u)[0];",
+        "p = xs.map((x): M => x)[0];",
+        "p = us.map((x) => x)[0];",
+        "p = xs.map((x) => { if (x > 1) { return u; } return 1; })[0];",
+        "p = apply(u, (x) => x);",
+        "p = apply(1, (x) => u);",
+        "us.forEach((x) => { p = x; });",
+        "const h: (x: M) => void = (x) => { p = x; }; h(1);",
+        "p = Box2.of(u).get();",
+        // (Its inference would ask for the body: an over-refusal.)
+        "p = Box2.of(1).get();",
+        "p = lib(1, us);",
+        "p = lib<M>(1, xs);",
+        "p = m.get(\"a\");",
+        "const v: Maybe<number>[\"w\"] = u; p = v;",
+        "p = x2.w;",
+        "const v: Partial<Sub> = b; p = v.v;",
+        "let v; v = u; p = v;",
+        "const v: typeof u = u; p = v;",
+        "p = b.w ?? u;",
+        "p = b.v || u;",
+        "p = b?.w;",
+    ] {
+        let source = program(body);
+        let (ours, pinned) = (submilli(&source), pin(&source).diagnostics);
+        if !has(&ours, "TS2322") || !pinned.is_empty() {
+            wrong.push((body, ours.diagnostics, pinned));
+        }
+    }
+    // An iterator of the library's, which TypeScript iterates by its own.
+    for (body, defined) in [
+        ("for (const [, x] of m.entries()) { p = x; }", true),
+        ("for (const x of m.values()) { p = x; }", true),
+        ("for (p of m.values()) { }", true),
+        ("for (const [i, x] of xs.entries()) { p = x + i; }", true),
+        ("for (const [i] of us.entries()) { p = i; }", true),
+        ("for (const x of mu.values()) { p = x; }", false),
+        ("for (p of mu.values()) { }", false),
+        ("for (const [, x] of us.entries()) { p = x; }", false),
+    ] {
+        let ours = submilli(&program(body));
+        if has(&ours, "TS2322") == defined || defined && !ours.diagnostics.is_empty() {
+            wrong.push((body, ours.diagnostics, Vec::new()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The type arguments a call is stated with are those its arguments tell:
+/// one that no argument tells of, or that another callback's result tells
+/// too, TypeScript infers from more.
+#[test]
+fn a_stated_calls_type_arguments_are_told_by_its_arguments() {
+    let program = |body: &str| {
+        format!(
+            r#"type M = number | undefined;
+function last<T>(x: T, y: () => T, h: (v: T) => void): void {{ h(y()); }}
+function first<T extends M = number>(h: (v: T) => void, y: () => T): void {{ h(y()); }}
+function both<T>(x: T, h: (v: T, w: T) => void): void {{ h(x, x); }}
+function dflt<T = number>(x?: T): T {{ return x as T; }}
+function part<A, B = number>(a: A, b?: B): B {{ return b as B; }}
+function known<A, B = number>(a: A, b?: B): A {{ return a; }}
+function to<A, B>(x: A, h: (x: A) => B): B {{ return h(x); }}
+class Cb<T> {{ constructor(x: T, y: () => T, h: (v: T) => void) {{ h(y()); }} }}
+class Bx<T = number> {{ v: T | undefined = undefined; get(): T {{ return this.v as T; }} of<U = number>(x?: U): U {{ return x as U; }} }}
+function made<T = number>(): Bx<T> {{ return new Bx<T>(); }}
+function un<T>(b: Bx<T>): T {{ return b.get(); }}
+function f(u: M, n: number, p: M = 0): number {{
+  const g = (): number => p;
+  {body}
+  return g();
+}}
+f;
+"#
+        )
+    };
+    let mut wrong = Vec::new();
+    for (body, defined) in [
+        ("last(1, () => u, (v) => {{ p = v; }});", false),
+        ("last(1, () => n, (v) => {{ p = v; }});", false),
+        ("first((v) => {{ p = v; }}, () => u);", false),
+        ("new Cb(1, () => u, (v) => {{ p = v; }});", false),
+        ("both(1, (v, w: M) => {{ p = v; }});", false),
+        ("both(1, (v, w) => {{ p = v; }});", true),
+        ("p = dflt();", false),
+        ("p = dflt(n);", true),
+        ("p = dflt<number>();", true),
+        ("p = part(1);", false),
+        ("p = part(1, n);", true),
+        ("p = known(1);", true),
+        ("p = un(made());", false),
+        ("p = un(made<number>());", true),
+        ("p = new Bx<number>().of();", false),
+        ("p = new Bx<number>().of(n);", true),
+        ("p = to(1, (v) => v);", true),
+    ] {
+        let source = program(&body.replace("{{", "{").replace("}}", "}"));
+        let (ours, pinned) = (submilli(&source), pin(&source).diagnostics);
+        if !pinned.is_empty()
+            || has(&ours, "TS2322") == defined
+            || defined && !ours.diagnostics.is_empty()
+        {
+            wrong.push((body, ours.diagnostics, pinned));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A type computed from members that no annotation types states nothing:
+/// the member's own type may ask for the read, which TypeScript does not
+/// call circular.
+#[test]
+fn a_type_that_asks_for_an_unwritten_member_states_nothing() {
+    for (types, write) in [
+        (
+            "function pick<T>(o: { x: T }): T { return o.x; }\nclass C { x = f(null!); }",
+            "p = pick(c);",
+        ),
+        ("class C { x = f(null!); }", "const v: C[\"x\"] = 1; p = v;"),
+        (
+            "class C { x = f(null!); y: number = 1; }",
+            "const v: Pick<C, \"x\" | \"y\"> = c; p = v.y;",
+        ),
+        (
+            "type Num<T> = { [K in keyof T]: T[K] extends number ? number : 0 };\nclass C { x = f(null!); y: number = 1; }",
+            "const v: Num<C> = { x: 1, y: 1 }; p = v.y;",
+        ),
+        (
+            "class Hold<T> { constructor(public t: T) { } first(): T[keyof T] { throw new Error(\"\"); } }\nclass C { x = f(null!); }",
+            "p = new Hold<C>(c).first();",
+        ),
+        (
+            "class Hold<T> { constructor(public t: T, public k: T[keyof T]) { } }\nclass C { x = f(null!); }",
+            "p = new Hold<C>(c, 1).k;",
+        ),
+        (
+            "function id<T>(x: T): T { return x; }\nclass C { x = f(null!); y: number = 1; }",
+            "p = id(c).y;",
+        ),
+        (
+            "class C { m() { return f(null!); } y: number = 1; }\nfunction id<T extends { y: number }>(x: T): T { return x; }",
+            "p = id(c).y;",
+        ),
+        (
+            "class C { x = f(null!); y: number = 1; }\nconst none: { y: number } = { y: 2 };",
+            "p = (c || none).y;",
+        ),
+        (
+            "class C { y: number = 1; }\nfunction make() { return f(null!); }\nfunction call<T>(h: () => T): T { return h(); }",
+            "p = call(make);",
+        ),
+    ] {
+        let source = format!(
+            "{types}\nfunction f(c: C, p: number | undefined = 0) {{\n  const g = () => p;\n  {write}\n  return g();\n}}\nf(new C({}));\nexport {{}};\n",
+            ""
+        );
+        let (ours, pinned) = (submilli(&source).diagnostics, pin(&source).diagnostics);
+        assert!(pinned.is_empty(), "{source}: {pinned:#?}");
+        // (An over-refusal at most: the read may be `undefined`.)
+        assert!(
+            ours.iter().all(|error| error.contains("TS2322")),
+            "{source}: {ours:#?}"
+        );
+    }
+    // The same forms of written members tell.
+    for (types, write) in [
+        (
+            "function pick<T>(o: { x: T }): T { return o.x; }",
+            "p = pick(c);",
+        ),
+        ("", "const v: C[\"x\"] = 1; p = v;"),
+        ("", "const v: Pick<C, \"x\"> = c; p = v.x;"),
+        ("function id<T>(x: T): T { return x; }", "p = id(c).x;"),
+        ("", "p = (c || c).x;"),
+        (
+            "function call<T>(h: () => T): T { return h(); }\nfunction one(): number { return 1; }",
+            "p = call(one);",
+        ),
+        (
+            "class Hold<T> { constructor(public t: T) { } get(): T { return this.t; } }",
+            "p = new Hold<C>(c).get().x;",
+        ),
+    ] {
+        let source = format!(
+            "{types}\nclass Base {{ static s = 1; b: string[] = []; }}\nclass C extends Base {{ x: number = 1; [\"q\"] = 1; constructor(readonly r: number = 1) {{ super(); }} get z(): number {{ return 1; }} set z(v: number) {{ }} m(a: number, b = 1): Map<string, C> {{ throw new Error(\"\"); }} }}\nfunction f(c: C, p: number | undefined = 0): number {{\n  const g = (): number => p;\n  {write}\n  return g();\n}}\nf(new C());\nexport {{}};\n"
+        );
+        let (ours, pinned) = (submilli(&source).diagnostics, pin(&source).diagnostics);
+        assert!(pinned.is_empty(), "{source}: {pinned:#?}");
+        assert!(ours.is_empty(), "{source}: {ours:#?}");
+    }
+}
+
+/// The checker resolves every member of a class or an interface with one of
+/// them, and an inference asks for a body: where one of these asks for the
+/// very read, nothing is stated, and no valid program is called circular,
+/// whichever is asked first.
+#[test]
+fn a_type_whose_shape_asks_for_an_expression_states_nothing() {
+    let program = |types: &str, value: &str, first: bool| {
+        let (before, after) = if first {
+            ("const early = size();\n", "")
+        } else {
+            ("", "const late = size();\n")
+        };
+        format!(
+            "{before}{types}\nfunction measure(limit: number | undefined = 1) {{\n  const get = () => limit;\n  limit = {value};\n  return get;\n}}\nfunction size() {{ return measure()(); }}\n{after}export {{}};\n"
+        )
+    };
+    for (types, value) in [
+        // An index signature, its own, inherited, and of a class.
+        (
+            "interface Row { [k: string]: ReturnType<typeof size>; w: number }\nfunction row(): Row { return { w: 1 }; }",
+            "row().w",
+        ),
+        (
+            "interface Base { [k: string]: ReturnType<typeof size> }\ninterface Row extends Base { w: number }\nfunction row(): Row { return { w: 1 }; }",
+            "row().w",
+        ),
+        (
+            "class Row { [k: string]: ReturnType<typeof size>; w: number = 1; }",
+            "new Row().w",
+        ),
+        // A member named by a constant.
+        (
+            "interface Row { [key]: number; w: number }\nconst key = size() === 1 ? \"a\" : \"a\";\nfunction row(): Row { return { a: 1, w: 1 }; }",
+            "row().w",
+        ),
+        (
+            "interface Base { [key]: number; w: number }\ninterface Row extends Base { }\nconst key = size() === 1 ? \"a\" : \"a\";\nfunction row(): Row { return { a: 1, w: 1 }; }",
+            "row().w",
+        ),
+        (
+            "const key = size() === 1 ? \"a\" : \"a\";\nclass Row { [key]: number = 1; w: number = 2; }",
+            "new Row().w",
+        ),
+        // One of the program's own `Symbol`, which is not the library's.
+        (
+            "const Symbol = { k: \"z\", q: size() } as const;\nclass Row { [Symbol.k]: number = 1; w: number = 2; }",
+            "new Row().w",
+        ),
+        (
+            "const Symbol = { k: \"z\", q: size() } as const;\ninterface Row { [Symbol.k]: number; w: number }\nfunction row(): Row { return { z: 1, w: 1 }; }",
+            "row().w",
+        ),
+        // A function with a member that a computed key assigns.
+        (
+            "const K = { k: \"z\", q: size() } as const;\nfunction give<T, U>(x: T, y: (x: T) => U): U { return y(x); }\nfunction h(x: number): number { return x; }\nh[K.k] = 2;",
+            "give(1, h)",
+        ),
+        (
+            "const K = { k: \"z\", q: size() } as const;\nfunction give<T, U>(x: T, y: (x: T) => U): U { return y(x); }\nconst h = (x: number): number => x;\nh[K.k] = 2;",
+            "give(1, h)",
+        ),
+        // An interface merged with the class, and one with another.
+        (
+            "class Row { w: number = 1; }\ninterface Row extends Base<typeof value> { }\ninterface Base<T> { t?: T }\nconst value = size();",
+            "new Row().w",
+        ),
+        (
+            "interface Row { w: number }\ninterface Row { [key]: number }\nconst key = size() === 1 ? \"a\" : \"a\";\nfunction row(): Row { return { a: 1, w: 1 }; }",
+            "row().w",
+        ),
+        // An enum's computed value.
+        ("enum E { A = size() ?? 1, B = 2 }", "E.B"),
+        (
+            "enum E { A = size() ?? 1, B = 2 }\nfunction one(): E { return E.B; }",
+            "one()",
+        ),
+        // The class of a namespace.
+        (
+            "function base() { size(); return class { q = 1; }; }\nnamespace N { export class Row extends base() { w: number = 1; } }",
+            "new N.Row().w",
+        ),
+        // A generic function, arrow and method of no written result.
+        (
+            "function wrap<T>(v: T) { return { v, at: size() }; }",
+            "wrap(2).v",
+        ),
+        (
+            "const wrap = <T,>(v: T) => ({ v, at: size() });",
+            "wrap(1).v",
+        ),
+        (
+            "class M { wrap<T>(v: T) { return { v, at: size() }; } }",
+            "new M().wrap(1).v",
+        ),
+        (
+            "function each<T>(v: T, h: (v: T) => void) { h(v); return size(); }",
+            "[1].map((q) => { each(q, (w) => { limit = w; }); return q; }).length",
+        ),
+    ] {
+        for first in [true, false] {
+            let source = program(types, value, first);
+            let ours = submilli(&source).diagnostics;
+            let pinned = pin(&source).diagnostics;
+            // (An over-refusal at most, or a construct the profile defers.)
+            let wrong: Vec<&String> = ours
+                .iter()
+                .filter(|error| {
+                    !pinned.contains(error) && !error.contains("TS2322") && error.contains("TS")
+                })
+                .collect();
+            assert!(wrong.is_empty(), "{source}: {wrong:#?}");
+        }
+    }
+    // The same shapes, written, tell.
+    for (types, value) in [
+        (
+            "interface Base { [k: string]: number }\ninterface Row extends Base { w: number }\ninterface Row { [\"q\"]: number }\nfunction row(): Row { return { w: 1, q: 2 }; }",
+            "row().w",
+        ),
+        ("enum E { A = 1, B = -A, C = (1 << 2) | A }", "E.B"),
+        // (A key of the library's `Symbol`.)
+        (
+            "class Row { [Symbol.iterator](): Iterator<number> { return [1][Symbol.iterator](); } w: number = 1; }",
+            "new Row().w",
+        ),
+        (
+            "namespace N { export class Base { } export class Row extends Base { w: number = 1; } }",
+            "new N.Row().w",
+        ),
+        (
+            "function wrap<T>(v: T): { v: T } { return { v }; }",
+            "wrap(2).v",
+        ),
+    ] {
+        let source = program(types, value, false).replace(
+            "function size() { return measure()(); }",
+            "function size(): number { return 1; }",
+        );
+        let source = source.replace(
+            "const get = () => limit;",
+            "const get = (): number => limit;",
+        );
+        let (ours, pinned) = (submilli(&source).diagnostics, pin(&source).diagnostics);
+        assert!(pinned.is_empty(), "{source}: {pinned:#?}");
+        assert!(ours.is_empty(), "{source}: {ours:#?}");
+    }
+}
+
+/// A method that writes the type of its `this` reads a member of that type,
+/// and a key of an index signature may be missing: neither is stated.
+#[test]
+fn a_written_this_and_a_key_of_an_index_signature_state_nothing() {
+    let written =
+        "class Z { y = 1; m(this: { y: number | undefined }) { p = this.y; } n() { p = this.y; } }";
+    let source = |call: &str| {
+        format!(
+            "function f(p: number | undefined = 0): () => number {{\n  {}\n  const g = (): number => p;\n  p = 2;\n  {call}\n  return g;\n}}\nf;\nexport {{}};\n",
+            written
+        )
+    };
+    let ours = submilli(&source("new Z();"));
+    assert!(has(&ours, "TS2322"), "{:#?}", ours.diagnostics);
+    let own = source("new Z();").replace("m(this: { y: number | undefined }) { p = this.y; } ", "");
+    assert_eq!(submilli(&own).diagnostics, Vec::<String>::new(), "{own}");
+    for value in ["a.x", "a[\"x\"]", "a[k]", "o.a.x"] {
+        let source = format!(
+            "function f(k: string, p: number | undefined = 1): number {{ interface A {{ [k: string]: number }} const a: A = {{}}; const o: {{ a: A }} = {{ a }}; const h = () => p; p = {value}; return (h() ?? 1) + o.a.y!; }}\nf;\nexport {{}};\n"
+        );
+        let ours = submilli(&source).diagnostics;
+        assert!(
+            ours.iter().all(|error| !error.contains("STC0041")),
+            "{source}: {ours:#?}"
+        );
+    }
+}
+
+/// The other forms of a value the annotations state, and what they state
+/// nothing of (I-881).
+#[test]
+fn a_defaults_writes_are_read_by_every_form_that_states_a_type() {
+    const TYPES: &str = r#"type M = number | undefined;
+class Num { v: number = 1; w: M = undefined; ["c"]: number = 1; static s: number = 1; static t: M = undefined; }
+class Both { get v(): number { return 1; } set v(x: number) { } set only(x: number) { } }
+class Pair<A, B> { constructor(public a: A, public b: B) { } }
+class C { v: M = undefined; }
+class CbNew { constructor(h: (x: number) => void) { h(1); } }
+enum En { A, B }
+interface X { [i: number]: number; w: M }
+interface Opt { o?: number; v: number }
+type Aa = { k: "a"; a: number };
+type Vv = { k: "v"; v: number };
+interface A1 { m(): number }
+interface B1 { m(): M }
+type Flip<T> = [T] extends [number] ? undefined : number;
+type Nested = { a: { b: number }; t: [number, M] };
+type Deep = { v: number } | { v: number; w1: 1 };
+function apply<A, B>(x: A, h: (x: A) => B): B { return h(x); }
+function id<T>(x: T): T { return x; }
+function two<T>(x: T, h: (v: T) => T): T { return h(x); }
+function flip<T>(x: T): Flip<T> { throw new Error(""); }
+function flipped<T>(x: T) { const r: Flip<T> = flip(x); return r; }
+function pad(n: number, by = 2): number { return n + by; }
+function opt(a: number, b?: number): Num { return new Num(); }
+function rest(...a: number[]): Num { return new Num(); }
+function take(a: number, b: number, h: (x: M) => void): void { h(undefined); }
+function mk(x: number): Num { return new Num(); }
+function cb(h: (x: number, y?: number) => void): void { h(1); }
+function fa(): number { return 1; }
+function fb(): M { return undefined; }
+"#;
+    let program = |more: &str, body: &str| {
+        format!(
+            r#"{TYPES}{more}
+function f(b: Num, c: Both, u: M, n: number, s: string, xs: number[], us: M[], t: [number, number], y: Aa | Vv, z: A1 | B1, x: X, o: Opt, ne: Nested, de: Deep, on: boolean, p: M = 0): number {{
+  const g = (): number => p;
+  {body}
+  return g();
+}}
+f;
+export {{}};
+"#
+        )
+    };
+    let mut wrong = Vec::new();
+    for body in [
+        "p = (b satisfies Num).v;",
+        "p = (<Num>b).v;",
+        "p = (b as Num).v;",
+        "p = apply(\"a\", (q) => -n);",
+        "p = apply(1, (q) => q * 2);",
+        "p = apply(b, (q) => q.v);",
+        "p = apply(1, (q) => q && b.v);",
+        "p = apply(1, function (q) { return q; });",
+        "const w = apply(1, (q) => q > 1); if (w) { p = 1; } p = `${w}`.length;",
+        "p = two(1, (q) => q + 1);",
+        "p = id(b)[\"v\"];",
+        "p = id(t)[1];",
+        "p = id(b).c;",
+        "p = id(c).v;",
+        "p = apply(En.A, (q) => q);",
+        "p = apply(1, (q) => Num.s);",
+        "p = id(o).v;",
+        "const { v: q } = id(b); p = q;",
+        "const { \"v\": q } = id(b); p = q;",
+        "const { a: { b: q }, t: [r] } = ne; p = q; p = r;",
+        "const l = { r: { m() { return 1; } } }; p = l.r.m();",
+        "const l = { r: { n } }; p = l.r.n;",
+        "const l = { r: { v: -1 } }; p = l.r.v;",
+        "p = pad(1);",
+        "p = opt(1).v;",
+        "p = opt(1, 2).v;",
+        "p = rest(1, 2, 3).v;",
+        "p = rest().v;",
+        "new CbNew((q) => { p = q; });",
+        "xs.forEach(((q) => { p = q; }));",
+        "p = new Pair(1, u).a;",
+        "for (const q of id(\"ab\")) { p = q.length; }",
+        "for (const k in b) { p = id(k).length; }",
+        // Each member of a union that is called, or read.
+        "const h = on ? (() => 1) : (() => 2); p = h();",
+        "const h = on ? fa : (() => 2); p = h();",
+        "p = de.v;",
+        "if (y.k === \"v\") { p = y.v; }",
+        "try { p = 1; } catch (e) { if (e instanceof Error) { p = 2; } } if (y.k === \"v\") { p = y.v; }",
+    ] {
+        let source = program("", body);
+        let (ours, pinned) = (submilli(&source).diagnostics, pin(&source).diagnostics);
+        if !ours.is_empty() || !pinned.is_empty() {
+            wrong.push((body, ours, pinned));
+        }
+    }
+    for (more, body) in [
+        ("", "p = id(b).w;"),
+        ("", "p = id(c).only;"),
+        ("", "p = apply(1, (q) => Num.t);"),
+        ("", "p = id(o).o;"),
+        ("", "const { w: q } = id(b); p = q;"),
+        ("", "const { t: [, q] } = ne; p = q;"),
+        ("", "const { v: q = u } = { v: u }; p = q;"),
+        ("", "const l = { r: { u } }; p = l.r.u;"),
+        ("", "const l = { r: { m() { return u; } } }; p = l.r.m();"),
+        ("", "p = apply(b, (q) => q.w);"),
+        ("", "p = apply(1, (q) => q > 0 ? u : q);"),
+        ("", "p = new Pair(1, u).b;"),
+        ("", "cb((q, r) => { p = r; });"),
+        ("", "let q = null; p = q ?? u;"),
+        // A callback that gives an outer one's parameter, and a call of the
+        // generic function itself.
+        ("", "p = apply(u, (q) => apply(1, (r) => q));"),
+        (
+            "class Two<A extends M, B extends M> { constructor(public a: A, public b: B) { } m(p: M = 0): number { const g = (): number => p; p = new Two(1, this.a).b; return g(); } }",
+            "",
+        ),
+        (
+            "function pick<T extends M, U>(a: T, b: U, n: number, p: M = 0): U { const g = (): number => p; if (n > 0) { p = pick(1, a, 0); } g(); return b; }",
+            "",
+        ),
+        // One member of a union gives an `undefined`.
+        (
+            "",
+            "const h = xs.length > 1 ? (() => 1) : (() => u); p = h();",
+        ),
+        ("", "const h = on ? fa : fb; p = h();"),
+        ("", "p = z.m();"),
+        // A key that names a member beside the index signature.
+        ("", "const key = \"w\"; p = x[key];"),
+        ("", "p = x[\"w\" as \"w\"];"),
+        // A spread moves the callback's place.
+        ("", "take(...t, (q) => { p = q; });"),
+        // A test may tell a class the union does not name.
+        ("", "if (y instanceof C) { p = y.v; }"),
+        (
+            "function isC(q: unknown): q is C { return q instanceof C; }",
+            "if (isC(y)) { p = y.v; }",
+        ),
+        // A conditional type of what a test left of the argument.
+        ("", "if (u !== undefined) { p = flip(u); }"),
+        ("", "if (u !== undefined) { p = flipped(u); }"),
+        // A write that names no member.
+        (
+            "",
+            "const l = { v: p }; Object.assign(l, { v: undefined }); p = l.v;",
+        ),
+    ] {
+        let source = program(more, body);
+        let (ours, pinned) = (submilli(&source), pin(&source).diagnostics);
+        if !has(&ours, "TS2322") || !pinned.is_empty() {
+            wrong.push((body, ours.diagnostics, pinned));
+        }
+    }
+    // What asks for the read's own type states nothing: no circularity.
+    for (more, body) in [
+        ("", "type Q = typeof p; const q: Q = 1; p = q;"),
+        (
+            "type T = ReturnType<typeof gt>; function gt(): number { return 1; } function k1(): T { return 1; }",
+            "p = k1();",
+        ),
+        ("", "const get = () => p; p = ((h) => 1)(get());"),
+        (
+            "",
+            "const get = () => p; const h = p === 3 ? fa : get; p = h();",
+        ),
+        ("", "p = ((h) => { return 1; })(() => p);"),
+    ] {
+        let source = program(more, body);
+        let (ours, pinned) = (submilli(&source), pin(&source).diagnostics);
+        if ours.diagnostics.iter().any(|code| !code.contains("TS2322")) || !pinned.is_empty() {
+            wrong.push((body, ours.diagnostics, pinned));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A callee as long as a question reads, and one past it: the first is
+/// followed, the second keeps the row's answer.
+#[test]
+fn a_defaults_writes_are_read_as_deep_as_a_question_goes() {
+    let nested = |deep: usize| {
+        let value = (0..deep).fold("\"a\"".to_string(), |value, _| format!("id({value})"));
+        format!(
+            "type M = number | undefined;\nfunction id<T>(x: T): T {{ return x; }}\nfunction f(p: M = 0): number {{\n  const g = (): number => p;\n  p = {value}.length;\n  return g();\n}}\nf;\n"
+        )
+    };
+    let members = |many: usize| {
+        let union: Vec<String> = (0..many)
+            .map(|at| format!("{{ k: {at}; v: number }}"))
+            .collect();
+        format!(
+            "type M = number | undefined;\ntype U = {};\nfunction f(y: U, p: M = 0): number {{\n  const g = (): number => p;\n  p = y.v;\n  return g();\n}}\nf;\n",
+            union.join(" | ")
+        )
+    };
+    for (followed, past) in [(nested(20), nested(30)), (members(32), members(33))] {
+        let kept = submilli(&followed).diagnostics;
+        assert!(kept.is_empty(), "{followed}\n{kept:?}");
+        assert!(has(&submilli(&past), "TS2322"), "{past}");
     }
 }
 
@@ -2183,10 +2852,15 @@ fn a_defaults_writes_through_what_its_value_types_may_give_an_undefined() {
         "class A { m() { return p; } } class B extends A { override m() { return undefined; } } const a: A = new B(); p = a.m();",
         "const xs = [p]; xs.push(undefined); for (const x of xs) { p = x; }",
         "const xs = [p]; xs[0] = undefined; p = xs[0];",
+        "const o = { v: p }; const w: { v: M } = o; w.v = undefined; p = o.v;",
+        "const o = { v: p }; const k: string = \"v\"; const w: Record<string, M> = o; w[k] = undefined; p = o.v;",
+        "let o = { v: p }; o = { v: undefined }; p = o.v;",
+        "let x = p; x = undefined; p = id(x);",
+        "p = id<M>(u);",
+        "p = id(u);",
         "const k = () => p; let x = k(); x = undefined; p = x;",
         "let k = () => p; k = () => undefined; p = k();",
         "const o: { v?: number } = {}; let { v = p } = o; v = undefined; p = v;",
-        "p = id(p);",
     ] {
         // (TypeScript gives `p` its type without `undefined` past the call.)
         let checked = submilli(&held(body));
@@ -2199,6 +2873,11 @@ fn a_defaults_writes_through_what_its_value_types_may_give_an_undefined() {
         "const k = () => p; p = k();",
         "function k() { return p; } p = k();",
         "p = p;",
+        // I-881: what takes the value now, and what nothing writes since.
+        "p = id(p);",
+        "const k = id(p); p = k;",
+        "const o = { v: p }; p = o.v;",
+        "const o = { p }; const { p: v } = o; p = v;",
     ] {
         kept(&held(body).replace("  g();\n", "  g(); const b2 = g() > 1;\n"));
     }

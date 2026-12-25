@@ -71,7 +71,7 @@ row	and-falsy-operand	1
 row	any-ban	1050
 row	arguments	45
 row	array-holes	21
-row	array-invariance	53
+row	array-invariance	52
 row	array-length-constructor	8
 row	builtin-namespace-write	1
 row	callback-return-variance	1
@@ -114,7 +114,7 @@ row	nominal-enums	11
 row	nominal-method-interfaces	7
 row	not-lowered	891
 row	object-type-truthiness	1
-row	optional-member-width	36
+row	optional-member-width	35
 row	overload-type-parameter-erasure	3
 row	path-narrowing-across-calls	1
 row	readonly-member-view	33
@@ -139,4 +139,4 @@ row	union-member-write	7
 row	update-write-soundness	5
 row	var	3854
 row	void-position	6
-row	writable-member-invariance	159
+row	writable-member-invariance	157

@@ -96,6 +96,33 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// Notes the narrowed reads of getters that are lowered at their type
+    /// before the test (`getter_reads`): one walk of the script, before
+    /// anything is lowered, since an operator asks of its operand's facts
+    /// before it lowers it.
+    pub(super) fn note_getter_reads(&mut self) {
+        let ast = self.ast;
+        let mut getters = crate::getter_reads::Getters::default();
+        let mut stack: Vec<Node> = self.modules.roots().collect();
+        while let Some(node) = stack.pop() {
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+            let Some(taken) = crate::getter_reads::taken(self.checker, ast, node) else {
+                continue;
+            };
+            if getters
+                .of_path(self.checker, ast, self.files, node)
+                .is_some()
+            {
+                for taken in taken {
+                    self.getter_reads.insert(taken.node, taken);
+                }
+            }
+        }
+    }
+
     /// The refusal of the receiver `left` of a member, an element or a
     /// method, through its parentheses and `!`, where it is a circular read
     /// that is not sound (`pattern_rules`, I-454): the read's own refusal,

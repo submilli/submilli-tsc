@@ -55,6 +55,8 @@
 
 mod any_rules;
 mod array_rules;
+#[cfg(test)]
+mod asserted_write_hook_tests;
 mod bindings;
 pub mod boundary;
 mod call_like;
@@ -82,6 +84,7 @@ mod function_type_rules;
 mod gate;
 mod generic_conversions;
 mod generic_rules;
+mod getter_reads;
 mod global_scope;
 mod hints;
 #[cfg(test)]

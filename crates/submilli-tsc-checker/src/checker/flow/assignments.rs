@@ -116,7 +116,12 @@ impl<'a> Checker<'a> {
         let kind = node.kind(self.ast);
         match kind {
             SyntaxKind::Identifier => {
-                let assignment_kind = get_assignment_target_kind(self.ast, node);
+                // SUBMILLI INTERVENTION (O-203): a name written through an
+                // assertion is assigned (`hook_marked_target`, row
+                // `asserted-write-narrowing`); Go:
+                // checker/checker.go:markNodeAssignments
+                let target = self.hook_marked_target(node);
+                let assignment_kind = get_assignment_target_kind(self.ast, target);
                 if assignment_kind != AssignmentKind::NONE {
                     let symbol = self.get_resolved_symbol(node);
                     if self.is_parameter_or_mutable_local_variable(symbol) {
