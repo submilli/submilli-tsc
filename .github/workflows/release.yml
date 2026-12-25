@@ -117,7 +117,7 @@ jobs:
       - name: Test
         run: |
           for crate in $CRATES; do
-            cargo test --release --locked -p "$crate" --lib
+            python3 scripts/retry-timing-tests.py run -- cargo test --release --locked -p "$crate" --lib
           done
 
       - name: Package dry run

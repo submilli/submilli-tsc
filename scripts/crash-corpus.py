@@ -718,7 +718,9 @@ def classify(status, killed, seconds, peak, stderr, stdout="", instructions=None
         number = os.WTERMSIG(status)
         if "has overflowed its stack" in stderr:
             return "stack-overflow", first_line(stderr, "has overflowed its stack")
-        if number in (signal.SIGXCPU, signal.SIGKILL) and seconds >= CPU_SECONDS:
+        # Only the soft CPU limit raises SIGXCPU: the usage Linux reports for
+        # the child may be just under the limit it stopped at (D-1016).
+        if number == signal.SIGXCPU or (number == signal.SIGKILL and seconds >= CPU_SECONDS):
             return "slow", "above the slow line"
         return f"signal-{number}", first_line(stderr, "") or f"signal {number}"
     # A caught panic is a failure whatever the exit status (AGENTS.md).
@@ -956,6 +958,9 @@ def selftest():
         classify(0, None, 9.0, 0, "", "", instructions=SLOW_INSTRUCTIONS // 2)[0],
         "ok",
     )
+    under = CPU_SECONDS - 0.01
+    expect("the CPU limit's signal is slow, its usage just under the limit", classify(signal.SIGXCPU, None, under, 0, "", "")[0], "slow")
+    expect("a kill under the CPU limit is no slow", classify(signal.SIGKILL, None, under, 0, "", "")[0], "signal-9")
     expect("instructions above the line are slow", classify(0, None, 0.1, 0, "", "", instructions=SLOW_INSTRUCTIONS + 1)[0], "slow")
     expect("seconds decide where instructions are not counted", classify(0, None, SLOW_SECONDS + 1, 0, "", "")[0], "slow")
     def outcome(shape, value, codes=(), pinned="d"):

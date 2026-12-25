@@ -4171,7 +4171,7 @@ fn a_call_costs_its_arguments_not_its_callees_parameters() {
     // pass, which accept `void`) is read once per declaration. (Read at
     // every call, before the arguments, the 20,000 calls of
     // each script below walked 720,000 union members each: 65 s a script,
-    // where they take 2.5 s.)
+    // where they take 2.5 s, and up to 16 s on GitHub's runner; D-1016.)
     let all: Vec<PackageDeclaration> = runtime().into_iter().chain([heavy()]).collect();
     let refs: Vec<&PackageDeclaration> = all.iter().collect();
     let import = "import * as heavy from \"@acme/heavy\";\n";
@@ -4206,7 +4206,7 @@ fn a_call_costs_its_arguments_not_its_callees_parameters() {
         .filter(|diagnostic| diagnostic.message.starts_with("this compiler"))
         .count();
     assert_eq!(lowerings, 20_000);
-    let limit = std::time::Duration::from_secs(15);
+    let limit = std::time::Duration::from_secs(40);
     assert!(
         accepted < limit && refused < limit,
         "{accepted:?} {refused:?}"
