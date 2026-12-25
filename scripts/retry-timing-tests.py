@@ -9,7 +9,9 @@ alone, single-threaded, from the binary cargo built (at most twice); the
 command passes if each passes alone. Any other failure (an assertion of a
 test that measures no time, a crashed binary, a build error, a doc test, an
 unparsed output) fails as before, and so does a timing test that fails alone:
-superlinear work fails alone too.
+superlinear work fails alone too. Terminal escape codes (CI sets
+CARGO_TERM_COLOR=always, so cargo colors its "Running" and "error: N targets
+failed:" lines) are removed before the output is parsed.
 
 Usage:
   scripts/retry-timing-tests.py run -- <cargo test command...>
@@ -25,6 +27,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ATTEMPTS = 2
+# CSI sequences (colors, `\x1b[1m\x1b[92m`) and OSC sequences (hyperlinks, `\x1b]8;;url\x1b\\`).
+ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 RUNNING = re.compile(r"^\s+Running (?:unittests )?(\S+) \((\S+)\)\s*$")
 DOC_TESTS = re.compile(r"^\s+Doc-tests ")
 FAILURE = re.compile(r"^---- (\S+) stdout ----\s*$")
@@ -48,6 +52,7 @@ def parse(lines):
     targets, current, targets_failed = [], None, None
     last_failure = None
     for line in lines:
+        line = ESCAPE.sub("", line)
         if m := RUNNING.match(line):
             current = Target(m.group(1), m.group(2))
             targets.append(current)
@@ -199,6 +204,19 @@ def selftest():
         binary.write_text(f'#!/bin/sh\necho "$PWD $*" >> {calls}\nexit $(cat {root}/exit)\n')
         binary.chmod(0o755)
 
+        def colored(lines):
+            """Cargo's lines as CARGO_TERM_COLOR=always writes them; libtest's stay plain."""
+            green, red, bold, reset = "\x1b[92m", "\x1b[91m", "\x1b[1m", "\x1b[0m"
+            out = []
+            for line in lines:
+                if m := re.match(r"^(\s*)(Compiling|Running|Doc-tests)( .*)$", line):
+                    line = f"{bold}{green}{m.group(1)}{m.group(2)}{reset}{m.group(3)}"
+                elif line.startswith("error"):
+                    word, rest = line.split(":", 1) if ":" in line else (line, "")
+                    line = f"{bold}{red}{word}{reset}:{rest}"
+                out.append(line)
+            return out
+
         def output(*failures, result=True, targets=1):
             out = ["   Compiling c", "     Running tests/t.rs (target/release/deps/t-0)", "running 2 tests"]
             for name, panic in failures:
@@ -229,6 +247,20 @@ def selftest():
                                   "test result: FAILED. 0 passed; 1 failed; 0 ignored;",
                                   "error: 1 target failed:"], "0", 101, 0),
             ("panic outside a crate", output(("linear", "/elsewhere/t.rs:4:5")), "0", 101, 0),
+            ("colored: timing failure passes alone", colored(output(linear)), "0", 0, 1),
+            ("colored: timing failures pass alone", colored(output(linear, helper)), "0", 0, 2),
+            ("colored: timing failure fails alone twice", colored(output(linear)), "101", 101, 2),
+            ("colored: other failure", colored(output(plain)), "0", 101, 0),
+            ("colored: cargo counts another failed target", colored(output(linear, targets=2)), "0", 101, 0),
+            ("colored: no failed target (build error)",
+             colored(["error[E0425]: cannot find value", "error: could not compile"]), "0", 101, 0),
+            ("colored: doc test failure", colored(["     Running tests/t.rs (target/release/deps/t-0)",
+                                                   "test result: ok. 2 passed; 0 failed; 0 ignored;",
+                                                   "   Doc-tests c", "---- src/lib.rs - linear (line 3) stdout ----",
+                                                   "test result: FAILED. 0 passed; 1 failed; 0 ignored;",
+                                                   "error: 1 target failed:"]), "0", 101, 0),
+            ("hyperlinked path", ["     \x1b]8;;file:///t.rs\x1b\\Running\x1b]8;;\x1b\\ tests/t.rs (target/release/deps/t-0)"]
+             + output(linear)[2:], "0", 0, 1),
         ]
         bad, all_calls = 0, []
         for title, lines, exit_alone, want, want_calls in cases:
