@@ -10,4 +10,7 @@ line 20: ours: 'var' declarations are excluded from this language profile. (tsc 
 line 28: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 34: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 52: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 57: ours: the guard says `p1 is C`, but its body does not narrow `p1` to `C`: at `true`, `true` is returned here with `p1` of type `A` (tsc accepts)
+line 62: ours: the guard says `p1 is C`, so a caller takes `C` out of the type of `p1` where it returns `false`, but its body does not show that it returns `true` for every `C`: at `false`, `false` is returned here with `p1` possibly of type `C` (tsc accepts)
+line 69: ours: the guard says `p1 is C`, but its body does not narrow `p1` to `C`: at `true`, `true` is returned here with `p1` of type `A` (tsc accepts)
 line 81: ours: A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile. (tsc accepts)

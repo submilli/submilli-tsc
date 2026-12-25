@@ -521,6 +521,7 @@ fn the_parts_and_guards_are_found_in_bounded_time() {
 
 #[test]
 fn the_marks_negative_forms_keep_the_bases_covers_and_refusals() {
+    let _trusted = common::trusting_guards();
     // A conditional whose branch the error made is covered, whatever its
     // condition holds.
     refuses_nothing(
@@ -549,6 +550,7 @@ fn the_marks_negative_forms_keep_the_bases_covers_and_refusals() {
 
 #[test]
 fn a_written_any_an_operator_makes_nothing_of_is_no_part_of_its_own() {
+    let _trusted = common::trusting_guards();
     // A conditional's check type, a generic's argument, a predicate's
     // operand: the type the part has holds no `any`. (The written `any` is
     // row `any-ban`'s STC0065 at the keyword in both programs, PRF-015.)
@@ -574,6 +576,7 @@ fn a_casts_operand_decides_nothing_of_the_type_it_writes() {
 
 #[test]
 fn a_predicate_whose_type_no_error_decides_narrows_to_its_own() {
+    let _trusted = common::trusting_guards();
     // The error in another parameter of the predicate's function.
     refuses_as_fixed(
         "function isS(u: unknown, n: Nope): u is symbol {\n  return true;\n}\nconst u: unknown = 1;\nif (isS(u, 1)) {\n  const o = [u];\n}\nfunction main(): void {}\n",
@@ -890,6 +893,7 @@ fn the_questions_of_own_parts_end_at_their_cap() {
 
 #[test]
 fn a_predicate_made_mixed_by_a_part_of_its_own_narrows_its_names_to_it() {
+    let _trusted = common::trusting_guards();
     // Only the guards' pass of `mixed` reaches the spread's narrowed read:
     // the predicate's written type (`symbol[]`) is a part of its own,
     // whatever its parameters hold (round 7 takes the guard by the
@@ -1110,6 +1114,7 @@ fn a_body_stopped_inside_after_a_covered_result_is_searched_once() {
 
 #[test]
 fn a_guard_narrows_to_a_part_of_its_own_only_in_the_predicate_it_writes() {
+    let _trusted = common::trusting_guards();
     // A part of its own elsewhere in the predicate's declaration (a
     // parameter's default or annotation) is none of the narrowed type.
     for (parameter, guarded) in [

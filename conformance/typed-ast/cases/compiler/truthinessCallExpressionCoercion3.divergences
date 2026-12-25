@@ -1,0 +1,5 @@
+types: 6 of 18 tsc entries compared, 0 differ
+
+errors:
+line 7: ours: a cast to `I` cannot be checked at run time (tsc accepts)
+line 12: ours: a cast to `I` cannot be checked at run time (tsc accepts)

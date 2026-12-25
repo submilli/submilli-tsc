@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use crate::diagnostic::{Diagnostic, Help};
+use crate::diagnostic::{Diagnostic, Help, Stc};
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::mangle;
@@ -3694,6 +3694,33 @@ impl Lowerer<'_, '_> {
         (note_at, note): (Span, String),
     ) -> Stop {
         self.refuse_noted(node, construct, Some(help), (Some(note_at), note))
+    }
+
+    /// The error of `code`, a rule of a row the lowering decides, at `node`:
+    /// `message`, with the rule's `help` and a `note` of the repair at
+    /// `note_at`; covered as [`refuse`](Self::refuse)'s is.
+    pub(super) fn reject(
+        &mut self,
+        node: Node,
+        code: Stc,
+        message: String,
+        help: String,
+        (note_at, note): (Span, String),
+    ) -> Stop {
+        if let Some(stop) = self.covered_stop(node) {
+            return stop;
+        }
+        match self.node_span(node) {
+            Ok(span) => {
+                self.refusals.push(
+                    Diagnostic::stc(code, span, message)
+                        .with_note(help)
+                        .with_related(note_at, note),
+                );
+                Stop::Refused
+            }
+            Err(failure) => Stop::Failed(failure),
+        }
     }
 
     /// [`refuse_rejected`](Self::refuse_rejected) of a construct the

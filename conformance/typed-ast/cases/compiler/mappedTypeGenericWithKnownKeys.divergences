@@ -1,0 +1,4 @@
+types: 3 of 27 tsc entries compared, 0 differ
+
+errors:
+line 4: ours: a cast to `Record<"knownLiteralKey" | keyof Shape, number>` cannot be checked at run time (tsc accepts)

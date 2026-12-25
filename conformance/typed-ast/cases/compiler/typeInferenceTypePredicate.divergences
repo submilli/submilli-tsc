@@ -1,1 +1,4 @@
 types: 0 of 9 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: the guard says `n is number`, but its body does not narrow `n` to `number`: at `true`, `true` is returned here with `n` of type `{}` (tsc accepts)

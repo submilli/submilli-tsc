@@ -156,8 +156,9 @@ impl Lowerer<'_, '_> {
                 .and_then(|declaration| declaration.parameters(ast).iter().nth(1))
                 .and_then(|parameter| present(parameter.type_(ast)));
             let text = written.map_or_else(|| ty.to_string(), |node| self.source_text(node));
-            let construct = format!("a `finalizer` of a value of type `{text}`");
-            return Err(self.refuse_rejected(name.node, &construct, help, (name.at, note)));
+            let message =
+                format!("a `finalizer`'s value of type `{text}` cannot be checked at run time");
+            return Err(self.reject(name.node, untested.code(), message, help, (name.at, note)));
         }
         self.record_runtime_type_test(ty, name.at)?;
         self.typed_ast.finalizer_argument = Some(FinalizerArgumentCheck {

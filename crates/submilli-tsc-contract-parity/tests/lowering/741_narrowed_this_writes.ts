@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: no test is of an optional member
 // A write of a member of a `this` narrowed to no subclass that its class
 // does not declare (INT-075, I-377, D-499), by the value's class: each
 // subclass's field (a generic one's too), the rest's own property, which

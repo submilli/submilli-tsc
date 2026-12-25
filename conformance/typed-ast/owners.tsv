@@ -32,7 +32,6 @@ a call of `…`, a member some values of a union hold by name as a generic metho
 a call of a callee that is not a name	EXT-001	Cargo feature `tagged-templates` (on in the run): a tag that is not a name
 a call of a value of type `…`	INT-098	a call of a value the lowering does not express
 a call that packs its arguments into `…`	INT-126	variadic tuples' call forms
-a cast to `…`	PRF-006	row `cast-targets`
 a class expression	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
 a default export (`…`)	PRF-008	row `default-exports`
 a function with properties	EXT-001	a property a declaration merged with the function gives (a namespace's: Cargo feature `namespaces`, on in the run); a written one is row `function-expando`'s error (PRF-013)
@@ -40,7 +39,6 @@ a rest parameter of the type `…`	INT-124	variadic rest parameters
 a use of `…` before `…`, which it needs, is declared	INT-098	a use before a declaration it needs
 a value of the type `…` used as `…`	INT-098	a value used at a type the lowering does not convert
 a value of the type `…`, which may hold a generic function, passed to a member of a union	INT-047	row `generic-value-conversions`
-a write through `…`	INT-098	a write through a form the lowering does not express
 an `AsteriskToken`	EXT-001	Cargo feature `generators` (on in the run)
 an `AsyncKeyword`	EXT-001	Cargo feature `async` (on in the run)
 an `AwaitExpression`	EXT-001	Cargo feature `async` (on in the run)
@@ -54,7 +52,6 @@ an import of the relative module `…`	INT-129	a script's relative import, refus
 an index signature of the class `…`	PRF-008	row `class-forms`
 an instantiation expression of a value of type `…`	INT-101	instantiation expressions
 an interface merged with the class `…`	PRF-008	row `interface-merging`
-an update through `…`	INT-098	an update through a form the lowering does not express
 the base `…` of the class `…`, which names no class	PRF-008	row `class-forms`: a base that is no class declaration
 the base `…` of the class `…`, which the global scope declares as no class	PRF-008	row `class-forms`
 the class `…` declared below the top level	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)

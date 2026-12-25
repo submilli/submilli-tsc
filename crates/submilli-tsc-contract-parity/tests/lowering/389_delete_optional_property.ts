@@ -37,9 +37,6 @@ function present(o: Optional, p: number): boolean {
   const keys = Object.keys(o);
   return o.p === p && "p" in o && keys.length === 2 && keys.includes("p") && keys.includes("keep");
 }
-function isOptional(v: unknown): v is Optional {
-  return typeof v === "object" && v !== null && "keep" in v;
-}
 function generic<T extends { p?: number }>(t: T): boolean {
   return delete t.p;
 }
@@ -66,8 +63,8 @@ function main(): number {
   const other = { p: 1, keep: 2 };
   check(remove(required) && absent(required) && other.p === 1, 8);
   // A parsed value.
-  const parsed = JSON.parse("{\"p\":1,\"keep\":2}");
-  check(isOptional(parsed) && remove(parsed) && absent(parsed), 9);
+  const parsed = JSON.parse("{\"p\":1,\"keep\":2}") as Optional;
+  check(remove(parsed) && absent(parsed), 9);
   // A spread copy, whose source keeps it.
   const spread = { ...sibling };
   check(remove(spread) && absent(spread) && present(sibling, 7), 10);

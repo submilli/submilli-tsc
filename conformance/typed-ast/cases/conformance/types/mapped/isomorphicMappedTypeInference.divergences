@@ -1,0 +1,43 @@
+types: 122 of 369 tsc entries compared, 5 differ
+
+line 19: k
+  tsc:  Extract<keyof T, string>
+  ours: string
+
+line 27: k
+  tsc:  Extract<keyof T, string>
+  ours: string
+
+line 34: k
+  tsc:  Extract<keyof T, string>
+  ours: string
+
+line 102: v
+  tsc:  { [x: string]: any; }
+  ours: { [key: string]: number | string | boolean }
+
+line 103: v
+  tsc:  { [x: string]: any; }
+  ours: { [key: string]: number | string | boolean }
+
+errors:
+line 18: ours: a cast to `Boxified<T>` cannot be checked at run time (tsc accepts)
+line 88: ours: Argument of type '{ a: Box<string> | Box<number> | Box<boolean>; b: Box<string> | Box<number> | Box<boolean>; c: Box<string> | Box<number> | Box<boolean>; }' is not assignable to parameter of type 'Boxified<{ a: string | number | boolean; b: string | number | boolean; c: string | number | boolean; }>'. (tsc accepts)
+line 102: ours: Argument of type '{ [x: string]: Box<string> | Box<number> | Box<boolean>; }' is not assignable to parameter of type 'Boxified<{ [x: string]: any; }>'. (tsc accepts)
+line 106: ours: `declare` is not allowed in a script (tsc accepts)
+line 107: ours: `declare` is not allowed in a script (tsc accepts)
+line 108: ours: `declare` is not allowed in a script (tsc accepts)
+line 123: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 133: ours: `declare` is not allowed in a script (tsc accepts)
+line 136: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 137: ours: Type '(a: any) => number' is not assignable to type 'number | Func<number>'. (tsc accepts)
+line 139: ours: Type '(b: any) => string' is not assignable to type 'string | Func<string>'. (tsc accepts)
+line 144: ours: Type '(x: any) => boolean' is not assignable to type 'Func<boolean> | Spec<boolean>'. (tsc accepts)
+line 156: ours: `declare` is not allowed in a script (tsc accepts)
+line 157: ours: `declare` is not allowed in a script (tsc accepts)
+line 158: ours: `declare` is not allowed in a script (tsc accepts)
+line 159: ours: `declare` is not allowed in a script (tsc accepts)
+line 160: ours: `declare` is not allowed in a script (tsc accepts)
+line 171: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 174: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 178: ours: The type 'any' is excluded from this language profile. (tsc accepts)

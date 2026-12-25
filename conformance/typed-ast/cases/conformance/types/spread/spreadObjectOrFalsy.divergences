@@ -1,1 +1,4 @@
 types: 23 of 47 tsc entries compared, 0 differ
+
+errors:
+line 48: ours: the guard says `this is DatafulFoo<T>`, but its body does not narrow `this` to `DatafulFoo<T>`: at `true`, `true` is returned here with `this` of type `this` (tsc accepts)

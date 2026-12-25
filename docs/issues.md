@@ -1497,6 +1497,9 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-116 — A reference that names a type parameter has its interface's generic form
 
+- **Closed by PRF-006 (2026-12-25, D-1013):** such a cast is row `cast-erased`'s
+  error (STC0085), whose repair is a cast to the instance the call passes or a
+  test of the value: its test depends on type parameters erased at run time.
 - **Since INT-023 (D-399), refused at a cast.** A checked cast to a
   target that holds such a reference, whose interface a primitive or a
   collection may satisfy by its members' names (`u as Sink<T>` of
@@ -6070,6 +6073,10 @@ INT-030.
 
 ## I-373 — A member of a narrowed `this` that a guard asserts and no subclass may hold is refused
 
+- **Closed by PRF-006 (2026-12-25, D-1014)** for the read: the value's own
+  property, asserted present (parity `1075_guard_of_this_asserts_a_subclass_member.ts`).
+  Left: a member a generic subclass declares at a type of its type parameters
+  that is not the access's, still refused, owner INT-102.
 - Program (found by INT-065, 2026-11-26): `interface Tagged { tag: string
   } class C { isTagged(): this is Tagged { return this instanceof D; }
   t(): string { if (this.isTagged()) { return this.tag; } return "none";
@@ -6091,7 +6098,7 @@ INT-030.
   `number`), refused as "the member `z` of `this` narrowed, which the
   generic class `D` declares at a type of its type parameters that is not
   the access's": only a guard that lies reaches a `D<string>`.
-- Owner: PRF-006 (row `user-predicates`, O-43): once a guard's body must
+- Owner: was PRF-006 (row `user-predicates`, O-43): once a guard's body must
   prove its predicate, a guard of `this` returns true only for instances of
   classes that have the member, and the rest's branch is never taken; the
   lowering may then read it so.
@@ -15923,8 +15930,14 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   run right, so the check of the intersection's literal part compares
   `NaN` by `===`, in the plan the lowering writes or in the back end: not
   determined.
-- Owner: PRF-006 (casts): find which, and record an upstream defect as
-  one.
+- Upstream note (D-190). Found by PRF-006 (2026-12-25): the plan is right (`u
+  as E` fails for a `NaN` alike, `enum E { A = 0 / 0, B = 1 }`), and the back
+  end's test of a number literal type (`Type::NumberLiteral`,
+  `codegen/cast_check.rs`) compares by `f64.eq`, false for `NaN`.
+- Proposed fix: test a `NaN` literal by `x != x`. No contract change.
+- Upstream issue: SUB-2817 (filed 2026-12-25, the Submilli team's
+  `interpreter` project). Row `cast-nan-member`; parity
+  `1077_cast_to_a_nan_enum_member.ts` in the ledger.
 
 ## I-854 — A narrowed read past an error of its receiver is an internal failure beside the error
 
@@ -16810,3 +16823,101 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   again).
 - Fix: the plain key where the source holds none of the set's functions.
 - Owner: HRD-002 (D-204, D-842).
+
+## I-900 — A guard whose body calls something the member proof cannot follow is rejected
+
+- Found by PRF-006 (2026-12-25): the tests of a value's members show a guard's
+  type only where the functions its body reaches write no property and are of
+  the program, called by name, or among the prelude's functions known to write
+  none (`predicate_rules/members.rs`, `writer_in`): `function ok(v: unknown): v
+  is { name: string } { if (typeof v !== "object" || v === null) return false;
+  const o = v as Record<string, unknown>; log(o); return typeof o.name ===
+  "string"; }` is accepted, or not, by what `log` does. So a guard that calls a
+  package's function, a method of its own class or a static one
+  (`Check.isStr(v.a)`), a name of a namespace import, a method of a `Map` or a
+  `Set` that a parameter or a field holds, `v.toString()` of an object, or a
+  function held in a variable or a parameter (`v.every(g)` of a `g: (x:
+  unknown) => x is T`) is STC0082, and names the call.
+- TypeScript: accepted, as it holds a guard to nothing.
+- Ours: the row's error (O-43), with its repair. A guard that makes such a call
+  before its tests is sound, as only a write after a test ends it.
+- Also STC0082 or STC0083 of an exact guard:
+  - an array's elements tested in a loop (`for (const e of v) { if (typeof e
+    !== "string") return false; } return true;`; `v.every((e) => typeof e ===
+    "string")` is followed);
+  - `Array.isArray` at a `readonly string[]` of untyped data, which TypeScript
+    does not take out of the type where it is `false`;
+  - a member read through a cast in place (`typeof (v as { id?: unknown }).id
+    === "string"`; a `const` of the cast is followed);
+  - an index signature or a tuple by its elements (`v is Record<string,
+    string>` by `Object.values(v).every(isText)`, `v is [string, number]` by
+    `v.length === 2 && typeof v[0] === "string" && …`), which no body shows:
+    the cast checked at run time is the repair;
+  - a method that says `false` for its own class alone (`abstract class Nd {
+    isLeaf(): this is Lf { return false; } }` with `Lf extends Nd` that
+    overrides it to `true`): the base's body is asked of a `Lf` too;
+  - a guard of more steps than `STEPS` (its error says so); a write of a member
+    before it is tested;
+  - `!v.some((e) => typeof e !== "string")` at `string[]`;
+  - an exact test in a `try` whose `catch` returns `false`;
+  - `function has<K extends string>(o: unknown, k: K): o is Record<K, unknown>
+    { return typeof o === "object" && o !== null && k in o; }`: no test names
+    the member a type parameter does;
+  - two members of one type of a union, each shown by the ways of another
+    `if` (one way is asked with what every way shows);
+  - the prelude's `assert(typeof v === "string")`, which returns `void`, no
+    assertion (a prelude difference from Node's `assert`);
+  - named conditions tested in an `if` (`const hasA = typeof v.a ===
+    "string"; … if (!hasA || !hasB) return false; return true;`; `return hasA
+    && hasB` is followed);
+  - `Boolean(v)` as the test of `null` (TypeScript narrows nothing by it);
+  - a value tested through the name an `&&=` assigns (`const r = (ok &&=
+    typeof v === "string"); if (!r) throw …`), refused as `||=` is; so is any
+    other read of the value of a `||=`, `&&=` or `??=` whose right side reads or
+    compares a name, though it is no part of the proof (`if (this.ready ||=
+    this.n === 1) …`, `const k = (seen ??= v.length)`), but not one that calls
+    a function, makes a value or orders two (`cache ??= new Set()`); and a
+    `const` declared outside the body that holds such a value and is given to
+    a call which asserts nothing (`log(ready)`), or a list made by a function
+    with a wrong guard (`const sizes = all.filter(isOne)`) that is read whole;
+    and a `??=` asked by a branch (`if (cache ??= load()) …`).
+- Owner: PRF-010 (over-refusals of the profile's rules).
+
+## I-901 — The predicate rules take a flow walk for each question of a long or nested guard
+
+- Found by PRF-006's rust review (2026-12-25, round 1). The rules' work is
+  bounded by the program's allowance (`WORK` in `predicate_rules.rs`), past
+  which a predicate is an error, but within it grows faster than the source:
+  - 800 overload signatures that write predicates over one body of 800
+    `return`s: 4 s, then the allowance's error (0.1 s before the rules);
+  - a guard over nested unions: interfaces `W0_0`… to `W7_3` and `N0_0`… to
+    `N7_3`, four for each of eight levels, `x` a union of the next level's
+    four, and 1,000 guards `function g(v: W0_0): v is W0_0 & (N0_0 | N0_1 |
+    N0_2) { return v.k === 0; }`: 8 s (0.09 s);
+  - a guard of 40 members after 100,000 statements: 8 s (1.2 s);
+  - 200 guards `function f(v: U): v is V { return v.k > 7; }` of two unions of
+    2,400 object types each: 3.9 s, then the allowance's error (2.9 s);
+  - N guards that name a value of a union of M inferred guards keep N × M
+    entries (`rests_of` and `inferred_by` in `predicate_rules/trust.rs`; found
+    by the rust fix check): M functions `function i<k>(x: string | number) {
+    return typeof x === "string"; }`, `type F = typeof i0 | typeof i1 | …`, and
+    N guards `function f<k>(v: string | number, h: F): v is string { h; return
+    typeof v === "string"; }`. At 9,000 of each (1.6 MB of source): 4.4 s and
+    2.4 GB (0.66 s and 351 MB where the guards return `boolean`).
+- Ours: the time and memory above; no hang.
+- Fix: one flow walk for all signatures of a body, the types of a path kept
+  for each flow node, and the functions of a type kept once for the program, by
+  type id, with one entry for the type in a body's list.
+- Owner: HRD-002 (D-204, D-984).
+
+## I-902 — A diamond of interfaces makes an exponential walk of their bases
+
+- Found by PRF-006's rust review (2026-12-25), outside its change: `interface
+  I0 {}` and, for each `i` from 1 to 60, `interface A<i> extends I<i-1> {}`,
+  `interface B<i> extends I<i-1> {}`, `interface I<i> extends A<i>, B<i> {}`
+  does not end within 300 s, with no predicate in the program.
+- The pin: the same walk (`hasBaseType`, checker.go:19987, has no memo).
+- Ours: `has_base_type` (`checker/types/base_types.rs`), ported as it is; its
+  comment names the corpus case that meets it.
+- Fix: a set of the types met in one walk, which changes no answer.
+- Owner: HRD-002 (every adversarial shape ends within a budget).

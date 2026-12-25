@@ -575,7 +575,7 @@ fn nested_own_write(k: usize) -> String {
 /// member of `undefined`, `inner` below `k` additions, `call` the run.
 fn nested_narrowed_this(k: usize, inner: &str, call: &str, result: &str) -> String {
     format!(
-        "// result: {result}\nclass C {{\n  isZ(): this is {{ z?: number }} {{\n    return true;\n  }}\n  t(): number {{\n    if (this.isZ()) {{\n      return {}{inner}{};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  z?: number = 5;\n}}\nfunction main(): number {{\n  return {call};\n}}\n",
+        "// result: {result}\n// trusts its guards: the bound is of the reads they narrow\nclass C {{\n  isZ(): this is {{ z?: number }} {{\n    return true;\n  }}\n  t(): number {{\n    if (this.isZ()) {{\n      return {}{inner}{};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  z?: number = 5;\n}}\nfunction main(): number {{\n  return {call};\n}}\n",
         "0 + (".repeat(k),
         ")".repeat(k)
     )
@@ -586,7 +586,7 @@ fn nested_narrowed_this(k: usize, inner: &str, call: &str, result: &str) -> Stri
 /// (INT-075).
 fn nested_own_call(k: usize) -> String {
     format!(
-        "// result: 3\ninterface G {{\n  g(): number;\n}}\nclass C {{\n  isG(): this is G {{\n    return \"g\" in this;\n  }}\n  t(): number {{\n    if (this.isG()) {{\n      return {}this.g(){};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  g(): number {{\n    return 3;\n  }}\n}}\nfunction main(): number {{\n  return new D().t();\n}}\n",
+        "// result: 3\n// trusts its guards: the bound is of the reads they narrow\ninterface G {{\n  g(): number;\n}}\nclass C {{\n  isG(): this is G {{\n    return \"g\" in this;\n  }}\n  t(): number {{\n    if (this.isG()) {{\n      return {}this.g(){};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  g(): number {{\n    return 3;\n  }}\n}}\nfunction main(): number {{\n  return new D().t();\n}}\n",
         "0 + (".repeat(k),
         ")".repeat(k)
     )
@@ -671,7 +671,7 @@ fn nested_own_asserted_call(k: usize) -> String {
 /// I-375).
 fn nested_own_asserted_this_call(k: usize) -> String {
     format!(
-        "// result: 4\ninterface G {{\n  g?(): number;\n}}\nclass C {{\n  isG(): this is G {{\n    return true;\n  }}\n  t(): number {{\n    if (this.isG()) {{\n      return {}this.g!(){};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  g(): number {{\n    return 4;\n  }}\n}}\nfunction main(): number {{\n  return new D().t();\n}}\n",
+        "// result: 4\n// trusts its guards: the bound is of the reads they narrow\ninterface G {{\n  g?(): number;\n}}\nclass C {{\n  isG(): this is G {{\n    return true;\n  }}\n  t(): number {{\n    if (this.isG()) {{\n      return {}this.g!(){};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  g(): number {{\n    return 4;\n  }}\n}}\nfunction main(): number {{\n  return new D().t();\n}}\n",
         "0 + (".repeat(k),
         ")".repeat(k)
     )
@@ -815,7 +815,7 @@ fn nested_generic_key_call(k: usize) -> String {
 /// rest's own view, each a `DeleteField` (INT-086, I-430).
 fn nested_narrowed_this_delete(k: usize) -> String {
     format!(
-        "// result: 1\nclass C {{\n  isZ(): this is {{ z?: number }} {{\n    return true;\n  }}\n  t(): number {{\n    if (this.isZ()) {{\n      return {}(delete this.z ? 1 : 0){};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  z?: number = 4;\n}}\nfunction main(): number {{\n  return new D().t();\n}}\n",
+        "// result: 1\n// trusts its guards: the bound is of the reads they narrow\nclass C {{\n  isZ(): this is {{ z?: number }} {{\n    return true;\n  }}\n  t(): number {{\n    if (this.isZ()) {{\n      return {}(delete this.z ? 1 : 0){};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  z?: number = 4;\n}}\nfunction main(): number {{\n  return new D().t();\n}}\n",
         "0 + (".repeat(k),
         ")".repeat(k)
     )
@@ -837,7 +837,7 @@ fn nested_unreached_this_read(k: usize) -> String {
 /// class (INT-086, I-434).
 fn nested_narrowed_this_key_read(k: usize) -> String {
     format!(
-        "// result: 3\nconst K = \"z\";\nclass C {{\n  isZ(): this is {{ z?: number }} {{\n    return true;\n  }}\n  t(): number {{\n    if (this.isZ()) {{\n      return {}(this[K] ?? 0){};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  z?: number = 3;\n}}\nfunction main(): number {{\n  return new D().t();\n}}\n",
+        "// result: 3\n// trusts its guards: the bound is of the reads they narrow\nconst K = \"z\";\nclass C {{\n  isZ(): this is {{ z?: number }} {{\n    return true;\n  }}\n  t(): number {{\n    if (this.isZ()) {{\n      return {}(this[K] ?? 0){};\n    }}\n    return 0;\n  }}\n}}\nclass D extends C {{\n  z?: number = 3;\n}}\nfunction main(): number {{\n  return new D().t();\n}}\n",
         "0 + (".repeat(k),
         ")".repeat(k)
     )

@@ -2,11 +2,11 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3153
-fixtures	pass	2567
-fixtures	refused	75
-fixtures	rejected	205
-fixtures	accepted	105
-fixtures	differs	181
+fixtures	pass	2572
+fixtures	refused	59
+fixtures	rejected	224
+fixtures	accepted	95
+fixtures	differs	183
 fixtures	fails	20
 snapshots	cases	45
 snapshots	pass	39
@@ -18,8 +18,8 @@ test262	rejected	8
 test262	differs	1
 test262	fails	1
 typescript	cases	995
-typescript	pass	822
-typescript	diverges	173
+typescript	pass	823
+typescript	diverges	172
 reason	dropped annotations-required	3
 reason	dropped finally-jump-narrowing	1
 reason	dropped generic-defaults	1
@@ -38,7 +38,6 @@ reason	owner INT-116	2
 reason	owner INT-127	2
 reason	owner INT-138	5
 reason	owner INT-157	299
-reason	owner PRF-006	63
 reason	owner PRF-008	23
 reason	owner PRF-009	1
 reason	owner PRF-032	38
@@ -47,10 +46,11 @@ reason	row and-falsy-operand	2
 reason	row any-ban	6
 reason	row array-from-array-like	4
 reason	row array-invariance	24
+reason	row assertion-predicates	3
 reason	row builtin-namespace-write	1
 reason	row cast-call-missing-argument	1
 reason	row cast-erased	1
-reason	row cast-targets	4
+reason	row cast-targets	61
 reason	row class-forms	1
 reason	row empty-object-type	8
 reason	row eq-null	2
@@ -58,6 +58,7 @@ reason	row function-expando	13
 reason	row generic-function-expressions	1
 reason	row generic-limits	7
 reason	row generic-value-conversions	3
+reason	row guard-false-branch	8
 reason	row host-generics	4
 reason	row import-cycles	1
 reason	row index-variance	11
@@ -88,7 +89,7 @@ reason	row tuple-mutators	2
 reason	row union-member-write	2
 reason	row unreachable-code	17
 reason	row update-write-soundness	4
-reason	row user-predicates	10
+reason	row user-predicates	4
 reason	row void-position	7
 reason	row writable-member-invariance	52
 reason	typescript	199

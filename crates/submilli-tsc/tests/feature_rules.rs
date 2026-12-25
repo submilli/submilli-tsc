@@ -614,10 +614,12 @@ fn a_type_predicate_or_a_conditional_branch_is_the_type_a_form_is_written_in() {
     // A type predicate's type is `boolean`, and a conditional type's
     // branch is deferred where the check is generic: neither hides the
     // form.
-    let all = found(
+    let mut all = found(
         without(Feature::TupleRest),
         "function f(x: string, ...r: number[]) {}\nfunction isP(v: unknown): v is Parameters<typeof f> { return true; }\nconsole.log(isP);\n",
     );
+    // (A guard that need not keep its predicate: another row's error.)
+    all.retain(|(_, message, _)| !common::is_unkept_predicate(message));
     assert_eq!(all.len(), 1, "{all:?}");
     assert_eq!(
         (all[0].0.as_str(), all[0].1.as_str()),

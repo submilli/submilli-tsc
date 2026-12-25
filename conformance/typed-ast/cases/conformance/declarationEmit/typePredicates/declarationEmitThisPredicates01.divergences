@@ -1,1 +1,4 @@
 types: 2 of 7 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: the guard says `this is D`, so a caller takes `D` out of the type of `this` where it returns `false`, but its body does not show that it returns `true` for every `D`: at `this instanceof D`, `false` is returned here with `this` possibly of type `this` (tsc accepts)

@@ -12,13 +12,13 @@ interface Strict extends Checker {
   level: number;
 }
 function assertNum(x: number | string): asserts x is number {
-  assert(typeof x === "number", "not a number");
+  if (typeof x !== "number") { throw new Error("not a number"); }
 }
 function ok(x: unknown): asserts x {
-  assert(!!x, "falsy");
+  if (!x) { throw new Error("falsy"); }
 }
 function present<T>(x: T | undefined): asserts x is T {
-  assert(x !== undefined, "absent");
+  if (x === undefined) { throw new Error("absent"); }
 }
 function pick(i: number): number | string {
   return i > 0 ? i : "none";
@@ -37,7 +37,7 @@ function main(): number {
   present(p);
   if (p !== 5) { return 3; }
   const check = (x: unknown): asserts x is string => {
-    assert(typeof x === "string", "no text");
+    if (typeof x !== "string") { throw new Error("no text"); }
   };
   const held: (x: unknown) => asserts x is string = check;
   const z: unknown = "abc";
@@ -46,10 +46,10 @@ function main(): number {
   const c: Checker = {
     isText: (x: unknown): x is string => typeof x === "string",
     must: (x: unknown): asserts x is string => {
-      assert(typeof x === "string", "no text");
+      if (typeof x !== "string") { throw new Error("no text"); }
     },
     sure: (x: unknown): asserts x => {
-      assert(!!x, "falsy");
+      if (!x) { throw new Error("falsy"); }
     },
   };
   const a: unknown = "ab";
@@ -65,10 +65,10 @@ function main(): number {
   const strict: Strict = {
     isText: (x: unknown): x is string => typeof x === "string",
     must: (x: unknown): asserts x is string => {
-      assert(typeof x === "string", "no text");
+      if (typeof x !== "string") { throw new Error("no text"); }
     },
     sure: (x: unknown): asserts x => {
-      assert(!!x, "falsy");
+      if (!x) { throw new Error("falsy"); }
     },
     level: 2,
   };

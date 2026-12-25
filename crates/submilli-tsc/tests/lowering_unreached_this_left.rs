@@ -266,6 +266,7 @@ const GENERIC: &str = "this instanceof Box";
 
 #[test]
 fn a_held_value_of_two_parts_reads_each_member_through_its_part() {
+    let _trusted = common::trusting_guards();
     // (I-476.) A value of TypeScript's `this & Other & Third` held in a
     // local, an array's element (a `for…of` head, a callback's parameter),
     // a call's result, a comma's value or a literal's property: the tree's
@@ -346,6 +347,7 @@ fn a_held_value_of_two_parts_reads_each_member_through_its_part() {
 
 #[test]
 fn a_held_value_beside_a_part_of_no_class_reads_through_its_part() {
+    let _trusted = common::trusting_guards();
     // (I-476.) Of one class beside an `in` guard's part (`this & Other &
     // Record<"z", unknown>`, refused with owner INT-097 at the base) or an
     // interface's guard (`this & Other & I`): each name through the part
@@ -410,6 +412,7 @@ fn a_held_value_beside_a_part_of_no_class_reads_through_its_part() {
 
 #[test]
 fn a_method_of_a_held_value_read_as_a_value_is_refused_as_a_kept_method() {
+    let _trusted = common::trusting_guards();
     // (I-476.) A name every part declares as a method (`only`), or the
     // class's own method, read off a held value by a pattern: JavaScript's
     // unbound method, refused as a plain read of it is (D-353, owner
@@ -440,6 +443,7 @@ fn a_method_of_a_held_value_read_as_a_value_is_refused_as_a_kept_method() {
 
 #[test]
 fn a_computed_name_and_an_array_element_pattern_of_an_unreached_this_lower() {
+    let _trusted = common::trusting_guards();
     // (I-473.) A pattern of a computed name (of one literal type, of a
     // constant, of a union of names) and an array pattern's element, of one
     // part and of two: the value checked at TypeScript's type of `this`,
@@ -549,6 +553,7 @@ fn a_computed_name_and_an_array_element_pattern_of_an_unreached_this_lower() {
 
 #[test]
 fn a_comma_s_value_is_checked_at_the_comma_s_place_its_left_operand_kept() {
+    let _trusted = common::trusting_guards();
     // (I-474.) A generic part's `this` (`this & Box<any>`, row `any-ban`'s
     // error at the read, PRF-015) as a comma's value: a member's receiver
     // through the comma, the error's placeholder; a condition's,
@@ -649,6 +654,7 @@ fn a_comma_s_value_is_checked_at_the_comma_s_place_its_left_operand_kept() {
 
 #[test]
 fn a_member_target_of_a_pattern_or_a_loop_head_writes_the_part_that_declares_it() {
+    let _trusted = common::trusting_guards();
     // (I-475.) A member of an unreached `this` as a destructuring
     // assignment's target (with a default too, nested), or a `for…of`
     // head's: written through the first of the class's instance and the
@@ -710,6 +716,7 @@ fn a_member_target_of_a_pattern_or_a_loop_head_writes_the_part_that_declares_it(
 
 #[test]
 fn a_generic_target_written_what_its_constraint_does_not_take_is_refused() {
+    let _trusted = common::trusting_guards();
     // (I-475.) A generic part's member written a value its type at the
     // constraints does not take (TypeScript's `any` takes it): row
     // `any-ban`'s error at the read of `this` (I-287, PRF-015), which
@@ -735,6 +742,7 @@ fn a_generic_target_written_what_its_constraint_does_not_take_is_refused() {
 
 #[test]
 fn the_forms_lower_in_a_program_with_errors() {
+    let _trusted = common::trusting_guards();
     // (INT-026.) The checker's error alone: an array pattern of the value
     // itself (TS2488), a name no part has off a held value (TS2339), a
     // comma's left operand of a wrong argument (TS2345), a `for…in` head of
@@ -761,6 +769,7 @@ fn the_forms_lower_in_a_program_with_errors() {
 
 #[test]
 fn the_forms_lower_in_bounded_time() {
+    let _trusted = common::trusting_guards();
     // A pattern of 500 names off a held value of two parts whose first
     // declares them, and 300 nested commas around `this`: linear walks
     // (the parts once per name; the commas once per use), or the tree's
@@ -796,6 +805,7 @@ fn the_forms_lower_in_bounded_time() {
 
 #[test]
 fn a_held_member_reads_the_part_whose_type_typescript_s_read_holds() {
+    let _trusted = common::trusting_guards();
     // (D-595, the guard audit.) A member a part declares optional (`k?:
     // number` of `Other`) and another required (`k = 4` of `Third`):
     // TypeScript reads `number`, which `Third`'s field holds: the pattern's
@@ -869,6 +879,7 @@ fn a_held_member_reads_the_part_whose_type_typescript_s_read_holds() {
 
 #[test]
 fn a_target_s_write_takes_the_write_type_and_the_part_that_holds_the_value() {
+    let _trusted = common::trusting_guards();
     // (D-595, the guard audit.) A setter wider than its getter takes the
     // setter's type; a getter-only part is no target (`Third`'s `g`); a
     // `for…in` head's string, through `Third`'s `a = "x"`.
@@ -961,6 +972,7 @@ fn a_target_s_write_takes_the_write_type_and_the_part_that_holds_the_value() {
 
 #[test]
 fn a_target_through_a_generic_part_is_the_any_bans_to_cover() {
+    let _trusted = common::trusting_guards();
     // (D-595, the guard audit; PRF-015.)
     // The class's own member under a generic part, TypeScript's `any` (of
     // `Box<any>`), written in every route, a value its own type takes or
@@ -1003,6 +1015,7 @@ fn a_target_through_a_generic_part_is_the_any_bans_to_cover() {
 
 #[test]
 fn a_comma_s_left_operand_keeps_its_error_and_the_height_bound() {
+    let _trusted = common::trusting_guards();
     // A comma's left operand the checker reports at (TS2345): its error,
     // beside row `any-ban`'s at the read of `this` narrowed to `Box`
     // (PRF-015), none of the lowering's. 1,100 nested commas around a use:
@@ -1068,6 +1081,7 @@ fn a_reachable_value_of_this_and_an_interface_reads_as_at_the_base() {
 
 #[test]
 fn the_round_two_forms_lower_or_are_refused_as_at_the_base() {
+    let _trusted = common::trusting_guards();
     // (Review round 2.) A held value of two parts TypeScript reduces to
     // `never` (literal discriminants): no part's view reads it by a key,
     // so `this` stays refused as at the base, no internal failure; of one
@@ -1189,6 +1203,7 @@ fn a_held_this_narrowed_to_a_subclass_beside_a_part_keeps_the_base_s_refusal() {
 
 #[test]
 fn a_reachable_this_beside_a_part_of_no_class_reads_a_key_by_its_names() {
+    let _trusted = common::trusting_guards();
     // (Review round 4, D-597 (3).) A computed key of several names of a
     // `this` held at `this & J` (an interface guard) or at `this &
     // Record<"z", unknown>` (an `in` guard), which a value reaches: the

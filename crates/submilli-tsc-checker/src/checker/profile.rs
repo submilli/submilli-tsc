@@ -136,6 +136,7 @@ mod brand_members;
 pub(crate) use absorbed::JoinedWays;
 pub(crate) use brand_members::BrandReads;
 mod case_writes;
+mod context_places;
 mod defined_values;
 mod finished_loops;
 mod fresh_values;

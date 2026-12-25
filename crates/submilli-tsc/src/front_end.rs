@@ -300,11 +300,12 @@ pub type Checked = (
 /// the exceptions, a thrown value of no `Error` class and a catch clause no
 /// error reaches (`exception_rules`), in that order, with the others of
 /// the layer: the writes through a union or a brand and of a method (`member_rules`,
-/// after a `delete`'s, `delete_rules`), and of a module-level `let`'s initializer, a variable's definite
+/// after a `delete`'s, `delete_rules`), those through a cast (`cast_rules`), and of a module-level `let`'s initializer, a variable's definite
 /// assignment assertion and a union with `void` outside a return type
 /// among them (`declaration_rules`); then a read narrowed to the type
 /// `Function` (`function_type_rules`), the narrowings the profile does not
-/// take (`narrowing_rules`) and a value of a type parameter a
+/// take (`narrowing_rules`), the type predicates a function writes
+/// (`predicate_rules`) and a value of a type parameter a
 /// function literal shares with an enclosing one (`generic_rules`) and the
 /// runtime's limits of the generic forms (`generic_rules::limits`); then,
 /// over every error before it, the `any` ban (`any_rules`). Last, over all
@@ -366,6 +367,7 @@ pub(crate) fn submilli_checks(
         files,
         &pin_errors,
     )?);
+    reported.extend(crate::cast_rules::check(program.ast(), files, &pin_errors)?);
     reported.extend(crate::function_rules::check(program, pool, files)?);
     reported.extend(crate::early_error_rules::check(
         program.ast(),
@@ -403,6 +405,12 @@ pub(crate) fn submilli_checks(
         files,
         &pin_errors,
     )?);
+    reported.extend(crate::predicate_rules::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
     let shared = crate::generic_rules::check(program, pool, files)?;
     reported.extend(shared);
     reported.extend(crate::generic_rules::limits::check(
@@ -422,15 +430,18 @@ pub(crate) fn submilli_checks(
 /// lowers as TypeScript means it (a write through a union or a brand, the
 /// runtime's limits of the generic forms, a write to a method, D-949, a
 /// read the profile does not narrow and a call whose flow it does not
-/// take, D-989), so that the lowering runs as without them, as it runs without the gate's
+/// take, D-989, a type predicate its function does not keep, D-1012), so that the lowering runs as without them, as it runs without the gate's
 /// errors (D-859).
-const UNCOVERING: [crate::diagnostic::Stc; 6] = [
+const UNCOVERING: [crate::diagnostic::Stc; 9] = [
     crate::diagnostic::Stc::UnionMemberWrite,
     crate::diagnostic::Stc::BrandedMemberWrite,
     crate::diagnostic::Stc::GenericLimits,
     crate::diagnostic::Stc::MethodSlotWrite,
     crate::diagnostic::Stc::UnstableNarrowing,
     crate::diagnostic::Stc::CallFlow,
+    crate::diagnostic::Stc::UserPredicate,
+    crate::diagnostic::Stc::GuardFalseBranch,
+    crate::diagnostic::Stc::AssertionPredicate,
 ];
 
 /// `covering` without the errors of [`UNCOVERING`]'s codes.

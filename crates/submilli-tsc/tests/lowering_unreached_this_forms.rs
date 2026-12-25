@@ -509,6 +509,7 @@ fn a_place_only_the_intersection_fits_is_the_part_checked_as_the_place() {
 
 #[test]
 fn a_delete_of_a_subclass_s_method_or_accessor_removes_an_own_property_alone() {
+    let _trusted = common::trusting_guards();
     // The method's and the getter's subclasses read as the rest: one group
     // of the own property's view; a field's subclass keeps its group.
     let source = "class C {\n  isZ(): this is { z?: number } {\n    return true;\n  }\n  t(): boolean {\n    if (this.isZ()) {\n      return delete this.z;\n    }\n    return false;\n  }\n}\nclass D extends C {\n  z(): number {\n    return 1;\n  }\n}\nclass E extends C {\n  get z(): number {\n    return 7;\n  }\n}\nfunction main(): number {\n  return 0;\n}\n";
@@ -562,6 +563,7 @@ fn guarded(body: &str) -> String {
 
 #[test]
 fn a_pattern_of_a_this_narrowed_to_parts_of_no_class_reads_the_class_s_fields() {
+    let _trusted = common::trusting_guards();
     // I-450: the class's `a` read by name off the value held at
     // TypeScript's type; the parts' names off it too. An internal failure
     // at the base.
@@ -602,6 +604,7 @@ fn a_field_typed_by_its_class_s_this_reads_through_an_optional_chain() {
 
 #[test]
 fn the_constructs_lower_in_a_program_with_errors() {
+    let _trusted = common::trusting_guards();
     // The checker's error alone (INT-026): the lowering adds none.
     for construct in [
         // (`both` reads its members: a writable one would relate this
@@ -664,6 +667,7 @@ fn per_name_patterns_and_keys_of_many_names_lower_in_bounded_time() {
 
 #[test]
 fn a_satisfies_around_this_is_the_value_of_its_place() {
+    let _trusted = common::trusting_guards();
     // (Review round 1.) The `satisfies`'s place decides the view, not the
     // asserted type: a `Third` place takes the `Third` part.
     let typed_ast = lowered(&twice(
@@ -778,6 +782,7 @@ fn a_checked_value_views_the_part_of_an_unrelated_class() {
 
 #[test]
 fn a_parameter_s_default_pattern_of_a_narrowed_this_reads_as_a_declaration_s() {
+    let _trusted = common::trusting_guards();
     // (Reviews, rounds 1 and 2; I-472.) After two `in` guards, of a
     // subclass's instance, and of an unreached `this` of one candidate's or
     // several's names: lowered (internal failures at the base).
@@ -839,6 +844,7 @@ fn a_member_its_class_and_a_part_declare_reads_what_typescript_resolved() {
 
 #[test]
 fn an_assignment_pattern_of_this_under_a_non_null_or_after_commas_holds_its_view() {
+    let _trusted = common::trusting_guards();
     // (Review round 2.) An unreached `this!`, a subclass's `this!`, a comma's
     // right operand after one `in` guard, a subclass's and an unreached
     // part's: internal failures at the base.

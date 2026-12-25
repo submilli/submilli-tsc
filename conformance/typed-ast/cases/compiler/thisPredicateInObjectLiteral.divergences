@@ -1,1 +1,4 @@
 types: 2 of 10 tsc entries compared, 0 differ
+
+errors:
+line 4: ours: the guard says `this is { b: string; }`, but its body does not narrow `this` to `{ b: string; }`: at `true`, `true` is returned here with `this` of type `{ isNumber(): this is { b: string; }; }` (tsc accepts)

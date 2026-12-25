@@ -9,4 +9,5 @@ line 5: out
   ours: unknown[]
 
 errors:
+line 1: ours: the function says `asserts _value is T`, but it can return without `_value` of type `T`: at the end of the body, the function returns here with `_value` of type `unknown` (tsc accepts)
 line 6: ours: The type 'any' is excluded from this language profile. (tsc accepts)

@@ -93,9 +93,12 @@ fn error(code: &str, at: &str, row: &'static str) -> Seen {
 }
 
 /// Asserts that `source` has exactly the errors `expected` in `submilli`
-/// mode and no diagnostic in `pin` mode; gives the errors.
+/// mode and no diagnostic in `pin` mode; gives the errors. (The errors of
+/// guards that need not keep their predicates, which narrow the programs'
+/// values, are left out: `predicate_rules.rs` tests them.)
 fn rejected_with(source: &str, expected: &[Seen]) -> Vec<Diagnostic> {
-    let (ours, pin) = both(source);
+    let (mut ours, pin) = both(source);
+    ours.retain(|diagnostic| !common::is_unkept_predicate(&diagnostic.message));
     assert_eq!(seen(source, &pin), [], "pin: {source}");
     assert_eq!(seen(source, &ours), expected, "{source}");
     ours

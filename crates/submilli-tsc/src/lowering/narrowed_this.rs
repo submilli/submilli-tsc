@@ -40,17 +40,19 @@
 //! operands first, as JavaScript does.
 //!
 //! Where TypeScript's type of the read does not hold `undefined` (`this.tag`
-//! of a `this is I` guard, whose body TypeScript trusts), a value that is no
-//! subclass declaring it reads what TypeScript types otherwise: refused
-//! (I-373, owner PRF-006, row `user-predicates`: a guard whose body proves
-//! its predicate never returns true for such a value). A subclass of type
+//! of a guard that says `this` has a `tag: string`), the rest's own property
+//! is asserted present (I-373): a guard's body proves what it says (rows
+//! `user-predicates` and `guard-false-branch`, `predicate_rules`), and one a
+//! package declares is trusted, so a value it is `true` for has the member;
+//! where a declaration lies, the read throws a `TypeError`. A subclass of type
 //! parameters that declares the member (I-374) is viewed at the class's
 //! type parameters its `extends` maps and its other type parameters'
 //! constraints (`unknown` where none), which `instanceof` tests whatever
 //! its arguments are, where the member's type there is TypeScript's type
 //! of the access (a read of a `z: T` as `unknown`); otherwise the value it
 //! reads or the call it makes is no type TypeScript gives the access
-//! (only a guard that lies reaches it): refused, owner PRF-006 (I-373).
+//! (only a guard that lies reaches it, a row's error, or one a package
+//! declares): refused, owner INT-102 (I-373).
 
 use submilli_front_end::{Type, TypeKind};
 
@@ -154,22 +156,11 @@ impl<'l> Lowerer<'l, '_> {
                 reading: Reading::Class(member),
             });
         }
-        // The rest read their own property or `undefined`, where
-        // TypeScript's type of the read holds `undefined` before the flow
-        // walk: where it does not (a guard's member of no `undefined`), an
-        // instance of no own property reads what TypeScript types otherwise
-        // (I-373).
-        if used == ThisUse::Read
-            && let Some(read) = access_ty
-            && !self.admits_undefined(read)
-        {
-            let text = self.source_text(access);
-            let construct = format!(
-                "the member `{text}` of `this` narrowed, which an instance of `{}` that no subclass declaring it is reads as `undefined`",
-                class.name
-            );
-            return Err(self.refuse(access, &construct));
-        }
+        // The rest read their own property, or `undefined` where TypeScript's
+        // type of the read holds it before the flow walk; where it does not
+        // (a guard's member of no `undefined`, I-373), the property asserted
+        // present (`dispatch`'s `member_branch`): a guard's body proves what
+        // it asserts (row `user-predicates`), or its declaration is trusted.
         // (Of the checker's type of the narrowed `this`, which has the
         // member, as TypeScript types it: `unknown` of `"z" in this`, a
         // guard's member's type.)
@@ -242,7 +233,7 @@ impl<'l> Lowerer<'l, '_> {
     /// where the member's type there is assignable to TypeScript's type of
     /// the access `access_ty` (a read's, a called method's); a write's
     /// value `class_writes` holds to the member's type at the subclass's
-    /// own type parameters. Refused otherwise, as I-373's lying guard is.
+    /// own type parameters. Refused otherwise (I-373, owner INT-102).
     fn generic_subclass_view(
         &mut self,
         access: Node,

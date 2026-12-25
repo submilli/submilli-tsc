@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0081` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0087` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
 /// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -81,11 +81,17 @@ pub enum Stc {
     UnstableNarrowing,
     CallFlow,
     NarrowedThisWrite,
+    UserPredicate,
+    GuardFalseBranch,
+    AssertionPredicate,
+    ErasedCast,
+    UntestedCast,
+    CastWriteTarget,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 71] = [
+    pub const ALL: [Stc; 77] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -157,6 +163,12 @@ impl Stc {
         Stc::UnstableNarrowing,
         Stc::CallFlow,
         Stc::NarrowedThisWrite,
+        Stc::UserPredicate,
+        Stc::GuardFalseBranch,
+        Stc::AssertionPredicate,
+        Stc::ErasedCast,
+        Stc::UntestedCast,
+        Stc::CastWriteTarget,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -234,6 +246,12 @@ impl Stc {
             Stc::UnstableNarrowing => 79,
             Stc::CallFlow => 80,
             Stc::NarrowedThisWrite => 81,
+            Stc::UserPredicate => 82,
+            Stc::GuardFalseBranch => 83,
+            Stc::AssertionPredicate => 84,
+            Stc::ErasedCast => 85,
+            Stc::UntestedCast => 86,
+            Stc::CastWriteTarget => 87,
         }
     }
 
@@ -318,6 +336,12 @@ impl Stc {
             Stc::UnstableNarrowing => "a narrowing of an unstable read",
             Stc::CallFlow => "a call whose flow TypeScript misreads",
             Stc::NarrowedThisWrite => "a write of a narrowed class's value",
+            Stc::UserPredicate => "a type guard its body does not establish",
+            Stc::GuardFalseBranch => "a type guard that is false for its own type",
+            Stc::AssertionPredicate => "an assertion its body does not establish",
+            Stc::ErasedCast => "a cast to a type erased at run time",
+            Stc::UntestedCast => "a cast to a type with no run-time test",
+            Stc::CastWriteTarget => "a write through a cast",
         }
     }
 
@@ -416,6 +440,12 @@ impl Stc {
             ],
             Stc::CallFlow => &["declared-never-calls", "self-referencing-iife"],
             Stc::NarrowedThisWrite => &["narrowed-this-member-write", "narrowed-view-member-write"],
+            Stc::UserPredicate => &["user-predicates"],
+            Stc::GuardFalseBranch => &["guard-false-branch"],
+            Stc::AssertionPredicate => &["assertion-predicates"],
+            Stc::ErasedCast => &["cast-erased"],
+            Stc::UntestedCast => &["cast-targets"],
+            Stc::CastWriteTarget => &["cast-write-target"],
         }
     }
 

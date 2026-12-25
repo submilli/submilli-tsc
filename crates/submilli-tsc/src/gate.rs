@@ -193,7 +193,7 @@ impl Gate {
     }
 
     /// Drops from `lowered` (the lowering's diagnostics) each STC0025
-    /// refusal that lies within a construct the gate rejected or holds the
+    /// refusal, and each error of a cast's rows the lowering reports, that lies within a construct the gate rejected or holds the
     /// gate's error there (D-859); notes on each refusal that holds the
     /// distinctive token of a construct a feature let through (the
     /// construct refused, or what holds it: no refusal of another cause
@@ -203,9 +203,10 @@ impl Gate {
             return;
         }
         lowered.retain(|diagnostic| {
-            diagnostic.code != Code::Stc(Stc::NotLowered)
-                || !(self.constructs.hold(diagnostic.span)
-                    || self.errors.any_within(diagnostic.span))
+            !matches!(
+                diagnostic.code,
+                Code::Stc(Stc::NotLowered | Stc::ErasedCast | Stc::UntestedCast)
+            ) || !(self.constructs.hold(diagnostic.span) || self.errors.any_within(diagnostic.span))
         });
         for diagnostic in lowered.iter_mut() {
             if diagnostic.code != Code::Stc(Stc::NotLowered) {

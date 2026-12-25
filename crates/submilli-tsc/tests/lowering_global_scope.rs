@@ -765,6 +765,7 @@ fn a_write_of_a_built_in_classs_method_is_the_fields_write() {
 
 #[test]
 fn a_this_narrowed_to_a_built_in_class_of_no_type_parameters_is_its_instance() {
+    let _trusted = common::trusting_guards();
     // A `this` a type guard narrows to `RegExp`, `TextEncoder` or a
     // `Temporal` type (no reference: no type arguments, `constraint_view`
     // views it as it is) is the class's instance in the branch no value

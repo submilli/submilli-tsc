@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: no body tests `this` for a `Leaf`
 // Predicates of `this` (INT-054, D-357): `this is T`, `asserts this is T`
 // and `asserts this` of an interface's method, own and inherited, of a
 // top-level function, a function expression, an arrow function, an object
@@ -38,12 +39,13 @@ const no = function (): this is Leaf {
   return false;
 };
 const arrowNo = (): this is Leaf => false;
-function pass(): void {}
+function surely(): asserts this is Leaf {}
+function there(): asserts this {}
 function leaf(value: number): Leaf {
-  return { size: 1, value, isLeaf: yes, mustBeLeaf: pass, present: pass };
+  return { size: 1, value, isLeaf: yes, mustBeLeaf: surely, present: there };
 }
 function branch(kids: Tree[]): Branch {
-  return { size: kids.length, kids, isLeaf: no, mustBeLeaf: pass, present: pass };
+  return { size: kids.length, kids, isLeaf: no, mustBeLeaf: surely, present: there };
 }
 function total(t: Tree): number {
   if (t.isLeaf()) {

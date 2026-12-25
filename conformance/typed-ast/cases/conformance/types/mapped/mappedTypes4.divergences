@@ -1,0 +1,15 @@
+types: 13 of 67 tsc entries compared, 1 differ
+
+line 11: k
+  tsc:  Extract<keyof T, string>
+  ours: string
+
+errors:
+line 10: ours: a cast to `Boxified<T>` cannot be checked at run time (tsc accepts)
+line 16: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 30: ours: A union with 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 31: ours: A union with 'void' outside a return type is excluded from this language profile. (tsc accepts)
+line 58: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 59: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 69: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 70: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

@@ -1619,11 +1619,48 @@ impl<'l> Lowerer<'l, '_> {
         method: &Method<'l>,
         signature: Option<SignatureId>,
     ) -> Step<Vec<Type>> {
-        if self.takes_type_arguments(method) {
-            self.call_type_arguments(node, signature, method.sig.generics.len())
-        } else {
-            Ok(Vec::new())
+        if !self.takes_type_arguments(method) {
+            return Ok(Vec::new());
         }
+        let type_args = self.call_type_arguments(node, signature, method.sig.generics.len())?;
+        // (A method of Submilli's own that takes them tests what it returns
+        // by them.)
+        if mangle::is_builtin(&method.owner.mangled_name) {
+            for (index, type_arg) in type_args.iter().enumerate() {
+                self.refuse_untested_type_argument(node, index, type_arg)?;
+            }
+        }
+        Ok(type_args)
+    }
+
+    /// Refuses the call `node`, whose value the runtime tests by the type
+    /// argument `type_arg`, the `index`th (`r.json<T>()`), where the back end
+    /// cannot test it: the error of a cast to the type (rows `cast-erased`
+    /// and `cast-targets`, O-40), at the argument as written, or at a call
+    /// whose arguments TypeScript infers.
+    fn refuse_untested_type_argument(
+        &mut self,
+        node: Node,
+        index: usize,
+        type_arg: &Type,
+    ) -> Step<()> {
+        let Some(untested) = self.untested_part(type_arg) else {
+            return Ok(());
+        };
+        let ast = self.ast;
+        let written = node.type_arguments(ast).iter().nth(index);
+        let at = written.unwrap_or(node);
+        let text =
+            written.map_or_else(|| type_arg.to_string(), |written| self.source_text(written));
+        let note_at = self.span(at)?;
+        let (help, note) = super::casts::untested_texts(&untested);
+        Err(self.reject(
+            at,
+            untested.code(),
+            format!("the result of this call cannot be checked at run time as `{text}`"),
+            format!("the call checks its result as a cast to the type argument does: {help}"),
+            (note_at, note),
+        ))
     }
 
     /// Refuses the call `node` of `method` where the method has several

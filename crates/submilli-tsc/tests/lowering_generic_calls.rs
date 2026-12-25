@@ -977,6 +977,7 @@ fn a_generic_method_or_call_signature_of_the_scripts_interface_takes_its_type_ar
 
 #[test]
 fn a_function_of_the_script_has_its_predicate_and_its_calls_carry_it() {
+    let _trusted = common::trusting_guards();
     // A guard returns a `boolean`, an assertion nothing (CD-012); the
     // predicate is written or inferred by TypeScript (`isOne`), and a
     // call's is the function's at the call's type arguments (`defined`).
@@ -1066,6 +1067,7 @@ fn closure_types(typed_ast: &TypedAst) -> Vec<&Type> {
 
 #[test]
 fn a_closure_of_a_type_guard_or_an_assertion_has_its_predicate_in_its_type() {
+    let _trusted = common::trusting_guards();
     // An arrow function, a function expression and a nested function:
     // the closure's own type is its signature's with the predicate,
     // written or inferred (`(x) => x === 2`, which TypeScript reads as
@@ -1424,6 +1426,7 @@ fn a_predicate_that_names_no_parameter_under_a_directive_is_the_pins_error() {
 
 #[test]
 fn a_predicate_of_this_is_written_with_the_this_subject() {
+    let _trusted = common::trusting_guards();
     // TypeScript takes `this is T`, `asserts this is T` and `asserts this`
     // on any function (TS2526 is for a `this` type elsewhere). Since
     // CD-037 the contract's predicate has a subject: the function, its
@@ -1491,6 +1494,7 @@ fn a_predicate_of_this_is_written_with_the_this_subject() {
 
 #[test]
 fn a_predicate_of_this_lowers_beside_the_checkers_errors() {
+    let _trusted = common::trusting_guards();
     // INT-026: the checker's errors alone, a function and a method with a
     // predicate of `this` lowering beside them.
     let source = "interface Tree {\n  isLeaf(): this is Leaf;\n}\ninterface Leaf extends Tree {\n  value: number;\n}\nfunction yes(): this is Leaf {\n  return true;\n}\nfunction f(t: Tree): number {\n  const n: number = missing;\n  return t.isLeaf() ? t.value : n;\n}\n";
@@ -1662,6 +1666,7 @@ fn an_overloaded_call_or_construct_signature_of_a_package_is_refused_by_its_name
 
 #[test]
 fn a_type_limit_at_a_predicates_asserted_type_is_at_the_predicate() {
+    let _trusted = common::trusting_guards();
     // The asserted type of a function of the top level is lowered where
     // the function is declared, for its limit: it fails at the predicate,
     // as a parameter's fails at its annotation.
@@ -1808,7 +1813,9 @@ fn a_dispatch_calls_a_type_guard_and_a_generic_method_by_its_groups_signature() 
     // group's method, not the union's signature's.
     let prelude = prelude_with_methods_on_primitives();
     let source = "function f(v: string | number, u: unknown): boolean {\n  return v.isIt(u);\n}\n";
-    let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    let (typed_ast, mut diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    // (Row `guard-false-branch`'s error of a call of one of two guards.)
+    diagnostics.retain(|diagnostic| !common::is_unkept_predicate(&diagnostic.message));
     assert_eq!(diagnostics, []);
     assert_eq!(
         described_calls(&typed_ast),
@@ -1822,7 +1829,9 @@ fn a_dispatch_calls_a_type_guard_and_a_generic_method_by_its_groups_signature() 
     // signature, that of identical members (INT-042); the group whose
     // method its package lists as generic at run time passes them.
     let source = "function f(v: string | number): number {\n  return v.conv(1);\n}\n";
-    let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    let (typed_ast, mut diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    // (Row `guard-false-branch`'s error of a call of one of two guards.)
+    diagnostics.retain(|diagnostic| !common::is_unkept_predicate(&diagnostic.message));
     assert_eq!(diagnostics, []);
     assert_eq!(
         described_calls(&typed_ast),
@@ -1833,7 +1842,9 @@ fn a_dispatch_calls_a_type_guard_and_a_generic_method_by_its_groups_signature() 
     );
     let source =
         "function f(v: string | number[], s: string): string {\n  return v.conv<string>(s);\n}\n";
-    let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    let (typed_ast, mut diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    // (Row `guard-false-branch`'s error of a call of one of two guards.)
+    diagnostics.retain(|diagnostic| !common::is_unkept_predicate(&diagnostic.message));
     assert_eq!(diagnostics, []);
     assert_eq!(
         described_calls(&typed_ast),
@@ -1846,7 +1857,9 @@ fn a_dispatch_calls_a_type_guard_and_a_generic_method_by_its_groups_signature() 
     // dispatched method of none are the pin's error (a defence, under a
     // directive).
     let source = "function f(v: string): number {\n  return v.conv<number>(1);\n}\n";
-    let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    let (typed_ast, mut diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    // (Row `guard-false-branch`'s error of a call of one of two guards.)
+    diagnostics.retain(|diagnostic| !common::is_unkept_predicate(&diagnostic.message));
     assert_eq!(diagnostics, []);
     assert_eq!(
         described_calls(&typed_ast),
@@ -1856,7 +1869,9 @@ fn a_dispatch_calls_a_type_guard_and_a_generic_method_by_its_groups_signature() 
     // the call's own signature gives its predicate and its type
     // arguments.
     let source = "function f(t: number[] & { extra: number }, u: unknown): number {\n  return t.isIt(u) ? t.conv<number>(u) : t.conv(2);\n}\n";
-    let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    let (typed_ast, mut diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    // (Row `guard-false-branch`'s error of a call of one of two guards.)
+    diagnostics.retain(|diagnostic| !common::is_unkept_predicate(&diagnostic.message));
     assert_eq!(diagnostics, []);
     assert_eq!(
         described_calls(&typed_ast),
@@ -1983,6 +1998,7 @@ fn an_interface_over_an_array_has_its_base_and_inherits_flat_without_its_this() 
 
 #[test]
 fn the_tables_are_the_same_in_any_order_of_generic_calls() {
+    let _trusted = common::trusting_guards();
     // A call's type arguments have their runtime tests, built from the
     // set of the script's types when it is lowered: the order of the
     // calls decides no test, also where one type argument holds another.
@@ -2294,6 +2310,7 @@ fn a_scripts_type_parameter_default_is_in_its_function() {
 
 #[test]
 fn a_predicate_of_this_outside_the_subset_is_its_types_refusal_once() {
+    let _trusted = common::trusting_guards();
     // The asserted type is lowered as a parameter's predicate's is: a type
     // outside the subset is its refusal at the predicate, once, an
     // inheriting interface adding none; a method's is its declaration's.

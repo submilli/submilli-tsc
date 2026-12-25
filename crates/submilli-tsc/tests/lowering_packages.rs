@@ -96,6 +96,18 @@ fn lowered(modules: &[(&str, &str)]) -> CheckedPackage {
     checked
 }
 
+/// [`lowered`] of a package of a guard that need not keep its predicate
+/// (row `user-predicates`' error, PRF-006, which leaves its declaration and
+/// its tree as they are, D-235).
+fn lowered_beside_predicates(modules: &[(&str, &str)]) -> CheckedPackage {
+    let mut checked = check_with("@acme/p", modules, None).unwrap();
+    checked
+        .diagnostics
+        .retain(|diagnostic| !common::is_unkept_predicate(&diagnostic.message));
+    assert_eq!(checked.diagnostics, [], "{modules:?}");
+    checked
+}
+
 /// The messages of the check of the package `name` of `modules`.
 fn messages_of(name: &str, modules: &[(&str, &str)]) -> Vec<String> {
     match check_with(name, modules, None) {
@@ -1345,7 +1357,7 @@ fn an_exported_predicate_of_this_is_in_the_declaration_and_narrows_a_consumers_r
     // CD-037: `this is T`, written with the `This` subject.
     let package = [(
         "lib",
-        "export class Shape {\n  kind: string = \"\";\n  isRound(): this is Round { return this.kind === \"round\"; }\n}\nexport class Round extends Shape { radius: number = 1; }\nexport interface Checked {\n  ok(): this is Valid;\n}\nexport interface Valid extends Checked { value: number; }\n",
+        "export class Shape {\n  kind: string = \"\";\n  isRound(): this is Round { return this instanceof Round; }\n}\nexport class Round extends Shape { radius: number = 1; }\nexport interface Checked {\n  ok(): this is Valid;\n}\nexport interface Valid extends Checked { value: number; }\n",
     )];
     let checked = lowered(&package);
     let Some(TypeKind::Class { methods, .. }) = checked
@@ -3402,8 +3414,9 @@ fn a_consumer_reads_every_predicate_of_this_a_setter_alone_and_a_string_named_ty
         "lib",
         "export interface Tree {\n  check(): asserts this is Leaf;\n  ok(): asserts this;\n}\nexport interface Leaf extends Tree {\n  value: number;\n}\nexport function isStr(x: unknown): this is string {\n  return true;\n}\nexport class W {\n  static set w(v: number) {}\n}\nclass C {\n  c: number = 1;\n}\nexport type { C as \"a-b\" };\nexport function c(): C { return new C(); }\n",
     )];
+    let package = lowered_beside_predicates(&package).declaration;
     assert_eq!(
-        script_messages(
+        script_messages_against(
             &package,
             "import { isStr, W, c } from \"@acme/p\";\nimport type { Tree } from \"@acme/p\";\nfunction main(t: Tree): number {\n  t.ok();\n  t.check();\n  W.w = 1;\n  console.log(isStr(1));\n  return t.value + c().c;\n}\n"
         ),
@@ -3411,7 +3424,7 @@ fn a_consumer_reads_every_predicate_of_this_a_setter_alone_and_a_string_named_ty
     );
     // With no assertion, the receiver is not narrowed.
     assert_eq!(
-        script_messages(
+        script_messages_against(
             &package,
             "import type { Tree } from \"@acme/p\";\nfunction main(t: Tree): number {\n  return t.value;\n}\n"
         ),

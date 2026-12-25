@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: a function's own type is no test's
 // A callable of the global scope that a type guard narrowed (INT-054,
 // I-269): an intrinsic (`JSON.parse`, a property of the intrinsics'
 // object), a namespace's function by name and by a literal key, a

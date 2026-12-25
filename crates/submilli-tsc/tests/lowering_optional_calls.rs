@@ -360,6 +360,7 @@ fn a_primitives_method_beside_a_classs_optional_one_is_its_interfaces_call_by_ta
 
 #[test]
 fn a_narrowed_thiss_member_through_question_dot_or_bang_is_read_as_its_property() {
+    let _trusted = common::trusting_guards();
     // A `this` narrowed to what its class does not declare: whatever
     // subclass the instance is, its property by name.
     let typed_ast = lowered(
@@ -371,6 +372,7 @@ fn a_narrowed_thiss_member_through_question_dot_or_bang_is_read_as_its_property(
 
 #[test]
 fn a_narrowed_thiss_call_inside_anothers_arguments_is_read_as_its_property() {
+    let _trusted = common::trusting_guards();
     // `this.g!(this.h!())` (rust review, round 2): the inner call holds the
     // narrowed `this` while the outer one does.
     let typed_ast = lowered(
@@ -381,8 +383,9 @@ fn a_narrowed_thiss_call_inside_anothers_arguments_is_read_as_its_property() {
 
 #[test]
 fn a_narrowed_thiss_refused_member_through_question_dot_is_refused_once() {
+    let _trusted = common::trusting_guards();
     // A generic subclass whose member is not of the access's type (I-373,
-    // PRF-006): the question the chain asks takes back what its walk
+    // INT-102): the question the chain asks takes back what its walk
     // refused, and the call's route reports it, once.
     let source = "interface G {\n  g?(): number;\n}\nclass C {\n  isG(): this is G {\n    return true;\n  }\n  t(): number {\n    if (this.isG()) {\n      return this.g?.() ?? 0;\n    }\n    return 0;\n  }\n}\nclass D<T> extends C {\n  g!: () => T;\n}\nfunction main(): number {\n  return 0;\n}\n";
     let found = located(source);

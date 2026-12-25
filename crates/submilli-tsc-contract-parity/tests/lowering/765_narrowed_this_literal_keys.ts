@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: no test is of an optional member
 // A member of a `this` narrowed to no subclass that its class does not
 // declare, by a key of one literal type that is no literal (INT-086,
 // I-434): read, called (plainly, through `!` and `?.`) and written by the

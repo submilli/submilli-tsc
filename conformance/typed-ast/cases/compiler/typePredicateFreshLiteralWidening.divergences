@@ -1,6 +1,7 @@
 types: 28 of 63 tsc entries compared, 0 differ
 
 errors:
+line 14: ours: the guard says `value is T`, so a caller takes `T` out of the type of `value` where it returns `false`, but its body does not show that it returns `true` for every `T`: at `value !== null`, `false` is returned here with `value` possibly of type `T` (tsc accepts)
 line 18: ours: Argument of type '{ value: "1"; }' is not assignable to parameter of type '{ value: Narrow<string | null>; }'. (tsc accepts)
 line 19: ours: Argument of type '{ value: "2"; }' is not assignable to parameter of type '{ value: Narrow<string | null>; }'. (tsc accepts)
 line 20: ours: Argument of type '{ value: null; }' is not assignable to parameter of type '{ value: Narrow<string | null>; }'. (tsc accepts)

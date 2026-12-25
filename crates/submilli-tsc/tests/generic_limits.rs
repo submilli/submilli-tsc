@@ -44,7 +44,7 @@ type Found = (String, String, Vec<String>);
 fn found(source: &str, diagnostics: &[Diagnostic]) -> Vec<Found> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic.rule != Some("not-lowered"))
+        .filter(|diagnostic| !common::is_lowerings(diagnostic.rule))
         .map(|diagnostic| {
             let start = usize::try_from(diagnostic.span.start).unwrap();
             let end = usize::try_from(diagnostic.span.end).unwrap();
@@ -80,7 +80,7 @@ fn errors(source: &str) -> Vec<Found> {
         })
         .collect();
     for diagnostic in &ours {
-        if diagnostic.rule != Some("not-lowered") {
+        if !common::is_lowerings(diagnostic.rule) {
             assert_eq!(diagnostic.code.to_string(), "STC0077", "{diagnostic:#?}");
             assert_eq!(diagnostic.rule, Some(ROW));
         }

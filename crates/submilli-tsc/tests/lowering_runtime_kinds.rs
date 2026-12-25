@@ -239,11 +239,7 @@ fn a_class_tested_only_in_part_stays_refused_with_the_rows_help() {
         );
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-        assert_eq!(
-            found,
-            [not_lowered(&format!("a cast to `{target}`"))],
-            "{cast}"
-        );
+        assert_eq!(found, [common::untested_cast(target)], "{cast}");
         // A class beside a primitive has the class's help; a function
         // part the function's (`Shape & Y` is lowered as one object of
         // fields, whose method `area` is tested by its name, I-332).
@@ -743,7 +739,7 @@ fn a_base_at_a_function_type_argument_is_tested_only_in_part() {
     );
     let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!(diagnostics[0].message, not_lowered("a cast to `W<number>`"));
+    assert_eq!(diagnostics[0].message, common::untested_cast("W<number>"));
     assert!(
         diagnostics[0]
             .help
@@ -802,8 +798,8 @@ fn a_class_at_type_arguments_no_field_names_stays_refused_with_the_rows_help() {
     assert_eq!(
         found,
         [
-            not_lowered("a cast to `G<number>`"),
-            not_lowered("a cast to `H<number, string>`")
+            common::untested_cast("G<number>"),
+            common::untested_cast("H<number, string>")
         ]
     );
     for diagnostic in &diagnostics {
@@ -906,7 +902,7 @@ fn a_base_argument_is_compared_where_the_base_compares_its_parameter() {
         FILE,
     );
     let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(found, [not_lowered("a cast to `F<number>`")]);
+    assert_eq!(found, [common::untested_cast("F<number>")]);
     assert!(
         diagnostics[0]
             .help

@@ -16,7 +16,7 @@ class Opt {
   count = 0;
   handler = (): number => ++this.count;
   constructor(public x: number = 5, public y?: number) {}
-  isBig(v: unknown): v is Opt { return v instanceof Opt && v.x > 3; }
+  isOpt(v: unknown): v is Opt { return v instanceof Opt; }
 }
 function main(): number {
   const a = new Opt();
@@ -26,9 +26,9 @@ function main(): number {
   const h = a.handler;
   h(); h();
   check(a.count === 2, 3);
-  check(a.isBig(a) && !a.isBig(b) && !a.isBig(3), 4);
+  check(a.isOpt(a) && a.isOpt(b) && !a.isOpt(3), 4);
   const v: unknown = b;
-  if (a.isBig(v)) { check(false, 5); }
+  check(a.isOpt(v) && v.x === 1, 5);
   const pick = (i: number): Opt | null => (i > 0 ? b : null);
   check(!(pick(0) instanceof Opt), 6);
   check(pick(1) instanceof Opt, 7);

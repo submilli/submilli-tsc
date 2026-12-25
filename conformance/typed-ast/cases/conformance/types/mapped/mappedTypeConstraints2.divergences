@@ -1,0 +1,8 @@
+types: 65 of 120 tsc entries compared, 1 differ
+
+line 59: `get${t}`
+  tsc:  `get${T}`
+  ours: `get${T_1}`
+
+errors:
+line 74: ours: a cast to `keyof NumericBoundsOf<T>` cannot be checked at run time (tsc accepts)

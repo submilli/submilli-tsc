@@ -1,8 +1,7 @@
+// result: 5,3
 // A read where a type guard of the global scope returned false
-// (`Array.isArray`): a declared guard is its declaration's, as every
-// declared type is, and no function of the script writes a predicate;
-// the other side of `guard-false-branch`'s test, which reads the
-// script's functions.
+// (`Array.isArray`): a declared guard is its declaration's, as every declared
+// type is (row `guard-false-branch` holds the functions the script writes).
 function f(v: number | number[]): number {
   if (Array.isArray(v)) {
     return v.length;

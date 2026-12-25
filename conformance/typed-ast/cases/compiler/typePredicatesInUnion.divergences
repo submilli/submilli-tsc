@@ -1,1 +1,4 @@
 types: 7 of 14 tsc entries compared, 0 differ
+
+errors:
+line 11: ours: one of these guards is called, but the call is taken as `x is string | boolean`: where the guard of `x is boolean` returns `false`, the value may still be of another guard's type (tsc accepts)

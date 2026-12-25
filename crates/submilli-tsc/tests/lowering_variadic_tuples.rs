@@ -769,15 +769,19 @@ fn a_reads_work_past_its_allowance_refuses_in_bounded_time() {
 /// `source` beside an error of the checker's keeps both that error and the
 /// refusal of `construct` (a refusal no error covers, I-528).
 fn stays_beside_an_error(source: &str, construct: &str) {
+    keeps_beside_an_error(source, &not_lowered(construct));
+}
+
+/// `source` beside an error of the checker's keeps both that error and the
+/// error `wanted`.
+fn keeps_beside_an_error(source: &str, wanted: &str) {
     let with_error = format!("{UNRELATED_ERROR}{source}");
     let found = located(&with_error);
     assert!(
         found
             .iter()
             .any(|(_, message)| message == UNRELATED_MESSAGE)
-            && found
-                .iter()
-                .any(|(_, message)| *message == not_lowered(construct)),
+            && found.iter().any(|(_, message)| message == wanted),
         "{with_error}: {found:#?}"
     );
 }
@@ -849,12 +853,12 @@ fn a_cast_to_a_variadic_tuple_of_a_type_variable_is_refused_as_erased() {
         assert!(
             found
                 .iter()
-                .any(|(_, message)| message == &not_lowered(&format!("a cast to `{target}`"))),
+                .any(|(_, message)| message == &common::untested_cast(target)),
             "{source}: {found:#?}"
         );
         let text = diagnostics_text(source).join("\n");
         assert!(text.contains("row `cast-erased`"), "{text}");
-        stays_beside_an_error(source, &format!("a cast to `{target}`"));
+        keeps_beside_an_error(source, &common::untested_cast(target));
     }
     lowers_with_and_without_an_error(
         "function c<U extends readonly number[]>(u: U): number { const t = [1, ...u] as [number, ...U]; return t.length; }\nfunction main(): string { return String(c<[2]>([2])); }\n",

@@ -201,6 +201,7 @@ const DELETE: &str = "let log = \"\";\nfunction key<T extends string>(k: T): T {
 
 #[test]
 fn a_delete_of_a_narrowed_this_s_member_removes_it_by_the_value_s_class() {
+    let _trusted = common::trusting_guards();
     // I-430: each subclass that declares it optional on its view, the
     // rest's own property on the object view of it alone; by a key of one
     // literal type, the key run after `this`.
@@ -222,6 +223,7 @@ fn a_delete_of_a_narrowed_this_s_member_removes_it_by_the_value_s_class() {
 
 #[test]
 fn a_delete_of_a_member_a_subclass_declares_otherwise_is_decided_by_its_kind() {
+    let _trusted = common::trusting_guards();
     // A required field: JavaScript would remove the property a `D`'s type
     // claims it holds, a write of what its declaration does not hold (row
     // `narrowed-this-member-write`, STC0081, which covers the lowering's
@@ -459,6 +461,7 @@ fn a_this_narrowed_to_a_generic_class_is_viewed_at_its_constraints() {
 
 #[test]
 fn a_this_narrowed_twice_along_one_chain_keeps_its_route_and_parts_of_no_class_are_no_views() {
+    let _trusted = common::trusting_guards();
     // No unrelated class: a subclass then its subclass (the most derived,
     // D-428), no branch the unreached view takes.
     lowered(
@@ -592,6 +595,7 @@ fn a_class_s_own_member_of_a_narrowed_this_reads_the_instance() {
 
 #[test]
 fn a_narrowed_this_s_member_by_a_key_of_one_literal_type_runs_the_key_after_this() {
+    let _trusted = common::trusting_guards();
     // I-434: a read, a write, a call, and through `!` and `?.`, each by
     // the value's class, the key run once after `this` is held.
     let typed_ast = lowered(
@@ -637,6 +641,7 @@ fn a_write_through_the_class_s_type_parameters_is_held_to_the_subclass_s_member(
 
 #[test]
 fn the_constructs_lower_in_a_program_with_errors() {
+    let _trusted = common::trusting_guards();
     // The checker's error alone (INT-026): the lowering adds none. (Of a
     // `this` narrowed to a generic class, row `any-ban`'s error at each
     // read beside it, PRF-015.)

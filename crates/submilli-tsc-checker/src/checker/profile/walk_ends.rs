@@ -601,6 +601,43 @@ impl<'a> Checker<'a> {
         (t, f.ends.kept)
     }
 
+    /// The type of `reference` at the flow node `flow` of the function
+    /// `container`, of a value of the type `initial` at its start and
+    /// `declared` where the flow writes it, by a walk that no row ends
+    /// (`WalkKind::Unended`): for the layer's rules of a written type
+    /// predicate (O-43, O-138), which ask it after the check, and only in a
+    /// function whose calls and writes change no property. `None` where the
+    /// walk meets the pin's limit.
+    pub fn flow_type_past_calls(
+        &mut self,
+        reference: Node,
+        (declared, initial): (TypeId, TypeId),
+        container: Node,
+        flow: FlowNodeId,
+    ) -> Option<TypeId> {
+        // (The shared flows are the walk's own, as `flow_walk`'s are.)
+        let start = self.shared_flows.len();
+        let mut f = FlowState {
+            reference,
+            reference_kind: reference.kind(self.ast),
+            declared_type: declared,
+            initial_type: initial,
+            flow_container: container,
+            shared_flow_start: i32::try_from(start).unwrap_or(i32::MAX),
+            walk: WalkKind::Unended,
+            ..FlowState::default()
+        };
+        let disabled = std::mem::replace(&mut self.flow_analysis_disabled, false);
+        let around = self.walk_as_the_pin(false);
+        let outer = self.enter_walk(reference, declared);
+        let t = self.get_type_at_flow_node(&mut f, flow).t;
+        self.leave_walk(outer);
+        self.walk_as_the_pin(around);
+        self.shared_flows.truncate(start);
+        let limited = std::mem::replace(&mut self.flow_analysis_disabled, disabled);
+        (!limited).then(|| self.finalize_evolving_array_type(t))
+    }
+
     /// Notes each read of the source files `files` whose walk met an end
     /// (`note_walk_ends`) and that TypeScript types otherwise, with the end
     /// that makes the difference (`Checker::refused_narrowings`): once the

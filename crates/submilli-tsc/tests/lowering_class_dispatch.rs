@@ -479,6 +479,7 @@ const NARROWED: &str = "interface Greeter {\n  greet(): string;\n}\nclass C {\n 
 
 #[test]
 fn a_this_narrowed_to_no_subclass_is_its_class_s_instance() {
+    let _trusted = common::trusting_guards();
     let typed_ast = lowered(NARROWED);
     // `this.z` and `this.greet()`: by the subclass that declares each (`E`,
     // which redeclares `greet`, before `D`), the rest its own property, its
@@ -501,17 +502,11 @@ fn a_this_narrowed_to_no_subclass_is_its_class_s_instance() {
 
 #[test]
 fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
+    let _trusted = common::trusting_guards();
     for (source, at, construct) in [
-        // A member a guard asserts that a value no subclass declaring it
-        // reads as `undefined` (I-373, PRF-006).
-        (
-            "interface Tagged {\n  tag: string;\n}\nclass C {\n  isTagged(): this is Tagged {\n    return this instanceof D;\n  }\n  t(): string {\n    if (this.isTagged()) {\n      return this.tag;\n    }\n    return \"none\";\n  }\n}\nclass D extends C {\n  tag = \"d\";\n}\nfunction main(): number { return 0; }",
-            "this.tag",
-            "the member `this.tag` of `this` narrowed, which an instance of `C` that no subclass declaring it is reads as `undefined`",
-        ),
         // A generic subclass's at a type of its type parameters that is
-        // not the access's (only a guard that lies reaches it; I-373,
-        // PRF-006; the member of `unknown` lowers since INT-075).
+        // not the access's (only a guard that lies, an error of its own,
+        // or a package's declaration reaches it; I-373, INT-102; the member of `unknown` lowers since INT-075).
         (
             "interface N {\n  z: number;\n}\nclass C {\n  isN(): this is N {\n    return this instanceof D;\n  }\n  t(): number {\n    if (this.isN()) {\n      return this.z;\n    }\n    return 0;\n  }\n}\nclass D<T> extends C {\n  z!: T;\n}\nfunction main(): number { return 0; }",
             "this.z",

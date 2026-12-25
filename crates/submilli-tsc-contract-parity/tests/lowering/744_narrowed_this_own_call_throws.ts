@@ -1,4 +1,5 @@
 // throws: TypeError
+// trusts its guards: it tells no truth, as JavaScript shows
 // The call of a guard's member on an instance whose class does not declare
 // it and that holds no own property of the name (INT-075, D-499): the
 // function the property holds is called, and where it holds none,

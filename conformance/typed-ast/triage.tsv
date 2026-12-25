@@ -34,6 +34,12 @@ extra	*	TypeScript narrows '*' here to '*', and this language profile has no 'Fu
 extra	*	'*' holds a value of the enclosing function's type parameter '*', which this function takes from its contextual type and reads as its own; this is excluded from this language profile.			row shared-contextual-type-parameters a value of a type parameter a literal shares with an enclosing function (O-143, STC0073, PRF-017)
 extra	*	'delete' of anything but an optional property is excluded from this language profile.			row delete a `delete` of a required property, an index signature's key or an element (O-77, STC0008)
 extra	*	`*` is written, but Submilli's built-in namespace `*` is read-only			row builtin-namespace-write a write to a member of a built-in namespace object (O-151)
+extra	*	the guard says `*`, but its body does not narrow `*` to `*`: *			row user-predicates a guard that may be true for a value its body did not narrow (STC0082, PRF-006)
+extra	*	the guard says `*`, so a caller takes `*` out of the type of `*` where it returns `false`, but its body does not show that it returns `true` for every `*`: *			row guard-false-branch a guard false for a value of its own type (STC0083, PRF-006)
+extra	*	the function says `*`, but it can return without *			row assertion-predicates an assertion that returns without establishing it (STC0084, PRF-006)
+extra	*	a cast to `*` cannot be checked at run time			row cast-targets a cast to a function, a method or a class tested only in part (STC0086, PRF-006), or to a type erased at run time (STC0085, row `cast-erased`)
+extra	*	`*` writes `*` through a cast: *			row cast-write-target a write whose target is a cast (STC0087, PRF-006)
+extra	*	`*` updates `*` through a `satisfies`: *			row cast-write-target an update through a `satisfies` (STC0087, PRF-006)
 #
 # Evolving types: the slot of `let x;` and of `let xs = []` is `unknown` and `unknown[]` (O-05,
 # INT-119), where tsc writes the declaration's `any` and `any[]`, and where it reports TS7034 and

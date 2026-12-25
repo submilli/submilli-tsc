@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: `"i" in x` tests no member's type
 // A `this` narrowed by two guards to parts of no class (INT-090, I-450):
 // in a declaration's pattern, an assignment's pattern (after one guard
 // too), under `satisfies` and with an interface's guard, each name read off

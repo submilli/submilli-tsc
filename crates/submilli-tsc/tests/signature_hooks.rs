@@ -89,7 +89,7 @@ fn sites(source: &str) -> (Vec<Seen>, Vec<Diagnostic>) {
     assert_eq!(seen(source, &pin), [], "pin: {source}");
     let ours: Vec<Diagnostic> = ours
         .into_iter()
-        .filter(|diagnostic| diagnostic.rule != Some("not-lowered"))
+        .filter(|diagnostic| !common::is_lowerings(diagnostic.rule))
         .collect();
     (seen(source, &ours), ours)
 }
@@ -717,7 +717,7 @@ fn nested_generic_types_the_program_declares_cost_what_the_pins_invariant_ones_c
     assert_eq!(
         seen(&method, &ours)
             .into_iter()
-            .filter(|(_, _, rule)| *rule != Some("not-lowered"))
+            .filter(|(_, _, rule)| !common::is_lowerings(*rule))
             .collect::<Vec<_>>(),
         [error("TS2322", "return", METHOD_PARAMETER_VARIANCE)]
     );
@@ -745,7 +745,7 @@ fn many_method_relations_are_checked_in_linear_time() {
         let ((ours, elapsed), _) = timed(&source);
         assert_eq!(
             ours.iter()
-                .filter(|d| d.rule != Some("not-lowered"))
+                .filter(|d| !common::is_lowerings(d.rule))
                 .count(),
             0,
             "{:#?}",
@@ -1327,5 +1327,251 @@ fn many_functions_at_a_generic_type_are_checked_in_linear_time() {
     assert!(
         large < small * 8 + Duration::from_millis(500),
         "{small:?} {large:?}"
+    );
+}
+
+// ---------------------------------------------------------------------
+// guard-false-branch (O-138) and assertion-predicates (O-139)
+// ---------------------------------------------------------------------
+
+const GUARD_FALSE_BRANCH: &str = "guard-false-branch";
+const ASSERTION_PREDICATES: &str = "assertion-predicates";
+
+/// The guards the programs hand on.
+const GUARDS: &str = "type Text = (x: string | number) => x is string;\ntype Must = (x: unknown) => asserts x is string;\nfunction isA(x: string | number): x is \"a\" {\n  return x === \"a\";\n}\nfunction isText(x: string | number): x is string {\n  return typeof x === \"string\";\n}\nfunction mustText(x: unknown): asserts x is string {\n  if (typeof x !== \"string\") {\n    throw new Error(\"no\");\n  }\n}\nfunction mustA(x: unknown): asserts x is \"a\" {\n  if (x !== \"a\") {\n    throw new Error(\"no\");\n  }\n}\nfunction must(x: unknown): asserts x {\n  if (!x) {\n    throw new Error(\"no\");\n  }\n}\n";
+
+#[test]
+fn a_guard_is_taken_only_at_a_guard_of_its_type() {
+    // `isA("b")` is `false`, where the wider guard's caller takes every
+    // `string` out.
+    for (body, code, at) in [
+        ("export const g: Text = isA;\n", "TS2322", "g"),
+        (
+            "function run(g: Text): boolean {\n  return g(\"b\");\n}\nexport const r = run(isA);\n",
+            "TS2345",
+            "isA",
+        ),
+        ("export const o: { g: Text } = { g: isA };\n", "TS2322", "g"),
+        (
+            "export const o: { g?: Text } = { g: isA };\n",
+            "TS2322",
+            "g",
+        ),
+        (
+            "export const gs: Text[] = [isText, isA];\n",
+            "TS2322",
+            "isA",
+        ),
+        (
+            "export function give(): Text {\n  return isA;\n}\n",
+            "TS2322",
+            "return",
+        ),
+        (
+            "interface I {\n  g(x: string | number): x is string;\n}\nexport class C implements I {\n  g(x: string | number): x is \"a\" {\n    return x === \"a\";\n  }\n}\n",
+            "TS2416",
+            "g",
+        ),
+        (
+            "class B {\n  g(x: string | number): x is string {\n    return typeof x === \"string\";\n  }\n}\nexport class C extends B {\n  override g(x: string | number): x is \"a\" {\n    return x === \"a\";\n  }\n}\n",
+            "TS2416",
+            "g",
+        ),
+        // A guard TypeScript infers.
+        (
+            "export const g: Text = (x) => x === \"a\";\n",
+            "TS2322",
+            "g",
+        ),
+    ] {
+        let source = format!("{GUARDS}{body}");
+        let (found, diagnostics) = sites(&source);
+        assert_eq!(found, [error(code, at, GUARD_FALSE_BRANCH)], "{source}");
+        assert!(
+            chain(&diagnostics[0])
+                .iter()
+                .any(|link| link
+                    == "Type predicate 'x is \"a\"' is not assignable to 'x is string'."),
+            "{:?}",
+            chain(&diagnostics[0])
+        );
+    }
+    for body in [
+        "export const g: Text = isText;\n",
+        "export const g: Text = (x) => typeof x === \"string\";\n",
+        // As a function that returns a `boolean`.
+        "export const g: (x: string) => boolean = isA;\n",
+        // Of the prelude's callbacks.
+        "export const n = [1, \"a\"].filter(isA).length;\nexport const m = [1, \"a\"].find(isText);\n",
+        "export function f<T extends string>(g: (x: string | number) => x is T): number {\n  return g(\"a\") ? 1 : 0;\n}\nexport const r = f(isA);\n",
+    ] {
+        accepted(&format!("{GUARDS}{body}"));
+    }
+}
+
+#[test]
+fn an_assertions_type_is_taken_only_from_a_function_that_establishes_it() {
+    // TypeScript compares none of it: the target returns `void`.
+    for (body, link) in [
+        (
+            "export const m: Must = (x: unknown): void => {\n  console.log(x === 1);\n};\n",
+            "Signature '(x: unknown): void' must be a type predicate.",
+        ),
+        (
+            "export const m: Must = must;\n",
+            "Type predicate 'asserts x' is not assignable to 'asserts x is string'.",
+        ),
+        (
+            "export const m: (x: unknown) => asserts x is \"a\" = mustText;\n",
+            "Type predicate 'asserts x is string' is not assignable to 'asserts x is \"a\"'.",
+        ),
+        // Of another parameter.
+        (
+            "export const m: (x: unknown, y: unknown) => asserts y is string = mustText;\n",
+            "Type predicate 'asserts x is string' is not assignable to 'asserts y is string'.",
+        ),
+        // `\"\"` is a falsy string.
+        (
+            "export const m: (x: unknown) => asserts x = mustText;\n",
+            "Type predicate 'asserts x is string' is not assignable to 'asserts x'.",
+        ),
+    ] {
+        let source = format!("{GUARDS}{body}");
+        let (found, diagnostics) = sites(&source);
+        assert_eq!(
+            found,
+            [error("TS2322", "m", ASSERTION_PREDICATES)],
+            "{source}"
+        );
+        assert!(
+            chain(&diagnostics[0]).iter().any(|message| message == link),
+            "{:?}",
+            chain(&diagnostics[0])
+        );
+    }
+    // A method an override replaces.
+    let source = "class B {\n  must(x: unknown): asserts x is string {\n    if (typeof x !== \"string\") {\n      throw new Error(\"no\");\n    }\n  }\n}\nexport class C extends B {\n  override must(x: unknown): void {\n    console.log(x === 1);\n  }\n}\n";
+    assert_eq!(
+        sites(source).0,
+        [error("TS2416", "must", ASSERTION_PREDICATES)]
+    );
+    for body in [
+        "export const m: Must = mustText;\n",
+        // One that asserts more, a type of no falsy value for `asserts x`,
+        // an assertion as a function of no result.
+        "export const m: Must = mustA;\n",
+        "export const m: (x: unknown) => asserts x = mustA;\n",
+        "export const m: (x: unknown) => void = mustText;\n",
+        // An overload's compatibility with its implementation, whose body
+        // the rule holds (`predicate_rules`).
+        "function o(x: string | number): asserts x is string;\nfunction o(x: unknown): void {\n  if (typeof x !== \"string\") {\n    throw new Error(\"no\");\n  }\n}\nexport const m: Must = (x: unknown): asserts x is string => {\n  mustText(x);\n};\nexport const n = o;\n",
+    ] {
+        let source = format!("{GUARDS}{body}");
+        let found: Vec<Seen> = sites(&source)
+            .0
+            .into_iter()
+            .filter(|(_, _, rule)| *rule != Some("feature:overloads"))
+            .collect();
+        assert_eq!(found, [], "{source}");
+    }
+}
+
+#[test]
+fn the_predicate_of_a_function_whose_result_is_in_flight_is_not_asked() {
+    // The pin compares no result with one that is being resolved, so the
+    // hook asks for no predicate TypeScript would infer of its body: that
+    // would be TS7011 or TS7023 there.
+    for source in [
+        "export function f(x: string | number) {\n  return ([1].map(() => take(g)), x !== \"\");\n}\nfunction g(x: string | number): boolean {\n  return typeof x === \"string\";\n}\nfunction take(cb: typeof f): boolean {\n  return true;\n}\n",
+        "export function f(x: string | number) {\n  return ((nog satisfies typeof f), typeof x === \"string\");\n}\nfunction nog(x: string | number) {\n  return f(x);\n}\n",
+        // Nor of a function given at an assertion's type.
+        "type Must = (x: unknown) => void;\nexport function f(x: string | number) {\n  return ([1].map(() => take(f)), typeof x === \"string\");\n}\nfunction take(cb: Must | ((x: string | number) => boolean)): boolean {\n  return true;\n}\n",
+    ] {
+        let (ours, pin) = both(source);
+        assert_eq!(seen(source, &pin), [], "pin: {source}");
+        assert_eq!(seen(source, &ours), [], "{source}");
+    }
+}
+
+#[test]
+fn a_cast_to_a_predicates_function_type_the_value_does_not_keep_is_checked() {
+    // The strict proof of a cast asks the same relation: a cast to a
+    // guard's type of another guard is one the run time would test, and it
+    // tests no function's type (row `cast-targets`).
+    let source = format!("{GUARDS}export const g = isA as Text;\n");
+    let (ours, pin) = both(&source);
+    assert_eq!(seen(&source, &pin), []);
+    assert_eq!(
+        seen(&source, &ours),
+        [error("STC0086", "isA as Text", "cast-targets")]
+    );
+    accepted(&format!("{GUARDS}export const g = isText as Text;\n"));
+}
+
+/// The guards and the type of a function that is no guard, of the operands
+/// below.
+const OPERANDS: &str = "type Rule = (v: unknown) => boolean;\ntype Text = (v: unknown) => v is string;\nconst isA = (v: unknown) => v === \"a\";\nconst isText = (v: unknown) => typeof v === \"string\";\nfunction must(v: unknown): asserts v is string {\n  if (typeof v !== \"string\") {\n    throw new Error(\"no\");\n  }\n}\nfunction note(v: unknown): void {\n  console.log(v === 1);\n}\nfunction same<T>(xs: T[]): T[] {\n  return xs;\n}\nfunction count(xs: Rule[]): number {\n  return xs.length;\n}\nclass K {\n  x = 1;\n}\n";
+
+#[test]
+fn guards_held_at_a_type_of_no_guard_are_compared_with_no_other() {
+    // TypeScript gives the operands the union of their types, reduced to the
+    // wider guard, which nothing reads (D-1012).
+    for body in [
+        "export const rules: Rule[] = [isText, isA];\n",
+        "export const rules: Rule[] = [(v) => typeof v === \"string\", (v) => v === \"a\"];\n",
+        "export const rules: { name: string; test: Rule }[] = [{ name: \"t\", test: isText }, { name: \"a\", test: isA }];\n",
+        "export function pick(c: boolean): Rule {\n  const rule: Rule = c ? isA : isText;\n  return c ? isText : (c ? isA : rule);\n}\n",
+        "export function pick(rule: Rule | null): Rule[] {\n  return [rule ?? isA, isText, isA];\n}\n",
+        "export const pick = (): Rule[] => [isText, isA];\n",
+        "export const n = count([isText, isA]);\n",
+        "export const rules = [isText, isA] as Rule[];\n",
+        "export class C {\n  rules: Rule[] = [isText, isA];\n}\n",
+        "export function late(c: boolean): Rule[] {\n  let rules: Rule[];\n  rules = [isText, isA];\n  return rules;\n}\n",
+        "export const all: ((v: unknown) => void)[] = [must, note];\n",
+    ] {
+        accepted(&format!("{OPERANDS}{body}"));
+    }
+}
+
+#[test]
+fn guards_held_at_the_unions_type_are_compared() {
+    for (body, at) in [
+        ("export const guards = [isText, isA];\n", "isA"),
+        (
+            "export const guards = [isText, isA] satisfies Rule[];\n",
+            "isA",
+        ),
+        ("export const guards = same([isText, isA]);\n", "isA"),
+        ("export const guards = () => [isText, isA];\n", "isA"),
+        (
+            "export function pick(c: boolean): Text[] {\n  return c ? [isText, isA] : [];\n}\n",
+            "isA",
+        ),
+        (
+            "export function late(rules: Rule[]): number {\n  const guards = (rules = [isText, isA]);\n  return guards.length;\n}\n",
+            "isA",
+        ),
+    ] {
+        let source = format!("{OPERANDS}{body}");
+        assert!(
+            sites(&source)
+                .0
+                .contains(&error("TS2322", at, GUARD_FALSE_BRANCH)),
+            "{source}\n{:#?}",
+            sites(&source).0
+        );
+    }
+    // Another difference of the operand is an error at any place: the value
+    // is made of the union's type.
+    let source = format!(
+        "{OPERANDS}export const rules: {{ test: Rule; k: {{ x: number }} }}[] = [{{ test: isA, k: {{ x: 3 }} }}, {{ test: isText, k: new K() }}];\n"
+    );
+    assert_eq!(
+        sites(&source).0,
+        [error(
+            "TS2322",
+            "{ test: isA, k: { x: 3 } }",
+            "nominal-classes"
+        )]
     );
 }

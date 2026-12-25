@@ -474,8 +474,11 @@ fn what_the_contract_has_no_form_for_is_refused_with_its_construct() {
     ];
     for (source, construct) in cases {
         let found = messages(source);
-        let wanted =
-            format!("this compiler cannot lower {construct} to the runtime's typed AST yet");
+        let wanted = if construct.starts_with("a cast to") {
+            format!("{construct} cannot be checked at run time")
+        } else {
+            format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
+        };
         assert!(found.contains(&wanted), "{source}\n{found:#?}");
     }
     // A cast to a generic class one of whose public fields names its

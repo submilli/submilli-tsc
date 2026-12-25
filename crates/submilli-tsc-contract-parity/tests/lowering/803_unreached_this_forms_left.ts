@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: an `I` is wider than the class it tests
 // The forms of a `this` narrowed in a branch no value reaches that the
 // full lowering left (INT-097): a pattern of a computed name, of a key of
 // several names, of an array pattern's element and of a name of a part of

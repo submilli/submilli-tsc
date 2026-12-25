@@ -1,1 +1,4 @@
 types: 17 of 30 tsc entries compared, 0 differ
+
+errors:
+line 10: ours: the guard says `a is T`, so a caller takes `T` out of the type of `a` where it returns `false`, but its body does not show that it returns `true` for every `T`: at `a !== undefined`, `false` is returned here with `a` possibly of type `T` (tsc accepts)

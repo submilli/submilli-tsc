@@ -126,6 +126,7 @@ const GENERIC_SUBCLASS: &str = "interface Greeter {\n  greet(): string;\n}\nclas
 
 #[test]
 fn a_generic_subclass_s_member_of_a_narrowed_this_is_read_at_unknown_arguments() {
+    let _trusted = common::trusting_guards();
     // `z: T` read as the access's `unknown`; a method of no type parameter
     // (I-374): each on the value viewed as `D<unknown>`, which `instanceof`
     // tests whatever its arguments are. (The guard's own `this instanceof
@@ -165,6 +166,7 @@ fn the_rest_of_a_narrowed_this_reads_its_own_property() {
 
 #[test]
 fn an_own_property_s_function_is_called_with_the_instance() {
+    let _trusted = common::trusting_guards();
     // A guard's member called on an instance whose class does not declare
     // it: the function its own property holds, called with the instance as
     // `this` (JavaScript's `TypeError` where it holds none: the held
@@ -187,12 +189,13 @@ fn an_own_property_s_function_is_called_with_the_instance() {
 
 #[test]
 fn a_narrowed_this_s_member_is_written_by_the_value_s_class() {
+    let _trusted = common::trusting_guards();
     // `=`, by a literal key, an assignment pattern's target, as a value,
     // and a logical assignment under a
     // guard whose member may be `undefined` (I-377): each subclass's field
     // on its view, the rest's own property on the value held at an object
-    // type of it alone. (A compound write's read of a guard's member that
-    // holds no `undefined` is I-373's refusal.)
+    // type of it alone. (A read of a guard's member that holds no
+    // `undefined`: the next test.)
     let typed_ast = lowered(
         "interface Z {\n  z?: number;\n}\nclass C {\n  isZ(): this is Z {\n    return this instanceof D;\n  }\n  t(): number {\n    if (\"z\" in this) {\n      this.z = 1;\n      this[\"z\"] = 2;\n      [this.z] = [5];\n      const r = (this.z = 3);\n      return r;\n    }\n    if (this.isZ()) {\n      this.z ??= 5;\n    }\n    return 0;\n  }\n}\nclass D extends C {\n  z = 4;\n}\nclass E extends C {\n  z: unknown = \"e\";\n}\nfunction main(): number {\n  return new D().t();\n}\n",
     );
@@ -221,6 +224,45 @@ fn a_narrowed_this_s_member_is_written_by_the_value_s_class() {
     );
     assert_eq!(writes.iter().filter(|w| *w == "D").count(), 5, "{writes:?}");
     assert_eq!(writes.iter().filter(|w| *w == "E").count(), 5, "{writes:?}");
+}
+
+#[test]
+fn a_guards_member_of_no_undefined_is_the_own_property_asserted_present() {
+    let _trusted = common::trusting_guards();
+    // I-373: an assertion that proves what it says, and a guard of the
+    // class's `this` whose own row's error the program has: the subclass's
+    // field on its view, the rest's own property, asserted present.
+    let source = |guard: &str, test: &str| {
+        format!(
+            "interface Tagged {{\n  tag: string;\n}}\nclass C {{\n  {guard}\n  t(): string {{\n    {test}\n  }}\n}}\nclass D extends C {{\n  tag = \"d\";\n}}\nfunction main(): string {{\n  return new D().t();\n}}\n"
+        )
+    };
+    let asserted = source(
+        "must(): asserts this is Tagged {\n    if (!(this instanceof D)) {\n      throw new Error(\"no\");\n    }\n  }",
+        "this.must();\n    return this.tag;",
+    );
+    let (_, diagnostics) = common::typecheck_to_typed_ast(&asserted, FILE);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    let guarded = source(
+        "is(): this is Tagged {\n    return this instanceof D;\n  }",
+        "return this.is() ? this.tag : \"none\";",
+    );
+    for source in [asserted, guarded] {
+        let typed_ast = lowered(&source);
+        let asserted: Vec<&TypedExpr> = exprs(&typed_ast)
+            .into_iter()
+            .filter(|e| match &e.kind {
+                TypedExprKind::NonNullAssert { value } => matches!(
+                    &expr(&typed_ast, *value).kind,
+                    TypedExprKind::FieldAccess { name, .. } if name.name == "tag"
+                ),
+                _ => false,
+            })
+            .collect();
+        assert_eq!(asserted.len(), 1, "{source}");
+        assert_eq!(asserted[0].ty, Type::String);
+        assert_eq!(own_views(&typed_ast), [["tag".to_string()]]);
+    }
 }
 
 #[test]
@@ -264,6 +306,7 @@ fn a_write_of_a_value_a_subclass_does_not_hold_is_the_rows_error_alone() {
 
 #[test]
 fn a_narrowed_this_through_commas_holds_the_left_operands_first() {
+    let _trusted = common::trusting_guards();
     // `(log += "x", this).z` read, called and written (I-380): the held
     // receiver is the comma's value, its left operand evaluated first.
     let typed_ast = lowered(
@@ -483,6 +526,7 @@ fn new_this_of_a_generic_subclass_of_no_instance_of_the_new_s_type_is_rejected()
 
 #[test]
 fn a_generic_subclass_s_member_is_viewed_at_the_class_s_type_parameters() {
+    let _trusted = common::trusting_guards();
     // `D<V> extends C<V>` read in `C<T>`'s member as `D<T>` (review round
     // 2): `z?: V` is the guard's `z?: T`.
     let typed_ast = lowered(
@@ -500,6 +544,7 @@ fn a_generic_subclass_s_member_is_viewed_at_the_class_s_type_parameters() {
 
 #[test]
 fn the_narrowed_this_forms_of_review_round_one_lower() {
+    let _trusted = common::trusting_guards();
     // Each lowers (review round 1): a read narrowed by a write, a test or
     // `typeof` after the guard (TypeScript's type before the walk holds
     // `undefined`); an own property's call where no subclass declares the
@@ -530,6 +575,7 @@ fn the_narrowed_this_forms_of_review_round_one_lower() {
 
 #[test]
 fn the_constructs_lower_in_a_program_with_errors() {
+    let _trusted = common::trusting_guards();
     // The checker's error alone (INT-026): the lowering adds none.
     for construct in [
         GENERIC_SUBCLASS,

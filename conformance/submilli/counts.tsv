@@ -6,11 +6,12 @@ excluded	ambient-declarations	722
 excluded	arguments	15
 excluded	array-holes	4
 excluded	builtin-namespace-write	1
+excluded	cast-erased	3
 excluded	decorators	8
 excluded	dynamic-import	4
 excluded	export-equals	17
 excluded	feature:async	89
-excluded	feature:class-values	94
+excluded	feature:class-values	95
 excluded	feature:enum-forms	3
 excluded	feature:generators	91
 excluded	feature:namespaces	561
@@ -23,11 +24,12 @@ excluded	feature:using	8
 excluded	function-expando	22
 excluded	generic-value-conversions	6
 excluded	import-equals	17
-excluded	not-lowered	389
+excluded	not-lowered	380
 excluded	require	5
 excluded	runtime-evaluation	12
 excluded	var	1931
 limit		10
+model	cast-write-target	3
 model	catch-binding-error	3
 model	no-evolving-any	2
 multi-file	INT-129	2159
@@ -39,15 +41,18 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1588
+pass		1579
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
-strict	any-ban	197
+strict	any-ban	195
 strict	array-invariance	1
+strict	assertion-predicates	2
+strict	cast-targets	1
 strict	definite-assignment-assertion	1
 strict	empty-object-type	1
 strict	eq-null	2
 strict	generic-limits	3
+strict	guard-false-branch	5
 strict	index-variance	4
 strict	method-parameter-variance	5
 strict	method-slot-write	1
@@ -56,13 +61,14 @@ strict	no-function-type	1
 strict	nominal-classes	9
 strict	optional-member-width	3
 strict	readonly-member-view	6
-strict	required-initializer	50
+strict	required-initializer	51
 strict	rest-and-overrides	2
 strict	shared-contextual-type-parameters	1
 strict	stable-predicate-reference	4
 strict	suppression-directives	3
 strict	throw-error-only	6
-strict	writable-member-invariance	12
+strict	user-predicates	6
+strict	writable-member-invariance	10
 syntax		534
 row	absent-globals	122
 row	accessor-half-redefinition	3
@@ -73,8 +79,12 @@ row	arguments	45
 row	array-holes	21
 row	array-invariance	52
 row	array-length-constructor	8
+row	assertion-predicates	5
 row	builtin-namespace-write	1
 row	callback-return-variance	1
+row	cast-erased	10
+row	cast-targets	8
+row	cast-write-target	5
 row	catch-binding-error	15
 row	decorators	238
 row	definite-assignment-assertion	65
@@ -99,6 +109,7 @@ row	function-expando	83
 row	generic-limits	70
 row	generic-value-conversions	53
 row	getter-narrowing	5
+row	guard-false-branch	20
 row	import-equals	186
 row	index-variance	37
 row	loose-eq-as-strict	3
@@ -109,10 +120,10 @@ row	narrowing-across-calls	20
 row	new-target-function	4
 row	no-evolving-any	12
 row	no-function-type	6
-row	nominal-classes	111
+row	nominal-classes	110
 row	nominal-enums	11
 row	nominal-method-interfaces	7
-row	not-lowered	891
+row	not-lowered	873
 row	object-type-truthiness	1
 row	optional-member-width	35
 row	overload-type-parameter-erasure	3
@@ -137,6 +148,7 @@ row	typed-multi-catch	2
 row	unary-numeric	16
 row	union-member-write	7
 row	update-write-soundness	5
+row	user-predicates	22
 row	var	3854
 row	void-position	6
 row	writable-member-invariance	157

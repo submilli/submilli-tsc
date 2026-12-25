@@ -906,6 +906,7 @@ fn held_narrowings(typed_ast: &TypedAst) -> Vec<(Type, String, Type)> {
 
 #[test]
 fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
+    let _trusted = common::trusting_guards();
     // A type guard narrows the read `JSON.parse`, a property of the
     // intrinsics' object, which no binding of the tree roots (I-269): the
     // read is the tree's function of the intrinsic's type, held, and the
@@ -993,6 +994,7 @@ fn an_intrinsic_read_the_checker_narrowed_is_its_held_function_narrowed() {
 
 #[test]
 fn a_function_read_the_checker_narrowed_is_its_held_reference_narrowed() {
+    let _trusted = common::trusting_guards();
     // A named import of a package's function narrowed by a type guard
     // (`isS(v4)`): the `FunctionRef` names a `() => string`, held, and the
     // held value is narrowed to the guard's type (I-269, INT-054), bare,
@@ -1153,6 +1155,7 @@ fn the_tables_are_the_same_in_any_order_of_reads() {
 
 #[test]
 fn the_tables_are_the_same_in_any_order_of_int_054s_reads() {
+    let _trusted = common::trusting_guards();
     // INT-054's forms (D-357): a member named after a comma's operand, a
     // narrowed read held, a method whose predicate is of `this`, through a
     // receiver of its interface and of the one that inherits it.
@@ -1349,6 +1352,7 @@ fn height_threshold_reading(prelude: &str, statement: &str, reads: &[&str]) -> u
 fn each_node_the_lowering_makes_counts_to_the_trees_height() {
     const S: &str = "const s = \"ab\";";
     const PICK: &str = "function pick(b: boolean): number | { toFixed?: (n: number) => string } { return b ? 1 : {}; }\nfunction must(b: boolean): number | { toFixed: (n: number) => string } { return b ? 1 : { toFixed: (n: number) => \"o\" }; }";
+    let _trusted = common::trusting_guards();
     // A method read off a value: the receiver's effect and the closure
     // under `EffectThen`, the closure's block, its `throw`, the
     // constructor's call and its message, four levels below a getter's

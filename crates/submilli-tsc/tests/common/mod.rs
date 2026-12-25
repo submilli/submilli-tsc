@@ -73,10 +73,14 @@ pub fn check_script_with(
 /// with errors too (INT-026), and an empty tree where the check has none
 /// (a syntax error, a limit), with the error's diagnostics.
 pub fn typecheck_to_typed_ast(source: &str, file: FileId) -> (TypedAst, Vec<Diagnostic>) {
-    match check_script(source, file) {
+    let (typed_ast, mut diagnostics) = match check_script(source, file) {
         Ok(checked) => (checked.typed_ast, checked.diagnostics),
         Err(error) => (TypedAst::new(), error.into_diagnostics(file)),
+    };
+    if TRUSTS_GUARDS.get() {
+        diagnostics.retain(|diagnostic| !is_unkept_predicate(&diagnostic.message));
     }
+    (typed_ast, diagnostics)
 }
 
 /// [`check_script`]'s diagnostics, errors included, or its error where the
@@ -416,6 +420,62 @@ pub fn lowered_reading_unnarrowed(source: &str, file: FileId, reads: &[&str]) ->
     let (typed_ast, others) = typecheck_reading_unnarrowed(source, file, reads);
     assert!(others.is_empty(), "{source}\n{others:#?}");
     typed_ast
+}
+
+/// Whether `message` is of an error of the rows that hold a function to the
+/// type predicate it writes (`user-predicates`, `guard-false-branch` and
+/// `assertion-predicates`; STC0082 to STC0084, PRF-006, D-1012).
+pub fn is_unkept_predicate(message: &str) -> bool {
+    [
+        "the guard says `",
+        "the function says `",
+        "the predicate `",
+        "one of these guards is called",
+    ]
+    .iter()
+    .any(|start| message.starts_with(start))
+}
+
+std::thread_local! {
+    /// Whether the test running trusts its programs' guards
+    /// ([`trusting_guards`]).
+    static TRUSTS_GUARDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, [`typecheck_to_typed_ast`] leaves out the errors of the
+/// rows of [`is_unkept_predicate`].
+pub struct TrustingGuards(());
+
+impl Drop for TrustingGuards {
+    fn drop(&mut self) {
+        TRUSTS_GUARDS.set(false);
+    }
+}
+
+/// For a test of what the lowering makes of a value a predicate narrowed,
+/// whose functions do not keep the predicates they write (`isG(): this is G
+/// { return true; }`): TypeScript accepts them, the rows of
+/// [`is_unkept_predicate`] reject them, and the lowering lowers them all the
+/// same (D-235), which the test holds. `predicate_rules.rs` tests the rows'
+/// errors.
+#[must_use]
+pub fn trusting_guards() -> TrustingGuards {
+    TRUSTS_GUARDS.set(true);
+    TrustingGuards(())
+}
+
+/// Whether `rule` is a row whose errors the lowering reports: a refusal of
+/// what it does not lower yet, or a cast no run-time test checks (rows
+/// `cast-erased` and `cast-targets`, PRF-006, D-1013), which tests of the
+/// checks before it leave out.
+pub fn is_lowerings(rule: Option<&str>) -> bool {
+    matches!(rule, Some("not-lowered" | "cast-erased" | "cast-targets"))
+}
+
+/// The message of a cast to `target`, which no run-time test checks (rows
+/// `cast-erased` and `cast-targets`, STC0085 and STC0086).
+pub fn untested_cast(target: &str) -> String {
+    format!("a cast to `{target}` cannot be checked at run time")
 }
 
 /// The name of what the lowering makes beside the static `<name>` of the

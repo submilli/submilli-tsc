@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: `Greeter` is wider than the `D` it tests
 // A `this` narrowed to what is no subclass of its class (INT-065, D-428,
 // D-444): as a value, its class's instance; a member its class does not
 // declare, the member of the subclass that declares it (`E` redeclares

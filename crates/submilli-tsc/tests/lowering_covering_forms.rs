@@ -893,6 +893,7 @@ fn the_forms_are_the_same_in_any_order_of_the_declarations() {
 
 #[test]
 fn a_predicates_argument_is_its_reference_through_assertions() {
+    let _trusted = common::trusting_guards();
     for program in [
         "const g = () => { if (isK(u!)) { const w = [(u)]; } };",
         "if (isK(u!)) { const w = [u]; }",

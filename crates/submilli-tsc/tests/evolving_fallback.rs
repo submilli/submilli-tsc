@@ -435,7 +435,8 @@ fn an_own_read_off_the_list_before_a_later_write_holds_the_array() {
                 "Type 'unknown' is not assignable to type '() => number'."
             )) && errors
                 .iter()
-                .all(|(_, message)| typed(message) || message.contains("cannot lower a cast")),
+                .all(|(_, message)| typed(message)
+                    || message.contains("cannot be checked at run time")),
             "{body}: {errors:#?}"
         );
         let body = format!(

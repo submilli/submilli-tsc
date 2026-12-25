@@ -1,0 +1,5 @@
+types: 8 of 41 tsc entries compared, 0 differ
+
+errors:
+line 9: ours: `this.#p as number` writes `this.#p` through a cast: the value is checked against the cast's type, not against what `this.#p` holds (tsc accepts)
+line 13: ours: `this.#p as number` writes `this.#p` through a cast: the value is checked against the cast's type, not against what `this.#p` holds (tsc accepts)

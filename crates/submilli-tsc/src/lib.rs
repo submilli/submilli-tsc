@@ -60,6 +60,7 @@ mod asserted_write_hook_tests;
 mod bindings;
 pub mod boundary;
 mod call_like;
+mod cast_rules;
 #[cfg(any(test, feature = "test-support"))]
 pub mod causes;
 mod class_rules;
@@ -106,6 +107,7 @@ mod package_config;
 mod path_narrowing_hook_tests;
 mod pattern_reads;
 mod pattern_rules;
+mod predicate_rules;
 pub mod prelude;
 #[cfg(test)]
 mod profile_hook_tests;

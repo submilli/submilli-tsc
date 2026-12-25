@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: no test is of an optional member
 // A `?.` or `!` call of a member some classes of a union have as a method
 // and other values not (INT-084, D-502, I-375): read as its property's
 // value off whatever object the value is (the method, a field's function,

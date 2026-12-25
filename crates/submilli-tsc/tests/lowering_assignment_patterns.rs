@@ -717,13 +717,13 @@ fn an_invalid_target_is_the_checkers_error_alone() {
             "{source}"
         );
     }
-    // Through a cast, refused by row `cast-write-target` (`Proposed`).
+    // Through a cast: row `cast-write-target`'s error (O-150).
     let source = "function main(): number {\n  let a = 0;\n  [(a as number)] = [4];\n  for (a! of [1]) {}\n  return a;\n}\n";
     assert_eq!(
         located(source),
         [(
             "a as number".to_string(),
-            not_lowered("a write through `a as number`")
+            "`a as number` writes `a` through a cast: the value is checked against the cast's type, not against what `a` holds".to_string()
         )]
     );
     // A method or an accessor in a pattern: the pin's error at its name,

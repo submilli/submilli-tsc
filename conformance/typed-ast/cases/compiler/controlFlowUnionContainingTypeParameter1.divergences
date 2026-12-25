@@ -1,1 +1,5 @@
 types: 19 of 51 tsc entries compared, 0 differ
+
+errors:
+line 5: ours: the guard says `val is T`, but its body does not narrow `val` to `T`: at `true`, `true` is returned here with `val` of type `unknown` (tsc accepts)
+line 20: ours: the guard says `val is T`, but its body does not narrow `val` to `T`: at `true`, `true` is returned here with `val` of type `unknown` (tsc accepts)

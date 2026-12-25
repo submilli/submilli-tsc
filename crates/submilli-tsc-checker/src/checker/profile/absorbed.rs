@@ -40,7 +40,8 @@
 //! spread, a conditional's branch, a logical operator's operand, a
 //! function's return); an evolving array's member at its write, else at
 //! the read; else at the node. Every row's hooks run there, as at any
-//! site. A union made where no node is being checked (after the check)
+//! site (but the predicates' where the operand is held at its context's
+//! type alone, `context_places`, D-1012). A union made where no node is being checked (after the check)
 //! is noted nowhere.
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, with no
@@ -1250,17 +1251,32 @@ impl<'a> Checker<'a> {
         if !checked.seen.insert((operand, key, union)) {
             return Met::Other;
         }
-        match self.strict_check_value(source, union, operand) {
+        let mut errors = Vec::new();
+        match self.strict_check_value(source, union, operand, &mut errors) {
             Outcome::Held => {
                 checked.shared.held.insert((source, union));
-                Met::Held
+                return Met::Held;
             }
-            Outcome::Reported => {
-                checked.reported.insert((operand, union));
-                Met::Reported
-            }
-            Outcome::Undecided => Met::Other,
+            Outcome::Reported => {}
+            Outcome::Undecided => return Met::Other,
         }
+        // (A guard whose value no one calls by the union's type is related
+        // with its predicate trusted; another site of the pair may not be
+        // one.)
+        if errors.iter().any(Self::is_of_predicates) && self.is_held_at_its_context(source, operand)
+        {
+            let mut others = Vec::new();
+            let saved = std::mem::replace(&mut self.strict_check.trusts_guards, true);
+            let outcome = self.strict_check_value(source, union, operand, &mut others);
+            self.strict_check.trusts_guards = saved;
+            if outcome != Outcome::Reported {
+                return Met::Other;
+            }
+            errors = others;
+        }
+        self.report_value_errors(errors, operand);
+        checked.reported.insert((operand, union));
+        Met::Reported
     }
 
     /// The object literal expression whose type `ty` is (its symbol's

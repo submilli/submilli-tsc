@@ -39,7 +39,9 @@ fn both(source: &str) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
 
 /// The product's structured diagnostics of `source` alone.
 fn ours(source: &str) -> Vec<Diagnostic> {
-    checked(source, false)
+    let mut found = checked(source, false);
+    found.retain(|diagnostic| !common::is_unkept_predicate(&diagnostic.message));
+    found
 }
 
 /// The structured diagnostics of `source`, the pin's where `pin`, else
@@ -100,7 +102,9 @@ fn text(diagnostic: &Diagnostic) -> String {
 }
 
 /// Asserts that `source` has exactly the errors `expected` in `submilli`
-/// mode and no diagnostic in `pin` mode; gives the errors.
+/// mode and no diagnostic in `pin` mode; gives the errors. (The errors of
+/// guards that need not keep their predicates, which narrow the programs'
+/// values, are left out: `predicate_rules.rs` tests them.)
 fn rejected_with(source: &str, expected: &[Seen]) -> Vec<Diagnostic> {
     let (ours, pin) = both(source);
     assert_eq!(seen(source, &pin), [], "pin: {source}");

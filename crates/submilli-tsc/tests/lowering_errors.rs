@@ -723,7 +723,7 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "assertion_call_rejected",
-        "function main(u: unknown): number {\n  const check = (x: unknown): asserts x is string => {\n    assert(typeof x === \"string\", \"no\");\n  };\n  check(u);\n  return 0;\n}\n",
+        "function main(u: unknown): number {\n  const check = (x: unknown): asserts x is string => {\n    if (typeof x !== \"string\") { throw new Error(\"no\"); }\n  };\n  check(u);\n  return 0;\n}\n",
         &[],
     ),
     (

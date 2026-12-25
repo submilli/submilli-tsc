@@ -1,1 +1,4 @@
 types: 24 of 49 tsc entries compared, 0 differ
+
+errors:
+line 36: ours: the guard says `s is Shape`, so a caller takes `Shape` out of the type of `s` where it returns `false`, but its body does not show that it returns `true` for every `Shape`: at `!Array.isArray(s)`, `false` is returned here with `s` possibly of type `Shape & unknown[]` (tsc accepts)

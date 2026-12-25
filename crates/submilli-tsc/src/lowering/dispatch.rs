@@ -1664,13 +1664,27 @@ impl<'l> Lowerer<'l, '_> {
                 };
                 self.externals.fields.insert(name.name.clone());
                 let read_ty = self.own_property_type(node, ty)?.read();
+                let read = TypedExprKind::FieldAccess {
+                    private_name: None,
+                    receiver,
+                    name: name.clone(),
+                };
+                if self.admits_undefined(ty) {
+                    return Ok((read, read_ty));
+                }
+                // Of a type that holds no `undefined` (a guard's member,
+                // I-373), asserted present, a level below: a guard is held
+                // to its body (`predicate_rules`) or is a declaration's,
+                // trusted, so only a value it lied of has none. (The view is
+                // `own_view`'s, a level deeper under the assertion.)
+                self.sink(node, super::narrowed_this::OWN_VIEW_LEVELS, 1)?;
+                let span = self.span(node)?;
+                self.enter(node)?;
+                let read = self.push_expr(read, span, read_ty.clone());
+                self.leave();
                 return Ok((
-                    TypedExprKind::FieldAccess {
-                        private_name: None,
-                        receiver,
-                        name: name.clone(),
-                    },
-                    read_ty,
+                    TypedExprKind::NonNullAssert { value: read? },
+                    super::structures::without_undefined(read_ty),
                 ));
             }
             Reading::Field

@@ -36,10 +36,14 @@ function len(x: string): number { return x.length; }
 ";
 
 fn diagnostics(source: &str) -> Vec<Diagnostic> {
-    match common::check_script_with(Features::ALL, source, FILE) {
+    let mut found = match common::check_script_with(Features::ALL, source, FILE) {
         Ok(checked) => checked.diagnostics,
         Err(error) => error.into_diagnostics(FILE),
-    }
+    };
+    // (Many programs narrow by a guard that need not keep its predicate: its
+    // rows' errors are `predicate_rules.rs`'s.)
+    found.retain(|diagnostic| !common::is_unkept_predicate(&diagnostic.message));
+    found
 }
 
 /// The messages of the package of `modules`, whose root is `lib`.

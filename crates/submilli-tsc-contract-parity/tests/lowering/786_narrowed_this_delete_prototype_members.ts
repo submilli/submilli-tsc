@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: no test is of an optional member
 // A `delete` of a narrowed `this`'s member that a subclass declares as a
 // method or an accessor (INT-090, I-448): JavaScript keeps the prototype's
 // member, removes no own property and gives `true`; a subclass's optional

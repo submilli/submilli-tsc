@@ -1,1 +1,7 @@
 types: 0 of 28 tsc entries compared, 0 differ
+
+errors:
+line 24: ours: the guard says `this is { a: 1; }`, but its body does not narrow `this` to `{ a: 1; }`: at `true`, `true` is returned here with `this` of type `this` (tsc accepts)
+line 30: ours: the guard says `this is { a: 1; }`, but its body does not narrow `this` to `{ a: 1; }`: at `true`, `true` is returned here with `this` of type `this` (tsc accepts)
+line 36: ours: the guard says `this is { a: 1; }`, but its body does not narrow `this` to `{ a: 1; }`: at `true`, `true` is returned here with `this` of type `this` (tsc accepts)
+line 47: ours: the guard says `this is { a: 1; }`, but its body does not narrow `this` to `{ a: 1; }`: at `true`, `true` is returned here with `this` of type `this` (tsc accepts)

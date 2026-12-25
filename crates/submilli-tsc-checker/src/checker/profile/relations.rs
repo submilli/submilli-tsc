@@ -96,6 +96,11 @@
 //! - [`Checker::hook_rest_function`]: row `rest-and-overrides` (O-35(b),
 //!   D-918): a target of a rest parameter is satisfied only by a source of
 //!   a rest parameter with as many declared parameters;
+//! - [`Checker::hook_predicates`]: rows `guard-false-branch` (O-138: a
+//!   type guard is taken only at a guard of its own type) and
+//!   `assertion-predicates` (O-139: an assertion's function type is
+//!   satisfied only by an assertion that establishes what it asserts), of
+//!   signatures the prelude does not declare both of (PRF-006);
 //! - [`Checker::hook_nominal_relation`]: rows `nominal-classes` (O-30: a
 //!   class's instance type relates only from an instance of the class or
 //!   a subclass) and `nominal-method-interfaces` (O-32: an interface with
@@ -147,6 +152,10 @@ const METHOD_PARAMETER_VARIANCE: &str = "method-parameter-variance";
 const CALLBACK_RETURN_VARIANCE: &str = "callback-return-variance";
 /// Row `rest-and-overrides` (O-35).
 const REST_AND_OVERRIDES: &str = "rest-and-overrides";
+/// Row `guard-false-branch` (O-138).
+const GUARD_FALSE_BRANCH: &str = "guard-false-branch";
+/// Row `assertion-predicates` (O-139).
+const ASSERTION_PREDICATES: &str = "assertion-predicates";
 /// Row `nominal-classes` (O-30).
 const NOMINAL_CLASSES: &str = "nominal-classes";
 /// Row `nominal-method-interfaces` (O-32).
@@ -255,6 +264,13 @@ const WROTE_EMPTY_ARRAY: OrientationMark = OrientationMark {
     hash: 0xbe54_66cf_34e9_0c6c,
 };
 
+/// A pair related with no predicate compared (`StrictCheck::trusts_guards`):
+/// a run of no cast, so both of a cast's bits mark no pair of one.
+const TRUSTED_GUARDS: OrientationMark = OrientationMark {
+    state: VALUE_AT_SOURCE.state | VALUE_AT_TARGET.state,
+    hash: 0x7137_449f_428a_2f98,
+};
+
 /// Which relation a relater runs: the pin's, or the strict check's, whose
 /// hooks may turn a relation false.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -304,6 +320,10 @@ pub(super) enum FiredArgs {
     MissingIn(SymbolId, TypeId, TypeId),
     /// A type's text.
     Type(TypeId),
+    /// A signature's text.
+    Signature(SignatureId),
+    /// The texts of two predicates.
+    Predicates(TypePredicateId, TypePredicateId),
 }
 
 /// Where a relation of a call's applicability is checked, for the strict
@@ -325,6 +345,7 @@ struct SavedSite {
     unhooked: bool,
     pin_signatures: bool,
     in_fresh_instance: bool,
+    trusts_guards: bool,
     held_source: Option<TypeId>,
     sure: Option<super::fresh_values::Sure>,
     known_function: Option<TypeId>,
@@ -515,6 +536,12 @@ pub struct StrictCheck {
     /// O-185 inert, decides for every level (one pin relation, not one per
     /// level); the pairs are held by keys of their own (`oriented_key`).
     pub(super) in_fresh_instance: bool,
+    /// While an operand that a union absorbed is related, whose value is
+    /// held at its context's type alone (`context_places`, D-1012):
+    /// [`Checker::hook_predicates`] is inert, as no one calls the value as
+    /// the union's guard; the pairs are held by keys of their own
+    /// (`oriented_key`).
+    pub(super) trusts_guards: bool,
     /// A type held at the site alone as a fresh literal's is, though the
     /// pin does not mark it fresh (D-933): an object literal's that a
     /// union absorbed, related at its operand, or a fresh literal's
@@ -924,6 +951,7 @@ impl Default for StrictCheck {
             unhooked: false,
             pin_signatures: false,
             in_fresh_instance: false,
+            trusts_guards: false,
             held_source: None,
             sure: None,
             known_function: None,
@@ -1112,6 +1140,12 @@ impl Checker<'_> {
                 args![name, source_text]
             }
             FiredArgs::Type(t) => args![self.type_to_string_exported(*t)],
+            FiredArgs::Signature(signature) => args![self.signature_to_string(*signature)],
+            FiredArgs::Predicates(source, target) => {
+                let source = self.type_predicate_to_string(*source);
+                let target = self.type_predicate_to_string(*target);
+                args![source, target]
+            }
         }
     }
 
@@ -1194,6 +1228,11 @@ impl Checker<'_> {
         };
         let key = if self.strict_check.in_fresh_instance {
             Self::marked_key(key, IN_FRESH_INSTANCE)
+        } else {
+            key
+        };
+        let key = if self.strict_check.trusts_guards {
+            Self::marked_key(key, TRUSTED_GUARDS)
         } else {
             key
         };
@@ -1833,8 +1872,8 @@ impl Checker<'_> {
 
     /// The strict assignability of a value of `source` held at `target`
     /// with no relation of the pin's reported there (an operand a union
-    /// absorbed, D-924), where the pin's relates them: reported at
-    /// `error_node` (TS2322) where a hook turns it false. Its caller runs
+    /// absorbed, D-924), where the pin's relates them: an error at
+    /// `error_node` (TS2322), into `output`, where a hook turns it false. Its caller runs
     /// it under `deciding` (D-931), so a hook decides; the undecided arm
     /// (the site checked again as the file's check ends) stays as a
     /// defence. What it did (whether it held is so at any site:
@@ -1844,6 +1883,7 @@ impl Checker<'_> {
         source: TypeId,
         target: TypeId,
         error_node: Node,
+        output: &mut Vec<Diagnostic>,
     ) -> Outcome {
         let kind = RelationKind::Assignable;
         let values = [error_node];
@@ -1852,7 +1892,7 @@ impl Checker<'_> {
             kind,
             None,
             (error_node, Node::NIL, None),
-            None,
+            Some(output),
             &values,
         );
         if outcome == Outcome::Undecided {
@@ -1869,6 +1909,20 @@ impl Checker<'_> {
             });
         }
         outcome
+    }
+
+    /// Reports `errors`, those [`Checker::strict_check_value`] gave of the
+    /// operand `value`, as its site reports them: each naming its row, with
+    /// `value` the site's (`note_shared_type_parameter_values`).
+    pub(super) fn report_value_errors(&mut self, errors: Vec<Diagnostic>, value: Node) {
+        let saved = std::mem::replace(&mut self.strict_check.site_values, vec![value]);
+        for error in errors {
+            match error.submilli_rule {
+                Some(row) => self.report_strict(vec![error], row, None),
+                None => self.report_diagnostic(error, None),
+            }
+        }
+        self.strict_check.site_values = saved;
     }
 
     /// [`Checker::strict_check_at`] of a relation whose source is the
@@ -3706,7 +3760,7 @@ impl Checker<'_> {
     /// global scope, outside a package's ambient module (`declare module
     /// "name"`, the packages' files are library files too). Each file's
     /// answer is kept; the walk up is bounded by the declaration's depth.
-    pub(crate) fn is_prelude_declaration(&mut self, node: Node) -> bool {
+    pub fn is_prelude_declaration(&mut self, node: Node) -> bool {
         if node.is_nil() {
             return false;
         }
@@ -3922,6 +3976,203 @@ impl Checker<'_> {
             report_errors,
         );
         Some((message, args))
+    }
+
+    /// Rows `guard-false-branch` (O-138) and `assertion-predicates` (O-139,
+    /// PRF-006): in the strict assignability (`hooks`), why the signature
+    /// `source` does not satisfy the predicate of the signature `target`,
+    /// where the pin's comparison lets it (`compare_types` is the
+    /// relation's own):
+    ///
+    /// - a type guard's (`x is T`, `this is T`) type relates both ways: a
+    ///   call that returns `false` takes the target's type out of the
+    ///   value's, and a guard of a narrower type returns `false` for other
+    ///   values of it. A source of no guard, or of a type the target's
+    ///   does not hold, the pin rejects itself;
+    /// - an assertion's (`asserts x is T`, `asserts x`) is satisfied by an
+    ///   assertion of the same parameter (or `this`) alone, of a type the
+    ///   target's holds (a narrower one asserts more; `asserts x` is
+    ///   satisfied by a type that holds no falsy value too). The pin
+    ///   compares none of it: such a target returns `void`, which any
+    ///   result satisfies.
+    ///
+    /// Two signatures of the prelude (`Array` at `ReadonlyArray`, whose
+    /// `every` guards `this`) keep the pin's answer: a declaration of the
+    /// prelude is trusted (D-296). So does an overload's compatibility with
+    /// its implementation, whose body the rule after the check holds to the
+    /// overload's predicate. A cast's proof asks the hook too: nothing
+    /// tests a function's predicate at run time.
+    ///
+    /// It asks what the pin asks next, in its order: the return types first,
+    /// none that is being resolved, as a predicate inferred from a body in
+    /// flight would be an error of the body (TS7023). An assertion is never
+    /// inferred, so no function's body is asked for one. The message's
+    /// arguments are written where it is reported alone.
+    pub(crate) fn hook_predicates(
+        &mut self,
+        hooks: SignatureHooks,
+        source: SignatureId,
+        target: SignatureId,
+        report_errors: bool,
+        compare_types: &TypeComparer,
+    ) -> Option<(&'static Message, Vec<String>)> {
+        if hooks == SignatureHooks::Pin
+            || self.strict_check.trusts_guards
+            || self.strict_check.overload_pair == Some((source, target))
+        {
+            return None;
+        }
+        let returned = self.get_non_circular_return_type_of_signature(target);
+        if returned == self.any_type {
+            return None;
+        }
+        if returned != self.void_type {
+            self.get_non_circular_return_type_of_signature(source);
+        }
+        let at = self.get_type_predicate_of_signature(target);
+        if at.is_nil() {
+            return None;
+        }
+        let (source_declaration, target_declaration) =
+            (self.sig(source).declaration, self.sig(target).declaration);
+        if self.is_prelude_declaration(target_declaration)
+            && (source_declaration.is_nil() || self.is_prelude_declaration(source_declaration))
+        {
+            return None;
+        }
+        let (at_kind, at_index, at_type) = {
+            let at = self.pred(at);
+            (at.kind, at.parameter_index, at.t)
+        };
+        let asserts = matches!(
+            at_kind,
+            TypePredicateKind::ASSERTS_IDENTIFIER | TypePredicateKind::ASSERTS_THIS
+        );
+        let own = if asserts && !self.writes_predicate(source) {
+            TypePredicateId::NIL
+        } else {
+            self.get_type_predicate_of_signature(source)
+        };
+        if own.is_nil() {
+            if !asserts {
+                // (The pin's own failure.)
+                return None;
+            }
+            let args = FiredArgs::Signature(source);
+            return Some(self.fire_predicate(
+                ASSERTION_PREDICATES,
+                diag::Signature_0_must_be_a_type_predicate,
+                args,
+                report_errors,
+            ));
+        }
+        let (own_kind, own_index, own_type) = {
+            let own = self.pred(own);
+            (own.kind, own.parameter_index, own.t)
+        };
+        let same_subject = own_kind == at_kind && own_index == at_index;
+        let (row, holds) = if asserts {
+            let holds = same_subject
+                && match (own_type.is_some(), at_type.is_some()) {
+                    (true, true) => self.relate_predicate_types(compare_types, own_type, at_type),
+                    (true, false) => !self.has_type_facts(own_type, TypeFacts::FALSY),
+                    (false, true) => false,
+                    (false, false) => true,
+                };
+            (ASSERTION_PREDICATES, holds)
+        } else {
+            // (Another subject, and a type the target's does not hold, the
+            // pin rejects.)
+            let holds =
+                !same_subject || self.relate_predicate_types(compare_types, at_type, own_type);
+            (GUARD_FALSE_BRANCH, holds)
+        };
+        if holds {
+            return None;
+        }
+        Some(self.fire_predicate(
+            row,
+            diag::Type_predicate_0_is_not_assignable_to_1,
+            FiredArgs::Predicates(own, at),
+            report_errors,
+        ))
+    }
+
+    /// Whether [`Checker::hook_predicates`] is what an error of the strict
+    /// check names as its row.
+    pub(super) fn is_of_predicates(diagnostic: &Diagnostic) -> bool {
+        matches!(
+            diagnostic.submilli_rule,
+            Some(GUARD_FALSE_BRANCH | ASSERTION_PREDICATES)
+        )
+    }
+
+    /// Fires `row` for [`Checker::hook_predicates`]: its message, with the
+    /// arguments written where it is reported.
+    fn fire_predicate(
+        &mut self,
+        row: &'static str,
+        message: &'static Message,
+        args: FiredArgs,
+        report_errors: bool,
+    ) -> (&'static Message, Vec<String>) {
+        let texts = if report_errors {
+            self.fired_texts(&args)
+        } else {
+            Vec::new()
+        };
+        self.fire(row, message, args, report_errors);
+        (message, texts)
+    }
+
+    /// Whether the declaration of `signature`, or of one it is composed of,
+    /// writes a predicate as its result.
+    fn writes_predicate(&self, signature: SignatureId) -> bool {
+        let mut pending = vec![signature];
+        while let Some(signature) = pending.pop() {
+            let data = self.sig(signature);
+            if data.target.is_some() {
+                pending.push(data.target);
+            } else if let Some(composite) = &data.composite {
+                pending.extend(composite.signatures.iter().copied());
+            } else if data.declaration.is_some() {
+                let written = data.declaration.type_(self.ast);
+                if written.is_some() && is_type_predicate_node(self.ast, written) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether the type `source` of a predicate relates to `target`, by the
+    /// relation's own comparison, unreported. Where it does not, the row of
+    /// [`Checker::hook_predicates`] is the cause, not a hook that fired
+    /// within the comparison, which the pin does not make (but the depth's,
+    /// whose failure holds only as deep as it was met, as in
+    /// [`Checker::relate_back`]).
+    fn relate_predicate_types(
+        &mut self,
+        compare_types: &TypeComparer,
+        source: TypeId,
+        target: TypeId,
+    ) -> bool {
+        if source == target {
+            return true;
+        }
+        let before = self.strict_check.run.take_scoped();
+        let related = compare_types(self, source, target, false) != Ternary::FALSE;
+        let run = &mut self.strict_check.run;
+        if run
+            .fired
+            .as_ref()
+            .is_none_or(|fired| fired.row != RELATION_DEPTH)
+        {
+            run.fired = None;
+            run.reported_row = None;
+        }
+        run.merge_scoped(before, related);
+        related
     }
 
     /// The variances by which the strict assignability, the relater `r`,
@@ -4154,6 +4405,7 @@ impl Checker<'_> {
             unhooked: std::mem::take(&mut check.unhooked),
             pin_signatures: std::mem::take(&mut check.pin_signatures),
             in_fresh_instance: std::mem::take(&mut check.in_fresh_instance),
+            trusts_guards: std::mem::take(&mut check.trusts_guards),
             held_source: check.held_source.take(),
             sure: check.sure.take(),
             known_function: check.known_function.take(),
@@ -4171,6 +4423,7 @@ impl Checker<'_> {
         check.unhooked = saved.unhooked;
         check.pin_signatures = saved.pin_signatures;
         check.in_fresh_instance = saved.in_fresh_instance;
+        check.trusts_guards = saved.trusts_guards;
         check.held_source = saved.held_source;
         check.sure = saved.sure;
         check.known_function = saved.known_function;

@@ -452,6 +452,7 @@ fn a_static_method_a_write_names_is_held_in_a_static_field() {
 
 #[test]
 fn a_narrowed_this_is_a_value_twice_narrowed_and_narrowed_to_no_subclass() {
+    let _trusted = common::trusting_guards();
     // As an argument and a pattern's value: the narrowing of `this`.
     let typed_ast = lowered(
         "class A {\n  v: number = 1;\n  m(): number {\n    if (this instanceof B) {\n      const { v, w } = this;\n      let x = 0;\n      ({ w: x } = this);\n      return v + w + x + take(this);\n    }\n    return 0;\n  }\n}\nclass B extends A {\n  w: number = 2;\n}\nfunction take(b: B): number {\n  return b.w;\n}\nfunction main(): number { return new B().m(); }\n",

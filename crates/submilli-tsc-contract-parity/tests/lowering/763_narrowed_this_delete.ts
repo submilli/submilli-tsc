@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: no test is of an optional member
 // A `delete` of a member of a `this` narrowed to no subclass that its
 // class does not declare (INT-086, I-430): JavaScript removes the own
 // property of whatever object `this` is, by the value's class: a subclass

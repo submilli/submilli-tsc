@@ -1,9 +1,8 @@
-// Reads where a type guard the script writes returned false, each guard
-// the predicate TypeScript infers from its body (a function's, a nested
+// result: 5,3,2,1,5,4,2
+// Reads where a type guard the script writes returned false, each guard the
+// one test of its type (row `guard-false-branch`: a function's, a nested
 // function's, an arrow function's, a function expression's, and an
-// interface's method held by an arrow function): false only for a value
-// outside its type; the other side of `guard-false-branch`'s test that
-// the predicate is the one TypeScript infers from the body.
+// interface's method held by an arrow function).
 interface Checks {
   isText(x: string | number): x is string;
 }

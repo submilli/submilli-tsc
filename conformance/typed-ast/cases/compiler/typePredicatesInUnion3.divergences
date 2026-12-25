@@ -1,4 +1,7 @@
 types: 21 of 61 tsc entries compared, 0 differ
 
 errors:
+line 12: ours: one of these guards is called, but the call is taken as `x is string | number`: where the guard of `x is string` returns `false`, the value may still be of another guard's type (tsc accepts)
+line 18: ours: one of these guards is called, but the call is taken as `x is string | number`: where the guard of `x is string` returns `false`, the value may still be of another guard's type (tsc accepts)
+line 42: ours: the guard says `this is HasAttribute<Type1>`, but its body does not narrow `this` to `HasAttribute<Type1>`: at `true`, `true` is returned here with `this` of type `this` (tsc accepts)
 line 56: ours: `declare` is not allowed in a script (tsc accepts)

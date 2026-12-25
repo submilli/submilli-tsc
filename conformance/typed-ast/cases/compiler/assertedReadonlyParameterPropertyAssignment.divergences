@@ -1,0 +1,4 @@
+types: 0 of 9 tsc entries compared, 0 differ
+
+errors:
+line 4: ours: `this.value as unknown` writes `this.value` through a cast: the value is checked against the cast's type, not against what `this.value` holds (tsc accepts)

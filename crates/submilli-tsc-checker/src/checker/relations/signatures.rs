@@ -376,6 +376,23 @@ impl<'a> Checker<'a> {
             }
         }
         if !check_mode.intersects(SignatureCheckMode::IGNORE_RETURN_TYPES) {
+            // SUBMILLI INTERVENTION (O-138): in the strict check's
+            // assignability, a type guard is taken only at a guard of its
+            // own type (row `guard-false-branch`, `hook_predicates`); Go:
+            // checker/relater.go:compareSignaturesRelated.
+            // SUBMILLI INTERVENTION (O-139): the same call: an assertion's
+            // function type is taken only from an assertion that establishes
+            // it (row `assertion-predicates`), before the pin's answer for a
+            // target that returns `void`; Go:
+            // checker/relater.go:compareSignaturesRelated.
+            if let Some((message, args)) =
+                self.hook_predicates(hooks, source, target, report_errors, &compare_types)
+            {
+                if report_errors && let Some(reporter) = error_reporter.as_deref_mut() {
+                    reporter(self, message, args);
+                }
+                return Ternary::FALSE;
+            }
             // If a signature resolution is already in-flight, skip issuing a circularity error
             // here and just use the `any` type directly
             let target_return_type = self.get_non_circular_return_type_of_signature(target);

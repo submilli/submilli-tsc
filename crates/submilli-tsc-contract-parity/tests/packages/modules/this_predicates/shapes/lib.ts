@@ -6,11 +6,11 @@ export class Shape {
   }
 
   isRound(): this is Round {
-    return this.kind === "round";
+    return this instanceof Round;
   }
 
   assertRound(): asserts this is Round {
-    if (this.kind !== "round") {
+    if (!(this instanceof Round)) {
       throw new Error("not round");
     }
   }

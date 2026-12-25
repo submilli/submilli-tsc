@@ -33,9 +33,6 @@ function sumIf<T>(xs: T extends 1 ? number[] : number[]): number {
   for (const x of xs) s += x;
   return s;
 }
-function isBranded(x: string): x is string & { __brand: 1 } {
-  return x.length > 0;
-}
 function main(): number {
   const tagged: number[] & { tag?: "x" } = [1, 2];
   let out = "";
@@ -52,11 +49,9 @@ function main(): number {
   check(sumTagged([5, 6]) === 11, 4);
   check(sumAt({ a: [7, 8] }, "a") === 15, 5);
   check(sumIf<1>([9]) === 9, 6);
-  const s: string = "ab";
+  const s = "ab" as string & { __brand: 1 };
   out = "";
-  if (isBranded(s)) {
-    for (const c of s) out += c + ".";
-  }
+  for (const c of s) out += c + ".";
   check(out === "a.b.", 7);
   let bytes = new Uint8Array(0);
   for (bytes of [new Uint8Array([1, 2])]) {}

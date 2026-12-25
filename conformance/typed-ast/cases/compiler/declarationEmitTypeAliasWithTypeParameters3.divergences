@@ -1,0 +1,4 @@
+types: 1 of 5 tsc entries compared, 0 differ
+
+errors:
+line 5: ours: a cast to `Foo<number>` cannot be checked at run time (tsc accepts)

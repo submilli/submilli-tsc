@@ -645,6 +645,7 @@ fn narrowed_as_fixed(program: &str) {
 
 #[test]
 fn a_read_a_predicate_of_an_errors_type_narrows_is_the_errors() {
+    let _trusted = common::trusting_guards();
     // Every place the checker's flow narrows a reference by a call: `if`,
     // `?:`, `&&`, `||`, `!`, `else`, a loop's condition, an early return,
     // an assertion, a `switch (true)` clause, a `const` alias of the call, a
@@ -703,6 +704,7 @@ fn a_read_a_predicate_of_an_errors_type_narrows_is_the_errors() {
 
 #[test]
 fn a_read_a_predicate_narrows_on_some_ways_only_is_its_declarations() {
+    let _trusted = common::trusting_guards();
     // A predicate's call as a statement, an assertion in a condition, the
     // `else` of a test, a join with a way the test does not narrow (after
     // the `if`, a `break`, an `||` of another test), a closure whose
@@ -747,6 +749,7 @@ fn a_read_a_predicate_narrows_on_some_ways_only_is_its_declarations() {
 
 #[test]
 fn a_read_past_its_narrowing_is_its_declarations() {
+    let _trusted = common::trusting_guards();
     // After an assignment of the reference (or of what it is a member of),
     // after the narrowed block, in the `else` of the test: the read is of
     // the declared type, refused (or not) for itself.
@@ -764,6 +767,7 @@ fn a_read_past_its_narrowing_is_its_declarations() {
 
 #[test]
 fn a_member_read_in_a_closure_is_not_narrowed_by_the_outer_test() {
+    let _trusted = common::trusting_guards();
     // The checker narrows no member reference past a function's start: the
     // read is of the declared type.
     narrowed_as_fixed(
@@ -773,6 +777,7 @@ fn a_member_read_in_a_closure_is_not_narrowed_by_the_outer_test() {
 
 #[test]
 fn a_const_alias_is_read_only_so_deep() {
+    let _trusted = common::trusting_guards();
     // Five levels, as the checker's `inlineLevel`.
     let mut program = String::from("const c0 = isK(u);");
     for level in 1..8 {

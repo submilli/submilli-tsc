@@ -1,1 +1,4 @@
 types: 6 of 17 tsc entries compared, 0 differ
+
+errors:
+line 16: ours: the guard says `obj is Partial<User>`, but its body does not narrow `obj` to `Partial<User>`: at `true`, `true` is returned here with `obj` of type `Obj` (tsc accepts)

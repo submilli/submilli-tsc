@@ -61,14 +61,15 @@ fn seen(source: &str, diagnostics: &[Diagnostic]) -> Vec<Seen> {
         .collect()
 }
 
-/// The `submilli` diagnostics of `source` but the lowering's planned
-/// refusals, where the pin reports nothing.
+/// The `submilli` diagnostics of `source` but the lowering's, and row
+/// `cast-write-target`'s beside these rows' (a write through a cast is
+/// both; `cast_rules.rs` tests it), where the pin reports nothing.
 fn sites(source: &str) -> Vec<Seen> {
     let (ours, _, pin) = timed(source);
     assert_eq!(seen(source, &pin), [], "pin: {source}");
     seen(source, &ours)
         .into_iter()
-        .filter(|(_, _, rule)| *rule != Some("not-lowered"))
+        .filter(|(_, _, rule)| !common::is_lowerings(*rule) && *rule != Some("cast-write-target"))
         .collect()
 }
 

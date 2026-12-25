@@ -1,1 +1,4 @@
 types: 15 of 27 tsc entries compared, 0 differ
+
+errors:
+line 11: ours: the guard says `arg is TypeExt`, but its body does not narrow `arg` to `TypeExt`: at `arg.type === 1`, `true` is returned here with `arg` of type `Type`, whose `arg.arr` no test shows to be `Type[]` (tsc accepts)

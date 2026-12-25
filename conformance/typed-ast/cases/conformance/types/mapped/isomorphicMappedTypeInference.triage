@@ -1,0 +1,5 @@
+line 19, 27, 34 type: owner INT-127 I-611 the key of a `for…in` over a generic object is `string`, tsc's `Extract<keyof T, string>`
+line 102-103 type: artifact tsc writes the type of a member it infers by reversing a mapped type as `any` (`typeToString`'s placeholder); the tree has the inferred type
+line 88 extra: row writable-member-invariance a writable property held at a wider type, which a write through it would put in the source (O-21, PRF-020)
+line 102 extra: row index-variance a mutable index signature held at a wider one, which a write through it would put in the source (O-47, PRF-020)
+line 137, 139, 144 extra: row rest-and-overrides a function of no rest parameter held at a type of one (O-35, PRF-018)

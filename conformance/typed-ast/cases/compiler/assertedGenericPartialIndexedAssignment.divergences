@@ -1,0 +1,4 @@
+types: 2 of 10 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: `values[key] as unknown` writes `values[key]` through a cast: the value is checked against the cast's type, not against what `values[key]` holds (tsc accepts)

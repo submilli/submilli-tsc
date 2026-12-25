@@ -90,7 +90,7 @@ fn checks(source: &str) {
     assert_eq!(seen(source, &pin), [], "pin: {source}");
     let ours: Vec<Seen> = seen(source, &ours)
         .into_iter()
-        .filter(|(_, _, rule)| *rule != Some("not-lowered"))
+        .filter(|(_, _, rule)| !common::is_lowerings(*rule))
         .collect();
     assert_eq!(ours, [], "{source}");
 }
@@ -766,7 +766,7 @@ fn an_update_of_a_numeric_enum_is_rejected() {
     let source = "enum F {\n  A = \"abc\".length,\n}\nexport function main(): F {\n  let f: F = F.A;\n  f++;\n  return f;\n}\n";
     let found: Vec<Seen> = sites(source)
         .into_iter()
-        .filter(|(_, _, rule)| *rule != Some("not-lowered"))
+        .filter(|(_, _, rule)| !common::is_lowerings(*rule))
         .collect();
     assert_eq!(found, [error("STC0069", "f++", "update-write-soundness")]);
 }
@@ -983,7 +983,7 @@ fn a_this_argument_and_a_rests_arguments_are_reported_where_the_pin_reports_them
     // (A `this` parameter is a planned refusal of the lowering's.)
     let found: Vec<Seen> = sites(&source)
         .into_iter()
-        .filter(|(_, _, rule)| *rule != Some("not-lowered"))
+        .filter(|(_, _, rule)| !common::is_lowerings(*rule))
         .collect();
     assert_eq!(found, [error("TS2684", "o", NOMINAL_ENUMS)]);
     let source = format!(
@@ -1089,7 +1089,9 @@ fn checked_sites(source: &str) -> Vec<Seen> {
     sites(source)
         .into_iter()
         .filter(|(_, _, rule)| {
-            !rule.is_some_and(|rule| rule == "not-lowered" || rule.starts_with("feature:"))
+            !rule.is_some_and(|rule| {
+                common::is_lowerings(Some(rule)) || rule.starts_with("feature:")
+            })
         })
         .collect()
 }
@@ -1262,7 +1264,9 @@ fn many_class_bases_over_shared_unions_cost_what_the_pins_cost() {
     let ours: Vec<Seen> = seen(&source, &ours)
         .into_iter()
         .filter(|(_, _, rule)| {
-            !rule.is_some_and(|rule| rule == "not-lowered" || rule.starts_with("feature:"))
+            !rule.is_some_and(|rule| {
+                common::is_lowerings(Some(rule)) || rule.starts_with("feature:")
+            })
         })
         .collect();
     assert_eq!(ours, []);
@@ -1386,7 +1390,9 @@ fn a_deciding_check_whose_alternatives_fail_costs_what_the_pins_costs() {
         seen(source, &ours)
             .into_iter()
             .filter(|(_, _, rule)| {
-                !rule.is_some_and(|rule| rule == "not-lowered" || rule.starts_with("feature:"))
+                !rule.is_some_and(|rule| {
+                    common::is_lowerings(Some(rule)) || rule.starts_with("feature:")
+                })
             })
             .collect::<Vec<Seen>>()
     };
@@ -1601,7 +1607,9 @@ fn a_deferred_class_base_whose_static_side_the_pin_rejects_reports_the_pins_erro
     let ours: Vec<Seen> = seen(&source, &ours)
         .into_iter()
         .filter(|(_, _, rule)| {
-            !rule.is_some_and(|rule| rule.starts_with("feature:") || rule == "not-lowered")
+            !rule.is_some_and(|rule| {
+                rule.starts_with("feature:") || common::is_lowerings(Some(rule))
+            })
         })
         .collect();
     assert_eq!(ours, pin, "{source}");
@@ -1613,7 +1621,9 @@ fn a_deferred_class_base_whose_static_side_the_pin_rejects_reports_the_pins_erro
     let ours: Vec<Seen> = seen(&source, &ours)
         .into_iter()
         .filter(|(_, _, rule)| {
-            !rule.is_some_and(|rule| rule.starts_with("feature:") || rule == "not-lowered")
+            !rule.is_some_and(|rule| {
+                rule.starts_with("feature:") || common::is_lowerings(Some(rule))
+            })
         })
         .collect();
     assert_eq!(ours, expected, "{source}");

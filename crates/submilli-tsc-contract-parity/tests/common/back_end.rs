@@ -219,7 +219,13 @@ impl ParsedScript for Watched {
 
     fn check(self: Box<Self>, request: &ScriptRequest<'_>) -> Result<CheckedScript, CompileError> {
         let file = self.parsed.file();
-        let checked = self.parsed.check(request);
+        let trusted = trusts_its_guards(self.parsed.source());
+        let mut checked = self.parsed.check(request);
+        if trusted && let Ok(checked) = &mut checked {
+            checked
+                .diagnostics
+                .retain(|diagnostic| !is_unkept_predicate(&diagnostic.message));
+        }
         let refusal = match &checked {
             Ok(checked) if checked.diagnostics.is_empty() => None,
             Ok(checked) => Some(messages(&checked.diagnostics)),
@@ -228,6 +234,30 @@ impl ParsedScript for Watched {
         *self.refused.lock().expect("the note") = refusal;
         checked
     }
+}
+
+/// Whether the script `source` states in its leading comment lines (`//
+/// trusts its guards: <why>`) that the type guards and assertions it writes
+/// stand for ones a package declares: such a declaration is trusted (D-296),
+/// and the reads it narrows are typed and lowered as a script's own guard's
+/// are, which the rules of rows `user-predicates`, `guard-false-branch` and
+/// `assertion-predicates` hold to its body (PRF-006). Such a script runs what
+/// the lowering makes of a value that is not of the type a guard says, or
+/// that no test of the body proves; the rules' own errors, which publish no
+/// module, are left out of its compile ([`is_unkept_predicate`]).
+pub fn trusts_its_guards(source: &str) -> bool {
+    source
+        .lines()
+        .take_while(|line| line.starts_with("//"))
+        .any(|line| line.starts_with("// trusts its guards: "))
+}
+
+/// Whether `message` is of an error of the rows that hold a function to the
+/// predicate it writes (`predicate_rules`).
+fn is_unkept_predicate(message: &str) -> bool {
+    ["the guard says `", "the function says `", "the predicate `"]
+        .iter()
+        .any(|start| message.starts_with(start))
 }
 
 fn messages(diagnostics: &[Diagnostic]) -> String {

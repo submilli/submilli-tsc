@@ -45,6 +45,7 @@ fn not_lowered(construct: &str) -> String {
 
 fn is_refusal(message: &str) -> bool {
     message.starts_with("this compiler cannot lower")
+        || message.ends_with("cannot be checked at run time")
 }
 
 /// The refusals of `found`.
@@ -674,6 +675,7 @@ fn a_used_value_of_an_evolving_logical_assignment_is_refused_as_any() {
 
 #[test]
 fn a_type_of_no_any_an_error_in_a_type_node_made_is_its_through_a_read() {
+    let _trusted = common::trusting_guards();
     // TS1225 in `k`'s predicate makes `k`'s type, of no `any`: its reads'
     // refusals are the error's.
     for use_ in ["const a = [k];", "const o = { k };"] {

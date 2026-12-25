@@ -15,15 +15,16 @@
 //! the operand's own type is the operand. A cast of a generic function
 //! value is its conversion (`generic_values`, INT-048).
 //!
-//! A checked cast to a target the back end cannot test is refused with
-//! its row's help ([`Lowerer::untested_part`]), until PRF-006 builds the
-//! rows' errors: a utility's application, a string mapping, `keyof T`,
+//! A checked cast to a target the back end cannot test is its row's error
+//! (STC0085 of `cast-erased`, STC0086 of `cast-targets`;
+//! [`Lowerer::untested_part`]): a utility's application, a string mapping, `keyof T`,
 //! `T[K]`, a mapped or a conditional type, which the back end's test
 //! passes whatever the value (row `cast-erased`); a function type, a
 //! method or a signature of an interface of an object's shape, which it
 //! tests by arity or name only (row `cast-targets`); and an interface's
 //! instance at type parameters that a primitive, a collection or a host
-//! value may satisfy, whose test is one for every instantiation (I-116).
+//! value may satisfy, whose test is one for every instantiation (row
+//! `cast-erased`, I-116).
 //! A class is tested by its `instanceof`, which no value of its shape that
 //! no `new` of it made passes (D-662, INT-120), and at type arguments by
 //! its fields that name a type parameter, as the back end's validator of
@@ -42,7 +43,8 @@
 //!
 //! A non-null assertion or a `satisfies` as the target of a write (`o.p!
 //! = 3`, `(a satisfies number) += 1`) writes the reference (`assignments`,
-//! I-195); a cast as one is refused ([`Lowerer::refuse_cast_target`]).
+//! I-195); a cast as one is row `cast-write-target`'s error (`cast_rules`),
+//! which covers the lowering's refusal ([`Lowerer::refuse_cast_target`]).
 
 use std::collections::BTreeSet;
 
@@ -51,6 +53,7 @@ use submilli_front_end::{Dispatch, ExprId, MangledName, Type, TypeKind};
 
 use super::expressions::skip_parentheses;
 use super::script::{Lowerer, Step, Stop};
+use crate::diagnostic::Stc;
 use crate::prelude::{Node, SignatureId, SignatureKind, SymbolFlags, SyntaxKind, TypeId};
 
 impl Lowerer<'_, '_> {
@@ -526,27 +529,33 @@ impl Lowerer<'_, '_> {
             .or_else(|| instance.map(Untested::Instance))
     }
 
-    /// The STC0025 error of the checked cast `node` to `target`, whose
-    /// part `untested` the back end cannot test (O-40): with the help of
-    /// its row and a note of the repairs.
+    /// The error of the checked cast `node` to `target`, whose part
+    /// `untested` the back end cannot test (O-40): STC0085 or STC0086 by its
+    /// row ([`Untested::code`]), with the row's help and a note of the
+    /// repairs. The lowering reports it, not a rule before it (D-1013): the
+    /// part is one of the lowered type, of a cast the lowering checks.
     fn refuse_untested_cast(
         &mut self,
         node: Node,
         target: crate::prelude::TypeId,
         untested: Untested,
     ) -> Stop {
-        let construct = format!("a cast to `{}`", self.type_text(target));
+        let message = format!(
+            "a cast to `{}` cannot be checked at run time",
+            self.type_text(target)
+        );
         let note_at = match self.span(node) {
             Ok(span) => span,
             Err(stop) => return stop,
         };
         let (help, note) = untested_texts(&untested);
-        self.refuse_rejected(node, &construct, help, (note_at, note))
+        self.reject(node, untested.code(), message, help, (note_at, note))
     }
 
     /// The STC0025 error of a write whose target is the cast `cast`
-    /// (`(a as number) = 4`, I-195), a planned refusal
-    /// of row `cast-write-target` (`Proposed`): TypeScript's flow walk does
+    /// (`(a as number) = 4`, I-195), a guard of
+    /// row `cast-write-target`, whose error (STC0087, `cast_rules`) is at
+    /// the same cast and covers it: TypeScript's flow walk does
     /// not see the write (`getAssignmentTarget` and
     /// `isNarrowableReference` stop at a cast), so a later read keeps the
     /// narrowing of the reference from before it, and a cast to a wider
@@ -561,8 +570,8 @@ impl Lowerer<'_, '_> {
     }
 
     /// The STC0025 error of an update (`++`, `--`) whose target `target`
-    /// is a reference through a `satisfies`, a planned refusal of row
-    /// `cast-write-target` (`Proposed`): TypeScript neither checks the
+    /// is a reference through a `satisfies`, a guard of row
+    /// `cast-write-target`, whose error (STC0087) covers it: TypeScript neither checks the
     /// updated value against the operand's flow type, as it checks an
     /// assignment's, nor narrows the reference by it
     /// (`isNarrowableReference` stops at a `satisfies`), so after `(x
@@ -1164,7 +1173,7 @@ pub(super) fn untested_texts(untested: &Untested) -> (String, String) {
         Untested::Instance(reference) => (
             "Submilli tests a cast at run time (the operator's O-40), and the run-time \
              test of an interface's instance at type parameters is one for every \
-             instantiation (I-116)"
+             instantiation (row `cast-erased`)"
                 .to_string(),
             format!(
                 "the test of `{reference}` admits no primitive, collection or host value \
@@ -1193,8 +1202,19 @@ pub(super) enum Untested {
     /// since SUB-2582, INT-123.)
     Callable(Type),
     /// An interface's instance at type parameters that a primitive, a
-    /// collection or a host value may satisfy (I-116).
+    /// collection or a host value may satisfy (I-116; row `cast-erased`:
+    /// its test depends on type parameters erased at run time).
     Instance(Type),
+}
+
+impl Untested {
+    /// The code of the row that rejects a cast for such a part.
+    pub(super) fn code(&self) -> Stc {
+        match self {
+            Untested::Erased(_) | Untested::Instance(_) => Stc::ErasedCast,
+            Untested::Class(_) | Untested::Callable(_) => Stc::UntestedCast,
+        }
+    }
 }
 
 /// What a member a call through a cast calls is ([`Lowerer::member_kind`]).

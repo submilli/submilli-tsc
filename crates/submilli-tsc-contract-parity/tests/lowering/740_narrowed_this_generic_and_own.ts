@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: `"greet" in this` tests no method's type
 // A member of a `this` narrowed to no subclass of its class that the class
 // does not declare (INT-075, D-499): a generic subclass's member, read at
 // its instance of `unknown` arguments (I-374); the rest of the values (an

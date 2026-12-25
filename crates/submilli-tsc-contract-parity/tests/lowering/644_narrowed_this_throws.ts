@@ -1,4 +1,5 @@
 // throws: TypeError
+// trusts its guards: it tells no truth, as JavaScript shows
 // A guard that tells no truth (INT-065): `this.greet()` of an instance of
 // a class that has no `greet`, which JavaScript calls as `undefined`.
 interface Greeter {

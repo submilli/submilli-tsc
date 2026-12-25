@@ -1,11 +1,10 @@
 // result: 0
+// trusts its guards: a generic function's type is no test's
 // I-676 (INT-142, D-787): a generic function type's own type parameter keeps
 // its source name where the script declares that name once (`A` of `Id`,
 // `B` of `Chain`); an instance of the same declaration inside its own
 // (`Chain<Chain<string>>`) is named afresh, so each parameter still names
 // its own binder; the closures' `T`, declared thrice, are named afresh.
-// (`isIdentity`'s guard is no test its body is, row `guard-false-branch`;
-// the script reads its true branch.)
 type Id = <A>(item: A) => A;
 type Chain<U> = <B>(item: B, prior: U) => B;
 function isIdentity(value: unknown): value is Id { return typeof value === "function"; }

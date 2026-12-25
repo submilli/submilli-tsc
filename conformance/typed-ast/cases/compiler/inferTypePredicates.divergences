@@ -13,6 +13,8 @@ line 276: foobarPred
   ours: (arg0: { bar: string; type: "bar" } | { foo: number; type: "foo" }) => boolean
 
 errors:
+line 39: ours: the guard says `o is string`, so a caller takes `string` out of the type of `o` where it returns `false`, but its body does not show that it returns `true` for every `string`: at `!!o`, `false` is returned here with `o` possibly of type `string` (tsc accepts)
+line 94: ours: the guard says `x is number`, but its body does not narrow `x` to `number`: at `typeof x === 'string'`, `true` is returned here with `x` of type `string` (tsc accepts)
 line 102: ours: `declare` is not allowed in a script (tsc accepts)
 line 104: ours: Type 'string | number' is not assignable to type 'string'. (tsc accepts)
 line 106: ours: Type 'string | number' is not assignable to type 'number'. (tsc accepts)

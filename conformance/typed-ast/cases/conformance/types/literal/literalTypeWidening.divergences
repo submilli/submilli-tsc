@@ -1,0 +1,24 @@
+types: 141 of 267 tsc entries compared, 4 differ
+
+line 125: langCodeSet
+  tsc:  Record<"en" | "es" | "fr" | "it" | "nl", true | undefined>
+  ours: { en: true | undefined; es: true | undefined; fr: true | undefined; it: true | undefined; nl: true | undefined }
+
+line 125: Set('fr', 'en', 'es', 'it', 'nl')
+  tsc:  Record<"en" | "es" | "fr" | "it" | "nl", true | undefined>
+  ours: { en: true | undefined; es: true | undefined; fr: true | undefined; it: true | undefined; nl: true | undefined }
+
+line 127: langCodeSet
+  tsc:  Record<"en" | "es" | "fr" | "it" | "nl", true | undefined>
+  ours: { en: true | undefined; es: true | undefined; fr: true | undefined; it: true | undefined; nl: true | undefined }
+
+line 135: { a: 'hello', ...rest }
+  tsc:  { a: string; } & Omit<T, "a">
+  ours: { a: string; b: T["b"] }
+
+errors:
+line 62: ours: `declare` is not allowed in a script (tsc accepts)
+line 63: ours: `declare` is not allowed in a script (tsc accepts)
+line 85: ours: the guard says `result is T`, so a caller takes `T` out of the type of `result` where it returns `false`, but its body does not show that it returns `true` for every `T`: at `!isFailure(result)`, `false` is returned here with `result` possibly of type `T & "FAILURE"` (tsc accepts)
+line 114: ours: a cast to `Record<K, true | undefined>` cannot be checked at run time (tsc accepts)
+line 140: ours: `declare` is not allowed in a script (tsc accepts)

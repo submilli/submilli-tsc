@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: no test is of a built-in class alone
 // A `this` narrowed by a type guard to a built-in class of no type
 // parameters (`RegExp`, `TextEncoder`), read as it is and through a
 // `const` of it (INT-123's rust review, round 8); a `this` narrowed to a

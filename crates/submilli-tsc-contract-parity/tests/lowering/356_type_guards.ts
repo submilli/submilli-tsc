@@ -4,14 +4,14 @@
 // called, held as a value and passed to a method that takes a function;
 // and the global scope's `Array.isArray`. The reads a guard narrows are
 // the checker's.
-type Point = { x: number; y: number };
+type Point = { x: unknown; y: unknown };
 function isNum(x: number | string): x is number {
   return typeof x === "number";
 }
 function isOne(x: number) {
   return x === 1;
 }
-function defined<T>(x: T | undefined): x is T {
+function defined<T>(x: T | undefined): x is T & ({} | null) {
   return x !== undefined;
 }
 function isPoint(v: unknown): v is Point {
@@ -22,7 +22,7 @@ function pick(i: number): number | string {
 }
 function size(v: unknown): number {
   if (Array.isArray(v)) { return v.length; }
-  if (isPoint(v)) { return v.x + v.y; }
+  if (isPoint(v)) { return v.x === 1 && v.y === 2 ? 3 : 0; }
   return -1;
 }
 function main(): number {

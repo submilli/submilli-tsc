@@ -86,4 +86,5 @@ packages/modules/synthesized_alias_export	SUB-2640	codegen	uses private type `Pa
 986_required_object_member_of_a_structural_value.ts	SUB-2526	result	1	1\n
 1003_held_chain_receivers_name_their_receiver.ts	SUB-2702	result	4	1: a member\n2: a member's member\n3: a `let` assigned after its declaration\n4: a variable the checker narrowed\n
 1015_falsy_primitive_at_a_structural_object_type.ts	SUB-2762	result	1	1\n2\n3\n4\n5\n6\n7\n8\n9\n
+1077_cast_to_a_nan_enum_member.ts	SUB-2817	result	no,1,no	(nothing)
 packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/fin#finalizer:argument` already defined

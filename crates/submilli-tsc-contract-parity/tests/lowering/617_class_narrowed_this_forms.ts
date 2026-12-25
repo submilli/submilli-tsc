@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: `"label" in this` tests no label's type
 // A narrowed `this` (INT-067, D-428): as a value (an argument, a
 // variable's, a pattern's of a declaration and of an assignment), narrowed
 // twice (`instanceof B` within `instanceof A`'s branch), to a union of

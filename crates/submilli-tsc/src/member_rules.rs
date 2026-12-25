@@ -528,7 +528,8 @@ fn of_one_primitive(checker: &Checker<'_>, ty: TypeId) -> bool {
     })
 }
 
-/// Adds to `targets` what `node` writes: an assignment's target (of `=`,
+/// Adds to `targets` what `node` writes, each target as written (with the
+/// parentheses, casts and assertions around the reference): an assignment's target (of `=`,
 /// each target of its pattern, [`pattern_targets`]), the operand of `++`,
 /// `--` or `delete`, a `for…in` or `for…of` loop's target.
 pub(crate) fn written(ast: &Ast, node: Node, targets: &mut Vec<(Node, Access)>) {
@@ -572,8 +573,8 @@ pub(crate) fn written(ast: &Ast, node: Node, targets: &mut Vec<(Node, Access)>) 
 /// each pattern is walked once.
 fn pattern_targets(ast: &Ast, target: Node, targets: &mut Vec<(Node, Access)>) {
     let mut stack = vec![target];
-    while let Some(node) = stack.pop() {
-        let node = skip_outer_expressions(ast, node, reference_kinds());
+    while let Some(written) = stack.pop() {
+        let node = skip_outer_expressions(ast, written, reference_kinds());
         let mut element = |element: Node, stack: &mut Vec<Node>| {
             let is_default = element.kind(ast) == SyntaxKind::BinaryExpression
                 && element.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken;
@@ -605,7 +606,7 @@ fn pattern_targets(ast: &Ast, target: Node, targets: &mut Vec<(Node, Access)>) {
                     }
                 }
             }
-            _ => targets.push((node, Access::Write)),
+            _ => targets.push((written, Access::Write)),
         }
     }
 }

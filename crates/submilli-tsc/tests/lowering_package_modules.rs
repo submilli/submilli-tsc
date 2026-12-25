@@ -1249,7 +1249,7 @@ fn a_finalizer_of_a_value_the_back_end_cannot_test_is_refused_as_a_cast_is() {
     };
     assert_eq!(
         diagnostic.message,
-        not_lowered("a `finalizer` of a value of type `(n: number) => number`")
+        "a `finalizer`'s value of type `(n: number) => number` cannot be checked at run time"
     );
     assert!(diagnostic.help[0].contains("O-40"), "{:?}", diagnostic.help);
     assert_eq!(checked.typed_ast.finalizer_argument, None);
@@ -2211,5 +2211,34 @@ fn a_tests_relative_import_that_names_no_module_says_why() {
             "`src/` has no modules besides the entry module".to_string()
         ]),
         "{found:?}"
+    );
+}
+
+/// A validator module's helpers are imported: the member proof of row
+/// `user-predicates` (D-1012) follows them, and what they write.
+#[test]
+fn a_guard_that_calls_another_modules_function_is_shown_by_it() {
+    let util = "export interface User { id: string }\nexport function isStr(v: unknown): v is string {\n  return typeof v === \"string\";\n}\nexport function wipe(v: Record<string, unknown>): boolean {\n  v.id = 1;\n  return true;\n}\n";
+    let guard = |names: &str, test: &str| {
+        format!(
+            "import {{ {names}, type User }} from \"./util\";\nexport function isUser(v: unknown): v is User {{\n  if (typeof v !== \"object\" || v === null) return false;\n  const o = v as Record<string, unknown>;\n  return {test};\n}}\n"
+        )
+    };
+    let lib = guard("isStr as isText", "isText(o.id)");
+    let checked = check_package("p", &[("lib", &lib), ("util", util)], &[], None).unwrap();
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    let lib = guard("isStr, wipe", "isStr(o.id) && wipe(o)");
+    let messages: Vec<String> =
+        match check_package("p", &[("lib", &lib), ("util", util)], &[], None) {
+            Ok(checked) => checked.diagnostics,
+            Err(error) => error.into_diagnostics(FileId(0)),
+        }
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect();
+    assert_eq!(messages.len(), 1, "{messages:#?}");
+    assert!(
+        messages[0].ends_with("as `wipe(o)` may write a member it tested"),
+        "{messages:#?}"
     );
 }

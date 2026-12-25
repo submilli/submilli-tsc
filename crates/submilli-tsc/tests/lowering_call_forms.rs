@@ -428,11 +428,7 @@ fn an_unproven_cast_of_a_method_called_is_the_casts_refusal() {
         let source = format!("{declarations}function main(): number {{\n  {body}\n}}\n");
         let found = diagnostics_of(&source);
         assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert_eq!(
-            found[0].0,
-            not_lowered(&format!("a cast to `{target}`")),
-            "{source}"
-        );
+        assert_eq!(found[0].0, common::untested_cast(target), "{source}");
     }
     // A cast assignable only by a method's parameters compared both ways,
     // of a union's member of methods and properties: no proof in
@@ -444,7 +440,7 @@ fn an_unproven_cast_of_a_method_called_is_the_casts_refusal() {
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(
         found[0].0,
-        not_lowered("a cast to `(x: 1 | 2, y: string) => number`")
+        common::untested_cast("(x: 1 | 2, y: string) => number")
     );
     // A proven cast under `!` lowers (the guard's other edge).
     let source = "class C {\n  v = 1;\n  m?(): number {\n    return this.v;\n  }\n}\nfunction main(): number {\n  const c = new C();\n  return (c.m as (() => number) | undefined)!();\n}\n";

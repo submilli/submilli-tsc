@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: a `Sized` is whatever has a `length`
 // Narrowing a value to an interface whose runtime test names carriers
 // (INT-023): a type guard of `unknown`, a `typeof` test of a union with
 // an interface, and an assignment that narrows a declared union, each

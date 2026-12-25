@@ -6,7 +6,7 @@
 //! test is refused (row `cast-erased`), as is a target whose interface test
 //! does not know its type arguments (I-116); a write through a non-null
 //! assertion writes what it asserts and reads through it (I-195), one
-//! through a cast is refused (row `cast-write-target`, `Proposed`). The
+//! through a cast is an error (row `cast-write-target`). The
 //! parity crate runs such programs through upstream's back end
 //! (`submilli-tsc-contract-parity/tests/lowering/541_*.ts` to `551_*.ts`);
 //! these tests hold the tree's form.
@@ -297,7 +297,7 @@ fn a_cast_only_another_rows_hook_rejects_has_no_check() {
             .iter()
             .map(|d| d.message.as_str())
             .collect::<Vec<_>>(),
-        [not_lowered("a cast to `Keeper`").as_str()],
+        [common::untested_cast("Keeper").as_str()],
         "{source}"
     );
     // A method of the same parameters is a proof: the cast is of no check.
@@ -377,10 +377,7 @@ fn a_cast_the_run_time_cannot_test_is_refused_with_the_rows_help() {
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         assert_eq!(
             at_texts(&source, &diagnostics),
-            [(
-                cast.to_string(),
-                not_lowered(&format!("a cast to `{target}`"))
-            )],
+            [(cast.to_string(), common::untested_cast(target))],
             "{cast}"
         );
         let diagnostic = &diagnostics[0];
@@ -459,13 +456,13 @@ fn a_cast_to_an_instance_of_a_type_parameter_a_carrier_may_satisfy_is_refused() 
         let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
         assert_eq!(
             at_texts(source, &diagnostics),
-            [(
-                at.to_string(),
-                not_lowered(&format!("a cast to `{target}`"))
-            )],
+            [(at.to_string(), common::untested_cast(target))],
             "{source}"
         );
-        assert!(diagnostics[0].help[0].contains("I-116"), "{diagnostics:#?}");
+        assert!(
+            diagnostics[0].help[0].contains("row `cast-erased`"),
+            "{diagnostics:#?}"
+        );
         assert!(
             diagnostics[0].notes[0]
                 .1
@@ -531,10 +528,7 @@ fn a_cast_to_a_callable_target_is_refused_with_the_rows_help() {
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         assert_eq!(
             at_texts(&source, &diagnostics),
-            [(
-                cast.to_string(),
-                not_lowered(&format!("a cast to `{target}`"))
-            )],
+            [(cast.to_string(), common::untested_cast(target))],
             "{cast}"
         );
         assert!(
@@ -550,6 +544,55 @@ fn a_cast_to_a_callable_target_is_refused_with_the_rows_help() {
     // and `TextDecoder` were tested as any object before).
     let source = "function f(u: unknown): number {\n  const m = u as Map<string, number>;\n  const r = u as RegExp;\n  const e = u as TextEncoder;\n  const d = u as TextDecoder | null;\n  return m.size + r.source.length;\n}\n";
     assert_eq!(casts(source).len(), 4);
+}
+
+#[test]
+fn a_call_the_run_time_checks_by_its_type_argument_is_held_as_a_cast_to_it() {
+    // `Response#json<T>` tests its result by `T` (rows `cast-erased` and
+    // `cast-targets`): the error is at the argument, or at a call whose
+    // argument TypeScript infers.
+    let source = |call: &str| {
+        format!(
+            "import * as http from \"submilli:http\";\ninterface P {{ a: number }}\nfunction f<T, K extends keyof P>(r: http.Response): void {{\n  {call};\n}}\n"
+        )
+    };
+    for (call, at, row) in [
+        ("r.json<keyof T>()", "keyof T", "cast-erased"),
+        ("r.json<P[K][]>()", "P[K][]", "cast-erased"),
+        ("r.json<() => void>()", "() => void", "cast-targets"),
+        (
+            "const x: { m(): number } = r.json()",
+            "r.json()",
+            "cast-targets",
+        ),
+    ] {
+        let source = source(call);
+        let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("{call}: {diagnostics:#?}");
+        };
+        let found = at_texts(&source, &diagnostics);
+        assert_eq!(found[0].0, at, "{call}");
+        assert!(
+            found[0]
+                .1
+                .starts_with("the result of this call cannot be checked at run time as `"),
+            "{call}: {}",
+            found[0].1
+        );
+        assert!(
+            diagnostic.help[0].contains(&format!("row `{row}`")),
+            "{call}: {diagnostic:#?}"
+        );
+    }
+    for call in [
+        "r.json<P>()",
+        "r.json<T>()",
+        "r.json<Partial<P>>()",
+        "r.json()",
+    ] {
+        lowered(&source(call));
+    }
 }
 
 #[test]
@@ -668,8 +711,8 @@ fn a_write_through_a_non_null_assertion_writes_what_it_asserts() {
 }
 
 #[test]
-fn a_write_through_a_cast_is_refused_by_its_proposed_row() {
-    // Row `cast-write-target` (`Proposed`): TypeScript's flow walk does not
+fn a_write_through_a_cast_lowers_nothing_beside_its_rows_error() {
+    // Row `cast-write-target` (O-150): TypeScript's flow walk does not
     // see a write through a cast, and a cast to a wider
     // type lets in a value of another type than the reference's.
     for (statement, at) in [
@@ -690,19 +733,12 @@ fn a_write_through_a_cast_is_refused_by_its_proposed_row() {
             "function f(o: {{ p: number }}): number {{\n  let a = 0;\n  {statement}\n  return a;\n}}\n"
         );
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert_eq!(
-            at_texts(&source, &diagnostics),
-            [(
-                at.to_string(),
-                not_lowered(&format!("a write through `{at}`"))
-            )],
-            "{statement}"
-        );
+        let found = at_texts(&source, &diagnostics);
+        assert_eq!(found.len(), 1, "{statement}: {found:#?}");
+        assert_eq!(found[0].0, at, "{statement}");
         assert!(
-            diagnostics[0].notes[0]
-                .1
-                .contains("row `cast-write-target`"),
-            "{diagnostics:#?}"
+            found[0].1.starts_with(&format!("`{at}` writes `")),
+            "{statement}: {found:#?}"
         );
     }
     // An update through `satisfies`, which TypeScript neither checks nor
@@ -711,10 +747,7 @@ fn a_write_through_a_cast_is_refused_by_its_proposed_row() {
     for (statement, at) in [
         ("(a satisfies number)++;", "a satisfies number"),
         ("--(a satisfies number);", "a satisfies number"),
-        (
-            "const v = (a satisfies number)!++;",
-            "(a satisfies number)!",
-        ),
+        ("const v = (a satisfies number)!++;", "a satisfies number"),
         ("(o.p satisfies number)--;", "o.p satisfies number"),
         (
             "const v = ++(o.p satisfies number);",
@@ -727,10 +760,9 @@ fn a_write_through_a_cast_is_refused_by_its_proposed_row() {
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         let found = at_texts(&source, &diagnostics);
         assert_eq!(found.len(), 1, "{statement}: {found:#?}");
-        assert_eq!(
-            found[0].1,
-            not_lowered(&format!("an update through `{at}`")),
-            "{statement}"
+        assert!(
+            found[0].1.starts_with(&format!("`{at}` updates `")),
+            "{statement}: {found:#?}"
         );
     }
 }
@@ -740,7 +772,7 @@ fn a_write_through_satisfies_writes_its_operand() {
     // TypeScript types a `satisfies` target as its operand's flow type and
     // checks the value against it (`checkSatisfiesExpression`), so the
     // write is the reference's own (round 2): every route, and a compound
-    // write reading the operand. (An update through one is refused.)
+    // write reading the operand. (An update through one is row `cast-write-target`'s error.)
     let source = "type O = { p: number };\nfunction f(o: O, xs: number[]): number {\n  let c: string | number = \"s\";\n  (c satisfies string | number) = \"t\";\n  let a = 1;\n  (a satisfies number) += 2;\n  (o.p satisfies number) = 19;\n  [(o.p satisfies number)] = [20];\n  for ((a satisfies number) of xs) {}\n  ((a satisfies number)!) = 3;\n  return c.length + a + o.p;\n}\n";
     let typed_ast = lowered(source);
     let body = body_of(&typed_ast, "f");
@@ -1045,7 +1077,7 @@ fn a_method_called_through_a_cast_its_type_does_not_prove_is_refused() {
         at_texts(&source, &diagnostics),
         [(
             "C.n as (x: number | string) => number".to_string(),
-            not_lowered("a cast to `(x: string | number) => number`")
+            common::untested_cast("(x: string | number) => number")
         )]
     );
     assert!(
@@ -1115,7 +1147,7 @@ fn a_call_through_a_cast_whose_parameters_the_member_does_not_take_is_a_checked_
     // member does not take its parameters, so in `submilli` mode the cast
     // proves nothing (row `method-parameter-variance`, O-23, PRF-018,
     // D-919) and is one the run time checks, of a function type it tests
-    // only in part (row `cast-targets`, owner PRF-006).
+    // only in part (row `cast-targets`).
     let source = format!(
         "{CALLED}interface I {{\n  m(x: number | string): number;\n}}\nfunction main(): unknown {{\n  return (C.n as I[\"m\"])(5);\n}}\n"
     );
@@ -1123,7 +1155,7 @@ fn a_call_through_a_cast_whose_parameters_the_member_does_not_take_is_a_checked_
     assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
     assert_eq!(
         diagnostics[0].message,
-        not_lowered("a cast to `(x: string | number) => number`"),
+        common::untested_cast("(x: string | number) => number"),
         "{source}"
     );
     assert!(
@@ -1139,7 +1171,7 @@ fn a_call_through_a_cast_whose_parameters_the_member_does_not_take_is_a_checked_
             .iter()
             .map(|d| d.message.as_str())
             .collect::<Vec<_>>(),
-        [not_lowered("a cast to `(x: string | number) => number`").as_str()],
+        [common::untested_cast("(x: string | number) => number").as_str()],
         "{source}"
     );
     // A parameter the member takes only by its own method's parameters
@@ -1153,7 +1185,7 @@ fn a_call_through_a_cast_whose_parameters_the_member_does_not_take_is_a_checked_
             .iter()
             .map(|d| d.message.as_str())
             .collect::<Vec<_>>(),
-        [not_lowered("a cast to `(p: Q) => number`").as_str()],
+        [common::untested_cast("(p: Q) => number").as_str()],
         "{source}"
     );
     // A parameter whose method takes the cast's in the strict relation
@@ -1701,7 +1733,7 @@ fn a_mixed_member_past_its_parameters_by_a_spread_an_assertion_a_question_dot_or
     assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
     assert_eq!(
         diagnostics[0].message,
-        not_lowered("a cast to `((x: number, y: number) => number) | undefined`"),
+        common::untested_cast("((x: number, y: number) => number) | undefined"),
         "{source}"
     );
 }

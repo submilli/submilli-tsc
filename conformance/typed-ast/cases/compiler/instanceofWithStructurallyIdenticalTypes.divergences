@@ -1,1 +1,5 @@
 types: 52 of 98 tsc entries compared, 0 differ
+
+errors:
+line 20: ours: the guard says `c is C1`, so a caller takes `C1` out of the type of `c` where it returns `false`, but its body does not show that it returns `true` for every `C1`: at `c instanceof C1`, `false` is returned here with `c` possibly of type `C3` (tsc accepts)
+line 22: ours: the guard says `c is C3`, so a caller takes `C3` out of the type of `c` where it returns `false`, but its body does not show that it returns `true` for every `C3`: at `c instanceof C3`, `false` is returned here with `c` possibly of type `C1` (tsc accepts)

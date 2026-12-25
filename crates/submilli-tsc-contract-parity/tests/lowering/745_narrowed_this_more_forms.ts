@@ -1,4 +1,5 @@
 // result: 0
+// trusts its guards: no test is of an optional member
 // More forms of a narrowed `this` (INT-075, D-499, review round 1): reads
 // narrowed by a write, a test or `typeof` after the guard; an own
 // property's call where no subclass declares the member; a write of the

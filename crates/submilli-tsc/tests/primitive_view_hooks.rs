@@ -69,7 +69,7 @@ fn sites(source: &str) -> Vec<Seen> {
     assert_eq!(seen(source, &pin), [], "pin: {source}");
     seen(source, &ours)
         .into_iter()
-        .filter(|(_, _, rule)| *rule != Some("not-lowered"))
+        .filter(|(_, _, rule)| !common::is_lowerings(*rule))
         .collect()
 }
 
