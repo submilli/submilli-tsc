@@ -16625,9 +16625,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts these reads. Ours: TS2531, TS18047 and TS2339 at them,
   by the two rows, decided "As upstream". Upstream's front end at the pin
   accepts them, and tests the value again at a read a call may have changed.
-- Fix: for the operator, whether the rows follow upstream (keep TypeScript's
-  narrowing, with a check at the run).
-- Owner: INT-157, which brings it to the operator.
+- Decided (D-1015): the rows follow upstream: TypeScript's narrowing is kept,
+  with a check at the run.
+- Owner: PRF-034.
 
 ## I-887 — A function's type that flows through another function's is taken for the function
 
