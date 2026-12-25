@@ -16885,7 +16885,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   !Array.isArray(v); }` of `type JsonObject = { [k: string]: Json }`: row
   `record-guard-array` (O-208) leaves arrays out for an index signature of
   `unknown` alone, though no array is assignable to this type either (found by
-  PRF-033's behavior review). To relax it is the operator's to decide.
+  PRF-033's behavior review). The operator relaxed it (D-1019); PRF-035
+  builds it.
 - Owner: PRF-010 (over-refusals of the profile's rules).
 
 ## I-901 — The predicate rules take a flow walk for each question of a long or nested guard
@@ -16978,7 +16979,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: TS2322 at `t` (`"s" | C | null`); none with `let a: C | null = open()`.
 - Fix: take a variable as told whose initializer asks for no type under
   resolution (a call of a function with a written result).
-- Owner: PRF-010 (over-refusals of the profile's rules).
+- Owner: PRF-035 (over-refusals of the profile's rules).
 
 ## I-905 — A variable a condition assigns is narrowed by a test of its old value
 
@@ -16987,9 +16988,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   const s: string = b; return s.toUpperCase(); } return "closed"; }`.
 - TypeScript: no error, with `b` a `never` in the branch; JavaScript throws a
   `TypeError` at `flip(false)`, and so does the back end.
-- Ours: TypeScript's, until the operator decides the `Proposed` row
-  `assigned-condition-old-value`.
-- Owner: PRF-010.
+- Ours: TypeScript's, until row `assigned-condition-old-value` (approved, D-1019) is built.
+- Owner: PRF-035.
 
 ## I-906 — A property path a `case`'s test assigns is narrowed by that test in its own clause
 
@@ -17007,7 +17007,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   which a plain variable `s` in place of `o.s` has.
 - Fix: the reset node of the clause for the paths the test assigns
   (`past_case_writes`, `profile/case_writes.rs`).
-- Owner: PRF-010.
+- Owner: PRF-035.
 
 ## I-907 — A `case` of a `switch (true)` is narrowed by its truth, not by being `true`
 
@@ -17015,6 +17015,5 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `function f(b: boolean, q: "x" | undefined): string { switch (true) { case (b
   || q): return "t"; default: { const v: undefined = q; return typeof v; } } }`.
 - TypeScript: no error; JavaScript gives `"string"` for `f(false, "x")`.
-- Ours: TypeScript's, until the operator decides the `Proposed` row
-  `switch-true-truthy-case`.
-- Owner: PRF-010.
+- Ours: TypeScript's, until row `switch-true-truthy-case` (approved, D-1019) is built.
+- Owner: PRF-035.
