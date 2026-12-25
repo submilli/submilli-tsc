@@ -144,6 +144,7 @@ mod module_set;
 mod named;
 mod narrowed_this;
 mod narrowing;
+mod object_assign;
 mod operators;
 mod outer_bindings;
 mod own_calls;

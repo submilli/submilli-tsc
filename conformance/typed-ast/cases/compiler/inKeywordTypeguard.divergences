@@ -1,4 +1,4 @@
-types: 310 of 639 tsc entries compared, 51 differ
+types: 303 of 639 tsc entries compared, 51 differ
 
 line 156: x
   tsc:  Record<"a", unknown>
@@ -216,5 +216,7 @@ line 141: ours: 'x' is of type 'unknown'. (tsc accepts)
 line 142: ours: Type 'unknown' is not assignable to type 'never'. (tsc accepts)
 line 282: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 358: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 359: ours: TypeScript narrows 'obj' here to 'any[] | Record<string, any>', whose 'any' is excluded from this language profile. (tsc accepts)
 line 367: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 368: ours: TypeScript narrows 'obj' here to 'any[] | Record<string, any>', whose 'any' is excluded from this language profile. (tsc accepts)
 line 376: ours: The type 'any' is excluded from this language profile. (tsc accepts)

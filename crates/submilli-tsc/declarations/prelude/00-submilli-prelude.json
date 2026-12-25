@@ -109,6 +109,42 @@
         }
       }
     },
+    "Date": {
+      "name": "Date",
+      "mangled_name": "submilli:prelude#Date",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Const": {
+          "ty": {
+            "InterfaceRef": {
+              "mangled": "submilli:prelude#DateConstructor",
+              "package": "submilli:prelude",
+              "name": "DateConstructor",
+              "args": []
+            }
+          },
+          "doc": {
+            "span": {
+              "file": 4294967295,
+              "start": 0,
+              "end": 64
+            },
+            "summary": "Only `Date.UTC(...)`. Use `Temporal` for everything else.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
     "JSON": {
       "name": "JSON",
       "mangled_name": "submilli:prelude#JSON",
@@ -2485,6 +2521,43 @@
         }
       }
     },
+    "submilli:prelude#ArrayConstructor#<new>": {
+      "name": "Array",
+      "mangled_name": "submilli:prelude#ArrayConstructor#<new>",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "args",
+              "ty": {
+                "Array": {
+                  "TypeVar": "T"
+                }
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Array": {
+              "TypeVar": "T"
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
     "submilli:prelude#ArrayConstructor#from": {
       "name": "from",
       "mangled_name": "submilli:prelude#ArrayConstructor#from",
@@ -2609,9 +2682,7 @@
           "params": [
             {
               "name": "value",
-              "ty": {
-                "TypeVar": "T"
-              },
+              "ty": "Unknown",
               "default": null,
               "optional": false,
               "rest": false
@@ -2645,6 +2716,39 @@
                   "TypeVar": "T"
                 }
               },
+              "default": null,
+              "optional": false,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Array": {
+              "TypeVar": "T"
+            }
+          },
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#ArrayConstructor#withLength": {
+      "name": "withLength",
+      "mangled_name": "submilli:prelude#ArrayConstructor#withLength",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "length",
+              "ty": "Number",
               "default": null,
               "optional": false,
               "rest": false
@@ -2899,6 +3003,107 @@
             }
           ],
           "ret": "Boolean",
+          "type_predicate": null,
+          "doc": null
+        }
+      }
+    },
+    "submilli:prelude#DateConstructor#UTC": {
+      "name": "UTC",
+      "mangled_name": "submilli:prelude#DateConstructor#UTC",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "year",
+              "ty": "Number",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "monthIndex",
+              "ty": "Number",
+              "default": {
+                "OmittedNumber": {
+                  "omitted": 0.0,
+                  "undefined": "NaN"
+                }
+              },
+              "optional": true,
+              "rest": false
+            },
+            {
+              "name": "date",
+              "ty": "Number",
+              "default": {
+                "OmittedNumber": {
+                  "omitted": 1.0,
+                  "undefined": "NaN"
+                }
+              },
+              "optional": true,
+              "rest": false
+            },
+            {
+              "name": "hours",
+              "ty": "Number",
+              "default": {
+                "OmittedNumber": {
+                  "omitted": 0.0,
+                  "undefined": "NaN"
+                }
+              },
+              "optional": true,
+              "rest": false
+            },
+            {
+              "name": "minutes",
+              "ty": "Number",
+              "default": {
+                "OmittedNumber": {
+                  "omitted": 0.0,
+                  "undefined": "NaN"
+                }
+              },
+              "optional": true,
+              "rest": false
+            },
+            {
+              "name": "seconds",
+              "ty": "Number",
+              "default": {
+                "OmittedNumber": {
+                  "omitted": 0.0,
+                  "undefined": "NaN"
+                }
+              },
+              "optional": true,
+              "rest": false
+            },
+            {
+              "name": "ms",
+              "ty": "Number",
+              "default": {
+                "OmittedNumber": {
+                  "omitted": 0.0,
+                  "undefined": "NaN"
+                }
+              },
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": "Number",
           "type_predicate": null,
           "doc": null
         }
@@ -13618,10 +13823,53 @@
               }
             },
             "every": {
+              "overloads": [
+                {
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "predicate",
+                      "ty": {
+                        "Function": {
+                          "params": [
+                            {
+                              "TypeVar": "T"
+                            },
+                            "Number",
+                            {
+                              "Array": {
+                                "TypeVar": "T"
+                              }
+                            }
+                          ],
+                          "optional": 0,
+                          "ret": "Unknown",
+                          "predicate": null,
+                          "has_rest": false
+                        }
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": "Boolean",
+                  "predicate": null
+                }
+              ],
               "optional": false,
               "generics": {
-                "names": [],
-                "constraints": {}
+                "names": [
+                  "S"
+                ],
+                "constraints": {
+                  "S": {
+                    "TypeVar": "T"
+                  }
+                }
               },
               "params": [
                 {
@@ -13640,8 +13888,13 @@
                         }
                       ],
                       "optional": 0,
-                      "ret": "Unknown",
-                      "predicate": null,
+                      "ret": "Boolean",
+                      "predicate": {
+                        "parameter_index": 0,
+                        "asserted_type": {
+                          "TypeVar": "S"
+                        }
+                      },
                       "has_rest": false
                     }
                   },
@@ -13651,7 +13904,15 @@
                 }
               ],
               "ret": "Boolean",
-              "predicate": null,
+              "predicate": {
+                "parameter_index": 0,
+                "asserted_type": {
+                  "Array": {
+                    "TypeVar": "S"
+                  }
+                },
+                "subject": "This"
+              },
               "doc": {
                 "span": {
                   "file": 4294967295,
@@ -13784,10 +14045,57 @@
               }
             },
             "filter": {
+              "overloads": [
+                {
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "predicate",
+                      "ty": {
+                        "Function": {
+                          "params": [
+                            {
+                              "TypeVar": "T"
+                            },
+                            "Number",
+                            {
+                              "Array": {
+                                "TypeVar": "T"
+                              }
+                            }
+                          ],
+                          "optional": 0,
+                          "ret": "Unknown",
+                          "predicate": null,
+                          "has_rest": false
+                        }
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "Array": {
+                      "TypeVar": "T"
+                    }
+                  },
+                  "predicate": null
+                }
+              ],
               "optional": false,
               "generics": {
-                "names": [],
-                "constraints": {}
+                "names": [
+                  "S"
+                ],
+                "constraints": {
+                  "S": {
+                    "TypeVar": "T"
+                  }
+                }
               },
               "params": [
                 {
@@ -13806,8 +14114,13 @@
                         }
                       ],
                       "optional": 0,
-                      "ret": "Unknown",
-                      "predicate": null,
+                      "ret": "Boolean",
+                      "predicate": {
+                        "parameter_index": 0,
+                        "asserted_type": {
+                          "TypeVar": "S"
+                        }
+                      },
                       "has_rest": false
                     }
                   },
@@ -13818,7 +14131,7 @@
               ],
               "ret": {
                 "Array": {
-                  "TypeVar": "T"
+                  "TypeVar": "S"
                 }
               },
               "predicate": null,
@@ -13854,10 +14167,60 @@
               }
             },
             "find": {
+              "overloads": [
+                {
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "callback",
+                      "ty": {
+                        "Function": {
+                          "params": [
+                            {
+                              "TypeVar": "T"
+                            },
+                            "Number",
+                            {
+                              "Array": {
+                                "TypeVar": "T"
+                              }
+                            }
+                          ],
+                          "optional": 0,
+                          "ret": "Unknown",
+                          "predicate": null,
+                          "has_rest": false
+                        }
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "Union": [
+                      "Undefined",
+                      {
+                        "TypeVar": "T"
+                      }
+                    ]
+                  },
+                  "predicate": null
+                }
+              ],
               "optional": false,
               "generics": {
-                "names": [],
-                "constraints": {}
+                "names": [
+                  "S"
+                ],
+                "constraints": {
+                  "S": {
+                    "TypeVar": "T"
+                  }
+                }
               },
               "params": [
                 {
@@ -13876,8 +14239,13 @@
                         }
                       ],
                       "optional": 0,
-                      "ret": "Unknown",
-                      "predicate": null,
+                      "ret": "Boolean",
+                      "predicate": {
+                        "parameter_index": 0,
+                        "asserted_type": {
+                          "TypeVar": "S"
+                        }
+                      },
                       "has_rest": false
                     }
                   },
@@ -13888,10 +14256,10 @@
               ],
               "ret": {
                 "Union": [
+                  "Undefined",
                   {
-                    "TypeVar": "T"
-                  },
-                  "Undefined"
+                    "TypeVar": "S"
+                  }
                 ]
               },
               "predicate": null,
@@ -13993,10 +14361,60 @@
               }
             },
             "findLast": {
+              "overloads": [
+                {
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "callback",
+                      "ty": {
+                        "Function": {
+                          "params": [
+                            {
+                              "TypeVar": "T"
+                            },
+                            "Number",
+                            {
+                              "Array": {
+                                "TypeVar": "T"
+                              }
+                            }
+                          ],
+                          "optional": 0,
+                          "ret": "Unknown",
+                          "predicate": null,
+                          "has_rest": false
+                        }
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "Union": [
+                      "Undefined",
+                      {
+                        "TypeVar": "T"
+                      }
+                    ]
+                  },
+                  "predicate": null
+                }
+              ],
               "optional": false,
               "generics": {
-                "names": [],
-                "constraints": {}
+                "names": [
+                  "S"
+                ],
+                "constraints": {
+                  "S": {
+                    "TypeVar": "T"
+                  }
+                }
               },
               "params": [
                 {
@@ -14015,8 +14433,13 @@
                         }
                       ],
                       "optional": 0,
-                      "ret": "Unknown",
-                      "predicate": null,
+                      "ret": "Boolean",
+                      "predicate": {
+                        "parameter_index": 0,
+                        "asserted_type": {
+                          "TypeVar": "S"
+                        }
+                      },
                       "has_rest": false
                     }
                   },
@@ -14027,10 +14450,10 @@
               ],
               "ret": {
                 "Union": [
+                  "Undefined",
                   {
-                    "TypeVar": "T"
-                  },
-                  "Undefined"
+                    "TypeVar": "S"
+                  }
                 ]
               },
               "predicate": null,
@@ -14140,6 +14563,11 @@
                 ],
                 "constraints": {
                   "D": "Number"
+                },
+                "defaults": {
+                  "D": {
+                    "NumberLiteral": 1.0
+                  }
                 }
               },
               "params": [
@@ -15875,11 +16303,210 @@
           },
           "methods": {
             "from": {
+              "overloads": [
+                {
+                  "generics": {
+                    "names": [
+                      "T",
+                      "U"
+                    ],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "src",
+                      "ty": {
+                        "Union": [
+                          {
+                            "Object": {
+                              "fields": {
+                                "length": {
+                                  "ty": "Number",
+                                  "optional": false,
+                                  "readonly": true,
+                                  "method": false
+                                }
+                              },
+                              "index": null
+                            }
+                          },
+                          {
+                            "Readonly": {
+                              "Array": {
+                                "TypeVar": "T"
+                              }
+                            }
+                          },
+                          {
+                            "InterfaceRef": {
+                              "mangled": "submilli:prelude#Iterable",
+                              "package": "submilli:prelude",
+                              "name": "Iterable",
+                              "args": [
+                                {
+                                  "TypeVar": "T"
+                                }
+                              ]
+                            }
+                          },
+                          {
+                            "InterfaceRef": {
+                              "mangled": "submilli:prelude#Iterator",
+                              "package": "submilli:prelude",
+                              "name": "Iterator",
+                              "args": [
+                                {
+                                  "TypeVar": "T"
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    },
+                    {
+                      "name": "mapFn",
+                      "ty": {
+                        "Function": {
+                          "params": [
+                            {
+                              "TypeVar": "T"
+                            },
+                            "Number"
+                          ],
+                          "optional": 0,
+                          "ret": {
+                            "TypeVar": "U"
+                          },
+                          "predicate": null,
+                          "has_rest": false
+                        }
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "Array": {
+                      "TypeVar": "U"
+                    }
+                  },
+                  "predicate": null
+                },
+                {
+                  "generics": {
+                    "names": [
+                      "T",
+                      "U"
+                    ],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "src",
+                      "ty": {
+                        "Union": [
+                          {
+                            "Object": {
+                              "fields": {
+                                "length": {
+                                  "ty": "Number",
+                                  "optional": false,
+                                  "readonly": true,
+                                  "method": false
+                                }
+                              },
+                              "index": null
+                            }
+                          },
+                          {
+                            "Readonly": {
+                              "Array": {
+                                "TypeVar": "T"
+                              }
+                            }
+                          },
+                          {
+                            "InterfaceRef": {
+                              "mangled": "submilli:prelude#Iterable",
+                              "package": "submilli:prelude",
+                              "name": "Iterable",
+                              "args": [
+                                {
+                                  "TypeVar": "T"
+                                }
+                              ]
+                            }
+                          },
+                          {
+                            "InterfaceRef": {
+                              "mangled": "submilli:prelude#Iterator",
+                              "package": "submilli:prelude",
+                              "name": "Iterator",
+                              "args": [
+                                {
+                                  "TypeVar": "T"
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    },
+                    {
+                      "name": "mapFn",
+                      "ty": {
+                        "Union": [
+                          "Undefined",
+                          {
+                            "Function": {
+                              "params": [
+                                {
+                                  "TypeVar": "T"
+                                },
+                                "Number"
+                              ],
+                              "optional": 0,
+                              "ret": {
+                                "TypeVar": "U"
+                              },
+                              "predicate": null,
+                              "has_rest": false
+                            }
+                          }
+                        ]
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "Array": {
+                      "Union": [
+                        {
+                          "TypeVar": "T"
+                        },
+                        {
+                          "TypeVar": "U"
+                        }
+                      ]
+                    }
+                  },
+                  "predicate": null
+                }
+              ],
               "optional": false,
               "generics": {
                 "names": [
-                  "T",
-                  "U"
+                  "T"
                 ],
                 "constraints": {}
               },
@@ -15940,27 +16567,7 @@
                 },
                 {
                   "name": "mapFn",
-                  "ty": {
-                    "Union": [
-                      "Undefined",
-                      {
-                        "Function": {
-                          "params": [
-                            {
-                              "TypeVar": "T"
-                            },
-                            "Number"
-                          ],
-                          "optional": 0,
-                          "ret": {
-                            "TypeVar": "U"
-                          },
-                          "predicate": null,
-                          "has_rest": false
-                        }
-                      }
-                    ]
-                  },
+                  "ty": "Undefined",
                   "default": "Undefined",
                   "optional": true,
                   "rest": false
@@ -15968,7 +16575,7 @@
               ],
               "ret": {
                 "Array": {
-                  "TypeVar": "U"
+                  "TypeVar": "T"
                 }
               },
               "predicate": null,
@@ -16020,17 +16627,13 @@
             "isArray": {
               "optional": false,
               "generics": {
-                "names": [
-                  "T"
-                ],
+                "names": [],
                 "constraints": {}
               },
               "params": [
                 {
                   "name": "value",
-                  "ty": {
-                    "TypeVar": "T"
-                  },
+                  "ty": "Unknown",
                   "default": null,
                   "optional": false,
                   "rest": false
@@ -16116,6 +16719,74 @@
                 "examples": [],
                 "unknown_tags": []
               }
+            }
+          },
+          "construct": {
+            "overloads": [
+              {
+                "generics": {
+                  "names": [
+                    "T"
+                  ],
+                  "constraints": {}
+                },
+                "params": [
+                  {
+                    "name": "items",
+                    "ty": {
+                      "Array": {
+                        "TypeVar": "T"
+                      }
+                    },
+                    "default": null,
+                    "optional": false,
+                    "rest": true
+                  }
+                ],
+                "ret": {
+                  "Array": {
+                    "TypeVar": "T"
+                  }
+                },
+                "predicate": null
+              }
+            ],
+            "optional": false,
+            "generics": {
+              "names": [
+                "T"
+              ],
+              "constraints": {}
+            },
+            "params": [
+              {
+                "name": "arrayLength",
+                "ty": "Number",
+                "default": null,
+                "optional": false,
+                "rest": false
+              }
+            ],
+            "ret": {
+              "Array": {
+                "TypeVar": "T"
+              }
+            },
+            "predicate": null,
+            "doc": {
+              "span": {
+                "file": 4294967295,
+                "start": 0,
+                "end": 171
+              },
+              "summary": "Builds an array from its arguments: `new Array(1, 2)` is `[1, 2]`. A single number is a length, which only `new Array(n).fill(value)` accepts: arrays have no holes.",
+              "params": [],
+              "returns": null,
+              "capabilities": [],
+              "throws": [],
+              "deprecated": null,
+              "examples": [],
+              "unknown_tags": []
             }
           },
           "properties": {},
@@ -16777,6 +17448,247 @@
               "end": 61
             },
             "summary": "Diagnostic console — `console.log` writes to stdout.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "DateConstructor": {
+      "name": "DateConstructor",
+      "mangled_name": "submilli:prelude#DateConstructor",
+      "declaration_span": {
+        "file": 4294967295,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {
+            "UTC": {
+              "optional": false,
+              "generics": {
+                "names": [],
+                "constraints": {}
+              },
+              "params": [
+                {
+                  "name": "year",
+                  "ty": "Number",
+                  "default": null,
+                  "optional": false,
+                  "rest": false
+                },
+                {
+                  "name": "monthIndex",
+                  "ty": "Number",
+                  "default": {
+                    "OmittedNumber": {
+                      "omitted": 0.0,
+                      "undefined": "NaN"
+                    }
+                  },
+                  "optional": true,
+                  "rest": false
+                },
+                {
+                  "name": "date",
+                  "ty": "Number",
+                  "default": {
+                    "OmittedNumber": {
+                      "omitted": 1.0,
+                      "undefined": "NaN"
+                    }
+                  },
+                  "optional": true,
+                  "rest": false
+                },
+                {
+                  "name": "hours",
+                  "ty": "Number",
+                  "default": {
+                    "OmittedNumber": {
+                      "omitted": 0.0,
+                      "undefined": "NaN"
+                    }
+                  },
+                  "optional": true,
+                  "rest": false
+                },
+                {
+                  "name": "minutes",
+                  "ty": "Number",
+                  "default": {
+                    "OmittedNumber": {
+                      "omitted": 0.0,
+                      "undefined": "NaN"
+                    }
+                  },
+                  "optional": true,
+                  "rest": false
+                },
+                {
+                  "name": "seconds",
+                  "ty": "Number",
+                  "default": {
+                    "OmittedNumber": {
+                      "omitted": 0.0,
+                      "undefined": "NaN"
+                    }
+                  },
+                  "optional": true,
+                  "rest": false
+                },
+                {
+                  "name": "ms",
+                  "ty": "Number",
+                  "default": {
+                    "OmittedNumber": {
+                      "omitted": 0.0,
+                      "undefined": "NaN"
+                    }
+                  },
+                  "optional": true,
+                  "rest": false
+                }
+              ],
+              "ret": "Number",
+              "predicate": null,
+              "doc": {
+                "span": {
+                  "file": 4294967295,
+                  "start": 0,
+                  "end": 555
+                },
+                "summary": "Returns the milliseconds from the Unix epoch to a UTC date and time, or `NaN` when a field is `NaN` or the result is out of range. A field outside its usual range carries over: month 12 is January of the next year.",
+                "params": [
+                  {
+                    "tag_span": {
+                      "file": 4294967295,
+                      "start": 228,
+                      "end": 234
+                    },
+                    "name": "year",
+                    "name_span": {
+                      "file": 4294967295,
+                      "start": 235,
+                      "end": 239
+                    },
+                    "description": "The full year. 0 to 99 mean 1900 to 1999."
+                  },
+                  {
+                    "tag_span": {
+                      "file": 4294967295,
+                      "start": 285,
+                      "end": 291
+                    },
+                    "name": "monthIndex",
+                    "name_span": {
+                      "file": 4294967295,
+                      "start": 292,
+                      "end": 302
+                    },
+                    "description": "The month, from 0 for January. Defaults to 0."
+                  },
+                  {
+                    "tag_span": {
+                      "file": 4294967295,
+                      "start": 352,
+                      "end": 358
+                    },
+                    "name": "date",
+                    "name_span": {
+                      "file": 4294967295,
+                      "start": 359,
+                      "end": 363
+                    },
+                    "description": "The day of the month, from 1. Defaults to 1."
+                  },
+                  {
+                    "tag_span": {
+                      "file": 4294967295,
+                      "start": 412,
+                      "end": 418
+                    },
+                    "name": "hours",
+                    "name_span": {
+                      "file": 4294967295,
+                      "start": 419,
+                      "end": 424
+                    },
+                    "description": "Defaults to 0."
+                  },
+                  {
+                    "tag_span": {
+                      "file": 4294967295,
+                      "start": 443,
+                      "end": 449
+                    },
+                    "name": "minutes",
+                    "name_span": {
+                      "file": 4294967295,
+                      "start": 450,
+                      "end": 457
+                    },
+                    "description": "Defaults to 0."
+                  },
+                  {
+                    "tag_span": {
+                      "file": 4294967295,
+                      "start": 476,
+                      "end": 482
+                    },
+                    "name": "seconds",
+                    "name_span": {
+                      "file": 4294967295,
+                      "start": 483,
+                      "end": 490
+                    },
+                    "description": "Defaults to 0."
+                  },
+                  {
+                    "tag_span": {
+                      "file": 4294967295,
+                      "start": 509,
+                      "end": 515
+                    },
+                    "name": "ms",
+                    "name_span": {
+                      "file": 4294967295,
+                      "start": 516,
+                      "end": 518
+                    },
+                    "description": "The milliseconds. Defaults to 0."
+                  }
+                ],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "properties": {},
+          "index": null,
+          "dispatch": "Static",
+          "doc": {
+            "span": {
+              "file": 4294967295,
+              "start": 0,
+              "end": 84
+            },
+            "summary": "The `Date` value. It has only `Date.UTC`; use `Temporal` for everything else.",
             "params": [],
             "returns": null,
             "capabilities": [],
@@ -19818,12 +20730,181 @@
           },
           "methods": {
             "assign": {
+              "overloads": [
+                {
+                  "generics": {
+                    "names": [
+                      "T",
+                      "U",
+                      "V"
+                    ],
+                    "constraints": {
+                      "T": {
+                        "Object": {
+                          "fields": {},
+                          "index": null
+                        }
+                      }
+                    }
+                  },
+                  "params": [
+                    {
+                      "name": "target",
+                      "ty": {
+                        "TypeVar": "T"
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    },
+                    {
+                      "name": "source1",
+                      "ty": {
+                        "TypeVar": "U"
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    },
+                    {
+                      "name": "source2",
+                      "ty": {
+                        "TypeVar": "V"
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "Intersection": [
+                      {
+                        "TypeVar": "T"
+                      },
+                      {
+                        "TypeVar": "U"
+                      },
+                      {
+                        "TypeVar": "V"
+                      }
+                    ]
+                  },
+                  "predicate": null
+                },
+                {
+                  "generics": {
+                    "names": [
+                      "T",
+                      "U",
+                      "V",
+                      "W"
+                    ],
+                    "constraints": {
+                      "T": {
+                        "Object": {
+                          "fields": {},
+                          "index": null
+                        }
+                      }
+                    }
+                  },
+                  "params": [
+                    {
+                      "name": "target",
+                      "ty": {
+                        "TypeVar": "T"
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    },
+                    {
+                      "name": "source1",
+                      "ty": {
+                        "TypeVar": "U"
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    },
+                    {
+                      "name": "source2",
+                      "ty": {
+                        "TypeVar": "V"
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    },
+                    {
+                      "name": "source3",
+                      "ty": {
+                        "TypeVar": "W"
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    }
+                  ],
+                  "ret": {
+                    "Intersection": [
+                      {
+                        "TypeVar": "T"
+                      },
+                      {
+                        "TypeVar": "U"
+                      },
+                      {
+                        "TypeVar": "V"
+                      },
+                      {
+                        "TypeVar": "W"
+                      }
+                    ]
+                  },
+                  "predicate": null
+                },
+                {
+                  "generics": {
+                    "names": [],
+                    "constraints": {}
+                  },
+                  "params": [
+                    {
+                      "name": "target",
+                      "ty": "NonPrimitive",
+                      "default": null,
+                      "optional": false,
+                      "rest": false
+                    },
+                    {
+                      "name": "sources",
+                      "ty": {
+                        "Array": "Unknown"
+                      },
+                      "default": null,
+                      "optional": false,
+                      "rest": true
+                    }
+                  ],
+                  "ret": "Unknown",
+                  "predicate": null
+                }
+              ],
               "optional": false,
               "generics": {
                 "names": [
-                  "T"
+                  "T",
+                  "U"
                 ],
-                "constraints": {}
+                "constraints": {
+                  "T": {
+                    "Object": {
+                      "fields": {},
+                      "index": null
+                    }
+                  }
+                }
               },
               "params": [
                 {
@@ -19836,17 +20917,24 @@
                   "rest": false
                 },
                 {
-                  "name": "sources",
+                  "name": "source",
                   "ty": {
-                    "Array": "Unknown"
+                    "TypeVar": "U"
                   },
                   "default": null,
                   "optional": false,
-                  "rest": true
+                  "rest": false
                 }
               ],
               "ret": {
-                "TypeVar": "T"
+                "Intersection": [
+                  {
+                    "TypeVar": "T"
+                  },
+                  {
+                    "TypeVar": "U"
+                  }
+                ]
               },
               "predicate": null,
               "doc": {
@@ -19896,21 +20984,21 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 305
+                  "end": 324
                 },
-                "summary": "Returns `[name, value]` pairs in canonical sorted key order. The values are typed as `Object.values` types them. A string or array lists its indices and elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.",
+                "summary": "Returns `[name, value]` pairs in canonical sorted key order. The values are typed as `Object.values` types them. A string, an array or a `Uint8Array` lists its indices and elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.",
                 "params": [
                   {
                     "tag_span": {
                       "file": 4294967295,
-                      "start": 266,
-                      "end": 272
+                      "start": 285,
+                      "end": 291
                     },
                     "name": "obj",
                     "name_span": {
                       "file": 4294967295,
-                      "start": 273,
-                      "end": 276
+                      "start": 292,
+                      "end": 295
                     },
                     "description": "The object to enumerate."
                   }
@@ -20287,21 +21375,21 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 308
+                  "end": 370
                 },
-                "summary": "Returns the object's field names in canonical sorted order (the same order JSON output uses). An omitted optional field is not listed; one set to `undefined` or `null` is. Non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.",
+                "summary": "Returns the object's field names in canonical sorted order (the same order JSON output uses). An omitted optional field is not listed; one set to `undefined` or `null` is. A string, an array or a `Uint8Array` lists its indices; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`.",
                 "params": [
                   {
                     "tag_span": {
                       "file": 4294967295,
-                      "start": 269,
-                      "end": 275
+                      "start": 331,
+                      "end": 337
                     },
                     "name": "obj",
                     "name_span": {
                       "file": 4294967295,
-                      "start": 276,
-                      "end": 279
+                      "start": 338,
+                      "end": 341
                     },
                     "description": "The object to enumerate."
                   }
@@ -20337,21 +21425,21 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 751
+                  "end": 770
                 },
-                "summary": "Returns the object's field values, aligned with `Object.keys` order. They keep the value type of a record or index signature, the field types of an object type (an optional field adds `undefined`), or the element type of an array or string. They are `unknown` for an interface without an index signature, a class-instance argument, a union of unrelated value types, or values a run-time check can't verify (class instances, interfaces with methods, type parameters) — narrow with `typeof` / `as`. A string or array lists its elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`. A field holding a value outside its declared type throws a `TypeError`.",
+                "summary": "Returns the object's field values, aligned with `Object.keys` order. They keep the value type of a record or index signature, the field types of an object type (an optional field adds `undefined`), or the element type of an array or string. They are `unknown` for an interface without an index signature, a class-instance argument, a union of unrelated value types, or values a run-time check can't verify (class instances, interfaces with methods, type parameters) — narrow with `typeof` / `as`. A string, an array or a `Uint8Array` lists its elements; other non-object values yield `[]`; `null` or `undefined` throws a catchable `TypeError`. A field holding a value outside its declared type throws a `TypeError`.",
                 "params": [
                   {
                     "tag_span": {
                       "file": 4294967295,
-                      "start": 712,
-                      "end": 718
+                      "start": 731,
+                      "end": 737
                     },
                     "name": "obj",
                     "name_span": {
                       "file": 4294967295,
-                      "start": 719,
-                      "end": 722
+                      "start": 738,
+                      "end": 741
                     },
                     "description": "The object to enumerate."
                   }
@@ -21268,9 +22356,9 @@
                 "span": {
                   "file": 4294967295,
                   "start": 0,
-                  "end": 73
+                  "end": 137
                 },
-                "summary": "The original JS-source pattern (without the leading/trailing `/`).",
+                "summary": "The pattern as a regex literal writes it between its `/`s: a `/` or a line break in it is escaped, and an empty pattern is `(?:)`.",
                 "params": [],
                 "returns": null,
                 "capabilities": [],
@@ -22575,7 +23663,14 @@
                   "name": "Set",
                   "args": [
                     {
-                      "TypeVar": "T"
+                      "Intersection": [
+                        {
+                          "TypeVar": "T"
+                        },
+                        {
+                          "TypeVar": "U"
+                        }
+                      ]
                     }
                   ]
                 }

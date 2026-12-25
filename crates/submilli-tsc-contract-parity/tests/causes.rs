@@ -586,6 +586,8 @@ fn another_callee_of_the_global_scope_with_a_second_type_argument_is_no_flat() {
                         params: params(),
                         ret: up::Type::Number,
                         predicate: None,
+                        inherited_from: None,
+                        reads_this: false,
                         doc: None,
                     },
                 )]

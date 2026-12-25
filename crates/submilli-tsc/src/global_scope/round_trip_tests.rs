@@ -288,10 +288,21 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
                 .union_or_intersection
                 .types()
                 .to_vec();
+            let lowered: Vec<Type> = members
+                .into_iter()
+                .map(|member| self.lower(member))
+                .collect();
+            // (Of a type parameter, `T & U` of `Object.assign`.)
+            if lowered
+                .iter()
+                .any(|member| matches!(member, Type::TypeVar(_)))
+            {
+                return Type::intersection(lowered);
+            }
             let mut fields = BTreeMap::new();
             let mut signatures = Vec::new();
-            for member in members {
-                match self.lower(member) {
+            for member in lowered {
+                match member {
                     Type::Object {
                         fields: own,
                         index: own_index,
@@ -626,11 +637,18 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
         }
         let return_node = declaration.type_(self.ast);
         let (ret, predicate) = if return_node.kind(self.ast) == SyntaxKind::TypePredicate {
-            let subject = text_of(self.ast, return_node.parameter_name(self.ast));
-            let index = parameter_nodes
-                .iter()
-                .position(|parameter| text_of_name(self.ast, *parameter) == subject)
-                .expect("the predicate names a parameter");
+            // (`this is S[]`, `Array#every`'s.)
+            let named = return_node.parameter_name(self.ast);
+            let (subject, index) = if named.kind(self.ast) == SyntaxKind::ThisType {
+                (submilli_front_end::PredicateSubject::This, 0)
+            } else {
+                let name = text_of(self.ast, named);
+                let index = parameter_nodes
+                    .iter()
+                    .position(|parameter| text_of_name(self.ast, *parameter) == name)
+                    .expect("the predicate names a parameter");
+                (submilli_front_end::PredicateSubject::Parameter, index)
+            };
             let asserted = self.type_of_node(return_node.type_(self.ast));
             (
                 Type::Boolean,
@@ -638,7 +656,7 @@ impl<'s, 'd, 'c, 'a> Lowerer<'s, 'd, 'c, 'a> {
                     kind: submilli_front_end::PredicateKind::Guard,
                     parameter_index: u32::try_from(index).unwrap(),
                     asserted_type: asserted,
-                    subject: submilli_front_end::PredicateSubject::Parameter,
+                    subject,
                 }),
             )
         } else if return_node.is_some() {
@@ -1235,7 +1253,8 @@ fn round_trip_entry(
                     }
                 }
                 compare(problems, label, "generics", &lowered_generics, generics);
-                let mut lowered_methods = BTreeMap::new();
+                // A method's signatures, its overloads after its own.
+                let mut lowered_methods: BTreeMap<String, Vec<(bool, Lowered)>> = BTreeMap::new();
                 let mut lowered_properties = BTreeMap::new();
                 let mut lowered_index = None;
                 let mut lowered_calls = Vec::new();
@@ -1256,14 +1275,9 @@ fn round_trip_entry(
                         }
                         SyntaxKind::MethodSignature => {
                             let name = text_of_name(ast, member);
-                            let (generics, params, ret, predicate) = lowerer.signature(member);
-                            lowered_methods.insert(
-                                name,
-                                (
-                                    member.question_token(ast).is_some(),
-                                    (generics, params, ret, predicate),
-                                ),
-                            );
+                            let optional = member.question_token(ast).is_some();
+                            let signature = (optional, lowerer.signature(member));
+                            lowered_methods.entry(name).or_default().push(signature);
                         }
                         SyntaxKind::CallSignature => lowered_calls.push(lowerer.signature(member)),
                         SyntaxKind::ConstructSignature => {
@@ -1306,13 +1320,19 @@ fn round_trip_entry(
                     &signatures(construct),
                 );
                 // A method upstream's checker types is the internal file's.
-                let expected_methods: BTreeMap<String, (bool, Lowered)> = methods
+                let expected_methods: BTreeMap<String, Vec<(bool, Lowered)>> = methods
                     .iter()
                     .filter(|(name, _)| {
                         entry.package != submilli_front_end::mangle::PRELUDE_PACKAGE
                             || !super::render::is_checker_typed(&symbol.name, name)
                     })
-                    .map(|(name, sig)| (name.clone(), (sig.optional, expected_method(sig))))
+                    .map(|(name, sig)| {
+                        let signatures = sig
+                            .signatures()
+                            .map(|signature| (sig.optional, expected_method(&signature)))
+                            .collect();
+                        (name.clone(), signatures)
+                    })
                     .collect();
                 compare(
                     problems,
@@ -1780,8 +1800,10 @@ fn round_trip_with(
 /// their own values, so the values `Map` and `Set` and their constructor
 /// interfaces `MapConstructor` and `SetConstructor` are gone; `e319ffe7`
 /// adds `submilli:human`'s `DismissCondition` and `DismissParamValue` (an
-/// alias, with its alias namespace's entry; SUB-2700).
-const RUNTIME_ENTRIES: usize = 309;
+/// alias, with its alias namespace's entry; SUB-2700); `f354577a` the
+/// module `submilli:csv`, its five functions and three types (SUB-2804;
+/// the prelude's `Date` and `DateConstructor` are withheld until INT-155).
+const RUNTIME_ENTRIES: usize = 318;
 
 /// The entries of the alias namespaces the kitchen package's aliases add
 /// (`Keys`, bounded, among them).
@@ -1879,6 +1901,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             method,
             over_prototype: false,
             abstract_property: false,
+            inherited_from: None,
             doc: None,
         };
     let method = |generics: Vec<&str>, params: Vec<Param>, ret: Type| MethodSig {
@@ -1892,6 +1915,8 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
         params,
         ret,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let function = |name: &str, generics: Vec<&str>, params: Vec<Param>, ret: Type| ValueSymbol {
@@ -1932,6 +1957,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             mangled_name: mangled(BASE, "Base"),
             declaration_span: span,
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: GenericParameters::default(),
                 fields: BTreeMap::from([(
                     "id".to_string(),
@@ -2274,6 +2300,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             mangled_name: mangled(KITCHEN, "Widget"),
             declaration_span: span,
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: GenericParameters::unconstrained(vec!["T".to_string()]),
                 fields: BTreeMap::from([
                     (
@@ -2413,6 +2440,8 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
                             &format!("{name}#{half}"),
                         ),
                         visibility,
+                        inherited_from: None,
+                        reads_this: false,
                         doc: None,
                     }
                 })
@@ -2447,6 +2476,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             mangled_name: mangled(KITCHEN, "Figure"),
             declaration_span: span,
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: GenericParameters::default(),
                 fields: BTreeMap::from([
                     (
@@ -2488,6 +2518,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             mangled_name: mangled(KITCHEN, "Square"),
             declaration_span: span,
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: GenericParameters::default(),
                 fields: BTreeMap::from([
                     (
@@ -2526,6 +2557,7 @@ fn kitchen() -> (PackageDeclaration, PackageDeclaration) {
             mangled_name: mangled(KITCHEN, "Guarded"),
             declaration_span: span,
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: GenericParameters::default(),
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),
@@ -2784,29 +2816,19 @@ fn program_diagnostics(
 }
 
 #[test]
-fn the_rendered_declarations_are_typescript_but_where_upstreams_rules_differ() {
-    // The one declaration of the runtime's that TypeScript rejects:
-    // `Array.isArray<T>(value: T): value is unknown[]`, whose predicate
-    // type is not assignable to `T`; upstream narrows by it all the same.
-    // `skipDefaultLibCheck` leaves it to the declarations.
+fn the_rendered_declarations_are_typescript() {
+    // TypeScript rejects none of the runtime's declarations. (Before 0.8.0
+    // it rejected `Array.isArray<T>(value: T): value is unknown[]`, whose
+    // predicate's type is not assignable to `T`; upstream declares it as
+    // TypeScript's library does since SUB-2694.)
     let runtime = RuntimeDeclarations::read().unwrap();
-    let rejected = "A type predicate's type must be assignable to its parameter's type.";
-    let expected: Vec<(String, String)> = [super::GLOBALS_FILE]
-        .iter()
-        .map(|file| {
-            (
-                format!("{}/{file}", super::LIBRARY_DIRECTORY),
-                rejected.to_string(),
-            )
-        })
-        .collect();
-    assert_eq!(library_diagnostics(&runtime.packages(), &[]), expected);
+    assert_eq!(library_diagnostics(&runtime.packages(), &[]), []);
     // Every form of a caller's declaration renders to clean TypeScript.
     let (kitchen, base) = kitchen();
     let mut packages = runtime.packages();
     packages.push(&kitchen);
     let found = library_diagnostics(&packages, &[&base]);
-    assert_eq!(found, expected, "the predicates only: {found:?}");
+    assert_eq!(found, []);
 }
 
 #[test]
@@ -2845,17 +2867,7 @@ fn a_prelude_whose_collections_bound_their_parameters_renders_clean_typescript()
             }
         })
         .collect();
-    let rejected = "A type predicate's type must be assignable to its parameter's type.";
-    let expected: Vec<(String, String)> = [super::GLOBALS_FILE]
-        .iter()
-        .map(|file| {
-            (
-                format!("{}/{file}", super::LIBRARY_DIRECTORY),
-                rejected.to_string(),
-            )
-        })
-        .collect();
-    assert_eq!(library_diagnostics(&packages, &[]), expected);
+    assert_eq!(library_diagnostics(&packages, &[]), []);
 }
 
 #[test]
@@ -2988,9 +3000,8 @@ fn a_callers_match_array_keeps_its_bases() {
 
 #[test]
 fn types_past_the_depth_limit_fail_internally() {
-    // `check_declaration_types` admits 512 levels but does not measure an
-    // index signature's key; the renderer's own bound (`MAX_DEPTH`) is a
-    // limit past 1,024, and its
+    // `check_declaration_types` admits 512 levels; the renderer's own bound
+    // (`MAX_DEPTH`), a defence, is a limit past 1,024, and its
     // recursion at the bound fits 16 MiB, the API's documented target stack
     // (D-043; the compile thread runs on `COMPILE_STACK_BYTES`, 1 GiB, until
     // every recursion is bounded for it).
@@ -3323,6 +3334,8 @@ fn forms() -> (PackageDeclaration, PackageDeclaration) {
         params,
         ret,
         predicate,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let interface = |package: &str,
@@ -3888,6 +3901,8 @@ fn signature_forms() -> PackageDeclaration {
         params,
         ret,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let fn_ref = Type::interface_ref(
@@ -4175,6 +4190,8 @@ fn class_forms() -> PackageDeclaration {
         params: Vec::new(),
         ret,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let field = |ty: Type| FieldSig {
@@ -4186,6 +4203,7 @@ fn class_forms() -> PackageDeclaration {
         over_prototype: false,
         abstract_property: false,
         private_name: false,
+        inherited_from: None,
         doc: None,
     };
     let private = |ty: Type| FieldSig {
@@ -4207,6 +4225,7 @@ fn class_forms() -> PackageDeclaration {
         mangled_name: mangled(name),
         declaration_span: Span::at(FileId(0)),
         kind: TypeKind::Class {
+            abstract_class: false,
             generics: GenericParameters::default(),
             fields: fields
                 .into_iter()
@@ -4292,6 +4311,8 @@ fn class_forms() -> PackageDeclaration {
             },
             function: submilli_front_end::mangle::static_member(&mangled("Shape"), "#sa#<get>"),
             visibility: Visibility::Private,
+            inherited_from: None,
+            reads_this: false,
             doc: None,
         });
         static_fields.insert("#s".to_string(), private(Type::Number));
@@ -4350,6 +4371,8 @@ fn class_forms() -> PackageDeclaration {
                         "#sa#<get>",
                     ),
                     visibility: Visibility::Private,
+                    inherited_from: None,
+                    reads_this: false,
                     doc: None,
                 }),
             }
@@ -4676,6 +4699,8 @@ fn chain_package(classes: Vec<(String, Option<&str>, Vec<(String, bool)>)>) -> P
         params: Vec::new(),
         ret: Type::Number,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let mut declaration = PackageDeclaration::with_package(CHAIN);
@@ -4685,6 +4710,7 @@ fn chain_package(classes: Vec<(String, Option<&str>, Vec<(String, bool)>)>) -> P
             mangled_name: mangled(&name),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: GenericParameters::default(),
                 fields: BTreeMap::new(),
                 narrowing_checks: BTreeMap::new(),

@@ -720,8 +720,8 @@ fn a_guard_whose_tests_of_each_member_show_the_type_is_accepted() {
     );
 }
 
-/// TypeScript's `every` narrows by the guard of an element (`this is S[]`);
-/// the prelude's has no such overload, so the member proof reads it.
+/// `every` narrows an array by the guard of an element (`this is S[]`), as
+/// TypeScript's does (INT-160).
 #[test]
 fn a_guard_of_an_array_s_elements_by_every_is_accepted() {
     let named = "  const isText = (e: unknown): e is string => typeof e === \"string\";\n";
@@ -772,9 +772,27 @@ fn a_guard_of_an_array_s_elements_by_every_is_accepted() {
                 "{OBJECT}  const isTag = (e: unknown): e is {{ id: string }} => typeof e === \"object\" && e !== null && \"id\" in e && typeof e.id === \"string\";\n  return Array.isArray(o.tags) && o.tags.every(isTag);"
             ),
         ),
+        // A cast of what a test shows to be an array; what is written where
+        // another array's elements are tested.
+        (
+            "unknown",
+            "{ tags: string[] }",
+            format!(
+                "{OBJECT}  if (!Array.isArray(o.tags)) return false;\n  const p = v as {{ tags: unknown[] }};\n  return Array.isArray(p.tags) && p.tags.every((t) => typeof t === \"string\");"
+            ),
+        ),
+        (
+            "string | number",
+            "string",
+            "  const seen: unknown[] = [];\n  if (!seen.every((e) => typeof e === \"string\")) seen.push(v);\n  return typeof v === \"string\";".to_string(),
+        ),
     ] {
         rejected(&guard_of(parameter, ty, &body), &[]);
     }
+}
+
+#[test]
+fn a_guard_that_an_every_does_not_show_is_rejected() {
     let all = "Array.isArray(v) && v.every((e) => typeof e === \"string\")";
     for (ty, body, at) in [
         // Of other elements, of `some`, of another array, of a guard the
@@ -811,7 +829,23 @@ fn a_guard_of_an_array_s_elements_by_every_is_accepted() {
             "  return Array.isArray(v) && v.every((e, i, all): e is string => {\n    all[0] = 1;\n    return typeof e === \"string\";\n  });".to_string(),
             "Array.isArray(v) && v.every((e, i, all): e is string => {\n    all[0] = 1;\n    return typeof e === \"string\";\n  })",
         ),
+        (
+            "{ tags: string[] }",
+            format!("{OBJECT}  return Array.isArray(o.tags) && o.tags.every((e, i, all): e is string => {{\n    all.push(1);\n    return typeof e === \"string\";\n  }});"),
+            "Array.isArray(o.tags) && o.tags.every((e, i, all): e is string => {\n    all.push(1);\n    return typeof e === \"string\";\n  })",
+        ),
+        // Written past it, by another name.
+        (
+            "string[]",
+            "  if (!Array.isArray(v)) return false;\n  const w = v;\n  if (!v.every((e) => typeof e === \"string\")) return false;\n  w[0] = 1;\n  return true;".to_string(),
+            "true",
+        ),
         // What a cast says is an array has an `every` of its own.
+        (
+            "{ tags: string[] }",
+            "  if (typeof v !== \"object\" || v === null) return false;\n  const o = v as { tags: unknown[] };\n  return o.tags.every((e) => typeof e === \"string\");".to_string(),
+            "o.tags.every((e) => typeof e === \"string\")",
+        ),
         (
             "{ tags: string[] }",
             format!("{OBJECT}  const t = o.tags as unknown[];\n  return t.every((e) => typeof e === \"string\");"),
@@ -828,6 +862,239 @@ fn a_guard_of_an_array_s_elements_by_every_is_accepted() {
         let source = guard_of("unknown", "string[]", body);
         rejected(&source, &[error("v is string[]", FALSE_BRANCH)]);
     }
+}
+
+/// What the programs of a guard past an `every` declare.
+const BY_EVERY: &str = "const isText = (e: unknown): e is string => typeof e === \"string\";\nconst st = { n: 0 };\nconst log: boolean[] = [];\nfunction isTexts(v: unknown): v is string[] {\n  return Array.isArray(v) && v.every(isText);\n}\nfunction must(c: boolean): asserts c {\n  if (!c) throw new Error(\"no\");\n}\n";
+
+/// What a body that writes says of an `every`: TypeScript keeps its
+/// narrowing past the write, so an exit may not rest on it; one that rests
+/// on another test may pass it.
+#[test]
+fn a_guard_past_an_every_and_a_write_rests_on_its_other_tests() {
+    let kinds = "{ kind: \"n\"; xs: unknown[] } | { kind: \"m\" }";
+    for (parameter, ty, body) in [
+        // The call before `false`, whatever its result does.
+        (
+            "string | unknown[]",
+            "string",
+            "  if (typeof v !== \"string\") { log.push(v.every(isText)); return false; }\n  return true;",
+        ),
+        (
+            "string | unknown[]",
+            "string",
+            "  if (typeof v === \"string\") return true;\n  log.push(v.every(isText));\n  return false;",
+        ),
+        (
+            "string | unknown[]",
+            "string",
+            "  if (typeof v !== \"string\") { if (v.every(isText)) st.n = 1; return false; }\n  return true;",
+        ),
+        (
+            kinds,
+            "{ kind: \"m\" }",
+            "  if (v.kind === \"n\") { if (v.xs.every(isText)) st.n = 1; return false; }\n  return true;",
+        ),
+        // Ways that join past it, before the test the exit rests on.
+        (
+            "string | unknown[]",
+            "string",
+            "  if (typeof v !== \"string\" && v.every(isText)) st.n = 1;\n  return typeof v === \"string\";",
+        ),
+        (
+            "string | unknown[]",
+            "string",
+            "  const all = typeof v !== \"string\" && v.every(isText);\n  if (all) st.n = 1;\n  return typeof v === \"string\";",
+        ),
+        // A value that was of the type before it.
+        (
+            "string | unknown[]",
+            "unknown[]",
+            "  if (typeof v === \"string\") return false;\n  if (v.every(isText)) st.n = 1;\n  return true;",
+        ),
+        // Tested again past the write.
+        (
+            "unknown[]",
+            "string[]",
+            "  if (v.every(isText)) st.n = 1;\n  return isTexts(v);",
+        ),
+    ] {
+        let source = format!("{BY_EVERY}{}", guard_of(parameter, ty, body));
+        rejected(&source, &[]);
+    }
+    let asserted = format!(
+        "{BY_EVERY}export function f(v: string | unknown[]): asserts v is string {{\n  if (typeof v !== \"string\") {{\n    if (v.every(isText)) st.n = 1;\n    throw new Error(\"no\");\n  }}\n}}\n"
+    );
+    rejected(&asserted, &[]);
+}
+
+#[test]
+fn a_guard_that_rests_on_an_every_past_a_write_is_rejected() {
+    let lists = "{ xs: string[] } | { xs: number[] } | { xs: null }";
+    for (parameter, ty, body, at) in [
+        (
+            "unknown[]",
+            "string[]",
+            "  const w = v;\n  if (!v.every(isText)) return false;\n  w[0] = 1;\n  return true;",
+            "true",
+        ),
+        // By a `const`, a `switch`, an assertion, a condition that is one
+        // operand, a way that joins another by which it is one.
+        (
+            "(string | number)[]",
+            "string[]",
+            "  const all = v.every(isText);\n  st.n = 1;\n  return all;",
+            "all",
+        ),
+        (
+            "(string | number)[]",
+            "string[]",
+            "  const all = v.every(isText);\n  st.n = 1;\n  if (all) return true;\n  return false;",
+            "true",
+        ),
+        (
+            "(string | number)[]",
+            "string[]",
+            "  switch (true) {\n    case v.every(isText):\n      st.n = 1;\n      return true;\n    default:\n      return false;\n  }",
+            "true",
+        ),
+        (
+            "(string | number)[]",
+            "string[]",
+            "  must(v.every(isText));\n  st.n = 1;\n  return true;",
+            "true",
+        ),
+        (
+            "(string | number)[]",
+            "string[]",
+            "  return v.length > 0 && v.every(isText) && log.push(true) > 0;",
+            "v.length > 0 && v.every(isText) && log.push(true) > 0",
+        ),
+        (
+            "string | (string | number)[]",
+            "string | string[]",
+            "  if (typeof v !== \"string\") {\n    if (!v.every(isText)) return false;\n    st.n = 1;\n  }\n  return true;",
+            "true",
+        ),
+        // Of a member that tells the value's types apart.
+        (
+            lists,
+            "{ xs: string[] }",
+            "  if (v.xs === null || !v.xs.every(isText)) return false;\n  st.n = 1;\n  return true;",
+            "true",
+        ),
+    ] {
+        let source = format!("{BY_EVERY}{}", guard_of(parameter, ty, body));
+        rejected(&source, &[error(at, GUARD)]);
+    }
+}
+
+/// A later test finishes what an undone `every` left: at a join, or with
+/// none before it.
+#[test]
+fn a_test_past_an_undone_every_does_not_finish_it() {
+    let writes = "v.every((e, i, all): e is string => {\n    all[0] = 1;\n    return typeof e === \"string\";\n  })";
+    for (parameter, ty, body, at) in [
+        (
+            "(string | number)[] | null",
+            "string[]",
+            format!("  if (v !== null && !{writes}) return false;\n  return v !== null;"),
+            "v !== null",
+        ),
+        (
+            "(string | number)[] | null",
+            "string[]",
+            "  const w = v;\n  if (v !== null && !v.every(isText)) return false;\n  if (w) w[0] = 1;\n  return v !== null;"
+                .to_string(),
+            "v !== null",
+        ),
+        (
+            "(string | number)[] | undefined",
+            "string[]",
+            "  const w = v;\n  const e = v === undefined || v.every(isText);\n  if (!e) return false;\n  if (w) w[0] = 1;\n  return v !== undefined;"
+                .to_string(),
+            "v !== undefined",
+        ),
+    ] {
+        let source = format!("{BY_EVERY}{}", guard_of(parameter, ty, &body));
+        rejected(&source, &[error(at, GUARD)]);
+    }
+    for (parameter, ty, tests) in [
+        (
+            "(string | number)[] | null",
+            "string[]",
+            format!(
+                "  if (v !== null && !{writes}) throw new Error(\"no\");\n  if (v === null) throw new Error(\"no\");\n"
+            ),
+        ),
+        (
+            "[string | number] | [string | number, string | number]",
+            "[string | number] & string[]",
+            format!(
+                "  if (!{writes}) throw new Error(\"no\");\n  if (v.length !== 1) throw new Error(\"no\");\n"
+            ),
+        ),
+    ] {
+        let source = format!(
+            "{BY_EVERY}export function f(v: {parameter}): asserts v is {ty} {{\n{tests}}}\n"
+        );
+        let (found, _) = both(&source);
+        assert!(
+            matches!(found.as_slice(), [one] if one.message.contains("it can return without")),
+            "{source}\n{found:#?}"
+        );
+    }
+}
+
+/// An `every` narrows an array to one that is not of the guard's type,
+/// which the array is of without it.
+#[test]
+fn a_guard_of_a_type_an_every_narrows_past_is_accepted() {
+    let array = "  if (!Array.isArray(v)) return false;\n";
+    let member = "  if (typeof v !== \"object\" || v === null || !(\"items\" in v) || !Array.isArray(v.items)) return false;\n";
+    for (parameter, ty, body) in [
+        (
+            "unknown",
+            "unknown[]",
+            format!(
+                "{array}  if (v.every(isText)) {{\n    st.n = 1;\n    return true;\n  }}\n  return true;"
+            ),
+        ),
+        (
+            "unknown",
+            "unknown[]",
+            format!("{array}  if (v.every(isText)) return true;\n  return true;"),
+        ),
+        (
+            "unknown",
+            "unknown[]",
+            "  return Array.isArray(v) && (v.every(isText) || true);".to_string(),
+        ),
+        (
+            "unknown",
+            "unknown[]",
+            format!(
+                "{array}  const all = v.every(isText);\n  if (all) return true;\n  return true;"
+            ),
+        ),
+        (
+            "{ a: string } | (string | number)[]",
+            "(string | number)[]",
+            format!("{array}  if (v.every(isText)) return true;\n  return true;"),
+        ),
+        (
+            "unknown",
+            "{ items: unknown[] }",
+            format!("{member}  if (v.items.every(isText)) return true;\n  return true;"),
+        ),
+    ] {
+        let source = format!("{BY_EVERY}{}", guard_of(parameter, ty, &body));
+        rejected(&source, &[]);
+    }
+    let asserted = format!(
+        "{BY_EVERY}export function f(v: unknown): asserts v is unknown[] {{\n  if (!Array.isArray(v)) throw new Error(\"no\");\n  if (v.every(isText)) {{\n    st.n = 1;\n    return;\n  }}\n}}\n"
+    );
+    rejected(&asserted, &[]);
 }
 
 #[test]
@@ -1793,7 +2060,16 @@ fn a_call_that_may_run_what_writes_ends_the_member_proof() {
         let source = format!(
             "{shapes}export function f(b: V{parameters}): b is V & {{ v: string }} {{\n  {test}\n  {body}\n}}\n"
         );
-        let found = rejected(&source, &[error(at, GUARD)]);
+        let mut expected = vec![error(at, GUARD)];
+        if body.contains("= Object.assign") {
+            // (Its value has several signatures: `overloads`, INT-125.)
+            expected.push((
+                "STC0025".to_string(),
+                "Object.assign".to_string(),
+                Some("not-lowered"),
+            ));
+        }
+        let found = rejected(&source, &expected);
         assert!(
             found[0]
                 .message
@@ -2344,11 +2620,22 @@ fn a_guard_of_many_members_is_checked_in_bounded_time() {
         }) + "  return true;"
     };
     let strings = tests(1_000, &|member| format!("typeof {member} !== \"string\""));
-    // (Past the steps of one function, an error, not a wait: I-900.)
     let lists = tests(400, &|member| {
         format!("!Array.isArray({member}) || !{member}.every((e) => typeof e === \"string\")")
     });
-    for (count, ty, body, errors) in [(1_000, "string", strings, 0), (400, "string[]", lists, 1)] {
+    // (Past the steps of one function, an error, not a wait: I-900.)
+    let optional = (0..400).fold(String::from(OBJECT), |mut body, index| {
+        let _ = writeln!(
+            body,
+            "  if (\"m{index}\" in o && typeof o.m{index} !== \"string\") return false;"
+        );
+        body
+    }) + "  return true;";
+    for (count, ty, body, errors) in [
+        (1_000, "string", strings, 0),
+        (400, "string[]", lists, 0),
+        (400, "string | undefined", optional, 1),
+    ] {
         let source = guard_of("unknown", &format!("{{ {} }}", members(count, ty)), &body);
         let started = Instant::now();
         let (ours, pin) = both(&source);
@@ -2364,6 +2651,167 @@ fn a_guard_of_many_members_is_checked_in_bounded_time() {
             started.elapsed() < Duration::from_secs(20),
             "{:?}",
             started.elapsed()
+        );
+    }
+}
+
+/// Each exit's way back past every `every` before it.
+#[test]
+fn many_everies_before_many_exits_are_checked_in_bounded_time() {
+    let call = "  if (typeof v !== \"string\" && v.every(isText)) st.n = 1;\n";
+    let exit = "  if (typeof v === \"string\" && st.n > 1) return true;\n";
+    // (And of a `switch` of many cases, each with an exit past the calls.)
+    let mut cases = format!("{call}  switch (st.n) {{\n");
+    for index in 0..400 {
+        let _ = writeln!(
+            cases,
+            "    case {index}:\n      return typeof v === \"string\";"
+        );
+    }
+    cases.push_str("  }\n");
+    // (And many guards, none of whose properties is looked up as a name.)
+    let mut guards = String::from(BY_EVERY);
+    for index in 0..20_000 {
+        let _ = writeln!(
+            guards,
+            "export function f{index}(v: unknown): v is unknown[] {{ if (!Array.isArray(v)) return false; if (v.every(isText)) {{ st.n = 1; }} return true; }}"
+        );
+    }
+    let bodies = [call.repeat(400), format!("{call}{exit}").repeat(300), cases].map(|steps| {
+        let body = steps + "  return typeof v === \"string\";";
+        let guard = guard_of("string | unknown[]", "string", &body);
+        format!("{BY_EVERY}{guard}")
+    });
+    for source in bodies.into_iter().chain([guards]) {
+        let started = Instant::now();
+        let (ours, _) = both(&source);
+        // (The early exits return `false` for some strings.)
+        assert!(
+            ours.iter()
+                .all(|found| !found.message.contains("does not narrow")
+                    && !found.message.contains("cannot be checked")),
+            "{ours:#?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+}
+
+/// The body's flow runs through a function called where it is written, and
+/// a call names `every` in more ways than `v.every`.
+#[test]
+fn an_every_wherever_the_flow_runs_is_undone_by_a_write() {
+    let fails = "throw new Error(\"no\")";
+    for body in [
+        format!("  const w = v;\n  (() => {{ if (!v.every(isText)) {fails}; }})();\n  w.push(1);\n  return true;"),
+        format!("  const w = v;\n  (function () {{ (() => {{ if (!v.every(isText)) {fails}; }})(); }})();\n  w.push(1);\n  return true;"),
+        "  const w = v;\n  if (!v[\"every\"](isText)) return false;\n  w.push(1);\n  return true;".to_string(),
+        // (A loop's type is asked with the call and without it.)
+        "  if (!v.every(isText)) return false;\n  for (const k of [1, 2]) { if (v.length > k) st.n = k; }\n  return true;".to_string(),
+    ] {
+        let source = format!("{BY_EVERY}{}", guard_of("unknown[]", "string[]", &body));
+        rejected(&source, &[error("true", GUARD)]);
+    }
+    let writes =
+        "v.every((e, i, all): e is string => { all[0] = 1; return typeof e === \"string\"; })";
+    let source = format!(
+        "{BY_EVERY}export function f(v: unknown[]): asserts v is string[] {{\n  (function () {{ if (!{writes}) {fails}; }})();\n}}\n"
+    );
+    let (found, _) = both(&source);
+    assert!(
+        matches!(found.as_slice(), [one] if one.message.contains("it can return without")),
+        "{found:#?}"
+    );
+    let source = format!(
+        "{BY_EVERY}export function f(v: unknown[], w = v, n = (() => {{ if (!v.every(isText)) {fails}; return 1; }})()): v is string[] {{\n  w[0] = n;\n  return true;\n}}\n"
+    );
+    rejected(&source, &[error("true", GUARD)]);
+    // A class's own flow, whose callback's write nothing else sees.
+    let class = format!("  class A {{ static {{ if (!{writes}) {fails}; }} }}\n  return true;");
+    let source = format!("{BY_EVERY}{}", guard_of("unknown[]", "string[]", &class));
+    let (mut found, _) = both(&source);
+    // (A nested class is of a feature that is off, too.)
+    found.retain(|one| one.rule == Some(GUARD));
+    assert_eq!(seen(&source, &found), [error("true", GUARD)]);
+    // What a cast says is an array is none by such a call either.
+    let cast = format!(
+        "{OBJECT}  (() => {{ if (!(o.tags as unknown[]).every(isText)) {fails}; }})();\n  return true;"
+    );
+    let source = format!(
+        "{BY_EVERY}{}",
+        guard_of("unknown", "{ tags: string[] }", &cast)
+    );
+    rejected(&source, &[error("true", GUARD)]);
+    for (parameter, ty, body) in [
+        // Of its type without the call; or by another test past a loop.
+        (
+            "unknown",
+            "unknown[]",
+            format!("  if (!Array.isArray(v)) return false;\n  (() => {{ if (!v.every(isText)) {fails}; }})();\n  return true;"),
+        ),
+        (
+            "string | (string | number)[]",
+            "string",
+            "  if (typeof v !== \"string\" && v.every(isText)) st.n = 1;\n  for (const k of [1, 2]) { if (v.length > k) st.n = k; }\n  return typeof v === \"string\";".to_string(),
+        ),
+        // A callback's own `every` is of another flow.
+        (
+            "unknown",
+            "string[][]",
+            "  return Array.isArray(v) && v.every((r): r is string[] => Array.isArray(r) && r.every(isText));".to_string(),
+        ),
+    ] {
+        let source = format!("{BY_EVERY}{}", guard_of(parameter, ty, &body));
+        rejected(&source, &[]);
+    }
+}
+
+/// The error of an `every` in a function called where it is written says why
+/// the type it gives does not count.
+#[test]
+fn an_every_in_a_function_within_the_body_is_named() {
+    let within = "  (() => { if (!v.every(isText)) throw new Error(\"no\"); })();\n";
+    // (Whether the value is read outside the function or not.)
+    for exit in ["true", "v.length >= 0"] {
+        let body = format!("{within}  return {exit};");
+        let source = format!("{BY_EVERY}{}", guard_of("unknown[]", "string[]", &body));
+        let found = rejected(&source, &[error(exit, GUARD)]);
+        let [one] = found.as_slice() else {
+            panic!("{found:#?}");
+        };
+        assert!(
+            one.message.contains(
+                "of type `string[]`, which does not count while `v.every(isText)` is in a function"
+            ),
+            "{one:#?}"
+        );
+        assert!(
+            format!("{one:?}").contains("call `v.every(isText)` in the guard's own body"),
+            "{one:#?}"
+        );
+    }
+    // Not where the call gives no part of the type, or a write is the reason.
+    for (ty, body, text) in [
+        (
+            "number[]",
+            format!("{within}  return true;"),
+            "of type `string[]`",
+        ),
+        (
+            "string[]",
+            format!("  const w = v;\n{within}  w.push(1);\n  return true;"),
+            "`w.push(1)` may write a member",
+        ),
+    ] {
+        let source = format!("{BY_EVERY}{}", guard_of("unknown[]", ty, &body));
+        let found = rejected(&source, &[error("true", GUARD)]);
+        assert!(
+            matches!(found.as_slice(), [one] if one.message.contains(text)
+                && !one.message.contains("does not count")),
+            "{found:#?}"
         );
     }
 }

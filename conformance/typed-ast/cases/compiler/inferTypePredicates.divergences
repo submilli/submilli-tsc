@@ -1,4 +1,4 @@
-types: 256 of 681 tsc entries compared, 3 differ
+types: 261 of 681 tsc entries compared, 3 differ
 
 line 275: foobarPred
   tsc:  (fb: typeof foobar) => fb is { type: "foo"; foo: number; }

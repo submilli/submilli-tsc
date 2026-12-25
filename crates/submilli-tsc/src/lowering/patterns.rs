@@ -1261,6 +1261,7 @@ impl Lowerer<'_, '_> {
             owner,
             key: submilli_front_end::MemberKey::Named("slice"),
             sig,
+            overload: None,
             at,
         };
         let kind = self.method_call(

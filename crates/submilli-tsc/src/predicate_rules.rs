@@ -70,13 +70,14 @@ mod writers;
 use rustc_hash::FxHashSet;
 use submilli_front_end::compiler_error::CompilerFailure;
 
-use members::{Members, Unshown};
+use members::{Members, Unread, Unshown};
 use trust::{Doubt, Trust, Used, is_and_assignment, parameter_at};
 use writers::Writers;
 
 use crate::ast::{
-    Ast, for_each_return_statement, is_block, is_function_like,
-    is_logical_or_coalescing_assignment_expression, is_static, skip_parentheses,
+    Ast, for_each_return_statement, is_block, is_class_like, is_function_like,
+    is_logical_or_coalescing_assignment_expression, is_node_descendant_of, is_static,
+    skip_parentheses,
 };
 use crate::diagnostic::{Diagnostic, Stc};
 use crate::prelude::{
@@ -230,12 +231,15 @@ struct Returns {
 
 /// What a body reads of its value, read once a value's own type does not
 /// tell; or what in the body writes a member.
-type MembersRead = Option<Result<Members, Option<Node>>>;
+type MembersRead = Option<Result<Members, Unread>>;
 
 /// Whether the proof of a value's members took all the work one function
 /// has.
 fn is_spent(members: &MembersRead) -> bool {
-    matches!(members, Some(Ok(members)) if members.is_spent())
+    match members {
+        Some(Ok(members)) => members.is_spent(),
+        Some(Err(_)) | None => false,
+    }
 }
 
 /// What ends the proof of a predicate with no answer.
@@ -414,7 +418,7 @@ impl Rules<'_, '_, '_> {
             declared = self.checker.get_contextual_this_parameter_type(function);
         }
         let class = function.parent(ast);
-        if declared.is_nil() && class.is_some() && crate::ast::is_class_like(ast, class) {
+        if declared.is_nil() && class.is_some() && is_class_like(ast, class) {
             let symbol = self.checker.get_symbol_of_declaration(class);
             declared = if is_static(ast, function) {
                 self.checker.get_type_of_symbol(symbol)
@@ -1011,7 +1015,7 @@ impl Rules<'_, '_, '_> {
             .get_narrowed_type(subject.declared, ty, true, false);
         let mut returns = Returns::default();
         // (Read once, where a value's own type does not tell.)
-        let mut members: MembersRead = None;
+        let mut members = self.members_by_every(function, subject);
         for exit in self.exits(function) {
             // (The end of the body, or a `return` of no value: the pin's
             // error, of a function that returns a `boolean`.)
@@ -1036,14 +1040,13 @@ impl Rules<'_, '_, '_> {
                 ) else {
                     return Err(self.limit(&members));
                 };
-                if !self.is_of(held, ty)
-                    && let Err(member) = self.shown_otherwise(
-                        &mut members,
-                        (function, subject),
-                        (exit.flow, constant.is_none().then_some(value)),
-                        ty,
-                    )
-                {
+                if let Err(member) = self.is_kept(
+                    &mut members,
+                    held,
+                    (function, subject),
+                    (exit.flow, constant.is_none().then_some(value)),
+                    ty,
+                ) {
                     if self.limit(&members) != Limit::Flow {
                         return Err(self.limit(&members));
                     }
@@ -1153,6 +1156,12 @@ impl Rules<'_, '_, '_> {
                     "`{writer}` may write a member the body tested, so no test of a member counts: do it outside the guard; a guard may call the global scope's functions and the program's own by name, where they write no member"
                 )
             }
+            Some(Unshown::Enclosed(every)) => {
+                let every = crate::quoting::quoted_source(self.ast, self.root, *every);
+                format!(
+                    "call `{every}` in the guard's own body, not in a function, a class or a parameter's default within it"
+                )
+            }
             Some(Unshown::Member { member, wanted }) if self.is_callable(*wanted) => format!(
                 "no test shows what the function `{member}` takes and returns, so the type cannot be guarded"
             ),
@@ -1257,6 +1266,39 @@ impl Rules<'_, '_, '_> {
         true
     }
 
+    /// Whether the value, which TypeScript narrows to `held` at the flow node
+    /// of an exit past which its expression, if any, is `true`, is of the
+    /// type `ty` there: by that type, or by what else the body tests
+    /// ([`Self::shown_otherwise`]). Otherwise what is left open.
+    fn is_kept(
+        &mut self,
+        members: &mut MembersRead,
+        held: TypeId,
+        subject: (Node, &Subject),
+        exit: (FlowNodeId, Option<Node>),
+        ty: TypeId,
+    ) -> Result<(), Option<Unshown>> {
+        // (An array's elements as `every` showed them are as any member is:
+        // so only if nothing the body runs writes one, the callback above
+        // all, which is given the array.)
+        if self.is_narrowed(members, held, subject, exit, ty) {
+            return Ok(());
+        }
+        let Err(unshown) = self.shown_otherwise(members, subject, exit, ty) else {
+            return Ok(());
+        };
+        let Some(every) = self.enclosed_every(members, held, ty) else {
+            return Err(unshown);
+        };
+        // (What writes is the reason, unless it is what the call is in.)
+        match unshown {
+            Some(Unshown::Writer(writer)) if !is_node_descendant_of(self.ast, every, writer) => {
+                Err(unshown)
+            }
+            _ => Err(Some(Unshown::Enclosed(every))),
+        }
+    }
+
     /// Whether what the body tests shows the value to be of the type `ty` at
     /// the flow node of an exit, past which its expression, if any, is
     /// `true`, where the type TypeScript narrows it to does not: a test that
@@ -1278,14 +1320,14 @@ impl Rules<'_, '_, '_> {
             };
             let condition = value.map(|value| (value, true));
             if let Some(held) = self.type_at(function, &of_any_type, unknown, flow, condition)
-                && self.is_of(held, ty)
+                && self.is_narrowed(members, held, (function, &of_any_type), (flow, value), ty)
             {
                 return Ok(());
             }
         }
         match members.get_or_insert_with(|| self.members_of(function, subject)) {
             Ok(members) => self.shown(members, flow, value, ty),
-            Err(writer) => Err(writer.map(Unshown::Writer)),
+            Err(unread) => Err(unread.writer.map(Unshown::Writer)),
         }
     }
 
@@ -1325,6 +1367,12 @@ impl Rules<'_, '_, '_> {
                 let writer = crate::quoting::quoted_source(self.ast, self.root, *writer);
                 format!(", as `{writer}` may write a member it tested")
             }
+            Some(Unshown::Enclosed(every)) => {
+                let every = crate::quoting::quoted_source(self.ast, self.root, *every);
+                format!(
+                    ", which does not count while `{every}` is in a function, a class or a parameter's default within the body"
+                )
+            }
             None => String::new(),
         }
     }
@@ -1356,7 +1404,7 @@ impl Rules<'_, '_, '_> {
         };
         let name = &subject.name;
         let mut open = Vec::new();
-        let mut members: MembersRead = None;
+        let mut members = self.members_by_every(function, subject);
         // Whether the body tests that it is not `null` or `undefined`, and
         // nothing more.
         let nullish = TypeFacts::EQ_UNDEFINED_OR_NULL;
@@ -1384,14 +1432,13 @@ impl Rules<'_, '_, '_> {
                     let limit = self.limit(&members);
                     return self.too_large(Stc::AssertionPredicate, node, text, limit);
                 };
-                if !self.is_of(held, ty)
-                    && let Err(member) = self.shown_otherwise(
-                        &mut members,
-                        (function, subject),
-                        (exit.flow, None),
-                        ty,
-                    )
-                {
+                if let Err(member) = self.is_kept(
+                    &mut members,
+                    held,
+                    (function, subject),
+                    (exit.flow, None),
+                    ty,
+                ) {
                     let limit = self.limit(&members);
                     if limit != Limit::Flow {
                         return self.too_large(Stc::AssertionPredicate, node, text, limit);
@@ -1569,7 +1616,7 @@ fn this_within(ast: &Ast, function: Node) -> Option<Node> {
         if node.kind(ast) == SyntaxKind::ThisKeyword {
             return Some(node);
         }
-        if crate::ast::is_class_like(ast, node)
+        if is_class_like(ast, node)
             || is_function_like(ast, node) && node.kind(ast) != SyntaxKind::ArrowFunction
         {
             continue;

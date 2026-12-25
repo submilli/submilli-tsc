@@ -41,8 +41,8 @@ use submilli_front_end::typed_ast::{
     TypedParam, TypedStringEnumDecl, TypedStringEnumMember, TypedTypeAliasDecl, TypedTypeDecl,
 };
 use submilli_front_end::{
-    Dispatch, GenericParameters, Ident, IndexSignature, MangledName, MemberKey, MethodSig, Param,
-    PropertySig, Span, Type, TypeKind, TypeSymbol, mangle,
+    Dispatch, GenericParameters, Ident, IndexSignature, MangledName, MemberKey, MethodOverload,
+    MethodSig, Param, PropertySig, Span, Type, TypeKind, TypeSymbol, mangle,
 };
 
 use super::module_set::ModuleSet;
@@ -3119,11 +3119,11 @@ impl Lowerer<'_, '_> {
     /// Adds to `properties` and `methods` the members of the interface
     /// `script_type` that it inherits: each property of the checker's
     /// declared type of the interface that is none of its own, of the
-    /// checker's type of it there (the bases' type arguments applied), and
-    /// the call signature (`call`) where the interface declares none. A base's
-    /// method of more than one signature, or a call signature beside the
-    /// own one, is an overload set (row `overloads`), and a base's
-    /// construct signature is refused as an own one is (row
+    /// checker's type of it there (the bases' type arguments applied), a
+    /// prelude's overloaded method with each of its signatures (D-1020),
+    /// and the call signature (`call`) where the interface declares none. A
+    /// call signature beside the own one is an overload set (row
+    /// `overloads`), and a base's construct signature is refused as an own one is (row
     /// `construct-signatures`); a failure is located at the `extends`
     /// clause `heritage`.
     fn inherit_members(
@@ -3238,21 +3238,35 @@ impl Lowerer<'_, '_> {
             let signatures = self
                 .checker
                 .get_signatures_of_type(without, SignatureKind::CALL);
-            let [signature] = *signatures else {
-                let construct = format!(
-                    "the overloads of `{name}` that the interface `{}` inherits",
-                    script_type.name
-                );
-                return Err(self.refuse(heritage, &construct));
+            // A defence: a method has a signature. (Several, a prelude's
+            // overloaded method's, `Array#filter`, each in its order: a
+            // script declares none, row `overloads`.)
+            let Some((first, rest)) = signatures.split_first() else {
+                return Err(self.refuse_kind(heritage));
             };
             let member = format!("the method `{}`", crate::quoting::shortened(&name));
-            let sig = self.inherited_method(
+            let mut sig = self.inherited_method(
                 script_type,
                 interface_names,
                 heritage,
-                (signature, &member),
+                (*first, &member),
                 optional,
             )?;
+            for signature in rest {
+                let overload = self.inherited_method(
+                    script_type,
+                    interface_names,
+                    heritage,
+                    (*signature, &member),
+                    optional,
+                )?;
+                sig.overloads.push(MethodOverload {
+                    generics: overload.generics,
+                    params: overload.params,
+                    ret: overload.ret,
+                    predicate: overload.predicate,
+                });
+            }
             methods.insert(name, sig);
         } else {
             let ty = self.lower_annotated_type_at(member, heritage, None)?;
@@ -3442,6 +3456,8 @@ impl Lowerer<'_, '_> {
             params,
             ret,
             predicate,
+            inherited_from: None,
+            reads_this: false,
             doc: None,
         })
     }
@@ -3619,6 +3635,8 @@ impl Lowerer<'_, '_> {
             params,
             ret: ret.clone(),
             predicate,
+            inherited_from: None,
+            reads_this: false,
             doc: None,
         };
         let typed = match key {
@@ -4294,6 +4312,8 @@ mod tests {
             },
             function,
             visibility: Visibility::Public,
+            inherited_from: None,
+            reads_this: false,
             doc: None,
         };
         let symbol = TypeSymbol {
@@ -4301,6 +4321,7 @@ mod tests {
             mangled_name: class.clone(),
             declaration_span: Span::at(FileId(0)),
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics: GenericParameters::default(),
                 fields: std::collections::BTreeMap::new(),
                 narrowing_checks: std::collections::BTreeMap::new(),

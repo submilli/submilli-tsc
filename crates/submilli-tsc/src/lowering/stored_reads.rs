@@ -2914,8 +2914,14 @@ fn is_discarded(ast: &crate::ast::Ast, child: Node, parent: Node) -> bool {
     }
 }
 
+/// Whether the value of `node` goes nowhere ([`is_discarded`]).
+pub(super) fn is_dropped(ast: &crate::ast::Ast, node: Node) -> bool {
+    let (child, parent) = outside_parentheses(ast, node);
+    is_discarded(ast, child, parent)
+}
+
 /// `node` out of its parentheses, and what holds it there.
-fn outside_parentheses(ast: &crate::ast::Ast, node: Node) -> (Node, Node) {
+pub(super) fn outside_parentheses(ast: &crate::ast::Ast, node: Node) -> (Node, Node) {
     let mut child = node;
     let mut parent = node.parent(ast);
     while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {

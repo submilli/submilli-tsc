@@ -559,7 +559,7 @@ fn a_call_of_a_union_typescript_cannot_call_has_its_error_alone() {
             "Array[k]",
         ),
         (
-            "function g(b: boolean): number[] {\n  const f = b ? Array.from : Array.of;\n  return f([1, 2] as number[]);\n}\nfunction main(): void {}\n",
+            "function one<T>(x: T): T[] {\n  return [x];\n}\nfunction two<T, U>(x: T[], y?: U): T[] {\n  return x;\n}\nfunction g(b: boolean): number[] {\n  const f = b ? one : two;\n  return f([1, 2] as number[]);\n}\nfunction main(): void {}\n",
             "f",
         ),
     ] {

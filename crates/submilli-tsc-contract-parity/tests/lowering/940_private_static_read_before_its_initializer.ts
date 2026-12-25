@@ -2,10 +2,9 @@
 // A private static and a static auto-accessor's storage read before their
 // initializers have run, through a function a static initializer calls
 // (INT-130; no TS2729, which reports a direct read only): JavaScript
-// throws a `TypeError` (the class has no such private name yet). An
-// upstream defect (I-641; row `private-static-early-read`): the back end's
-// guard of the static's global throws a `ReferenceError` (as O-164 has it
-// for a public static, where JavaScript reads `undefined`).
+// throws a `TypeError` (the class has no such private name yet), and so
+// does the back end since the engine 0.6.7 (SUB-2659, I-641; row
+// `private-static-early-read`).
 function attempt(run: () => number): string {
   try {
     return String(run());

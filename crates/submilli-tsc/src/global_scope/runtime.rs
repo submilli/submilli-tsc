@@ -26,23 +26,24 @@ const HOST: [&str; 2] = [
 
 /// The JSON of the core standard library, in upstream's order (alphabetical;
 /// upstream's codegen relies on it).
-const STDLIB: [&str; 16] = [
+const STDLIB: [&str; 17] = [
     include_str!("../../declarations/stdlib/00-submilli-code.json"),
     include_str!("../../declarations/stdlib/01-submilli-cost.json"),
     include_str!("../../declarations/stdlib/02-submilli-crypto.json"),
-    include_str!("../../declarations/stdlib/03-submilli-embedding.json"),
-    include_str!("../../declarations/stdlib/04-submilli-fs.json"),
-    include_str!("../../declarations/stdlib/05-submilli-git.json"),
-    include_str!("../../declarations/stdlib/06-submilli-http.json"),
-    include_str!("../../declarations/stdlib/07-submilli-human.json"),
-    include_str!("../../declarations/stdlib/08-submilli-llm.json"),
-    include_str!("../../declarations/stdlib/09-submilli-secrets.json"),
-    include_str!("../../declarations/stdlib/10-submilli-security.json"),
-    include_str!("../../declarations/stdlib/11-submilli-session.json"),
-    include_str!("../../declarations/stdlib/12-submilli-url.json"),
-    include_str!("../../declarations/stdlib/13-submilli-uuid.json"),
-    include_str!("../../declarations/stdlib/14-submilli-variables.json"),
-    include_str!("../../declarations/stdlib/15-submilli-ws.json"),
+    include_str!("../../declarations/stdlib/03-submilli-csv.json"),
+    include_str!("../../declarations/stdlib/04-submilli-embedding.json"),
+    include_str!("../../declarations/stdlib/05-submilli-fs.json"),
+    include_str!("../../declarations/stdlib/06-submilli-git.json"),
+    include_str!("../../declarations/stdlib/07-submilli-http.json"),
+    include_str!("../../declarations/stdlib/08-submilli-human.json"),
+    include_str!("../../declarations/stdlib/09-submilli-llm.json"),
+    include_str!("../../declarations/stdlib/10-submilli-secrets.json"),
+    include_str!("../../declarations/stdlib/11-submilli-security.json"),
+    include_str!("../../declarations/stdlib/12-submilli-session.json"),
+    include_str!("../../declarations/stdlib/13-submilli-url.json"),
+    include_str!("../../declarations/stdlib/14-submilli-uuid.json"),
+    include_str!("../../declarations/stdlib/15-submilli-variables.json"),
+    include_str!("../../declarations/stdlib/16-submilli-ws.json"),
 ];
 
 /// The runtime's declarations of one compile, owned by it.
@@ -142,8 +143,8 @@ mod tests {
             .iter()
             .map(|declaration| declaration.package_name.as_str())
             .collect();
-        assert_eq!(names.len(), 16);
+        assert_eq!(names.len(), 17);
         assert!(names.windows(2).all(|pair| pair[0] < pair[1]), "{names:?}");
-        assert_eq!(runtime.packages().len(), 19);
+        assert_eq!(runtime.packages().len(), 20);
     }
 }

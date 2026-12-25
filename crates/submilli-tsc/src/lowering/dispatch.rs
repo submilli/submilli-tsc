@@ -1828,10 +1828,10 @@ impl<'l> Lowerer<'l, '_> {
         let mut calls = Vec::with_capacity(groups.len());
         for group in &groups {
             if let Some(method) = group_method(group.reading, name_node) {
-                if matches!(group.reading, Reading::Interface(_) | Reading::Part { .. }) {
-                    self.refuse_overloaded_method(node, &method)?;
-                }
-                calls.push(GroupCall::Method(method));
+                let signature = self.resolved_signature(node);
+                calls.push(GroupCall::Method(
+                    self.called_method(node, &method, signature)?,
+                ));
                 continue;
             }
             calls.push(match group.reading {
@@ -1858,7 +1858,7 @@ impl<'l> Lowerer<'l, '_> {
         // parameter (TS2558); a field's function type decides it at its
         // call (`closure_call`).
         let generic = calls.iter().find_map(|call| match call {
-            GroupCall::Method(method) if !method.sig.generics.is_empty() => Some(method),
+            GroupCall::Method(method) if !method.generics().is_empty() => Some(method),
             GroupCall::Method(_) | GroupCall::Field | GroupCall::Absent => None,
         });
         let field = calls.iter().any(|call| matches!(call, GroupCall::Field));
@@ -1880,10 +1880,10 @@ impl<'l> Lowerer<'l, '_> {
                         self.view_as_part(left, part);
                     }
                     let (receiver, _) = self.lower_receiver(left)?;
-                    let facts = self.parameter_facts(&method.sig.params);
+                    let facts = self.parameter_facts(method.params());
                     let args = self.bind_arguments(
                         node,
-                        &method.sig.params,
+                        method.params(),
                         &facts,
                         None,
                         GenericDefaults::Refused,
@@ -2197,15 +2197,17 @@ impl<'l> Lowerer<'l, '_> {
         receiver: ExprId,
         held: &[Temporary],
     ) -> Step<(TypedExprKind, Type)> {
-        let signature = self.group_signature(node, types, name, type_arguments)?;
+        let resolved = self.resolved_signature(node);
+        let method = &self.called_method(node, method, resolved)?;
+        let signature = self.group_signature(node, method, (types, name), type_arguments)?;
         let held = HeldArguments {
             temps: held,
             signature,
         };
-        let facts = self.parameter_facts(&method.sig.params);
+        let facts = self.parameter_facts(method.params());
         let args = self.bind_arguments(
             node,
-            &method.sig.params,
+            method.params(),
             &facts,
             Some(&held),
             GenericDefaults::Refused,
@@ -2731,11 +2733,18 @@ impl<'l> Lowerer<'l, '_> {
             owner,
             key,
             sig,
+            overload: None,
             at: self.callee_of(node),
         };
-        let facts = self.parameter_facts(&sig.params);
-        let args =
-            self.bind_arguments(node, &sig.params, &facts, None, GenericDefaults::Refused)?;
+        let method = self.called_method(node, &method, Some(signature))?;
+        let facts = self.parameter_facts(method.params());
+        let args = self.bind_arguments(
+            node,
+            method.params(),
+            &facts,
+            None,
+            GenericDefaults::Refused,
+        )?;
         let type_args = self.method_type_arguments(node, &method, Some(signature))?;
         let ty = self.recorded_type(node)?;
         let call = self.method_call(
@@ -2850,15 +2859,16 @@ impl<'l> Lowerer<'l, '_> {
         TypeId::NIL
     }
 
-    /// The signature of the method `name` of the values of `types`, which
-    /// a method of one interface has one of (an overloaded method is
-    /// refused before); a generic one's at `type_arguments`, the call's
-    /// (the checker's instantiation, `getSignatureInstantiation`).
+    /// The signature of the method `method`, `name`, of the values of
+    /// `types`: the one it has, or, of a method of several, the one the
+    /// call names ([`Self::called_method`]); a generic one's at
+    /// `type_arguments`, the call's (the checker's instantiation,
+    /// `getSignatureInstantiation`).
     fn group_signature(
         &mut self,
         node: Node,
-        types: &[TypeId],
-        name: &str,
+        method: &Method<'l>,
+        (types, name): (&[TypeId], &str),
         type_arguments: Option<&[TypeId]>,
     ) -> Step<SignatureId> {
         let group = self.checker.get_union_type(types);
@@ -2873,8 +2883,27 @@ impl<'l> Lowerer<'l, '_> {
         let signatures = self
             .checker
             .get_signatures_of_type_exported(member, SignatureKind::CALL);
-        let [signature] = signatures.as_slice() else {
-            // A defence: one method of one interface has one signature.
+        let signature = if method.sig.overloads.is_empty() {
+            match signatures.as_slice() {
+                [signature] => Some(signature),
+                _ => None,
+            }
+        } else {
+            // (At the call's place among them first, where the property
+            // keeps the order of its declarations.)
+            let position = method.position();
+            let mut is_called = |signature: &SignatureId| {
+                self.method_at_signature(method, Some(*signature))
+                    .is_some_and(|at| at.position() == position)
+            };
+            signatures
+                .get(position)
+                .filter(|signature| is_called(signature))
+                .or_else(|| signatures.iter().find(|signature| is_called(signature)))
+        };
+        let Some(signature) = signature else {
+            // A defence: one method of one interface has one signature, and
+            // one of several the one its call names.
             return Err(self.refuse_kind(node));
         };
         let type_parameters = self.checker.sig(*signature).type_parameters.len();
@@ -3743,8 +3772,8 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The call `Array.isArray(<value>)`, its receiver pushed at the
-    /// current level: the call of the prelude's `isArray<T>(value: T):
-    /// value is T & unknown[]` as a program's call of it lowers (`calls`'
+    /// current level: the call of the prelude's `isArray(value: unknown):
+    /// value is unknown[]` as a program's call of it lowers (`calls`'
     /// `method_call`: the argument boxed, the predicate kept), the global
     /// and the method noted as the script's. A prelude that declares no
     /// `Array` or no `isArray` (a defence: the runtime's does) has no such
@@ -4589,6 +4618,7 @@ pub(super) fn group_method(reading: Reading<'_>, at: Node) -> Option<Method<'_>>
             owner,
             key,
             sig,
+            overload: None,
             at,
         }),
         Reading::Class(ClassMember {
@@ -4599,6 +4629,7 @@ pub(super) fn group_method(reading: Reading<'_>, at: Node) -> Option<Method<'_>>
             owner,
             key: submilli_front_end::MemberKey::Named(method),
             sig,
+            overload: None,
             at,
         }),
         Reading::Interface(_)

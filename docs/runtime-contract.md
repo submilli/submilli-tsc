@@ -9,9 +9,9 @@ its own change: re-survey, update this file, the versions and the three
 lines of `scripts/fetch-references.sh` that `scripts/check-contract.py`
 holds the manifests, the locks and the releases to, and propose a row for
 anything that cannot follow upstream.
-PIN: e319ffe7 (2026-12-23, "Release v0.6.6"), INT-150's re-pin (D-994,
-D-996): the source of `submilli-engine` 0.6.6, and of `submilli-front-end`
-0.7.0 (made from 7420ff50, whose contract sources are the pin's). Section 13 lists every contract change from b13b1727 to
+PIN: f354577a (2026-12-25, "Release v0.6.7"), INT-160's re-pin (D-1018,
+D-1020): the source of `submilli-engine` 0.6.7, and of `submilli-front-end`
+0.8.0 (made from 784e18f8, whose contract sources are the pin's). Section 13 lists every contract change from b13b1727 to
 aa40a204 and is the description of the API (§13.1); section 14 lists every
 change from aa40a204 to 3f7ba121, section 15 every change from 3f7ba121
 to 00c48549, section 16 every change from 00c48549 to fe70ef28, section 17
@@ -20,7 +20,8 @@ every change from fe70ef28 to 15a099b1, section 18 every change from
 section 20 every change from d9907470 to a9c910fb, section 21 every
 change from a9c910fb to 465e9495, section 22 every change from
 465e9495 to 4df3e80e, section 23 every change from 4df3e80e to 19268bf9,
-and section 24 every change from 19268bf9 to the pin. Sections 1 to 7 and
+section 24 every change from 19268bf9 to e319ffe7, and section 25 every
+change from e319ffe7 to the pin. Sections 1 to 7 and
 9 were
 surveyed at b13b1727 (first at e983a4f3, re-surveyed at ecfff0c7 for
 INT-001, moved to 88625380 for INT-012 and to b13b1727 for INT-017, §10 to
@@ -29,10 +30,10 @@ citations of the contract's files are at b13b1727 (`git show
 b13b1727:<path>`), whose files aa40a204 moved to
 `crates/submilli-front-end/src/` (§13). Section 8 is history.
 -->
-# Submilli compiler/runtime contract (submilli-public, pin e319ffe7)
+# Submilli compiler/runtime contract (submilli-public, pin f354577a)
 
-Read-only survey. Repository: `~/git/submilli-public` at the pin `e319ffe7`
-(2026-12-23, "Release v0.6.6"). The original survey (2026-10-28) was at
+Read-only survey. Repository: `~/git/submilli-public` at the pin `f354577a`
+(2026-12-25, "Release v0.6.7"). The original survey (2026-10-28) was at
 `e983a4f3`; sections 1 to 9 were re-surveyed at `ecfff0c7` on 2026-11-07
 for INT-001, moved to `88625380` on 2026-11-09 for INT-012 (§11.10), to
 `b13b1727` on 2026-11-13 for INT-017 (§12.9), their changes to `aa40a204`
@@ -3988,3 +3989,83 @@ Three join it (374, 459 and 496, I-868). Eight scripts are added for fixes
 whose rows had none (`1057` to `1064`), SUB-2451's among them, and run with
 no entry. Of upstream's package fixtures five are its new texts and three are
 new.
+
+## 25. Drift, e319ffe7 to f354577a (surveyed 2026-12-25)
+
+`e319ffe7` is an ancestor of `f354577a` (2026-12-25, "Release v0.6.7"),
+sixteen commits. `submilli-front-end` 0.8.0 is made from `784e18f8` and
+`submilli-engine` 0.6.7 from `f354577a`; the two commits between them change
+neither crate's sources. Method as in §17.
+
+**25.1 The contract crate.** Each new field has a default, so a declaration
+written before it reads as before.
+
+- `TypeKind::Class.abstract_class` and `TypeKind::is_abstract_class` (CD-043,
+  SUB-2683): the class is declared `abstract`, whatever its members. Codegen
+  reads neither. This compiler writes `false` until INT-139.
+- `inherited_from` on `MethodSig`, `FieldSig` and `StaticAccessorSig` (CD-046,
+  SUB-2684): the class that declares a static its subclass lists. `None` until
+  INT-138.
+- `reads_this` on `MethodSig` and `StaticAccessorSig` (CD-042, SUB-2682): the
+  static reads `this`. `false` until INT-138, which also reads it: an absent
+  field says nothing of a declaration made before it.
+- `TypedExprKind::PrivateStaticDefined { mangled }` (SUB-2659, #547): whether a
+  private static field's initializer has run. A brand check of one is `o === C
+  && d`; this compiler writes it so, and the check of a known class as `d`
+  alone (`lowering/private_names.rs`, D-1020).
+- `TypedAst::widened_missing_reads` may list the `Undefined` that initializes a
+  binding of `maybe_missing_locals` (CD-047, SUB-2690): INT-143's.
+- `CompiledPackage::test_surface`'s documentation: a value a module re-exports from
+  another package keeps that package's name, and a test imports it from there
+  (SUB-2673): INT-136's.
+- `PackageDeclaration::check_type_limits` measures an index signature's key
+  (SUB-2678): `well_formed::check_measured` is deleted (I-651).
+- `FileId::CSV`; `FileId::FIRST_RESERVED` is `u32::MAX - 30`.
+
+**25.2 The engine.**
+
+- The runtime's fixes, each with its row of `docs/divergences.md` §12:
+  SUB-1834, SUB-2427, SUB-2428, SUB-2435, SUB-2458, SUB-2659, SUB-2702 and
+  SUB-2817. SUB-2241 and SUB-2652 are answered as documented differences: their
+  rows stay.
+- An overloaded method of a host interface is called as any method, with the
+  parameters, type arguments and result of the signature the call resolved to;
+  codegen adapts the boxing to the one host function (SUB-2694).
+- `filter`, `find` and `findLast` test the elements a guard passed against the
+  predicate's type at run time (SUB-2694).
+- `new Array(n).fill(v)` runs by `ArrayConstructor#withLength` (SUB-2806), and
+  `new Array(a, b)` by `ArrayConstructor#<new>` (SUB-2628): INT-154 lowers the
+  first.
+- The check-discipline rule keeps a new value the body's own after `fill` or
+  `sort` (SUB-2815).
+- `fs.lines()` is buffered, and host calls no longer contend for one lock
+  (SUB-2796).
+
+**25.3 The runtime's declarations.** The prelude and one new package differ;
+the other sixteen files are byte for byte the same.
+
+- `Array#every`, `filter`, `find` and `findLast`: the predicate overload `<S
+  extends T>(guard)` first, then the plain one. The read-only view this
+  compiler renders of them passes its callbacks a `readonly T[]`, as
+  TypeScript's `ReadonlyArray` does.
+- `Array#flat`'s depth has the default `1`; the internal file's `flat` stays
+  (row `flat-static-type`).
+- `ArrayConstructor`: `new <T>(arrayLength: number): T[]` and `new <T>(...items:
+  T[]): T[]`, no `any[]` signature and no call signature (I-908); `from` with
+  no mapper, with one, and with one that may be `undefined`; `isArray(value:
+  unknown): value is unknown[]` in place of `value is T & unknown[]`.
+- `Object.assign`: TypeScript's four signatures, the last giving `unknown`.
+- `Set#intersection` gives `Set<T & U>`.
+- `Date`, a value of `DateConstructor` that holds `UTC` alone (SUB-2807):
+  withheld from the global scope until INT-155.
+- The documentation of `Object.keys`, `values` and `entries` and of
+  `RegExp#source`.
+- `submilli:csv` (SUB-2804): `parseRows`, `parseRecords`, `readRows`,
+  `readRecords`, `stringify` and their three types.
+
+**25.4 The parity ledger.** Five entries leave it: scripts 246, 940, 943, 1003
+and 1077. No entry joins it or changes its failure. Six scripts are added
+(`1081` to `1086`). Of the curated packages, `github`'s source is new (#533),
+so two of its lines name other places. Of upstream's suites
+(`conformance/upstream`), five fixtures are new, and 26 more cases pass than at
+`e319ffe7`; no line has the reason `?`.

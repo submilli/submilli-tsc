@@ -611,19 +611,26 @@ impl<'l> Lowerer<'l, '_> {
                 // tests read (`SuperMethodCall.type_args`, CD-026,
                 // SUB-2501): lowered after the arguments, as a method
                 // call's are.
-                if sig.generics.is_empty() {
-                    self.refuse_type_arguments(node)?;
-                }
-                let facts = self.parameter_facts(&sig.params);
-                let args =
-                    self.bind_arguments(node, &sig.params, &facts, None, GenericDefaults::Refused)?;
                 let method = super::calls::Method {
                     owner,
                     key: submilli_front_end::MemberKey::Named(name),
                     sig,
+                    overload: None,
                     at: callee,
                 };
                 let signature = self.resolved_signature(node);
+                let method = self.called_method(node, &method, signature)?;
+                if method.generics().is_empty() {
+                    self.refuse_type_arguments(node)?;
+                }
+                let facts = self.parameter_facts(method.params());
+                let args = self.bind_arguments(
+                    node,
+                    method.params(),
+                    &facts,
+                    None,
+                    GenericDefaults::Refused,
+                )?;
                 let type_args = self.method_type_arguments(node, &method, signature)?;
                 self.externals
                     .methods
@@ -632,7 +639,7 @@ impl<'l> Lowerer<'l, '_> {
                         MethodKey::Named(name.to_string()),
                     ))
                     .or_default()
-                    .insert(facts.arity(&sig.params, type_args.len(), false));
+                    .insert(facts.arity(method.params(), type_args.len(), false));
                 let at = match callee.kind(ast) {
                     SyntaxKind::PropertyAccessExpression => callee.name(ast),
                     _ => callee.argument_expression(ast),

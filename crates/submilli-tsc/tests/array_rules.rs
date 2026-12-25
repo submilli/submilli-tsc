@@ -5,10 +5,11 @@
 //! and the lowering reports nothing of its own there (INT-026); the
 //! element form (two or more arguments, or one that cannot be a number)
 //! adds no error of the rule's. TypeScript accepts each rejected program
-//! with its `lib.d.ts` (`tsc --strict`); under the runtime's prelude,
-//! whose `ArrayConstructor` declares no construct or call signature yet
-//! (I-560, SUB-2628), the pin's TS2351 or TS2349 stands beside the rule's
-//! error at the callee, and nothing else.
+//! with its `lib.d.ts` (`tsc --strict`), and under the runtime's prelude,
+//! whose `ArrayConstructor` declares the construct signatures since 0.8.0
+//! (SUB-2628), a `new` has the rule's error alone; the call `Array(…)`,
+//! which it declares no signature of (row `array-constructor-signature`,
+//! I-908), has the pin's TS2348 beside it, and nothing else.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -25,10 +26,10 @@ const FILE: FileId = FileId(4);
 const MESSAGE: &str = "`new Array(n)` makes an array of `n` holes, which Submilli does not have";
 const HELP: &str = "`Array.from({ length: n }, (_, i) => …)` builds it with a value at each index; for one element, write `[x]`";
 
-/// The pin's errors of a `new` and a call of the prelude's `Array`, whose
-/// `ArrayConstructor` has no construct or call signature (I-560).
-const NOT_CONSTRUCTABLE: &str = "This expression is not constructable.";
-const NOT_CALLABLE: &str = "This expression is not callable.";
+/// The pin's error of a call of the prelude's `Array`, whose
+/// `ArrayConstructor` has no call signature (I-908).
+const NOT_CALLABLE: &str =
+    "Value of type 'ArrayConstructor' is not callable. Did you mean to include 'new'?";
 
 /// Each diagnostic of `source`: the text it is at, its message and its
 /// help.
@@ -88,14 +89,15 @@ fn split(source: &str) -> (Vec<String>, Vec<(usize, usize, String)>) {
     let rule = rule
         .into_iter()
         .map(|(start, end)| {
-            // Nothing else is at or inside the call but the pin's errors
-            // of the prelude's `Array` (the lowering's refusals there are
-            // the rule's error's, INT-026).
+            // Nothing else is at or inside the call but the pin's error of
+            // a call of the prelude's `Array`, and that of elements of two
+            // types (the lowering's refusals there are the rule's error's,
+            // INT-026).
             for (other_start, other_end, message) in &others {
                 assert!(
                     !(start <= *other_start && *other_end <= end)
-                        || message == NOT_CONSTRUCTABLE
-                        || message == NOT_CALLABLE,
+                        || message == NOT_CALLABLE
+                        || mixed(message),
                     "{source}: {message}"
                 );
             }
@@ -105,8 +107,15 @@ fn split(source: &str) -> (Vec<String>, Vec<(usize, usize, String)>) {
     (rule, others)
 }
 
+/// Whether `message` is the pin's error of an element whose type is not
+/// the first's (`new Array("a", 1)`, whose one `T` TypeScript infers of
+/// the first), or of an argument that `readonly` elements do not fit.
+fn mixed(message: &str) -> bool {
+    message.starts_with("Argument of type ") && message.contains(" is not assignable to parameter")
+}
+
 /// That `source` has the rule's errors at `at` and, at them, only the
-/// pin's errors of a `new` or a call of the prelude's `Array`.
+/// pin's errors `split` names.
 fn rejected(source: &str, at: &[&str]) {
     let (rule, _) = split(source);
     assert_eq!(rule, at, "{source}");
@@ -273,8 +282,8 @@ fn an_argument_of_an_error_is_the_pins_alone() {
             .iter()
             .any(|(_, _, message)| message.contains("missing"))
     );
-    // Today the pin types a `new` of the prelude's `Array` as its error
-    // too: an enclosing `new Array(new Array(n))` is the inner's alone.
+    // An enclosing `new Array(new Array(n))` is an array of the inner's:
+    // the inner's error alone.
     rejected(
         "const n: number = 3;\nconst a = new Array(new Array(n));\n",
         &["new Array(n)"],
@@ -346,9 +355,8 @@ fn the_constructor_through_another_name_or_its_type_is_rejected() {
 #[test]
 fn a_construct_signature_beside_the_preludes_gives_the_rules_error_alone() {
     // A construct signature of an intersection with the prelude's
-    // `ArrayConstructor` checks as the re-pin that brings SUB-2628 will:
-    // the rule's error alone, and the lowering reports nothing of its own
-    // there (INT-026).
+    // `ArrayConstructor`: the rule's error alone, and the lowering reports
+    // nothing of its own there (INT-026).
     let source = "function f(C: ArrayConstructor & { new (n: number): number[] }): number[] {\n  return new C(3);\n}\nfunction main(): number {\n  return 0;\n}\n";
     let (rule, _) = split(source);
     assert_eq!(rule, ["new C(3)"]);
@@ -499,15 +507,12 @@ fn a_file_under_ts_nocheck_is_checked_and_a_decorator_is_the_lowerings_alone() {
     assert_eq!(rule, ["new Array(n)"]);
     assert_eq!(
         others,
-        [
-            (50, 55, NOT_CONSTRUCTABLE.to_string()),
-            (
-                0,
-                14,
-                "Diagnostic suppression directive '@ts-nocheck' has no effect; fix the reported errors"
-                    .to_string()
-            ),
-        ]
+        [(
+            0,
+            14,
+            "Diagnostic suppression directive '@ts-nocheck' has no effect; fix the reported errors"
+                .to_string()
+        ),]
     );
     // The checker records nothing of a decorator (R-12); the lowering
     // refuses it.

@@ -500,6 +500,8 @@ impl<'l> Lowerer<'l, '_> {
                         accessor,
                         function: function.clone(),
                         visibility,
+                        inherited_from: None,
+                        reads_this: false,
                         doc,
                     });
                 }

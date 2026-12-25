@@ -4079,6 +4079,7 @@ fn a_writable_static_of_a_runtime_class_gets_no_own_property_below_a_package_cla
             over_prototype: false,
             abstract_property: false,
             private_name: false,
+            inherited_from: None,
             doc: None,
         },
     );

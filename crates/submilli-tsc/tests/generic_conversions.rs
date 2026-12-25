@@ -468,6 +468,24 @@ fn a_generic_iterator_the_host_reads_is_rejected_with_its_repair() {
 }
 
 #[test]
+fn a_call_by_a_key_of_overloaded_methods_is_read_at_the_signature_it_resolves_to() {
+    // The prelude's `find` and `findLast` have a generic signature, a
+    // guard's, and a plain one: a call at the plain one has no type
+    // arguments to pass, one at the guard's does.
+    let program = |body: &str| {
+        format!(
+            "function f(xs: (number | string)[], k: \"find\" | \"findLast\"): string {{\n  return String({body});\n}}\nfunction main(): string {{\n  return f([1], \"find\");\n}}\n"
+        )
+    };
+    repair_compiles(&program("xs[k]((x) => x !== 1)"), &[]);
+    let guard = "xs[k]((x): x is number => typeof x === \"number\")";
+    let found = rejected(&program(guard));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0, guard);
+    assert!(found[0].1.contains("a call of a value of the union type"));
+}
+
+#[test]
 fn what_runs_exactly_is_no_part_of_the_rule() {
     // A conversion at the value's root (INT-038), at an interface of one
     // call signature, at a union of function types and in a cast, a

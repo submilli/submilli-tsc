@@ -25,7 +25,7 @@ calls it to parse and check scripts and packages:
 ```toml
 [dependencies]
 submilli-tsc = "0.1"
-submilli-front-end = "0.7"
+submilli-front-end = "0.7" # what 0.1.0 takes; `main` takes 0.8
 ```
 
 The crates: `submilli-tsc` (the facade, the API and the command line), and below it

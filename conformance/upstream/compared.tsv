@@ -154,7 +154,6 @@ typescript/expressions/optionalChaining/optionalChainingInference.ts	34	45
 typescript/expressions/propertyAccess/propertyAccessNumericLiterals.ts	0	13
 typescript/expressions/propertyAccess/propertyAccessStringIndexSignature.ts	15	16
 typescript/expressions/superCalls/superCalls.ts	6	8
-typescript/expressions/typeGuards/TypeGuardWithArrayUnion.ts	3	4
 typescript/expressions/typeGuards/typeGuardNarrowsToLiteralType.ts	13	16
 typescript/expressions/typeGuards/typeGuardNarrowsToLiteralTypeUnion.ts	13	16
 typescript/expressions/typeGuards/typeGuardOfFormFunctionEquality.ts	13	16
@@ -209,6 +208,7 @@ typescript/parser/ecmascript5/RegularExpressions/parseRegularExpressionMixedWith
 typescript/parser/ecmascript5/RegularExpressions/parserRegularExpression3.ts	0	2
 typescript/parser/ecmascript5/SuperExpressions/parserSuperExpression2.ts	0	1
 typescript/parser/ecmascript5/SuperExpressions/parserSuperExpression3.ts	0	1
+typescript/parser/ecmascript5/parser15.4.4.14-9-2.ts	23	26
 typescript/pedantic/noUncheckedIndexedAccess.ts	126	129
 typescript/pedantic/noUncheckedIndexedAccessDestructuring.ts	38	41
 typescript/salsa/propertyAssignmentUseParentType1.ts	5	6
@@ -252,7 +252,6 @@ typescript/types/mapped/mappedTypes6.ts	65	69
 typescript/types/members/objectTypeHidingMembersOfObject.ts	7	14
 typescript/types/members/typesWithOptionalProperty.ts	9	29
 typescript/types/namedTypes/optionalMethods.ts	55	64
-typescript/types/never/neverInference.ts	17	23
 typescript/types/never/neverType.ts	53	65
 typescript/types/never/neverTypeErrors1.ts	2	4
 typescript/types/nonPrimitive/nonPrimitiveInFunction.ts	14	21
@@ -359,4 +358,4 @@ typescript/written/numericSeparators.ts	0	13
 typescript/written/typeofBigint.ts	60	68
 typescript/written/undefinedExactOptionalProperties.ts	10	13
 typescript/written/undefinedSemantics.ts	69	85
-all	24984	28241
+all	24988	28241

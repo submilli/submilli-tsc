@@ -93,13 +93,13 @@ import { x } from "../x";
 === TS2307
 import { x } from "@nope/pkg";
 --- TS2307 Cannot find module '@nope/pkg' or its corresponding type declarations.
-[candidates] packages: submilli:fs, submilli:git, submilli:ws, submilli:llm, submilli:url, submilli:code, submilli:cost, submilli:http, submilli:uuid, submilli:crypto, submilli:human, submilli:number, submilli:secrets, submilli:session, submilli:temporal, submilli:embedding, submilli:security, submilli:variables
+[candidates] packages: submilli:fs, submilli:git, submilli:ws, submilli:csv, submilli:llm, submilli:url, submilli:code, submilli:cost, submilli:http, submilli:uuid, submilli:crypto, submilli:human, submilli:number, submilli:secrets, submilli:session, submilli:temporal, submilli:embedding, submilli:security, submilli:variables
 [note] the packages listed are those loaded for this compilation, not the full catalog: use your package-discovery tool to list available packages, or check the blueprint configuration
 === TS2307
 import { x } from "submilli:fss";
 --- TS2307 Cannot find module 'submilli:fss' or its corresponding type declarations.
 [did_you_mean] did you mean `submilli:fs`?
-[candidates] packages: submilli:fs, submilli:ws, submilli:cost, submilli:git, submilli:llm, submilli:url, submilli:code, submilli:http, submilli:uuid, submilli:human, submilli:session, submilli:crypto, submilli:number, submilli:secrets, submilli:security, submilli:temporal, submilli:variables, submilli:embedding
+[candidates] packages: submilli:fs, submilli:csv, submilli:ws, submilli:cost, submilli:git, submilli:llm, submilli:url, submilli:code, submilli:http, submilli:uuid, submilli:human, submilli:session, submilli:crypto, submilli:number, submilli:secrets, submilli:security, submilli:temporal, submilli:variables, submilli:embedding
 [note] the packages listed are those loaded for this compilation, not the full catalog: use your package-discovery tool to list available packages, or check the blueprint configuration
 === TS2307
 import { x } from "@mcp/github";
@@ -145,7 +145,7 @@ export const y = x;
 import { readFileSync } from "fs";
 --- TS2591 Cannot find name 'fs'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig.
 [did_you_mean] did you mean `submilli:fs`?
-[candidates] packages: submilli:fs, submilli:ws, submilli:cost, submilli:git, submilli:llm, submilli:url, submilli:code, submilli:http, submilli:uuid, submilli:human, submilli:crypto, submilli:number, submilli:secrets, submilli:session, submilli:security, submilli:temporal, submilli:variables, submilli:embedding
+[candidates] packages: submilli:fs, submilli:ws, submilli:csv, submilli:cost, submilli:git, submilli:llm, submilli:url, submilli:code, submilli:http, submilli:uuid, submilli:human, submilli:crypto, submilli:number, submilli:secrets, submilli:session, submilli:security, submilli:temporal, submilli:variables, submilli:embedding
 [note] the packages listed are those loaded for this compilation, not the full catalog: use your package-discovery tool to list available packages, or check the blueprint configuration
 [note] Submilli has no Node.js modules and no `@types` packages, so installing type definitions does not help: `fs` is no package of this compilation; import a Submilli package instead
 === TS6137
@@ -162,8 +162,8 @@ new C();
 // with @test/hid
 import { make } from "@test/hid";
 const n: number = make();
---- TS2322 Type '__submilli_hidden_2_Hidden' is not assignable to type 'number'.
-[note] `__submilli_hidden_2_Hidden` is the compiler's name for `Hidden`, declared by the package `@test/hid`, which exports it as a type only
+--- TS2322 Type '__submilli_hidden_3_Hidden' is not assignable to type 'number'.
+[note] `__submilli_hidden_3_Hidden` is the compiler's name for `Hidden`, declared by the package `@test/hid`, which exports it as a type only
 === TS2322
 // lib.ts
 import * as m from "./A";

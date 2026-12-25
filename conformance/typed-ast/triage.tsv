@@ -16,6 +16,7 @@ extra	*	'var' declarations are excluded from this language profile.			row var a 
 extra	*	'import =' declarations are excluded from this language profile.			row import-equals an `import =` (STC0009, the syntax gate)
 extra	*	'export =' assignments are excluded from this language profile.			row export-equals an `export =` (STC0010, the syntax gate)
 extra	*	Array literal holes are excluded from this language profile.			row array-holes a hole in an array literal (STC0044, the syntax gate)
+extra	*	`new Array(n)` makes an array of `n` holes, which Submilli does not have			row array-length-constructor the length form of the `Array` constructor (O-180, STC0040)
 extra	*	Invalid escape sequences in tagged templates are excluded from this language profile.			row template-invalid-escape an escape no string holds in a tagged template (STC0045, the syntax gate)
 extra	*	A module-level 'let' whose type excludes 'undefined' requires an initializer in this language profile.			row required-initializer a module-level `let` read before any store could reach it (STC0062, PRF-002)
 extra	*	A definite assignment assertion on a variable is excluded from this language profile.			row definite-assignment-assertion a `let x!: T` the checker trusts unchecked (STC0063, PRF-002)

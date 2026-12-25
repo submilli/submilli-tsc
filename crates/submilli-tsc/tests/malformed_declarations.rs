@@ -147,6 +147,7 @@ fn class(statics: bool) -> TypeKind {
         private_name: false,
         abstract_property: false,
         over_prototype: false,
+        inherited_from: None,
         doc: None,
     };
     let make = MethodSig {
@@ -158,9 +159,12 @@ fn class(statics: bool) -> TypeKind {
         params: Vec::new(),
         ret: Type::Number,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     TypeKind::Class {
+        abstract_class: false,
         generics: GenericParameters::default(),
         fields: BTreeMap::from([("x".to_string(), field)]),
         narrowing_checks: BTreeMap::new(),
@@ -736,6 +740,8 @@ fn a_wrong_reference_in_a_namespace_or_a_method_is_found_too() {
         params: vec![Param::new("n", reference(interface_ref, "Num"))],
         ret: Type::Void,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let mut takes = interface(&[]);

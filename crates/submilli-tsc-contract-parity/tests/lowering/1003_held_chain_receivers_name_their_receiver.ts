@@ -5,8 +5,8 @@
 // checker narrowed at the `?.`. A read of the rest that finds no value
 // throws the read's `MissingValueError` (JavaScript a `TypeError`), whose
 // message names the receiver as the plain read's does
-// (`b.maybe![4]`). The back end at the pin names no receiver for a held
-// temporary: the ledger holds this script to that (SUB-2702, I-732).
+// (`b.maybe![4]`); the back end names a held temporary's source since the
+// engine 0.6.7 (SUB-2702, I-732).
 // Where the value is present or nullish, JavaScript's results.
 let failures = 0;
 function check(ok: boolean, what: string): void {

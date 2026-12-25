@@ -53,8 +53,8 @@
 @submilli/fathom	errors	response:546: 'raw.speaker' is possibly 'null' or 'undefined'.	path-narrowing-across-calls
 @submilli/fathom	errors	response:547: 'raw.speaker' is possibly 'null' or 'undefined'.	path-narrowing-across-calls
 @submilli/github	compiles	the engine's alone compiles	path-narrowing-across-calls
-@submilli/github	errors	lib:2629: 'data.total_count' is possibly 'null' or 'undefined'.	path-narrowing-across-calls
-@submilli/github	errors	lib:3096: Argument of type 'string | Uint8Array | undefined' is not assignable to parameter of type 'string'.	path-narrowing-across-calls
+@submilli/github	errors	lib:2676: 'data.total_count' is possibly 'null' or 'undefined'.	path-narrowing-across-calls
+@submilli/github	errors	lib:3166: Argument of type 'string | Uint8Array | undefined' is not assignable to parameter of type 'string'.	path-narrowing-across-calls
 @submilli/gmail	compiles	the engine's alone compiles	I-671
 @submilli/gmail	errors	lib:582: Argument of type 'DraftRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
 @submilli/gmail	errors	lib:652: Argument of type 'RawMessageRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671

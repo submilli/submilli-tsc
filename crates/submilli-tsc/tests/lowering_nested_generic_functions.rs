@@ -2304,7 +2304,6 @@ const FLOWS: &[(&str, &str)] = &[
 /// PRF-012, rejected a `throw` of no `Error`: a catch variable holds an
 /// `Error` alone.)
 const NO_SLOT_OF_B0: &[&str] = &[
-    "array_from",
     "console",
     "eq",
     "in",
@@ -2649,6 +2648,8 @@ fn generic_handlers() -> submilli_front_end::PackageDeclaration {
                     params: vec![Param::new("key", Type::String)],
                     ret: Type::union(vec![Type::TypeVar("T".to_string()), Type::Undefined]),
                     predicate: None,
+                    inherited_from: None,
+                    reads_this: false,
                     doc: None,
                 },
             )],

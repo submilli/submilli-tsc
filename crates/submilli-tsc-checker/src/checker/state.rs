@@ -862,6 +862,12 @@ pub struct Checker<'a> {
     /// to past the run of call nodes it starts (`past_call_nodes`); empty
     /// in `pin` mode; Go: checker.go:Checker.
     pub(crate) call_node_skips: super::profile::CallNodeSkips,
+    /// SUBMILLI INTERVENTION (O-43): the calls whose predicates a walk
+    /// leaves out while the layer's rule of a written type predicate asks
+    /// what a body's other tests show (`swap_left_out_calls`, row
+    /// `user-predicates`); empty at any other time and in `pin` mode; Go:
+    /// checker.go:Checker.
+    pub(crate) left_out_calls: super::profile::LeftOutCalls,
     /// SUBMILLI INTERVENTION (O-132): by `switch` statement and reading
     /// function, whether the statement's expression or a `case` test holds
     /// a call that may run the function again (`tests_past_own_call`), so
@@ -1457,6 +1463,8 @@ impl<'a> Checker<'a> {
             brand_reads: Default::default(),
             // SUBMILLI INTERVENTION (O-132): none passed yet; Go: checker.go:NewChecker.
             call_node_skips: Default::default(),
+            // SUBMILLI INTERVENTION (O-43): none left out; Go: checker.go:NewChecker.
+            left_out_calls: Default::default(),
             // SUBMILLI INTERVENTION (O-132): none tested yet; Go: checker.go:NewChecker.
             switch_own_calls: FxHashMap::default(),
             // SUBMILLI INTERVENTION (O-136): none searched yet; Go: checker.go:NewChecker.

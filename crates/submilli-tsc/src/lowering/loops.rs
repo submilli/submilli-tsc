@@ -1147,6 +1147,7 @@ impl<'l> Lowerer<'l, '_> {
             owner,
             key: MemberKey::Named("keys"),
             sig,
+            overload: None,
             at: held.node,
         };
         let kind = self.method_call(

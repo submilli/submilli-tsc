@@ -24,7 +24,7 @@ excluded	feature:using	8
 excluded	function-expando	22
 excluded	generic-value-conversions	6
 excluded	import-equals	17
-excluded	not-lowered	380
+excluded	not-lowered	379
 excluded	require	5
 excluded	runtime-evaluation	12
 excluded	var	1931
@@ -41,7 +41,7 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1579
+pass		1580
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
 strict	any-ban	195
@@ -77,7 +77,7 @@ row	and-falsy-operand	1
 row	any-ban	1050
 row	arguments	45
 row	array-holes	21
-row	array-invariance	52
+row	array-invariance	55
 row	array-length-constructor	8
 row	assertion-predicates	5
 row	builtin-namespace-write	1
@@ -107,7 +107,7 @@ row	feature:tuple-rest	39
 row	feature:using	89
 row	function-expando	83
 row	generic-limits	70
-row	generic-value-conversions	53
+row	generic-value-conversions	48
 row	getter-narrowing	5
 row	guard-false-branch	20
 row	import-equals	186

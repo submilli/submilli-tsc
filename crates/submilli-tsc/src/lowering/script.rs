@@ -313,6 +313,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// How each type parameter met is a variadic element beside fixed
     /// ones (`variadic_uses`, INT-091).
     pub(super) variadic_uses: super::variadic_uses::VariadicUses,
+    /// The names of each source file asked that stand for a value, by its
+    /// symbol (`object_assign`).
+    pub(super) names_of_files: FxHashMap<Node, FxHashMap<SymbolId, Rc<[Node]>>>,
     /// The checker types of one call signature with type parameters met
     /// so far (`structures`): generic function types, wherever they are
     /// (INT-038, INT-049).
@@ -1150,6 +1153,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             class_expressions_walked: FxHashSet::default(),
             lowered_types: FxHashMap::default(),
             variadic_uses: super::variadic_uses::VariadicUses::default(),
+            names_of_files: FxHashMap::default(),
             generic_function_types: FxHashSet::default(),
             callee_instances: FxHashMap::default(),
             packed_argument_slots: FxHashMap::default(),
@@ -3773,10 +3777,10 @@ impl Lowerer<'_, '_> {
         self.refuse_type_outside(node, t, outside)
     }
 
-    /// Whether `t` is the type of a function a package declares (its
-    /// symbol a function's, each declaration in a library file): an
-    /// overloaded one's value is CD-035's (D-694), not a program's own
-    /// overloads.
+    /// Whether `t` is the type of a function or a method a package
+    /// declares (its symbol a function's or a method's, each declaration in
+    /// a library file): an overloaded one's value (`ask`, `Array.from`) is
+    /// CD-035's (D-694, D-1020), not a program's own overloads.
     fn is_package_function_type(&mut self, t: TypeId) -> bool {
         let symbol = self.checker.ty(t).symbol;
         if symbol.is_nil()
@@ -3784,7 +3788,7 @@ impl Lowerer<'_, '_> {
                 .checker
                 .sym(symbol)
                 .flags
-                .intersects(SymbolFlags::FUNCTION)
+                .intersects(SymbolFlags::FUNCTION | SymbolFlags::METHOD)
         {
             return false;
         }
@@ -3870,10 +3874,10 @@ impl Lowerer<'_, '_> {
                 let construct = format!("the type `{text}`");
                 let note = match outside {
                     super::types::Outside::Overloads if self.is_package_function_type(t) => {
-                        "the value of an overloaded function of a package (a type of several \
-                         call signatures) has no form in the runtime's typed AST (proposed as \
-                         CD-035, owner INT-125); call the function where it is named, or pass a \
-                         function of one signature that calls it"
+                        "the value of an overloaded function or method of a package (a type of \
+                         several call signatures) is not lowered yet (CD-035, owner INT-125); \
+                         call it where it is named, or pass a function of one signature that \
+                         calls it"
                             .to_string()
                     }
                     super::types::Outside::Overloads => {

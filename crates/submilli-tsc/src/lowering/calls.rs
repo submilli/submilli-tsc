@@ -38,8 +38,9 @@ use submilli_front_end::type_size::check;
 use submilli_front_end::typed_ast::{GenericArgument, Intrinsic, TypedArrayElement, TypedExprKind};
 use submilli_front_end::types::{EnumValue, LiteralF64, TupleType};
 use submilli_front_end::{
-    DefaultValue, ExprId, Ident, MangledName, Member, MemberKey, MethodSig, Param,
-    PredicateSubject, Type, TypeKind, TypePredicate, TypeSymbol, ValueKind, ValueSymbol, mangle,
+    DefaultValue, ExprId, GenericParameters, Ident, MangledName, Member, MemberKey, MethodOverload,
+    MethodSig, Param, PredicateSubject, Type, TypeKind, TypePredicate, TypeSymbol, ValueKind,
+    ValueSymbol, mangle,
 };
 
 use super::callees::ByType;
@@ -245,6 +246,7 @@ impl<'l> Lowerer<'l, '_> {
                     owner,
                     key,
                     sig,
+                    overload: None,
                     at: self.member_name(callee),
                 };
                 self.lower_method_call(node, left, &method)
@@ -515,6 +517,7 @@ impl<'l> Lowerer<'l, '_> {
                     owner,
                     key,
                     sig,
+                    overload: None,
                     at: callee,
                 };
                 self.lower_method_call(node, callee, &method)
@@ -710,6 +713,7 @@ impl<'l> Lowerer<'l, '_> {
             owner,
             key,
             sig,
+            overload: None,
             at: callee,
         };
         self.lower_method_call(node, callee, &method)
@@ -1520,13 +1524,7 @@ impl<'l> Lowerer<'l, '_> {
         if declaration.is_nil() || declaration.kind(self.ast) != SyntaxKind::FunctionDeclaration {
             return None;
         }
-        let symbol = self.checker.get_symbol_of_declaration(declaration);
-        self.checker
-            .sym(symbol)
-            .declarations
-            .iter()
-            .filter(|declared| declared.kind(self.ast) == SyntaxKind::FunctionDeclaration)
-            .position(|declared| *declared == declaration)
+        self.declaration_position(declaration)
     }
 
     /// A call of the method `method` on the value `receiver`: `MethodCall`
@@ -1548,20 +1546,20 @@ impl<'l> Lowerer<'l, '_> {
         receiver: Node,
         method: &Method<'l>,
     ) -> Step<(TypedExprKind, Type)> {
-        self.refuse_overloaded_method(node, method)?;
-        if method.sig.generics.is_empty() {
+        let signature = self.resolved_signature(node);
+        let method = &self.called_method(node, method, signature)?;
+        if method.generics().is_empty() {
             self.refuse_type_arguments(node)?;
         }
         let (receiver, _) = self.lower_receiver(receiver)?;
-        let facts = self.parameter_facts(&method.sig.params);
+        let facts = self.parameter_facts(method.params());
         let args = self.bind_arguments(
             node,
-            &method.sig.params,
+            method.params(),
             &facts,
             None,
             GenericDefaults::Refused,
         )?;
-        let signature = self.resolved_signature(node);
         let type_args = self.method_type_arguments(node, method, signature)?;
         let ty = self.recorded_type(node)?;
         let typed = (type_args, ty.clone());
@@ -1622,7 +1620,7 @@ impl<'l> Lowerer<'l, '_> {
         if !self.takes_type_arguments(method) {
             return Ok(Vec::new());
         }
-        let type_args = self.call_type_arguments(node, signature, method.sig.generics.len())?;
+        let type_args = self.call_type_arguments(node, signature, method.generics().len())?;
         // (A method of Submilli's own that takes them tests what it returns
         // by them.)
         if mangle::is_builtin(&method.owner.mangled_name) {
@@ -1663,15 +1661,106 @@ impl<'l> Lowerer<'l, '_> {
         ))
     }
 
-    /// Refuses the call `node` of `method` where the method has several
-    /// signatures: a caller's (the contract keeps them since the re-pin of
-    /// INT-017), whose call names one `MethodSig`, the first, whatever
-    /// signature the checker resolved (row `overloads`).
-    pub(super) fn refuse_overloaded_method(&mut self, node: Node, method: &Method<'l>) -> Step<()> {
-        if method.sig.overloads.is_empty() {
-            return Ok(());
+    /// The method `method` as the call `node` of `signature`, the one the
+    /// checker resolved the call to, names it: of a method of several
+    /// signatures (`xs.filter(isString)`, `Array.from(s, f)`, a `new` of
+    /// `Array`), at the one the call resolved to, whose parameters, type
+    /// parameters and result the call has, as upstream's
+    /// `infer_overloaded_method_call` binds the winning candidate (D-1020).
+    pub(super) fn called_method(
+        &mut self,
+        node: Node,
+        method: &Method<'l>,
+        signature: Option<SignatureId>,
+    ) -> Step<Method<'l>> {
+        self.refuse_assigned_value(node, method, signature)?;
+        match self.method_at_signature(method, signature) {
+            Some(called) => Ok(called),
+            // A defence: the checker resolves a call of no error to a
+            // signature the declaration of the method writes.
+            None => Err(self.refuse_method(node, method, "overloaded")),
         }
-        Err(self.refuse_method(node, method, "overloaded"))
+    }
+
+    /// `method` at the one of its signatures that `signature` is
+    /// ([`Self::overload_position`]); `None` where it is none of them.
+    pub(super) fn method_at_signature(
+        &mut self,
+        method: &Method<'l>,
+        signature: Option<SignatureId>,
+    ) -> Option<Method<'l>> {
+        if method.sig.overloads.is_empty() {
+            return Some(*method);
+        }
+        let overload = match self.overload_position(method.sig, signature?)? {
+            0 => None,
+            position => Some(method.sig.overloads.get(position.checked_sub(1)?)?),
+        };
+        Some(Method {
+            overload,
+            ..*method
+        })
+    }
+
+    /// The position of `signature` among the signatures of the method
+    /// `sig` (its own, then its overloads, in the order the global scope
+    /// writes them, `MethodSig::signatures`), by its declaration. A
+    /// union's signature (`getUnionSignatures`) is each of its members'
+    /// that is one of the method's.
+    pub(super) fn overload_position(
+        &mut self,
+        sig: &'l MethodSig,
+        signature: SignatureId,
+    ) -> Option<usize> {
+        // (An instance of a generic signature keeps its declaration, and
+        // an instance of a union's signature keeps the union's members
+        // through its target.)
+        let resolved = self.checker.sig(signature);
+        let composite = match &resolved.composite {
+            Some(composite) => Some(Rc::clone(composite)),
+            None if resolved.target.is_nil() => None,
+            None => self.checker.sig(resolved.target).composite.clone(),
+        };
+        let own = [signature];
+        let candidates = match &composite {
+            Some(composite) if composite.is_union => composite.signatures.as_slice(),
+            _ => &own,
+        };
+        candidates.iter().find_map(|candidate| {
+            let declaration = self.checker.sig(*candidate).declaration;
+            if declaration.is_nil() {
+                return None;
+            }
+            let symbol = self.checker.get_symbol_of_declaration(declaration);
+            let declared = match self.class_member(symbol).map(|member| member.kind) {
+                Some(
+                    super::classes::ClassMemberKind::Method(_, declared)
+                    | super::classes::ClassMemberKind::StaticMethod(_, declared),
+                ) => declared,
+                Some(_) => return None,
+                None => match self.declared_member(declaration)?.kind {
+                    MemberKind::Method(_, declared) => declared,
+                    MemberKind::Property(_) => return None,
+                },
+            };
+            if !std::ptr::eq(declared, sig) {
+                return None;
+            }
+            self.declaration_position(declaration)
+        })
+    }
+
+    /// The position of `declaration` among the declarations of its kind of
+    /// its symbol.
+    fn declaration_position(&mut self, declaration: Node) -> Option<usize> {
+        let kind = declaration.kind(self.ast);
+        let symbol = self.checker.get_symbol_of_declaration(declaration);
+        self.checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .filter(|declared| declared.kind(self.ast) == kind)
+            .position(|declared| *declared == declaration)
     }
 
     /// The refusal of the call `node` of `method`, which is `what`
@@ -1714,6 +1803,7 @@ impl<'l> Lowerer<'l, '_> {
         (type_args, ty): (Vec<Type>, Type),
     ) -> Step<TypedExprKind> {
         let (owner, sig) = (method.owner, method.sig);
+        let (params, ret) = (method.params(), method.ret());
         let member = match method.key {
             // The member's name, at the span of the node that names it.
             MemberKey::Named(name) => Member::Named(Ident {
@@ -1733,17 +1823,17 @@ impl<'l> Lowerer<'l, '_> {
             .methods
             .entry((iface.clone(), MethodKey::from(method.key)))
             .or_default()
-            .insert(facts.arity(&sig.params, type_args.len(), type_predicate.is_some()));
+            .insert(facts.arity(params, type_args.len(), type_predicate.is_some()));
         // A method of a generic interface, or one with type parameters of
         // its own, boxes what its declaration types by a type parameter
         // (upstream's `infer_generic_method_call`); any other what sits in
         // the erased slot (`infer_method_call`).
-        let of_generic = !sig.generics.is_empty()
+        let of_generic = !method.generics().is_empty()
             || matches!(&owner.kind, TypeKind::Interface { generics, .. } | TypeKind::Class { generics, .. } if !generics.is_empty());
         let (boxed, boxes, boxed_result) = if of_generic {
-            (&facts.erased, facts.erases, result_is_erased(&sig.ret))
+            (&facts.erased, facts.erases, result_is_erased(ret))
         } else {
-            (&facts.boxed, facts.boxes, needs_box(&sig.ret))
+            (&facts.boxed, facts.boxes, needs_box(ret))
         };
         if !boxed_result && !boxes && type_args.is_empty() {
             return Ok(TypedExprKind::MethodCall {
@@ -1782,7 +1872,7 @@ impl<'l> Lowerer<'l, '_> {
     /// package) only where its package lists it as generic at run time
     /// (`runtime_generics`: `Response#json<T>`).
     fn takes_type_arguments(&self, method: &Method<'l>) -> bool {
-        if method.sig.generics.is_empty() {
+        if method.generics().is_empty() {
             return false;
         }
         let iface = &method.owner.mangled_name;
@@ -4156,13 +4246,49 @@ enum WrittenTypeArguments {
 }
 
 /// A method of an interface of the global scope as a call names it.
+#[derive(Clone, Copy)]
 pub(super) struct Method<'d> {
     pub(super) owner: &'d TypeSymbol,
     pub(super) key: MemberKey<'d>,
     pub(super) sig: &'d MethodSig,
+    /// The signature the call names where it is not the method's first
+    /// ([`Lowerer::called_method`]).
+    pub(super) overload: Option<&'d MethodOverload>,
     /// The node of the member's span: the name's, or the callee's for the
     /// call signature.
     pub(super) at: Node,
+}
+
+impl<'d> Method<'d> {
+    /// The position of the signature the call names among the method's
+    /// (`MethodSig::signatures`).
+    pub(super) fn position(&self) -> usize {
+        // (By the entry itself: two may be written the same.)
+        self.overload
+            .and_then(|named| {
+                let mut overloads = self.sig.overloads.iter();
+                overloads.position(|overload| std::ptr::eq(overload, named))
+            })
+            .map_or(0, |position| position.saturating_add(1))
+    }
+
+    /// The type parameters of the signature the call names.
+    pub(super) fn generics(&self) -> &'d GenericParameters {
+        self.overload
+            .map_or(&self.sig.generics, |overload| &overload.generics)
+    }
+
+    /// The parameters of the signature the call names.
+    pub(super) fn params(&self) -> &'d [Param] {
+        self.overload
+            .map_or(&self.sig.params, |overload| &overload.params)
+    }
+
+    /// The declared result of the signature the call names.
+    pub(super) fn ret(&self) -> &'d Type {
+        self.overload
+            .map_or(&self.sig.ret, |overload| &overload.ret)
+    }
 }
 
 /// The arguments of a call held in temporaries (`dispatch`, INT-030): the

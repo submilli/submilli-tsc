@@ -3677,6 +3677,8 @@ fn wide(parameters: usize) -> contract::PackageDeclaration {
             .collect(),
         ret: contract::Type::Number,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let mut declaration = contract::PackageDeclaration::with_package(WIDE);
@@ -4049,6 +4051,7 @@ fn chain_of_classes(classes: usize) -> contract::PackageDeclaration {
                 mangled_name: contract::mangle::package_symbol(package, &name),
                 declaration_span: contract::Span::at(contract::FileId(0)),
                 kind: contract::TypeKind::Class {
+                    abstract_class: false,
                     generics: contract::GenericParameters::default(),
                     fields: [(
                         format!("f{index}"),
@@ -4061,6 +4064,7 @@ fn chain_of_classes(classes: usize) -> contract::PackageDeclaration {
                             method: false,
                             over_prototype: false,
                             abstract_property: false,
+                            inherited_from: None,
                             doc: None,
                         },
                     )]
@@ -4648,7 +4652,8 @@ fn int071s_forms_are_within_the_contracts_height_and_run_at_it() {
 /// INT-130's forms at `k` additions: a private field read, a private
 /// method called, a private field read through a union of subclasses
 /// (viewed as the declaring class), the brand check of an instance's
-/// private name (`InstanceOf`) and of a private static (`o === C`), and an
+/// private name (`InstanceOf`) and of a private static (`o === C &&` its
+/// `PrivateStaticDefined`, one level more, SUB-2659), and an
 /// auto-accessor read through its getter.
 fn int130_shape(form: &str, k: usize) -> String {
     let nested = |inner: &str| format!("{}{inner}{}", "0 + (".repeat(k), ")".repeat(k));
@@ -4684,7 +4689,7 @@ const INT130_HEIGHTS: [(&str, usize); 10] = [
     ("call", 1020),
     ("union", 1019),
     ("brand", 1019),
-    ("static-brand", 1019),
+    ("static-brand", 1018),
     ("guarded-four", 1010),
     ("guarded-one", 1013),
     ("checked-view", 1017),

@@ -23,16 +23,20 @@ help: interface Array<T> {
   /** Returns a live `Iterator<[number, T]>` of index/element pairs. */
   entries(): Iterator<[number, T]>;
   /** Returns `true` if `predicate` returned a truthy value for every element. Short-circuits on the first falsy one. An empty array returns `true`. */
+  every<S extends T>(predicate: (arg0: T, arg1: number, arg2: T[]) => arg0 is S): this is S[];
   every(predicate: (arg0: T, arg1: number, arg2: T[]) => unknown): boolean;
   /** Sets every slot in `[start, end)` to `value`, in place, and returns the array. */
   fill(value: T, start?: number | undefined, end?: number | undefined): T[];
   /** Returns a new array of the elements for which `predicate` returned a truthy value. Order is preserved; the receiver is not modified. */
+  filter<S extends T>(predicate: (arg0: T, arg1: number, arg2: T[]) => arg0 is S): S[];
   filter(predicate: (arg0: T, arg1: number, arg2: T[]) => unknown): T[];
   /** Returns the first element for which `callback` returns a truthy value, or `undefined` if none match. Short-circuits on the first match. */
+  find<S extends T>(callback: (arg0: T, arg1: number, arg2: T[]) => arg0 is S): S | undefined;
   find(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T | undefined;
   /** Returns the index of the first element for which `callback` returns a truthy value, or `-1` if none match. */
   findIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number;
   /** Returns the last element for which `callback` returns a truthy value, or `undefined` if none match. Scans from the end; short-circuits on the first match. */
+  findLast<S extends T>(callback: (arg0: T, arg1: number, arg2: T[]) => arg0 is S): S | undefined;
   findLast(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T | undefined;
   /** Returns the index of the last element for which `callback` returns a truthy value, or `-1` if none match. Scans from the end. */
   findLastIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number;
@@ -92,12 +96,12 @@ help: interface Array<T> {
 }
    |
 note: 'push' is declared here.
-  --> submilli:///declarations/submilli.globals.d.ts:23:1
+  --> submilli:///declarations/submilli.globals.d.ts:27:1
    |
-22 | pop(): T | undefined;
-23 | push(...items: T[]): number;
+26 | pop(): T | undefined;
+27 | push(...items: T[]): number;
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-24 | reduce<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: T[]) => U, initial: U): U;
+28 | reduce<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: T[]) => U, initial: U): U;
 
 error[TS2551]: Property 'lenght' does not exist on type 'User[]'. Did you mean 'length'?
  --> probe.ts:4:17
@@ -124,16 +128,20 @@ help: interface Array<T> {
   /** Returns a live `Iterator<[number, T]>` of index/element pairs. */
   entries(): Iterator<[number, T]>;
   /** Returns `true` if `predicate` returned a truthy value for every element. Short-circuits on the first falsy one. An empty array returns `true`. */
+  every<S extends T>(predicate: (arg0: T, arg1: number, arg2: T[]) => arg0 is S): this is S[];
   every(predicate: (arg0: T, arg1: number, arg2: T[]) => unknown): boolean;
   /** Sets every slot in `[start, end)` to `value`, in place, and returns the array. */
   fill(value: T, start?: number | undefined, end?: number | undefined): T[];
   /** Returns a new array of the elements for which `predicate` returned a truthy value. Order is preserved; the receiver is not modified. */
+  filter<S extends T>(predicate: (arg0: T, arg1: number, arg2: T[]) => arg0 is S): S[];
   filter(predicate: (arg0: T, arg1: number, arg2: T[]) => unknown): T[];
   /** Returns the first element for which `callback` returns a truthy value, or `undefined` if none match. Short-circuits on the first match. */
+  find<S extends T>(callback: (arg0: T, arg1: number, arg2: T[]) => arg0 is S): S | undefined;
   find(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T | undefined;
   /** Returns the index of the first element for which `callback` returns a truthy value, or `-1` if none match. */
   findIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number;
   /** Returns the last element for which `callback` returns a truthy value, or `undefined` if none match. Scans from the end; short-circuits on the first match. */
+  findLast<S extends T>(callback: (arg0: T, arg1: number, arg2: T[]) => arg0 is S): S | undefined;
   findLast(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): T | undefined;
   /** Returns the index of the last element for which `callback` returns a truthy value, or `-1` if none match. Scans from the end. */
   findLastIndex(callback: (arg0: T, arg1: number, arg2: T[]) => unknown): number;
@@ -340,12 +348,12 @@ help: interface String {
 }
     |
 note: 'toUpperCase' is declared here.
-   --> submilli:///declarations/submilli.globals.d.ts:251:1
+   --> submilli:///declarations/submilli.globals.d.ts:262:1
     |
-250 | toString(): string;
-251 | toUpperCase(): string;
+261 | toString(): string;
+262 | toUpperCase(): string;
     | ^^^^^^^^^^^^^^^^^^^^^^
-252 | toWellFormed(): string;
+263 | toWellFormed(): string;
 
 error[TS2339]: Property 'add' does not exist on type 'Map<string, number>'.
   --> probe.ts:11:3

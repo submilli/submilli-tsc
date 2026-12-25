@@ -374,9 +374,9 @@ checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
 name = "submilli-front-end"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44a14e3eacf74a2f2ff9ea89ccd69790563c3685b4528f73a0c96e39a50024fa"
+checksum = "67f080862aaf3585e4e6382bbf3b554a6da978d2b537b3ae7984ef1842488fbc"
 dependencies = [
  "serde",
  "unicode-ident",

@@ -195,6 +195,8 @@ fn method(params: Vec<Param>, ret: Type) -> MethodSig {
         params,
         ret,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     }
 }
@@ -269,6 +271,7 @@ fn class_field(ty: Type) -> FieldSig {
         method: false,
         over_prototype: false,
         abstract_property: false,
+        inherited_from: None,
         doc: None,
     }
 }
@@ -282,6 +285,7 @@ fn class(
     type_symbol(
         name,
         TypeKind::Class {
+            abstract_class: false,
             generics: GenericParameters::unconstrained(
                 generics.into_iter().map(str::to_string).collect(),
             ),

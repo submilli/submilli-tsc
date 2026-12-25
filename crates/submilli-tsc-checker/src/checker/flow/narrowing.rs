@@ -440,6 +440,14 @@ impl<'a> Checker<'a> {
         assume_true: bool,
     ) -> TypeId {
         let reference = f.reference;
+        // SUBMILLI INTERVENTION (O-43): the predicate of a call that the
+        // layer's rule of a written type predicate leaves out narrows
+        // nothing while it asks (`swap_left_out_calls`, row
+        // `user-predicates`), none in `pin` mode; Go:
+        // checker/flow.go:narrowTypeByCallExpression
+        if self.left_out_calls.has(call_expression) {
+            return t;
+        }
         if self.has_matching_argument(call_expression, reference) {
             let mut predicate = TypePredicateId::NIL;
             if assume_true || !is_call_chain(self.ast, call_expression) {

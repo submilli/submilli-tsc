@@ -1,0 +1,927 @@
+{
+  "package_name": "submilli:csv",
+  "values": {
+    "parseRecords": {
+      "name": "parseRecords",
+      "mangled_name": "submilli:csv#parseRecords",
+      "declaration_span": {
+        "file": 4294967265,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "text",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "options",
+              "ty": {
+                "Union": [
+                  "Undefined",
+                  {
+                    "InterfaceRef": {
+                      "mangled": "submilli:csv#RecordOptions",
+                      "package": "submilli:csv",
+                      "name": "RecordOptions",
+                      "args": []
+                    }
+                  }
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Array": {
+              "Object": {
+                "fields": {},
+                "index": {
+                  "string_keyof_includes_number": false,
+                  "key": "String",
+                  "value": "String",
+                  "readonly": false
+                }
+              }
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967265,
+              "start": 0,
+              "end": 496
+            },
+            "summary": "Parse RFC 4180 CSV `text` using the first row after `skipRows` as column headers and return each following row as a `Record<string, string>`. Duplicate header names use last-column-wins; short rows pad missing columns with `\"\"` and extra trailing fields are ignored. When `columns` is supplied, only those columns are retained and a missing column throws a `TypeError`.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967265,
+                  "start": 380,
+                  "end": 386
+                },
+                "name": "text",
+                "name_span": {
+                  "file": 4294967265,
+                  "start": 387,
+                  "end": 391
+                },
+                "description": "CSV text to parse."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967265,
+                  "start": 414,
+                  "end": 420
+                },
+                "name": "options",
+                "name_span": {
+                  "file": 4294967265,
+                  "start": 421,
+                  "end": 428
+                },
+                "description": "Optional delimiter, pagination, and column-projection settings."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "parseRows": {
+      "name": "parseRows",
+      "mangled_name": "submilli:csv#parseRows",
+      "declaration_span": {
+        "file": 4294967265,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "text",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "options",
+              "ty": {
+                "Union": [
+                  "Undefined",
+                  {
+                    "InterfaceRef": {
+                      "mangled": "submilli:csv#ParseOptions",
+                      "package": "submilli:csv",
+                      "name": "ParseOptions",
+                      "args": []
+                    }
+                  }
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Array": {
+              "Array": "String"
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967265,
+              "start": 0,
+              "end": 359
+            },
+            "summary": "Parse RFC 4180 CSV `text` into an array of string rows (`string[][]`). Strips a leading UTF-8 BOM, skips `skipRows` physical lines before CSV parsing, then skips `offset` data rows and returns up to `limit` rows. Ragged rows preserve their field count.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967265,
+                  "start": 263,
+                  "end": 269
+                },
+                "name": "text",
+                "name_span": {
+                  "file": 4294967265,
+                  "start": 270,
+                  "end": 274
+                },
+                "description": "CSV text to parse."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967265,
+                  "start": 297,
+                  "end": 303
+                },
+                "name": "options",
+                "name_span": {
+                  "file": 4294967265,
+                  "start": 304,
+                  "end": 311
+                },
+                "description": "Optional delimiter and pagination settings."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "readRecords": {
+      "name": "readRecords",
+      "mangled_name": "submilli:csv#readRecords",
+      "declaration_span": {
+        "file": 4294967265,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "options",
+              "ty": {
+                "Union": [
+                  "Undefined",
+                  {
+                    "InterfaceRef": {
+                      "mangled": "submilli:csv#RecordOptions",
+                      "package": "submilli:csv",
+                      "name": "RecordOptions",
+                      "args": []
+                    }
+                  }
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Array": {
+              "Object": {
+                "fields": {},
+                "index": {
+                  "string_keyof_includes_number": false,
+                  "key": "String",
+                  "value": "String",
+                  "readonly": false
+                }
+              }
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967265,
+              "start": 0,
+              "end": 558
+            },
+            "summary": "Stream and parse an RFC 4180 CSV file under the VFS root using the first row after `skipRows` as headers, returning `Record<string, string>[]`. Stops reading once `limit` rows are collected and drops unselected columns during parsing. Throws `TypeError` if any column named in `options.columns` is absent from the header, and `RangeError` if retained output exceeds the read size ceiling.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967265,
+                  "start": 399,
+                  "end": 405
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967265,
+                  "start": 406,
+                  "end": 410
+                },
+                "description": "File path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967265,
+                  "start": 444,
+                  "end": 450
+                },
+                "name": "options",
+                "name_span": {
+                  "file": 4294967265,
+                  "start": 451,
+                  "end": 458
+                },
+                "description": "Optional delimiter, pagination, and column-projection settings."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967265,
+                  "start": 526,
+                  "end": 537
+                },
+                "capability": "fs.read",
+                "capability_span": {
+                  "file": 4294967265,
+                  "start": 538,
+                  "end": 545
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967265,
+                      "start": 548,
+                      "end": 552
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967265,
+                          "start": 548,
+                          "end": 552
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "readRows": {
+      "name": "readRows",
+      "mangled_name": "submilli:csv#readRows",
+      "declaration_span": {
+        "file": 4294967265,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "path",
+              "ty": "String",
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "options",
+              "ty": {
+                "Union": [
+                  "Undefined",
+                  {
+                    "InterfaceRef": {
+                      "mangled": "submilli:csv#ParseOptions",
+                      "package": "submilli:csv",
+                      "name": "ParseOptions",
+                      "args": []
+                    }
+                  }
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": {
+            "Array": {
+              "Array": "String"
+            }
+          },
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967265,
+              "start": 0,
+              "end": 452
+            },
+            "summary": "Stream and parse an RFC 4180 CSV file under the VFS root into `string[][]`. Strips a leading UTF-8 BOM, skips `skipRows` physical lines before CSV parsing, skips `offset` data rows, and stops reading once `limit` rows are collected. Throws `RangeError` if retained output exceeds the read size ceiling.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967265,
+                  "start": 313,
+                  "end": 319
+                },
+                "name": "path",
+                "name_span": {
+                  "file": 4294967265,
+                  "start": 320,
+                  "end": 324
+                },
+                "description": "File path under the VFS root."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967265,
+                  "start": 358,
+                  "end": 364
+                },
+                "name": "options",
+                "name_span": {
+                  "file": 4294967265,
+                  "start": 365,
+                  "end": 372
+                },
+                "description": "Optional delimiter and pagination settings."
+              }
+            ],
+            "returns": null,
+            "capabilities": [
+              {
+                "tag_span": {
+                  "file": 4294967265,
+                  "start": 420,
+                  "end": 431
+                },
+                "capability": "fs.read",
+                "capability_span": {
+                  "file": 4294967265,
+                  "start": 432,
+                  "end": 439
+                },
+                "bindings": [
+                  {
+                    "field": "path",
+                    "field_span": {
+                      "file": 4294967265,
+                      "start": 442,
+                      "end": 446
+                    },
+                    "kind": {
+                      "Parameter": {
+                        "param": "path",
+                        "path": [],
+                        "span": {
+                          "file": 4294967265,
+                          "start": 442,
+                          "end": 446
+                        }
+                      }
+                    }
+                  }
+                ],
+                "description": "",
+                "diagnostics": []
+              }
+            ],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "stringify": {
+      "name": "stringify",
+      "mangled_name": "submilli:csv#stringify",
+      "declaration_span": {
+        "file": 4294967265,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Function": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "params": [
+            {
+              "name": "rows",
+              "ty": {
+                "Array": {
+                  "Array": "String"
+                }
+              },
+              "default": null,
+              "optional": false,
+              "rest": false
+            },
+            {
+              "name": "options",
+              "ty": {
+                "Union": [
+                  "Undefined",
+                  {
+                    "InterfaceRef": {
+                      "mangled": "submilli:csv#StringifyOptions",
+                      "package": "submilli:csv",
+                      "name": "StringifyOptions",
+                      "args": []
+                    }
+                  }
+                ]
+              },
+              "default": "Undefined",
+              "optional": true,
+              "rest": false
+            }
+          ],
+          "ret": "String",
+          "type_predicate": null,
+          "doc": {
+            "span": {
+              "file": 4294967265,
+              "start": 0,
+              "end": 259
+            },
+            "summary": "Serialize `rows` (`string[][]`) to RFC 4180 CSV text. Quotes fields containing the delimiter, double quotes, CR, or LF, doubling embedded quotes.",
+            "params": [
+              {
+                "tag_span": {
+                  "file": 4294967265,
+                  "start": 156,
+                  "end": 162
+                },
+                "name": "rows",
+                "name_span": {
+                  "file": 4294967265,
+                  "start": 163,
+                  "end": 167
+                },
+                "description": "Table rows to serialize."
+              },
+              {
+                "tag_span": {
+                  "file": 4294967265,
+                  "start": 196,
+                  "end": 202
+                },
+                "name": "options",
+                "name_span": {
+                  "file": 4294967265,
+                  "start": 203,
+                  "end": 210
+                },
+                "description": "Optional delimiter and line-ending settings."
+              }
+            ],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "types": {
+    "ParseOptions": {
+      "name": "ParseOptions",
+      "mangled_name": "submilli:csv#ParseOptions",
+      "declaration_span": {
+        "file": 4294967265,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "delimiter": {
+              "ty": "String",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967265,
+                  "start": 0,
+                  "end": 90
+                },
+                "summary": "Single ASCII delimiter byte. Defaults to `\",\"`; rejects `\"\\r\"`, `\"\\n\"`, and `\"\\\"\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "limit": {
+              "ty": "Number",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967265,
+                  "start": 0,
+                  "end": 82
+                },
+                "summary": "Maximum number of rows to return. Unbounded when omitted; `0` returns `[]`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "offset": {
+              "ty": "Number",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967265,
+                  "start": 0,
+                  "end": 74
+                },
+                "summary": "Parsed data rows to skip before returning results. Defaults to `0`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "skipRows": {
+              "ty": "Number",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967265,
+                  "start": 0,
+                  "end": 96
+                },
+                "summary": "Physical lines to skip after UTF-8 BOM stripping and before CSV parsing. Defaults to `0`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967265,
+              "start": 0,
+              "end": 71
+            },
+            "summary": "Options for `parseRows` and `readRows`. All fields are optional.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "RecordOptions": {
+      "name": "RecordOptions",
+      "mangled_name": "submilli:csv#RecordOptions",
+      "declaration_span": {
+        "file": 4294967265,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "columns": {
+              "ty": {
+                "Array": "String"
+              },
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967265,
+                  "start": 0,
+                  "end": 124
+                },
+                "summary": "Project only the named columns during parsing. Throws `TypeError` if any requested column is missing from the header.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "delimiter": {
+              "ty": "String",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967265,
+                  "start": 0,
+                  "end": 90
+                },
+                "summary": "Single ASCII delimiter byte. Defaults to `\",\"`; rejects `\"\\r\"`, `\"\\n\"`, and `\"\\\"\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "limit": {
+              "ty": "Number",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967265,
+                  "start": 0,
+                  "end": 113
+                },
+                "summary": "Maximum number of records to return. Unbounded when omitted; `0` returns `[]` after validating the header.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "offset": {
+              "ty": "Number",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967265,
+                  "start": 0,
+                  "end": 90
+                },
+                "summary": "Data rows (after the header row) to skip before returning results. Defaults to `0`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "skipRows": {
+              "ty": "Number",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967265,
+                  "start": 0,
+                  "end": 107
+                },
+                "summary": "Physical lines to skip after UTF-8 BOM stripping and before reading the header row. Defaults to `0`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967265,
+              "start": 0,
+              "end": 77
+            },
+            "summary": "Options for `parseRecords` and `readRecords`. All fields are optional.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    },
+    "StringifyOptions": {
+      "name": "StringifyOptions",
+      "mangled_name": "submilli:csv#StringifyOptions",
+      "declaration_span": {
+        "file": 4294967265,
+        "start": 0,
+        "end": 0
+      },
+      "kind": {
+        "Interface": {
+          "generics": {
+            "names": [],
+            "constraints": {}
+          },
+          "methods": {},
+          "properties": {
+            "delimiter": {
+              "ty": "String",
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967265,
+                  "start": 0,
+                  "end": 90
+                },
+                "summary": "Single ASCII delimiter byte. Defaults to `\",\"`; rejects `\"\\r\"`, `\"\\n\"`, and `\"\\\"\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            },
+            "lineEnding": {
+              "ty": {
+                "Union": [
+                  {
+                    "StringLiteral": "\n"
+                  },
+                  {
+                    "StringLiteral": "\r\n"
+                  }
+                ]
+              },
+              "readonly": false,
+              "optional": true,
+              "intrinsic": false,
+              "doc": {
+                "span": {
+                  "file": 4294967265,
+                  "start": 0,
+                  "end": 63
+                },
+                "summary": "Record terminator to emit: `\"\\n\"` (default) or `\"\\r\\n\"`.",
+                "params": [],
+                "returns": null,
+                "capabilities": [],
+                "throws": [],
+                "deprecated": null,
+                "examples": [],
+                "unknown_tags": []
+              }
+            }
+          },
+          "index": null,
+          "dispatch": "VTable",
+          "doc": {
+            "span": {
+              "file": 4294967265,
+              "start": 0,
+              "end": 56
+            },
+            "summary": "Options for `stringify`. All fields are optional.",
+            "params": [],
+            "returns": null,
+            "capabilities": [],
+            "throws": [],
+            "deprecated": null,
+            "examples": [],
+            "unknown_tags": []
+          }
+        }
+      }
+    }
+  },
+  "shapes": [],
+  "namespaces": {}
+}

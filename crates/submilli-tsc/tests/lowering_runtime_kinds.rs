@@ -172,19 +172,12 @@ fn instanceof_uint8array_is_the_contracts_instance_of_the_byte_array() {
 }
 
 #[test]
-fn instanceof_array_is_the_preludes_is_array_and_its_error_the_checkers_alone() {
-    // The prelude's `ArrayConstructor` has no construct signature: the
-    // pin's TS2359 (I-560). The program lowers with that error alone, the
-    // test the host's `Array.isArray` (INT-026).
+fn instanceof_array_is_the_preludes_is_array() {
+    // The prelude's `ArrayConstructor` has the construct signatures that
+    // TypeScript asks of a right operand since submilli-front-end 0.8
+    // (I-560): the test is the host's `Array.isArray` (INT-026).
     let source = "function f(x: unknown): boolean {\n  return x instanceof Array;\n}\nfunction main(): number {\n  return 0;\n}\n";
-    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
-    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(
-        messages,
-        [
-            "The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method."
-        ]
-    );
+    let typed_ast = lowered(source);
     assert_eq!(kind_tests(&typed_ast), (0, 1));
 }
 
@@ -600,18 +593,13 @@ fn an_instanceof_of_no_constructor_named_as_itself_stays_refused() {
     ] {
         assert_eq!(messages(source), [not_lowered(construct)], "{source}");
     }
-    // A left operand of primitives alone is the pin's TS2358 (and the
-    // prelude's `Array`, of no construct signature, its TS2359), under a
-    // directive too (which hides nothing): they cover the test.
+    // A left operand of primitives alone is the pin's TS2358, under a
+    // directive too (which hides nothing): it covers the test.
     assert_eq!(
         messages(
             "function f(x: string): boolean {\n  // @ts-ignore\n  return x instanceof Array;\n}\n"
         ),
-        [
-            PRIMITIVE_LEFT,
-            "The right-hand side of an 'instanceof' expression must be either of type 'any', a class, function, or other type assignable to the 'Function' interface type, or an object type with a 'Symbol.hasInstance' method.",
-            IGNORED
-        ]
+        [PRIMITIVE_LEFT, IGNORED]
     );
     // Through an alias the import is the syntax gate's error alone (row
     // `import-equals`, PRF-001), and the test is the class's

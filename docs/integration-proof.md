@@ -4,8 +4,8 @@ Upstream's own suites and conformance run with this compiler as the
 engine's front end, the engine's analyses compared on both trees over
 upstream's curated packages, and what upstream would need to adopt. Run on
 2026-12-08 against upstream at `19268bf96cd6f791624fb1f45351f857338472d6`,
-and, for what SUB-2692, SUB-2693 and SUB-2695 changed, on 2026-12-23 at the
-contract pin `e319ffe731a7b10b8926f81026bc2ab359ed943f` (§ "Since the
+and, for what SUB-2692, SUB-2693 and SUB-2695 changed, on 2026-12-23 at
+`e319ffe731a7b10b8926f81026bc2ab359ed943f`, the contract pin until INT-160 (§ "Since the
 re-pin to `e319ffe7`"). The tables below are the first run's.
 
 ## How it ran (D-772)

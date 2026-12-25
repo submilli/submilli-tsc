@@ -1331,7 +1331,8 @@ impl Rule<'_, '_, '_> {
                 .get_signatures_of_type(ty, SignatureKind::CALL)
                 .iter()
                 .any(|signature| !self.checker.sig(*signature).type_parameters.is_empty());
-            return generic.then_some(Finding::ChainCall { callee: ty });
+            return (generic && !self.calls_plain_signatures(node))
+                .then_some(Finding::ChainCall { callee: ty });
         }
         if self.is_method(callee) {
             return None;
@@ -1349,7 +1350,40 @@ impl Rule<'_, '_, '_> {
             return None;
         }
         let generic = generic_member(self.checker, callee)?;
+        if self.calls_plain_signatures(node) {
+            return None;
+        }
         Some(Finding::UnionCallee { callee, generic })
+    }
+
+    /// Whether the call `node` resolved to a signature of no type
+    /// parameters, of a union each member's: a call by a key of the
+    /// prelude's overloaded methods (`xs[k](test)` of a `k: "find" |
+    /// "findLast"`), whose first signature is generic and whose last,
+    /// which a test of no guard picks, is not. Such a call has no type
+    /// arguments to pass (INT-160, D-1020).
+    fn calls_plain_signatures(&mut self, node: Node) -> bool {
+        let Some(signature) = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .and_then(|facts| facts.signature)
+        else {
+            return false;
+        };
+        let checker = &*self.checker;
+        let is_plain = |signature: SignatureId| {
+            let signature = checker.sig(signature);
+            signature.type_parameters.is_empty()
+                && (signature.target.is_nil()
+                    || checker.sig(signature.target).type_parameters.is_empty())
+        };
+        is_plain(signature)
+            && checker
+                .sig(signature)
+                .composite
+                .as_ref()
+                .is_none_or(|composite| composite.signatures.iter().all(|part| is_plain(*part)))
     }
 
     /// Whether the callee `callee` names a method, which a chain calls with
@@ -1942,9 +1976,18 @@ fn pairs(
             ));
         }
     }
-    // Properties by name.
+    // Properties by name: of an array or a tuple at another its elements
+    // alone, as the relation reads them (a read-only array's by their index
+    // signatures, a tuple's by position), and no method, whose parameters
+    // would give the pair the other way round, which nothing relates.
+    let by_elements =
+        checker.is_array_or_tuple_type(value) && checker.is_array_or_tuple_type(receiver);
     for property in checker.get_properties_of_type(receiver_apparent).iter() {
         let name = checker.sym(*property).name.clone();
+        if by_elements && !crate::checker::is_numeric_literal_name(&text_of(ast.names.text(&name)))
+        {
+            continue;
+        }
         let own = checker.get_property_of_type(value_apparent, &name);
         if own.is_nil() {
             continue;

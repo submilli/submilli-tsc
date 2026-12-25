@@ -2725,6 +2725,7 @@ fn children(kind: &TypedExprKind) -> Children {
         | TypedExprKind::GlobalRef { .. }
         | TypedExprKind::FunctionRef { .. }
         | TypedExprKind::ClassValue { .. }
+        | TypedExprKind::PrivateStaticDefined { .. }
         | TypedExprKind::SuperGet { .. }
         | TypedExprKind::NumberEnumMember { .. }
         | TypedExprKind::StringEnumMember { .. }

@@ -254,6 +254,8 @@ fn method(params: Vec<Param>, ret: Type) -> submilli_front_end::MethodSig {
         params,
         ret,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     }
 }
@@ -416,6 +418,7 @@ fn type_holders() -> Vec<(&'static str, TypeKind)> {
     };
     let class = |change: &dyn Fn(&mut TypeKind)| {
         let mut kind = TypeKind::Class {
+            abstract_class: false,
             generics: GenericParameters::default(),
             fields: std::collections::BTreeMap::new(),
             narrowing_checks: std::collections::BTreeMap::new(),
@@ -450,6 +453,7 @@ fn type_holders() -> Vec<(&'static str, TypeKind)> {
         over_prototype: false,
         abstract_property: false,
         private_name: false,
+        inherited_from: None,
         doc: None,
     };
     let getter = || AccessorSig::Getter {
@@ -630,6 +634,8 @@ fn type_holders() -> Vec<(&'static str, TypeKind)> {
                         accessor: setter(),
                         function: mangle::package_symbol(KIT, "C#static#@set:s"),
                         visibility: Visibility::Public,
+                        inherited_from: None,
+                        reads_this: false,
                         doc: None,
                     });
                 }
@@ -880,6 +886,7 @@ fn type_of(package: &str, name: &str, kind: TypeKind) -> TypeSymbol {
 /// A class of no member but `change`'s.
 fn class_kind(change: &dyn Fn(&mut TypeKind)) -> TypeKind {
     let mut kind = TypeKind::Class {
+        abstract_class: false,
         generics: GenericParameters::default(),
         fields: std::collections::BTreeMap::new(),
         narrowing_checks: std::collections::BTreeMap::new(),
@@ -978,6 +985,22 @@ fn a_runtime_copy_met_first_leaves_the_full_declarations_compared_in_whole() {
         check_beside_runtime(&[&make, &later]),
         Err(malformed(
             "the type `W` of `@acme/b` and the runtime type `W` of `@acme/z` are two declarations of one mangled name, `@acme/shared#W`"
+        ))
+    );
+    // A copy that differs in being abstract alone.
+    let is_abstract = with(
+        "@acme/a",
+        class_kind(&|kind| {
+            if let TypeKind::Class { abstract_class, .. } = kind {
+                *abstract_class = true;
+            }
+        }),
+        true,
+    );
+    assert_eq!(
+        check_beside_runtime(&[&is_abstract, &make]),
+        Err(malformed(
+            "the runtime type `W` of `@acme/a` and the type `W` of `@acme/b` are two declarations of one mangled name, `@acme/shared#W`"
         ))
     );
     // Two copies of other instances.
@@ -1346,6 +1369,8 @@ fn a_default_is_found_wherever_a_declaration_holds_a_parameter() {
                             "@set:s",
                         ),
                         visibility: Visibility::Public,
+                        inherited_from: None,
+                        reads_this: false,
                         doc: None,
                     });
                 }
@@ -1397,6 +1422,8 @@ fn a_static_accessors_half_is_one_of_its_classs_statics() {
                             },
                             function: function.clone(),
                             visibility: Visibility::Public,
+                            inherited_from: None,
+                            reads_this: false,
                             doc: None,
                         });
                     }
@@ -1500,10 +1527,10 @@ fn unnest_keys(mut declaration: PackageDeclaration) {
 
 #[test]
 fn twins_whose_index_keys_are_beyond_the_type_limits_meet_the_limit_on_a_small_stack() {
-    // The preflight measures an interface's index values, not its keys;
-    // two declarations of one name are compared by recursion, so a key
+    // Two declarations of one name are compared by recursion, so a key
     // beyond the limits under two keys is the preflight's limit failure
-    // before the comparison. On a stack of 16 MB, which a comparison of
+    // before the comparison (which upstream's walk measures since
+    // submilli-front-end 0.8, SUB-2678). On a stack of 16 MB, which a comparison of
     // keys 200,000 deep overflows.
     let depth = 200_000;
     let limit = submilli_front_end::compiler_error::CompilerFailure::Limit {
@@ -1533,6 +1560,7 @@ fn twins_whose_index_keys_are_beyond_the_type_limits_meet_the_limit_on_a_small_s
                 let check = |declaration: &PackageDeclaration| {
                     let mut all = packages.clone();
                     all.push(declaration);
+                    check_declaration_types(all.iter().copied())?;
                     check_well_formed("main", &all, &[], &[])
                 };
                 let mut results = Vec::new();
@@ -1690,6 +1718,7 @@ fn a_value_may_not_take_the_name_of_a_classs_static_or_a_closure_cache() {
                         over_prototype: false,
                         abstract_property: false,
                         private_name: false,
+                        inherited_from: None,
                         doc: None,
                     },
                 );
@@ -1702,6 +1731,8 @@ fn a_value_may_not_take_the_name_of_a_classs_static_or_a_closure_cache() {
                     },
                     function: accessor_half.clone(),
                     visibility: Visibility::Public,
+                    inherited_from: None,
+                    reads_this: false,
                     doc: None,
                 });
             }
@@ -1944,7 +1975,11 @@ fn every_comparison_of_twins_measures_both_keys_first_on_a_small_stack() {
                     }
                     let mut all = packages.clone();
                     all.push(&declaration);
-                    results.push(check_well_formed("main", &all, &[], &[]));
+                    // (As every caller of the check does, the preflight first.)
+                    results.push(
+                        check_declaration_types(all.iter().copied())
+                            .and_then(|()| check_well_formed("main", &all, &[], &[])),
+                    );
                     unnest_all_keys(declaration);
                 }
                 results

@@ -488,6 +488,15 @@ impl<'a> Checker<'a> {
                 b.write_byte(b'!');
                 b.write_node(self.ast, *reader);
             }
+            // SUBMILLI INTERVENTION (O-43): so does a walk that leaves out
+            // what some calls narrow (`swap_left_out_calls`, row
+            // `user-predicates`), none in `pin` mode; Go:
+            // checker/flow.go:getFlowReferenceKey
+            if let Some(CacheHashKey { hi, lo }) = self.left_out_calls.key() {
+                b.write_byte(b'~');
+                b.write_uint64(hi);
+                b.write_uint64(lo);
+            }
             return b.hash();
         }
         *NON_DOTTED_NAME_CACHE_KEY // Reference isn't a dotted name

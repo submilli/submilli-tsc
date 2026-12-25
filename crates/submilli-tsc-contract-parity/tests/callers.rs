@@ -205,6 +205,8 @@ fn method(params: Vec<contract::Param>, ret: contract::Type) -> contract::Method
         params,
         ret,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     }
 }
@@ -620,6 +622,7 @@ fn types() -> contract::PackageDeclaration {
         symbol(
             "Plain",
             contract::TypeKind::Class {
+                abstract_class: false,
                 generics: contract::GenericParameters::default(),
                 fields: [(
                     "id".to_string(),
@@ -632,6 +635,7 @@ fn types() -> contract::PackageDeclaration {
                         method: false,
                         over_prototype: false,
                         abstract_property: false,
+                        inherited_from: None,
                         doc: None,
                     },
                 )]
@@ -938,6 +942,7 @@ fn generics() -> contract::PackageDeclaration {
         doc: None,
     };
     let class = contract::TypeKind::Class {
+        abstract_class: false,
         generics: one(),
         fields: [(
             "value".to_string(),
@@ -950,6 +955,7 @@ fn generics() -> contract::PackageDeclaration {
                 method: false,
                 over_prototype: false,
                 abstract_property: false,
+                inherited_from: None,
                 doc: None,
             },
         )]
@@ -1694,6 +1700,7 @@ fn proto() -> contract::PackageDeclaration {
         method: false,
         over_prototype: false,
         abstract_property: false,
+        inherited_from: None,
         doc: None,
     };
     let number_fn = contract::Type::Function {
@@ -1707,6 +1714,7 @@ fn proto() -> contract::PackageDeclaration {
     let class = |fields: Vec<(&str, contract::FieldSig)>,
                  methods: Vec<(&str, contract::MethodSig)>,
                  extends: Option<&str>| contract::TypeKind::Class {
+        abstract_class: false,
         generics: contract::GenericParameters::default(),
         fields: fields
             .into_iter()

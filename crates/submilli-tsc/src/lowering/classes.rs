@@ -106,6 +106,7 @@ use crate::prelude::{ModifierFlags, Node, SyntaxKind, TypeFlags, TypeId};
 /// reads (its type parameters).
 pub(super) fn class_stub(generics: GenericParameters) -> TypeKind {
     TypeKind::Class {
+        abstract_class: false,
         generics,
         fields: BTreeMap::new(),
         narrowing_checks: BTreeMap::new(),
@@ -461,6 +462,7 @@ impl Lowerer<'_, '_> {
             self.field_narrowing_checks(script_type, &fields, &accessors, base.is_some())?;
         Ok(TypeSymbol {
             kind: TypeKind::Class {
+                abstract_class: false,
                 generics,
                 fields,
                 narrowing_checks,
@@ -828,6 +830,7 @@ impl Lowerer<'_, '_> {
                         method: true,
                         over_prototype: false,
                         abstract_property: false,
+                        inherited_from: None,
                         doc: None,
                     },
                 );
@@ -854,6 +857,7 @@ impl Lowerer<'_, '_> {
                         method: false,
                         over_prototype: false,
                         abstract_property: false,
+                        inherited_from: None,
                         doc: None,
                     },
                 );
@@ -935,6 +939,7 @@ impl Lowerer<'_, '_> {
                                 method: false,
                                 over_prototype: false,
                                 abstract_property: false,
+                                inherited_from: None,
                                 doc: None,
                             });
                     }
@@ -952,6 +957,7 @@ impl Lowerer<'_, '_> {
                                 method: false,
                                 over_prototype: false,
                                 abstract_property: false,
+                                inherited_from: None,
                                 doc: None,
                             });
                     }
@@ -1048,6 +1054,7 @@ impl Lowerer<'_, '_> {
                 method: false,
                 over_prototype: false,
                 abstract_property: false,
+                inherited_from: None,
                 doc: None,
             },
         );
@@ -1234,6 +1241,7 @@ impl Lowerer<'_, '_> {
             method: false,
             over_prototype: false,
             abstract_property: false,
+            inherited_from: None,
             doc: None,
         })
     }
@@ -1337,6 +1345,8 @@ impl Lowerer<'_, '_> {
             params,
             ret,
             predicate,
+            inherited_from: None,
+            reads_this: false,
             doc: None,
         })
     }
@@ -1480,6 +1490,7 @@ impl Lowerer<'_, '_> {
                     method: false,
                     over_prototype: false,
                     abstract_property: false,
+                    inherited_from: None,
                     doc: None,
                 },
             );
@@ -3785,6 +3796,8 @@ fn named_static_accessors(
                     function: accessor.function(is_getter).clone(),
                     accessor: half,
                     visibility,
+                    inherited_from: None,
+                    reads_this: false,
                     doc,
                 }
             }));
@@ -5869,6 +5882,7 @@ impl<'l> Lowerer<'l, '_> {
                     owner: member.owner,
                     key: submilli_front_end::MemberKey::Named(name),
                     sig,
+                    overload: None,
                     at: self.member_name(callee),
                 };
                 Some(self.lower_method_call(node, left, &method))

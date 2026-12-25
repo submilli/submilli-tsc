@@ -1195,11 +1195,13 @@ fn the_tables_are_the_same_in_any_order_of_int_054s_reads() {
 }
 
 #[test]
-fn no_interface_of_the_runtime_read_off_a_value_has_an_optional_method_or_a_type_guard() {
+fn no_interface_of_the_runtime_read_off_a_value_has_an_optional_method_or_a_lone_guard() {
     // What the closure of a method read off a value rests on: the method
     // is there on every value of its interface (none is optional), and its
-    // type is a plain function's (no type guard but `Array.isArray`, a
-    // static method, which is its `FunctionRef`).
+    // type is a plain function's: no type guard but `Array.isArray`, a
+    // static method, which is its `FunctionRef`, and the signature of
+    // `every` that a type guard's callback chooses (`this is S[]`), whose
+    // method has another and so is not lowered as a value (CD-035).
     for package in common::runtime() {
         for (name, symbol) in &package.types {
             let TypeKind::Interface {
@@ -1211,7 +1213,8 @@ fn no_interface_of_the_runtime_read_off_a_value_has_an_optional_method_or_a_type
             for (method, sig) in methods {
                 assert!(!sig.optional, "{name}#{method}");
                 if *dispatch != submilli_front_end::Dispatch::Static {
-                    assert!(sig.predicate.is_none(), "{name}#{method}");
+                    let is_every = method == "every" && !sig.overloads.is_empty();
+                    assert!(is_every || sig.predicate.is_none(), "{name}#{method}");
                 }
             }
         }

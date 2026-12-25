@@ -4603,6 +4603,8 @@ fn returning(ret: Type) -> submilli_front_end::MethodSig {
         params: Vec::new(),
         ret,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     }
 }
@@ -4625,6 +4627,8 @@ fn kit_interface(
         params: vec![submilli_front_end::Param::new("n", Type::Number)],
         ret: Type::Number,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let property = submilli_front_end::PropertySig {
@@ -4808,6 +4812,7 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_front_end::PackageDeclar
         declaration.types.extend([symbol(
             &format!("Link{index}"),
             TypeKind::Class {
+                abstract_class: false,
                 generics: GenericParameters::default(),
                 fields: [(
                     "next".to_string(),
@@ -4820,6 +4825,7 @@ fn guarded_chain(links: usize, deep: usize) -> submilli_front_end::PackageDeclar
                         method: false,
                         over_prototype: false,
                         abstract_property: false,
+                        inherited_from: None,
                         doc: None,
                     },
                 )]
@@ -5424,6 +5430,8 @@ fn a_binder_inside_a_global_bases_method_avoids_its_type_parameters() {
         )],
         ret: Type::Void,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let base = TypeSymbol {
@@ -5524,6 +5532,8 @@ fn an_infer_name_named_before_an_inherited_method_does_not_capture_its_parameter
         )],
         ret: Type::Void,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let base = TypeSymbol {
@@ -18189,6 +18199,40 @@ fn a_super_method_call_of_an_abstract_method_is_a_defect() {
             named_class(t, "D").methods[0].abstract_member = true;
         }),
         "valid"
+    );
+}
+
+#[test]
+fn a_test_of_a_private_static_names_one_the_tree_declares_and_is_a_boolean() {
+    // `PrivateStaticDefined` (SUB-2659, D-1020), what a private static's
+    // brand check asks.
+    const SOURCE: &str = "class C {\n  static #s = 1;\n  static open = 2;\n  static has(): boolean {\n    return #s in this;\n  }\n}\nfunction main(): boolean {\n  return C.has() && C.open > 1;\n}\n";
+    fn tested(typed_ast: &mut TypedAst) -> &mut TypedExpr {
+        let id = expression_ids(typed_ast, |expr| {
+            matches!(expr.kind, TypedExprKind::PrivateStaticDefined { .. })
+        })[0];
+        typed_ast.try_expr_mut(id).unwrap()
+    }
+    const UNDECLARED: &str = "a test of a private static that no class of the tree declares";
+    assert_eq!(
+        defect_after(SOURCE, |t| {
+            tested(t).kind = TypedExprKind::PrivateStaticDefined {
+                mangled: submilli_front_end::mangle::package_symbol("main", "nowhere"),
+            };
+        }),
+        UNDECLARED
+    );
+    // A public static of the class is none.
+    assert_eq!(
+        defect_after(SOURCE, |t| {
+            let open = submilli_front_end::mangle::static_member(&class_of(t).mangled_name, "open");
+            tested(t).kind = TypedExprKind::PrivateStaticDefined { mangled: open };
+        }),
+        UNDECLARED
+    );
+    assert_eq!(
+        defect_after(SOURCE, |t| tested(t).ty = Type::Number),
+        "a test of a private static that is not of the type `boolean`"
     );
 }
 

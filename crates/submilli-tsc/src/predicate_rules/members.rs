@@ -11,8 +11,10 @@
 //! - **where it returns `false`** ([`Rules::excluded`]): each way there
 //!   passes a test that no value of the predicate's type fails.
 //!
-//! An array's elements are shown by `every` and a guard of an element
-//! ([`Rules::is_every`]).
+//! An array's elements are shown by `every` and a guard of an element, by
+//! which TypeScript narrows the array (`this is S[]`): so long as nothing
+//! writes the array, and a test, no cast, shows it to be one
+//! ([`Rules::note_unfounded`]).
 //!
 //! A read of the value is its name, a `const` of it or of a member (`const o
 //! = v as Record<string, unknown>`, a destructured one), and a property
@@ -45,6 +47,10 @@
     clippy::cast_precision_loss
 )]
 
+mod every;
+
+use every::Everies;
+
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -55,8 +61,9 @@ use crate::ast::{
     skip_parentheses,
 };
 use crate::prelude::{
-    FlowFlags, FlowNodeId, Name, Node, ObjectFlags, SignatureKind, SymbolFlags, SymbolId,
-    SyntaxKind, TypeFacts, TypeFlags, TypeId, TypePredicateId, TypePredicateKind,
+    FlowFlags, FlowNodeId, LeftOutCalls, Name, Node, ObjectFlags, SignatureKind, SymbolFlags,
+    SymbolId, SyntaxKind, TypeFacts, TypeFlags, TypeId, TypePredicateId, TypePredicateKind,
+    get_flow_node_of_node,
 };
 
 /// The steps of the longest path of members read, and the depth of a
@@ -72,6 +79,16 @@ const STEPS: usize = 1 << 14;
 /// The names of the members from the value to a read.
 type Path = Rc<[Name]>;
 
+/// The names of the value and of its parts in a body.
+#[derive(Default)]
+struct Names {
+    paths: FxHashMap<SymbolId, Path>,
+    /// How they are written: no other identifier (a property's name, a
+    /// key's) is looked up, which costs the names of the whole scope where
+    /// there is none.
+    spelled: FxHashSet<Name>,
+}
+
 /// What a body reads of the value its predicate names.
 pub(super) struct Members {
     function: Node,
@@ -86,13 +103,32 @@ pub(super) struct Members {
     conditions: FxHashMap<FlowNodeId, (FlowNodeId, Node, bool)>,
     /// The names of the value whose type a cast says.
     cast: FxHashSet<SymbolId>,
-    /// Whether it calls the `every` of something.
-    everies: bool,
+    /// The paths of which an `every` is called that only a cast says is an
+    /// array's: a value cast so has an `every` of its own, by which nothing
+    /// is shown.
+    unfounded: FxHashSet<Path>,
+    /// The calls of `every` that narrow an array.
+    everies: LeftOutCalls,
+    /// One of them that is where nothing is read ([`Everies`]).
+    enclosed: Option<Node>,
     /// The ways of one condition asked apart now: past them, its ways are
     /// joined; and whether some were.
     apart: usize,
     joined: bool,
     steps: usize,
+}
+
+/// Why nothing the body reads of the value's members shows a thing.
+#[derive(Default)]
+pub(super) struct Unread {
+    /// What in the body may write a member, where it reads one: otherwise it
+    /// has no read of the value.
+    pub(super) writer: Option<Node>,
+    /// The calls of `every` that narrow an array, which what is written may
+    /// undo ([`Rules::is_narrowed`]).
+    everies: LeftOutCalls,
+    /// One of them that is where nothing is read ([`Everies`]).
+    enclosed: Option<Node>,
 }
 
 /// What leaves the value not shown to be of its type.
@@ -102,6 +138,9 @@ pub(super) enum Unshown {
     Member { member: String, wanted: TypeId },
     /// What in the body may write a member past its test.
     Writer(Node),
+    /// A call of `every` where what it narrows is not relied on
+    /// ([`Everies`]), for which the type the value has does not count.
+    Enclosed(Node),
 }
 
 /// What the value is asked to be where a function returns.
@@ -147,14 +186,14 @@ impl Rules<'_, '_, '_> {
         &mut self,
         function: Node,
         subject: &Subject,
-    ) -> Result<Members, Option<Node>> {
+    ) -> Result<Members, Unread> {
         let ast = self.ast;
-        let reference = subject.reference.ok_or(None)?;
+        let reference = subject.reference.ok_or(Unread::default())?;
         let parameter = (reference.kind(ast) != SyntaxKind::ThisKeyword)
             .then(|| reference.parent(ast).symbol(ast));
-        let mut names: FxHashMap<SymbolId, Path> = FxHashMap::default();
+        let mut names = Names::default();
         if let Some(parameter) = parameter {
-            names.insert(parameter, Rc::from([]));
+            self.name(&mut names, parameter, Rc::from([]));
         }
         let mut members = Members {
             function,
@@ -163,7 +202,9 @@ impl Rules<'_, '_, '_> {
             reads: FxHashMap::default(),
             conditions: FxHashMap::default(),
             cast: FxHashSet::default(),
-            everies: false,
+            unfounded: FxHashSet::default(),
+            everies: LeftOutCalls::default(),
+            enclosed: None,
             apart: WAYS,
             joined: false,
             steps: STEPS,
@@ -186,8 +227,6 @@ impl Rules<'_, '_, '_> {
                     members.reads.entry(path).or_default().push(node);
                 }
             }
-            members.everies |= node.kind(ast) == SyntaxKind::PropertyAccessExpression
-                && node.name(ast).text(ast) == "every";
             let at = stack.len();
             node.for_each_child(ast, |child| {
                 stack.push(child);
@@ -197,14 +236,65 @@ impl Rules<'_, '_, '_> {
                 children.reverse();
             }
         }
+        let Everies { narrowed, enclosed } = self.everies_in(function);
+        let everies = LeftOutCalls::new(ast, narrowed.iter().map(|&(call, _)| call).collect());
         if members.paths.is_empty() {
-            return Err(None);
+            return Err(Unread {
+                writer: None,
+                everies,
+                enclosed,
+            });
         }
-        let reads_member = members.everies || members.reads.keys().any(|path| !path.is_empty());
+        let reads_member = members.reads.keys().any(|path| !path.is_empty());
         match self.writer_in(function) {
-            Some(writer) => Err(reads_member.then_some(writer)),
-            None => Ok(members),
+            Some(writer) => Err(Unread {
+                writer: reads_member.then_some(writer),
+                everies,
+                enclosed,
+            }),
+            None => {
+                members.everies = everies;
+                members.enclosed = enclosed;
+                self.note_unfounded(&mut members, &narrowed);
+                Ok(members)
+            }
         }
+    }
+
+    /// Notes which of `narrowed`, the arrays an `every` narrows, no test
+    /// shows to be arrays where they are read.
+    fn note_unfounded(&mut self, members: &mut Members, narrowed: &[(Node, Node)]) {
+        // (With no cast, what has the prelude's `every` is an array.)
+        if members.cast.is_empty() {
+            return;
+        }
+        let mut unfounded = FxHashSet::default();
+        for &(_, array) in narrowed {
+            let Some(path) = members.paths.get(&array).cloned() else {
+                continue;
+            };
+            let flow = get_flow_node_of_node(self.ast, array);
+            let is_array = self
+                .held_at(members, array, flow)
+                .is_some_and(|held| self.is_array(held));
+            if !is_array {
+                unfounded.insert(path);
+            }
+        }
+        members.unfounded = unfounded;
+    }
+
+    /// Whether every value of the type `ty` is an array.
+    fn is_array(&mut self, ty: TypeId) -> bool {
+        self.parts_of(ty, TypeFlags::UNION)
+            .into_iter()
+            .all(|part| self.checker.is_array_or_tuple_type(part))
+    }
+
+    /// Adds the name `symbol` of what is at `path` of the value.
+    fn name(&self, names: &mut Names, symbol: SymbolId, path: Path) {
+        names.spelled.insert(self.checker.sym(symbol).name);
+        names.paths.insert(symbol, path);
     }
 
     /// Adds the names that the `const` declaration `declaration` gives the
@@ -213,7 +303,7 @@ impl Rules<'_, '_, '_> {
         &mut self,
         declaration: Node,
         this: bool,
-        names: &mut FxHashMap<SymbolId, Path>,
+        names: &mut Names,
         cast: &mut FxHashSet<SymbolId>,
     ) {
         let ast = self.ast;
@@ -226,7 +316,7 @@ impl Rules<'_, '_, '_> {
         while let Some((declaration, path)) = stack.pop() {
             let name = declaration.name(ast);
             if name.kind(ast) == SyntaxKind::Identifier {
-                names.insert(declaration.symbol(ast), path);
+                self.name(names, declaration.symbol(ast), path);
                 if is_cast {
                     cast.insert(declaration.symbol(ast));
                 }
@@ -268,13 +358,7 @@ impl Rules<'_, '_, '_> {
     /// The path of the expression `node` from the value, if it is one:
     /// through the parentheses and `!` a flow walk reads a path through,
     /// and, for the value of a `const` (`through`), its casts too.
-    fn path_of(
-        &mut self,
-        node: Node,
-        this: bool,
-        names: &FxHashMap<SymbolId, Path>,
-        through: bool,
-    ) -> Option<Path> {
+    fn path_of(&mut self, node: Node, this: bool, names: &Names, through: bool) -> Option<Path> {
         let ast = self.ast;
         let mut parts = Vec::new();
         let mut at = node;
@@ -305,8 +389,16 @@ impl Rules<'_, '_, '_> {
                 }
                 SyntaxKind::ThisKeyword if this => break Rc::from([]),
                 SyntaxKind::Identifier => {
+                    // (A property's name is written as a name may be.)
+                    let parent = at.parent(ast);
+                    if !names.spelled.contains(&at.text_name(ast))
+                        || (parent.kind(ast) == SyntaxKind::PropertyAccessExpression
+                            && parent.name(ast) == at)
+                    {
+                        return None;
+                    }
                     let symbol = self.checker.get_resolved_symbol(at);
-                    break Rc::clone(names.get(&symbol)?);
+                    break Rc::clone(names.paths.get(&symbol)?);
                 }
                 _ => return None,
             }
@@ -467,14 +559,9 @@ impl Rules<'_, '_, '_> {
         false
     }
 
-    /// Whether what is held at the places asked about is of the type `ty`.
-    fn is_shown_there(
-        &mut self,
-        members: &mut Members,
-        asked: Asked<'_>,
-        ty: TypeId,
-    ) -> Result<(), Option<Unshown>> {
-        let ast = self.ast;
+    /// The types that the value or member asked about has at the places asked
+    /// about, by each read of it.
+    fn held_there(&mut self, members: &mut Members, asked: Asked<'_>, ty: TypeId) -> Vec<TypeId> {
         let mut held: Vec<TypeId> = asked.held.into_iter().collect();
         let reads = members.reads.get(asked.path).cloned().unwrap_or_default();
         for flow in asked.places() {
@@ -494,8 +581,34 @@ impl Rules<'_, '_, '_> {
             // (A read of a member that is missing is `undefined`.)
             held.retain(|&held| !self.checker.has_type_facts(held, TypeFacts::EQ_UNDEFINED));
         }
-        if held.iter().any(|&held| self.is_of(held, ty)) || self.is_every(members, asked, ty) {
+        held
+    }
+
+    /// Whether what is held at the places asked about is of the type `ty`.
+    fn is_shown_there(
+        &mut self,
+        members: &mut Members,
+        asked: Asked<'_>,
+        ty: TypeId,
+    ) -> Result<(), Option<Unshown>> {
+        let ast = self.ast;
+        let mut held = if members.enclosed.is_some() {
+            Vec::new()
+        } else {
+            self.held_there(members, asked, ty)
+        };
+        if held.iter().any(|&held| self.is_of(held, ty)) {
             return Ok(());
+        }
+        if !members.everies.is_empty() {
+            // (An `every` narrows a member that is of the type without it.)
+            let mut everies = std::mem::take(&mut members.everies);
+            let past = self.without(&mut everies, |rules| rules.held_there(members, asked, ty));
+            members.everies = everies;
+            if past.iter().any(|&held| self.is_of(held, ty)) {
+                return Ok(());
+            }
+            held.extend(past);
         }
         let mut member = members.subject.name.clone();
         for part in asked.path {
@@ -751,90 +864,6 @@ impl Rules<'_, '_, '_> {
         Some(properties)
     }
 
-    /// Whether each way to the flow asked about passes a test that the value
-    /// asked about is an array whose elements are all of a type that makes it
-    /// of the type `ty` (`Array.isArray(v) && v.every((e) => typeof e ===
-    /// "string")` of a `string[]`), which TypeScript's `every` narrows by
-    /// (`this is S[]`) and the prelude's does not.
-    fn is_every(&mut self, members: &mut Members, asked: Asked<'_>, ty: TypeId) -> bool {
-        members.everies
-            && asked.places().any(|flow| {
-                self.every_way(members, flow, &mut |rules, members, at, tested, outcome| {
-                    let Some((array, element)) = rules.every_of(members, tested, outcome, true)
-                    else {
-                        return false;
-                    };
-                    if members
-                        .paths
-                        .get(&array)
-                        .is_none_or(|of| **of != *asked.path)
-                        || !rules
-                            .held_at(members, array, at)
-                            .is_some_and(|held| rules.elements_of(held).is_some())
-                    {
-                        return false;
-                    }
-                    let of = rules.checker.create_array_type(element);
-                    rules.is_of(of, ty)
-                })
-            })
-    }
-
-    /// The array and the type of a guard of its elements, where the test
-    /// `tested` of the outcome `outcome` is that `array.every(guard)` is
-    /// `all`, `array` a path of the value.
-    fn every_of(
-        &mut self,
-        members: &Members,
-        tested: Node,
-        outcome: Option<bool>,
-        all: bool,
-    ) -> Option<(Node, TypeId)> {
-        let ast = self.ast;
-        let (call, outcome) = past_negations(ast, tested, outcome);
-        if outcome != Some(all) || call.kind(ast) != SyntaxKind::CallExpression {
-            return None;
-        }
-        let callee = skip_parentheses(ast, call.expression(ast));
-        if callee.kind(ast) != SyntaxKind::PropertyAccessExpression
-            || callee.name(ast).text(ast) != "every"
-        {
-            return None;
-        }
-        let array = callee.expression(ast);
-        if !members.paths.contains_key(&array) {
-            return None;
-        }
-        let guard = call.arguments(ast).iter().next()?;
-        let guard = self.checker.typed_facts().expression(guard)?.ty;
-        let signatures = self
-            .checker
-            .get_signatures_of_type(guard, SignatureKind::CALL);
-        let [signature] = *signatures else {
-            return None;
-        };
-        let predicate = self.checker.get_type_predicate_of_signature(signature);
-        if predicate == TypePredicateId::NIL {
-            return None;
-        }
-        let predicate = self.checker.pred(predicate);
-        (predicate.kind == TypePredicateKind::IDENTIFIER && predicate.parameter_index == 0)
-            .then_some((array, predicate.t))
-    }
-
-    /// The type of the elements of a value of the type `ty`, where every
-    /// such value is an array.
-    fn elements_of(&mut self, ty: TypeId) -> Option<TypeId> {
-        let mut elements = Vec::new();
-        for part in self.parts_of(ty, TypeFlags::UNION) {
-            if !self.checker.is_array_type(part) {
-                return None;
-            }
-            elements.push(self.checker.get_element_type_of_array_type(part));
-        }
-        Some(self.checker.get_union_type(&elements))
-    }
-
     /// Whether `node` asks whether the member `holder` of the value has one
     /// named `name`.
     fn asks_for(&self, members: &Members, node: Node, name: &Name, holder: &[Name]) -> bool {
@@ -1001,16 +1030,6 @@ impl Rules<'_, '_, '_> {
         ty: TypeId,
     ) -> bool {
         let ast = self.ast;
-        // (`every` is `false` of an array with an element that is not of the
-        // guard's type.)
-        if members.everies
-            && let Some((array, element)) = self.every_of(members, tested, outcome, false)
-            && let Some(left) = self.left_at(members, array, at, ty)
-            && let Some(of) = self.elements_of(left)
-            && self.is_of(of, element)
-        {
-            return true;
-        }
         // (A guard is `false` of no value of its type, and every object is
         // of a type that says nothing of one, `isRecord(v)`, which
         // TypeScript takes out of no interface.)
@@ -1351,7 +1370,16 @@ impl Rules<'_, '_, '_> {
                     (member, member)
                 }
             };
-            ty = Some(self.walked(members, step, types, flow)?);
+            // (A cast's name is of `unknown`, which such a call narrows.)
+            let is_unfounded = members
+                .paths
+                .get(&step)
+                .is_some_and(|path| members.unfounded.contains(path));
+            ty = Some(if is_unfounded {
+                types.1
+            } else {
+                self.walked(members, step, types, flow)?
+            });
         }
         ty
     }

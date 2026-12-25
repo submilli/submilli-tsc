@@ -148,9 +148,8 @@ fn a_generic_method_of_the_global_scope_boxes_what_its_declaration_types_by_a_ty
             "submilli:prelude#ArrayConstructor.isArray<>(boxed) [Guard of 0: unknown[]]: boolean",
             "submilli:prelude#ArrayConstructor.of(1): number[]",
             "submilli:prelude#Array.flatMap(1): number[]",
-            // (The prelude types the result of a call with no mapper
-            // `U[]`, row `array-api`.)
-            "submilli:prelude#ArrayConstructor.from(2): unknown[]",
+            // (By its signature of no mapper, whose mapper is `undefined`.)
+            "submilli:prelude#ArrayConstructor.from(2): number[]",
         ]
     );
 }
@@ -244,6 +243,8 @@ fn method(generics: GenericParameters, params: Vec<Param>, ret: Type) -> MethodS
         params,
         ret,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
         private_name: false,
         abstract_member: false,
@@ -1615,21 +1616,20 @@ fn an_inherited_predicate_outside_the_subset_is_refused_at_the_heritage_by_its_c
 }
 
 #[test]
-fn an_overloaded_call_or_construct_signature_of_a_package_is_refused_by_its_name() {
+fn an_overloaded_call_or_construct_signature_of_a_package_is_called_by_the_chosen_one() {
     // A caller's interface whose call signature and construct signature
-    // each have two signatures (`MethodSig::overloads`): the call names
-    // one, so each is refused as an overloaded method is (row
-    // `overloads`), by what it is.
+    // each have two signatures (`MethodSig::overloads`): each is called by
+    // the one the check chose, its result that signature's.
     let overloaded = |ret: Type| {
         let mut sig = method(
             GenericParameters::default(),
             vec![Param::new("x", Type::Number)],
-            ret.clone(),
+            ret,
         );
         sig.overloads.push(submilli_front_end::MethodOverload {
             generics: GenericParameters::default(),
             params: vec![Param::new("x", Type::String)],
-            ret,
+            ret: Type::String,
             predicate: None,
         });
         sig
@@ -1646,20 +1646,16 @@ fn an_overloaded_call_or_construct_signature_of_a_package_is_refused_by_its_name
     dep.types.extend([(name, over)]);
     dep.values
         .extend([constant(DEP, "over", interface_ref(DEP, "Over"))]);
-    let source =
-        "import { over } from \"@acme/dep\";\nconst a = over(1);\nconst b = new over(1);\n";
-    let (_, diagnostics) = inferred_with(source, &[dep], &[]);
+    let source = "import { over } from \"@acme/dep\";\nconst a = over(1);\nconst b = new over(1);\nconst c: string = over(\"s\");\nconst d: string = new over(\"s\");\n";
+    let (typed_ast, diagnostics) = inferred_with(source, &[dep], &[]);
+    assert_eq!(diagnostics, []);
     assert_eq!(
-        at_texts(source, &diagnostics),
+        described_calls(&typed_ast),
         [
-            (
-                "over(1)".to_string(),
-                not_lowered("a call of the overloaded call signature of `Over`")
-            ),
-            (
-                "new over(1)".to_string(),
-                not_lowered("a `new` of the overloaded construct signature of `Over`")
-            ),
+            "@acme/dep#Over.(call)(1): number",
+            "@acme/dep#Over.(new)(1): number",
+            "@acme/dep#Over.(call)(1): string",
+            "@acme/dep#Over.(new)(1): string",
         ]
     );
 }
@@ -1883,16 +1879,18 @@ fn a_dispatch_calls_a_type_guard_and_a_generic_method_by_its_groups_signature() 
             "submilli:prelude#Array.conv<2>(boxed) as 2: 2",
         ]
     );
-    // A method of several signatures among the groups stays refused (row
-    // `overloads`), as where one interface declares it for every value.
+    // A method of several signatures among the groups is called by the one
+    // the check chose of it, as where one interface declares it for every
+    // value.
     let source = "function f(v: string | number): number {\n  return v.over(1);\n}\n";
-    let (_, diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    let (typed_ast, diagnostics) = inferred_with(source, std::slice::from_ref(&prelude), &[]);
+    assert_eq!(diagnostics, []);
     assert_eq!(
-        at_texts(source, &diagnostics),
-        [(
-            "v.over(1)".to_string(),
-            not_lowered("a call of the overloaded method `over` of `String`")
-        )]
+        described_calls(&typed_ast),
+        [
+            "submilli:prelude#String.over(1): number",
+            "submilli:prelude#Number.over(1): number",
+        ]
     );
     // Type arguments to a method of none: the pin's TS2558, which a
     // suppression directive does not hide (row `suppression-directives`).

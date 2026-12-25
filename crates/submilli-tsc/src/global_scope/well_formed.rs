@@ -37,8 +37,7 @@
 //! It reads what the global scope reads: the packages by name, the
 //! type-only transitive ones and a test's modules. Every walk is
 //! iterative or bounded by the type limits the declarations passed
-//! (`check_declaration_types`, and `check_measured` for the index keys it
-//! does not measure), and linear in their size.
+//! (`check_declaration_types`), and linear in their size.
 
 use std::collections::{BTreeMap, btree_map};
 use std::fmt::Debug;
@@ -46,7 +45,6 @@ use std::rc::Rc;
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::package_declaration::method_types;
-use submilli_front_end::type_size;
 use submilli_front_end::{
     AccessorSig, ClassExtends, DefaultValue, EnumVariantValue, FieldNarrowingTest,
     GenericParameters, InterfaceNarrowingTest, MethodSig, ModulePath, NamespaceSymbol,
@@ -55,7 +53,6 @@ use submilli_front_end::{
 };
 
 use super::scope_packages;
-use crate::typechecker::infer::declaration_limit_failure;
 
 /// Rejects the declarations a global scope of `packages`, `transitive` and
 /// a test's `test_modules` would be built from (the arguments of
@@ -125,15 +122,9 @@ pub(crate) fn check_well_formed(
                     (&mut types.full, &types.runtime)
                 };
                 if let Some((first, first_symbol)) = other.get(mangled) {
-                    check_measured(first, &first_symbol.kind)?;
-                    check_measured(entry, &symbol.kind)?;
                     if !is_same_instance(&first_symbol.kind, &symbol.kind) {
                         return Err(two_declarations(first, entry, mangled));
                     }
-                }
-                if let Some((first, first_symbol)) = own.get(mangled) {
-                    check_measured(first, &first_symbol.kind)?;
-                    check_measured(entry, &symbol.kind)?;
                 }
                 check_one_declaration(own, entry, symbol, |first, second| {
                     same(&first.kind, &second.kind)
@@ -273,45 +264,6 @@ fn derived_names<'e>(
         }
     }
     taken
-}
-
-/// Rejects, with the limit failure of the declarations' preflight
-/// (`check_declaration_types`), a type of `kind` that the comparison of two
-/// declarations walks by recursion and the preflight does not measure: the
-/// keys of an interface's index signatures, and of a class's narrowing
-/// tests' (upstream's `check_type_limits` reads their values only). Every
-/// other type of a declaration is within the type limits.
-fn check_measured(entry: &Entry<'_>, kind: &TypeKind) -> Result<(), CompilerFailure> {
-    let mut keys: Vec<&Type> = Vec::new();
-    match kind {
-        TypeKind::Interface {
-            index,
-            more_indexes,
-            ..
-        } => keys.extend(stored_index_signatures(index, more_indexes).map(|index| &*index.key)),
-        TypeKind::Class {
-            narrowing_checks, ..
-        } => {
-            for check in narrowing_checks.values() {
-                if let FieldNarrowingTest::Interface(InterfaceNarrowingTest {
-                    index,
-                    more_indexes,
-                    ..
-                }) = &check.test
-                {
-                    keys.extend(
-                        stored_index_signatures(index, more_indexes).map(|index| &*index.key),
-                    );
-                }
-            }
-        }
-        TypeKind::Alias { .. } | TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } => {}
-    }
-    for key in keys {
-        type_size::check(key)
-            .map_err(|exceeded| declaration_limit_failure(entry.package, exceeded))?;
-    }
-    Ok(())
 }
 
 /// The failure of two declarations of one mangled name.
@@ -754,6 +706,7 @@ fn takes_name_of(mangled: &str, package: &Compiled<'_>) -> bool {
 fn is_same_instance(first: &TypeKind, second: &TypeKind) -> bool {
     let (
         TypeKind::Class {
+            abstract_class,
             generics,
             fields,
             narrowing_checks,
@@ -771,6 +724,7 @@ fn is_same_instance(first: &TypeKind, second: &TypeKind) -> bool {
             doc,
         },
         TypeKind::Class {
+            abstract_class: other_abstract_class,
             generics: other_generics,
             fields: other_fields,
             narrowing_checks: other_narrowing_checks,
@@ -791,7 +745,8 @@ fn is_same_instance(first: &TypeKind, second: &TypeKind) -> bool {
     else {
         return same(first, second);
     };
-    same(generics, other_generics)
+    abstract_class == other_abstract_class
+        && same(generics, other_generics)
         && same(fields, other_fields)
         && same(narrowing_checks, other_narrowing_checks)
         && same(methods, other_methods)
@@ -813,9 +768,8 @@ fn is_same_instance(first: &TypeKind, second: &TypeKind) -> bool {
 /// equality ignores (a reference's `package` stamp, a predicate's fields
 /// outside its key), so twins that differ only there and hold a NaN are
 /// two declarations, which no writer gives (D-752). Both walks recurse as
-/// deep as the declaration's types: the preflight's type limits bound
-/// them, and `check_measured` the keys it does not measure, before a
-/// comparison.
+/// deep as the declaration's types, which the preflight's type limits
+/// bound.
 fn same<T: PartialEq + Debug>(first: &T, second: &T) -> bool {
     first == second || format!("{first:?}") == format!("{second:?}")
 }
@@ -892,6 +846,7 @@ fn type_kind_types(kind: &TypeKind, visit: &mut dyn FnMut(&Type)) {
             visit(ty);
         }
         TypeKind::Class {
+            abstract_class: _,
             generics,
             fields,
             narrowing_checks: _,

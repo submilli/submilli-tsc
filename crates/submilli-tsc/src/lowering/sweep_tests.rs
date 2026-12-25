@@ -47,7 +47,14 @@ fn lower(
             sweep.lowered = sweep.lowered.saturating_add(1);
             if let Some(declared) = declared {
                 sweep.compared = sweep.compared.saturating_add(1);
-                if plain(&lowered) != plain(&declared) {
+                // (The read-only view of an array gives its callbacks the
+                // array read only, `global_scope::internal`.)
+                let same = if place.contains(":ReadonlyArray.") {
+                    writable(&plain(&lowered)) == writable(&plain(&declared))
+                } else {
+                    plain(&lowered) == plain(&declared)
+                };
+                if !same {
                     sweep
                         .different
                         .push(format!("{place}: {lowered} / {declared}"));
@@ -75,6 +82,14 @@ fn plain(ty: &Type) -> Type {
             plain(inner)
         }
         _ => submilli_front_end::type_size::map_children_infallible(ty, plain),
+    }
+}
+
+/// `ty` with each array it holds writable.
+fn writable(ty: &Type) -> Type {
+    match ty {
+        Type::Readonly(inner) => writable(inner),
+        _ => submilli_front_end::type_size::map_children_infallible(ty, writable),
     }
 }
 
@@ -230,7 +245,16 @@ fn lower_declaration(
                                     | SyntaxKind::ConstructSignature
                             ) =>
                             {
-                                Some((sig.params.as_slice(), &sig.ret))
+                                // (Each declaration of a method is one of
+                                // its signatures, in order, D-1020.)
+                                let signature =
+                                    lowerer.checker.get_signature_from_declaration(member);
+                                let position = lowerer.overload_position(sig, signature).unwrap();
+                                std::iter::once((sig.params.as_slice(), &sig.ret))
+                                    .chain(sig.overloads.iter().map(|overload| {
+                                        (overload.params.as_slice(), &overload.ret)
+                                    }))
+                                    .nth(position)
                             }
                             _ => None,
                         };
@@ -414,17 +438,17 @@ const NOT_AS_DECLARED: [&str; 9] = [
     // declaration names by a reference to the alias (`AliasRef`) and the
     // lowering writes out under the alias's label: the union the alias
     // stands for.
-    "package.007.submilli-human.d.ts:submilli:human.Answers.answers: AnswerValue[] / AnswerValue[]",
+    "package.008.submilli-human.d.ts:submilli:human.Answers.answers: AnswerValue[] / AnswerValue[]",
     // (`DismissParamValue`, an alias of a union, SUB-2700.)
-    "package.007.submilli-human.d.ts:submilli:human.DismissCondition.params: { [key: string]: DismissParamValue } / { [key: string]: DismissParamValue }",
-    "package.007.submilli-human.d.ts:submilli:human.ask(0): Question / Question",
-    "package.007.submilli-human.d.ts:submilli:human.ask(): Answer / Answer",
+    "package.008.submilli-human.d.ts:submilli:human.DismissCondition.params: { [key: string]: DismissParamValue } / { [key: string]: DismissParamValue }",
+    "package.008.submilli-human.d.ts:submilli:human.ask(0): Question / Question",
+    "package.008.submilli-human.d.ts:submilli:human.ask(): Answer / Answer",
     // (Of `ask`'s overload, `ask(questions: Question[])`, INT-091.)
-    "package.007.submilli-human.d.ts:submilli:human.ask(0): Question[] / Question[]",
-    "package.008.submilli-llm.d.ts:submilli:llm.batch(): Completion<T>[] / Completion<T>[]",
-    "package.008.submilli-llm.d.ts:submilli:llm.call(): Completion<T> / Completion<T>",
-    "package.008.submilli-llm.d.ts:submilli:llm.text(): Completion<string> / Completion<string>",
-    "package.008.submilli-llm.d.ts:submilli:llm.texts(): Completion<string>[] / Completion<string>[]",
+    "package.008.submilli-human.d.ts:submilli:human.ask(0): Question[] / Question[]",
+    "package.009.submilli-llm.d.ts:submilli:llm.batch(): Completion<T>[] / Completion<T>[]",
+    "package.009.submilli-llm.d.ts:submilli:llm.call(): Completion<T> / Completion<T>",
+    "package.009.submilli-llm.d.ts:submilli:llm.text(): Completion<string> / Completion<string>",
+    "package.009.submilli-llm.d.ts:submilli:llm.texts(): Completion<string>[] / Completion<string>[]",
 ];
 
 #[test]

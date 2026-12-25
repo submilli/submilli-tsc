@@ -241,7 +241,7 @@ fn has(helps: &[String], kind: &str, text: &str) -> bool {
 /// The runtime's `submilli:uuid` declaration renamed `name`, with a value
 /// keyed `default` (its module exports it, I-039) when `default` is set.
 pub(super) fn uuid_package(name: &str, default: bool) -> PackageDeclaration {
-    let json = include_str!("../../declarations/stdlib/13-submilli-uuid.json")
+    let json = include_str!("../../declarations/stdlib/14-submilli-uuid.json")
         .replace("submilli:uuid", name);
     let mut declaration: PackageDeclaration = serde_json::from_str(&json).unwrap();
     if default {

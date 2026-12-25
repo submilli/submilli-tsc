@@ -39,7 +39,6 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 141_bound_of_another_type_parameter.ts	SUB-2270	codegen	type descriptor allocated
 361_interface_over_an_array.ts	SUB-2390	codegen	type nesting exceeds the compiler limit of 512 levels
 223_in_inherited_member.ts	SUB-2340	result	1	(nothing)
-246_in_uint8array.ts	SUB-1834	throws	TypeError: property receiver must be an object	(nothing)
 253_intersection_member_of_a_built_in.ts	SUB-2357	codegen	cannot assign to named property `tag` on an array
 236_array_method_write.ts	SUB-2391	codegen	cannot assign named property `push` onto an array with `Object.assign`
 297_match_array_element_through_a_bound.ts	SUB-2296	throws	TypeError: type mismatch: expected string, got number	(nothing)
@@ -78,13 +77,9 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 900_field_over_an_abstract_setter_of_a_host_subclass.ts	SUB-2656	throws	TypeError: cannot assign to a property backed by a getter with no setter	(nothing)
 901_member_named_as_a_host_class_internal_slot.ts	SUB-2657	codegen	the member `[[MapData]]` of the class `Counted` has the name a private name's slot or an internal slot is stored under
 939_private_names_before_their_class_installs_them.ts	SUB-2618	result	1	1\n2\n3\n4\n5\n6\n
-940_private_static_read_before_its_initializer.ts	SUB-2659	result	other other	(nothing)
-943_private_static_brand_check_before_its_initializer.ts	SUB-2659	result	true true	(nothing)
 944_brand_check_before_the_field_is_defined.ts	SUB-2618	result	true true	(nothing)
 packages/modules/synthesized_alias_export	SUB-2640	codegen	uses private type `Partial`
 985_literal_field_test_of_a_host_value.ts	SUB-2689	result	1	1\n
 986_required_object_member_of_a_structural_value.ts	SUB-2526	result	1	1\n
-1003_held_chain_receivers_name_their_receiver.ts	SUB-2702	result	4	1: a member\n2: a member's member\n3: a `let` assigned after its declaration\n4: a variable the checker narrowed\n
 1015_falsy_primitive_at_a_structural_object_type.ts	SUB-2762	result	1	1\n2\n3\n4\n5\n6\n7\n8\n9\n
-1077_cast_to_a_nan_enum_member.ts	SUB-2817	result	no,1,no	(nothing)
 packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/fin#finalizer:argument` already defined

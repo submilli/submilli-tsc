@@ -94,6 +94,7 @@ fn point() -> TypeSymbol {
         mangled_name: module_mangled("geo", "Point"),
         declaration_span: Span::at(FileId(0)),
         kind: TypeKind::Class {
+            abstract_class: false,
             generics: GenericParameters::default(),
             fields: [(
                 "secret".to_string(),
@@ -106,6 +107,7 @@ fn point() -> TypeSymbol {
                     method: false,
                     over_prototype: false,
                     abstract_property: false,
+                    inherited_from: None,
                     doc: None,
                 },
             )]

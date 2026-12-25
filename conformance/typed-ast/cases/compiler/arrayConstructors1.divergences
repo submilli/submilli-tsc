@@ -2,4 +2,6 @@ types: 0 of 36 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 2: ours: `new Array(n)` makes an array of `n` holes, which Submilli does not have (tsc accepts)
 line 6: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 7: ours: `new Array(n)` makes an array of `n` holes, which Submilli does not have (tsc accepts)

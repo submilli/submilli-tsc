@@ -509,6 +509,10 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-043 — `Object.assign`, `values` and `entries` keep the prelude's loose types
 
+- Restated by INT-160 (2026-12-25, D-1020): since `f354577a` (SUB-2694) the
+  prelude's `Object.assign` has TypeScript's signatures, so `m.x` is a
+  `number`. `Object.values` and `Object.entries` keep `unknown[]` and
+  `[string, unknown][]`: the rest of this note is about them.
 - Repro: through the API, `const m = Object.assign({}, { x: 1 }); const n:
   number = m.x;`, `for (const [k, v] of Object.entries({ a: 1 })) { total
   += v; }`, `const vs: number[] = Object.values({ a: 1 });` (found by the
@@ -750,6 +754,14 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-070 — The prelude lacks TypeScript's typing of array, set and object members
 
+- Closed by INT-160 (2026-12-25, D-1020): fixed upstream at `f354577a` (SUB-2694):
+  the prelude declares the predicate overloads of `every`, `filter`, `find`
+  and `findLast`, `Array.from` with and without a mapper, `isArray`'s `value
+  is unknown[]`, `intersection`'s `Set<T & U>` and `Object.assign`'s
+  overloads, and each repro types as TypeScript types it (parity
+  `1081_overloaded_array_methods.ts`, `1083_array_from_and_is_array.ts`,
+  `1084_object_assign_signatures.ts`). The internal file's `flat` stays (row
+  `flat-static-type`). `Object.values` and `entries` are I-043's.
 - Repro: through the API, `const ys: number[] = xs.filter((x): x is number
   => typeof x === "number")` for `xs: (number | string)[]`, `Array.from(new
   Set([1]))[0]` read as a `number`, `Array.isArray(v)` of `v: readonly
@@ -798,6 +810,9 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-073 — Upstream note: a function's `toString` gives no source text
 
+- Answered upstream at `f354577a` (INT-160, D-1020; SUB-2241): a compiled
+  program holds no source text, and the runtime's reference documents the
+  difference. The row and the ledger's entry stay.
 - Program: `function twice(n: number): number { return n * 2; }` and a
   `main` that reads `twice.toString()` and `String(twice)` (found by
   INT-014, 2026-11-11, through upstream's back end at `88625380`).
@@ -2220,6 +2235,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   runs it.
 ## I-159 — Upstream note: `in` on a `Uint8Array` throws
 
+- Closed by INT-160 (2026-12-25, D-1020): fixed upstream at `f354577a` (SUB-1834,
+  with SUB-2435's `in`).
+  The parity script left the ledger.
 - Program: `const u = new Uint8Array(2); 1 in u` (also `"length" in u`,
   and a `Uint8Array` held at `object`; found by INT-030's review, round 6,
   2026-11-16, through upstream's back end at `3f7ba121`; our tree is
@@ -2233,7 +2251,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   indices and its properties.
 - Upstream issue: SUB-1834 (already filed upstream, Backlog). Records: row
   `in-typed-array` (§12); parity script `tests/lowering/246_in_uint8array.ts`,
-  in the ledger.
+  in the ledger until then.
 - The pattern form (INT-060's behavior review, round 1): a defaulted
   element of a `Uint8Array` by a computed key (`const { [i]: v = 9 } = u`)
   lowers to `ToString(#key) in #p ? #p[#key] : undefined`, the same `in`.
@@ -2269,7 +2287,11 @@ fixes an entry removes it in the same change. IDs are never reused.
   number[] = [1, 2]; Object.assign(a, { extra: 3 });` then `"extra" in a`
   and `a.extra`. JavaScript (and tsc `--strict`): `0`, the array has its
   own `extra`. The back end throws at the call, `TypeError:
-  Object.assign cannot add named properties to an array`
+  Object.assign cannot add named properties to an array`; and it
+  rejects the value form at compile time, which TypeScript's signatures
+  type since `f354577a` (`const b = Object.assign([1, 2, 3], { tag: "t" });
+  b.tag`: "cannot assign named property `tag` onto an array with
+  `Object.assign`"; JavaScript `t`; INT-160)
   (`runtime/prelude/object/assign.rs`). Proposed fix: the same expando
   storage, written by `Object.assign` for each named key of the sources.
   Upstream issue: SUB-2391 (filed 2026-11-18, related to SUB-2357).
@@ -3299,6 +3321,9 @@ INT-030.
 
 ## I-223 — Upstream note: `String` of a host object gives `[object Object]`, not its tag
 
+- Closed by INT-160 (2026-12-25, D-1020): fixed upstream at `f354577a` (SUB-2427).
+  Parity `1085_tags_sources_and_keys_of_built_ins.ts` holds the program with
+  no ledger entry, so none is filed.
 - Program (found by INT-043 probing its parity script, 2026-11-20,
   through upstream's back end at `fe70ef28`): `function main(): string {
   return String(new TextEncoder()) + "|" + String(new TextDecoder()); }`,
@@ -3317,6 +3342,9 @@ INT-030.
 
 ## I-224 — Upstream note: a `RegExp`'s `source` does not escape `/`
 
+- Closed by INT-160 (2026-12-25, D-1020): fixed upstream at `f354577a` (SUB-2428).
+  Parity `1085_tags_sources_and_keys_of_built_ins.ts` holds the program with
+  no ledger entry, so none is filed.
 - Program (found by INT-043's review, round 1, 2026-11-20, through
   upstream's back end at `fe70ef28`): `function main(): string { return
   String(new RegExp("/y/")) + "|" + new RegExp("a/b").source; }`, and the
@@ -3631,6 +3659,9 @@ INT-030.
 
 ## I-237 — Upstream note: `in` on a function value throws
 
+- Closed by INT-160 (2026-12-25, D-1020): fixed upstream at `f354577a` (SUB-2435).
+  Parity `1085_tags_sources_and_keys_of_built_ins.ts` holds the program with
+  no ledger entry, so none is filed.
 - Program (found by INT-049's review, round 1, 2026-11-21, through
   upstream's back end at `fe70ef28`): `interface H { (key: string): number
   | undefined; } function loadN(key: string): number | undefined { return
@@ -4532,6 +4563,9 @@ INT-030.
 
 ## I-281 — Upstream note: `Object.keys` of a `Uint8Array` gives no key
 
+- Closed by INT-160 (2026-12-25, D-1020): fixed upstream at `f354577a` (SUB-2458).
+  Parity `1085_tags_sources_and_keys_of_built_ins.ts` holds the program with
+  no ledger entry, so none is filed.
 - Program (found by INT-022's review, round 1, 2026-11-22, through
   upstream's back end at `15a099b1`): `function main(): string { let out =
   ""; const u = new Uint8Array(2); for (const k in u) out += k; return out +
@@ -5230,6 +5264,10 @@ INT-030.
   construct of that issue): `function f<T>(a: T, b: Object, c: String):
   string { const h = { a: a, b: b, c: c }; return (a || h.c) ? "y" : "";
   }`.
+- The same where the right side is a member read of a spread (INT-160's long
+  fuzz, seed 160, 2026-12-25; the base refuses it too): `function f<T>(a: T,
+  b: String): string { const h = { a: a, b: b }; const v = (a ?? ({ v: h.b,
+  ...{} }).v); return String(v); }`.
 - Owner: INT-047 (the lift of row `generic-value-conversions`).
 
 ## I-305 — Upstream note: a checked cast to a bigint literal type always throws
@@ -6379,8 +6417,15 @@ INT-030.
   the back end reads off the instance. No tree is both TypeScript's type
   and JavaScript's copy: row `interface-instance-spread` (`Proposed`, rule
   4, D-476).
+- The same of `Object.assign` (INT-160's behavior review, round 2,
+  2026-12-25), which the prelude types `T & U` since `f354577a`: `function
+  f(i: I): string { return String(Object.assign({}, i).m()); }` of a `new
+  Q()` throws in JavaScript and gives `2` here: `assign.rs` copies an
+  instance's methods on purpose, as the result's type may name them. Row
+  `object-assign-instance-source` (`Proposed`).
 - Owner: PRF-009 (rows `spread-built-in`, `generic-instance-spread`,
-  `interface-instance-spread`), once the operator decides.
+  `interface-instance-spread`, `object-assign-instance-source`), once the
+  operator decides.
 
 ## I-404 — A spread of a generic value a caller instantiates with a class's instance traps at the caller
 
@@ -7052,6 +7097,12 @@ said:
 - Proposed fix (a runtime change): `in` (and every own-property question)
   of a spread's copy answers by the copied fields, not the source class's
   prototype.
+- The same of `Object.assign` (INT-160's behavior review, 2026-12-26, at
+  `f354577a`; the base has it through `unknown`): `const r: object =
+  Object.assign({}, new P()); "m" in r` of a class with a method `m`, and `"m"
+  in s` of a parameter `s: { x: number }` given `Object.assign({}, new P())`,
+  are `true`, JavaScript `false`: `assign.rs` copies the methods on purpose
+  (I-399). The same fix: a copy that holds no method.
 - Upstream issue: SUB-2578 (filed 2026-12-01); row
   `spread-class-methods` (runtime); parity script
   `805_spread_class_methods_in.ts`, listed in the ledger (D-219).
@@ -9608,6 +9659,10 @@ said:
 
 ## I-560 — Upstream note: `x instanceof Array` is TS2359 under the prelude
 
+- Closed by INT-160 (2026-12-25, D-1020): fixed upstream at `f354577a` (SUB-2628):
+  the prelude declares `new <T>(arrayLength: number): T[]` and `new
+  <T>(...items: T[]): T[]`, so the test type checks and runs. It declares no
+  call signature: I-908.
 - Program (INT-120, 2026-12-03): `function f(x: unknown): boolean {
   return x instanceof Array; }`.
 - TypeScript (with its `lib.d.ts`): accepted, `ArrayConstructor`
@@ -9853,14 +9908,14 @@ said:
   Array<number> {}` with `new B(3)`.
 - TypeScript (with its `lib.d.ts`): accepts both. JavaScript: `new A(3)`
   and `new B(3)` are arrays of 3 holes, as `new Array(3)` is.
-- Ours: the pin's TS2507 at the base today (the prelude's
-  `ArrayConstructor` has no construct signature, I-560), and the lowering
-  refuses a class that extends a built-in the global scope declares as no
-  class (the operator's decision on CD-025, owner EXT-001), so neither
-  runs. Rule `array_rules` (STC0040, O-180) reads a `new` or a call whose
-  callee the checker types as the `ArrayConstructor`: the checker records
-  no type of a `super` callee, and `new B(3)`'s callee is `typeof B`, so
-  neither is its finding once TypeScript checks them.
+- Ours: the check accepts both since INT-160 (D-1020: the prelude at
+  `f354577a` declares the construct signatures; before, the pin's TS2507 at
+  the base, I-560), and the lowering refuses a class that extends a built-in
+  the global scope declares as no class (the operator's decision on CD-025,
+  owner EXT-001; `tests/lowering_classes.rs`), so neither runs. Rule
+  `array_rules` (STC0040, O-180) reads a `new` or a call whose callee the
+  checker types as the `ArrayConstructor`: the checker records no type of a `super` callee, and `new B(3)`'s callee is `typeof B`, so
+  neither is its finding though TypeScript checks them.
 - Owner: EXT-001, when it takes a class that extends a built-in: the rule
   then reads `super(…)` of a class whose base constructor type is the
   `ArrayConstructor`, and a `new` of a class whose constructor is its
@@ -9868,6 +9923,10 @@ said:
 
 ## I-573 — The length form through a value of another type, and the uses of its `any[]`, once the prelude declares the signatures
 
+- (b) is closed by INT-160 (2026-12-25, D-1020): the prelude at `f354577a`
+  has no `any[]` signature, so `new Array(n)` is a `T[]` and its uses have no
+  error beside STC0040. (a) was run again there: each form is refused as it
+  says, so nothing runs; its owners stay.
 - Found by INT-122's behavior review, round 1 (2026-12-04), with
   TypeScript's `ArrayConstructor` signatures merged into the prelude's
   (`new (arrayLength?: number): any[]`, `new <T>(arrayLength: number):
@@ -11046,6 +11105,8 @@ said:
 
 ## I-627 — A class value in the operators that fail for a function value
 
+- Restated by INT-160 (2026-12-25, D-1020): `in` of a function value answers
+  since `f354577a` (SUB-2435); the other forms are as they were.
 - Programs (INT-071's guard audit, 2026-12-06; D-195): a class of the
   global scope read as a value (`const m: unknown = Map`, the contract's
   `ClassValue`, D-730) is one more value that reaches defects of the back
@@ -11127,6 +11188,8 @@ said:
 
 ## I-631 — Upstream note: JavaScript's objects of a null prototype are plain objects
 
+- Answered upstream at `f354577a` (INT-160, D-1020; SUB-2652): plain objects
+  are the runtime's documented difference. The row stays.
 - Program (INT-071's behavior review, round 1, 2026-12-06; D-195): under
   a `// @ts-ignore` each (I-593), `"abc".match(/(?<n>b)/)!.groups
   instanceof Object` and `Object.groupBy([1, 2, 3], (x: number): string
@@ -11371,6 +11434,10 @@ said:
 
 ## I-641 — Upstream note: a private static read before its initializer throws `ReferenceError`
 
+- Closed by INT-160 (2026-12-25, D-1020): fixed upstream at `f354577a` (SUB-2659):
+  the guard throws a `TypeError`, and the contract's `PrivateStaticDefined`
+  is what a brand check asks beside `o === C`. Both parity scripts left the
+  ledger.
 - Program (INT-130's behavior review, round 1, 2026-12-07): `class Counted
   { static first: string = attempt(() => Counted.peek()); static #s = 1;
   static peek(): number { return Counted.#s; } }` and `class Stored {
@@ -11596,6 +11663,9 @@ said:
 
 ## I-651 — Upstream note: the type-limit preflight does not measure index keys
 
+- Closed by INT-160 (2026-12-25, D-1020): fixed upstream at `f354577a` (SUB-2678):
+  the preflight visits index keys, so `well_formed::check_measured` is
+  deleted; the test holds the same limit through the preflight.
 - Program (found by INT-133's rust review, round 2, 2026-12-07): a
   caller's `@acme/kit` declares the interface `I` with an index
   signature whose key is `Array` nested 4,000,000 deep; the script
@@ -11670,6 +11740,9 @@ said:
 
 ## I-653 — Upstream note: a package test's surface drops the values a module re-exports from another package
 
+- Fixed upstream at `f354577a` (INT-160, D-1020; SUB-2673): `own_test_surface`
+  keeps a module's re-exported values. INT-136 (`Ready`) builds the export and
+  the parity case.
 - Program (found by INT-134's behavior review, round 1, 2026-12-07): `@t/base`
   exports `function double(n: number): number { return n * 2; }` and
   `const three: number = 3`; `@t/geo`'s module `more` is `export {
@@ -13320,6 +13393,8 @@ said:
 
 ## I-732 — A missing element read on a front end's held temporary names no receiver (upstream)
 
+- Closed by INT-160 (2026-12-25, D-1020): fixed upstream at `f354577a` (SUB-2702).
+  The parity script left the ledger.
 - Upstream note (D-190, D-817). Program: `interface Box { maybe?:
   number[] } const xs: number[] = [1]; const b: Box = { maybe: xs };
   b.maybe?.[4].toFixed(0);` (and a `let` assigned after its declaration,
@@ -15922,6 +15997,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-853 — A cast of a `NaN` enum member to a brand of it stops at run time
 
+- Closed by INT-160 (2026-12-25, D-1020): fixed upstream at `f354577a` (SUB-2817);
+  the program and `n as E.A` give `NaN`. The parity script left the ledger.
 - Program (PRF-027's review, round 1, 2026-12-22): `enum E { A = 0 / 0, B
   = 1 } const x = E.A as E.A & { t: 1 }; console.log(String(x));`.
 - TypeScript: accepted; JavaScript: `NaN`.
@@ -17017,3 +17094,130 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: no error; JavaScript gives `"string"` for `f(false, "x")`.
 - Ours: TypeScript's, until row `switch-true-truthy-case` (approved, D-1019) is built.
 - Owner: PRF-035.
+
+## I-908 — Upstream note: the prelude's `ArrayConstructor` declares no call signature
+
+- Program (INT-160, 2026-12-25): `function main(): number { return Array(1,
+  2).length + Array(3).fill(0).length; }`.
+- TypeScript (its `lib.d.ts`) accepts it and JavaScript gives `5`: `Array(…)`
+  does what `new Array(…)` does.
+- Ours: the pin's TS2348 ("Value of type 'ArrayConstructor' is not callable.
+  Did you mean to include 'new'?"): the prelude at `f354577a` declares the two
+  construct signatures (SUB-2628) and no call signature.
+- Proposed fix (a prelude change): `<T>(arrayLength: number): T[]` and
+  `<T>(...items: T[]): T[]`, run by the same host functions.
+- Upstream issue: SUB-2823 (filed 2026-12-25, the Submilli team's
+  `interpreter` project). Row `array-constructor-signature`.
+- Owner: the re-pin that brings it. INT-154's acceptance names
+  `Array(n).fill("x")`, which waits for it; its `new Array(n).fill(v)` does
+  not.
+
+## I-909 — The value of an overloaded function of the prelude is refused
+
+- Programs (INT-160, 2026-12-25): `const f = Array.from; f([1])`, `{ from:
+  Array.from }`, `const a = Object.assign`, `const find = xs.find`, and
+  `Array.from` or `Object.assign` passed as a callback.
+- TypeScript: accepted (a value of an overload set); JavaScript runs them
+  (`xs.find` called apart from `xs` throws).
+- Ours: "the value of an overloaded function" (STC0025), as of a package's
+  (CD-035): the prelude at `f354577a` gives `Array.from`, `Object.assign`,
+  `every`, `filter`, `find` and `findLast` several signatures (SUB-2694),
+  where each had one before and was a value the lowering wrote. Their calls
+  lower by the signature TypeScript chose.
+- Owner: INT-125 (CD-035 `Approved`, SUB-2645).
+
+## I-910 — The retry of timing tests does not know a clock read in another file
+
+- Found by INT-160's gate (2026-12-25) on a loaded machine:
+  `left_way_hook_tests::a_left_side_of_a_large_union_is_asked_of_once` took
+  10.2 s against its bound of 6 s (it passes alone, in 5.9 s for its three
+  programs), and `scripts/retry-timing-tests.py` refused the retry: "is not a
+  timing test". It reads the clock through `timed`, which its file imports
+  from `loop_condition_hook_tests.rs`; the script looks for a helper in the
+  test's own file only (`measures_time`, D-870).
+- Effect: the `test` stage fails where D-870 means to run the test again
+  alone. Nothing passes that should not.
+- Fix: follow a helper the file imports by `use` to the file that declares it.
+- Owner: HRD-002, whose bounds these tests hold.
+
+## I-911 — A guard to a narrower writable shape is rejected in `filter`, and the error names the wrong row
+
+- Program (INT-160's behavior review, 2026-12-25): `interface Item { v: number
+  | null } const its: Item[] = [{ v: 1 }, { v: null }]; its.filter((i): i is
+  { v: number } => i.v !== null)`; the same with `find`, `findLast` and
+  `every`, with a named guard, and with `i is Required<Item>` of an optional
+  member.
+- TypeScript: accepted, a `{ v: number }[]` of one element.
+- Ours (`submilli`): TS2345 "Type predicate 'i is { v: number; }' is not
+  assignable to 'arg0 is Item'", naming row `guard-false-branch`. Accepted
+  before INT-160, whose prelude first declares the predicate overloads: their
+  `S extends T` relates `{ v: number }` to `Item`, which row
+  `writable-member-invariance` (O-21) rejects, so TypeScript's inference falls
+  back to `Item` and the guard is compared with that. A script's own `function
+  only<T, S extends T>(xs: T[], p: (x: T) => x is S): S[]` had the error
+  already.
+- Repair that works: `i is Item & { v: number }`; a `readonly v` in both.
+- Two parts: whether the type argument's constraint should hold a guard's type
+  to O-21 at all (the guard alone, `if (isFull(i))`, narrows `i` to the same
+  type and is accepted, so the rejection ends no aliasing that the guard does
+  not make): owner PRF-010, with the operator, as it is a form programs
+  often write; and the diagnostic, which should name O-21's row and the
+  repair: owner DIA-004.
+
+## I-912 — An array narrowed by a guard of its elements is not of its own type
+
+- Programs (INT-160's behavior review, round 2, 2026-12-25): `type Cell =
+  string | null; function render(row: Cell[]): string { … }`, `if
+  (row.every((c) => c !== null)) { return render(row); }` of a `row: Cell[]`;
+  the same with `return row;` at `Cell[]` and `const w: (string | number)[] =
+  v`; and `const as = xs.filter((i) => i.type === "a"); return show(as);` at
+  an `Item[]` of a union `Item`.
+- TypeScript: accepted. `every` narrows `row` to a `string[]` and `filter`
+  gives an `{ type: "a"; … }[]`, each assignable to the wider array.
+- Ours (`submilli`): TS2345 (TS2322), "Argument of type 'string[]' is not
+  assignable to parameter of type 'Cell[]'", row `array-invariance` (O-20).
+  Accepted before INT-160, whose prelude first declares the predicate
+  overloads. The rejection of `filter`'s result is O-20 as decided (a new
+  array, which `show` may write a `b` into). That of a narrowed `row` ends
+  nothing: `row` is a `Cell[]` by its declaration and was passed as one a line
+  before.
+- Repair that works: pass a copy (`[...row]`), a parameter of `readonly
+  Cell[]`, or a guard kept in a `boolean` whose test does not narrow
+  (`!row.some((c) => c === null)`).
+- Fix to decide: an assignability of a narrowed reference may hold by the type
+  it had before the narrowing.
+- Owner: PRF-010, with the operator, as I-911's first part; the diagnostic's
+  repair: DIA-004.
+
+## I-913 — A guard past a call of a user's guard of its array is rejected
+
+- Program (INT-160's behavior review, round 2, 2026-12-25; the base rejects
+  it too): `function isS(v: unknown[]): v is string[] { … }`, `function g(v:
+  A | unknown[]): v is unknown[] { if (!Array.isArray(v)) return false; if
+  (isS(v)) return true; return true; }`.
+- TypeScript: accepted, and the guard holds: `v` is an array at both.
+- Ours: STC0082 at the first `return true`, where `v` is a `string[]`, which
+  no `unknown[]` is by O-20. D-1020 (6) asks the type without the narrowing
+  of an `every`; a user's guard, `instanceof` or a discriminant that narrows an
+  array's or a generic's argument is not asked so.
+- Repair that works: one `return true` past the test (`if (isS(v)) n += 1;
+  return true;`), where the ways join at `unknown[]`.
+- Owner: PRF-010.
+
+## I-914 — A written guard rests on another guard of its array past a write
+
+- Programs (INT-160's rust review, round 2, 2026-12-26): `const all = (v:
+  unknown[]) => v.every(isText); function g(v: unknown[]): v is string[] {
+  const w = v; if (!all(v)) return false; w.push(1); return true; }`, and the
+  same with a written `function all(v: unknown[]): v is string[]`.
+- TypeScript: accepted. JavaScript: `g(xs)` is `true` of an array that holds
+  `1`, so `x.toUpperCase()` of an element throws.
+- Ours: accepted, and the back end throws the `TypeError`. The base accepts the
+  second; the first it rejected, as the old prelude's `every` was no guard, so
+  TypeScript inferred none of `all`.
+- Fix: D-1020 (6) leaves the body's calls of the prelude's `every` out of the
+  walk where the body may write; a call of any guard that narrows an array's
+  elements or an object's members, by an argument the write may reach, is undone
+  the same way (`narrowed_by_every`), for which the walk's left-out calls need
+  only be told.
+- Owner: PRF-010 (row `every-narrowing-undone`, I-913).

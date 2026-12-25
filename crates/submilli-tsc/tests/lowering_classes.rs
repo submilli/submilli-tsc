@@ -342,7 +342,7 @@ fn a_static_field_is_written_as_its_global_and_a_this_type_is_the_class() {
 
 /// What this part does not lower, each a program, the text its refusal is
 /// at and the construct it names, by owner.
-const REFUSED: [(&str, &str, &str); 18] = [
+const REFUSED: [(&str, &str, &str); 19] = [
     // The operator's decisions (D-430): a base the prelude declares as an
     // interface (CD-025) and a class's index signature (CD-024), rejected
     // for now, EXT-001's. The soundness rows' forms are their rules'
@@ -353,6 +353,12 @@ const REFUSED: [(&str, &str, &str); 18] = [
         "class R extends Uint8Array {}\nfunction main(): number { return 0; }",
         "Uint8Array",
         "the base `Uint8Array` of the class `R`, which the global scope declares as no class",
+    ),
+    // (The length form through `super(n)`, I-572.)
+    (
+        "class A extends Array<number> {\n  constructor(n: number) {\n    super(n);\n  }\n}\nfunction main(): number { return new A(3).length; }",
+        "Array<number>",
+        "the base `Array<number>` of the class `A`, which the global scope declares as no class",
     ),
     (
         "class C {\n  [k: string]: number;\n}\nfunction main(): number { return 0; }",

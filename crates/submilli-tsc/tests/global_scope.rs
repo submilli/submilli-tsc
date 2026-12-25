@@ -158,6 +158,10 @@ fn globals_the_runtime_lacks_are_not_found() {
     // absent-globals: names nothing declares.
     for (source, name) in [
         ("const d = new Date();", "Date"),
+        // The prelude declares `Date.UTC` alone, withheld (INT-155).
+        ("const d = Date.UTC(2026, 0, 1);", "Date"),
+        ("function f(d: Date): void {}", "Date"),
+        ("function f(d: DateConstructor): void {}", "DateConstructor"),
         ("const p = new Proxy({}, {});", "Proxy"),
         ("const r = Reflect.ownKeys({});", "Reflect"),
         ("const w = new WeakMap<object, number>();", "WeakMap"),
@@ -679,6 +683,8 @@ fn a_dependency_method_and_its_parameters_check_as_declared() {
             ],
             ret: Type::String,
             predicate: None,
+            inherited_from: None,
+            reads_this: false,
             doc: None,
         },
     );
@@ -975,6 +981,7 @@ fn a_class_extends_a_class_in_another_packages_namespace() {
         mangled_name: mangled(package, local),
         declaration_span: Span::at(FileId(0)),
         kind: TypeKind::Class {
+            abstract_class: false,
             generics: GenericParameters::default(),
             fields: BTreeMap::new(),
             narrowing_checks: BTreeMap::new(),
@@ -1005,6 +1012,8 @@ fn a_class_extends_a_class_in_another_packages_namespace() {
         params: Vec::new(),
         ret: Type::String,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let mut a = PackageDeclaration::with_package("@x/a");
@@ -1263,6 +1272,7 @@ fn a_read_only_collection_has_its_classs_public_fields_but_no_private_name() {
             over_prototype: false,
             abstract_property: false,
             private_name: false,
+            inherited_from: None,
             doc: None,
         };
         fields.insert(
@@ -1711,6 +1721,7 @@ fn plain_class(
     extends: Option<submilli_front_end::ClassExtends>,
 ) -> TypeKind {
     TypeKind::Class {
+        abstract_class: false,
         generics: GenericParameters::default(),
         fields,
         narrowing_checks: BTreeMap::new(),
@@ -1740,6 +1751,7 @@ fn a_private_accessor_is_private() {
         method: false,
         over_prototype: false,
         abstract_property: false,
+        inherited_from: None,
         doc: None,
     };
     let kind = plain_class(
@@ -1785,6 +1797,7 @@ fn a_protected_member_is_protected() {
         method: false,
         over_prototype: false,
         abstract_property: false,
+        inherited_from: None,
         doc: None,
     };
     let mut kind = plain_class(
@@ -1800,6 +1813,8 @@ fn a_protected_member_is_protected() {
                 params: Vec::new(),
                 ret: Type::Number,
                 predicate: None,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
         )]),
@@ -1859,6 +1874,8 @@ fn each_overload_of_a_static_method_is_static() {
         params: vec![Param::new("a", Type::Number)],
         ret: Type::Number,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let mut kind = plain_class(BTreeMap::new(), BTreeMap::new(), Vec::new(), None);
@@ -2063,6 +2080,8 @@ fn parameters_and_members_name_only_themselves() {
         params: vec![Param::new("s", Type::String)],
         ret: Type::Number,
         predicate: None,
+        inherited_from: None,
+        reads_this: false,
         doc: None,
     };
     let mut dep = PackageDeclaration::with_package("dep");
@@ -2194,36 +2213,19 @@ fn a_preludes_own_type_parameter_names_are_the_merged_ones() {
         .into_iter()
         .find(|declaration| declaration.package_name == "submilli:prelude")
         .unwrap();
-    if let Some(TypeKind::Interface {
-        generics,
-        methods,
-        properties,
-        ..
-    }) = prelude
-        .types
-        .get_mut("Array")
-        .map(|symbol| &mut symbol.kind)
-    {
-        // Rename `T` to `S` throughout the declaration.
-        let rename = |ty: &Type| -> Type {
-            serde_json::from_str(
-                &serde_json::to_string(ty)
-                    .unwrap()
-                    .replace("{\"TypeVar\":\"T\"}", "{\"TypeVar\":\"S\"}"),
-            )
+    let array = prelude.types.get_mut("Array").unwrap();
+    // Rename `T` to `E` throughout the declaration, its overloads too.
+    array.kind = serde_json::from_str(
+        &serde_json::to_string(&array.kind)
             .unwrap()
-        };
-        *generics = GenericParameters::unconstrained(vec!["S".to_string()]);
-        for sig in methods.values_mut() {
-            for param in &mut sig.params {
-                param.ty = rename(&param.ty);
-            }
-            sig.ret = rename(&sig.ret);
-        }
-        for sig in properties.values_mut() {
-            sig.ty = rename(&sig.ty);
-        }
-    }
+            .replace("{\"TypeVar\":\"T\"}", "{\"TypeVar\":\"E\"}"),
+    )
+    .unwrap();
+    let TypeKind::Interface { generics, .. } = &mut array.kind else {
+        panic!("an interface");
+    };
+    assert_eq!(generics.names, ["T"]);
+    *generics = GenericParameters::unconstrained(vec!["E".to_string()]);
     let source = "const xs = [1, 2];\nconst ys: number[] = xs.filter((x) => x > 1);\nconsole.log(ys[0], xs.length);\n";
     let (tree, _) = SyntaxTree::parse(source, FILE).unwrap();
     let packages = [&prelude];
@@ -2296,6 +2298,7 @@ fn a_static_member_does_not_see_the_class_type_parameters() {
                 method: false,
                 over_prototype: false,
                 abstract_property: false,
+                inherited_from: None,
                 doc: None,
             },
         );
@@ -3100,7 +3103,8 @@ fn a_callers_mangled_name_is_never_the_renderers_own_placeholder() {
 
 #[test]
 fn an_index_key_past_the_renderers_depth_is_a_limit() {
-    // `check_declaration_types` does not measure an index signature's key.
+    // The contract's own check measures an index signature's key since
+    // 0.8.0 (SUB-2678); the renderer's bound stands behind it.
     let mut key = Type::String;
     for _ in 0..1100 {
         key = Type::Union(vec![key]);
@@ -3118,7 +3122,7 @@ fn an_index_key_past_the_renderers_depth_is_a_limit() {
     dep.types.insert("I".to_string(), indexed);
     let failure = infer_with("const n = 1;\n", vec![dep], &[]).unwrap_err();
     assert!(
-        matches!(&failure.fatal, Some(CompilerFailure::Limit { stage: CompilerStage::Infer, message, .. }) if message.contains("nests deeper")),
+        matches!(&failure.fatal, Some(CompilerFailure::Limit { stage: CompilerStage::Infer, message, .. }) if message.contains("type nesting exceeds")),
         "{failure:?}"
     );
 }
@@ -3474,6 +3478,8 @@ fn a_static_member_names_its_modules_type_past_the_class_parameter() {
                 params: Vec::new(),
                 ret: reference("acme", "T"),
                 predicate: None,
+                inherited_from: None,
+                reads_this: false,
                 doc: None,
             },
         );
@@ -4270,11 +4276,17 @@ fn a_read_only_view_has_its_collections_bounds() {
 #[test]
 fn object_statics_keep_the_preludes_signatures() {
     // `Object.assign`, `values` and `entries` keep the prelude's signatures
-    // (D-120, O-112); restored from `40d98b63c` (PRF-011).
+    // (D-120, O-112); restored from `40d98b63c` (PRF-011). `assign`'s are
+    // TypeScript's since 0.8.0 (SUB-2694): its result holds the sources'
+    // members.
+    checks("const r = Object.assign([1, 2], { x: 1 });\nconst v: number = r.x + r[0];\n");
+    checks(
+        "const r = Object.assign({ a: 1 }, { b: \"s\" }, { c: true }, { d: 2n });\nconst v: [number, string, boolean, bigint] = [r.a, r.b, r.c, r.d];\n",
+    );
     rejects(
-        "const r = Object.assign([1, 2], { x: 1 });\nconst v: number = r.x;\n",
+        "const r = Object.assign({ a: 1 }, { b: 1 });\nconst v: number = r.c;\n",
         "does not exist",
-        "x",
+        "c",
     );
     rejects(
         "const o: { a?: number } = { a: undefined };\nconst xs: number[] = Object.values(o);\n",
@@ -4293,25 +4305,44 @@ fn object_statics_keep_the_preludes_signatures() {
 // prelude declares it since SUB-1524 (before, it was a method `new` too).
 #[test]
 fn the_preludes_members_are_typed_as_it_declares_them() {
+    // TypeScript's signatures since 0.8.0 (SUB-2694): a guard narrows what
+    // `filter`, `find` and `findLast` give and what `every` proves, on a
+    // read-only array too, whose narrowed view stays read only.
+    checks(
+        "const xs: (number | string)[] = [1, \"a\"];\nconst ys: number[] = xs.filter((x): x is number => typeof x === \"number\");\nconst f: number | undefined = xs.find((x) => typeof x === \"number\");\nconst l: string | undefined = xs.findLast((x) => typeof x === \"string\");\n",
+    );
+    checks(
+        "const xs: (number | string)[] = [1, \"a\"];\nif (xs.every((x): x is number => typeof x === \"number\")) {\n  const n: number[] = xs;\n  console.log(n);\n}\n",
+    );
     rejects(
-        "const xs: (number | string)[] = [1, \"a\"];\nconst ys: number[] = xs.filter((x): x is number => typeof x === \"number\");\n",
+        "const xs: (number | string)[] = [1, \"a\"];\nconst ys: number[] = xs.filter((x) => x !== \"a\");\n",
         "is not assignable to type 'number[]'",
         "ys",
     );
-    rejects(
-        "const xs: (number | string)[] = [1, \"a\"];\nif (xs.every((x): x is number => typeof x === \"number\")) {\n  const n: number[] = xs;\n  console.log(n);\n}\n",
-        "is not assignable to type 'number[]'",
-        "n",
+    checks(
+        "function k(xs: readonly (number | string)[]): readonly number[] {\n  return xs.every((x): x is number => typeof x === \"number\") ? xs : xs.filter((x) => typeof x === \"number\");\n}\n",
     );
     rejects(
+        "function k(xs: readonly (number | string)[]): void {\n  if (xs.every((x): x is number => typeof x === \"number\")) {\n    xs.push(1);\n  }\n}\n",
+        "Property 'push' does not exist on type 'readonly number[]'.",
+        "push",
+    );
+    // A read-only array's callbacks take it read only, as TypeScript's
+    // `ReadonlyArray` declares them (D-1020).
+    rejects(
+        "function k(xs: readonly number[]): number[] {\n  return xs.map((x, i, all) => all.push(x));\n}\n",
+        "Property 'push' does not exist on type 'readonly number[]'.",
+        "push",
+    );
+    checks(
+        "function k(xs: number[]): number[] {\n  return xs.map((x, i, all) => all.push(x));\n}\n",
+    );
+    checks(
         "const s: ReadonlySet<number | string> = new Set();\nconst n: Set<number> = s.intersection(new Set([1]));\n",
-        "is not assignable to type 'Set<number>'",
-        "n",
     );
-    rejects(
-        "const xs = Array.from(new Set([1, 2]));\nconst n: number = xs[0];\n",
-        "Type 'unknown' is not assignable to type 'number'.",
-        "n",
+    checks("const xs = Array.from(new Set([1, 2]));\nconst n: number = xs[0];\n");
+    checks(
+        "const xs = Array.from([1, 2], (n) => `${n}`);\nconst s: string = xs[0];\nfunction k(f?: (n: number) => string): (number | string)[] {\n  return Array.from([1], f);\n}\n",
     );
     rejects(
         "function k(v: readonly number[] | string): number { if (Array.isArray(v)) { const l: readonly number[] = v; return l.length; } return -1; }\n",

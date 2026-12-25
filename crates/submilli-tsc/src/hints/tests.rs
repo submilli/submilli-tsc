@@ -665,7 +665,7 @@ fn a_built_ins_declaration_carries_the_runtimes_doc_summaries() {
 /// The runtime's `submilli:uuid` declared again as the package `name`,
 /// its `v4` named `four` instead.
 fn uuid_as(name: &str, four: &str) -> PackageDeclaration {
-    let json = include_str!("../../declarations/stdlib/13-submilli-uuid.json")
+    let json = include_str!("../../declarations/stdlib/14-submilli-uuid.json")
         .replace("submilli:uuid", name)
         .replace("v4", four);
     serde_json::from_str(&json).unwrap()

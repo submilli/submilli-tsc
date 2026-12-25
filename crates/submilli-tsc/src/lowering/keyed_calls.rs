@@ -163,7 +163,11 @@ impl<'l> Lowerer<'l, '_> {
             };
             let called = groups.iter().all(|group| {
                 match group_method(group.reading, key) {
-                    Some(method) => method.sig.generics.is_empty(),
+                    Some(method) => {
+                        let signature = self.resolved_signature(call);
+                        self.method_at_signature(&method, signature)
+                            .is_some_and(|called| called.generics().is_empty())
+                    }
                     // (A value of no such member, `Absent`, a hidden
                     // error's: not this route's.)
                     None => group.reading.reads_field(),
@@ -322,18 +326,8 @@ impl<'l> Lowerer<'l, '_> {
             // A defence: the call's route asks first.
             return Err(self.refuse_kind(node));
         };
-        // (An overloaded method, which TypeScript calls by the overload the
-        // arguments fit, is refused as its call is; a class's or an
-        // interface's overloads are refused at their declaration first.)
         let ast = self.ast;
         let key = callee.argument_expression(ast);
-        for call in &calls {
-            for group in &call.groups {
-                if let Some(called) = group_method(group.reading, key) {
-                    self.refuse_overloaded_method(node, &called)?;
-                }
-            }
-        }
         // The pin rejects type arguments to a callee of no type parameter
         // (TS2558), which a method's is (`key_name_calls`); a field's
         // function beside it is called by the key's union of function

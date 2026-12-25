@@ -21,7 +21,7 @@ submilli-tsc-program = { path = "../submilli-tsc-program", version = "=0.1.0" }
 submilli-tsc-checker = { path = "../submilli-tsc-checker", version = "=0.1.0" }
 # The runtime contract: upstream's released crate, `CONTRACT_FRONT_END` of
 # scripts/fetch-references.sh (D-994; the `contract` stage checks it).
-submilli-front-end = "0.7"
+submilli-front-end = "0.8"
 rustc-hash = "=2.1.2"
 indexmap = "=2.14.0"
 # global_scope: the runtime's declarations, embedded as serde JSON (INT-002).

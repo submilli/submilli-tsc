@@ -370,6 +370,7 @@ pub(super) fn validate(
                 _ => None,
             })
             .collect(),
+        private_statics: private_statics(typed_ast),
         class_declarations: typed_ast
             .types
             .iter()
@@ -652,6 +653,26 @@ fn widened_reads_are_written_with_undefined(typed_ast: &TypedAst) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// The globals of the private static fields (`static #s = 1`) the classes of
+/// the tree declare, a static auto-accessor's storage among them.
+fn private_statics(typed_ast: &TypedAst) -> BTreeSet<MangledName> {
+    typed_ast
+        .types
+        .iter()
+        .filter_map(|declaration| match declaration {
+            TypedTypeDecl::Class(class) => Some(class),
+            _ => None,
+        })
+        .flat_map(|class| {
+            class
+                .static_fields
+                .iter()
+                .filter(|(_, field)| field.private_name)
+                .map(|(name, _)| mangle::static_member(&class.mangled_name, name))
+        })
+        .collect()
 }
 
 /// Whether each entry of the tree's `exports` (`exports`) names what the
@@ -1337,6 +1358,8 @@ struct Validator<'t> {
     class_properties: BTreeMap<&'t MangledName, BTreeSet<&'t str>>,
     /// Each class the tree declares, by its mangled name.
     class_declarations: BTreeMap<&'t MangledName, &'t TypedClassDecl>,
+    /// The globals of the private static fields the tree's classes declare.
+    private_statics: BTreeSet<MangledName>,
     /// The private names (CD-028) each class of the tree declares: its
     /// mangled name, the name, and whether it is a method's (else a
     /// field's or an accessor's).
@@ -3685,6 +3708,22 @@ impl<'t> Validator<'t> {
                 if expression.ty != Type::Unknown {
                     return Err(invalid(
                         "a class read as a value that is not of the type `unknown`",
+                    ));
+                }
+            }
+            // Whether a private static field of the tree is defined, a
+            // `boolean` (`private_names`' `private_static_test`): one that no
+            // class of the tree declares would read as defined, or fail in
+            // codegen.
+            TypedExprKind::PrivateStaticDefined { mangled } => {
+                if !self.private_statics.contains(mangled) {
+                    return Err(invalid(
+                        "a test of a private static that no class of the tree declares",
+                    ));
+                }
+                if expression.ty != Type::Boolean {
+                    return Err(invalid(
+                        "a test of a private static that is not of the type `boolean`",
                     ));
                 }
             }

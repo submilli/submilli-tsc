@@ -24,7 +24,7 @@
 )]
 
 use submilli_front_end::typed_ast::TypedExprKind;
-use submilli_front_end::{BinOp, ExprId, MangledName, Span, StmtId, Type, TypeSymbol};
+use submilli_front_end::{BinOp, ExprId, MangledName, Span, StmtId, Type, TypeKind, TypeSymbol};
 
 use super::classes::{ClassMember, ClassMemberKind, is_private_name_member};
 use super::dispatch::{Tag, Temporary};
@@ -38,10 +38,25 @@ pub(super) const BRAND_TEMPORARY: &str = "brand";
 /// The test a brand check makes of a value that is an object
 /// (`guarded_brand_check`): an instance's private name, the class's
 /// `InstanceOf` of the instance tested; a private static's, whether the
-/// value is the class itself.
+/// value is the class itself and its field is defined
+/// ([`Lowerer::private_static_test`]).
 enum BrandTest<'l> {
     Instance(&'l TypeSymbol, Type),
     Class(&'l TypeSymbol),
+}
+
+/// The global of the private static field `name` (`#s`) of the class
+/// `entry`, whose initializer JavaScript defines it at; `None` for a
+/// private static method or accessor, which the class has before any
+/// initializer runs.
+fn private_static_global(entry: &TypeSymbol, name: &str) -> Option<MangledName> {
+    let TypeKind::Class { static_fields, .. } = &entry.kind else {
+        return None;
+    };
+    static_fields
+        .get(name)
+        .filter(|field| field.private_name)
+        .map(|_| submilli_front_end::mangle::static_member(&entry.mangled_name, name))
 }
 
 /// The class that declares `member` where it is a private name (the
@@ -354,7 +369,8 @@ impl<'l> Lowerer<'l, '_> {
     /// has, and no other object: the contract's objects are each made by
     /// their class's constructor, CD-029 being rejected for now); of a
     /// private static, whether `o` is the declaring class itself (`o ===
-    /// C`), which neither an instance nor a subclass is.
+    /// C`), which neither an instance nor a subclass is, and a field's
+    /// initializer has run (`private_static_test`).
     pub(super) fn lower_private_in(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let name = crate::sources::literal_text(node.left(ast).text(ast));
@@ -383,10 +399,15 @@ impl<'l> Lowerer<'l, '_> {
         }
         // `#s in this` where `this` is a class the walk knows (a static
         // block's, a static method's copy's, `static_this_class`): whether
-        // it is the declaring class, known here (`this` has no effect).
+        // it is the declaring class, known here (`this` has no effect), and
+        // a field is defined.
         if is_static && let Some(running) = self.static_this_class(right) {
             let is_owner = running.mangled_name == entry.mangled_name;
-            return Ok((TypedExprKind::Boolean(is_owner), Type::Boolean));
+            let test = match private_static_global(entry, &name) {
+                Some(mangled) if is_owner => TypedExprKind::PrivateStaticDefined { mangled },
+                _ => TypedExprKind::Boolean(is_owner),
+            };
+            return Ok((test, Type::Boolean));
         }
         // A value that may be a primitive held at an object type (`{}`,
         // `{ length: number }`, `T extends {}`, D-234): JavaScript throws a
@@ -405,32 +426,65 @@ impl<'l> Lowerer<'l, '_> {
         }
         if is_static {
             let span = self.span(node)?;
-            let (value, _) = self.lower_expression(right)?;
-            self.externals
-                .class_values
-                .insert(entry.mangled_name.clone());
-            self.enter(node)?;
-            let class = self.push_expr(
-                TypedExprKind::ClassValue {
-                    class: entry.mangled_name.clone(),
-                },
-                span,
-                Type::Unknown,
-            );
-            self.leave();
-            return Ok((
-                TypedExprKind::Binary {
-                    op: BinOp::Eq,
-                    lhs: value,
-                    rhs: class?,
-                },
-                Type::Boolean,
-            ));
+            let test = self.private_static_test(node, span, (entry, &name), |lowerer| {
+                lowerer.lower_expression(right).map(|(value, _)| value)
+            })?;
+            return Ok((test, Type::Boolean));
         }
         let (value, _) = self.lower_expression(right)?;
         let class = self.instance_tested(entry, node)?;
         self.externals.classes.insert(entry.mangled_name.clone());
         Ok((TypedExprKind::InstanceOf { value, class }, Type::Boolean))
+    }
+
+    /// The test of the private static `name` of the class `entry` on the
+    /// value `value` lowers, at the current level: `<value> === C`, and of a
+    /// field `<value> === C && <the field is defined>`, as JavaScript's
+    /// class has the field from its initializer on (the contract's
+    /// `PrivateStaticDefined`). `value` is run where the `===` is, whose
+    /// operand it is.
+    fn private_static_test(
+        &mut self,
+        node: Node,
+        span: Span,
+        (entry, name): (&'l TypeSymbol, &str),
+        value: impl FnOnce(&mut Self) -> Step<ExprId>,
+    ) -> Step<TypedExprKind> {
+        let Some(mangled) = private_static_global(entry, name) else {
+            return self.declaring_class_test(node, span, entry, value);
+        };
+        let (same, defined) = self.below(node, 1, |lowerer| {
+            let same = lowerer.declaring_class_test(node, span, entry, value)?;
+            let same = lowerer.push_expr(same, span, Type::Boolean)?;
+            let defined = TypedExprKind::PrivateStaticDefined { mangled };
+            Ok((same, lowerer.push_expr(defined, span, Type::Boolean)?))
+        })?;
+        Ok(TypedExprKind::Binary {
+            op: BinOp::And,
+            lhs: same,
+            rhs: defined,
+        })
+    }
+
+    /// `<value> === C` of the class `entry`, at the current level.
+    fn declaring_class_test(
+        &mut self,
+        node: Node,
+        span: Span,
+        entry: &'l TypeSymbol,
+        value: impl FnOnce(&mut Self) -> Step<ExprId>,
+    ) -> Step<TypedExprKind> {
+        let value = value(self)?;
+        let class = entry.mangled_name.clone();
+        self.externals.class_values.insert(class.clone());
+        let class = self.below(node, 1, |lowerer| {
+            lowerer.push_expr(TypedExprKind::ClassValue { class }, span, Type::Unknown)
+        })?;
+        Ok(TypedExprKind::Binary {
+            op: BinOp::Eq,
+            lhs: value,
+            rhs: class,
+        })
     }
 
     /// The brand check `node` (`#x in o`, of the private name `name` of the
@@ -439,8 +493,8 @@ impl<'l> Lowerer<'l, '_> {
     /// "<tag>" ? <throw> : … : <the test of #brand_n> }`, which throws
     /// JavaScript's `TypeError` where the value is a primitive (its
     /// message names the primitive's type where V8's names the value) and
-    /// otherwise is the class's `InstanceOf`, or `#brand_n === C` of a
-    /// private static. The `Sequence` is at the node's level, its
+    /// otherwise is the class's `InstanceOf`, or of a private static its
+    /// test (`private_static_test`). The `Sequence` is at the node's level, its
     /// declaration and the chain one below it, the value two; each test of
     /// the chain two levels deeper than the one before.
     fn guarded_brand_check(
@@ -491,7 +545,7 @@ impl<'l> Lowerer<'l, '_> {
         primitives: &[Tag],
     ) -> Step<ExprId> {
         let Some((first, rest)) = primitives.split_first() else {
-            return self.brand_test(node, span, held, test);
+            return self.brand_test(node, (name, span), held, test);
         };
         self.enter(node)?;
         let built = self.typeof_test(node, held, *first).and_then(|cond| {
@@ -514,46 +568,30 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The test of the held value `held` that [`Self::guarded_brand_check`]
-    /// ends in, at the current level, its operands one below: the class's
-    /// `InstanceOf`, or `held === C` of a private static.
+    /// ends in, at the current level: the class's `InstanceOf`, or the test
+    /// of a private static.
     fn brand_test(
         &mut self,
         node: Node,
-        span: Span,
+        (name, span): (&str, Span),
         held: &Temporary,
         test: &BrandTest<'l>,
     ) -> Step<ExprId> {
-        self.enter(node)?;
-        let operands = self
-            .read_temporary(span, held)
-            .and_then(|tested| match test {
-                BrandTest::Instance(entry, class) => {
-                    self.externals.classes.insert(entry.mangled_name.clone());
-                    Ok(TypedExprKind::InstanceOf {
-                        value: tested,
-                        class: class.clone(),
-                    })
+        let read = |lowerer: &mut Self| {
+            lowerer.below(node, 1, |lowerer| lowerer.read_temporary(span, held))
+        };
+        let test = match test {
+            BrandTest::Instance(entry, class) => {
+                let value = read(self)?;
+                self.externals.classes.insert(entry.mangled_name.clone());
+                TypedExprKind::InstanceOf {
+                    value,
+                    class: class.clone(),
                 }
-                BrandTest::Class(entry) => {
-                    self.externals
-                        .class_values
-                        .insert(entry.mangled_name.clone());
-                    let class = self.push_expr(
-                        TypedExprKind::ClassValue {
-                            class: entry.mangled_name.clone(),
-                        },
-                        span,
-                        Type::Unknown,
-                    )?;
-                    Ok(TypedExprKind::Binary {
-                        op: BinOp::Eq,
-                        lhs: tested,
-                        rhs: class,
-                    })
-                }
-            });
-        self.leave();
-        self.push_expr(operands?, span, Type::Boolean)
+            }
+            BrandTest::Class(entry) => self.private_static_test(node, span, (entry, name), read)?,
+        };
+        self.push_expr(test, span, Type::Boolean)
     }
 
     /// The instance type of the class `entry` that `instanceof` tests: at

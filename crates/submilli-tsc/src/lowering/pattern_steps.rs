@@ -168,6 +168,7 @@ impl<'l> Lowerer<'l, '_> {
             owner,
             key: MemberKey::Named(method_name),
             sig,
+            overload: None,
             at: pattern,
         };
         let call = self.method_call(
@@ -409,6 +410,7 @@ impl<'l> Lowerer<'l, '_> {
             owner,
             key: MemberKey::Named(name),
             sig,
+            overload: None,
             at,
         })
     }

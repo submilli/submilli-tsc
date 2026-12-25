@@ -229,33 +229,72 @@ fn a_brand_check_tests_the_instance_or_the_class_itself() {
         all.iter()
             .any(|expr| matches!(&expr.kind, TypedExprKind::InstanceOf { .. }))
     );
-    assert!(all.iter().any(|expr| matches!(
-        &expr.kind,
-        TypedExprKind::ClassValue { class } if class.as_str().ends_with('C')
-    )));
-    // `#s in this`: of `C`'s own function `true`, of its copy for `D`
-    // `false`.
-    let constants: Vec<bool> = typed_ast
+    // A static's: the class itself, once its field's initializer has run
+    // (`static #x; … #x in C` of an earlier initializer is `false`).
+    let class =
+        submilli_front_end::mangle::package_symbol(submilli_front_end::mangle::USER_PACKAGE, "C");
+    let field = all
+        .iter()
+        .find_map(|expr| match &expr.kind {
+            TypedExprKind::Binary {
+                op: submilli_front_end::BinOp::And,
+                lhs,
+                rhs,
+            } if matches!(
+                &typed_ast.try_expr(*rhs).unwrap().kind,
+                TypedExprKind::PrivateStaticDefined { mangled }
+                    if mangled == &submilli_front_end::mangle::static_member(&class, "#s")
+            ) =>
+            {
+                Some(*lhs)
+            }
+            _ => None,
+        })
+        .expect("the test of the field");
+    assert!(matches!(
+        &typed_ast.try_expr(field).unwrap().kind,
+        TypedExprKind::Binary { op: submilli_front_end::BinOp::Eq, rhs, .. }
+            if matches!(&typed_ast.try_expr(*rhs).unwrap().kind, TypedExprKind::ClassValue { class } if class.as_str().ends_with('C'))
+    ));
+    // `#s in this`: of `C`'s own function whether the field is defined, of
+    // its copy for `D` `false`.
+    assert_eq!(self_tests(&typed_ast), ["defined", "false"]);
+    // A private static method is the class's before any initializer runs.
+    let typed_ast = lowered(
+        "class C {\n  static #s(): void {}\n  static isC(o: object): boolean {\n    return #s in o;\n  }\n  static self(): boolean {\n    C.#s();\n    return #s in this;\n  }\n}\nclass D extends C {}\nfunction main(): number {\n  return (C.isC(new C()) ? 1 : 0) + (D.self() ? 1 : 0) + (C.self() ? 1 : 0);\n}\n",
+    );
+    assert!(
+        !exprs(&typed_ast)
+            .iter()
+            .any(|expr| matches!(expr.kind, TypedExprKind::PrivateStaticDefined { .. }))
+    );
+    assert_eq!(self_tests(&typed_ast), ["false", "true"]);
+}
+
+/// What `#s in this` is in each copy of the function `self`, sorted.
+fn self_tests(typed_ast: &TypedAst) -> Vec<&'static str> {
+    let all = exprs(typed_ast);
+    let mut tests: Vec<&str> = typed_ast
         .functions
         .iter()
         .filter(|function| function.name.name.rsplit('.').next() == Some("self"))
         .flat_map(|function| {
-            let mut found = Vec::new();
-            for expr in &all {
-                if let TypedExprKind::Boolean(value) = expr.kind
-                    && function.span.start <= expr.span.start
-                    && expr.span.end <= function.span.end
-                {
-                    found.push(value);
-                }
-            }
-            found
+            all.iter()
+                .filter(|expr| {
+                    function.span.start <= expr.span.start && expr.span.end <= function.span.end
+                })
+                .filter_map(|expr| match expr.kind {
+                    TypedExprKind::PrivateStaticDefined { .. } => Some("defined"),
+                    TypedExprKind::Boolean(true) => Some("true"),
+                    TypedExprKind::Boolean(false) => Some("false"),
+                    _ => None,
+                })
         })
         .collect();
-    assert!(
-        constants.contains(&true) && constants.contains(&false),
-        "{constants:?}"
-    );
+    // (Each copy's span is the method's, so its tests are met twice.)
+    tests.sort_unstable();
+    tests.dedup();
+    tests
 }
 
 /// Whether the tree has a brand check of the private name `name` guarded

@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use submilli_front_end::{
-    GenericParameters, MangledName, MethodSig, PackageDeclaration, Type, TypeKind, TypeSymbol,
-    Visibility,
+    GenericParameters, MangledName, MethodSig, PackageDeclaration, Param, PredicateSubject, Type,
+    TypeKind, TypePredicate, TypeSymbol, Visibility,
 };
 
 use super::names;
@@ -477,23 +477,51 @@ pub(crate) fn placeholders(out: &mut String, placeholders: &[(&str, usize)]) {
     }
 }
 
-/// `sig` with each callback's parameter of the collection's own type read
-/// only, as upstream gives a read-only receiver's callbacks
-/// (`readonly_callback_receivers`, lookup.rs): `ReadonlyMap#forEach`'s
-/// callback receives a `ReadonlyMap`.
+/// `sig`, each of its signatures, with each callback's parameter of the
+/// collection's own type read only, as upstream gives a read-only
+/// receiver's callbacks (`readonly_callback_receivers`, lookup.rs):
+/// `ReadonlyMap#forEach`'s callback receives a `ReadonlyMap`, and
+/// `ReadonlyArray#map`'s a `readonly T[]`; and with the
+/// type a guard of the receiver itself asserts read only (`every` of a
+/// `readonly T[]` is `this is readonly S[]`, as TypeScript's
+/// `ReadonlyArray` declares it).
 fn readonly_callback_receivers(sig: &MethodSig, own: &MangledName) -> MethodSig {
     let mut sig = sig.clone();
-    for param in &mut sig.params {
+    readonly_signature(&mut sig.params, sig.predicate.as_mut(), own);
+    for overload in &mut sig.overloads {
+        readonly_signature(&mut overload.params, overload.predicate.as_mut(), own);
+    }
+    sig
+}
+
+/// One signature of [`readonly_callback_receivers`].
+fn readonly_signature(
+    params: &mut [Param],
+    predicate: Option<&mut TypePredicate>,
+    own: &MangledName,
+) {
+    // (The prelude writes an array as `T[]`, no reference to `Array`.)
+    let of_array = *own == submilli_front_end::mangle::prelude("Array");
+    let is_own = |ty: &Type| match ty {
+        Type::InterfaceRef { mangled, .. } | Type::ClassRef { mangled, .. } => mangled == own,
+        Type::Array(_) => of_array,
+        _ => false,
+    };
+    for param in params {
         if let Type::Function { params, .. } = &mut param.ty {
             for callback_param in params {
-                if matches!(callback_param, Type::InterfaceRef { mangled, .. } | Type::ClassRef { mangled, .. } if mangled == own)
-                {
+                if is_own(callback_param) {
                     *callback_param = Type::Readonly(Box::new(callback_param.clone()));
                 }
             }
         }
     }
-    sig
+    if let Some(predicate) = predicate
+        && predicate.subject == PredicateSubject::This
+        && is_own(&predicate.asserted_type)
+    {
+        predicate.asserted_type = Type::Readonly(Box::new(predicate.asserted_type.clone()));
+    }
 }
 
 /// `U` of an `iterator(): Iterator<U>` method, the structural protocol
