@@ -235,8 +235,7 @@ fn reaches(
                 return Visit::Past;
             }
             if data.flags.intersects(FlowFlags::CONDITION) {
-                let holds = data.flags.intersects(FlowFlags::TRUE_CONDITION);
-                let tested = checker.narrow_type(&mut state, declared, data.node, holds);
+                let tested = checker.narrow_type_at_condition(&mut state, declared, at.flow, data);
                 let settles = tested != declared
                     && at.exact
                     && walks.take_query()

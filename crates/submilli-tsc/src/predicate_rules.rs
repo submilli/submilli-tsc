@@ -13,7 +13,10 @@
 //!   TypeScript takes every guard's type out;
 //! - **an assertion's return** (row `assertion-predicates`, O-139;
 //!   STC0084): on every path where a function `asserts x is T` (or `asserts
-//!   x`) returns, the value has been narrowed to `T` (or is truthy).
+//!   x`) returns, the value has been narrowed to `T` (or is truthy);
+//! - **a guard TypeScript infers** (row `inferred-guard-default`, O-207;
+//!   STC0088) that its body does not show: of a parameter with a default, or
+//!   of a returned condition that holds an `&&=`.
 //!
 //! They ask what `getTypePredicateFromBody` asks to infer a guard, of the
 //! written type and of each `return`: the flow type of the parameter where
@@ -38,10 +41,9 @@
 //! What they do not own: a function the pin reports an error in; a function
 //! of no body (an overload's
 //! signature, held at its implementation; an interface's method; a
-//! package's or the prelude's declaration, which is trusted, D-296); a
-//! predicate TypeScript infers. The lowering lowers a function either rule
-//! rejects as TypeScript means it, so their errors cover none of it
-//! (`front_end`'s `UNCOVERING`).
+//! package's or the prelude's declaration, which is trusted, D-296). The
+//! lowering lowers a function any of them rejects as TypeScript means it, so
+//! their errors cover none of it (`front_end`'s `UNCOVERING`).
 
 #![deny(
     clippy::unwrap_used,
@@ -69,7 +71,7 @@ use rustc_hash::FxHashSet;
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use members::{Members, Unshown};
-use trust::{Doubt, Trust, Used, parameter_at};
+use trust::{Doubt, Trust, Used, is_and_assignment, parameter_at};
 use writers::Writers;
 
 use crate::ast::{
@@ -102,8 +104,8 @@ const WALK: usize = 4;
 /// The parts of a type a repair looks at before it offers a cast to it.
 const CAST_PARTS: usize = 64;
 
-/// The STC0082, STC0083 and STC0084 errors of the caller's sources, in the
-/// caller's order and by position in each.
+/// The STC0082, STC0083, STC0084 and STC0088 errors of the caller's
+/// sources, in the caller's order and by position in each.
 ///
 /// # Errors
 ///
@@ -135,6 +137,11 @@ pub(crate) fn check(
             trust: &mut trust,
             allowance: &mut allowance,
         };
+        // The functions whose predicate, if any, TypeScript infers, and
+        // whether the file has an `&&=`, without which only one of a
+        // parameter with a default may be wrong.
+        let mut unwritten = Vec::new();
+        let mut assigns = false;
         // An explicit stack: a source nests as deep as the parser allows.
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
@@ -145,8 +152,20 @@ pub(crate) fn check(
             match node.kind(ast) {
                 SyntaxKind::TypePredicate => rules.predicate(node)?,
                 SyntaxKind::CallExpression => rules.call(node),
+                SyntaxKind::BinaryExpression => assigns |= is_and_assignment(ast, node),
+                SyntaxKind::FunctionDeclaration
+                | SyntaxKind::FunctionExpression
+                | SyntaxKind::ArrowFunction
+                | SyntaxKind::MethodDeclaration
+                    if node.type_(ast).is_nil() && node.body(ast).is_some() =>
+                {
+                    unwritten.push(node);
+                }
                 _ => {}
             }
+        }
+        for function in unwritten {
+            rules.inferred_guard(function, assigns)?;
         }
         let mut found = rules.found;
         found.sort_by_key(|finding| finding.at);
@@ -463,48 +482,99 @@ impl Rules<'_, '_, '_> {
         } else {
             Stc::UserPredicate
         };
-        const APART: &str = "write the test in a condition of its own, and assign the other name in a statement of its own";
-        let (at, reason, repair) = match doubt {
-            Doubt::Unknown => return self.too_large(code, node, text, Limit::Program),
-            Doubt::Assigned(at) => (
-                at,
-                format!(
-                    "TypeScript narrows by the right side of `{}` alone, but its value may be the one its left side had",
-                    crate::quoting::quoted_source(self.ast, self.root, at)
-                ),
-                APART,
-            ),
-            Doubt::Default(used) | Doubt::Within(used) => {
-                let quoted = |at| crate::quoting::quoted_source(self.ast, self.root, at);
-                let (at, by) = match used {
-                    Used::Function(at) => (at, format!("the function `{}`", quoted(at))),
-                    Used::Held(at) => (at, format!("what `{}` holds", quoted(at))),
-                };
-                let (why, repair) = if matches!(doubt, Doubt::Default(_)) {
-                    (
-                        "tests the default of a parameter where the argument is `undefined`",
-                        "give the function that tests it no default",
-                    )
-                } else {
-                    (
-                        "tests the value of a `||=`, `&&=` or `??=`, which may be the one its left side had",
-                        APART,
-                    )
-                };
-                (
-                    at,
-                    format!("TypeScript narrows by {by}, but it {why}"),
-                    repair,
-                )
-            }
+        let Some((at, reason)) = self.reason_of(doubt) else {
+            return self.too_large(code, node, text, Limit::Program);
         };
         self.found.push(Finding {
             code,
             at: self.range(at),
             message: format!("the predicate `{text}` cannot be checked: {reason}"),
-            repair: repair.to_string(),
+            repair: "write the test in a condition of its own, and assign the other name in a statement of its own".to_string(),
             paths: self.written_at(node, text),
         });
+    }
+
+    /// What `doubt` is of, and what is wrong of it, as a message says it;
+    /// none where nothing is known.
+    fn reason_of(&self, doubt: Doubt) -> Option<(Node, String)> {
+        let quoted = |at| crate::quoting::quoted_source(self.ast, self.root, at);
+        match doubt {
+            Doubt::Unknown => None,
+            Doubt::Assigned(at) => Some((
+                at,
+                format!(
+                    "TypeScript narrows by the right side of `{}` alone, but its value may be the one its left side had",
+                    quoted(at)
+                ),
+            )),
+            Doubt::Within(used) => {
+                let (at, by) = match used {
+                    Used::Function(at) => (at, format!("the function `{}`", quoted(at))),
+                    Used::Held(at) => (at, format!("what `{}` holds", quoted(at))),
+                };
+                Some((
+                    at,
+                    format!(
+                        "TypeScript narrows by {by}, but it tests the value of an `&&=`, which may be the one its left side had"
+                    ),
+                ))
+            }
+        }
+    }
+
+    /// The error of the guard, if any, that TypeScript infers of `function`,
+    /// which writes no return type, where its body does not show it (O-207):
+    /// it is of a parameter with a default, or of a returned condition that
+    /// holds an `&&=`, which only a file that `assigns` one has.
+    fn inferred_guard(&mut self, function: Node, assigns: bool) -> Result<(), CompilerFailure> {
+        let ast = self.ast;
+        let has_default = function
+            .parameters(ast)
+            .iter()
+            .any(|parameter| parameter.initializer(ast).is_some());
+        if !has_default && !assigns || self.has_pin_error(function)? {
+            return Ok(());
+        }
+        self.checker.begin_query();
+        let disabled = std::mem::replace(&mut self.checker.flow_analysis_disabled, false);
+        let signature = self.checker.get_signature_from_declaration(function);
+        let predicate = self.checker.get_type_predicate_of_signature(signature);
+        self.checker.flow_analysis_disabled = disabled;
+        if predicate == TypePredicateId::NIL {
+            return Ok(());
+        }
+        let index = self.checker.pred(predicate).parameter_index;
+        let defaulted = parameter_at(ast, function, index)
+            .filter(|parameter| parameter.initializer(ast).is_some());
+        let (at, reason) = if let Some(parameter) = defaulted {
+            let name = parameter.name(ast).text(ast).to_string();
+            (
+                parameter,
+                format!(
+                    "the body tests the default of `{name}`, not the argument, where that is `undefined`"
+                ),
+            )
+        } else if assigns && let Some(doubt) = self.returned_doubt(function) {
+            self.reason_of(doubt).unwrap_or_else(|| {
+                (
+                    function,
+                    "the predicates of the program take more work than one check does".to_string(),
+                )
+            })
+        } else {
+            return Ok(());
+        };
+        let text = self.checker.type_predicate_to_string(predicate);
+        self.found.push(Finding {
+            code: Stc::InferredGuard,
+            at: self.range(at),
+            message: format!(
+                "TypeScript infers the guard `{text}` of this function, but the body does not show it: {reason}"
+            ),
+            repair: "write the function's return type, `: boolean`, after its parameters, so that it is no guard".to_string(),
+            paths: Vec::new(),
+        });
+        Ok(())
     }
 
     /// Where the predicate `node` (`text`) is written, for an error at a
@@ -853,6 +923,55 @@ impl Rules<'_, '_, '_> {
                 .all(|kind| self.checker.get_signatures_of_type(ty, kind).is_empty())
     }
 
+    /// `left`, what a guard to `ty` leaves of it where it is `false`, but its
+    /// members that are both an array and a record of `unknown`
+    /// ([`Self::is_array_record`]), as `unknown[]` tested of a
+    /// `Record<string, unknown>` is (row `record-guard-array`, O-208): an
+    /// array is assignable to no such type, so the guard's `false` for one
+    /// hides no value of its own type. A `ty` that states such a member
+    /// itself is held to it.
+    fn but_array_records(&mut self, left: TypeId, ty: TypeId) -> TypeId {
+        let members = self.parts_of(left, TypeFlags::UNION);
+        let mut kept = Vec::with_capacity(members.len());
+        for &member in &members {
+            if !self.is_array_record(member) {
+                kept.push(member);
+            }
+        }
+        let is_stated = kept.len() < members.len()
+            && self
+                .parts_of(ty, TypeFlags::UNION)
+                .into_iter()
+                .any(|member| self.is_array_record(member));
+        if kept.len() == members.len() || is_stated {
+            left
+        } else {
+            self.checker.get_union_type(&kept)
+        }
+    }
+
+    /// Whether `ty` is an intersection of an array and of an object of a
+    /// `string` index signature of `unknown` that says nothing more
+    /// ([`Self::says_nothing`]). (An array is assignable to an object of a
+    /// `number` index signature alone.)
+    fn is_array_record(&mut self, ty: TypeId) -> bool {
+        let parts = self.parts_of(ty, TypeFlags::INTERSECTION);
+        parts
+            .iter()
+            .any(|&part| self.checker.is_array_or_tuple_type(part))
+            && parts.iter().any(|&part| {
+                self.says_nothing(part)
+                    && self
+                        .checker
+                        .get_index_infos_of_type(part)
+                        .iter()
+                        .any(|&info| {
+                            let key = self.checker.index_info(info).key_type;
+                            self.checker.ty(key).flags.intersects(TypeFlags::STRING)
+                        })
+            })
+    }
+
     fn is_never(&self, ty: TypeId) -> bool {
         self.checker.ty(ty).flags.intersects(TypeFlags::NEVER)
     }
@@ -947,12 +1066,13 @@ impl Rules<'_, '_, '_> {
                 else {
                     return Err(self.limit(&members));
                 };
+                let left = self.but_array_records(left, ty);
                 if !self.is_never(left)
                     && !self.excluded_by_members(
                         &mut members,
                         (function, subject),
                         (exit.flow, constant.is_none().then_some(value)),
-                        guarded,
+                        (guarded, ty),
                     )
                 {
                     if self.limit(&members) != Limit::Flow {
@@ -1170,19 +1290,28 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether the tests of the members of the value leave no value of the
-    /// type `ty` at the flow node of an exit, past which its expression, if
-    /// any, is `false`.
+    /// type `guarded` at the flow node of an exit, past which its expression,
+    /// if any, is `false`; a way there that no value of a guard to `ty` takes
+    /// by its own type ([`Self::but_array_records`]) is none.
     fn excluded_by_members(
         &mut self,
         members: &mut MembersRead,
         (function, subject): (Node, &Subject),
         (flow, value): (FlowNodeId, Option<Node>),
-        ty: TypeId,
+        (guarded, ty): (TypeId, TypeId),
     ) -> bool {
-        match members.get_or_insert_with(|| self.members_of(function, subject)) {
-            Ok(members) => self.excluded(members, flow, value, ty),
-            Err(_) => false,
-        }
+        let members = match members.get_or_insert_with(|| self.members_of(function, subject)) {
+            Ok(members) => members,
+            Err(_) => return false,
+        };
+        self.excluded(members, flow, value, guarded, &mut |rules, way| {
+            rules
+                .type_at(function, subject, guarded, way, None)
+                .is_some_and(|left| {
+                    let left = rules.but_array_records(left, ty);
+                    rules.is_never(left)
+                })
+        })
     }
 
     /// What the body leaves open of the value, as a message adds it.

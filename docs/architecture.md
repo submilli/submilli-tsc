@@ -126,7 +126,8 @@ D-1012: STC0082 to STC0084 for rows `user-predicates`, `guard-false-branch` and
 `getTypePredicateFromBody` asks it, and the tests of the value's members,
 `predicate_rules/members`, where nothing the body calls may write them,
 `predicate_rules/writers`, and nothing wrong is narrowed by,
-`predicate_rules/trust`) and the writes through a cast (`cast_rules`, PRF-006:
+`predicate_rules/trust`, with STC0088 for a guard TypeScript infers that its
+body does not show, row `inferred-guard-default`, O-207, PRF-033) and the writes through a cast (`cast_rules`, PRF-006:
 STC0087 for row `cast-write-target`, O-150), projects
 the pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids
@@ -440,9 +441,10 @@ runtime type tests), and `validate`, which every produced tree passes.
 Every read has the type the checker gives it: where TypeScript's
 narrowing does not hold at run time, the case is a row for the operator
 (`narrowing-across-calls`, `coalesce-condition-narrowing`,
+`coalesce-assignment-narrowing`, `optional-chain-condition-narrowing`,
 `loop-incomplete-narrowing`, `case-test-assignment`, each decided and
-built in the checker's flow walk in `submilli` mode by PRF-005 and
-PRF-026), no rule of the lowering. What it cannot express yet is an STC0025 error at
+built in the checker's flow walk in `submilli` mode by PRF-005,
+PRF-026 and PRF-033), no rule of the lowering. What it cannot express yet is an STC0025 error at
 the construct (D-154, D-157), whose place is a placeholder; a package's
 modules lower by the same walk (INT-007). A program with errors is lowered too
 (`covering`, INT-026, D-235): what an error covers is a placeholder or

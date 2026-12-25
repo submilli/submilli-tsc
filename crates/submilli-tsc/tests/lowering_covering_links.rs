@@ -725,6 +725,8 @@ fn a_read_a_predicate_narrows_on_some_ways_only_is_its_declarations() {
         "switch (true) { case isK(u): break; default: if (typeof u === 'symbol') { const o = [u]; } }",
         "if (!(isK(u) && typeof u === 'symbol')) { if (typeof u === 'symbol') { const o = [u]; } }",
         "let x3: unknown = 1; x3 = 2; const ok = isK(x3); if (ok && typeof x3 === 'symbol') { const o = [x3]; }",
+        // (The member read of a call that is `false`.)
+        "const q = 'b' as string; if ((isK(u) && q)?.toString()) { if (typeof u === 'symbol') { const o = [u]; } }",
     ] {
         let (found, fixed) = beside_error_predicates(program);
         assert!(!fixed.is_empty(), "{program}");

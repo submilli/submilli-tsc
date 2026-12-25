@@ -23,7 +23,8 @@
 //! The kinds: a call that may run the reading function again (O-132), a
 //! call or a write that may write a property path (O-136), a `case`'s test
 //! that assigns the variable (O-187), a `??` condition that narrows nothing
-//! (O-128), and a loop whose finished analysis gives a type that
+//! (O-128), a condition whose value may be its left operand's (O-205,
+//! O-206, `left_ways`), and a loop whose finished analysis gives a type that
 //! TypeScript's lacks (O-130). TypeScript's type past a loop is what its
 //! analysis's order left in its caches: the walk for a note, whose loops
 //! the pin's analysis types with caches of their own, gives TypeScript's
@@ -127,6 +128,10 @@ pub enum EndKind {
     CaseTest,
     /// A `??` in a condition, which narrows nothing (O-128).
     Coalescing,
+    /// A condition whose value may be its left operand's, though TypeScript
+    /// narrows by the right one (O-205) or gives the left one no such way
+    /// (O-206).
+    LeftOperand,
     /// A loop whose later turn gives the variable a type that TypeScript's
     /// analysis leaves out (O-130).
     Loop,
@@ -155,9 +160,18 @@ pub struct WalkEnds {
     grown: bool,
     other: bool,
     kept: Vec<WalkEnd>,
+    /// While the walk narrows by a branch's condition, how many ends were
+    /// kept before those met on the way to it.
+    before_test: Option<usize>,
 }
 
 impl WalkEnds {
+    /// The walk narrows by a branch's condition, the ends met since it kept
+    /// `before` on the way to it; none once it has.
+    pub(crate) fn test_past(&mut self, before: Option<usize>) {
+        self.before_test = before;
+    }
+
     /// Whether the walk met none.
     pub(crate) fn is_empty(&self) -> bool {
         !(self.path || self.own_call || self.grown || self.other)
@@ -174,7 +188,7 @@ impl WalkEnds {
             EndKind::PathCall | EndKind::PathWrite => self.path = true,
             EndKind::OwnCall => self.own_call = true,
             EndKind::Loop => self.grown = true,
-            EndKind::CaseTest | EndKind::Coalescing => self.other = true,
+            EndKind::CaseTest | EndKind::Coalescing | EndKind::LeftOperand => self.other = true,
         }
     }
 
@@ -405,6 +419,31 @@ impl<'a> Checker<'a> {
                 end.reach = reach;
             }
         }
+    }
+
+    /// The walk `f` meets an end at the test of `node`, which narrows its
+    /// type `t` no more, though TypeScript narrows it by `node` itself, in
+    /// the branch `assume_true`: what an end before it lets through reaches
+    /// past it only where TypeScript's test keeps it, and the rest is this
+    /// end's.
+    #[inline(never)]
+    pub(crate) fn meet_test_end(
+        &mut self,
+        f: &mut FlowState<'a>,
+        t: TypeId,
+        (at, node): (Node, Node),
+        assume_true: bool,
+    ) {
+        if f.walk == WalkKind::Noted
+            && let Some(before) = f.ends.before_test
+            && before < f.ends.kept.len()
+        {
+            let met = f.ends.kept.len();
+            let pinned = self.narrow_type(f, t, node, assume_true);
+            f.ends.kept.truncate(met);
+            self.narrow_walk_ends(f, before, t, pinned);
+        }
+        f.meet_end_at(at, EndKind::LeftOperand, t);
     }
 
     /// The members of `t` that are members of `of`.
@@ -849,6 +888,7 @@ impl WalkEnd {
             EndKind::PathWrite => RefusedNarrowing::PathUndone { at, write: true },
             EndKind::CaseTest => RefusedNarrowing::CaseTestWrite { at },
             EndKind::Coalescing => RefusedNarrowing::CoalescingCondition { at },
+            EndKind::LeftOperand => RefusedNarrowing::LeftOperandValue { at },
             EndKind::Loop => RefusedNarrowing::LaterTurn { at },
         }
     }

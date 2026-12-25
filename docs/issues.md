@@ -16872,15 +16872,20 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     && hasB` is followed);
   - `Boolean(v)` as the test of `null` (TypeScript narrows nothing by it);
   - a value tested through the name an `&&=` assigns (`const r = (ok &&=
-    typeof v === "string"); if (!r) throw …`), refused as `||=` is; so is any
-    other read of the value of a `||=`, `&&=` or `??=` whose right side reads or
-    compares a name, though it is no part of the proof (`if (this.ready ||=
-    this.n === 1) …`, `const k = (seen ??= v.length)`), but not one that calls
-    a function, makes a value or orders two (`cache ??= new Set()`); and a
-    `const` declared outside the body that holds such a value and is given to
-    a call which asserts nothing (`log(ready)`), or a list made by a function
-    with a wrong guard (`const sizes = all.filter(isOne)`) that is read whole;
-    and a `??=` asked by a branch (`if (cache ??= load()) …`).
+    typeof v === "string"); if (!r) throw …`); so is any other read of the
+    value of an `&&=` whose right side reads or compares a name, though it is
+    no part of the proof (`const k = (seen &&= v.length)`), but not one that
+    calls a function, makes a value or orders two; and a `const` declared
+    outside the body that holds such a value and is given to a call which
+    asserts nothing (`log(ready)`), or a list made by a function with a wrong
+    guard (`const sizes = all.filter(isOne)`) that is read whole. A `||=` or a
+    `??=` is followed since PRF-033.
+- And STC0083 of the guard of a JSON object, `function isJsonObject(v: Json): v
+  is JsonObject { return typeof v === "object" && v !== null &&
+  !Array.isArray(v); }` of `type JsonObject = { [k: string]: Json }`: row
+  `record-guard-array` (O-208) leaves arrays out for an index signature of
+  `unknown` alone, though no array is assignable to this type either (found by
+  PRF-033's behavior review). To relax it is the operator's to decide.
 - Owner: PRF-010 (over-refusals of the profile's rules).
 
 ## I-901 — The predicate rules take a flow walk for each question of a long or nested guard
@@ -16921,3 +16926,95 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   comment names the corpus case that meets it.
 - Fix: a set of the types met in one walk, which changes no answer.
 - Owner: HRD-002 (every adversarial shape ends within a budget).
+
+## I-903 — A long `||` of logical assignments is checked in more than quadratic time
+
+- Found by PRF-033's timings and its performance review (2026-12-25): `if ((a
+  ??= typeof x === "string") || (a ??= typeof x === "string") || …) { use(x);
+  }` of 500 operands takes 3.9 s in `submilli` mode before PRF-033 and 3.2 s
+  after it, of 1,000 25 s before it. After it a chain of 668 or more has the
+  pin's TS2563 (the third step an operand takes, row
+  `coalesce-assignment-narrowing`), as one of 1,001 had before.
+- And conditions of a long `&&` whose member a chain reads, `if ((q && q && …
+  && z)?.length) { z = "b"; }` of a `q: "" | "x"`, one after another (PRF-033's
+  rust review, round 2): 100 of 30 operands take 7 s and of 60 operands 61 s,
+  where the walk stopped at TS2563 before PRF-033 (1.5 s), as TypeScript
+  does: the added way is met first and is no deep one. As many of `||` take 56
+  s in `pin` mode.
+- And `if ((o.s && z)?.toString()) { noted(); }` one after another, of an `o`
+  of a union that `s` discriminates (the same check): 400 of a union of 900
+  take 34 s, and 12 s before PRF-033. Each reference walks past each condition
+  before it, whose test narrows the whole union, and the added way narrows it
+  again. It does not grow with the reads.
+- Ours: the time above; it ends, with the pin's own limit.
+- Fix: with HRD-002's work budgets.
+- Owner: HRD-002 (D-204, D-984).
+
+## I-904 — A left side whose type is still to infer may be of any value while another type is inferred
+
+- Found by PRF-033's rust review (2026-12-25, round 1). Whether the left side
+  of a `??=` (or the `a` of `(a && b)?.c`) may be falsy and there is asked of
+  its stated type, but while another type is being inferred not of one that
+  is itself to be inferred, which could make a cycle TypeScript has not
+  (`is_told`, `profile/left_ways.rs`). The way is then taken as open, and the
+  wider type stays in the variable being inferred:
+  ```ts
+  type C = { id: number };
+  function pass<T>(v: T): T { return v; }
+  function open(): C | null { return null; }
+  function f(n: number): void {
+    let d: C | "s" | null = "s";
+    while (n > 0) {
+      const b = pass(d);
+      const t: "s" | null = b;
+      d = open();
+      let a = open();
+      if (a ??= d) { return; }
+    }
+  }
+  ```
+  The same of a member of a class whose base is an expression being resolved.
+- TypeScript: no error.
+- Ours: TS2322 at `t` (`"s" | C | null`); none with `let a: C | null = open()`.
+- Fix: take a variable as told whose initializer asks for no type under
+  resolution (a call of a function with a written result).
+- Owner: PRF-010 (over-refusals of the profile's rules).
+
+## I-905 — A variable a condition assigns is narrowed by a test of its old value
+
+- Found by PRF-033's behavior review (2026-12-25, round 1), at the base too:
+  `function flip(open: boolean): string { let b: boolean = open; if (b = !b) {
+  const s: string = b; return s.toUpperCase(); } return "closed"; }`.
+- TypeScript: no error, with `b` a `never` in the branch; JavaScript throws a
+  `TypeError` at `flip(false)`, and so does the back end.
+- Ours: TypeScript's, until the operator decides the `Proposed` row
+  `assigned-condition-old-value`.
+- Owner: PRF-010.
+
+## I-906 — A property path a `case`'s test assigns is narrowed by that test in its own clause
+
+- Found by PRF-033's behavior review (2026-12-25, round 1), at the base too;
+  row `case-test-assignment` (O-187) holds it for a variable:
+  ```ts
+  interface O { s: "" | "x" | undefined }
+  function f(o: O, d: "" | "x" | undefined): string {
+    switch (true) { case !o.s && !!(o.s = d): { const n: number = o.s; return typeof n; } default: return "d"; }
+  }
+  ```
+- TypeScript: no error, with `o.s` a `never` in the clause; `f({ s: undefined
+  }, "x")` is `"string"` in JavaScript, and by the back end.
+- Ours: the same; the row asks for the declared type (`"" | "x" | undefined`),
+  which a plain variable `s` in place of `o.s` has.
+- Fix: the reset node of the clause for the paths the test assigns
+  (`past_case_writes`, `profile/case_writes.rs`).
+- Owner: PRF-010.
+
+## I-907 — A `case` of a `switch (true)` is narrowed by its truth, not by being `true`
+
+- Found by PRF-033's behavior review (2026-12-25, round 2), at the base too:
+  `function f(b: boolean, q: "x" | undefined): string { switch (true) { case (b
+  || q): return "t"; default: { const v: undefined = q; return typeof v; } } }`.
+- TypeScript: no error; JavaScript gives `"string"` for `f(false, "x")`.
+- Ours: TypeScript's, until the operator decides the `Proposed` row
+  `switch-true-truthy-case`.
+- Owner: PRF-010.

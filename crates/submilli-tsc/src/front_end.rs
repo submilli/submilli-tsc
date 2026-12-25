@@ -432,7 +432,7 @@ pub(crate) fn submilli_checks(
 /// read the profile does not narrow and a call whose flow it does not
 /// take, D-989, a type predicate its function does not keep, D-1012), so that the lowering runs as without them, as it runs without the gate's
 /// errors (D-859).
-const UNCOVERING: [crate::diagnostic::Stc; 9] = [
+const UNCOVERING: [crate::diagnostic::Stc; 10] = [
     crate::diagnostic::Stc::UnionMemberWrite,
     crate::diagnostic::Stc::BrandedMemberWrite,
     crate::diagnostic::Stc::GenericLimits,
@@ -442,6 +442,7 @@ const UNCOVERING: [crate::diagnostic::Stc; 9] = [
     crate::diagnostic::Stc::UserPredicate,
     crate::diagnostic::Stc::GuardFalseBranch,
     crate::diagnostic::Stc::AssertionPredicate,
+    crate::diagnostic::Stc::InferredGuard,
 ];
 
 /// `covering` without the errors of [`UNCOVERING`]'s codes.

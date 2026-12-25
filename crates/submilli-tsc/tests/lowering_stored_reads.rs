@@ -246,6 +246,34 @@ fn clauses_assertions_and_never_calls_end_the_path_where_they_take_undefined_out
     }
 }
 
+/// The way of a falsy left operand that is there (rows
+/// `optional-chain-condition-narrowing`, `coalesce-assignment-narrowing`):
+/// the missing value goes on it where the operand's test lets it, and not
+/// where the operand is the value, which a missing one's member is never
+/// read of.
+#[test]
+fn a_left_operands_way_keeps_the_missing_value_where_its_test_does() {
+    let program = |body: &str| {
+        format!(
+            "function f(xs: string[], os: {{ a: string }}[], p: string | undefined, o: {{ a: string }} | undefined, q: string, k: boolean | null): string {{\n  p = xs[5];\n  o = os[5];\n  {body}\n  return q;\n}}\n"
+        )
+    };
+    for body in [
+        "if ((typeof p === \"string\" && q)?.toString()) { const s: string = p; return s; }",
+        "if ((q && typeof p === \"string\" && q)?.toString()) { const s: string = p; return s; }",
+    ] {
+        assert_eq!(rejected(&program(body)), ["p"], "{body}");
+    }
+    for body in [
+        "if ((p && q)?.length) { const s: string = p; return s; }",
+        "if ((o && o.a)?.length) { const s: string = o.a; return s; }",
+        "if (typeof p === \"string\" && q) { const s: string = p; return s; }",
+        "if (!(p ??= q)) { const s: string = p; return s; }",
+    ] {
+        accepted(&program(body));
+    }
+}
+
 /// A call ends the path to the read only where its effects signature
 /// takes `undefined` out (`call_keeps_undefined`): an assertion of the
 /// argument or of `this` with a type, an assertion of an argument, a

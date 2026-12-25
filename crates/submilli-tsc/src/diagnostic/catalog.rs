@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0087` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0088` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
 /// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -87,11 +87,12 @@ pub enum Stc {
     ErasedCast,
     UntestedCast,
     CastWriteTarget,
+    InferredGuard,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 77] = [
+    pub const ALL: [Stc; 78] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -169,6 +170,7 @@ impl Stc {
         Stc::ErasedCast,
         Stc::UntestedCast,
         Stc::CastWriteTarget,
+        Stc::InferredGuard,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -252,6 +254,7 @@ impl Stc {
             Stc::ErasedCast => 85,
             Stc::UntestedCast => 86,
             Stc::CastWriteTarget => 87,
+            Stc::InferredGuard => 88,
         }
     }
 
@@ -342,6 +345,7 @@ impl Stc {
             Stc::ErasedCast => "a cast to a type erased at run time",
             Stc::UntestedCast => "a cast to a type with no run-time test",
             Stc::CastWriteTarget => "a write through a cast",
+            Stc::InferredGuard => "an inferred type guard its body does not show",
         }
     }
 
@@ -446,6 +450,7 @@ impl Stc {
             Stc::ErasedCast => &["cast-erased"],
             Stc::UntestedCast => &["cast-targets"],
             Stc::CastWriteTarget => &["cast-write-target"],
+            Stc::InferredGuard => &["inferred-guard-default"],
         }
     }
 

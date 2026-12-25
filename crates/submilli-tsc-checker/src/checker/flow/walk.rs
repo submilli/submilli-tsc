@@ -128,6 +128,11 @@ pub struct FlowState<'a> {
     /// (`WalkKind`); the default, `Reference`, in `pin` mode; Go:
     /// checker/flow.go:FlowState
     pub walk: WalkKind,
+    /// SUBMILLI INTERVENTION (O-205): while the walk narrows by a branch's
+    /// condition, the `||=` or `??=` that condition is, past whose right
+    /// side the branch's flow is (`enter_branch_of`); none otherwise, nor in
+    /// `pin` mode's use; Go: checker/flow.go:FlowState
+    pub branch_of: Node,
 }
 
 /// All flow nodes of the file of `flow`, indexed by `local_index`.
@@ -164,6 +169,9 @@ impl Default for FlowState<'_> {
             ends: WalkEnds::default(),
             ends_before_loops: Vec::new(),
             walk: WalkKind::Reference,
+            // SUBMILLI INTERVENTION (O-205): it narrows by none; Go:
+            // checker/flow.go:FlowState
+            branch_of: Node::NIL,
         }
     }
 }
@@ -636,7 +644,15 @@ impl<'a> Checker<'a> {
                     flow = flow_data.antecedent;
                     continue;
                 }
-                t = self.get_type_at_flow_condition(f, flow_data);
+                // SUBMILLI INTERVENTION (O-205): a node of the binder for a
+                // way of a left operand that the pin's flow lacks
+                // (`type_at_left_way`, `submilli` mode only; O-206's too);
+                // Go: checker/flow.go:getTypeAtFlowNode
+                t = if flags.intersects(FlowFlags::SUBMILLI_LEFT_WAY) {
+                    self.type_at_left_way(f, flow_data)
+                } else {
+                    self.get_type_at_flow_condition(f, flow, flow_data)
+                };
             } else if flags.intersects(FlowFlags::SWITCH_CLAUSE) {
                 t = self.get_type_at_switch_clause(f, flow_data);
             } else if let Some(next) = call_node_antecedent(flow_data)
@@ -1028,6 +1044,7 @@ impl<'a> Checker<'a> {
     pub fn get_type_at_flow_condition(
         &mut self,
         f: &mut FlowState<'a>,
+        flow: FlowNodeId,
         flow_data: &FlowNode,
     ) -> FlowType {
         let met = f.ends.kept();
@@ -1044,7 +1061,14 @@ impl<'a> Checker<'a> {
         // *only* place a silent never type is ever generated.
         let assume_true = flow_data.flags.intersects(FlowFlags::TRUE_CONDITION);
         let non_evolving_type = self.finalize_evolving_array_type(flow_type.t);
-        let narrowed_type = self.narrow_type(f, non_evolving_type, flow_data.node, assume_true);
+        // SUBMILLI INTERVENTION (O-205): `narrowType`, told which `||=` or
+        // `??=` the branch is of, whose right side tells on this way
+        // (`left_side_tells`), and in a walk for a note the ends met before
+        // the test (`test_past`, for `meet_test_end`); Go:
+        // checker/flow.go:getTypeAtFlowCondition
+        f.ends.test_past(Some(met));
+        let narrowed_type = self.narrow_type_at_condition(f, non_evolving_type, flow, flow_data);
+        f.ends.test_past(None);
         if narrowed_type == non_evolving_type {
             // SUBMILLI INTERVENTION (O-128): the walk no row ends narrows
             // by a `??` as the pin does (`pinned_condition_type`); Go:

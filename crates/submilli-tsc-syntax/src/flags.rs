@@ -94,6 +94,14 @@ flag_set!(FlowFlags, u32 {
     // of the holder's entries it covers, `u64::MAX` for all); Go:
     // ast/flow.go:FlowFlags
     SUBMILLI_CASE_WRITES = 0x4000;
+    // SUBMILLI INTERVENTION (O-205): a condition node of the binder for a
+    // way of the left operand of its node that the pin's flow lacks
+    // (`Binder::add_left_way`, `submilli` mode only): with
+    // `FALSE_CONDITION`, of a `??=` whose left side is falsy, not nullish;
+    // with `TRUE_CONDITION`, of an `a && b` whose value is a falsy `a` that
+    // is there, where a chain reads its member (O-206); Go:
+    // ast/flow.go:FlowFlags
+    SUBMILLI_LEFT_WAY = 0x8000;
     LABEL = 0xc; // FlowFlagsLabel
     CONDITION = 0x60; // FlowFlagsCondition
 });

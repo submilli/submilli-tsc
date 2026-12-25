@@ -843,6 +843,11 @@ pub struct Checker<'a> {
     /// with the cause, for the hints; empty in `pin` mode; Go:
     /// checker.go:Checker.
     pub refused_narrowings: FxHashMap<Node, super::profile::RefusedNarrowing>,
+    /// SUBMILLI INTERVENTION (O-205): whether the value of each `??=` or `&&`
+    /// asked of may be a left operand that is falsy and there
+    /// (`Checker::type_at_left_way`); empty in `pin` mode; Go:
+    /// checker/checker.go:Checker
+    pub(crate) left_ways: super::profile::LeftWays,
     /// SUBMILLI INTERVENTION (O-132): the reads whose walk met an end of a
     /// narrowing, for their notes after the check
     /// (`Checker::settle_walk_notes`); empty in `pin` mode; Go:
@@ -1442,6 +1447,9 @@ impl<'a> Checker<'a> {
             stability: None,
             // SUBMILLI INTERVENTION (O-127): none refused yet; Go: checker.go:NewChecker.
             refused_narrowings: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-205): none asked yet; Go:
+            // checker/checker.go:NewChecker
+            left_ways: super::profile::LeftWays::default(),
             // SUBMILLI INTERVENTION (O-132): no walk met an end; Go:
             // checker.go:NewChecker.
             walk_notes: FxHashMap::default(),

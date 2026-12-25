@@ -831,6 +831,24 @@ impl Hinter<'_, '_, '_, '_> {
                     ),
                     Some((at, format!("this condition does not narrow `{name}`"))),
                 ),
+                RefusedNarrowing::LeftOperandValue { at } => {
+                    let row = if at.operator_token(ast).kind(ast)
+                        == SyntaxKind::AmpersandAmpersandToken
+                    {
+                        "optional-chain-condition-narrowing"
+                    } else {
+                        "coalesce-assignment-narrowing"
+                    };
+                    let file = crate::ast::get_source_file_of_node(ast, at);
+                    let value = crate::quoting::quoted_source(ast, file, at);
+                    let left = crate::quoting::quoted_source(ast, file, at.left(ast));
+                    (
+                        format!(
+                            "`{name}` holds no narrowing by `{value}`: its value may be that of `{left}`, and then the right side has not run (row `{row}`); test `{name}` in a condition of its own"
+                        ),
+                        Some((at, format!("this may have the value of `{left}`"))),
+                    )
+                }
                 RefusedNarrowing::LaterTurn { at } => (
                     format!(
                         "`{name}` holds no narrowing across the turns of the loop: a later turn may give it another type than the first (row `loop-incomplete-narrowing`); test `{name}` right before its use, or read it into a `const` there and narrow that"

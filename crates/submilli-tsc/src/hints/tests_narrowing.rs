@@ -819,6 +819,83 @@ fn a_read_past_a_cases_test_that_assigns_names_the_write() {
 }
 
 #[test]
+fn a_read_a_conditions_right_side_narrows_in_typescript_names_the_left_operand() {
+    // Rows `coalesce-assignment-narrowing` (O-205) and
+    // `optional-chain-condition-narrowing` (O-206).
+    let note = |value: &str, left: &str, row: &str, name: &str| {
+        vec![(
+            format!(
+                "`{name}` holds no narrowing by `{value}`: its value may be that of `{left}`, and then the right side has not run (row `{row}`); test `{name}` in a condition of its own"
+            ),
+            value.to_string(),
+            format!("this may have the value of `{left}`"),
+        )]
+    };
+    let assigned = "coalesce-assignment-narrowing";
+    let program = |body: &str| {
+        format!(
+            "export function f(p: string | number, ok: boolean | null): void {{\n  let done = ok;\n  {body}\n}}\n"
+        )
+    };
+    for operator in ["||=", "??="] {
+        let value = format!("done {operator} typeof p === \"string\"");
+        let held = format!("const r = ({value});\n  if (r) {{\n    const s: string = p;\n  }}");
+        assert_eq!(
+            row_notes(&program(&held), "TS2322", assigned),
+            note(&value, "done", assigned, "p")
+        );
+    }
+    let value = "done ??= typeof p === \"string\"";
+    let branch = format!("if (!({value})) {{\n    const n: number = p;\n  }}");
+    assert_eq!(
+        row_notes(&program(&branch), "TS2322", assigned),
+        note(value, "done", assigned, "p")
+    );
+    // The one whose test TypeScript narrows by, not one before or after it
+    // that leaves the type as it was.
+    for body in [
+        format!(
+            "if (!({value})) {{\n    console.log(1);\n  }}\n  const r = (seen ||= typeof p === \"string\");\n  if (r) {{\n    const s: string = p;\n  }}"
+        ),
+        format!(
+            "const r = (seen ||= typeof p === \"string\");\n  if (r) {{\n    if (!({value})) {{\n      console.log(1);\n    }}\n    const s: string = p;\n  }}"
+        ),
+    ] {
+        let source = program(&format!("let seen = p === 1;\n  {body}"));
+        assert_eq!(
+            row_notes(&source, "TS2322", assigned),
+            note("seen ||= typeof p === \"string\"", "seen", assigned, "p"),
+            "{source}"
+        );
+    }
+    let chain = "optional-chain-condition-narrowing";
+    assert_eq!(
+        row_notes(
+            "export function f(q: \"x\" | \"\", z: string): void {\n  if ((q && z)?.includes(\"\")) {\n    const s: \"x\" = q;\n  }\n}\n",
+            "TS2322",
+            chain
+        ),
+        note("q && z", "q", chain, "q")
+    );
+    // The repair checks, and a read TypeScript narrows by none of them has
+    // no note.
+    assert_eq!(
+        structured(&program(
+            "done ??= true;\n  if (typeof p === \"string\") {\n    const s: string = p;\n  }"
+        )),
+        []
+    );
+    assert_eq!(
+        row_notes(
+            &program(&format!("console.log({value});\n  const s: string = p;")),
+            "TS2322",
+            assigned
+        ),
+        []
+    );
+}
+
+#[test]
 fn a_read_a_coalescing_condition_narrows_in_typescript_names_the_condition() {
     let text = "`p` holds no narrowing by a condition of `??`: its false branch runs for a left operand of `0`, `\"\"` or `false` too, not only for one that is `null` or `undefined` (row `coalesce-condition-narrowing`); test `p` itself";
     let expected = |condition: &str| {

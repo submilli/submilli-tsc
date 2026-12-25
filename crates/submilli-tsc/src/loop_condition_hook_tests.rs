@@ -15,7 +15,7 @@ use crate::profile_hook_tests::{Checked, has, pin, submilli};
 
 /// The types of the declarations named `probe` in each mode, with no
 /// error in `pin` mode.
-fn probes(source: &str) -> (Vec<String>, Vec<String>) {
+pub(crate) fn probes(source: &str) -> (Vec<String>, Vec<String>) {
     let Checked {
         probes: pinned,
         diagnostics,
@@ -27,7 +27,7 @@ fn probes(source: &str) -> (Vec<String>, Vec<String>) {
 
 /// Asserts that the probe of `source` is `pinned` in `pin` mode and
 /// `finished` in `submilli` mode, with no error in either.
-fn changed(source: &str, pinned: &str, finished: &str) {
+pub(crate) fn changed(source: &str, pinned: &str, finished: &str) {
     assert_eq!(
         probes(source),
         (vec![pinned.to_string()], vec![finished.to_string()]),
@@ -42,13 +42,13 @@ fn changed(source: &str, pinned: &str, finished: &str) {
 
 /// Asserts that the probe of `source` is `pinned` in both modes, with no
 /// error in either.
-fn kept(source: &str, pinned: &str) {
+pub(crate) fn kept(source: &str, pinned: &str) {
     changed(source, pinned, pinned);
 }
 
 /// `source` checked in `submilli` mode on a thread with the compiler's
 /// stack (a walk of thousands of nested steps), and how long it took.
-fn timed(source: String) -> (Checked, Duration) {
+pub(crate) fn timed(source: String) -> (Checked, Duration) {
     let start = Instant::now();
     let checked = crate::compile_thread::run("loop-condition-hooks", move || submilli(&source))
         .expect("the compile thread runs");

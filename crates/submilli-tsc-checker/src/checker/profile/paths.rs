@@ -686,7 +686,7 @@ impl Checker<'_> {
 
     /// The answer of `question`, one of the written types, with the
     /// checker's lookup of written names.
-    fn ask_written<T>(
+    pub(super) fn ask_written<T>(
         &mut self,
         question: impl FnOnce(&mut Self, &mut WrittenNames<'_>) -> T,
     ) -> T {

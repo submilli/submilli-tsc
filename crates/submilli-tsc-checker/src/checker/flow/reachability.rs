@@ -176,6 +176,13 @@ impl<'a> Checker<'a> {
                 }
                 no_cache_check = false;
             }
+            // SUBMILLI INTERVENTION (O-205): a way of a left operand that no
+            // run takes (`has_left_way`, `submilli` mode only; O-206's too)
+            // is as an unreachable node is; Go:
+            // checker/flow.go:isPostSuperFlowNodeWorker
+            if flags.intersects(FlowFlags::SUBMILLI_LEFT_WAY) && !self.has_left_way(flow_data) {
+                return true;
+            }
             if flags.intersects(
                 FlowFlags::ASSIGNMENT
                     | FlowFlags::CONDITION

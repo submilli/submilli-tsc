@@ -269,7 +269,7 @@ impl Predicates {
         path: &Path,
         start: FlowNodeId,
     ) -> TypeId {
-        let mut tests: Vec<(Node, bool)> = Vec::new();
+        let mut tests: Vec<(FlowNodeId, &FlowNode)> = Vec::new();
         let mut flow = start;
         let mut met = false;
         for _ in 0..TESTS {
@@ -286,7 +286,7 @@ impl Predicates {
                     break;
                 }
                 if data.flags.intersects(FlowFlags::CONDITION) {
-                    tests.push((data.node, data.flags.intersects(FlowFlags::TRUE_CONDITION)));
+                    tests.push((flow, data));
                 }
                 flow = data.antecedent;
             } else if data
@@ -314,8 +314,8 @@ impl Predicates {
         tests
             .into_iter()
             .rev()
-            .fold(path.declared, |ty, (test, holds)| {
-                checker.narrow_type(&mut state, ty, test, holds)
+            .fold(path.declared, |ty, (at, test)| {
+                checker.narrow_type_at_condition(&mut state, ty, at, test)
             })
     }
 }

@@ -3,7 +3,9 @@
 //! body does not narrow to what it says; row `guard-false-branch` (O-138,
 //! STC0083), one that is `false` for a value of the type it says, and a
 //! call of one of two guards; row `assertion-predicates` (O-139, STC0084),
-//! an assertion that returns where it does not hold. TypeScript accepts
+//! an assertion that returns where it does not hold; row
+//! `inferred-guard-default` (O-207, STC0088, PRF-033), a guard TypeScript
+//! infers that its body does not show. TypeScript accepts
 //! each rejected program (`tsc --strict`); `pin` mode is unchanged. The
 //! relation of two predicates' function types is the checker's
 //! (`signature_hooks.rs`).
@@ -21,6 +23,7 @@ use submilli_tsc::diagnostic::{Diagnostic, Help};
 const GUARD: &str = "user-predicates";
 const FALSE_BRANCH: &str = "guard-false-branch";
 const ASSERTION: &str = "assertion-predicates";
+const INFERRED: &str = "inferred-guard-default";
 
 /// The types the programs guard.
 const SHAPES: &str = "type Circle = { kind: \"circle\"; r: number };\ntype Square = { kind: \"square\"; s: number };\ntype Shape = Circle | Square;\n";
@@ -66,6 +69,7 @@ fn error(at: &str, row: &'static str) -> Seen {
     let code = match row {
         GUARD => "STC0082",
         FALSE_BRANCH => "STC0083",
+        INFERRED => "STC0088",
         _ => "STC0084",
     };
     (code.to_string(), at.to_string(), Some(row))
@@ -285,17 +289,117 @@ fn an_object_is_a_record_of_unknown_and_no_other_shape() {
             &[error(test, GUARD)],
         );
     }
-    // `null` is no record; and an array is one: a guard that is `false` for
-    // it takes it out of the caller's type.
+    // `null` is no record.
     rejected(
         "function f(v: unknown): v is Record<string, unknown> {\n  return typeof v === \"object\";\n}\n",
         &[error("typeof v === \"object\"", GUARD)],
     );
+}
+
+/// Row `record-guard-array` (O-208): a guard at an object of an index
+/// signature of `unknown` may leave arrays out, which no array type is
+/// assignable to; one of a type that has an array, or that leaves another
+/// object out, may not.
+#[test]
+fn a_guard_of_a_record_of_unknown_may_leave_arrays_out() {
+    let record = "Record<string, unknown>";
+    let test = "typeof v === \"object\" && v !== null";
+    for (parameter, ty, body) in [
+        (
+            "unknown",
+            record,
+            format!("return {test} && !Array.isArray(v);"),
+        ),
+        (
+            "unknown",
+            "{ [key: string]: unknown }",
+            format!("if (Array.isArray(v)) return false;\n  return {test};"),
+        ),
+        (
+            "unknown",
+            record,
+            "return !(typeof v !== \"object\" || v === null || Array.isArray(v));".to_string(),
+        ),
+        (
+            "object | string",
+            record,
+            "return typeof v !== \"string\" && !Array.isArray(v);".to_string(),
+        ),
+        (
+            "unknown",
+            "Record<string, unknown> & { id: unknown }",
+            format!("return {test} && !Array.isArray(v) && \"id\" in v;"),
+        ),
+        // (A test of a member after the array's: the ways of an array are
+        // no other value's.)
+        (
+            "unknown",
+            "Record<string, unknown> & { type: string }",
+            format!(
+                "return {test} && !Array.isArray(v) && \"type\" in v && typeof v.type === \"string\";"
+            ),
+        ),
+        (
+            "Record<string, unknown> | string",
+            "Record<string, unknown> & { type: string }",
+            "return typeof v === \"object\" && !Array.isArray(v) && typeof v.type === \"string\";"
+                .to_string(),
+        ),
+    ] {
+        compiles(&format!(
+            "function f(v: {parameter}): v is {ty} {{\n  {body}\n}}\nfunction g(v: unknown): number {{\n  return f(v as string) ? 1 : 0;\n}}\nconsole.log(g(\"a\"));\n"
+        ));
+    }
+    for ty in [
+        "Record<string, unknown> | string[]",
+        "Record<string, unknown> | unknown[]",
+        "object",
+        // (Of which every array is.)
+        "{ [index: number]: unknown }",
+    ] {
+        let ty_text = format!("v is {ty}");
+        rejected(
+            &format!(
+                "function f(v: unknown): {ty_text} {{\n  return {test} && !Array.isArray(v);\n}}\n"
+            ),
+            &[error(&ty_text, FALSE_BRANCH)],
+        );
+    }
+    // A record that is no array may still be another object.
+    for left_out in ["v instanceof Map", "Array.isArray(v) || v instanceof Set"] {
+        rejected(
+            &format!(
+                "function f(v: unknown): v is Record<string, unknown> {{\n  return {test} && !({left_out});\n}}\n"
+            ),
+            &[error("v is Record<string, unknown>", FALSE_BRANCH)],
+        );
+    }
+    // One whose member's test leaves another value out.
+    let typed = "v is Record<string, unknown> & { type: string }";
     rejected(
         &format!(
-            "function f(v: unknown): v is Record<string, unknown> {{\n  return {test} && !Array.isArray(v);\n}}\n"
+            "function f(v: unknown): {typed} {{\n  return {test} && !Array.isArray(v) && Object.keys(v).length > 1 && \"type\" in v && typeof v.type === \"string\";\n}}\n"
         ),
-        &[error("v is Record<string, unknown>", FALSE_BRANCH)],
+        &[error(typed, FALSE_BRANCH)],
+    );
+    // A type that states an array which is a record too.
+    let both = "Record<string, unknown> & unknown[]";
+    rejected(
+        &format!(
+            "function f(v: unknown): v is {both} {{\n  return Array.isArray(v) && v.length > 0;\n}}\n"
+        ),
+        &[error(&format!("v is {both}"), FALSE_BRANCH)],
+    );
+    rejected(
+        &format!(
+            "type B = {both};\nfunction f(v: B | string): v is B {{\n  return typeof v !== \"string\" && v.length > 0;\n}}\n"
+        ),
+        &[error("v is B", FALSE_BRANCH)],
+    );
+    // An array that is no record.
+    rejected(
+        "function f(v: Record<string, unknown> | number[]): v is number[] {\n  return Array.isArray(v) && v.length > 0;\n}\n",
+        &[error("v is number[]", FALSE_BRANCH)],
     );
 }
 
@@ -975,6 +1079,35 @@ fn a_guard_by_a_helper_that_says_it_is_an_object_is_accepted() {
     );
 }
 
+/// The way of a falsy left operand that is there (rows
+/// `optional-chain-condition-narrowing`, `coalesce-assignment-narrowing`)
+/// passes no test that came out true; where the operand is an object, no run
+/// takes it.
+#[test]
+fn a_member_is_not_shown_past_the_way_of_a_falsy_left_operand() {
+    let head = "v: { name?: unknown }, q: string";
+    let test = "(typeof v.name === \"string\" && q)?.toString()";
+    rejected(
+        &format!(
+            "export function f({head}): v is {{ name: string }} {{\n  if ({test}) return true;\n  return false;\n}}\n"
+        ),
+        &[error("true", GUARD)],
+    );
+    let asserts = format!(
+        "export function f({head}): asserts v is {{ name: string }} {{\n  if (!{test}) throw new Error(\"x\");\n}}\n"
+    );
+    let (ours, pin) = both(&asserts);
+    assert_eq!(pin.len(), 0);
+    assert_eq!(ours.len(), 1, "{ours:#?}");
+    assert_eq!(seen(&asserts, &ours)[0].0, "STC0084");
+    for source in [
+        "export function f(v: { o: { n: string } | null }): asserts v is { o: { n: string } } {\n  if (!(v.o && v.o.n)?.includes(\"a\")) throw new Error(\"x\");\n}\n",
+        "export function f(v: { o: { n: string } | null }, k: { z: string } | null, w: { z: string }): asserts v is { o: { n: string } } {\n  if (!(k ??= v.o === null ? null : w)) throw new Error(\"x\");\n  if (v.o === null) throw new Error(\"y\");\n}\n",
+    ] {
+        compiles(source);
+    }
+}
+
 #[test]
 fn a_member_that_each_way_to_the_return_shows_is_shown() {
     let tags = "if (v.tags !== undefined && !(Array.isArray(v.tags) && v.tags.every((t) => typeof t === \"string\"))) return false;";
@@ -1055,28 +1188,12 @@ fn an_outcome_of_a_logical_assignment_is_no_test() {
     // `ok ||= test` is `true` where `ok` was, whatever the test says:
     // wherever its value is read.
     let test = "typeof v === \"string\"";
-    for (operator, body) in [
-        ("||=", "return @;"),
-        ("&&=", "return @;"),
-        ("??=", "return @;"),
-        ("||=", "return !!(@);"),
-        ("||=", "const r = (@);\n  return r;"),
-        ("||=", "const r = !(@);\n  return !r;"),
-        (
-            "??=",
-            "const r = (@);\n  if (r) return true;\n  return false;",
-        ),
-        (
-            "||=",
-            "switch (true) {\n    case (@):\n      return true;\n    default:\n      return false;\n  }",
-        ),
-        ("||=", "if ((noted(), @)) return true;\n  return false;"),
-    ] {
-        let assigned = format!("ok {operator} {test}");
+    for body in ["return @;", "return !!(@);", "const r = (@);\n  return r;"] {
+        let assigned = format!("ok &&= {test}");
         let body = body.replace('@', &assigned);
         let found = rejected(
             &format!(
-                "function noted(): void {{}}\nexport function f(v: string | number, from: boolean): v is string {{\n  noted();\n  let ok = from;\n  {body}\n}}\n"
+                "export function f(v: string | number, from: boolean): v is string {{\n  let ok = from;\n  {body}\n}}\n"
             ),
             &[error(&assigned, GUARD)],
         );
@@ -1087,63 +1204,147 @@ fn an_outcome_of_a_logical_assignment_is_no_test() {
             )
         );
     }
-    // Of a member, of a name that holds the test, of an assertion.
-    rejected(
-        "export function f(v: { k: string | number }, from: boolean): v is { k: string } {\n  let ok = from;\n  const r = (ok ||= typeof v.k === \"string\");\n  if (!r) return false;\n  return true;\n}\n",
-        &[error("ok ||= typeof v.k === \"string\"", GUARD)],
-    );
-    rejected(
-        "export function f(v: string | number, from: boolean): v is string {\n  let ok = from;\n  const text = typeof v === \"string\";\n  return ok ||= text;\n}\n",
-        &[error("ok ||= text", GUARD)],
-    );
-    rejected(
-        "export function f(v: string | number, from: boolean): asserts v is string {\n  let ok = from;\n  const r = (ok ||= typeof v === \"string\");\n  if (!r) throw new Error(\"x\");\n}\n",
-        &[error("ok ||= typeof v === \"string\"", ASSERTION)],
-    );
-    // A `??=` that is a branch's condition, whatever its right side is: a
-    // left side of `0` takes the false branch.
-    for (body, at) in [
+    for (operator, body, at) in [
+        ("||=", "return @;", "ok ||= typeof v === \"string\""),
+        ("??=", "return @;", "ok ??= typeof v === \"string\""),
+        ("||=", "return !!(@);", "!!(ok ||= typeof v === \"string\")"),
+        ("||=", "const r = (@);\n  return r;", "r"),
+        ("||=", "const r = !(@);\n  return !r;", "!r"),
         (
-            "if (p ??= two()) throw new Error(\"x\");\n  if (v !== p) throw new Error(\"x\");",
-            "p ??= two()",
+            "??=",
+            "const r = (@);\n  if (r) return true;\n  return false;",
+            "true",
         ),
         (
-            "if (!(p ??= two()) && v === p) return;\n  throw new Error(\"x\");",
-            "p ??= two()",
+            "||=",
+            "switch (true) {\n    case (@):\n      return true;\n    default:\n      return false;\n  }",
+            "true",
         ),
         (
-            "while ((p ??= two())) throw new Error(\"x\");\n  if (v !== p) throw new Error(\"x\");",
-            "p ??= two()",
+            "||=",
+            "if ((noted(), @)) return true;\n  return false;",
+            "true",
+        ),
+        ("||=", "if (@) return true;\n  return false;", "true"),
+    ] {
+        let body = body.replace('@', &format!("ok {operator} {test}"));
+        let found = rejected(
+            &format!(
+                "function noted(): void {{}}\nexport function f(v: string | number, from: boolean): v is string {{\n  noted();\n  let ok = from;\n  {body}\n}}\n"
+            ),
+            &[error(at, GUARD)],
+        );
+        assert!(
+            found[0]
+                .message
+                .contains("does not narrow `v` to `string`: at "),
+            "{}",
+            found[0].message
+        );
+    }
+}
+
+#[test]
+fn an_outcome_of_a_logical_assignment_is_no_test_of_what_it_reads() {
+    // Of a member, of a name that holds the test, of an assertion; of
+    // another name, which a comparison then takes the value's type from.
+    let held = "{ k: string | number }";
+    for (operator, of_member, of_name, of_assertion, of_other) in [
+        (
+            "&&=",
+            "ok &&= typeof v.k === \"string\"",
+            "ok &&= text",
+            "ok &&= typeof v === \"string\"",
+            "ok &&= p === \"a\"",
         ),
         (
-            "for (; (p ??= two()); ) throw new Error(\"x\");\n  if (v !== p) throw new Error(\"x\");",
-            "p ??= two()",
-        ),
-        (
-            "do {\n    if (v === 1) throw new Error(\"x\");\n  } while ((p ??= two()));\n  if (v !== p) throw new Error(\"x\");",
-            "p ??= two()",
-        ),
-        (
-            "const known = (p ??= two()) ? false : v === p;\n  if (!known) throw new Error(\"x\");",
-            "p ??= two()",
+            "||=",
+            "true",
+            "ok ||= text",
+            "asserts v is string",
+            "asserts v is \"a\"",
         ),
     ] {
         rejected(
             &format!(
-                "function two(): \"\" | 2 {{\n  return 2;\n}}\nexport function f(v: unknown, q: 0 | 1 | undefined): asserts v is \"\" {{\n  let p: 0 | 1 | \"\" | 2 | undefined = q;\n  {body}\n}}\n"
+                "export function f(v: {held}, from: boolean): v is {{ k: string }} {{\n  let ok = from;\n  const r = (ok {operator} typeof v.k === \"string\");\n  if (!r) return false;\n  return true;\n}}\n"
             ),
-            &[error(at, ASSERTION)],
+            &[error(of_member, GUARD)],
+        );
+        rejected(
+            &format!(
+                "export function f(v: string | number, from: boolean): v is string {{\n  let ok = from;\n  const text = typeof v === \"string\";\n  return ok {operator} text;\n}}\n"
+            ),
+            &[error(of_name, GUARD)],
+        );
+        rejected(
+            &format!(
+                "export function f(v: string | number, from: boolean): asserts v is string {{\n  let ok = from;\n  const r = (ok {operator} typeof v === \"string\");\n  if (!r) throw new Error(\"x\");\n}}\n"
+            ),
+            &[error(of_assertion, ASSERTION)],
+        );
+        rejected(
+            &format!(
+                "export function f(v: string, p: \"a\" | \"b\", from: boolean): asserts v is \"a\" {{\n  let ok = from;\n  const r = (ok {operator} p === \"a\");\n  if (!r || v !== p) throw new Error(\"x\");\n}}\n"
+            ),
+            &[error(of_other, ASSERTION)],
         );
     }
-    // (A branch's result is no condition.)
-    compiles(
-        "function two(): string {\n  return \"b\";\n}\nexport function f(v: string | number, q: string | undefined): v is string {\n  let p = q;\n  const known = typeof v === \"string\" ? (p ??= two()) : \"\";\n  console.log(known);\n  return typeof v === \"string\";\n}\n",
-    );
-    // Of another name, which a comparison then takes the value's type from.
-    rejected(
-        "export function f(v: string, p: \"a\" | \"b\", from: boolean): asserts v is \"a\" {\n  let ok = from;\n  const r = (ok ||= p === \"a\");\n  if (!r || v !== p) throw new Error(\"x\");\n}\n",
-        &[error("ok ||= p === \"a\"", ASSERTION)],
-    );
+}
+
+#[test]
+fn a_logical_assignment_that_is_a_branchs_condition_is_read_as_the_flow_has_it() {
+    let test = "typeof v === \"string\"";
+    // The left side of an `&&=` has a way of its own there.
+    for (body, condition) in [
+        ("if (!(@)) throw new Error(\"x\");", "ok &&= "),
+        (
+            "if (from && (@)) return;\n  throw new Error(\"x\");",
+            "ok &&= ",
+        ),
+        (
+            "const known = (@) ? true : false;\n  if (!known) throw new Error(\"x\");\n  if (typeof v !== \"string\") throw new Error(\"x\");",
+            "ok &&= ",
+        ),
+        ("while (!(@)) throw new Error(\"x\");", "ok &&= "),
+        ("for (; !(@); ) throw new Error(\"x\");", "ok &&= "),
+    ] {
+        let body = body.replace('@', &format!("{condition}{test}"));
+        compiles(&format!(
+            "export function f(v: string | number, from: boolean): asserts v is string {{\n  let ok = from;\n  {body}\n}}\n"
+        ));
+    }
+    // A `??=` that is a branch's condition: a left side of `0` takes the
+    // false branch.
+    for body in [
+        "if (p ??= two()) throw new Error(\"x\");\n  if (v !== p) throw new Error(\"x\");",
+        "if (!(p ??= two()) && v === p) return;\n  throw new Error(\"x\");",
+        "while ((p ??= two())) throw new Error(\"x\");\n  if (v !== p) throw new Error(\"x\");",
+        "for (; (p ??= two()); ) throw new Error(\"x\");\n  if (v !== p) throw new Error(\"x\");",
+        "do {\n    if (v === 1) throw new Error(\"x\");\n  } while ((p ??= two()));\n  if (v !== p) throw new Error(\"x\");",
+        "const known = (p ??= two()) ? false : v === p;\n  if (!known) throw new Error(\"x\");",
+    ] {
+        let of = |declared: &str, ty: &str| {
+            format!(
+                "function two(): \"\" | 2 {{\n  return 2;\n}}\nexport function f(v: {declared}, q: 0 | 1 | undefined): asserts v is {ty} {{\n  let p: 0 | 1 | \"\" | 2 | undefined = q;\n  {body}\n}}\n"
+            )
+        };
+        let any = "\"\" | 0 | 1 | 2";
+        for declared in ["unknown", any] {
+            rejected(
+                &of(declared, "\"\""),
+                &[error("asserts v is \"\"", ASSERTION)],
+            );
+        }
+        // (TypeScript narrows by no `? :` that a `const` holds.)
+        if !body.starts_with("const known") {
+            compiles(&of(any, "\"\" | 0"));
+        }
+    }
+}
+
+#[test]
+fn an_and_assignments_value_that_tests_nothing_or_that_nothing_reads_is_no_doubt() {
     // One whose right side narrows nothing.
     for right in [
         "v.length > 3",
@@ -1151,116 +1352,208 @@ fn an_outcome_of_a_logical_assignment_is_no_test() {
         "!(count() > 1) && count() + 1 !== 3",
     ] {
         compiles(&format!(
-            "let hits = 0;\nfunction count(): number {{\n  return 1;\n}}\nexport function f(v: string | number, from: boolean): v is string {{\n  let ok = from;\n  const held = 1;\n  if (typeof v === \"string\") {{\n    if (ok ||= {right}) hits += held;\n    return true;\n  }}\n  return false;\n}}\n"
+            "let hits = 0;\nfunction count(): number {{\n  return 1;\n}}\nexport function f(v: string | number, from: boolean): v is string {{\n  let ok = from;\n  const held = 1;\n  if (typeof v === \"string\") {{\n    const r = (ok &&= {right});\n    if (r) hits += held;\n    return true;\n  }}\n  return false;\n}}\n"
         ));
     }
     // One whose value nothing reads: a step of a `for`, a comma's left, an
     // operand of `void`.
     compiles(
-        "export function f(v: string | number, from: boolean): v is string {\n  let ok = from;\n  for (let i = 0; i < 2; ok ||= typeof v === \"string\") i += 1;\n  (ok ||= typeof v === \"string\"), noted();\n  void (ok ||= typeof v === \"string\");\n  return typeof v === \"string\";\n}\nfunction noted(): void {}\n",
+        "export function f(v: string | number, from: boolean): v is string {\n  let ok = from;\n  for (let i = 0; i < 2; ok &&= typeof v === \"string\") i += 1;\n  (ok &&= typeof v === \"string\"), noted();\n  void (ok &&= typeof v === \"string\");\n  return typeof v === \"string\";\n}\nfunction noted(): void {}\n",
     );
     // One whose value nothing reads, or that tests something else.
     compiles(
-        "let cache: Set<string> | undefined;\nlet calls: number | undefined;\nexport function f(v: string | number, from: boolean): v is string {\n  calls ??= 0;\n  let ok = from;\n  (ok ||= typeof v === \"string\");\n  const known = (cache ??= new Set([\"a\"]));\n  return known.size > 0 ? typeof v === \"string\" : typeof v === \"string\";\n}\n",
+        "let cache: Set<string> | undefined;\nlet calls: number | undefined;\nexport function f(v: string | number, from: boolean): v is string {\n  calls ??= 0;\n  let ok = from;\n  (ok &&= typeof v === \"string\");\n  const known = (cache ??= new Set([\"a\"]));\n  return known.size > 0 ? typeof v === \"string\" : typeof v === \"string\";\n}\n",
     );
 }
 
-/// Functions whose guard TypeScript infers, sound and not.
-const HELPERS: &str = "let kept = true;\nfunction isText(x: unknown) {\n  return typeof x === \"string\";\n}\nfunction isTextToo(x: unknown) {\n  return isText(x);\n}\nfunction isHeld(x: string | undefined) {\n  return typeof x === \"string\";\n}\nfunction byDefault(x: string | undefined = \"a\") {\n  return typeof x === \"string\";\n}\nfunction calls(x: string | undefined) {\n  return byDefault(x);\n}\nfunction byAssigned(x: string | undefined) {\n  const r = (kept ||= typeof x === \"string\");\n  return r;\n}\n";
-/// Why one is not.
-const BY_DEFAULT: &str = "tests the default of a parameter where the argument is `undefined`";
-const BY_ASSIGNED: &str =
-    "tests the value of a `||=`, `&&=` or `??=`, which may be the one its left side had";
-
+/// Row `inferred-guard-default` (O-207): a guard TypeScript infers of a
+/// parameter with a default, or by the value of an `&&=`, is an error at
+/// each form of function, whatever calls it; with a return type written, it
+/// is none.
 #[test]
-fn a_guard_typescript_infers_is_trusted_only_where_its_body_is() {
-    // (The text of the function that is told, and why.)
-    for (parameter, ty, value, used, why) in [
+fn a_guard_typescript_infers_that_its_body_does_not_show_is_rejected() {
+    let kept = "let kept = true;\nconsole.log(kept);\n";
+    let default = "x: string | undefined = \"a\"";
+    let assigned = "kept &&= typeof x === \"string\"";
+    // (Around the function: its parameters, its body.)
+    for (before, middle, after) in [
+        ("export function f", " {\n  return ", ";\n}\n"),
+        ("const f = function ", " {\n  return ", ";\n};\nf(\"a\");\n"),
+        ("const f = ", " => ", ";\nf(\"a\");\n"),
+        ("const f = ", " => {\n  return ", ";\n};\nf(\"a\");\n"),
         (
-            "string | undefined",
-            "string",
-            "byDefault(v)",
-            "byDefault",
-            BY_DEFAULT,
+            "const o = { m",
+            " {\n    return ",
+            ";\n  } };\no.m(\"a\");\n",
         ),
         (
-            "string | undefined",
-            "string",
-            "calls(v)",
-            "calls",
-            BY_DEFAULT,
+            "class A {\n  m",
+            " {\n    return ",
+            ";\n  }\n}\nnew A().m(\"a\");\n",
         ),
         (
-            "string | undefined",
-            "string",
-            "byAssigned(v)",
-            "byAssigned",
-            BY_ASSIGNED,
+            "class A {\n  static m",
+            " {\n    return ",
+            ";\n  }\n}\nA.m(\"a\");\n",
         ),
         (
-            "string | undefined",
-            "string",
-            "(kept ? isText : calls)(v)",
-            "calls",
-            BY_DEFAULT,
+            "export function outer() {\n  return (y: string): boolean => [y].every(",
+            " => ",
+            ");\n}\n",
         ),
-        (
-            "unknown",
-            "string[]",
-            "Array.isArray(v) && v.every((e: unknown = \"a\") => typeof e === \"string\")",
-            "(e: unknown = \"a\") => typeof e === \"string\"",
-            BY_DEFAULT,
-        ),
-        (
-            "unknown",
-            "string[]",
-            "Array.isArray(v) && v.every((e) => (kept ||= typeof e === \"string\"))",
-            "(e) => (kept ||= typeof e === \"string\")",
-            BY_ASSIGNED,
-        ),
+        ("console.log([\"a\", undefined].filter(", " => ", "));\n"),
     ] {
-        let found = rejected(
-            &format!(
-                "{HELPERS}export function f(v: {parameter}): v is {ty} {{\n  return {value};\n}}\n"
+        for (parameter, body, at, reason) in [
+            (
+                default,
+                "typeof x === \"string\"",
+                default,
+                "the body tests the default of `x`, not the argument, where that is `undefined`"
+                    .to_string(),
             ),
-            &[error(used, GUARD)],
-        );
-        assert_eq!(
-            found[0].message,
-            format!(
-                "the predicate `v is {ty}` cannot be checked: TypeScript narrows by the function `{used}`, but it {why}"
-            )
-        );
+            (
+                "x: string | undefined",
+                &format!("({assigned})"),
+                assigned,
+                format!(
+                    "TypeScript narrows by the right side of `{assigned}` alone, but its value may be the one its left side had"
+                ),
+            ),
+        ] {
+            let found = rejected(
+                &format!("{kept}{before}({parameter}){middle}{body}{after}"),
+                &[error(at, INFERRED)],
+            );
+            assert_eq!(
+                found[0].message,
+                format!(
+                    "TypeScript infers the guard `x is string` of this function, but the body does not show it: {reason}"
+                )
+            );
+            assert_eq!(
+                notes(&found[0]),
+                [
+                    "write the function's return type, `: boolean`, after its parameters, so that it is no guard"
+                ]
+            );
+            // The repair, and the body with neither.
+            compiles(&format!(
+                "{kept}{before}({parameter}): boolean{middle}{body}{after}"
+            ));
+            compiles(&format!(
+                "{kept}{before}(x: string | undefined){middle}typeof x === \"string\"{after}"
+            ));
+        }
     }
-    rejected(
-        &format!(
-            "{HELPERS}export function f(v: string | undefined): asserts v is string {{\n  if (!calls(v)) throw new Error(\"x\");\n}}\n"
-        ),
-        &[error("calls", ASSERTION)],
+}
+
+/// What the row leaves: a function of which TypeScript infers no guard, or
+/// one of another parameter than the one with a default; an error the pin
+/// reports in the function. And what a caller's narrowing by the error's
+/// function is: no error of its own.
+#[test]
+fn a_function_of_no_inferred_guard_or_of_one_its_body_shows_is_accepted() {
+    for source in [
+        // No guard: a `||=` and a `??=` narrow nothing.
+        "export function f(x: string | number, from: boolean) {\n  let ok = from;\n  return (ok ||= typeof x === \"string\");\n}\n",
+        "export function f(x: string | number, from: boolean | null) {\n  let ok = from;\n  return (ok ??= typeof x === \"string\");\n}\n",
+        "export function f(x: string | number, from: boolean) {\n  let ok = from;\n  const r = (ok ||= typeof x === \"string\");\n  return r;\n}\n",
+        // No guard: a default the body tests otherwise.
+        "export function f(x: number = 3) {\n  return x > 2;\n}\n",
+        "export function f(x: string = \"a\") {\n  return x.length > 2;\n}\n",
+        // Another parameter's default; an `&&=` the guard does not rest on.
+        "export function f(x: string | number, least = 2) {\n  console.log(least);\n  return typeof x === \"string\";\n}\n",
+        "export function f(x: string | number, from: boolean) {\n  let ok = from;\n  ok &&= typeof x === \"string\";\n  if ((ok &&= from)) console.log(ok);\n  return typeof x === \"string\";\n}\n",
+        // An `&&=` of a function within, which narrows for its own body.
+        "export function f(x: string | number, from: boolean) {\n  let ok = from;\n  const later = (): boolean => (ok &&= typeof x === \"string\");\n  console.log(later());\n  return typeof x === \"string\";\n}\n",
+    ] {
+        compiles(source);
+    }
+    let with_pin_error = "export function f(x: string | undefined = \"a\") {\n  const n: number = \"n\";\n  return typeof x === \"string\";\n}\n";
+    let (ours, pin) = both(with_pin_error);
+    assert_eq!(pin.len(), 1);
+    assert_eq!(
+        seen(with_pin_error, &ours),
+        [("TS2322".to_string(), "n".to_string(), None)]
     );
-    // One that another function of its type hides where it is called.
+    // One error for a function that any number of guards call.
+    rejected(
+        "function byDefault(x: string | undefined = \"a\") {\n  return typeof x === \"string\";\n}\nfunction calls(x: string | undefined) {\n  return byDefault(x);\n}\nexport function f(v: string | undefined): v is string {\n  return calls(v);\n}\nexport function g(v: string | undefined): asserts v is string {\n  if (!byDefault(v)) throw new Error(\"x\");\n}\n",
+        &[error("x: string | undefined = \"a\"", INFERRED)],
+    );
+    // One called where it is written, whose body is of the flow around it.
+    rejected(
+        "let kept = true;\nexport function f(v: string, p: \"a\" | \"b\"): asserts v is \"a\" {\n  (() => {\n    const r = (kept &&= p === \"a\");\n    if (!r) throw new Error(\"x\");\n  })();\n  if (v !== p) throw new Error(\"x\");\n}\n",
+        &[error("kept &&= p === \"a\"", ASSERTION)],
+    );
+}
+
+/// The returned condition alone tells what an inferred guard rests on: an
+/// `&&=` it tests, itself or through the `const`s of the body it reads; not
+/// one whose value goes elsewhere, whatever that is.
+#[test]
+fn an_inferred_guard_is_asked_of_its_returned_condition_alone() {
+    let program = |body: &str| {
+        format!(
+            "let kept = true;\nlet other: unknown = 1;\nconst texts: string[] = [];\nconst first: string | null = [\"a\", null][0] ?? null;\nconst ready = (kept &&= first !== null);\nexport function f(x: string | number) {{\n  {body}\n}}\nconsole.log(other, ready);\n"
+        )
+    };
+    let assigned = "kept &&= typeof x === \"string\"";
     for body in [
-        "return (kept ? byAssigned : isHeld)(v);",
-        "return (kept && byAssigned || isHeld)(v);",
-        "const h = kept ? byAssigned : isHeld;\n  return h(v);",
-        "let h = isHeld;\n  h = byAssigned;\n  return h(v);",
+        "return (@);",
+        "return !!(@);",
+        "return !(@) === false;",
+        "return true !== !(@);",
+        "return (console.log(1), (@));",
+        "return (@)!;",
+        "return (@) satisfies boolean;",
+        "const r = (@); return r;",
+        "const r = (@); const s = !r; return !s;",
+        "let last = false; return (last = (@));",
+        "return (@) || typeof x === \"string\";",
     ] {
         rejected(
-            &format!(
-                "{HELPERS}export function f(v: string | undefined): v is string {{\n  {body}\n}}\n"
-            ),
-            &[error("byAssigned", GUARD)],
+            &program(&body.replace('@', assigned)),
+            &[error(assigned, INFERRED)],
         );
+    }
+    for body in [
+        "const isText = (@); texts.push(String(isText)); return typeof x === \"string\";",
+        "const isText = (@); if (isText) texts.push(\"a\"); return typeof x === \"string\";",
+        "if (typeof x === \"string\" && (@)) texts.push(x); return typeof x === \"string\";",
+        "other = (@); return typeof x === \"string\";",
+        "console.log(ready); return typeof x === \"string\";",
+        "if (ready) texts.push(\"a\"); return typeof x === \"string\";",
+        "const r = (kept &&= texts.length > 1); return typeof x === \"string\" === !(r && false);",
+    ] {
+        compiles(&program(&body.replace('@', assigned)));
     }
 }
 
+/// Functions whose guard TypeScript infers: one by an `&&=` that a condition
+/// before its `return` tests, which is no error of its own, one that calls
+/// it, and sound ones.
+const HELPERS: &str = "let kept = true;\nfunction isOne(x: \"a\" | 1 | 2) {\n  return x === 1;\n}\nfunction isOneToo(x: \"a\" | 1 | 2) {\n  return isOne(x);\n}\nfunction byAssigned(x: \"a\" | 1 | 2) {\n  const r = (kept &&= x === \"a\");\n  if (r) throw new Error(\"x\");\n  return x !== 2;\n}\nfunction calls(x: \"a\" | 1 | 2) {\n  return byAssigned(x);\n}\n";
+
 #[test]
-fn a_guard_typescript_infers_is_asked_of_each_function_the_body_names() {
-    // One named by a member, an element, a call's result, a function
-    // expression, a method; or in a function of the body.
-    let own = "function (x: string | undefined) {\n    const r = (kept ||= typeof x === \"string\");\n    return r;\n  }";
-    let method = "t(x: string | undefined) {\n    const r = (kept ||= typeof x === \"string\");\n    return r;\n  }";
+fn a_guard_that_uses_an_inferred_one_whose_body_narrows_wrongly_is_rejected() {
+    let own = "function (x: \"a\" | 1 | 2) {\n    const r = (kept &&= x === \"a\");\n    if (r) throw new Error(\"x\");\n    return x !== 2;\n  }";
+    let method = own.replace("function (", "t(");
+    // One called, held by a union or by a variable that another function
+    // of its type hides it from, named by a member, an element, a call's
+    // result, a function expression, a method; or in a function of the body.
     for (body, at) in [
+        ("return byAssigned(v);", "byAssigned"),
+        ("return calls(v);", "calls"),
+        ("return (kept ? isOne : calls)(v);", "calls"),
+        (
+            "const h = kept ? byAssigned : isOne;\n  return h(v);",
+            "byAssigned",
+        ),
+        (
+            "let h = isOne;\n  h = byAssigned;\n  return h(v);",
+            "byAssigned",
+        ),
         (
             "const o = { m: byAssigned };\n  return o.m(v);",
             "byAssigned",
@@ -1270,33 +1563,44 @@ fn a_guard_typescript_infers_is_asked_of_each_function_the_body_names() {
         ("return made()(v);", "made()"),
         (&format!("const h = {own};\n  return h(v);"), own),
         (
-            &format!("const o = kept ? {{ t: isHeld }} : {{ {method} }};\n  return o.t(v);"),
-            method,
+            &format!("const o = kept ? {{ t: isOne }} : {{ {method} }};\n  return o.t(v);"),
+            &method,
         ),
         (
-            "const h = () => (kept ? byAssigned : isHeld);\n  return h()(v);",
+            "const h = () => (kept ? byAssigned : isOne);\n  return h()(v);",
             "byAssigned",
         ),
-        (
-            "let h = isHeld;\n  const set = (): void => {\n    h = byAssigned;\n  };\n  set();\n  return h(v);",
-            "byAssigned",
-        ),
+        ("return byOutside(v);", "byOutside"),
     ] {
-        rejected(
+        let found = rejected(
             &format!(
-                "{HELPERS}const held = {{ m: byAssigned }};\nconst list = [byAssigned] as const;\nfunction made() {{\n  return byAssigned;\n}}\nexport function f(v: string | undefined): v is string {{\n  {body}\n}}\n"
+                "{HELPERS}const held = {{ m: byAssigned }};\nconst list = [byAssigned] as const;\nfunction made() {{\n  return byAssigned;\n}}\nfunction pick(): \"a\" | 1 {{\n  return \"a\";\n}}\nconst other = pick();\nconst ready = (kept &&= other === \"a\");\nfunction byOutside(x: \"a\" | 1 | 2) {{\n  if (ready) throw new Error(\"x\");\n  return x === other;\n}}\nexport function f(v: \"a\" | 1 | 2): v is 1 {{\n  {body}\n}}\n"
             ),
             &[error(at, GUARD)],
         );
+        if at.starts_with("byA") {
+            assert_eq!(
+                found[0].message,
+                "the predicate `v is 1` cannot be checked: TypeScript narrows by the function `byAssigned`, but it tests the value of an `&&=`, which may be the one its left side had"
+            );
+        }
     }
-    // One called where it is written, whose body is of the flow around it.
     rejected(
-        "let kept = true;\nexport function f(v: string, p: \"a\" | \"b\"): asserts v is \"a\" {\n  (() => {\n    const r = (kept ||= p === \"a\");\n    if (!r) throw new Error(\"x\");\n  })();\n  if (v !== p) throw new Error(\"x\");\n}\n",
-        &[error("kept ||= p === \"a\"", ASSERTION)],
+        &format!(
+            "{HELPERS}export function f(v: \"a\" | 1 | 2): asserts v is 1 {{\n  if (!calls(v)) throw new Error(\"x\");\n}}\n"
+        ),
+        &[error("calls", ASSERTION)],
     );
-    // One whose body holds it; a function that narrows nothing.
+    let each = "(e) => {\n    const r = (kept &&= e === \"a\");\n    if (r) throw new Error(\"x\");\n    return e !== 2;\n  }";
+    rejected(
+        &format!(
+            "{HELPERS}export function f(v: (\"a\" | 1 | 2)[]): v is 1[] {{\n  return v.every({each});\n}}\n"
+        ),
+        &[error(each, GUARD)],
+    );
+    // One whose body holds it, and a function that narrows nothing.
     compiles(&format!(
-        "{HELPERS}export function f(v: unknown): v is string[] {{\n  return Array.isArray(v) && v.every(isTextToo);\n}}\nexport function g(v: unknown): v is string {{\n  const sizes = [1].map((n) => (kept ||= n > 1));\n  return isTextToo(v) && sizes.length > 0 || isText(v);\n}}\n"
+        "{HELPERS}export function f(v: (\"a\" | 1 | 2)[]): v is 1[] {{\n  return v.every(isOneToo);\n}}\nexport function g(v: \"a\" | 1 | 2): v is 1 {{\n  const sizes = [1].map((n) => (kept &&= n > 1));\n  return isOneToo(v) && sizes.length > 0 || isOne(v);\n}}\n"
     ));
 }
 
@@ -1306,28 +1610,22 @@ fn a_condition_that_a_const_outside_the_body_holds_is_followed() {
     // through another; one of a sound test, or whose member is read.
     let compared = |held: &str, read: &str| {
         format!(
-            "{HELPERS}function pick(): \"a\" | \"b\" {{\n  return \"b\";\n}}\nconst other = pick();\n{held}\nexport function f(v: string): asserts v is \"a\" {{\n  if (!{read} || other !== \"a\" || v !== other) throw new Error(\"x\");\n}}\n"
+            "let kept = true;\nconsole.log(kept);\nfunction pick(): \"a\" | \"b\" {{\n  return \"b\";\n}}\nconst other = pick();\n{held}\nexport function f(v: string): asserts v is \"a\" {{\n  if (!{read} || other !== \"a\" || v !== other) throw new Error(\"x\");\n}}\n"
         )
     };
-    for (held, why) in [
-        ("const r = (kept ||= other === \"a\");", BY_ASSIGNED),
-        (
-            "const first = (kept ||= other === \"a\");\nconst r = !!first;",
-            BY_ASSIGNED,
-        ),
-        ("const r = calls(other);", BY_DEFAULT),
+    for held in [
+        "const r = (kept &&= other === \"a\");",
+        "const first = (kept &&= other === \"a\");\nconst r = !!first;",
     ] {
         let found = rejected(&compared(held, "r"), &[error("r", ASSERTION)]);
         assert_eq!(
             found[0].message,
-            format!(
-                "the predicate `asserts v is \"a\"` cannot be checked: TypeScript narrows by what `r` holds, but it {why}"
-            )
+            "the predicate `asserts v is \"a\"` cannot be checked: TypeScript narrows by what `r` holds, but it tests the value of an `&&=`, which may be the one its left side had"
         );
     }
     let asserted = format!(
         "{}function sure(held: boolean): asserts held {{\n  if (!held) throw new Error(\"no\");\n}}\nexport function g(v: string): asserts v is \"a\" {{\n  sure(r);\n  if (v !== other) throw new Error(\"x\");\n}}\n",
-        compared("const r = (kept ||= other === \"a\");", "isText(v)")
+        compared("const r = (kept &&= other === \"a\");", "(v === \"a\")")
     );
     let (ours, pin) = both(&asserted);
     assert_eq!(pin.len(), 0);
@@ -1337,34 +1635,29 @@ fn a_condition_that_a_const_outside_the_body_holds_is_followed() {
         "{ours:#?}"
     );
     // What the pin reads no condition through: one of a written type, a
-    // `let`, one of the same name; and one read by an index, one called.
+    // `let`, one of the same name; and one read by an index, one called. And
+    // one of a `||=`, which narrows nothing.
     for (held, read) in [
-        ("const r: boolean = (kept ||= other === \"a\");", "r"),
-        ("let r = (kept ||= other === \"a\");", "r"),
+        ("const r: boolean = (kept &&= other === \"a\");", "r"),
+        ("let r = (kept &&= other === \"a\");", "r"),
         (
-            "const r = (kept ||= other === \"a\");",
+            "const r = (kept &&= other === \"a\");",
             "[true].every((r) => r)",
         ),
         (
-            "const r = [\"a\", undefined].map((x) => byDefault(x));",
+            "const r = [\"a\", undefined].map((x): boolean => (kept &&= x === \"a\"));",
             "r[0]",
         ),
-        ("const r = () => (kept ||= other === \"a\");", "r()"),
+        ("const r = () => (kept &&= other === \"a\");", "r()"),
+        ("const r = (kept ||= other === \"a\");", "r"),
+        ("const r = other === \"a\";", "r"),
+        (
+            "const text: string = \"a\";\nconst r = (kept ? text : \"b\");",
+            "r.includes(\"a\")",
+        ),
     ] {
         compiles(&compared(held, read));
     }
-    // One that holds one of two functions.
-    rejected(
-        &format!(
-            "{HELPERS}const h = kept ? byAssigned : isText;\nexport function f(v: string | undefined): v is string {{\n  return h(v);\n}}\n"
-        ),
-        &[error("h", GUARD)],
-    );
-    compiles(&compared("const r = isTextToo(other);", "r"));
-    compiles(&compared(
-        "const text: string = \"a\";\nconst r = (kept ? text : \"b\");",
-        "r.includes(\"a\")",
-    ));
 }
 
 #[test]

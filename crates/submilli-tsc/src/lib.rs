@@ -89,6 +89,8 @@ mod getter_reads;
 mod global_scope;
 mod hints;
 #[cfg(test)]
+mod left_way_hook_tests;
+#[cfg(test)]
 mod loop_condition_hook_tests;
 mod lowering;
 mod member_rules;

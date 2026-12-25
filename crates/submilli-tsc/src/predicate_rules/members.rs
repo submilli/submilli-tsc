@@ -870,13 +870,14 @@ impl Rules<'_, '_, '_> {
 
     /// Whether each way to `flow` past which `value` has the outcome
     /// `outcome` (where they are given) passes a test that no value of the
-    /// type `ty` passes so.
+    /// type `ty` passes so, or is one `is_empty` says no such value takes.
     pub(super) fn excluded(
         &mut self,
         members: &mut Members,
         flow: FlowNodeId,
         value: Option<Node>,
         ty: TypeId,
+        is_empty: &mut dyn FnMut(&mut Self, FlowNodeId) -> bool,
     ) -> bool {
         let ways = match value {
             Some(value) => self.ways(members, flow, value, false, 0),
@@ -895,7 +896,7 @@ impl Rules<'_, '_, '_> {
                 self.every_way(members, flow, &mut |rules, members, at, tested, outcome| {
                     rules.refutes(members, at, (tested, outcome), ty)
                 })
-            })
+            }) || is_empty(self, flow)
         })
     }
 
@@ -1103,7 +1104,14 @@ impl Rules<'_, '_, '_> {
                 }
                 continue;
             }
-            let tested = if flags.intersects(FlowFlags::CONDITION) {
+            // (The way of a left operand that is falsy: its node is no test
+            // that came out so.)
+            let tested = if flags.intersects(FlowFlags::SUBMILLI_LEFT_WAY) {
+                if !self.checker.has_left_way(data) {
+                    continue;
+                }
+                None
+            } else if flags.intersects(FlowFlags::CONDITION) {
                 Some((data.node, Some(flags.intersects(FlowFlags::TRUE_CONDITION))))
             } else if flags.intersects(FlowFlags::SWITCH_CLAUSE) {
                 let switch = data.as_flow_switch_clause_data(ast).switch_statement;

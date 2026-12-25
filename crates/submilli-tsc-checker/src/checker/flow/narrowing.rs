@@ -511,7 +511,15 @@ impl<'a> Checker<'a> {
             | SyntaxKind::BarBarEqualsToken
             | SyntaxKind::AmpersandAmpersandEqualsToken
             | SyntaxKind::QuestionQuestionEqualsToken => {
-                let narrowed = self.narrow_type(f, t, expr.right(self.ast), assume_true);
+                // SUBMILLI INTERVENTION (O-205): the right side tells nothing
+                // where the value may be the left's (`left_side_tells`, row
+                // `coalesce-assignment-narrowing`); Go:
+                // checker/flow.go:narrowTypeByBinaryExpression
+                let narrowed = if self.left_side_tells(f, t, expr, operator, assume_true) {
+                    t
+                } else {
+                    self.narrow_type(f, t, expr.right(self.ast), assume_true)
+                };
                 return self.narrow_type_by_truthiness(
                     f,
                     narrowed,

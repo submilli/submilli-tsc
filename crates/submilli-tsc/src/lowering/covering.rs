@@ -2508,6 +2508,10 @@ impl GuardWalk<'_> {
                 // predicate's narrows only in a condition.)
                 positive = self.call_classes(checker, rep, data.node, true);
                 next.push(data.antecedent);
+            } else if flags.intersects(FlowFlags::SUBMILLI_LEFT_WAY) {
+                // (The way of a left operand that is falsy: no call of a
+                // predicate it holds is shown to have been true.)
+                next.push(data.antecedent);
             } else if flags.intersects(FlowFlags::CONDITION) {
                 let assume = flags.intersects(FlowFlags::TRUE_CONDITION);
                 positive = self.condition_classes(

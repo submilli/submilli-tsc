@@ -1654,11 +1654,10 @@ impl<'a> Lowerer<'_, 'a> {
                     next.push(data.antecedent);
                 }
             } else if flags.intersects(FlowFlags::CONDITION) {
-                let assume = flags.intersects(FlowFlags::TRUE_CONDITION);
                 let undefined = self.checker.undefined_type;
                 let narrowed = self
                     .checker
-                    .narrow_type(&mut flow, undefined, data.node, assume);
+                    .narrow_type_at_condition(&mut flow, undefined, at_flow, data);
                 if !self.is_never_type(narrowed) {
                     next.push(data.antecedent);
                 }

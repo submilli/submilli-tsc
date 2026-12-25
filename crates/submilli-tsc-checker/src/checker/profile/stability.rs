@@ -194,6 +194,11 @@ pub enum RefusedNarrowing {
     /// The condition `at`, a `??`, narrows nothing (row
     /// `coalesce-condition-narrowing`, O-128).
     CoalescingCondition { at: Node },
+    /// The value of the condition `at` may be its left operand's: of a
+    /// `||=` or a `??=` (row `coalesce-assignment-narrowing`, O-205), or of
+    /// an `a && b` whose member an optional chain reads (row
+    /// `optional-chain-condition-narrowing`, O-206).
+    LeftOperandValue { at: Node },
     /// A later turn of the loop `at` gives the variable a type that
     /// TypeScript's analysis leaves out (row `loop-incomplete-narrowing`,
     /// O-130).
@@ -213,7 +218,7 @@ pub enum RefusedNarrowing {
 
 impl RefusedNarrowing {
     /// Whether a test of the read right before its use narrows it no more
-    /// than the refused one: not where a `case`'s test, a `??` or a later
+    /// than the refused one: not where a `case`'s test, a condition or a later
     /// turn of a loop undid that one alone, nor where an assignment undid a
     /// parameter's default.
     pub fn refuses_every_test(self) -> bool {
@@ -221,6 +226,7 @@ impl RefusedNarrowing {
             self,
             Self::CaseTestWrite { .. }
                 | Self::CoalescingCondition { .. }
+                | Self::LeftOperandValue { .. }
                 | Self::LaterTurn { .. }
                 | Self::DefaultUndone { .. }
         )
