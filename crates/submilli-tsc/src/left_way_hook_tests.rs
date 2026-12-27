@@ -15,14 +15,14 @@ use crate::profile_hook_tests::{pin, submilli};
 
 /// `(ok <operator> <test>)` in a function of an `x: string | number` and an
 /// `ok` of the type `of`, whose body is `body` with `@` the assignment.
-fn assigned(of: &str, assignment: &str, body: &str) -> String {
+pub(crate) fn assigned(of: &str, assignment: &str, body: &str) -> String {
     format!(
         "function noted(): void {{ }}\nfunction sure(held: unknown): asserts held {{ }}\nfunction f(x: string | number, ok: {of}): void {{ noted(); {} }}",
         body.replace('@', assignment)
     )
 }
 
-const TEST: &str = "typeof x === \"string\"";
+pub(crate) const TEST: &str = "typeof x === \"string\"";
 
 // ---------------------------------------------------------------------
 // `??=` in a condition (O-205)
@@ -235,8 +235,8 @@ fn a_branch_of_an_assignment_and_what_its_left_side_tells_stay() {
             "string",
         );
     }
-    // An `&&=` is as TypeScript has it (row `and-assignment-narrowing`,
-    // `Proposed`): its true branch has both sides' tests.
+    // The true branch of an `&&=` has both sides' tests, wherever its value
+    // is read (row `and-assignment-narrowing`).
     kept(
         &assigned(
             "boolean",
@@ -251,7 +251,7 @@ fn a_branch_of_an_assignment_and_what_its_left_side_tells_stay() {
 // A chain of an `a && b` in a condition (O-206)
 
 /// A function of a `q` that may be `""`, whose body is `body`.
-fn chained(body: &str) -> String {
+pub(crate) fn chained(body: &str) -> String {
     format!(
         "function noted(s: string): void {{ }}\nfunction f(q: \"x\" | \"\" | undefined, r: \"y\" | \"\" | undefined, z: string | undefined, c: boolean): void {{ {body} }}"
     )
@@ -502,7 +502,7 @@ fn a_super_call_in_the_right_side_has_not_run_where_the_left_one_is_the_value() 
 }
 
 /// Asserts that `source` has the pin's errors alone in `submilli` mode.
-fn kept_errors(source: &str) {
+pub(crate) fn kept_errors(source: &str) {
     assert_eq!(
         submilli(source).diagnostics,
         pin(source).diagnostics,
@@ -601,23 +601,17 @@ fn a_left_side_not_told_yet_does_not_ask_a_whole_union_at_each_walk() {
 
 #[test]
 fn a_long_chain_of_operands_is_walked_in_bounded_time_and_keeps_every_way() {
-    // Past the operands told apart, `q` is as it was where the chain is
-    // falsy.
     for operands in [3, 15, 16, 17, 400] {
         let source = chained(&format!(
             "if ((q{} && z)?.length) {{ const probe = q; }}",
             " && r".repeat(operands)
         ));
         let (checked, elapsed) = timed(source);
-        let expected = if operands + 1 > 17 {
-            "\"\" | \"x\" | undefined"
-        } else {
-            "\"\" | \"x\""
-        };
+        let expected = "\"\" | \"x\"";
         assert_eq!(checked.probes, vec![expected.to_string()], "{operands}");
         assert!(elapsed < Duration::from_secs(20), "{elapsed:?}: {operands}");
     }
-    // Nested to the right.
+    // Nested to the right: past a falsy `r`, `q` is not tested.
     let depth = 200;
     let source = chained(&format!(
         "if ({}(q && z){}?.length) {{ const probe = q; }}",

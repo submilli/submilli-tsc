@@ -146,9 +146,9 @@ D-1012: STC0082 to STC0084 for rows `user-predicates`, `guard-false-branch` and
 `assertion-predicates`, O-43, O-138, O-139: the flow type at each `return` as
 `getTypePredicateFromBody` asks it, and the tests of the value's members,
 `predicate_rules/members`, where nothing the body calls may write them,
-`predicate_rules/writers`, and nothing wrong is narrowed by,
-`predicate_rules/trust`, with STC0088 for a guard TypeScript infers that its
-body does not show, row `inferred-guard-default`, O-207, PRF-033) and the writes through a cast (`cast_rules`, PRF-006:
+`predicate_rules/writers`, with STC0088 for a guard TypeScript infers of a
+parameter with a default, which its body does not show, row
+`inferred-guard-default`, O-207, PRF-033) and the writes through a cast (`cast_rules`, PRF-006:
 STC0087 for row `cast-write-target`, O-150), projects
 the pin's
 diagnostics onto the contract's `Diagnostic` with the caller's file ids

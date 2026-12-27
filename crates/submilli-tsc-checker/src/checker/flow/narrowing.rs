@@ -519,11 +519,14 @@ impl<'a> Checker<'a> {
             | SyntaxKind::BarBarEqualsToken
             | SyntaxKind::AmpersandAmpersandEqualsToken
             | SyntaxKind::QuestionQuestionEqualsToken => {
-                // SUBMILLI INTERVENTION (O-205): the right side tells nothing
-                // where the value may be the left's (`left_side_tells`, row
-                // `coalesce-assignment-narrowing`); Go:
+                // SUBMILLI INTERVENTION (O-211): the right side tells nothing
+                // of what the assignment writes, nor of anything where the
+                // value may be the left's (`right_side_is_silent`, rows
+                // `assigned-condition-old-value`, and O-205's and O-210's
+                // `coalesce-` and `and-assignment-narrowing`); Go:
                 // checker/flow.go:narrowTypeByBinaryExpression
-                let narrowed = if self.left_side_tells(f, t, expr, operator, assume_true) {
+                let outcome = Outcome::of_branch(assume_true);
+                let narrowed = if self.right_side_is_silent(f, t, (expr, operator), outcome) {
                     t
                 } else {
                     self.narrow_type(f, t, expr.right(self.ast), assume_true)
@@ -1682,7 +1685,11 @@ impl<'a> Checker<'a> {
         for i in 0..clause_start as usize {
             let clause = clauses[i];
             if clause.kind(self.ast) == SyntaxKind::CaseClause {
-                t = self.narrow_type(f, t, clause.expression(self.ast), false /*assumeTrue*/);
+                // SUBMILLI INTERVENTION (O-212): a test that did not find
+                // `true` tells nothing by a value that may be truthy
+                // (`narrow_type_past_case`, row `switch-true-truthy-case`);
+                // Go: checker/flow.go:narrowTypeBySwitchOnTrue
+                t = self.narrow_type_past_case(f, t, clause.expression(self.ast));
             }
         }
         // If our current set has a default, then none the other cases were hit either.
@@ -1692,12 +1699,9 @@ impl<'a> Checker<'a> {
             for i in clause_end as usize..clauses.len() {
                 let clause = clauses[i];
                 if clause.kind(self.ast) == SyntaxKind::CaseClause {
-                    t = self.narrow_type(
-                        f,
-                        t,
-                        clause.expression(self.ast),
-                        false, /*assumeTrue*/
-                    );
+                    // SUBMILLI INTERVENTION (O-212): as above; Go:
+                    // checker/flow.go:narrowTypeBySwitchOnTrue
+                    t = self.narrow_type_past_case(f, t, clause.expression(self.ast));
                 }
             }
             return t;

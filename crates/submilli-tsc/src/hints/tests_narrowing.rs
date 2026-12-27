@@ -693,6 +693,126 @@ fn a_read_a_conditions_right_side_narrows_in_typescript_names_the_left_operand()
 }
 
 #[test]
+fn a_read_an_and_assignments_value_or_an_operand_of_a_coalescing_narrows_names_it() {
+    // Row `and-assignment-narrowing` (O-210).
+    let row = "and-assignment-narrowing";
+    let note = |value: &str, left: &str, row: &str, name: &str| {
+        vec![(
+            format!(
+                "`{name}` holds no narrowing by `{value}`: its value may be that of `{left}`, and then the right side has not run (row `{row}`); test `{name}` in a condition of its own"
+            ),
+            value.to_string(),
+            format!("this may have the value of `{left}`"),
+        )]
+    };
+    let value = "done &&= typeof p === \"string\"";
+    assert_eq!(
+        row_notes(
+            &format!(
+                "export function f(p: string | number, ok: boolean): void {{\n  let done = ok;\n  const r = ({value});\n  if (!r) {{\n    const n: number = p;\n  }}\n}}\n"
+            ),
+            "TS2322",
+            row
+        ),
+        note(value, "done", row, "p")
+    );
+    let coalesced = "(q && z) ?? (fail(), \"d\")";
+    assert_eq!(
+        row_notes(
+            &format!(
+                "function fail(): never {{\n  throw new Error(\"a\");\n}}\nexport function f(q: \"x\" | \"\", z: string | null): string {{\n  const t = {coalesced};\n  const s: \"x\" = q;\n  return t + s;\n}}\n"
+            ),
+            "TS2322",
+            row
+        ),
+        note(coalesced, "q", row, "q")
+    );
+    // A member read of one, and of a chain that is no condition: the row of
+    // the chain's.
+    let chain = "optional-chain-condition-narrowing";
+    assert_eq!(
+        row_notes(
+            "export function f(k0: \"\" | \"x\"): void {\n  let k: \"\" | \"x\" = k0;\n  if ((k &&= \"x\")?.includes(\"\")) {\n    const s: \"x\" = k;\n  }\n}\n",
+            "TS2322",
+            chain
+        ),
+        note("k &&= \"x\"", "k", chain, "k")
+    );
+    assert_eq!(
+        row_notes(
+            "export function f(q: \"x\" | \"\", r: string, z: string): string | undefined {\n  return (q && (r && z))?.concat(only(q));\n}\nfunction only(q: \"x\"): string {\n  return q;\n}\n",
+            "TS2345",
+            chain
+        ),
+        note("q && (r && z)", "q", chain, "q")
+    );
+}
+
+#[test]
+fn a_read_a_condition_assigns_past_its_own_test_names_the_assignment() {
+    // Row `assigned-condition-old-value` (O-211).
+    let row = "assigned-condition-old-value";
+    let program = |body: &str| {
+        format!(
+            "export function f(open: string | null): void {{\n  let b: string | boolean | null = open;\n  {body}\n}}\n"
+        )
+    };
+    assert_eq!(
+        row_notes(
+            &program("if (b = b === null) {\n    const s: string = b;\n  }"),
+            "TS2322",
+            row
+        ),
+        vec![(
+            "`b` holds no narrowing by the right side of the assignment to `b`: that tests the value `b` had before (row `assigned-condition-old-value`); assign `b` in a statement of its own, and test `b` after that".to_string(),
+            "b = b === null".to_string(),
+            "this assigns `b` past the test of `b`".to_string(),
+        )]
+    );
+    // A member of what is assigned.
+    let member = "export function f(m: { v: string | null }, n0: { v: string | null }): void {\n  let n: { v: string | null } | null = n0;\n  if (n = n.v !== null && m) {\n    const s: string = n.v;\n  }\n}\n";
+    assert_eq!(
+        row_notes(member, "TS2322", row),
+        vec![(
+            "`n.v` holds no narrowing by the right side of the assignment to `n`: that tests the value `n.v` had before (row `assigned-condition-old-value`); assign `n` in a statement of its own, and test `n.v` after that".to_string(),
+            "n = n.v !== null && m".to_string(),
+            "this assigns `n` past the test of `n.v`".to_string(),
+        )]
+    );
+    // An assignment that tests nothing of it is not named.
+    let untested = "export function f(e0: \"x\" | \"\", w: \"x\" | \"\", y: string | undefined): void {\n  let e: \"x\" | \"\" = e0;\n  if (((e = w) && y)?.concat(\"a\")) {\n    const r: \"x\" = e;\n  }\n}\n";
+    assert_eq!(row_notes(untested, "TS2322", row), []);
+    // The repair checks as TypeScript reads it.
+    assert_eq!(
+        structured(&program(
+            "b = b === null;\n  if (b) {\n    const s: true = b;\n  }"
+        )),
+        []
+    );
+}
+
+#[test]
+fn a_read_past_a_case_that_may_be_truthy_names_its_test() {
+    // Row `switch-true-truthy-case` (O-212).
+    let row = "switch-true-truthy-case";
+    let program = |test: &str| {
+        format!(
+            "export function f(b: boolean, q: \"x\" | undefined): string {{\n  switch (true) {{\n    case {test}:\n      return \"t\";\n    default: {{\n      const v: undefined = q;\n      return typeof v;\n    }}\n  }}\n}}\n"
+        )
+    };
+    assert_eq!(
+        row_notes(&program("b || q"), "TS2322", row),
+        vec![(
+            "`q` holds no narrowing past a `case` of a `switch (true)` whose test may be a truthy value other than `true`: its clause runs for `true` alone (row `switch-true-truthy-case`); make the test a `boolean` (`case !!(…):`), or test `q` itself".to_string(),
+            "b || q".to_string(),
+            "this may be truthy and not `true`".to_string(),
+        )]
+    );
+    // The repair.
+    assert_eq!(structured(&program("!!(b || q)")), []);
+}
+
+#[test]
 fn a_read_a_coalescing_condition_narrows_in_typescript_names_the_condition() {
     let text = "`p` holds no narrowing by a condition of `??`: its false branch runs for a left operand of `0`, `\"\"` or `false` too, not only for one that is `null` or `undefined` (row `coalesce-condition-narrowing`); test `p` itself";
     let expected = |condition: &str| {

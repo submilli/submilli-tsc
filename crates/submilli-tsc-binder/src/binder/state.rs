@@ -90,11 +90,11 @@ pub struct Binder<'a> {
     /// (`note_call`): `submilli` mode's, off in `pin` mode; Go:
     /// binder/binder.go:Binder
     pub(crate) call_sites: bool,
-    /// SUBMILLI INTERVENTION (O-206): the logical expression whose value an
-    /// optional chain in a condition reads a member of, and the label where
-    /// that value is there (`note_present_operand`); none in `pin` mode; Go:
-    /// binder/binder.go:Binder
-    pub(crate) present_operand: Option<(Node, FlowNodeId)>,
+    /// SUBMILLI INTERVENTION (O-206): the logical expression bound next
+    /// whose value, where it is there, an optional chain reads a member of
+    /// or a `??` gives (O-210), and where (`note_present_operand`,
+    /// `enter_operand`); none in `pin` mode; Go: binder/binder.go:Binder
+    pub(crate) present_value: Option<(Node, PresentTarget)>,
     /// SUBMILLI INTERVENTION (O-132): how many call nodes the bind made,
     /// so a flow the binder takes back keeps its calls
     /// (`note_calls_of`); Go: binder/binder.go:Binder
@@ -727,7 +727,7 @@ impl<'a> Binder<'a> {
             no_flow_node: FlowNode::default(),
             call_sites: false,
             // SUBMILLI INTERVENTION (O-206): none; Go: binder/binder.go:Binder
-            present_operand: None,
+            present_value: None,
             noted_calls: 0,
             call_steps: FxHashMap::default(),
             label_bases: FxHashMap::default(),

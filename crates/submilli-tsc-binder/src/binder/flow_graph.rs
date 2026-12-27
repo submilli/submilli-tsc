@@ -690,7 +690,7 @@ impl<'a> Binder<'a> {
                     // test goes on its switch's holder (row
                     // `case-test-assignment`); Go:
                     // binder/binder.go:bindAssignmentTargetFlow
-                    self.note_case_test_write(self.current_flow, node);
+                    self.note_case_test_write(self.current_flow);
                 } else if let Some(name) = self.asserted_name(node) {
                     // SUBMILLI INTERVENTION (O-203): a write of a name
                     // through an assertion is an assignment's node of the
@@ -699,7 +699,7 @@ impl<'a> Binder<'a> {
                     // binder/binder.go:bindAssignmentTargetFlow
                     self.current_flow =
                         self.create_flow_mutation(FlowFlags::ASSIGNMENT, self.current_flow, name);
-                    self.note_case_test_write(self.current_flow, name);
+                    self.note_case_test_write(self.current_flow);
                 }
             }
         }
@@ -1244,7 +1244,7 @@ impl<'a> Binder<'a> {
     // test narrows nothing past it, and a read keeps the narrowing of
     // before the switch though the test assigned the variable (row
     // `case-test-assignment`). The holder's antecedents are the writes of
-    // identifiers its tests make (`note_case_test_write`, in the
+    // its tests make (`note_case_test_write`, in the
     // functions they hold too) and the holders, so filled, of the
     // `switch`es in its tests (its antecedent the holder of the switch
     // whose test holds it); a reset node of it (`past_case_writes`) is
@@ -1289,28 +1289,16 @@ impl<'a> Binder<'a> {
         saved
     }
 
-    // SUBMILLI INTERVENTION (O-187): the assignment `write` of `target`,
-    // made in a test of the `switch` whose holder is
-    // `CaseWrites::test_holder`, goes on that holder where its target is an
-    // identifier (in parentheses or under `!` too); a holder that had none
+    // SUBMILLI INTERVENTION (O-187): the assignment `write`, made in a test
+    // of the `switch` whose holder is `CaseWrites::test_holder`, goes on that
+    // holder, of a variable or of a property path; a holder that had none
     // goes on its own holder's list the same way, so a holder lists its
     // `switch`es' holders that hold a write. Nothing outside a test and in
     // `pin` mode (no holder); Go: binder/binder.go:bindAssignmentTargetFlow
-    fn note_case_test_write(&mut self, write: FlowNodeId, target: Node) {
+    fn note_case_test_write(&mut self, write: FlowNodeId) {
         let Some(mut holder) = self.case_writes.test_holder else {
             return;
         };
-        let ast = self.ast;
-        let mut name = target;
-        while matches!(
-            name.kind(ast),
-            SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
-        ) {
-            name = name.expression(ast);
-        }
-        if name.kind(ast) != SyntaxKind::Identifier {
-            return;
-        }
         let mut entry = write;
         while holder.is_some() {
             let flow = self.flow_mut(holder);
@@ -1743,84 +1731,146 @@ impl<'a> Binder<'a> {
     // SUBMILLI INTERVENTION (O-206): notes that the value of the logical
     // expression before the `?.` of `chain` is the one the chain reads its
     // member of, at `target`, where it is there: in `submilli` mode
-    // (`call_sites`), and where the whole chain is a condition (row
-    // `optional-chain-condition-narrowing`); Go:
+    // (`call_sites`; row `optional-chain-condition-narrowing`, and of a
+    // chain that is no condition row `and-assignment-narrowing`, O-210); Go:
     // binder/binder.go:bindOptionalChain
     fn note_present_operand(&mut self, chain: Node, target: FlowNodeId) {
-        let ast = self.ast;
-        let operand = skip_parentheses(ast, chain.expression(ast));
-        if !self.call_sites || !is_logical_or_coalescing_binary_expression(ast, operand) {
+        if !self.call_sites {
             return;
         }
-        // (The outermost of the chains it is in: `(a && b)?.c.d?.e`.)
-        let mut outermost = chain;
-        loop {
-            let parent = outermost.parent(ast);
-            if !is_parenthesized_expression(ast, parent)
-                && !(is_optional_chain(ast, parent) && parent.expression(ast) == outermost)
-            {
-                break;
-            }
-            outermost = parent;
-        }
-        if is_truth_tested(ast, outermost) {
-            self.present_operand = Some((operand, target));
+        // (The chain's own condition nodes give the whole value's flow to
+        // `target`, and with it the last operand's.)
+        let present = PresentTarget {
+            target,
+            has_last: true,
+        };
+        let operand = skip_parentheses(self.ast, chain.expression(self.ast));
+        if self.passes_present(operand, present) {
+            self.present_value = Some((operand, present));
         }
     }
 
-    /// The target noted for the logical expression `node`
-    /// (`note_present_operand`), if one is.
-    fn present_target(&self, node: Node) -> Option<FlowNodeId> {
-        self.present_operand
-            .and_then(|(operand, target)| (operand == node).then_some(target))
-    }
-
-    /// Where the left operand of a logical expression goes where it is
-    /// falsy: to `false_target`, or, for the `&&` whose value a chain reads
-    /// a member of at `present`, to a label of its own, whose flow
-    /// `bind_present_left_way` gives both.
-    fn left_false_target(
-        &mut self,
-        operator: SyntaxKind,
-        present: Option<FlowNodeId>,
-        false_target: FlowNodeId,
-    ) -> FlowNodeId {
-        if present.is_some() && operator == SyntaxKind::AmpersandAmpersandToken {
-            self.create_branch_label()
-        } else {
-            false_target
+    /// Whether the value of `operand`, no parenthesis, is that of one of its
+    /// own operands, each of which is bound with targets of its own: those
+    /// that may be falsy have their ways within it. A `??` in a condition is
+    /// bound as a value (`coalescing_condition`), and so is the right side
+    /// of an assignment, whose other operand alone is falsy before the
+    /// assignment.
+    fn passes_present(&self, operand: Node, present: PresentTarget) -> bool {
+        let ast = self.ast;
+        if operand.kind(ast) != SyntaxKind::BinaryExpression {
+            return false;
+        }
+        match operand.operator_token(ast).kind(ast) {
+            SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken => true,
+            SyntaxKind::QuestionQuestionToken => !is_truth_tested(ast, operand),
+            SyntaxKind::AmpersandAmpersandEqualsToken => present.has_last,
+            _ => false,
         }
     }
 
-    // SUBMILLI INTERVENTION (O-206): the way that the pin's flow lacks into
-    // the member read of `(a && b)?.c` in a condition: a falsy `a` is the
-    // value of the `&&`, which is there where it is `0`, `""` or `false`,
-    // though the pin gives its flow to the false branch alone (row
-    // `optional-chain-condition-narrowing`). `node` is the `&&`, whose left
-    // operand is bound with `left_false` for its false flow; the right
-    // operand's value is the expression's too, so what is noted passes to
-    // it; Go: binder/binder.go:bindLogicalLikeExpression
-    fn bind_present_left_way(
+    // SUBMILLI INTERVENTION (O-210): where the falsy flow of the left operand
+    // of the logical expression `node` goes, `falsy` in the pin, bound next
+    // with `truthy` for its other flow; and where the value of `node` is
+    // read, if that is noted; Go: binder/binder.go:bindLogicalLikeExpression
+    fn enter_left_operand(
         &mut self,
         node: Node,
         expr: &BinaryView,
-        present: Option<FlowNodeId>,
-        (left_false, false_target): (FlowNodeId, FlowNodeId),
-    ) {
-        let Some(target) = present else {
-            return;
+        (truthy, falsy): (FlowNodeId, FlowNodeId),
+    ) -> OperandWay {
+        let present = self
+            .present_value
+            .and_then(|(value, present)| (value == node).then_some(present));
+        // (The value of a falsy left operand is that of a `&&`, whatever
+        // reads it; that of a `??`'s, where it is there, too.)
+        let of_left = match expr.operator {
+            SyntaxKind::AmpersandAmpersandToken | SyntaxKind::AmpersandAmpersandEqualsToken => {
+                present.map(|present| present.target)
+            }
+            SyntaxKind::QuestionQuestionToken if self.call_sites => {
+                let left = skip_parentheses(self.ast, expr.left);
+                (is_logical_or_coalescing_binary_expression(self.ast, left)
+                    || is_logical_or_coalescing_assignment_expression(self.ast, left))
+                .then_some(truthy)
+            }
+            _ => None,
         };
-        if left_false != false_target {
-            let falsy = self.finish_flow_label(left_false);
-            self.add_antecedent(false_target, falsy);
-            self.add_left_way(FlowFlags::TRUE_CONDITION, node, falsy, target);
+        let of_left = of_left.map(|target| PresentTarget {
+            target,
+            has_last: false,
+        });
+        OperandWay {
+            present,
+            ..self.enter_operand(expr.left, of_left, falsy)
         }
-        self.present_operand = Some((skip_parentheses(self.ast, expr.right), target));
     }
 
-    /// Adds to `target` a way of the left operand of `node`, a condition
-    /// node of its own kind (`FlowFlags::SUBMILLI_LEFT_WAY`) past `flow`,
-    /// which the checker types (`Checker::type_at_left_way`).
+    /// [`Self::enter_left_operand`] of the right operand, whose value is that
+    /// of `node` too.
+    fn enter_right_operand(
+        &mut self,
+        expr: &BinaryView,
+        present: Option<PresentTarget>,
+        falsy: FlowNodeId,
+    ) -> OperandWay {
+        let is_assignment = is_logical_or_coalescing_assignment_operator(expr.operator);
+        self.enter_operand(expr.right, present.filter(|_| !is_assignment), falsy)
+    }
+
+    /// Where the falsy flow of `operand`, `falsy` in the pin, goes: to a label
+    /// of its own where its value is read at `present` too, which
+    /// `leave_operand_way` gives both; to `falsy` where its own operands
+    /// have their ways, noted for it. (The `!` of a logical expression binds
+    /// that one's operands with the targets of its own, so the chain's
+    /// condition nodes do not give its value's flow: it has its way here.)
+    fn enter_operand(
+        &mut self,
+        operand: Node,
+        present: Option<PresentTarget>,
+        falsy: FlowNodeId,
+    ) -> OperandWay {
+        let mut way = OperandWay {
+            present: None,
+            falsy,
+            own: None,
+        };
+        let Some(present) = present else {
+            return way;
+        };
+        let operand = skip_parentheses(self.ast, operand);
+        if self.passes_present(operand, present) {
+            self.present_value = Some((operand, present));
+        } else if !present.has_last || is_negated_logical(self.ast, operand) {
+            way.falsy = self.create_branch_label();
+            way.own = Some((operand, present.target));
+        }
+        way
+    }
+
+    // SUBMILLI INTERVENTION (O-206): the way that the pin's flow lacks into
+    // the member read of `(a && b)?.c`: a falsy `a` is the value of the
+    // `&&`, which is there where it is `0`, `""` or `false`, though the pin
+    // gives its flow to the false branch alone (row
+    // `optional-chain-condition-narrowing`); and past a `??` whose left
+    // operand is a logical expression, whose value may be such a one of any
+    // operand of it, though the pin gives that flow to the right side alone
+    // (row `and-assignment-narrowing`, O-210). `way` is of an operand bound
+    // with `way.falsy` for its falsy flow, which goes to `falsy` as in the
+    // pin; Go: binder/binder.go:bindLogicalLikeExpression
+    fn leave_operand_way(&mut self, way: OperandWay, falsy: FlowNodeId) {
+        let Some((operand, target)) = way.own else {
+            return;
+        };
+        let flow = self.finish_flow_label(way.falsy);
+        self.add_antecedent(falsy, flow);
+        self.add_left_way(FlowFlags::TRUE_CONDITION, operand, flow, target);
+    }
+
+    /// Adds to `target` a way of an operand that the pin's flow lacks, a
+    /// condition node of its own kind (`FlowFlags::SUBMILLI_LEFT_WAY`) of
+    /// `node` past `flow`, which the checker types
+    /// (`Checker::type_at_left_way`).
     fn add_left_way(
         &mut self,
         branch: FlowFlags,
@@ -1883,25 +1933,23 @@ impl<'a> Binder<'a> {
         false_target: FlowNodeId,
     ) {
         let pre_right_label = self.create_branch_label();
-        // SUBMILLI INTERVENTION (O-206): a falsy left operand has a label of
-        // its own where the value's member is read (`left_false_target`);
+        let (truthy, falsy) =
+            left_operand_targets(expr.operator, pre_right_label, (true_target, false_target));
+        // SUBMILLI INTERVENTION (O-206): a falsy operand has a label of its
+        // own where its value is read elsewhere too (`enter_left_operand`);
         // Go: binder/binder.go:bindLogicalLikeExpression
-        let present = self.present_target(node);
-        let left_false = self.left_false_target(expr.operator, present, false_target);
-        if expr.operator == SyntaxKind::AmpersandAmpersandToken
-            || expr.operator == SyntaxKind::AmpersandAmpersandEqualsToken
-        {
-            self.bind_condition(expr.left, pre_right_label, left_false);
-        } else {
-            self.bind_condition(expr.left, true_target, pre_right_label);
-        }
+        let left = self.enter_left_operand(node, expr, (truthy, falsy));
+        self.bind_condition(expr.left, truthy, left.falsy);
         // SUBMILLI INTERVENTION (O-205): the ways of the left operand that
-        // the pin lacks (`bind_falsy_left_way`, `bind_present_left_way`);
-        // Go: binder/binder.go:bindLogicalLikeExpression
+        // the pin lacks (`bind_falsy_left_way`, `leave_operand_way`); Go:
+        // binder/binder.go:bindLogicalLikeExpression
         self.bind_falsy_left_way(node, expr, false_target);
-        self.bind_present_left_way(node, expr, present, (left_false, false_target));
+        self.leave_operand_way(left, falsy);
         self.current_flow = self.finish_flow_label(pre_right_label);
         self.bind(expr.operator_token);
+        // SUBMILLI INTERVENTION (O-210): as the left operand's; Go:
+        // binder/binder.go:bindLogicalLikeExpression
+        let right = self.enter_right_operand(expr, left.present, false_target);
         if is_logical_or_coalescing_assignment_operator(expr.operator) {
             self.do_with_conditional_branches(
                 &mut Binder::bind,
@@ -1910,8 +1958,11 @@ impl<'a> Binder<'a> {
                 false_target,
             );
         } else {
-            self.bind_condition(expr.right, true_target, false_target);
+            self.bind_condition(expr.right, true_target, right.falsy);
         }
+        // SUBMILLI INTERVENTION (O-206): as the left operand's; Go:
+        // binder/binder.go:bindLogicalLikeExpression
+        self.leave_operand_way(right, false_target);
         self.bind_logical_like_expression_end(node, expr, true_target, false_target);
     }
 
@@ -2250,12 +2301,11 @@ pub struct BindBinaryFrame {
     false_target: FlowNodeId,
     /// Go `preRightLabel` of `bindLogicalLikeExpression`.
     pre_right_label: FlowNodeId,
-    /// SUBMILLI INTERVENTION (O-206): where the value's member is read, if
-    /// it is noted (`Binder::present_target`), and where a falsy left
-    /// operand goes (`Binder::left_false_target`); Go:
+    /// SUBMILLI INTERVENTION (O-206): where the falsy flow of the operand
+    /// being bound goes (`Binder::enter_left_operand`,
+    /// `Binder::enter_right_operand`); Go:
     /// binder/binder.go:bindLogicalLikeExpression
-    present: Option<FlowNodeId>,
-    left_false: FlowNodeId,
+    way: OperandWay,
     /// What Go `bindBinaryExpressionFlow` saved for a top-level logical
     /// expression.
     top_level: Option<TopLevelLogical>,
@@ -2263,6 +2313,74 @@ pub struct BindBinaryFrame {
     /// the frame of the node that `bind_binary_expression_flow` got: its
     /// callers run those steps.
     entered: Option<EnteredOperand>,
+}
+
+impl BindBinaryFrame {
+    /// The targets of the left operand of a logical expression, before any
+    /// way of its own.
+    fn left_targets(&self) -> (FlowNodeId, FlowNodeId) {
+        left_operand_targets(
+            self.expr.operator,
+            self.pre_right_label,
+            (self.true_target, self.false_target),
+        )
+    }
+}
+
+/// Whether `operand` is a `!`, or more than one, of a logical expression, or
+/// of an assignment by one.
+fn is_negated_logical(ast: &Ast, operand: Node) -> bool {
+    let mut at = operand;
+    while at.kind(ast) == SyntaxKind::PrefixUnaryExpression
+        && at.operator(ast) == SyntaxKind::ExclamationToken
+    {
+        at = skip_parentheses(ast, at.operand(ast));
+    }
+    at != operand
+        && (is_logical_or_coalescing_binary_expression(ast, at)
+            || is_logical_or_coalescing_assignment_expression(ast, at))
+}
+
+/// The targets Go `bindLogicalLikeExpression` binds the left operand of
+/// `operator` with: of an `&&`, a truthy one goes to the right operand
+/// (`pre_right`) and a falsy one past it; of the others, the other way.
+fn left_operand_targets(
+    operator: SyntaxKind,
+    pre_right: FlowNodeId,
+    (true_target, false_target): (FlowNodeId, FlowNodeId),
+) -> (FlowNodeId, FlowNodeId) {
+    match operator {
+        SyntaxKind::AmpersandAmpersandToken | SyntaxKind::AmpersandAmpersandEqualsToken => {
+            (pre_right, false_target)
+        }
+        _ => (true_target, pre_right),
+    }
+}
+
+/// SUBMILLI INTERVENTION (O-206): where the value of a logical expression is
+/// read, if it is there (neither `null` nor `undefined`): the member read of
+/// a chain, or past a `??` (O-210); Go:
+/// binder/binder.go:bindLogicalLikeExpression
+#[derive(Clone, Copy)]
+pub(crate) struct PresentTarget {
+    target: FlowNodeId,
+    /// Whether what reads the value gives `target` the flow past its last
+    /// operand itself.
+    has_last: bool,
+}
+
+/// SUBMILLI INTERVENTION (O-206): where the falsy flow of an operand of a
+/// logical expression goes while it is bound; Go:
+/// binder/binder.go:bindLogicalLikeExpression
+#[derive(Clone, Copy, Default)]
+struct OperandWay {
+    /// Where the value of the whole expression is read, if that is noted.
+    present: Option<PresentTarget>,
+    /// The target of the operand's falsy flow.
+    falsy: FlowNodeId,
+    /// Where `falsy` is a label of the operand's own: the operand, and where
+    /// its value is read.
+    own: Option<(Node, FlowNodeId)>,
 }
 
 /// The next step of a `BindBinaryFrame`.
@@ -2368,8 +2486,7 @@ impl<'a, 'b> BindFrames<'a, 'b> {
             pre_right_label: FlowNodeId::NIL,
             // SUBMILLI INTERVENTION (O-206): none yet; Go:
             // binder/binder.go:bindLogicalLikeExpression
-            present: None,
-            left_false: FlowNodeId::NIL,
+            way: OperandWay::default(),
             top_level: None,
             entered,
         };
@@ -2403,8 +2520,7 @@ impl<'a, 'b> BindFrames<'a, 'b> {
             frame.pre_right_label = b.create_branch_label();
             // SUBMILLI INTERVENTION (O-206): as `bind_logical_like_expression`;
             // Go: binder/binder.go:bindLogicalLikeExpression
-            frame.present = b.present_target(node);
-            frame.left_false = b.left_false_target(operator, frame.present, frame.false_target);
+            frame.way = b.enter_left_operand(node, &frame.expr, frame.left_targets());
             frame.stage = BindStage::LogicalLeft;
         }
         b.binary_frames.push(frame);
@@ -2445,13 +2561,8 @@ impl<'a, 'b> BindFrames<'a, 'b> {
                 }
                 BindStage::LogicalLeft => {
                     self.set_top_stage(BindStage::LogicalRight);
-                    let call = if expr.operator == SyntaxKind::AmpersandAmpersandToken
-                        || expr.operator == SyntaxKind::AmpersandAmpersandEqualsToken
-                    {
-                        OperandCall::Condition(frame.pre_right_label, frame.left_false)
-                    } else {
-                        OperandCall::Condition(frame.true_target, frame.pre_right_label)
-                    };
+                    let (truthy, _) = frame.left_targets();
+                    let call = OperandCall::Condition(truthy, frame.way.falsy);
                     self.bind_operand(ast, expr.left, call);
                 }
                 BindStage::LogicalRight => {
@@ -2461,20 +2572,31 @@ impl<'a, 'b> BindFrames<'a, 'b> {
                     // `bind_logical_like_expression`; Go:
                     // binder/binder.go:bindLogicalLikeExpression
                     b.bind_falsy_left_way(frame.node, &expr, frame.false_target);
-                    let targets = (frame.left_false, frame.false_target);
-                    b.bind_present_left_way(frame.node, &expr, frame.present, targets);
+                    let (_, falsy) = frame.left_targets();
+                    b.leave_operand_way(frame.way, falsy);
                     b.current_flow = b.finish_flow_label(frame.pre_right_label);
                     b.bind(expr.operator_token);
+                    // SUBMILLI INTERVENTION (O-210): as
+                    // `bind_logical_like_expression`; Go:
+                    // binder/binder.go:bindLogicalLikeExpression
+                    let right = b.enter_right_operand(&expr, frame.way.present, frame.false_target);
+                    if let Some(top) = b.binary_frames.last_mut() {
+                        top.way = right;
+                    }
                     let call = if is_logical_or_coalescing_assignment_operator(expr.operator) {
                         OperandCall::Branches(frame.true_target, frame.false_target)
                     } else {
-                        OperandCall::Condition(frame.true_target, frame.false_target)
+                        OperandCall::Condition(frame.true_target, right.falsy)
                     };
                     self.bind_operand(ast, expr.right, call);
                 }
                 BindStage::LogicalEnd => {
                     let b = &mut *self.b;
                     b.binary_frames.pop();
+                    // SUBMILLI INTERVENTION (O-206): as
+                    // `bind_logical_like_expression`; Go:
+                    // binder/binder.go:bindLogicalLikeExpression
+                    b.leave_operand_way(frame.way, frame.false_target);
                     b.bind_logical_like_expression_end(
                         frame.node,
                         &expr,

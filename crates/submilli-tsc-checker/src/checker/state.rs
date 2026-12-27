@@ -841,9 +841,9 @@ pub struct Checker<'a> {
     /// with the cause, for the hints; empty in `pin` mode; Go:
     /// checker.go:Checker.
     pub refused_narrowings: FxHashMap<Node, super::profile::RefusedNarrowing>,
-    /// SUBMILLI INTERVENTION (O-205): whether the value of each `??=` or `&&`
-    /// asked of may be a left operand that is falsy and there
-    /// (`Checker::type_at_left_way`); empty in `pin` mode; Go:
+    /// SUBMILLI INTERVENTION (O-205): what the operands of conditions may be
+    /// by their stated types (`Checker::type_at_left_way`,
+    /// `Checker::narrow_type_past_case`); empty in `pin` mode; Go:
     /// checker/checker.go:Checker
     pub(crate) left_ways: super::profile::LeftWays,
     /// SUBMILLI INTERVENTION (O-132): the reads whose walk met an end of a

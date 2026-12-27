@@ -16,6 +16,10 @@
 //! and `loop-incomplete-narrowing` (O-130) (I-843). A read whose value a
 //! `const` holds is noted where that `const` is read un-narrowed
 //! (`reached_reads`), as its error is there.
+//! So are those whose condition's value may be another than TypeScript
+//! narrows by: a left operand's (O-205, O-206, O-210), one of the variable
+//! before the condition assigned it (O-211), and a truthy one of a `case`
+//! that is not `true` (O-212).
 //!
 //! Two rows of PRF-027 give a read another type than TypeScript's and are
 //! noted the same way: `evolving-variable-fallback` (O-186), a read of a
@@ -34,7 +38,8 @@ use crate::diagnostic::{Help, Related};
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::prelude::{
     Checker, Node, NodeFlags, RefusedNarrowing, SymbolId, SyntaxKind, TypeFlags, TypeId,
-    is_function_like_kind, is_statement, is_string_or_numeric_literal_like, is_synthetic_node,
+    is_function_like_kind, is_logical_or_coalescing_assignment_expression, is_statement,
+    is_string_or_numeric_literal_like, is_synthetic_node, skip_parentheses,
 };
 use crate::program::Program;
 use crate::sources::text_of;
@@ -561,6 +566,61 @@ impl Refused {
     }
 }
 
+/// The value of a condition that may be the one a left operand had
+/// (`RefusedNarrowing::LeftOperandValue`).
+struct LeftValue {
+    /// The expression whose value it is.
+    of: Node,
+    left: Node,
+    row: &'static str,
+}
+
+/// That of the end at `at`: a logical assignment, whose left side it is, or
+/// an operand of the logical expression that an optional chain reads a
+/// member of, or that is the left operand of a `??`.
+fn left_value(ast: &Ast, at: Node) -> LeftValue {
+    if is_logical_or_coalescing_assignment_expression(ast, at) {
+        let is_and = at.operator_token(ast).kind(ast) == SyntaxKind::AmpersandAmpersandEqualsToken;
+        return LeftValue {
+            of: at,
+            left: at.left(ast),
+            row: if is_and {
+                "and-assignment-narrowing"
+            } else {
+                "coalesce-assignment-narrowing"
+            },
+        };
+    }
+    let mut of = at;
+    loop {
+        let parent = of.parent(ast);
+        match parent.kind(ast) {
+            SyntaxKind::ParenthesizedExpression => {}
+            SyntaxKind::BinaryExpression => match parent.operator_token(ast).kind(ast) {
+                SyntaxKind::AmpersandAmpersandToken
+                | SyntaxKind::BarBarToken
+                | SyntaxKind::AmpersandAmpersandEqualsToken => {}
+                SyntaxKind::QuestionQuestionToken if parent.right(ast) == of => {}
+                SyntaxKind::QuestionQuestionToken => {
+                    return LeftValue {
+                        of: parent,
+                        left: at,
+                        row: "and-assignment-narrowing",
+                    };
+                }
+                _ => break,
+            },
+            _ => break,
+        }
+        of = parent;
+    }
+    LeftValue {
+        of: skip_parentheses(ast, of),
+        left: at,
+        row: "optional-chain-condition-narrowing",
+    }
+}
+
 impl Hinter<'_, '_, '_, '_> {
     /// The notes of the refused reads in the statement of `node`, the node of
     /// a diagnostic, one per variable, and the related location of each one's
@@ -615,23 +675,46 @@ impl Hinter<'_, '_, '_, '_> {
                     Some((at, format!("this condition does not narrow `{name}`"))),
                 ),
                 RefusedNarrowing::LeftOperandValue { at } => {
-                    let row = if at.operator_token(ast).kind(ast)
-                        == SyntaxKind::AmpersandAmpersandToken
-                    {
-                        "optional-chain-condition-narrowing"
-                    } else {
-                        "coalesce-assignment-narrowing"
-                    };
+                    let LeftValue { of, left, row } = left_value(ast, at);
                     let file = crate::ast::get_source_file_of_node(ast, at);
-                    let value = crate::quoting::quoted_source(ast, file, at);
-                    let left = crate::quoting::quoted_source(ast, file, at.left(ast));
+                    let value = crate::quoting::quoted_source(ast, file, of);
+                    let left = crate::quoting::quoted_source(ast, file, left);
                     (
                         format!(
                             "`{name}` holds no narrowing by `{value}`: its value may be that of `{left}`, and then the right side has not run (row `{row}`); test `{name}` in a condition of its own"
                         ),
-                        Some((at, format!("this may have the value of `{left}`"))),
+                        Some((of, format!("this may have the value of `{left}`"))),
                     )
                 }
+                RefusedNarrowing::OldValue { at } => {
+                    // (What it assigns may be the object `name` is read of; a
+                    // pattern assigns more than one.)
+                    let target = at.left(ast);
+                    let written = if matches!(
+                        target.kind(ast),
+                        SyntaxKind::ArrayLiteralExpression | SyntaxKind::ObjectLiteralExpression
+                    ) {
+                        format!("`{name}`")
+                    } else {
+                        let file = crate::ast::get_source_file_of_node(ast, at);
+                        format!("`{}`", crate::quoting::quoted_source(ast, file, target))
+                    };
+                    (
+                        format!(
+                            "`{name}` holds no narrowing by the right side of the assignment to {written}: that tests the value `{name}` had before (row `assigned-condition-old-value`); assign {written} in a statement of its own, and test `{name}` after that"
+                        ),
+                        Some((
+                            at,
+                            format!("this assigns {written} past the test of `{name}`"),
+                        )),
+                    )
+                }
+                RefusedNarrowing::CaseValue { at } => (
+                    format!(
+                        "`{name}` holds no narrowing past a `case` of a `switch (true)` whose test may be a truthy value other than `true`: its clause runs for `true` alone (row `switch-true-truthy-case`); make the test a `boolean` (`case !!(…):`), or test `{name}` itself"
+                    ),
+                    Some((at, "this may be truthy and not `true`".to_owned())),
+                ),
                 RefusedNarrowing::LaterTurn { at } => (
                     format!(
                         "`{name}` holds no narrowing across the turns of the loop: a later turn may give it another type than the first (row `loop-incomplete-narrowing`); test `{name}` right before its use, or read it into a `const` there and narrow that"

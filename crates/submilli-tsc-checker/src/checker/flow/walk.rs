@@ -109,7 +109,7 @@ pub struct FlowState<'a> {
     /// `pin` mode; Go: checker/flow.go:FlowState
     pub call_ends: Option<(Node, std::rc::Rc<[Node]>)>,
     /// SUBMILLI INTERVENTION (O-132): the ends of a narrowing the walk
-    /// met (`WalkEnds`: a call, a `case`'s test, a `??`, a loop), for the
+    /// met (`WalkEnds`: a call, a condition, a loop), for the
     /// hints; none in `pin` mode; Go: checker/flow.go:FlowState
     pub ends: WalkEnds,
     /// SUBMILLI INTERVENTION (O-130): of each loop the walk is in, the
@@ -122,7 +122,7 @@ pub struct FlowState<'a> {
     /// checker/flow.go:FlowState
     pub walk: WalkKind,
     /// SUBMILLI INTERVENTION (O-205): while the walk narrows by a branch's
-    /// condition, the `||=` or `??=` that condition is, past whose right
+    /// condition, the logical assignment that condition is, past whose right
     /// side the branch's flow is (`enter_branch_of`); none otherwise, nor in
     /// `pin` mode's use; Go: checker/flow.go:FlowState
     pub branch_of: Node,
@@ -998,9 +998,9 @@ impl<'a> Checker<'a> {
         // *only* place a silent never type is ever generated.
         let assume_true = flow_data.flags.intersects(FlowFlags::TRUE_CONDITION);
         let non_evolving_type = self.finalize_evolving_array_type(flow_type.t);
-        // SUBMILLI INTERVENTION (O-205): `narrowType`, told which `||=` or
-        // `??=` the branch is of, whose right side tells on this way
-        // (`left_side_tells`), and in a walk for a note the ends met before
+        // SUBMILLI INTERVENTION (O-205): `narrowType`, told which logical
+        // assignment the branch is of, whose right side tells on this way
+        // (`right_side_is_silent`), and in a walk for a note the ends met before
         // the test (`test_past`, for `meet_test_end`); Go:
         // checker/flow.go:getTypeAtFlowCondition
         f.ends.test_past(Some(met));

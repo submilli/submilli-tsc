@@ -17013,23 +17013,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - named conditions tested in an `if` (`const hasA = typeof v.a ===
     "string"; … if (!hasA || !hasB) return false; return true;`; `return hasA
     && hasB` is followed);
-  - `Boolean(v)` as the test of `null` (TypeScript narrows nothing by it);
-  - a value tested through the name an `&&=` assigns (`const r = (ok &&=
-    typeof v === "string"); if (!r) throw …`); so is any other read of the
-    value of an `&&=` whose right side reads or compares a name, though it is
-    no part of the proof (`const k = (seen &&= v.length)`), but not one that
-    calls a function, makes a value or orders two; and a `const` declared
-    outside the body that holds such a value and is given to a call which
-    asserts nothing (`log(ready)`), or a list made by a function with a wrong
-    guard (`const sizes = all.filter(isOne)`) that is read whole. A `||=` or a
-    `??=` is followed since PRF-033.
-- And STC0083 of the guard of a JSON object, `function isJsonObject(v: Json): v
-  is JsonObject { return typeof v === "object" && v !== null &&
-  !Array.isArray(v); }` of `type JsonObject = { [k: string]: Json }`: row
-  `record-guard-array` (O-208) leaves arrays out for an index signature of
-  `unknown` alone, though no array is assignable to this type either (found by
-  PRF-033's behavior review). The operator relaxed it (D-1019); PRF-035
-  builds it.
+  - `Boolean(v)` as the test of `null` (TypeScript narrows nothing by it).
+- (A value tested through an `&&=`, and the guard of a JSON object, are
+  followed since PRF-035, D-1119, D-1121.)
 - Owner: PRF-010 (over-refusals of the profile's rules).
 
 ## I-901 — The predicate rules take a flow walk for each question of a long or nested guard
@@ -17045,18 +17031,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
     N0_2) { return v.k === 0; }`: 8 s (0.09 s);
   - a guard of 40 members after 100,000 statements: 8 s (1.2 s);
   - 200 guards `function f(v: U): v is V { return v.k > 7; }` of two unions of
-    2,400 object types each: 3.9 s, then the allowance's error (2.9 s);
-  - N guards that name a value of a union of M inferred guards keep N × M
-    entries (`rests_of` and `inferred_by` in `predicate_rules/trust.rs`; found
-    by the rust fix check): M functions `function i<k>(x: string | number) {
-    return typeof x === "string"; }`, `type F = typeof i0 | typeof i1 | …`, and
-    N guards `function f<k>(v: string | number, h: F): v is string { h; return
-    typeof v === "string"; }`. At 9,000 of each (1.6 MB of source): 4.4 s and
-    2.4 GB (0.66 s and 351 MB where the guards return `boolean`).
+    2,400 object types each: 3.9 s, then the allowance's error (2.9 s).
+  (N guards that name a value of a union of M inferred guards kept N × M
+  entries until PRF-035 removed the question, D-1119.)
 - Ours: the time and memory above; no hang.
 - Fix: one flow walk for all signatures of a body, the types of a path kept
-  for each flow node, and the functions of a type kept once for the program, by
-  type id, with one entry for the type in a body's list.
+  for each flow node.
 - Owner: HRD-002 (D-204, D-984).
 
 ## I-902 — A diamond of interfaces makes an exponential walk of their bases
@@ -17122,7 +17102,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: TS2322 at `t` (`"s" | C | null`); none with `let a: C | null = open()`.
 - Fix: take a variable as told whose initializer asks for no type under
   resolution (a call of a function with a written result).
-- Owner: PRF-035 (over-refusals of the profile's rules).
+- Closed by PRF-035 (D-1118): a variable of no written type is told by its first
+  value, where that is a literal, a function, a cast, or a read or a call whose
+  own type is told (widened, for a variable that may be written) (`type_of_first_value`,
+  `profile/stated_types.rs`), and a `case` and an `&&=` ask the same. What
+  stays untold is I-1196.
 
 ## I-905 — A variable a condition assigns is narrowed by a test of its old value
 
@@ -17132,7 +17116,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: no error, with `b` a `never` in the branch; JavaScript throws a
   `TypeError` at `flip(false)`, and so does the back end.
 - Ours: TypeScript's, until row `assigned-condition-old-value` (approved, D-1019) is built.
-- Owner: PRF-035.
+- Closed by PRF-035 (row `assigned-condition-old-value`, O-211, D-1118).
 
 ## I-906 — A property path a `case`'s test assigns is narrowed by that test in its own clause
 
@@ -17150,7 +17134,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   which a plain variable `s` in place of `o.s` has.
 - Fix: the reset node of the clause for the paths the test assigns
   (`past_case_writes`, `profile/case_writes.rs`).
-- Owner: PRF-035.
+- Closed by PRF-035 (D-1118): the binder holds a test's writes of paths too, and
+  the reset nodes give a path one of them assigns, or goes through, its
+  declared type.
 
 ## I-907 — A `case` of a `switch (true)` is narrowed by its truth, not by being `true`
 
@@ -17159,7 +17145,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   || q): return "t"; default: { const v: undefined = q; return typeof v; } } }`.
 - TypeScript: no error; JavaScript gives `"string"` for `f(false, "x")`.
 - Ours: TypeScript's, until row `switch-true-truthy-case` (approved, D-1019) is built.
-- Owner: PRF-035.
+- Closed by PRF-035 (row `switch-true-truthy-case`, O-212, D-1120).
 
 ## I-908 — Upstream note: the prelude's `ArrayConstructor` declares no call signature
 
@@ -17974,3 +17960,108 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: ask for a member's symbol only where the first name of its chain is
   `globalThis` or a namespace import.
 - Owner: HRD-002.
+
+## I-1194 — A comparison with `true` narrows by the truth of what a name holds
+
+- Found by PRF-035 (2026-12-27), at the base too, while building row
+  `switch-true-truthy-case`:
+  `function f(b: boolean, q: "x" | undefined): string { const c = b || q; if
+  (c === true) { return "t"; } const v: undefined = q; return typeof v; }`.
+- TypeScript: no error (`narrowTypeByBooleanComparison` narrows by `c` being
+  falsy); `f(false, "x")` is `"string"` in JavaScript.
+- Ours: TypeScript's, until the operator decides row
+  `boolean-comparison-truthiness` (`Proposed`).
+- Owner: PRF-010 (the closure of the profile's rows).
+
+## I-1195 — An assigned condition is narrowed by an operand that tested a value a later one replaced
+
+- Found by PRF-035 (2026-12-27), at the base too, beside I-905:
+  `function g(s0: string | null, d: string): string { let s = s0; let k =
+  false; if (k = (s === null && (s = d) !== "")) { const n: number = s; return
+  typeof n; } return "o"; }`.
+  The same of an assertion's argument (`sure(s === null && (s = d) !== "")`)
+  and of the right side of a `k &&= …` (the behavior review, round 1).
+- TypeScript: no error, with `s` a `never`; `g(null, "a")` is `"string"` in
+  JavaScript.
+- Ours: TypeScript's, until the operator decides row `later-operand-write`
+  (`Proposed`).
+- Owner: PRF-010 (the closure of the profile's rows).
+
+## I-1196 — What an operand may be is asked of its stated type alone
+
+- Found by PRF-035 (2026-12-27). Whether an operand of a condition may be
+  falsy and there, or truthy and not `true`, is asked of the type the program
+  states for it (`profile/stated_types.rs`), never of a flow walk, whose
+  answer would depend on the walk it is asked in. So rows O-205, O-206, O-210
+  and O-212 keep a wider type than JavaScript's values where that is wider
+  than the operand's own:
+  - an operand narrowed before: `if (typeof m === "boolean") { switch (true) {
+    case m || typeof x === "string": break; default: x; } }` of an `m: boolean |
+    "x"` leaves `x` a `string | number`;
+  - an operand of no read, no call and no test (`o[key] || …`);
+  - while another type is inferred (any `const v = p` of the clause asks so),
+    a call of a function whose result is neither written nor inferred yet, a
+    variable whose first value is one, and an object whose members ask for the
+    base a class computes. (A call of a type guard of the variable read is
+    known for a `boolean`: `case isDog(p):` narrows.)
+  And a way that row O-210 adds may read the first value of a variable that
+  asks for the function being inferred: `function g(): 1 | null { return 1; }
+  function f(n: number) { let y: 0 | 1 | null = f(n); if ((y &&=
+  g())?.toString()) { return y; } return null; }` is TS7023, as TypeScript has
+  it for `(y && g())?.toString()` (the rust review's first fix check).
+- TypeScript: the narrower type.
+- Ours: an error only where the program needs the narrower type; a test of its
+  own, or `!!(…)`, narrows.
+- Owner: PRF-010 (over-refusals of the profile's rules).
+
+## I-1197 — The `false` of a negated logical expression has no way into a member read
+
+- Found by PRF-035's behavior review (2026-12-27, round 1), at the base too:
+  `function f(q: "x" | "", z: string): string { if ((!(q || z))?.toString()) {
+  const e: "" = q; return "[" + e + "]"; } return "none"; }`.
+- TypeScript: no error; `f("x", "z")` is `"[x]"` in JavaScript.
+- Ours: TypeScript's, until the operator decides row
+  `negated-chain-condition-narrowing` (`Proposed`).
+- Owner: PRF-010 (the closure of the profile's rows).
+
+## I-1198 — A write of a `case`'s test by a key whose type is being inferred is passed over
+
+- Found by PRF-035's rust review (2026-12-27, first fix check), at the base for
+  every write of a property path: `interface R { a: string | null; b: string |
+  null; q: string | null } function key(o: R) { return size(o, 1) ? "q" as
+  const : "b" as const; } function size(o: R, n: number) { if (o.q) { const k =
+  key(o); switch (n) { case (o[k] = null, 1): break; } return o.q; } return "";
+  }`. Row `case-test-assignment` gives `o.q` its declared type past the
+  `switch`, but the name `k` gives asks for the result of `size`, which is being
+  inferred, a cycle TypeScript has not; so the write is passed over there
+  (`key_is_told`, `profile/case_writes.rs`).
+- Also passed over then: a key with a literal type written and a first value
+  that is no literal (`const k: "q" = pick()`), though the type tells the name;
+  and one whose written type, or `satisfies` type, asks for an expression's
+  (`const k: keyof ReturnType<typeof size> = "q"`). A read kept in a `const` of
+  a loop shows it too: `if (!o.q) { return; } while (n > 0) { const c = o.q;
+  const k = c === "z" ? "q" : "q"; switch (n) { case (o[k] = null, 1): break; }
+  n--; }` leaves `c` a `string`, which may be `null` on the second turn.
+- TypeScript: no error, and `size` is a `string`; JavaScript may return `null`.
+- Ours: as TypeScript's while the result is inferred.
+- Fix: take such a write for one of every property of its object, which rejects
+  sound programs too; ask a written literal type for the name before the first
+  value.
+- Owner: PRF-010 (the closure of the profile's rows).
+
+## I-1199 — Writes of `case`s' tests by a constant key that no literal gives are asked again at each reset node
+
+- Found by PRF-035's performance and rust reviews (2026-12-27, second fix
+  check). `interface T { r: string | number; q: string; [k: string]: any }
+  export function f(z: string, o: T, ks: string[], kk: string) { if (typeof o.r
+  !== "string") return null; const m = kk; switch (z) { case (o[m] = "x"):
+  break; /* … W of these … */ default: } return [o.r, o.r /* … R of these … */];
+  }`: while the function's result is inferred the name of `m` is not told
+  (`key_is_told`, `profile/case_writes.rs`), so `tell_writes` asks each such
+  write again at each reset node, W times R.
+- TypeScript: linear, and so was `submilli` mode before PRF-035: W 250, 500 and
+  1000 with R 40 take 0.01, 0.02 and 0.04 s.
+- Ours: 0.30, 1.14 and 4.49 s. It ends, and the result is right; an assigned
+  key, a parameter and a literal take the base's time.
+- Fix: do not ask the list again while the same type is being resolved.
+- Owner: HRD-002 (D-204, D-984).

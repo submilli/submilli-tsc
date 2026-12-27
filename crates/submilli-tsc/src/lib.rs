@@ -69,6 +69,8 @@ mod class_rules;
 pub mod command_line;
 pub mod compile;
 mod compile_thread;
+#[cfg(test)]
+mod condition_value_hook_tests;
 mod conversion_rules;
 mod declaration_rules;
 mod delete_rules;

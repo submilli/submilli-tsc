@@ -682,6 +682,173 @@ fn a_variable_a_case_test_assigns_has_its_declared_type_past_the_switch() {
 }
 
 #[test]
+fn a_property_path_a_case_test_assigns_has_its_declared_type() {
+    // (I-906.)
+    let head = "interface O { s: \"\" | \"x\" | undefined; t: O; u: \"\" | \"x\" | undefined }\n";
+    let path = |body: &str| {
+        format!(
+            "{head}const key = \"s\";\nfunction f(o: O, p: O, d: \"\" | \"x\" | undefined, i: \"s\" | \"u\"): void {{ {body} }}"
+        )
+    };
+    let declared = "\"\" | \"x\" | undefined";
+    for (write, read) in [
+        ("o.s = d", "o.s"),
+        ("(o.s) = d", "o.s"),
+        ("o.s! = \"x\"", "o.s"),
+        ("o[\"s\"] = d", "o.s"),
+        ("o.s = d", "o[\"s\"]"),
+        ("o[key] = d", "o.s"),
+        ("o.s = d", "o[key]"),
+        ("o[i] = \"x\"", "o[i]"),
+        ("o.t.s = d", "o.t.s"),
+        ("p.s = d, o.s = d", "o.s"),
+        // What the path goes through.
+        ("o.t = p", "o.t.s"),
+        ("o = p", "o.t.s"),
+    ] {
+        changed(
+            &path(&format!(
+                "switch (true) {{ case !{read} && !!({write}): {{ const probe = {read}; }} }}"
+            )),
+            if !write.ends_with("= p") {
+                "never"
+            } else {
+                "\"\" | undefined"
+            },
+            declared,
+        );
+    }
+    // Another path, or a member of what is read, keeps its type.
+    for write in ["o.u = d", "p.s = d", "o.t.s = d", "o.s.length"] {
+        kept(
+            &path(&format!(
+                "if (o.s) {{ switch (true) {{ case !!({write}): {{ const probe = o.s; }} }} }}"
+            )),
+            "\"x\"",
+        );
+    }
+    // Of `this`; past the `switch`.
+    changed(
+        "class A { s: \"\" | \"x\" = \"\"; m(d: \"\" | \"x\"): void { if (this.s) { switch (true) { case !!(this.s = d): break; } const probe = this.s; } } }",
+        "\"x\"",
+        "\"\" | \"x\"",
+    );
+}
+
+#[test]
+fn many_paths_that_case_tests_assign_are_asked_of_in_bounded_time() {
+    let count = 1500;
+    let members: String = (0..count).map(|at| format!("p{at}: 0 | 1; ")).collect();
+    let cases: String = (0..count)
+        .map(|at| format!("case !!(o.p{at} = 1): {{ if (o.q) {{ break; }} break; }}\n"))
+        .collect();
+    let source = format!(
+        "interface O {{ {members} q: 0 | 1 }}\nfunction f(o: O): void {{ if (o.q) {{ switch (true) {{\n{cases} }} const probe = o.q; }} }}"
+    );
+    let (checked, elapsed) = timed(source);
+    assert_eq!(checked.probes, vec!["1".to_string()]);
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}
+
+#[test]
+fn a_path_of_the_name_of_many_others_that_case_tests_assign_is_told_from_them() {
+    // Each of them ends in `.s`, or has a key told by a constant.
+    for count in [64, 65, 200] {
+        let members: String = (0..count).map(|at| format!("p{at}: P; ")).collect();
+        let keys: String = (0..count)
+            .map(|at| format!("const k{at} = \"p{at}\"; "))
+            .collect();
+        for write in ["o.pN.s", "o[kN].s", "o[\"pN\"].s"] {
+            let cases: String = (0..count)
+                .map(|at| {
+                    let target = write.replace('N', &at.to_string());
+                    format!("case !!({target} = \"x\"): break; ")
+                })
+                .collect();
+            let program = |last: &str| {
+                format!(
+                    "interface P {{ s: string | null }}\ninterface O {{ {members} q: P }}\nfunction f(o: O): void {{ {keys} const q = \"q\"; if (o[q].s) {{ switch (true) {{ {cases} {last} }} const probe = o[q].s; }} }}"
+                )
+            };
+            kept(&program(""), "string");
+            changed(
+                &program("case (o.q.s = null, o.p0.s === null): break;"),
+                "string",
+                "string | null",
+            );
+        }
+    }
+}
+
+#[test]
+fn the_key_of_a_write_of_a_cases_test_makes_no_cycle() {
+    // The key's type asks for the result being inferred, whose walk meets
+    // the write.
+    let r = "interface R { a: string | null; b: string | null; q: string | null }\n";
+    for source in [
+        "const k = size({ a: null, b: null, q: \"a\" }, 1) ? \"a\" : \"b\";\nfunction size(o: R, n: number) { if (o.q) { switch (n) { case (o[k] = \"x\", 1): break; } return o.q; } return null; }",
+        "function key(o: R) { return size(o, 1) ? \"a\" as const : \"b\" as const; }\nfunction size(o: R, n: number) { if (o.q) { const k = key(o); switch (n) { case (o[k] = \"x\", 1): break; } return o.q; } return null; }",
+        "class K { o: R = { a: null, b: null, q: null }; key() { return this.size(1) ? \"a\" as const : \"b\" as const; } size(n: number) { if (this.o.q) { const k = this.key(); switch (n) { case (this.o[k] = \"x\", 1): break; } return this.o.q; } return null; } }",
+        // (The type written with a literal.)
+        "const k: keyof ReturnType<typeof load> = \"a\";\nfunction load(o: R, n: number) { if (o.q) { switch (n) { case (o[k] = \"x\", 1): break; } return { a: o.q }; } return { a: \"\" }; }",
+        "declare const k: keyof ReturnType<typeof load>;\nfunction load(o: R, n: number) { if (o.q) { switch (n) { case (o[k] = \"x\", 1): break; } return { a: o.q }; } return { a: \"\" }; }",
+        "const k = \"a\" satisfies keyof ReturnType<typeof load>;\nfunction load(o: R, n: number) { if (o.q) { switch (n) { case (o[k] = \"x\", 1): break; } return { a: o.q }; } return { a: \"\" }; }",
+        "interface S { [k: string]: string | null; q: string | null }\ntype Z = ReturnType<typeof size>; const k: Z & string = \"a\";\nfunction size(o: S, n: number) { if (o.q) { switch (n) { case (o[k] = \"x\", 1): break; } return o.q; } return null; }",
+    ] {
+        let source = format!("{r}{source}");
+        assert_eq!(pin(&source).diagnostics, Vec::<String>::new(), "{source}");
+        assert_eq!(
+            submilli(&source).diagnostics,
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+    // A literal's name is told while the result is inferred.
+    for key in [
+        "const k = \"q\";",
+        "const k = (\"q\" as const);",
+        "const k = \"q\" satisfies string;",
+        "const k: keyof R = \"q\";",
+    ] {
+        changed(
+            &format!(
+                "{r}const got = size({{ a: null, b: null, q: \"a\" }}, 1); const probe = got;\nfunction size(o: R, n: number) {{ {key} if (o.q) {{ switch (n) {{ case (o[k] = null, 1): break; }} return o.q; }} return \"\"; }}"
+            ),
+            "string",
+            "string | null",
+        );
+    }
+}
+
+#[test]
+fn reads_past_many_writes_by_an_assigned_key_are_checked_in_bounded_time() {
+    let cases = "case (o[m] = \"x\"): break; ".repeat(1500);
+    let reads = "o.r, ".repeat(40);
+    let source = format!(
+        "interface T {{ r: string | number; [k: string]: string | number }}\nconst first = f(\"\", {{ r: 1 }}, \"\");\nfunction f(z: string, o: T, kk: string) {{ if (typeof o.r !== \"string\") {{ return null; }} let m = kk; m = m + \"a\"; switch (z) {{ {cases} default: }} const probe = o.r; return [{reads}]; }}"
+    );
+    let (checked, elapsed) = timed(source);
+    assert_eq!(checked.probes, vec!["string".to_string()]);
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+#[test]
+fn reads_past_many_keyed_writes_of_case_tests_are_checked_in_bounded_time() {
+    let keys: String = (0..63).map(|at| format!("k{at}: string, ")).collect();
+    let cases: String = (0..63)
+        .map(|at| format!("case (o.a[k{at}] = \"x\"): break; "))
+        .collect();
+    let switches = format!("switch (z) {{ {cases} default: }}\n").repeat(20);
+    let source = format!(
+        "interface T {{ a: T; r: string | number; [k: string]: T | string | number }}\nfunction f(o: T, z: string, {keys}): void {{ if (typeof o.a.r !== \"string\") {{ return; }}\n{switches}{} const probe = o.a.r; }}",
+        "o.a.r;\n".repeat(800)
+    );
+    let (checked, elapsed) = timed(source);
+    assert_eq!(checked.probes, vec!["string".to_string()]);
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+}
+
+#[test]
 fn an_unreachable_flow_past_a_switch_whose_tests_assign_is_the_pins() {
     // Every clause returns: the flow past the `switch` is unreachable, and
     // no reset node is made there; the read has the pin's errors.

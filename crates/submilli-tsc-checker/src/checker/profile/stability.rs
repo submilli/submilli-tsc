@@ -165,11 +165,21 @@ pub enum RefusedNarrowing {
     /// The condition `at`, a `??`, narrows nothing (row
     /// `coalesce-condition-narrowing`, O-128).
     CoalescingCondition { at: Node },
-    /// The value of the condition `at` may be its left operand's: of a
-    /// `||=` or a `??=` (row `coalesce-assignment-narrowing`, O-205), or of
-    /// an `a && b` whose member an optional chain reads (row
-    /// `optional-chain-condition-narrowing`, O-206).
+    /// The value of a condition may be the one a left operand had, with the
+    /// rest not run: `at` is the logical assignment whose left side that is
+    /// (rows `coalesce-assignment-narrowing`, O-205, and
+    /// `and-assignment-narrowing`, O-210), or an operand of a logical
+    /// expression whose member an optional chain reads (row
+    /// `optional-chain-condition-narrowing`, O-206), or that is the left
+    /// operand of a `??` (O-210).
     LeftOperandValue { at: Node },
+    /// The right side of the assignment `at`, in a condition, tested the
+    /// variable before it was assigned (row `assigned-condition-old-value`,
+    /// O-211).
+    OldValue { at: Node },
+    /// The value of `at`, the test of a `case` of a `switch (true)`, may be
+    /// truthy and not `true` (row `switch-true-truthy-case`, O-212).
+    CaseValue { at: Node },
     /// A later turn of the loop `at` gives the variable a type that
     /// TypeScript's analysis leaves out (row `loop-incomplete-narrowing`,
     /// O-130).
@@ -193,6 +203,8 @@ impl RefusedNarrowing {
             Self::CaseTestWrite { .. }
                 | Self::CoalescingCondition { .. }
                 | Self::LeftOperandValue { .. }
+                | Self::OldValue { .. }
+                | Self::CaseValue { .. }
                 | Self::LaterTurn { .. }
         )
     }

@@ -1,0 +1,460 @@
+//! What the program states of an expression's type, before any narrowing:
+//! the type of the variable or the property it reads, of the result of the
+//! function it calls (PRF-033, D-1017; PRF-035, D-1118).
+//!
+//! The rows of a condition whose value may be another than TypeScript
+//! narrows by ([`super::left_ways`], [`super::case_truth`]) ask within a flow
+//! walk what an operand may be, which TypeScript does not ask. So no flow
+//! walk is asked for the answer, and none that may make a cycle TypeScript
+//! has not: while another type is being resolved, only what is known, or
+//! written as a type that asks for no expression's ([`Checker::is_told`]).
+//! A variable of no written type is then told by its first value, where that
+//! is a literal, a call of a function with a written result, or another
+//! such (I-904): a type that holds the variable's. And an object type is asked
+//! for its members, as its truth is asked by them, only where its bases ask
+//! for no expression ([`Checker::members_are_told`]).
+//!
+//! What it does not own: what an expression's type is where it is read, which
+//! the checker's narrowing says.
+//!
+//! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
+//! profile hooks' module, with no counterpart in the pin; Go: none.
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
+use crate::prelude::*;
+
+/// Most accesses and calls of an expression whose stated type is read
+/// (`a.b.c`, `a.b().c`): past them it may be of any value.
+const STEPS: usize = 16;
+
+/// Most variables whose first value is followed to tell the type of one.
+const FIRST_VALUES: usize = 4;
+
+/// The answers of [`Checker::type_stated_of`], once told.
+#[derive(Debug, Default)]
+pub(super) struct StatedTypes {
+    /// By the name of a property access, the type stated for the property,
+    /// once told.
+    properties: FxHashMap<Node, Stated>,
+    /// By the name of a property access, the part of the holder's type
+    /// whose property was not told ([`Checker::property_is_told`]): asked
+    /// first at the next walk.
+    untold: FxHashMap<Node, TypeId>,
+}
+
+/// The type stated for what an expression reads, before any narrowing.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Stated {
+    Type(TypeId),
+    /// None: the expression is no reference and no call, or one whose type
+    /// is not read.
+    None,
+    /// Not told yet: to ask for it here may make a cycle that TypeScript has
+    /// not ([`Checker::is_told`]).
+    Untold,
+}
+
+/// How an expression reads on from what is before it.
+#[derive(Clone, Copy)]
+enum Step {
+    /// The property of this name.
+    Property(Node),
+    /// The result of its call.
+    Call,
+}
+
+impl Checker<'_> {
+    /// The type of the variable or the property that `expression` reads, or
+    /// of the result of its call, before any narrowing, so that no flow walk
+    /// is asked within another; of an assignment, whose value its target
+    /// holds, that of the target; none of any other expression.
+    pub(super) fn type_stated_of(&mut self, expression: Node) -> Stated {
+        self.type_stated_within(expression, FIRST_VALUES)
+    }
+
+    /// [`Self::type_stated_of`], by the first values of `left` variables at
+    /// most.
+    fn type_stated_within(&mut self, expression: Node, left: usize) -> Stated {
+        let ast = self.ast;
+        let mut steps = Vec::new();
+        let mut at = expression;
+        loop {
+            let step = match at.kind(ast) {
+                SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::NonNullExpression
+                | SyntaxKind::SatisfiesExpression => None,
+                SyntaxKind::PropertyAccessExpression => Some(Step::Property(at.name(ast))),
+                SyntaxKind::ElementAccessExpression => {
+                    let key = at.argument_expression(ast);
+                    if !is_string_or_numeric_literal_like(ast, key) {
+                        return Stated::None;
+                    }
+                    Some(Step::Property(key))
+                }
+                SyntaxKind::CallExpression => Some(Step::Call),
+                SyntaxKind::BinaryExpression
+                    if steps.is_empty()
+                        && (at.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+                            || is_logical_or_coalescing_assignment_expression(ast, at)) =>
+                {
+                    at = at.left(ast);
+                    continue;
+                }
+                _ => break,
+            };
+            if let Some(step) = step {
+                if steps.len() >= STEPS {
+                    return Stated::None;
+                }
+                steps.push(step);
+            }
+            at = at.expression(ast);
+        }
+        let mut stated = match at.kind(ast) {
+            SyntaxKind::Identifier => {
+                let symbol = self.get_resolved_symbol(at);
+                self.type_stated_of_symbol(symbol, left)
+            }
+            SyntaxKind::ThisKeyword => self.class_of_this(at),
+            _ => return Stated::None,
+        };
+        for step in steps.into_iter().rev() {
+            let Stated::Type(of) = stated else {
+                return stated;
+            };
+            stated = match step {
+                Step::Property(name) => self.property_stated_by(of, name, left),
+                Step::Call => self.result_stated_by(of),
+            };
+        }
+        stated
+    }
+
+    /// The type stated for the property `name` of a value of the type `of`,
+    /// where it is not `null` or `undefined`; none of a private name.
+    fn property_stated_by(&mut self, of: TypeId, name: Node, left: usize) -> Stated {
+        let ast = self.ast;
+        if name.kind(ast) == SyntaxKind::PrivateIdentifier {
+            return Stated::None;
+        }
+        if let Some(&known) = self.left_ways.stated.properties.get(&name) {
+            return known;
+        }
+        if !self.property_is_told(of, name) {
+            return Stated::Untold;
+        }
+        let holder = self.get_non_nullable_type(of);
+        let holder = self.get_apparent_type(holder);
+        let property = self.get_property_of_type(holder, &name.text_name(ast));
+        let stated = self.type_stated_of_symbol(property, left);
+        if !matches!(stated, Stated::Untold) {
+            self.left_ways.stated.properties.insert(name, stated);
+        }
+        stated
+    }
+
+    /// The type of the result of a call of a value of the type `callee`: of
+    /// each of its overloads, as which one a call takes is not asked.
+    fn result_stated_by(&mut self, callee: TypeId) -> Stated {
+        if !self.members_are_told(callee) {
+            return Stated::Untold;
+        }
+        let callee = self.get_non_nullable_type(callee);
+        // (To join the signatures of a union's members compares their
+        // types.)
+        if !self.type_resolutions.is_empty()
+            && self
+                .ty(callee)
+                .flags
+                .intersects(TypeFlags::UNION_OR_INTERSECTION)
+        {
+            return Stated::Untold;
+        }
+        let signatures = self.get_signatures_of_type(callee, SignatureKind::CALL);
+        let mut results = Vec::with_capacity(signatures.len());
+        for &signature in signatures.iter() {
+            if !self.result_is_told(signature) {
+                return Stated::Untold;
+            }
+            results.push(self.get_return_type_of_signature(signature));
+        }
+        if results.is_empty() {
+            Stated::None
+        } else {
+            Stated::Type(self.get_union_type(&results))
+        }
+    }
+
+    /// Whether the type of the result of `signature` may be asked here
+    /// ([`Self::is_told`]).
+    fn result_is_told(&mut self, signature: SignatureId) -> bool {
+        if self.type_resolutions.is_empty() || self.sig(signature).resolved_return_type.is_some() {
+            return true;
+        }
+        let declaration = self.sig(signature).declaration;
+        if declaration.is_nil() {
+            return false;
+        }
+        let written = declaration.type_(self.ast);
+        written.is_some()
+            && self.ask_written(|checker, names| checker.asks_no_expression(written, names))
+    }
+
+    /// The type of `symbol`, unless there is none or it is not told yet.
+    fn type_stated_of_symbol(&mut self, symbol: SymbolId, left: usize) -> Stated {
+        if symbol.is_nil() || symbol == self.unknown_symbol {
+            Stated::None
+        } else if self.is_told(symbol) {
+            Stated::Type(self.get_type_of_symbol(symbol))
+        } else {
+            self.type_of_first_value(symbol, left)
+        }
+    }
+
+    /// A type that holds that of `symbol`, a variable of no written type
+    /// that is not told ([`Self::is_told`]): the one stated for its first
+    /// value (I-904), which `let a = open()` takes from the result written
+    /// for `open`. (A variable that may be written is of the widened type of
+    /// a literal: `let a = yes` of a `const yes = true` is a `boolean`.)
+    fn type_of_first_value(&mut self, symbol: SymbolId, left: usize) -> Stated {
+        let ast = self.ast;
+        let declaration = self.sym(symbol).value_declaration;
+        let Some(left) = left.checked_sub(1) else {
+            return Stated::Untold;
+        };
+        if declaration.is_nil()
+            || declaration.kind(ast) != SyntaxKind::VariableDeclaration
+            || declaration.type_(ast).is_some()
+            || declaration.name(ast).kind(ast) != SyntaxKind::Identifier
+            || declaration.initializer(ast).is_nil()
+        {
+            return Stated::Untold;
+        }
+        let value = skip_parentheses(ast, declaration.initializer(ast));
+        match value.kind(ast) {
+            // (A literal's type, and a function's own, ask for no other.)
+            SyntaxKind::NumericLiteral
+            | SyntaxKind::BigIntLiteral
+            | SyntaxKind::StringLiteral
+            | SyntaxKind::NoSubstitutionTemplateLiteral
+            | SyntaxKind::TrueKeyword
+            | SyntaxKind::FalseKeyword
+            | SyntaxKind::NullKeyword
+            | SyntaxKind::ArrowFunction
+            | SyntaxKind::FunctionExpression => Stated::Type(self.get_type_of_symbol(symbol)),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+                if !is_const_assertion(ast, value) =>
+            {
+                self.type_written_as(value.type_(ast))
+            }
+            SyntaxKind::Identifier
+            | SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::CallExpression
+            | SyntaxKind::NonNullExpression => match self.type_stated_within(value, left) {
+                Stated::None | Stated::Untold => Stated::Untold,
+                Stated::Type(stated) if self.is_constant_variable(symbol) => Stated::Type(stated),
+                Stated::Type(stated) => Stated::Type(self.get_base_type_of_literal_type(stated)),
+            },
+            _ => Stated::Untold,
+        }
+    }
+
+    /// The type the type node `written` states, where it asks for no
+    /// expression's.
+    pub(super) fn type_written_as(&mut self, written: Node) -> Stated {
+        if self.ask_written(|checker, names| checker.asks_no_expression(written, names)) {
+            Stated::Type(self.get_type_from_type_node(written))
+        } else {
+            Stated::Untold
+        }
+    }
+
+    /// Whether the type of `symbol` may be asked here: not while another
+    /// type is being resolved, whose question this walk may be part of,
+    /// where it is neither known yet nor written as a type that asks for no
+    /// expression's. To infer it could ask for the other in turn, a cycle
+    /// that TypeScript, which does not ask, has not.
+    fn is_told(&mut self, symbol: SymbolId) -> bool {
+        // (The deferred type of a union's property is of types known since the
+        // property was made.)
+        if self.type_resolutions.is_empty()
+            || self
+                .sym(symbol)
+                .check_flags
+                .intersects(CheckFlags::DEFERRED_TYPE)
+            || self
+                .value_symbol_links
+                .try_get_without_id(symbol)
+                .is_some_and(|links| links.resolved_type.is_some())
+        {
+            return true;
+        }
+        let ast = self.ast;
+        let declaration = self.sym(symbol).value_declaration;
+        if declaration.is_nil() {
+            return false;
+        }
+        let written = match declaration.kind(ast) {
+            // (A function's own type asks for neither its parameters' nor
+            // its result's.)
+            SyntaxKind::FunctionDeclaration
+            | SyntaxKind::MethodDeclaration
+            | SyntaxKind::MethodSignature => return true,
+            SyntaxKind::VariableDeclaration
+            | SyntaxKind::Parameter
+            | SyntaxKind::PropertyDeclaration
+            | SyntaxKind::PropertySignature => declaration.type_(ast),
+            _ => return false,
+        };
+        written.is_some()
+            && self.ask_written(|checker, names| checker.asks_no_expression(written, names))
+    }
+
+    /// Whether the property `name` of a value of the type `ty` may be asked
+    /// for here ([`Self::is_told`]), of each part of `ty`: the property of a
+    /// union asks for the types of each member's.
+    fn property_is_told(&mut self, ty: TypeId, name: Node) -> bool {
+        if self.type_resolutions.is_empty() {
+            return true;
+        }
+        if let Some(&part) = self.left_ways.stated.untold.get(&name)
+            && !self.property_of_part_is_told(part, name)
+        {
+            return false;
+        }
+        let mut pending = vec![ty];
+        while let Some(part) = pending.pop() {
+            let data = self.ty(part);
+            if data.flags.intersects(TypeFlags::UNION_OR_INTERSECTION) {
+                pending.extend(data.types());
+            } else if !self.property_of_part_is_told(part, name) {
+                self.left_ways.stated.untold.insert(name, part);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether each part of `ty`, or of what a type parameter extends, may be
+    /// asked for its members here ([`Self::is_told`]), as its signatures and
+    /// its truth are asked by them.
+    pub(super) fn members_are_told(&mut self, ty: TypeId) -> bool {
+        if self.type_resolutions.is_empty() {
+            return true;
+        }
+        let mut pending = vec![ty];
+        while let Some(part) = pending.pop() {
+            let data = self.ty(part);
+            if data.flags.intersects(TypeFlags::UNION_OR_INTERSECTION) {
+                pending.extend(data.types());
+            } else if data.flags.intersects(TypeFlags::INSTANTIABLE) {
+                let constraint = self.get_base_constraint_of_type(part);
+                if constraint.is_some() && constraint != part {
+                    pending.push(constraint);
+                }
+            } else if !self.members_of_part_are_told(part) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// [`Self::members_are_told`] of `part`, no union and no intersection.
+    /// To ask for its members asks for a class's bases, whose expression may
+    /// be what is being resolved (`class A extends mixed(size(1))`, of a
+    /// `size` that reads a member of an `A`).
+    fn members_of_part_are_told(&mut self, part: TypeId) -> bool {
+        let ast = self.ast;
+        let data = self.ty(part);
+        if !data.flags.intersects(TypeFlags::OBJECT)
+            || data.object_flags.intersects(ObjectFlags::MEMBERS_RESOLVED)
+        {
+            return true;
+        }
+        let symbol = data.symbol;
+        // (A tuple's are the library's.)
+        if self.is_tuple_type(part) {
+            return true;
+        }
+        if symbol.is_nil() {
+            return false;
+        }
+        let Some(&declaration) = self.sym(symbol).declarations.first() else {
+            return false;
+        };
+        // (A function's own ask for neither its parameters' types nor its
+        // result's. The other declarations of an interface or a class are
+        // asked with the first.)
+        is_function_like(ast, declaration)
+            || self.ask_written(|checker, names| checker.asks_no_expression(declaration, names))
+    }
+
+    /// [`Self::property_is_told`] of `part`, no union and no intersection.
+    fn property_of_part_is_told(&mut self, part: TypeId, name: Node) -> bool {
+        let flags = self.ty(part).flags;
+        if flags.intersects(TypeFlags::INSTANTIABLE) {
+            return false;
+        }
+        if !flags.intersects(TypeFlags::OBJECT) {
+            // (A primitive's are the prelude's, each written.)
+            return true;
+        }
+        if !self.members_of_part_are_told(part) {
+            return false;
+        }
+        let property = self.get_property_of_type(part, &name.text_name(self.ast));
+        property.is_nil() || (self.is_told(property) && self.is_told_to_a_write(property))
+    }
+
+    /// Whether the type a write to `property` takes, which a union's
+    /// property asks for too, may be asked here ([`Self::is_told`]), where
+    /// its type may be: the one a setter's parameter states, if any.
+    fn is_told_to_a_write(&mut self, property: SymbolId) -> bool {
+        let ast = self.ast;
+        let setter = get_declaration_of_kind(ast, &self.symbols, property, SyntaxKind::SetAccessor);
+        if setter.is_nil() {
+            return true;
+        }
+        let written = get_effective_set_accessor_type_annotation_node(ast, setter);
+        written.is_nil()
+            || self.ask_written(|checker, names| checker.asks_no_expression(written, names))
+    }
+
+    /// The instance type of the class whose member reads `this`, where it
+    /// states no other, and its bases may be asked for ([`Self::is_told`]).
+    fn class_of_this(&mut self, this: Node) -> Stated {
+        let ast = self.ast;
+        let member = self.get_this_container(this, false, false);
+        let class = member.parent(ast);
+        if class.is_nil() || !is_class_like(ast, class) || is_static(ast, member) {
+            return Stated::None;
+        }
+        if is_function_like(ast, member) && get_this_parameter(ast, member).is_some() {
+            return Stated::None;
+        }
+        if !self.type_resolutions.is_empty()
+            && !self.ask_written(|checker, names| checker.asks_no_expression(class, names))
+        {
+            return Stated::Untold;
+        }
+        let symbol = self.get_symbol_of_declaration(class);
+        Stated::Type(self.get_declared_type_of_symbol(symbol))
+    }
+}
