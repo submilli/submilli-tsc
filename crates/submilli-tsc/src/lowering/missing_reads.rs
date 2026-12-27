@@ -42,7 +42,8 @@
 //! (the top level, each function, each class member's body and field
 //! initializer), in the evaluation order TypeScript's checker infers in:
 //! first a walk that finds the locals a closure captures, then the walk
-//! that decides. Each node is visited once a walk; the recursion is as
+//! that decides. Each node is visited once a walk, the array of a call's
+//! arguments too, which many reads share; the recursion is as
 //! deep as the tree, which the lowering bounds (`MAX_TYPED_HEIGHT`).
 //!
 //! The lowering records what the tree cannot tell ([`MissingFacts`]): the
@@ -299,6 +300,7 @@ fn decide(
         ast: typed_ast,
         facts,
         files,
+        entered: FxHashSet::default(),
         texts: FxHashMap::default(),
         mode: Mode::Captures,
         bindings: Vec::new(),
@@ -323,6 +325,7 @@ fn decide(
         pass.root(root)?;
     }
     pass.mode = Mode::Decide;
+    pass.entered.clear();
     for root in &roots {
         pass.root(root)?;
     }
@@ -448,6 +451,10 @@ struct Pass<'t, 'f> {
     ast: &'t mut TypedAst,
     facts: &'t MissingFacts,
     files: &'t Files<'f>,
+    /// The arrays of a call's arguments (`tuple_call_spread_sources`) the
+    /// walk entered: evaluated once, at the first of the reads that share
+    /// one, and a walk at each would double at each nested call.
+    entered: FxHashSet<ExprId>,
     /// The caller's text of each file asked for.
     texts: FxHashMap<FileId, Option<CallerText<'t>>>,
     mode: Mode,
@@ -842,6 +849,9 @@ impl Pass<'_, '_> {
     }
 
     fn expr(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
+        if self.ast.tuple_call_spread_sources.contains(&id) && !self.entered.insert(id) {
+            return Ok(());
+        }
         self.enter()?;
         let walked = self.expr_kind(id);
         self.leave();

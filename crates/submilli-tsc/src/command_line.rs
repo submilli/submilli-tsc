@@ -64,7 +64,7 @@ use crate::boundary::{self, ProgramFailure};
 use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::frontend::vfs::{Entries, FileInfo, Fs, FsError};
-use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY, RuntimeDeclarations};
+use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY, RuntimeDeclarations, is_library_file};
 use crate::memory_fs::MemoryFs;
 use crate::modules::{Modules, Resolution};
 use crate::prelude::CompilerOptions;
@@ -351,13 +351,6 @@ pub(crate) fn runtime_program_options(
         &scope,
         host_keys,
     ))
-}
-
-/// Whether the program's file `file_name` is a library file.
-fn is_library_file(file_name: &str) -> bool {
-    file_name
-        .strip_prefix(LIBRARY_DIRECTORY)
-        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// The module of the command line's file `file_name`: its path below its

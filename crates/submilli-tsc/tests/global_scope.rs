@@ -157,11 +157,6 @@ fn the_prelude_is_the_global_scope_and_no_typescript_library_is() {
 fn globals_the_runtime_lacks_are_not_found() {
     // absent-globals: names nothing declares.
     for (source, name) in [
-        ("const d = new Date();", "Date"),
-        // The prelude declares `Date.UTC` alone, withheld (INT-155).
-        ("const d = Date.UTC(2026, 0, 1);", "Date"),
-        ("function f(d: Date): void {}", "Date"),
-        ("function f(d: DateConstructor): void {}", "DateConstructor"),
         ("const p = new Proxy({}, {});", "Proxy"),
         ("const r = Reflect.ownKeys({});", "Reflect"),
         ("const w = new WeakMap<object, number>();", "WeakMap"),
@@ -173,6 +168,257 @@ fn globals_the_runtime_lacks_are_not_found() {
     ] {
         rejects(source, &format!("Cannot find name '{name}'"), name);
     }
+}
+
+#[test]
+fn date_utc_is_the_one_use_of_date() {
+    // absent-globals' exception (D-1003, INT-155): `Date.UTC` as TypeScript
+    // types it, called or read, however the member is named.
+    for source in [
+        "const d: number = Date.UTC(2026, 0, 1);",
+        "const d: number = Date.UTC(2026);",
+        "const d: number = Date.UTC(2026, 0, 1, 2, 3, 4, 5);",
+        "const d: number = (Date).UTC(2026);",
+        "const d: number = Date[\"UTC\"](2026) + Date[`UTC`](2026);",
+        "const d: number = Date?.UTC(2026);",
+        "const d: number = Date!.UTC(2026) + (Date!)!.UTC(2026);",
+        "const d: number = (Date satisfies object).UTC(2026);",
+        "const f: (year: number) => number = Date.UTC;",
+        "const f: typeof Date.UTC = (year) => year;",
+    ] {
+        checks(source);
+    }
+    // TypeScript's errors in its use are its own, with no other.
+    for (source, message, at) in [
+        ("Date.UTC();", "Expected 1-7 arguments, but got 0.", "UTC"),
+        (
+            "Date.UTC(\"2026\");",
+            "Argument of type 'string' is not assignable to parameter of type 'number'.",
+            "\"2026\"",
+        ),
+        (
+            "const s: string = Date.UTC(2026);",
+            "Type 'number' is not assignable to type 'string'.",
+            "s",
+        ),
+    ] {
+        assert_eq!(
+            errors(source),
+            [(message.to_string(), at.to_string())],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn every_other_use_of_date_is_unavailable() {
+    // absent-globals: STC0027 at the name, before the pin's error that
+    // follows from it, if any (INT-155, D-1108).
+    const DATE: &str = "`Date` is not available in Submilli, except `Date.UTC`";
+    for (source, follows) in [
+        (
+            "const d = new Date();",
+            Some("This expression is not constructable."),
+        ),
+        (
+            "const s = Date();",
+            Some("This expression is not callable."),
+        ),
+        (
+            "const n = Date.now();",
+            Some("Property 'now' does not exist on type 'DateConstructor'."),
+        ),
+        (
+            "const n = Date[\"now\"];",
+            Some("Element implicitly has an 'any' type"),
+        ),
+        (
+            "function f(d: Date): void {}",
+            Some("'Date' refers to a value, but is being used as a type here."),
+        ),
+        (
+            "const m = new Map<string, Date>();",
+            Some("'Date' refers to a value, but is being used as a type here."),
+        ),
+        (
+            "interface D extends Date {}",
+            Some("'Date' refers to a value, but is being used as a type here."),
+        ),
+        (
+            "class D implements Date {}",
+            Some("'Date' refers to a value, but is being used as a type here."),
+        ),
+        (
+            "class D extends Date {}",
+            Some("Type 'DateConstructor' is not a constructor function type."),
+        ),
+        ("let d: Date.Part;", Some("Cannot find namespace 'Date'.")),
+        (
+            "let d: typeof Date.now;",
+            Some("Property 'now' does not exist on type 'DateConstructor'."),
+        ),
+        // What a pattern reads of it.
+        (
+            "const { now } = Date;",
+            Some("Property 'now' does not exist on type 'DateConstructor'."),
+        ),
+        (
+            "const { UTC: { nope } } = Date;",
+            Some("Property 'nope' does not exist on type"),
+        ),
+        (
+            "export { Date };",
+            Some("Cannot export 'Date'. Only local declarations can be exported from a module."),
+        ),
+        (
+            "function f(u: object): boolean { return u instanceof Date; }",
+            Some("The right-hand side of an 'instanceof' expression"),
+        ),
+        ("const d = Date;", None),
+        ("const { UTC } = Date;", None),
+        ("const o = { Date };", None),
+        ("const t = typeof Date;", None),
+        ("type T = typeof Date;", None),
+        ("type K = keyof typeof Date;", None),
+        ("const k = \"UTC\";\nconst d = Date[k](2026);", None),
+    ] {
+        let found = errors(source);
+        assert_eq!(
+            found.first(),
+            Some(&(DATE.to_string(), "Date".to_string())),
+            "{source}\n{found:?}"
+        );
+        match follows {
+            Some(text) => assert!(
+                found.len() == 2 && found[1].0.starts_with(text),
+                "{source}\n{found:?}"
+            ),
+            None => assert_eq!(found.len(), 1, "{source}\n{found:?}"),
+        }
+    }
+    // (The `import =` itself is row `import-equals`'.)
+    assert_eq!(
+        errors("import D = Date;\nconsole.log(D);")
+            .iter()
+            .take(2)
+            .map(|(message, _)| message.as_str())
+            .collect::<Vec<_>>(),
+        [DATE, "Cannot find namespace 'Date'."]
+    );
+    // The type of its value is no name of the program's.
+    assert_eq!(
+        errors("function f(d: DateConstructor): void {}"),
+        [(
+            "`DateConstructor` is not available in Submilli".to_string(),
+            "DateConstructor".to_string()
+        )]
+    );
+}
+
+#[test]
+fn many_uses_of_date_are_found_in_linear_time() {
+    // Each function reads `Date.UTC`, `Date.now` and `Date` as a type.
+    let timed = |count: usize| {
+        let source =
+            "function f(d: Date): number { return ((Date)).UTC(1) + Date.now(); }\n".repeat(count);
+        let started = std::time::Instant::now();
+        assert!(errors(&source).len() >= 4);
+        started.elapsed()
+    };
+    let small = timed(500);
+    let large = timed(4_000);
+    assert!(
+        large < small * 24 + std::time::Duration::from_secs(1),
+        "{small:?} for 500, {large:?} for 4,000"
+    );
+}
+
+#[test]
+fn a_date_the_caller_declares_is_the_callers() {
+    for source in [
+        "class Date { y = 1; }\nconst d: Date = new Date();\nconsole.log(d.y);\n",
+        // The type is the caller's, the value the prelude's.
+        "interface Date { y: number }\nconst d: Date = { y: Date.UTC(2026) };\nconsole.log(d.y);\n",
+        "type Date = string;\nconst d: Date = \"a\";\nconsole.log(d);\n",
+        "function f(Date: { now: number }): number { return Date.now; }\nconsole.log(f({ now: 1 }));\n",
+        "function f<Date>(d: Date): Date { return d; }\nconsole.log(f(1));\n",
+        "interface DateConstructor { y: number }\nconst d: DateConstructor = { y: 1 };\nconsole.log(d.y);\n",
+        "type T<X> = X extends infer Date ? Date : never;\nconst d: T<number> = 1;\nconsole.log(d);\n",
+        "type M = { [Date in \"a\"]: Date };\nconst m: M = { a: \"a\" };\nconsole.log(m.a);\n",
+        // A member's name is no reference.
+        "const o = { Date: 1, now: 2 };\nconst { Date: day } = o;\nconsole.log(o.Date, o[\"Date\"], day);\n",
+    ] {
+        checks(source);
+    }
+    // A type the program declares hides no use of the value.
+    assert_eq!(
+        errors("interface Date { y: number }\nconst d: Date = { y: Date.now() };"),
+        [
+            (
+                "`Date` is not available in Submilli, except `Date.UTC`".to_string(),
+                "Date".to_string()
+            ),
+            (
+                "Property 'now' does not exist on type 'DateConstructor'.".to_string(),
+                "now".to_string()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_date_type_of_a_global_augmentation_leaves_the_value_the_preludes() {
+    let of_date = |source: &str| -> Vec<String> {
+        errors(source)
+            .into_iter()
+            .map(|(message, at)| format!("{at}: {message}"))
+            .filter(|error| error.contains("Date"))
+            .collect()
+    };
+    // One symbol, the caller's type and the prelude's value.
+    assert_eq!(
+        of_date(
+            "export {};\ndeclare global { interface Date { y: number } }\nlet x: Date = { y: 1 };\nconst n = Date.now();\nconsole.log(x, n);\n"
+        ),
+        [
+            "Date: `Date` is not available in Submilli, except `Date.UTC`",
+            "now: Property 'now' does not exist on type 'DateConstructor'.",
+        ]
+    );
+    // No argument of an access, and an alias of itself.
+    assert_eq!(
+        errors("const d = Date[];"),
+        [(
+            "An element access expression should take an argument.".to_string(),
+            String::new()
+        )]
+    );
+    assert_eq!(
+        of_date("import Date = Date;\nexport {};\nlet x: Date;"),
+        [
+            "import Date = Date;: Circular definition of import alias 'Date'.",
+            "import Date = Date;: 'import =' declarations are excluded from this language profile.",
+        ]
+    );
+}
+
+#[test]
+fn a_chain_of_members_named_date_takes_linear_time() {
+    // Each name's symbol resolves all before it, so none but the first is
+    // asked for.
+    let started = std::time::Instant::now();
+    for start in ["let d: Date", "let d: typeof Date"] {
+        let source = format!("{start}{};", ".Date".repeat(1_000));
+        assert_eq!(
+            errors(&source).first().map(|(message, _)| message.as_str()),
+            Some("`Date` is not available in Submilli, except `Date.UTC`")
+        );
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]

@@ -101,6 +101,7 @@ mod member_rules;
 mod memory_fs;
 mod module_rules;
 mod modules;
+mod name_place;
 mod namespace_rules;
 #[cfg(test)]
 mod narrowing_hook_tests;

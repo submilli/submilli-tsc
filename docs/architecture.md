@@ -82,7 +82,9 @@ constructs of §3's Cargo features, `features`, that the build has off;
 tests; the lowering runs as without the gate, and its refusals around a
 rejected construct are dropped after it, those around a construct a
 feature lifted noted), the
-names only the checker may use (`unavailable`, STC0027, D-106), the import checks
+names only the checker may use, and the uses of `Date` but `Date.UTC`
+(`unavailable`, STC0027, D-106, D-1108, with `name_place`'s reading of what a
+name is read for), the import checks
 (`modules`: STC0028 for a type-only package, STC0029 for a cycle) and the
 rules of what an import binds and a script declares (`bindings`, INT-013,
 each an operator decision since PRF-011, D-174: STC0032 for `declare` in a

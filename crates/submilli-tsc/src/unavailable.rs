@@ -9,6 +9,12 @@
 //! resolves to the caller's declaration and is not reported, while a
 //! global augmentation of a checker-only name is still the checker's.
 //!
+//! The prelude's `Date` holds `Date.UTC` alone (D-1003): every other
+//! reference to it, and every one to its type `DateConstructor`, is
+//! STC0027 too, with the note that names `Temporal`. The name as a type or
+//! a namespace, which the global scope has none of, is one (the pin's
+//! TS2749 and TS2503 follow from it).
+//!
 //! `find` gives the references; `check` makes them structured diagnostics
 //! (`diagnostic`) for the API and the command line (`command_line`, D-129).
 //! A pin's error in the use of such a reference (`Symbol("x")`'s TS2349,
@@ -38,12 +44,16 @@ use submilli_front_end::compiler_error::CompilerFailure;
 
 use crate::diagnostic::{Diagnostic, Stc};
 
-use crate::ast::{Ast, get_source_file_of_node, is_js_doc_node, node_is_missing};
+use crate::ast::{
+    Ast, get_source_file_of_node, is_declaration_name, is_js_doc_node, node_is_missing,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::global_scope::{
-    CHECKER_ONLY, GlobalScope, INTERNAL_FILE, LIBRARY_DIRECTORY, RESERVED_PREFIX,
+    CHECKER_ONLY, DATE, DATE_CONSTRUCTOR, GLOBALS_FILE, GlobalScope, INTERNAL_FILE,
+    LIBRARY_DIRECTORY, RESERVED_PREFIX,
 };
+use crate::name_place::{Reading, reading_of, reads_utc};
 use crate::prelude::{Node, NodeFlags, SymbolFlags, SymbolId, SyntaxKind};
 use crate::program::{self, CheckerPool, Program};
 use crate::scanner_util::get_token_pos_of_node;
@@ -216,7 +226,12 @@ pub(crate) struct Reference {
 impl Reference {
     /// The STC0027 message.
     pub(crate) fn message(&self) -> String {
-        format!("`{}` is not available in Submilli", self.name)
+        let except = if self.name == DATE {
+            ", except `Date.UTC`"
+        } else {
+            ""
+        };
+        format!("`{}` is not available in Submilli{except}", self.name)
     }
 
     /// The STC0027 error of the reference, in the caller's file.
@@ -226,13 +241,26 @@ impl Reference {
             files.span(self.root, self.start, self.end)?,
             self.message(),
         )
-        .with_note(HELP))
+        .with_note(if is_date(&self.name) {
+            USE_TEMPORAL
+        } else {
+            HELP
+        }))
     }
 }
 
 /// The STC0027 help.
 pub(crate) const HELP: &str =
     "the runtime has no such global; the type checker declares it for its own use only";
+
+/// The help of a use of `Date` that is not `Date.UTC`: the runtime's
+/// replacement of it.
+pub(crate) const USE_TEMPORAL: &str = "Submilli has no `Date` but `Date.UTC`: use `Temporal.Now.instant()` for wall-clock time, or `Temporal.ZonedDateTime` and `Temporal.Instant` for time values (immutable and timezone-aware)";
+
+/// Whether `name` is `Date` or its value's type.
+fn is_date(name: &str) -> bool {
+    name == DATE || name == DATE_CONSTRUCTOR
+}
 
 /// The references of `roots` to names only the checker may use, in the
 /// order of `roots` and by position in each.
@@ -254,6 +282,26 @@ pub(crate) fn find(
         .collect();
     let checker = pool.checker();
     let mut found = Vec::new();
+    // The prelude's `Date` and `DateConstructor`, not ones only a caller's
+    // `declare global` declares.
+    let globals = program::get_source_file(program, &format!("{LIBRARY_DIRECTORY}/{GLOBALS_FILE}"));
+    let [date, date_constructor] = [
+        (DATE, SymbolFlags::VALUE),
+        (DATE_CONSTRUCTOR, SymbolFlags::TYPE),
+    ]
+    .map(|(name, meaning)| {
+        let symbol = checker.get_global_symbol(name, meaning, None);
+        if symbol.is_nil() {
+            return None;
+        }
+        let symbol = checker.get_merged_symbol(symbol);
+        checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .any(|declaration| get_source_file_of_node(ast, *declaration) == globals)
+            .then_some(symbol)
+    });
     // Per symbol, whether the internal file declares it and whether a
     // library file does: a symbol merged from many declarations is read
     // once.
@@ -281,16 +329,54 @@ pub(crate) fn find(
                 continue;
             }
             let name = text_of(&node.text(ast));
-            if !name.starts_with(RESERVED_PREFIX) && !CHECKER_ONLY.contains(&name.as_str()) {
+            let names_date = is_date(&name);
+            if !names_date
+                && !name.starts_with(RESERVED_PREFIX)
+                && !CHECKER_ONLY.contains(&name.as_str())
+            {
+                continue;
+            }
+            let parent = node.parent(ast);
+            // (A member of the name is the prelude's only of `globalThis`,
+            // which is a finding itself; asking it of each name of
+            // `Date.Date.Date` resolves all before it again.)
+            if names_date && names_member(ast, parent, node) {
                 continue;
             }
             // `{ Symbol }` names the property and reads the value.
-            let parent = node.parent(ast);
             let mut symbol = if parent.kind(ast) == SyntaxKind::ShorthandPropertyAssignment {
                 checker.get_shorthand_assignment_value_symbol(parent)
             } else {
                 checker.get_symbol_at_location(node, true)
             };
+            // `let d: Date` finds no type: what the name is of any meaning.
+            let read_as = if name == DATE {
+                match reading_of(ast, node) {
+                    Reading::Value => None,
+                    Reading::Type => Some(SymbolFlags::TYPE),
+                    Reading::Namespace => Some(SymbolFlags::NAMESPACE),
+                }
+            } else {
+                None
+            };
+            // (The name a declaration of the caller's gives is no use; that
+            // of `export { Date }` or `{ Date }` reads the value too.)
+            if name == DATE
+                && is_declaration_name(ast, node)
+                && !matches!(
+                    parent.kind(ast),
+                    SyntaxKind::ExportSpecifier | SyntaxKind::ShorthandPropertyAssignment
+                )
+            {
+                continue;
+            }
+            if read_as.is_some() {
+                let any = SymbolFlags::VALUE
+                    | SymbolFlags::TYPE
+                    | SymbolFlags::NAMESPACE
+                    | SymbolFlags::ALIAS;
+                symbol = checker.resolve_name(node, DATE, any, None, false, false);
+            }
             if symbol.is_nil() {
                 continue;
             }
@@ -327,8 +413,18 @@ pub(crate) fn find(
                     .flags
                     .intersects(SymbolFlags::CLASS_MEMBER | SymbolFlags::ENUM_MEMBER)
                 && ast.names.text(&merged_symbol.name) == name;
-            let checker_only =
-                symbol == checker.global_this_symbol || in_internal || renderers_name;
+            // (A type or namespace `Date` of the caller's `declare global` is
+            // the caller's.)
+            let absent_date = Some(merged) == date_constructor
+                || (Some(merged) == date
+                    && match read_as {
+                        Some(meaning) => !merged_symbol.flags.intersects(meaning),
+                        None => !reads_utc(ast, node),
+                    });
+            let checker_only = symbol == checker.global_this_symbol
+                || in_internal
+                || renderers_name
+                || absent_date;
             if checker_only {
                 // The pin reports what follows from the name at the name
                 // (a call's or `new`'s `invocationError`, an element
@@ -367,12 +463,30 @@ pub(crate) fn find(
                 let outer = expression.parent(ast);
                 let is_object =
                     |kind| outer.kind(ast) == kind && outer.expression(ast) == expression;
-                let used = if is_object(SyntaxKind::PropertyAccessExpression) {
+                // (`typeof Date.now` in a type is a qualified name.)
+                let used = if is_object(SyntaxKind::PropertyAccessExpression)
+                    || (outer.kind(ast) == SyntaxKind::QualifiedName
+                        && outer.left(ast) == expression)
+                {
                     outer
                 } else if is_object(SyntaxKind::ElementAccessExpression) {
                     let argument = outer.argument_expression(ast);
                     if !argument.is_nil() {
                         holes.push((token_starts.of(ast, argument, root), argument.end(ast)));
+                    }
+                    outer
+                } else if outer.kind(ast) == SyntaxKind::VariableDeclaration
+                    && outer.initializer(ast) == expression
+                    && outer.type_(ast).is_nil()
+                    && matches!(
+                        outer.name(ast).kind(ast),
+                        SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern
+                    )
+                {
+                    // `const { now } = Date;`: what the pattern reads is the
+                    // name's.
+                    for part in own_parts(ast, outer.name(ast)) {
+                        holes.push((token_starts.of(ast, part, root), part.end(ast)));
                     }
                     outer
                 } else {
@@ -394,6 +508,49 @@ pub(crate) fn find(
         }
     }
     found
+}
+
+/// Whether `node`, a child of `parent`, names a member of what is before it.
+fn names_member(ast: &Ast, parent: Node, node: Node) -> bool {
+    match parent.kind(ast) {
+        SyntaxKind::QualifiedName => parent.right(ast) == node,
+        SyntaxKind::PropertyAccessExpression => parent.name(ast) == node,
+        SyntaxKind::ElementAccessExpression => {
+            node.kind(ast) != SyntaxKind::Identifier && parent.expression(ast) != node
+        }
+        _ => false,
+    }
+}
+
+/// The expressions a binding pattern holds of its own, the defaults and the
+/// computed names of its elements: no reads of what it binds.
+fn own_parts(ast: &Ast, pattern: Node) -> Vec<Node> {
+    let is_pattern = |name: Node| {
+        matches!(
+            name.kind(ast),
+            SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern
+        )
+    };
+    let mut parts = Vec::new();
+    let mut patterns = vec![pattern];
+    while let Some(pattern) = patterns.pop() {
+        for element in pattern.elements(ast).iter() {
+            if element.kind(ast) != SyntaxKind::BindingElement {
+                continue;
+            }
+            let (name, key) = (element.name(ast), element.property_name(ast));
+            if !key.is_nil() && key.kind(ast) == SyntaxKind::ComputedPropertyName {
+                parts.push(key);
+            }
+            if !element.initializer(ast).is_nil() {
+                parts.push(element.initializer(ast));
+            }
+            if !name.is_nil() && is_pattern(name) {
+                patterns.push(name);
+            }
+        }
+    }
+    parts
 }
 
 /// The token starts of one file's nodes, by what decides one: a node's

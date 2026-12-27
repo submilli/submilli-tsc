@@ -20,11 +20,16 @@ use submilli_front_end::{Span, TypeKind};
 
 use super::rank::{COMPARED_BYTES, count};
 use super::{CANDIDATES, Hinter, advises_lib, candidates, shown_name};
+use crate::ast::get_source_file_of_node;
 use crate::diagnostic::{CandidateKind, Help};
 use crate::frontend::diagnosticwriter::FileLike;
-use crate::global_scope::{CHECKER_ONLY, Meaning, RESERVED_PREFIX, Symbol};
+use crate::global_scope::{
+    CHECKER_ONLY, DATE, DATE_CONSTRUCTOR, Meaning, RESERVED_PREFIX, Symbol, is_library_file,
+};
+use crate::name_place::{Reading, reading_of, reads_utc};
 use crate::prelude::{Node, SymbolFlags, SymbolId, SyntaxKind};
 use crate::sources::text_of;
+use crate::unavailable::USE_TEMPORAL;
 
 /// The work of an entry the names-in-scope query copies.
 const SCOPE_ENTRY: u64 = 4;
@@ -48,10 +53,7 @@ const TYPE_KEYWORDS: [&str; 10] = [
 /// `` `Date` is not supported `` family, F2-05 to F2-07): the name and the
 /// note.
 const REPLACEMENTS: [(&str, &str); 4] = [
-    (
-        "Date",
-        "Submilli has no `Date`: use `Temporal.Now.instant()` for wall-clock time, or `Temporal.ZonedDateTime` and `Temporal.Instant` for time values (immutable and timezone-aware)",
-    ),
+    (DATE, USE_TEMPORAL),
     (
         "WeakMap",
         "Submilli has no weak references: use `Map<K, V>`, which a `WeakMap` would behave as",
@@ -83,14 +85,6 @@ pub(super) struct Exporters {
     segments: BTreeMap<String, BTreeSet<String>>,
 }
 
-/// The meaning a name is read in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reading {
-    Value,
-    Type,
-    Namespace,
-}
-
 impl Hinter<'_, '_, '_, '_> {
     /// The hints of the unknown name `diagnostic` reports at `node`.
     pub(super) fn name(
@@ -105,6 +99,7 @@ impl Hinter<'_, '_, '_, '_> {
         }
         let name = text_of(node.text(ast));
         let reading = reading(ast, node, diagnostic.code);
+        let utc = reads_utc(ast, node);
         self.checker.begin_query();
         let meaning = match reading {
             Reading::Value => SymbolFlags::VALUE,
@@ -125,6 +120,7 @@ impl Hinter<'_, '_, '_, '_> {
             return Ok(Vec::new());
         }
         let mut names: BTreeSet<String> = BTreeSet::new();
+        let mut absent: BTreeSet<String> = BTreeSet::new();
         for symbol in symbols {
             let data = self.checker.sym(symbol);
             if data.name.is_internal() {
@@ -135,6 +131,22 @@ impl Hinter<'_, '_, '_, '_> {
             // list's.
             self.work.spend(count(text.len()));
             if text.len() > COMPARED_BYTES || !usable(&text) || text == name {
+                continue;
+            }
+            // The prelude's `Date` is a value to name for its `UTC` alone, a
+            // type of the name always the caller's; `DateConstructor` is none.
+            let preludes = match text.as_str() {
+                DATE => reading == Reading::Value && !utc,
+                DATE_CONSTRUCTOR => true,
+                _ => false,
+            };
+            if preludes
+                && data.declarations.iter().any(|declaration| {
+                    let file = get_source_file_of_node(ast, *declaration);
+                    is_library_file(FileLike::Source(file).file_name(ast))
+                })
+            {
+                absent.insert(text);
                 continue;
             }
             let flags = data.flags;
@@ -158,9 +170,13 @@ impl Hinter<'_, '_, '_, '_> {
             .flatten();
         let mut near = None;
         let mut unavailable = None;
+        let mut replacement = REPLACEMENTS.iter().find(|(lacking, _)| *lacking == name);
         if let Some(suggested) = pins.filter(|suggested| suggested != "arguments") {
-            if usable(&suggested) {
+            if usable(&suggested) && !absent.contains(&suggested) {
                 near = Some(suggested);
+            } else if suggested == DATE {
+                // (`date.now()`: what stands in for `Date` is no name near it.)
+                replacement = REPLACEMENTS.iter().find(|(lacking, _)| *lacking == DATE);
             } else {
                 unavailable = Some(Help::Note {
                     text: format!(
@@ -169,7 +185,6 @@ impl Hinter<'_, '_, '_, '_> {
                 });
             }
         }
-        let replacement = REPLACEMENTS.iter().find(|(lacking, _)| *lacking == name);
         // The runtime's import suggestions.
         let (imports, module) = self.imports(root, node, &name, reading)?;
         // A global the runtime lacks has its replacement, and a module's
@@ -502,35 +517,7 @@ fn reading(ast: &crate::ast::Ast, node: Node, code: i32) -> Reading {
     if matches!(code, 2503 | 2833) {
         return Reading::Namespace;
     }
-    let parent = node.parent(ast);
-    match parent.kind(ast) {
-        SyntaxKind::TypeReference => Reading::Type,
-        // The left of a `typeof` query's name is a value (`typeof
-        // config.port`), of any other qualified name a namespace.
-        SyntaxKind::QualifiedName if parent.left(ast) == node => {
-            let mut root = parent;
-            while root.parent(ast).kind(ast) == SyntaxKind::QualifiedName {
-                root = root.parent(ast);
-            }
-            if root.parent(ast).kind(ast) == SyntaxKind::TypeQuery {
-                Reading::Value
-            } else {
-                Reading::Namespace
-            }
-        }
-        SyntaxKind::ExpressionWithTypeArguments => {
-            let heritage = parent.parent(ast);
-            let implements = heritage.kind(ast) == SyntaxKind::HeritageClause
-                && (heritage.token(ast) == SyntaxKind::ImplementsKeyword
-                    || heritage.parent(ast).kind(ast) == SyntaxKind::InterfaceDeclaration);
-            if implements {
-                Reading::Type
-            } else {
-                Reading::Value
-            }
-        }
-        _ => Reading::Value,
-    }
+    reading_of(ast, node)
 }
 
 /// Where an import goes in the file `root`: its start, or after its

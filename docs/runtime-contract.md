@@ -628,7 +628,10 @@ Codegen "never re-infers". The producer must supply all of the following.
   packed array; an expression in `tuple_call_spread_sources` is evaluated
   once and held in a slot until its call ends (`emit_expr`), so the reads
   of an array of a call's arguments share it; a read in
-  `call_spread_index_reads` gives `undefined` past the array's end; a call
+  `call_spread_index_reads` gives `undefined` past the array's end (a
+  parameter of an `OmittedNumber` or `OmittedString` default, which tells the
+  two apart, gets its default, or the choice of the read and the default by
+  the array's `length`, a `Ternary`: INT-155, D-1109); a call
   that passes no argument evaluates and drops its `authored_arguments`
   after its callee (`emit_discarded_call_arguments`, of `Call`,
   `GenericCall`, `IntrinsicCall`, a closure's and a method's call), and a
@@ -4059,8 +4062,10 @@ the other sixteen files are byte for byte the same.
   unknown): value is unknown[]` in place of `value is T & unknown[]`.
 - `Object.assign`: TypeScript's four signatures, the last giving `unknown`.
 - `Set#intersection` gives `Set<T & U>`.
-- `Date`, a value of `DateConstructor` that holds `UTC` alone (SUB-2807):
-  withheld from the global scope until INT-155.
+- `Date`, a value of `DateConstructor` that holds `UTC` alone (SUB-2807), its
+  six optional fields `OmittedNumber`s (an `undefined` is `NaN`): in the global
+  scope since INT-155, a call a `MethodCall` of `UTC` on the `GlobalRef` of
+  `Date`, and any other use of the name STC0027 (D-1108).
 - The documentation of `Object.keys`, `values` and `entries` and of
   `RegExp#source`.
 - `submilli:csv` (SUB-2804): `parseRows`, `parseRecords`, `readRows`,

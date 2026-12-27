@@ -3531,6 +3531,15 @@ impl<'t> Validator<'t> {
                 }
                 else_valid?;
             }
+            // The argument at a position of the array of a call's arguments,
+            // or the parameter's default for none (`spreads`, INT-155).
+            TypedExprKind::Ternary { cond, then_, else_ }
+                if self.typed_ast.call_spread_index_reads.contains(then_) =>
+            {
+                self.converted_into(&expression.ty, [*then_, *else_])?;
+                self.spread_choice(id, parent, *cond, *then_)?;
+                self.expression(*else_, Some(id))?;
+            }
             TypedExprKind::Ternary { cond, then_, else_ } => {
                 self.converted_into(&expression.ty, [*then_, *else_])?;
                 // The test of an optional chain's held value (`chains`):
@@ -3948,9 +3957,10 @@ impl<'t> Validator<'t> {
         // parameters' reads, or, of a callee of no fixed parameter, is the
         // call's only argument (`f(...e, ...xs)` of a rest of a type
         // parameter's type, I-250, D-479).
+        // (Or the choice of one and its default, `spread_choice`.)
         let first_read = matches!(
             self.typed_ast.try_expr(user).map_err(arena)?.kind,
-            TypedExprKind::IndexAccess { .. }
+            TypedExprKind::IndexAccess { .. } | TypedExprKind::Ternary { .. }
         );
         if !first_read && self.sole_argument_of(call) != Some(argument) {
             return Err(invalid(
@@ -4025,6 +4035,59 @@ impl<'t> Validator<'t> {
         } else {
             Err(invalid("a read of a call's arguments is at no position"))
         }
+    }
+
+    /// The test `cond` and the read `read` of `choice`, an argument of
+    /// `call` (`spreads`, INT-155): `position < arguments.length` and the
+    /// read of that position of the same array, which the test evaluates.
+    fn spread_choice(
+        &mut self,
+        choice: ExprId,
+        call: Option<ExprId>,
+        cond: ExprId,
+        read: ExprId,
+    ) -> Result<(), CompilerFailure> {
+        let defect = "a choice of a call's argument tests no length of its arguments";
+        let TypedExprKind::IndexAccess { receiver, index } = &self.node(read, Some(choice))?.kind
+        else {
+            return Err(invalid(defect));
+        };
+        self.spread_source(*receiver, choice, call)?;
+        self.spread_position(*index, read)?;
+        self.spread_reads.insert(read);
+        let test = self.node(cond, Some(choice))?;
+        let TypedExprKind::Binary {
+            op: BinOp::Lt,
+            lhs,
+            rhs,
+        } = &test.kind
+        else {
+            return Err(invalid(defect));
+        };
+        self.spread_position(*lhs, cond)?;
+        let length = self.node(*rhs, Some(cond))?;
+        let TypedExprKind::InterfacePropertyAccess {
+            receiver: measured,
+            iface,
+            name,
+        } = &length.kind
+        else {
+            return Err(invalid(defect));
+        };
+        self.property(iface, &name.name)?;
+        let position = |id: ExprId| match self.typed_ast.try_expr(id).map(|at| &at.kind) {
+            Ok(TypedExprKind::Number(position)) => Some(*position),
+            _ => None,
+        };
+        if test.ty != Type::Boolean
+            || length.ty != Type::Number
+            || measured != receiver
+            || name.name != "length"
+            || position(*lhs) != position(*index)
+        {
+            return Err(invalid(defect));
+        }
+        Ok(())
     }
 
     /// The statics read or called through a subclass

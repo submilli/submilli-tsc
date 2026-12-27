@@ -561,9 +561,67 @@ fn a_global_the_runtime_lacks_names_its_replacement_and_answers_the_lib_advice()
     assert!(has(&helps, "note", "use `Map<K, V>`"), "{helps:?}");
     // No near miss beside a replacement.
     assert!(!has(&helps, "did_you_mean", ""), "{helps:?}");
-    let helps = one("const d = new Date();\n", "TS2304");
+    // `Date` holds `Date.UTC` alone (INT-155, D-1108): any other use has the
+    // replacement at the name, and the pin's error names that one.
+    let helps = one("const d = new Date();\n", "STC0027");
     assert!(has(&helps, "note", "Temporal.Now.instant()"), "{helps:?}");
-    assert!(!has(&helps, "note", "no `lib` option"), "{helps:?}");
+    assert!(
+        has(
+            &one("const d = new Date();\n", "TS2351"),
+            "note",
+            "this error follows from `Date` is not available in Submilli, except `Date.UTC`"
+        ),
+        "the pin's error"
+    );
+    assert!(
+        has(
+            &one("let d: Date;\n", "STC0027"),
+            "note",
+            "Temporal.ZonedDateTime"
+        ),
+        "as a type"
+    );
+    // The pin's suggestion of it is the replacement too, and no name near
+    // the reference is; but at `.UTC`, which `Date` has.
+    let helps = one("const n = date.now();\n", "TS2552");
+    assert!(has(&helps, "note", "Temporal.Now.instant()"), "{helps:?}");
+    assert!(!has(&helps, "did_you_mean", ""), "{helps:?}");
+    assert!(!has(&helps, "candidates", "Date"), "{helps:?}");
+    let helps = one("const n = date.UTC(2026);\n", "TS2552");
+    assert!(has(&helps, "did_you_mean", "`Date`"), "{helps:?}");
+    assert!(!has(&helps, "note", "Temporal"), "{helps:?}");
+    // The type of its value is no candidate.
+    let helps = one("let d: DateConstructr;\n", "TS2552");
+    assert!(!has(&helps, "did_you_mean", "DateConstructor"), "{helps:?}");
+    assert!(!has(&helps, "candidates", "DateConstructor"), "{helps:?}");
+    // The caller's own are names as any other.
+    for (source, code, name) in [
+        (
+            "class Date { y = 1; }\nconst d = new Dat();\n",
+            "TS2552",
+            "Date",
+        ),
+        ("class Date { y = 1; }\nlet d: Dat;\n", "TS2552", "Date"),
+        // (One of the prelude's value too, a type of the caller's.)
+        (
+            "interface Date { y: number }\nlet d: Dat;\n",
+            "TS2552",
+            "Date",
+        ),
+        (
+            "interface DateConstructor { y: number }\nlet d: DateConstructr;\n",
+            "TS2552",
+            "DateConstructor",
+        ),
+    ] {
+        let helps = one(source, code);
+        assert!(
+            has(&helps, "did_you_mean", &format!("`{name}`")),
+            "{source}{helps:?}"
+        );
+        assert!(has(&helps, "candidates", name), "{source}{helps:?}");
+        assert!(!has(&helps, "note", "Temporal"), "{source}{helps:?}");
+    }
     // TypeScript's advice to install `@types`.
     let helps = one("require(\"x\");\n", "TS2591");
     assert!(has(&helps, "note", "no `@types` packages"), "{helps:?}");

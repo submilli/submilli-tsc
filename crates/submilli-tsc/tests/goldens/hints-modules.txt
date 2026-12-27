@@ -162,8 +162,8 @@ new C();
 // with @test/hid
 import { make } from "@test/hid";
 const n: number = make();
---- TS2322 Type '__submilli_hidden_3_Hidden' is not assignable to type 'number'.
-[note] `__submilli_hidden_3_Hidden` is the compiler's name for `Hidden`, declared by the package `@test/hid`, which exports it as a type only
+--- TS2322 Type '__submilli_hidden_2_Hidden' is not assignable to type 'number'.
+[note] `__submilli_hidden_2_Hidden` is the compiler's name for `Hidden`, declared by the package `@test/hid`, which exports it as a type only
 === TS2322
 // lib.ts
 import * as m from "./A";

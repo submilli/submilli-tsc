@@ -1802,8 +1802,9 @@ fn round_trip_with(
 /// adds `submilli:human`'s `DismissCondition` and `DismissParamValue` (an
 /// alias, with its alias namespace's entry; SUB-2700); `f354577a` the
 /// module `submilli:csv`, its five functions and three types (SUB-2804;
-/// the prelude's `Date` and `DateConstructor` are withheld until INT-155).
-const RUNTIME_ENTRIES: usize = 318;
+/// and the prelude's value `Date`, SUB-2807, since INT-155: its type
+/// `DateConstructor` was an entry before, a hidden one).
+const RUNTIME_ENTRIES: usize = 319;
 
 /// The entries of the alias namespaces the kitchen package's aliases add
 /// (`Keys`, bounded, among them).

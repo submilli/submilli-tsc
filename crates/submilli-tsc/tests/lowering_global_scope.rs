@@ -190,6 +190,56 @@ fn array_of(element: Type) -> Type {
 // ---------------------------------------------------------------------
 
 #[test]
+fn date_utc_is_a_method_call_of_the_preludes_date() {
+    // INT-155 (D-1003): the tree upstream's own test writes for it, the
+    // omitted fields their defaults for no argument; an `undefined` is an
+    // argument.
+    for (call, expected) in [
+        (
+            "Date.UTC(2026, 3)",
+            [2026.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0].map(TypedExprKind::Number),
+        ),
+        (
+            "Date[\"UTC\"](2026, undefined, 1, 2, 3, 4, 5)",
+            [
+                TypedExprKind::Number(2026.0),
+                TypedExprKind::Undefined,
+                TypedExprKind::Number(1.0),
+                TypedExprKind::Number(2.0),
+                TypedExprKind::Number(3.0),
+                TypedExprKind::Number(4.0),
+                TypedExprKind::Number(5.0),
+            ],
+        ),
+    ] {
+        let source = format!("function main(): number {{\n  return {call};\n}}\n");
+        let typed_ast = lowered(&source);
+        let (receiver, iface, args, ty) = only(&typed_ast, |expr| match &expr.kind {
+            TypedExprKind::MethodCall {
+                receiver,
+                iface,
+                member: Member::Named(name),
+                args,
+                type_predicate: None,
+                ..
+            } if name.name == "UTC" => Some((*receiver, iface, args, &expr.ty)),
+            _ => None,
+        });
+        assert_eq!((iface, ty), (&prelude("DateConstructor"), &Type::Number));
+        let receiver = at(&typed_ast, receiver);
+        assert!(
+            matches!(&receiver.kind, TypedExprKind::GlobalRef { mangled, .. } if *mangled == prelude("Date")),
+            "{receiver:?}"
+        );
+        let passed: Vec<TypedExprKind> = args
+            .iter()
+            .map(|arg| at(&typed_ast, *arg).kind.clone())
+            .collect();
+        assert_eq!(passed, expected, "{call}");
+    }
+}
+
+#[test]
 fn console_log_is_a_method_call_of_the_declaring_interface_with_its_arguments_packed() {
     let source = "function main(): number {\n  console.log(\"a\", 1);\n  return 0;\n}\n";
     let typed_ast = lowered(source);

@@ -5,6 +5,7 @@
 # Our errors that tsc does not share: the rows of the profile that reject what TypeScript accepts.
 extra	*	`declare` is not allowed in a script			row ambient-declarations a script rejects every `declare` (O-86)
 extra	*	`*` is not available in Submilli			row absent-globals a name only the pin's checker declares (STC0027)
+extra	*	`Date` is not available in Submilli, except `Date.UTC`			row absent-globals a use of `Date` that is not `Date.UTC` (STC0027, D-1108)
 extra	*	the generic function type `*` is used as *			row generic-value-conversions G1, G2: a generic function value where its type arguments cannot reach it (STC0036)
 extra	*	a call whose type arguments TypeScript infers from the type parameters of the generic function type `*` is held at that type			row generic-value-conversions a held call of a generic function value (STC0036)
 extra	*	a call whose generic result `*` TypeScript infers from a generic argument is held as a value			row generic-value-conversions a held generic result (STC0036)

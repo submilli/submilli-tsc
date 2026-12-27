@@ -3319,6 +3319,11 @@ INT-030.
   number)`): JavaScript `1`, the back end `2` (the call passes
   `undefined` for the omitted argument, as for a tuple's rest, parity
   420).
+- Also (INT-155, 2026-12-27, at `f354577a`): `const utc = Date.UTC;
+  utc(2026)`, and `Date.UTC` passed as a `(year: number, month?: number) =>
+  number` and called with the year: JavaScript `1767225600000`, the back end
+  `NaN` (each field left out is an `undefined`; parity
+  `1172_date_utc_held_with_arguments_left_out.ts`, in the ledger).
 - Upstream issue: SUB-2115 (Backlog). Records: row
   `omitted-argument-through-a-function-type` (§12); parity scripts
   `tests/lowering/383_omitted_argument_through_a_function_type.ts`,
@@ -4361,6 +4366,8 @@ INT-030.
   first parameter with a default or a rest (`TypedParam::default`,
   `rest`), not its first optional one; give each host function
   ECMA-262's `length`.
+- Also `Date.UTC.length` (INT-155, 2026-12-27, at `f354577a`): JavaScript
+  `7`, the back end `1` (script 500).
 - Upstream issue: SUB-1829, which upstream's fixtures name for the
   optional parameter (`tests/fixtures/function_length.ts`: "Submilli
   stops at it (SUB-1829)") and for a native constructor's `length`
@@ -17928,3 +17935,42 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   instantiation expression: the first is STC0040, the second runs as `new
   Array<string>(2).fill("a")` does.
 - Owner: PRF-065.
+
+## I-1164 — Upstream note: codegen is exponential in nested calls that read their arguments from one array
+
+- Programs (INT-155's review, 2026-12-27, at `f354577a`; the first at its base
+  too): `f(...([E] as [number, number?]))` of an `f(a: number, b?: number)`,
+  and `xs.lastIndexOf(...([E] as [number, number?]))`, each `E` the same call
+  again.
+- The result is JavaScript's. The time to compile grows with the references to the
+  array, to the power of the nesting: one for each parameter read, and two for
+  each that is the choice of D-1109 (the `length` and the read).
+  - `f(…)`, two: 0.14 s at 12 levels, 0.24 s at 14.
+  - `lastIndexOf`, three: 0.47 s at 10, 3.4 s at 12, 28.8 s at 14. At INT-155's
+    base two, and a wrong result (from index `0`).
+  - `Number(...[E])`, two: 0.50 s at 16, 7.0 s at 20. At the base one, 0.10 s at
+    20, and right: slower since INT-155, only nested this deep.
+  - `Date.UTC(...([E] as [number]))`, thirteen: 1.0 s at 5, 12.1 s at 6.
+- The array is in `tuple_call_spread_sources`, evaluated once and held in a slot
+  (`emit_expr`), but some walk enters it at each reference; which one is not
+  identified. The lowering's own (`missing_reads`) had the same growth and
+  enters each such array once since INT-155.
+- Proposed fix (a runtime change): each walk enters an expression of
+  `tuple_call_spread_sources` once.
+- Upstream issue: SUB-2851. Records: row `nested-spread-codegen-time` (§12). No
+  run test: the results agree.
+
+## I-1165 — A chain of members named `Symbol` takes `unavailable` more than linear time
+
+- Program (INT-155's review, 2026-12-27; its base too): `let d:
+  Symbol.Symbol.….Symbol;` of some hundred names. The same chain of `Date`, which
+  INT-155 asked for each name's symbol at first, took 0.9 s at 400 names and 9 s at
+  800.
+- Cause: `find` asks the checker for the symbol of each identifier spelled as a
+  checker-only name, and one of a qualified name resolves all before it again.
+  The nesting limit bounds it. `Date` asks for no member's name since INT-155: it
+  is the prelude's only of `globalThis`, itself a finding. The other names are
+  found as members by design (`globalThis.Symbol`, D-106).
+- Fix: ask for a member's symbol only where the first name of its chain is
+  `globalThis` or a namespace import.
+- Owner: HRD-002.

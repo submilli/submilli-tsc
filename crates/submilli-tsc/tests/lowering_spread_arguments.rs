@@ -13,7 +13,7 @@ mod common;
 
 use common::typecheck_to_typed_ast;
 use submilli_front_end::typed_ast::{TypedArrayElement, TypedExprKind};
-use submilli_front_end::{Diagnostic, ExprId, FileId, Type, TypedAst};
+use submilli_front_end::{BinOp, Diagnostic, ExprId, FileId, Type, TypedAst};
 
 const FILE: FileId = FileId(4);
 
@@ -164,6 +164,20 @@ fn render(t: &TypedAst, id: ExprId) -> String {
             format!("{}[{}]", render(t, *receiver), render(t, *index))
         }
         TypedExprKind::Sequence { result, .. } => format!("seq {}", render(t, *result)),
+        TypedExprKind::Ternary { cond, then_, else_ } => format!(
+            "({} ? {} : {})",
+            render(t, *cond),
+            render(t, *then_),
+            render(t, *else_)
+        ),
+        TypedExprKind::Binary {
+            op: BinOp::Lt,
+            lhs,
+            rhs,
+        } => format!("{} < {}", render(t, *lhs), render(t, *rhs)),
+        TypedExprKind::InterfacePropertyAccess { receiver, name, .. } => {
+            format!("{}.{}", render(t, *receiver), name.name)
+        }
         TypedExprKind::Cast {
             value,
             target_ty,
@@ -389,6 +403,111 @@ fn a_spread_at_a_fixed_parameter_binds_by_position() {
         ids(&t, |kind| matches!(kind, TypedExprKind::Call { mangled, .. } if mangled.as_str().ends_with("pair")))
             .len(),
         1
+    );
+}
+
+#[test]
+fn a_built_ins_parameter_a_spread_ends_before_has_its_default() {
+    // INT-155, D-1109: a parameter that tells no argument from `undefined`
+    // (`OmittedNumber`, `OmittedString`) has its default where the
+    // arguments end before it, which their length at run time decides at
+    // each position from the first spread on: a tuple may have grown or
+    // shrunk through a view of it as an array.
+    for (source, prefix, expected) in [
+        (
+            "function main(t: [number, number, number]): number {\n  return Date.UTC(...t);\n}\n",
+            "Date",
+            "(#[...t][0], (1 < #[...t].length ? #[...t][1] : 0), (2 < #[...t].length ? #[...t][2] : 1), (3 < #[...t].length ? #[...t][3] : 0), (4 < #[...t].length ? #[...t][4] : 0), (5 < #[...t].length ? #[...t][5] : 0), (6 < #[...t].length ? #[...t][6] : 0))",
+        ),
+        (
+            "function main(xs: number[], t: [number]): number {\n  return xs.lastIndexOf(...t);\n}\n",
+            "xs",
+            "(#[...t][0], (1 < #[...t].length ? #[...t][1] : inf))",
+        ),
+        (
+            "function main(xs: number[], ys: number[]): number {\n  return xs.lastIndexOf(1, ...ys);\n}\n",
+            "xs",
+            "(#[1, ...ys][0], (1 < #[1, ...ys].length ? #[1, ...ys][1] : inf))",
+        ),
+        // A written argument before a spread is one, whatever it is.
+        (
+            "function main(t: [number, number, number, number, number]): number {\n  return Date.UTC(2026, undefined, ...t);\n}\n",
+            "Date",
+            "(#[2026, undefined, ...t][0], #[2026, undefined, ...t][1], (2 < #[2026, undefined, ...t].length ? #[2026, undefined, ...t][2] : 1), (3 < #[2026, undefined, ...t].length ? #[2026, undefined, ...t][3] : 0), (4 < #[2026, undefined, ...t].length ? #[2026, undefined, ...t][4] : 0), (5 < #[2026, undefined, ...t].length ? #[2026, undefined, ...t][5] : 0), (6 < #[2026, undefined, ...t].length ? #[2026, undefined, ...t][6] : 0))",
+        ),
+        (
+            "function main(e: []): string {\n  return String(...e);\n}\n",
+            "String",
+            "((0 < #[...e].length ? #[...e][0] : \"\"))",
+        ),
+    ] {
+        let t = lowered(source);
+        let found = calls(&t, prefix);
+        assert_eq!(found.len(), 1, "{source}\n{found:?}");
+        assert!(found[0].ends_with(expected), "{source}\n{found:?}");
+        assert_eq!(t.tuple_call_spread_sources.len(), 1, "{source}");
+    }
+    // A choice is of the parameter's slot, as the read is.
+    let t = lowered(
+        "function main(xs: number[], t: [number, number?]): number {\n  return xs.lastIndexOf(...t);\n}\n",
+    );
+    let slot = Type::union(vec![Type::Number, Type::Undefined]);
+    let choice = ids(&t, |kind| matches!(kind, TypedExprKind::Ternary { .. }));
+    assert_eq!(choice.len(), 1);
+    assert_eq!(type_of(&t, choice[0]), slot);
+    // A parameter whose default an `undefined` has too, and a function's of
+    // the program, read their positions alone.
+    for source in [
+        "function main(s: string, t: [number]): string {\n  return s.slice(...t);\n}\n",
+        "function f(a: number, b: number = 2): number {\n  return a + b;\n}\nfunction main(t: [number]): number {\n  return f(...t);\n}\n",
+    ] {
+        let t = lowered(source);
+        assert_eq!(t.call_spread_index_reads.len(), 2, "{source}");
+    }
+}
+
+#[test]
+fn nested_spreads_of_a_built_ins_arguments_take_linear_time() {
+    // Each array of a call's arguments is read twice for each parameter
+    // that may have its default (and once for each other): a walk at each
+    // read doubles at each level.
+    let started = std::time::Instant::now();
+    for (open, close) in [
+        ("Number(...([", "] as [number?]))"),
+        ("xs.lastIndexOf(...([", "] as [number, number?]))"),
+        ("f(...([", "] as [number, number?]))"),
+    ] {
+        let source = format!(
+            "const xs: number[] = [1];\nfunction f(a: number, b?: number): number {{ return a; }}\nfunction main(): number {{ return {}1{}; }}\n",
+            open.repeat(30),
+            close.repeat(30)
+        );
+        lowered(&source);
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_choice_of_a_spread_argument_is_within_the_nesting_limit() {
+    // The levels below a choice are the call's to answer for: a program one
+    // past the limit is refused, and none is an internal failure.
+    let source = |terms: usize| {
+        format!(
+            "function k(xs: number[], t: [number?]): number {{\n  return xs.lastIndexOf({}1, ...t);\n}}\nfunction main(): number {{\n  return k([1], []);\n}}\n",
+            "1 + ".repeat(terms)
+        )
+    };
+    lowered(&source(1_016));
+    let refused = located(&source(1_017));
+    assert!(
+        refused
+            .iter()
+            .any(|(_, message)| message.contains("nesting exceeds")),
+        "{refused:?}"
     );
 }
 

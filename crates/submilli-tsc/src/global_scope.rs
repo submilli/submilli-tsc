@@ -97,8 +97,21 @@ const JSON_NAMESPACE: &str = "JSON";
 /// The directory of the rendered library files.
 pub(crate) const LIBRARY_DIRECTORY: &str = "submilli:///declarations";
 
+/// Whether the program's file `file_name` is a library file.
+pub(crate) fn is_library_file(file_name: &str) -> bool {
+    file_name
+        .strip_prefix(LIBRARY_DIRECTORY)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// The file of the global declarations.
 pub(crate) const GLOBALS_FILE: &str = "submilli.globals.d.ts";
+
+/// The prelude's `Date` value, of which a program may write `Date.UTC`
+/// alone, and its type, which it may not name (`unavailable`, row
+/// `absent-globals`, D-1003).
+pub(crate) const DATE: &str = "Date";
+pub(crate) const DATE_CONSTRUCTOR: &str = "DateConstructor";
 
 /// The internal file.
 pub(crate) const INTERNAL_FILE: &str = "submilli.internal.d.ts";

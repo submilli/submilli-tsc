@@ -78,13 +78,6 @@ const PUBLIC_PRELUDE_VALUES: [&str; 8] = [
     "decodeURI",
 ];
 
-/// The prelude's value and its type that no program sees yet: `Date`, which
-/// holds `Date.UTC` alone since SUB-2807. Row `absent-globals` keeps the
-/// name absent, with the note that names `Temporal`, until INT-155 brings
-/// its exception (D-1003, D-1020).
-const WITHHELD_VALUE: &str = "Date";
-const WITHHELD_TYPE: &str = "DateConstructor";
-
 /// The export that upstream hides from every consumer but its owner
 /// (`PackageDeclaration::without_finalizer`).
 const FINALIZER: &str = "finalizer";
@@ -4091,7 +4084,7 @@ pub(super) fn global_prelude_types(
 /// ([`super::internal::is_utility_alias`]), and none of the names the pin's
 /// checker gives its own meaning ([`super::internal::is_checkers_name`]:
 /// `Function`, `Symbol`, ...), which the runtime's prelude does not declare
-/// (D-117), nor [`WITHHELD_TYPE`].
+/// (D-117).
 fn is_global_prelude_type(key: &str, symbol: &TypeSymbol) -> bool {
     matches!(
         symbol.kind,
@@ -4100,7 +4093,6 @@ fn is_global_prelude_type(key: &str, symbol: &TypeSymbol) -> bool {
         && !is_view_alias(key, symbol)
         && !super::internal::is_utility_alias(key, symbol)
         && !super::internal::is_checkers_name(key)
-        && key != WITHHELD_TYPE
 }
 
 /// The global namespaces: the prelude's and the host packages', by package
@@ -4137,8 +4129,8 @@ pub(super) fn is_view_alias(key: &str, symbol: &TypeSymbol) -> bool {
 /// [`PUBLIC_PRELUDE_VALUES`] by key, those by symbol name where the key is
 /// a dispatch key, then the host packages' functions; but the values
 /// `hidden` hides by package and key (a `finalizer`, which upstream hides
-/// from every consumer but the owner first), [`WITHHELD_VALUE`], and the
-/// names a declaration cannot have.
+/// from every consumer but the owner first), and the names a declaration
+/// cannot have.
 pub(super) fn global_values<'d>(
     prelude: &'d PackageDeclaration,
     host: &[&'d PackageDeclaration],
@@ -4150,7 +4142,7 @@ pub(super) fn global_values<'d>(
         prelude
             .values
             .iter()
-            .filter(|(key, _)| *key != WITHHELD_VALUE && !hidden(prelude_name, key))
+            .filter(|(key, _)| !hidden(prelude_name, key))
     };
     for (key, symbol) in prelude_values() {
         let constructor_binding = matches!(

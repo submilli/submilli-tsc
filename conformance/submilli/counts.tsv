@@ -1,8 +1,8 @@
 # The outcomes of the harness's `submilli` mode (PRF-000): outcome, detail, cases.
 # `row` lines: the cases whose differences name the row.
 # Written by `UPDATE_SUBMILLI_MODE=1`; any change fails the `conformance` stage.
-excluded	absent-globals	30
-excluded	ambient-declarations	722
+excluded	absent-globals	69
+excluded	ambient-declarations	720
 excluded	arguments	15
 excluded	array-holes	4
 excluded	builtin-namespace-write	1
@@ -15,7 +15,7 @@ excluded	feature:async	89
 excluded	feature:class-values	95
 excluded	feature:enum-forms	3
 excluded	feature:generators	91
-excluded	feature:namespaces	564
+excluded	feature:namespaces	563
 excluded	feature:nested-classes	85
 excluded	feature:object-accessors	15
 excluded	feature:overloads	171
@@ -27,12 +27,12 @@ excluded	function-expando	22
 excluded	generic-value-conversions	6
 excluded	import-equals	17
 excluded	interface-merging	17
-excluded	not-lowered	242
+excluded	not-lowered	239
 excluded	prototype-mutation	5
 excluded	require	5
 excluded	runtime-evaluation	12
 excluded	this-outside-class	31
-excluded	var	1940
+excluded	var	1930
 limit		10
 model	cast-write-target	3
 model	catch-binding-error	3
@@ -47,10 +47,10 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1571
+pass		1557
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
-strict	any-ban	194
+strict	any-ban	190
 strict	array-invariance	1
 strict	assertion-predicates	2
 strict	cast-targets	1
@@ -67,17 +67,17 @@ strict	no-function-type	1
 strict	nominal-classes	9
 strict	optional-member-width	3
 strict	readonly-member-view	6
-strict	required-initializer	51
+strict	required-initializer	47
 strict	rest-and-overrides	2
 strict	shared-contextual-type-parameters	1
 strict	stable-predicate-reference	4
 strict	static-field-init	19
 strict	suppression-directives	3
 strict	throw-error-only	6
-strict	user-predicates	6
+strict	user-predicates	5
 strict	writable-member-invariance	10
 syntax		534
-row	absent-globals	122
+row	absent-globals	271
 row	accessor-half-redefinition	3
 row	ambient-declarations	2058
 row	and-falsy-operand	1

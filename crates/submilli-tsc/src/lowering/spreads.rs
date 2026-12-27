@@ -18,7 +18,11 @@
 //!   `tuple_call_spread_sources`: evaluated once), each fixed parameter
 //!   the read of its position (in `call_spread_index_reads`: one past the
 //!   end gives `undefined`), and the rest parameter the array's elements
-//!   from its position (`slice`; upstream's `collect_call_arguments`).
+//!   from its position (`slice`; upstream's `collect_call_arguments`). A
+//!   built-in's parameter that tells no argument from `undefined`
+//!   (`DefaultValue::OmittedNumber`, `OmittedString`: `Date.UTC(...ymd)`,
+//!   INT-155) takes its default where the arguments end before it
+//!   (`position < arguments.length ? read : default`).
 //!   The positions are the run time's, so a tuple with optional elements
 //!   fills them as JavaScript does (row `call-spread-optional-tuple`).
 //! - **Into no parameter** (a callee of none, which TypeScript passes an
@@ -36,7 +40,7 @@
 
 use submilli_front_end::typed_ast::{TypedArrayElement, TypedExprKind};
 use submilli_front_end::types::TupleType;
-use submilli_front_end::{ExprId, Ident, Member, ObjectField, Param, Type};
+use submilli_front_end::{BinOp, DefaultValue, ExprId, Ident, Member, ObjectField, Param, Type};
 
 use super::declared::ParameterFacts;
 use super::dispatch::Temporary;
@@ -212,6 +216,15 @@ enum Effective {
     Exact(usize),
     /// Any number from this position on (after this many known ones).
     OpenFrom(usize),
+}
+
+/// Whether `param` tells no argument from an `undefined`, as only a
+/// built-in's does.
+fn tells_omitted(param: &Param) -> bool {
+    matches!(
+        param.default,
+        Some(DefaultValue::OmittedNumber { .. } | DefaultValue::OmittedString(_))
+    )
 }
 
 /// The fewest arguments a call of the parameters `facts`, whose rest
@@ -710,12 +723,41 @@ impl<'l> Lowerer<'l, '_> {
             }
             return Ok(Vec::new());
         }
-        let collected = self.collected_arguments(node, held, arguments)?;
+        // The positions from the first spread on: a tuple's length at run
+        // time may differ from its type's (it may be written through a view
+        // of it as an array), so whether an argument reaches one is decided
+        // there.
+        let spread_from = arguments
+            .iter()
+            .position(|argument| self.is_spread(argument))
+            .unwrap_or(arguments.len());
+        let chooses =
+            |position: usize, param: &Param| position >= spread_from && tells_omitted(param);
+        // (A choice reads the array's length three levels below itself, one
+        // more than a read of a position is below the call.)
+        let levels = if callee
+            .params
+            .iter()
+            .take(fixed)
+            .enumerate()
+            .any(|(position, param)| chooses(position, param))
+        {
+            2
+        } else {
+            0
+        };
+        let collected = self.below(node, levels, |lowerer| {
+            lowerer.collected_arguments(node, held, arguments)
+        })?;
         let mut args = Vec::with_capacity(reads);
         for (position, param) in callee.params.iter().take(fixed).enumerate() {
             let declared = self.parameter_at(node, callee.signature, position, &param.ty)?;
             let slot = ObjectField::widen_optional(param.is_omittable(), declared);
-            args.push(self.spread_read(node, collected, position, slot)?);
+            args.push(if chooses(position, param) {
+                self.spread_read_or_default(node, collected, position, slot, param)?
+            } else {
+                self.spread_read(node, collected, position, slot)?
+            });
         }
         // A spread at a fixed position before a rest parameter of a type
         // parameter's type the call does not instantiate (`f(...pair,
@@ -919,6 +961,54 @@ impl<'l> Lowerer<'l, '_> {
         )?;
         self.keep_call_spread_index_read(read);
         Ok(read)
+    }
+
+    /// The argument at `position` of the array `collected` of the call
+    /// `node`'s arguments, or the default `param` has for no argument where
+    /// they end before it: `position < collected.length ? read : default`,
+    /// of the type `slot`, a level below the call.
+    fn spread_read_or_default(
+        &mut self,
+        node: Node,
+        collected: ExprId,
+        position: usize,
+        slot: Type,
+        param: &Param,
+    ) -> Step<ExprId> {
+        let Some(array) = self.library.prelude_type("Array") else {
+            return Err(self.refuse_kind(node));
+        };
+        let name = Ident {
+            name: "length".into(),
+            span: self.span(node)?,
+        };
+        let Some(length) = self.interface_property_of(collected, array, name) else {
+            return Err(self.refuse_kind(node));
+        };
+        let (cond, then_, else_) = self.below(node, 1, |lowerer| {
+            let (lhs, rhs) = lowerer.below(node, 1, |lowerer| {
+                let at = lowerer.position_number(node, position)?;
+                Ok((at, lowerer.push_spliced(node, length, Type::Number)?))
+            })?;
+            let test = TypedExprKind::Binary {
+                op: BinOp::Lt,
+                lhs,
+                rhs,
+            };
+            let cond = lowerer.push_spliced(node, test, Type::Boolean)?;
+            let read = lowerer.spread_read(node, collected, position, slot.clone())?;
+            let (kind, ty) =
+                lowerer.default_argument(node, param, false, GenericDefaults::Refused)?;
+            Ok((cond, read, lowerer.push_spliced(node, kind, ty)?))
+        })?;
+        self.push_spliced(node, TypedExprKind::Ternary { cond, then_, else_ }, slot)
+    }
+
+    /// Whether `argument` is written as a spread.
+    fn is_spread(&self, argument: &Argument) -> bool {
+        argument
+            .written()
+            .is_some_and(|written| written.kind(self.ast) == SyntaxKind::SpreadElement)
     }
 
     /// The elements of the array `collected` of the call `node`'s

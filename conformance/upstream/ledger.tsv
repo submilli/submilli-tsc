@@ -160,6 +160,9 @@ fixtures/expect_error_compound_write_reads_base_type.ts	differs ours STC0069[upd
 fixtures/expect_error_concat_array_as_element.ts	accepted upstream @10	row concat-array-element
 fixtures/expect_error_condition_tests_follow_tsc_operands.ts	differs ours TS2774@21 TS2774@22 TS2774@25 TS2869@26 TS2783@28 upstream @21 @22 ?@24 @25 ?@26 @28	typescript TS2869; typescript none
 fixtures/expect_error_conflicting_inherited_call_signatures.ts	refused STC0025[not-lowered]@12 STC0025[not-lowered]@13	owner EXT-001
+fixtures/expect_error_date_constructor.subm	differs ours STC0027[absent-globals]@4 TS2351@4 upstream @4	row absent-globals; typescript TS2351	the pin's error that follows from the name is listed after it (D-821)
+fixtures/expect_error_date_now.subm	differs ours STC0027[absent-globals]@4 TS2339@4 upstream @4	row absent-globals; typescript TS2339	the pin's error that follows from the name is listed after it (D-821)
+fixtures/expect_error_date_type.subm	differs ours @3 STC0027[absent-globals]@3 TS2749@3 upstream @3 @3	row absent-globals; typescript TS2749	the pin's error that follows from the name is listed after it (D-821)
 fixtures/expect_error_delete_unsupported.ts	differs ours TS1109@22 TS1389@22 TS1005@23 TS1005@23 upstream @28 @29 @30 @30 @32	typescript TS1389; typescript TS1109; typescript TS1005; typescript none
 fixtures/expect_error_destructuring_flow_reset.ts	differs ours TS2322[writable-member-invariance]@4 TS18047@6 upstream @6	row writable-member-invariance
 fixtures/expect_error_empty_array_evolving.ts	differs ours TS2322@4 upstream @3 @4 @4	row no-evolving-any

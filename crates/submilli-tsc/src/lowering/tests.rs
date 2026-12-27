@@ -11261,6 +11261,80 @@ fn the_forms_of_spread_arguments_are_valid_and_each_defect_found() {
 }
 
 #[test]
+fn the_choice_of_a_spread_argument_is_valid_and_each_defect_found() {
+    // INT-155: the argument at a position, or the default of a built-in's
+    // parameter where the arguments end before it.
+    const DEFECT: &str = "a choice of a call's argument tests no length of its arguments";
+    let source = "function main(xs: number[], t: [number, number?]): number { return xs.lastIndexOf(...t); }";
+    let choice = |t: &TypedAst| -> (ExprId, ExprId, ExprId) {
+        let id = expression_ids(t, |e| matches!(e.kind, TypedExprKind::Ternary { .. }))[0];
+        match &t.try_expr(id).unwrap().kind {
+            TypedExprKind::Ternary { cond, then_, .. } => (id, *cond, *then_),
+            other => panic!("{other:?}"),
+        }
+    };
+    let operands = |t: &TypedAst| -> (ExprId, ExprId) {
+        let (_, cond, _) = choice(t);
+        match &t.try_expr(cond).unwrap().kind {
+            TypedExprKind::Binary { lhs, rhs, .. } => (*lhs, *rhs),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(defect_after(source, |_| {}), "valid");
+    // Another test, position, operand or member.
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, cond, _) = choice(t);
+            if let TypedExprKind::Binary { op, .. } = &mut t.try_expr_mut(cond).unwrap().kind {
+                *op = submilli_front_end::BinOp::Le;
+            }
+        }),
+        DEFECT
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (position, _) = operands(t);
+            t.try_expr_mut(position).unwrap().kind = TypedExprKind::Number(0.0);
+        }),
+        DEFECT
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, length) = operands(t);
+            t.try_expr_mut(length).unwrap().kind = TypedExprKind::Number(2.0);
+        }),
+        DEFECT
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            let (_, length) = operands(t);
+            let other = bare_expr(t, TypedExprKind::Undefined, Type::Undefined);
+            if let TypedExprKind::InterfacePropertyAccess { receiver, .. } =
+                &mut t.try_expr_mut(length).unwrap().kind
+            {
+                *receiver = other;
+            }
+        }),
+        DEFECT
+    );
+    // A choice that is no argument of the call.
+    let added = "function main(xs: number[], t: [number, number?]): number { return xs.lastIndexOf(...t) + 1; }";
+    assert_eq!(
+        defect_after(added, |t| {
+            let (id, _, _) = choice(t);
+            let sum = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::Binary { op, .. } if *op == submilli_front_end::BinOp::Add),
+            )[0];
+            if let TypedExprKind::Binary { lhs, .. } = &mut t.try_expr_mut(sum).unwrap().kind {
+                *lhs = id;
+            }
+        }),
+        "a read of a call's arguments is in no call"
+    );
+}
+
+#[test]
 fn the_rest_parameters_of_tuples_and_aliases_are_valid_and_each_defect_found() {
     // INT-044: a rest parameter holds an array, an alias of one or a
     // tuple, and nothing else.

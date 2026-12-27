@@ -3890,7 +3890,7 @@ impl<'l> Lowerer<'l, '_> {
     /// `ParameterFacts`); an empty array or object, the member of an enum
     /// or the value of a constant of the global scope (INT-037), each
     /// spliced at each call, as JavaScript evaluates a default.
-    fn default_argument(
+    pub(super) fn default_argument(
         &mut self,
         node: Node,
         param: &Param,
