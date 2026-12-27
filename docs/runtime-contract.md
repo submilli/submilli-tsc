@@ -719,10 +719,10 @@ Codegen "never re-infers". The producer must supply all of the following.
   a type parameter, a function, a constructor value), codegen computes
   `string | undefined` and coerces it to the node's type
   (`emit_stringify`, `codegen/function_emitter/json.rs`): a node typed
-  `string`, as TypeScript types the call, stops the program on
-  `undefined` (an upstream defect: the lowering gives the call with any
-  value; rows `json-stringify-undefined`, SUB-2190, and
-  `json-stringify-result`).
+  `string`, as TypeScript types the call, throws `MissingValueError` on
+  `undefined` (O-126, SUB-2262; rows `json-stringify-undefined` and
+  `json-stringify-result`), and one listed in `widened_missing_reads`, as
+  a read that may find no value is, gives `undefined` (D-1057).
 - Method calls: a non-generic method whose parameter or result is a type
   parameter, `unknown` or a union is a `GenericMethodCall` whose
   `is_generic` flags box those arguments and whose `return_cast` is the

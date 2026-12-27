@@ -1387,19 +1387,25 @@ fn the_intrinsics_are_intrinsic_calls() {
 fn json_stringify_takes_a_value_that_may_have_a_json_text() {
     let source = "function show<T>(x: T): string {\n  return JSON.stringify(x);\n}\nfunction main(): number {\n  const u = JSON.parse(\"1\");\n  const a = JSON.stringify(u);\n  const b = JSON.stringify(console);\n  const c = JSON.stringify(\"text\");\n  return 0;\n}\n";
     let typed_ast = lowered(source);
-    let values: Vec<&Type> = expressions(&typed_ast)
+    let calls: Vec<(&Type, &Type)> = expressions(&typed_ast)
         .into_iter()
         .filter_map(|expr| match &expr.kind {
             TypedExprKind::IntrinsicCall {
                 kind: Intrinsic::JsonStringify,
                 args,
             } => {
-                assert_eq!((args.len(), &expr.ty), (1, &Type::String));
-                Some(&at(&typed_ast, args[0]).ty)
+                assert_eq!(args.len(), 1);
+                Some((&at(&typed_ast, args[0]).ty, &expr.ty))
             }
             _ => None,
         })
         .collect();
+    let (values, types): (Vec<&Type>, Vec<&Type>) = calls.into_iter().unzip();
+    // Of the type `string` TypeScript gives it, but for the one a local that
+    // may be missing holds, which the lowering stores with `undefined` (row
+    // `missing-value`).
+    let held = Type::union(vec![Type::String, Type::Undefined]);
+    assert_eq!(types, [&Type::String, &held, &Type::String, &Type::String]);
     assert_eq!(
         values,
         [

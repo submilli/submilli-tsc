@@ -53,6 +53,7 @@ use submilli_front_end::source::is_relative_specifier;
 use submilli_front_end::{FileId, MangledName, ModulePath, PackageSurface, mangle};
 
 use crate::ast::Ast;
+use crate::diagnostic::{Code, Diagnostic, Stc};
 use crate::frontend::diagnosticwriter::FileLike;
 use crate::modules::ModuleTable;
 use crate::prelude::{Checker, ModifierFlags, Node, SymbolFlags, SymbolId, SyntaxKind};
@@ -79,6 +80,9 @@ pub(crate) struct ModuleSet {
     /// (`PackageSurface::WithTestModules`), its modules' statics too
     /// (upstream's `test_exports`); a script's is `Public`.
     surface: PackageSurface,
+    /// Whether an error of the program names a circle of its modules'
+    /// imports ([`Self::note_cycle`]).
+    has_reported_cycle: bool,
 }
 
 /// One module of a lowering.
@@ -125,6 +129,7 @@ impl ModuleSet {
             root_module: None,
             aliases: FxHashMap::default(),
             surface: PackageSurface::Public,
+            has_reported_cycle: false,
         }
     }
 
@@ -235,6 +240,7 @@ impl ModuleSet {
             root_module: Some(root_module.clone()),
             aliases: FxHashMap::default(),
             surface,
+            has_reported_cycle: false,
         }
     }
 
@@ -382,6 +388,33 @@ impl ModuleSet {
     /// The modules' source files, in their evaluation order.
     pub(crate) fn roots(&self) -> impl Iterator<Item = Node> + '_ {
         self.modules.iter().map(|module| module.root)
+    }
+
+    /// Notes which of the errors `reported` before the lowering is row
+    /// `import-cycles`' (STC0029), which covers the reads round the circle.
+    pub(crate) fn note_cycle(&mut self, reported: &[Diagnostic]) {
+        self.has_reported_cycle = reported
+            .iter()
+            .any(|one| one.code == Code::Stc(Stc::CircularImport));
+    }
+
+    /// Whether a value read at the source file `at`, declared in
+    /// `declared`, is one of a circle of imports whose error is reported:
+    /// none is where the circle is no error's, so the read's own is.
+    pub(crate) fn is_across_a_reported_cycle(&self, declared: Node, at: Node) -> bool {
+        self.has_reported_cycle && self.is_evaluated_after(declared, at)
+    }
+
+    /// Whether `declared` is the source file of a module evaluated after
+    /// that of `at`. A module's imports are evaluated before it, so `at`
+    /// then imports it round a circle (row `import-cycles`), or by an
+    /// import TypeScript elides (types, a constant enum's members), which
+    /// orders nothing.
+    fn is_evaluated_after(&self, declared: Node, at: Node) -> bool {
+        matches!(
+            (self.by_root.get(&declared), self.by_root.get(&at)),
+            (Some(declared), Some(at)) if declared > at
+        )
     }
 
     /// Whether `node` is the source file of a module of the lowering.

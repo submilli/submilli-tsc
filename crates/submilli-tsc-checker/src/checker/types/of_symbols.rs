@@ -1644,8 +1644,13 @@ impl<'a> Checker<'a> {
                     false, /*reportErrors*/
                 );
             }
-            let init_type =
-                self.check_declaration_initializer(element, CheckMode::NORMAL, contextual_type);
+            // SUBMILLI INTERVENTION (D-1056): the default's record stays that
+            // of its own check, not of this one for the pattern's implied
+            // type; nothing in `pin` mode, and the type is unchanged; Go:
+            // checker.go:getTypeFromBindingElement
+            let init_type = self.implying(element.initializer(self.ast), |checker| {
+                checker.check_declaration_initializer(element, CheckMode::NORMAL, contextual_type)
+            });
             let widened = self.get_widened_literal_type_for_initializer(element, init_type);
             return self.add_optionality(widened);
         }

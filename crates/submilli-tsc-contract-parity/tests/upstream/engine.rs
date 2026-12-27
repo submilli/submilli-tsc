@@ -68,14 +68,58 @@ pub struct Reported {
     pub rule: Option<&'static str>,
 }
 
-/// A compile call: what it reported of its files, each a path and a text.
+/// A compile call: what it reported of its files, each a path and a text,
+/// and the program it compiled of them, which TypeScript at the pin checks too ([`Compile::pin_reports`]).
 #[derive(Clone, Debug)]
 pub struct Compile {
     pub reported: Vec<Reported>,
     files: Vec<(String, String)>,
-    /// Whether the call is of a script that imports no caller's package,
-    /// which TypeScript at the pin can check alone ([`Compile::pin_reports`]).
-    alone: bool,
+    program: Program,
+}
+
+/// What a compile call compiles its sources as, with what a caller gives it
+/// beside the runtime's declarations and the standard library's.
+#[derive(Clone, Debug)]
+enum Program {
+    /// The one file, a script, with the packages it may import.
+    Script {
+        dependencies: Vec<PackageDeclaration>,
+        mcps: Vec<PackageDeclaration>,
+    },
+    Package {
+        name: String,
+        root: ModulePath,
+        modules: Vec<(ModulePath, FileId)>,
+        dependencies: Vec<PackageDeclaration>,
+        transitive: Vec<PackageDeclaration>,
+    },
+}
+
+impl Program {
+    fn script(request: &ScriptRequest<'_>) -> Self {
+        Self::Script {
+            dependencies: owned(request.dependencies),
+            mcps: owned(request.mcp),
+        }
+    }
+
+    fn package(request: &PackageRequest<'_>) -> Self {
+        Self::Package {
+            name: request.name.to_string(),
+            root: request.root_module.clone(),
+            modules: request
+                .modules
+                .iter()
+                .map(|module| (module.path.clone(), module.file))
+                .collect(),
+            dependencies: owned(request.dependencies),
+            transitive: owned(request.transitive),
+        }
+    }
+}
+
+fn owned(declarations: &[&PackageDeclaration]) -> Vec<PackageDeclaration> {
+    declarations.iter().copied().cloned().collect()
 }
 
 /// What a case that states diagnostics holds ours to: upstream's
@@ -224,7 +268,7 @@ fn report(
     diagnostics: Vec<Diagnostic>,
     sources: &Sources,
     structured: impl FnOnce() -> Vec<Structured>,
-    alone: bool,
+    program: impl FnOnce() -> Program,
 ) -> Vec<Diagnostic> {
     let structured = if through() == Through::Ours && !diagnostics.is_empty() {
         structured()
@@ -250,7 +294,7 @@ fn report(
                 .iter()
                 .map(|(_, file)| (file.path.as_str().to_string(), file.text().to_string()))
                 .collect(),
-            alone,
+            program: program(),
         });
         let given = upstream.unwrap_or(diagnostics);
         case.given.push(given.clone());
@@ -287,49 +331,101 @@ fn structured_package(request: &PackageRequest<'_>) -> Vec<Structured> {
 }
 
 impl Compile {
-    /// A call that reported `reported` of no file.
+    /// A call that reported `reported`, of an empty script.
     #[cfg(test)]
     pub fn reporting(reported: Vec<Reported>) -> Self {
         Self {
             reported,
-            files: Vec::new(),
-            alone: false,
+            ..Self::of_script("")
         }
     }
 
-    /// A call of the script `source` alone, as the file `case`.
+    /// A call of the script `source`, as the file `case`, which reported
+    /// nothing.
     #[cfg(test)]
     pub fn of_script(source: &str) -> Self {
         Self {
             reported: Vec::new(),
             files: vec![("case".to_string(), source.to_string())],
-            alone: true,
+            program: Program::script(&script_request(&[])),
         }
     }
 
     /// The codes and places of what TypeScript at the pin (`pin` mode, with
-    /// the product's options and global scope) reports of the call's files:
-    /// their syntax errors, or the errors of its check of a script alone.
-    /// A package's check, or one against a caller's packages, has no `pin`
-    /// form here.
+    /// the product's options and global scope) reports of the call's
+    /// program: its files' syntax errors, or where they have none the errors
+    /// of its check.
     pub fn pin_reports(&self) -> Vec<(String, Place)> {
-        let stdlib = runtime::stdlib_package_declarations();
-        let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
-        let mut found = Vec::new();
+        // (In the call's order, which gives each file its id.)
+        let mut sources = Sources::new();
         for (path, text) in &self.files {
-            let (sources, file) =
-                Sources::single(path.as_str(), text).expect("a source the call read");
-            let mut structured = oracle::syntax_errors(text, file).unwrap_or_default();
-            if structured.is_empty() && self.alone {
-                structured = oracle::check_pin_structured(text, &script_request(&stdlib))
-                    .unwrap_or_default();
-            }
-            found.extend(structured.iter().map(|one| {
+            sources
+                .add(path.as_str(), text)
+                .expect("a source the call read");
+        }
+        let mut structured: Vec<Structured> = sources
+            .iter()
+            .flat_map(|(file, source)| {
+                oracle::syntax_errors(source.text(), file).expect("a parse at the pin")
+            })
+            .collect();
+        if structured.is_empty() {
+            structured = self.pin_check(&sources);
+        }
+        structured
+            .iter()
+            .map(|one| {
                 let place = Reported::of(&one.project(), &sources, &[]).place;
                 (one.code.to_string(), place)
-            }));
+            })
+            .collect()
+    }
+
+    /// The errors of the pin's check of the call's program; none where it
+    /// has no program to check.
+    fn pin_check(&self, sources: &Sources) -> Vec<Structured> {
+        let stdlib = runtime::stdlib_package_declarations();
+        let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+        match &self.program {
+            Program::Script { dependencies, mcps } => {
+                let (_, source) = sources.iter().next().expect("a script's source");
+                let request = ScriptRequest {
+                    dependencies: &dependencies.iter().collect::<Vec<_>>(),
+                    mcp: &mcps.iter().collect::<Vec<_>>(),
+                    ..script_request(&stdlib)
+                };
+                oracle::check_pin_structured(source.text(), &request).expect("a check at the pin")
+            }
+            Program::Package {
+                name,
+                root,
+                modules,
+                dependencies,
+                transitive,
+            } => {
+                let runtime = runtime_declarations();
+                let modules: Vec<PackageModule<'_>> = modules
+                    .iter()
+                    .map(|(path, file)| PackageModule { path, file: *file })
+                    .collect();
+                let request = PackageRequest {
+                    name,
+                    root_module: root,
+                    modules: &modules,
+                    sources,
+                    prelude: runtime.prelude,
+                    host: runtime.host,
+                    stdlib: &stdlib,
+                    dependencies: &dependencies.iter().collect::<Vec<_>>(),
+                    transitive: &transitive.iter().collect::<Vec<_>>(),
+                    config: None,
+                    surface: PackageSurface::Public,
+                };
+                oracle::check_pin_package_structured(&request)
+                    .expect("a check at the pin")
+                    .expect("a package of a root module and no syntax error")
+            }
         }
-        found
     }
 }
 
@@ -360,7 +456,7 @@ pub fn compile_script(
             diagnostics,
             &sources,
             || structured_script(source, file, &request),
-            packages.is_empty(),
+            || Program::script(&request),
         )
     };
     match compiled {
@@ -405,7 +501,7 @@ pub fn compile_package_with_transitive(
             diagnostics,
             &sources,
             || structured_package(&request),
-            false,
+            || Program::package(&request),
         )
     };
     match compiled {
@@ -455,7 +551,12 @@ pub fn infer_package(
         surface: PackageSurface::Public,
     };
     let (typed_ast, declaration, diagnostics) = check_package(&request);
-    let diagnostics = report(diagnostics, sources, || structured_package(&request), false);
+    let diagnostics = report(
+        diagnostics,
+        sources,
+        || structured_package(&request),
+        || Program::package(&request),
+    );
     (typed_ast, declaration, diagnostics)
 }
 
@@ -501,7 +602,7 @@ pub fn typecheck_to_typed_ast(source: &str, file: FileId) -> (TypedAst, Vec<Diag
         diagnostics,
         &sources,
         || structured_script(source, file, &request),
-        true,
+        || Program::script(&request),
     );
     (typed_ast, diagnostics)
 }
@@ -540,7 +641,7 @@ pub fn typecheck_package_to_typed_ast(
         diagnostics,
         &sources,
         || structured_package(&request),
-        false,
+        || Program::package(&request),
     );
     (typed_ast, diagnostics)
 }
@@ -641,7 +742,7 @@ pub fn infer(
         diagnostics,
         &sources,
         || structured_script(source, file, &request),
-        true,
+        || Program::script(&request),
     );
     (typed_ast, diagnostics)
 }
@@ -868,26 +969,66 @@ mod tests {
         assert_eq!(compile(Through::Ours, None, MISTYPED).compiles.len(), 1);
     }
 
+    /// The codes TypeScript reports of a call's files, with their lines.
+    fn pin_codes(compile: &Compile) -> Vec<(String, u32)> {
+        let reports = compile.pin_reports();
+        reports
+            .into_iter()
+            .map(|(code, place)| (code, place.line))
+            .collect()
+    }
+
     #[test]
-    fn typescript_reports_a_script_alone_and_every_syntax_error() {
-        let place = |line| Place {
-            file: "case".to_string(),
-            line,
-        };
-        let reports = |source: &str, alone| {
-            Compile {
-                alone,
-                ..Compile::of_script(source)
-            }
-            .pin_reports()
-        };
-        assert_eq!(reports(MISTYPED, true), [("TS2322".to_string(), place(2))]);
-        assert_eq!(reports(MISTYPED, false), []);
-        let unfinished = reports("function main(): void {\n  const n = ;\n}\n", false);
-        assert_eq!(unfinished, [("TS1109".to_string(), place(2))]);
+    fn typescript_reports_a_scripts_errors_or_its_syntax_errors() {
+        let reports = |source: &str| pin_codes(&Compile::of_script(source));
+        let found = |code: &str, line| (code.to_string(), line);
+        assert_eq!(reports(MISTYPED), [found("TS2322", 2)]);
+        let unfinished = "function main(): void {\n  const n = ;\n}\nconst s: number = \"a\";\n";
+        assert_eq!(reports(unfinished), [found("TS1109", 2)]);
         // A Submilli rule's error is none of TypeScript's.
         let invariance = "const a: number[] = [1];\nconst b: (number | string)[] = a;\n";
-        assert_eq!(reports(invariance, true), []);
+        assert_eq!(reports(invariance), []);
+    }
+
+    #[test]
+    fn typescript_reports_a_packages_errors_and_a_scripts_against_it() {
+        let root = ModulePath::from("index");
+        let compile_package = |lib: &str| {
+            let modules = [
+                (
+                    "index",
+                    "import { n } from \"./lib\";\nexport const m = n;\n",
+                ),
+                ("lib", lib),
+            ]
+            .map(|(path, source)| PackageSourceModule {
+                path: ModulePath::from(path),
+                source,
+            });
+            with_front_end(Through::Ours, None, || {
+                compile_package_with_transitive("/pack", root.clone(), &modules, &[], &[])
+                    .map(|compiled| compiled.declaration)
+                    .map_err(|errors| errors.len())
+            })
+        };
+        let (_, calls) = compile_package("export const n: number = \"a\";\n");
+        let reports = calls.compiles[0].pin_reports();
+        assert_eq!(
+            reports,
+            [(
+                "TS2322".to_string(),
+                calls.compiles[0].reported[0].place.clone()
+            )]
+        );
+
+        // A script of it: its import names what it exports.
+        let (declaration, _) = compile_package("export const n: number = 1;\n");
+        let declaration = declaration.expect("no panic").expect("a package");
+        let script = "import { m } from \"/pack\";\nconst s: string = m;\n";
+        let (_, calls) = with_front_end(Through::Ours, None, || {
+            compile_script(script, "case", FileId(0), &[&declaration], &[]).is_err()
+        });
+        assert_eq!(pin_codes(&calls.compiles[0]), [("TS2322".to_string(), 2)]);
     }
 
     #[test]

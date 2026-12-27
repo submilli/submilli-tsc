@@ -902,6 +902,66 @@ fn a_default_read_of_an_earlier_name_its_check_found_circular_is_the_plain_read(
     }
 }
 
+/// A default's record is of its own check, where the names before it have
+/// their types, and not of a later one for the type its pattern implies,
+/// which reads them as `any` (D-1056): the tree reads each at its type,
+/// and what TypeScript reports of the default stands alone.
+#[test]
+fn a_default_reads_the_names_before_it_at_their_types() {
+    let reads = |default: &str, first: &str| {
+        let source = format!(
+            "function id<T>(x: T): T {{ return x; }}\nfunction main(): unknown {{ const {{ a, b = {default} }} = {{ a: {first} }}; return b; }}"
+        );
+        let typed_ast = lowered(&source);
+        let mut found: Vec<Type> = exprs(&typed_ast)
+            .into_iter()
+            .filter(
+                |e| matches!(&e.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == "a"),
+            )
+            .map(|e| e.ty.clone())
+            .collect();
+        found.dedup();
+        found
+    };
+    for default in [
+        "a",
+        "a + 1",
+        "a * 2",
+        "(a)",
+        "-a",
+        "[a]",
+        "{ a }",
+        "{ ...{ a } }",
+        "() => a",
+        "a === 1",
+        "`${a}`",
+        "a ? 1 : 2",
+        "id(a)",
+        "[a, a].length",
+    ] {
+        assert_eq!(reads(default, "1"), [Type::Number], "{default}");
+    }
+    assert_eq!(reads("a + \"!\"", "\"x\""), [Type::String]);
+    let source = "function main(): unknown { const { a, b = a * 2 } = { a: \"x\" }; return b; }";
+    let messages: Vec<String> = diagnostics(source).into_iter().map(|d| d.message).collect();
+    assert_eq!(
+        messages,
+        [
+            "The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type."
+        ]
+    );
+}
+
+/// A call that fails in the right operand of `||`, whose callback is
+/// checked again, is the pin's error alone (I-890).
+#[test]
+fn a_failed_generic_call_beside_an_or_is_the_checkers_error_alone() {
+    let source =
+        "function id<T>(x: T): T { return x; } const p = id(-1) || [1].reduce((a, b) => b);";
+    let messages: Vec<String> = diagnostics(source).into_iter().map(|d| d.message).collect();
+    assert_eq!(messages, ["Expected 2 arguments, but got 1."]);
+}
+
 // ---------------------------------------------------------------------
 // Time bounds of the new walks
 // ---------------------------------------------------------------------

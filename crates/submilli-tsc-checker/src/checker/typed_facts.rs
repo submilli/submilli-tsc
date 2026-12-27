@@ -44,7 +44,9 @@
 //! the pattern's implied type reads a binding of the pattern as circular,
 //! I-290): such a check, from outside its parent's, of a node with any
 //! record records nothing, and nothing under it, so the table keeps the
-//! program's check; one of a node no check recorded records as before.
+//! program's check; one of a node no check recorded records as before. So
+//! is a check of a pattern's default for the pattern's implied type,
+//! before the program's check is over too ([`Checker::implying`], D-1056).
 //!
 //! The property is audited in tests ([`TypedFacts::mixed_record`], with the
 //! crate's `test-support`): each record keeps the types its check got
@@ -152,6 +154,13 @@ pub struct TypedFacts {
     /// The expression whose check, when it comes, is pinned
     /// ([`Checker::pinning`]).
     to_pin: Option<Node>,
+    // SUBMILLI INTERVENTION (D-1056): the default whose check is for its
+    // pattern's implied type (`Checker::implying`); Go:
+    // checker.go:getTypeFromBindingElement
+    /// The default of a pattern's element whose check, when it comes, is
+    /// for the type its pattern implies ([`Checker::implying`]): it
+    /// replaces no record.
+    to_imply: Option<Node>,
     // SUBMILLI INTERVENTION (D-392): whether the program's check is over
     // (`Checker::settle_typed_facts`); Go: checker.go:checkExpressionEx
     /// Whether the check of the program is over: a check a question after
@@ -273,6 +282,7 @@ impl TypedFacts {
             frames: Vec::new(),
             pending: Vec::new(),
             to_pin: None,
+            to_imply: None,
             check_over: false,
             elaborating: None,
             limit_after_check: None,
@@ -326,12 +336,14 @@ impl TypedFacts {
                 Some(parent) => parent.discarded || standing == Some(Standing::Pinned),
                 // A check from outside its parent's: of a node whose record
                 // is held or pinned it records nothing, unless it is the
-                // check to pin; nor, once the program's check is over, of a
-                // node with any record (D-392).
+                // check to pin; nor, once the program's check is over
+                // (D-392) or for a pattern's implied type (D-1056), of a
+                // node with any record.
                 None => {
                     !pinned
                         && (matches!(standing, Some(Standing::Held | Standing::Pinned))
-                            || (self.check_over && standing.is_some()))
+                            || ((self.check_over || self.to_imply == Some(node))
+                                && standing.is_some()))
                 }
             };
         let under_parent = parent.is_some();
@@ -672,6 +684,28 @@ impl Checker<'_> {
         let saved = self.typed_facts.to_pin.replace(node);
         let result = check(self);
         self.typed_facts.to_pin = saved;
+        result
+    }
+
+    // SUBMILLI INTERVENTION (D-1056): new; called where the type a pattern
+    // implies takes an element's default; Go:
+    // checker.go:getTypeFromBindingElement
+    /// Runs `check`, which checks `default`, a default of a destructuring
+    /// pattern, for the type the pattern implies, the contextual type of
+    /// the pattern's initializer: a check that reads the pattern's own
+    /// names as `any` (`checkIdentifier`, `isSameScopedBindingElement`),
+    /// which the pin runs whenever something asks for that type, before the
+    /// default's own check and after it. It replaces no record of the
+    /// default, so the table keeps the default's own check, where the
+    /// names have their types (`const { a, b = a } = { a: 1 }`). In `pin`
+    /// mode it only runs `check`.
+    pub(crate) fn implying<T>(&mut self, default: Node, check: impl FnOnce(&mut Self) -> T) -> T {
+        if !self.typed_facts.recording {
+            return check(self);
+        }
+        let saved = self.typed_facts.to_imply.replace(default);
+        let result = check(self);
+        self.typed_facts.to_imply = saved;
         result
     }
 
@@ -1017,6 +1051,31 @@ mod tests {
         assert_eq!(recorded_type(&table, PARENT), Some(TypeId(101)));
         assert_eq!(recorded_type(&table, OPERAND), Some(TypeId(2)));
         assert_eq!(recorded_type(&table, OTHER), Some(TypeId(200)));
+    }
+
+    #[test]
+    fn a_check_for_a_patterns_implied_type_replaces_no_record() {
+        // The first is recorded, as nothing else recorded the default.
+        let mut table = TypedFacts::new(true);
+        let implied = |table: &mut TypedFacts, ty| {
+            table.to_imply = Some(PARENT);
+            check(table, PARENT, STATEMENT, ty, |table| {
+                check(table, OPERAND, PARENT, ty, |_| {});
+            });
+            table.to_imply = None;
+        };
+        implied(&mut table, 1);
+        assert_eq!(recorded_type(&table, OPERAND), Some(TypeId(1)));
+        // The default's own check replaces it, and a later one for the
+        // implied type replaces neither the default nor what is under it.
+        check(&mut table, PARENT, STATEMENT, 2, |table| {
+            check(table, OPERAND, PARENT, 2, |_| {});
+        });
+        implied(&mut table, 3);
+        assert!(table.is_settled());
+        assert_eq!(recorded_type(&table, PARENT), Some(TypeId(2)));
+        assert_eq!(recorded_type(&table, OPERAND), Some(TypeId(2)));
+        assert_eq!(mixed(&table), None);
     }
 
     #[test]

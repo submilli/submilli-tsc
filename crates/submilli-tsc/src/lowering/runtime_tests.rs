@@ -345,7 +345,7 @@ impl<'l> Lowerer<'l, '_> {
     /// one of the values of the enum's members (upstream's
     /// `enum_runtime_members`); `None` for a type that is no enum, and
     /// for an enum no declaration of the scope stands behind.
-    fn enum_members(&mut self, key: &Type) -> Step<Option<Type>> {
+    pub(super) fn enum_members(&mut self, key: &Type) -> Step<Option<Type>> {
         let (Type::NumberEnum { mangled, .. } | Type::StringEnum { mangled, .. }) = key else {
             return Ok(None);
         };

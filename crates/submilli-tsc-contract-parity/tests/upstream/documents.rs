@@ -1,6 +1,8 @@
 //! What a ledger line may name of the repository's documents: the rows of
-//! `docs/divergences.md`, decided or dropped by the operator or `Proposed`, and the
-//! rows of `docs/plan.md` that are still to do.
+//! `docs/divergences.md`, decided or dropped by the operator or `Proposed`, the
+//! rows of `docs/plan.md` that are still to do, the classes
+//! `docs/integration-proof.md` gives the differences of the TypeScript
+//! conformance, and the issues of the ledger of upstream's defects.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -19,6 +21,10 @@ pub struct Documents {
     proposed: BTreeSet<String>,
     /// The rows of the plan that are not `Done`.
     open: BTreeSet<String>,
+    /// The classes of the TypeScript conformance's differences.
+    classes: BTreeSet<String>,
+    /// The issues of the defects of upstream's that a run test shows.
+    defects: BTreeSet<String>,
 }
 
 impl Documents {
@@ -28,11 +34,25 @@ impl Documents {
             std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
         };
-        Self::of(&read("docs/divergences.md"), &read("docs/plan.md"))
+        Self::of(
+            &read("docs/divergences.md"),
+            &read("docs/plan.md"),
+            &read("docs/integration-proof.md"),
+            &read("crates/submilli-tsc-contract-parity/tests/lowering/upstream-defects.tsv"),
+        )
     }
 
-    pub fn of(divergences: &str, plan: &str) -> Self {
-        let mut documents = Self::default();
+    pub fn of(divergences: &str, plan: &str, proof: &str, defects: &str) -> Self {
+        let mut documents = Self {
+            classes: classes(proof),
+            defects: defects
+                .lines()
+                .filter(|line| !line.starts_with('#'))
+                .filter_map(|line| line.split('\t').nth(1))
+                .map(str::to_string)
+                .collect(),
+            ..Self::default()
+        };
         // Rows whose status says TypeScript's behavior is kept, whatever the
         // words of their review ("Keep TypeScript", "Allowed").
         let mut kept = BTreeSet::new();
@@ -110,6 +130,36 @@ impl Documents {
     pub fn is_open(&self, issue: &str) -> bool {
         self.open.contains(issue)
     }
+
+    /// Whether `class` is a class of the TypeScript conformance's
+    /// differences.
+    pub fn is_class(&self, class: &str) -> bool {
+        self.classes.contains(class)
+    }
+
+    /// Whether `issue` is an upstream issue a run test is held to the
+    /// defect of: it goes with the re-pin that brings the fix.
+    pub fn is_defect(&self, issue: &str) -> bool {
+        self.defects.contains(issue)
+    }
+}
+
+/// The classes in the first column of the table of `proof`'s section "The
+/// TypeScript conformance": the names a cell starts with, before what it
+/// says of them.
+fn classes(proof: &str) -> BTreeSet<String> {
+    let mut classes = BTreeSet::new();
+    let mut inside = false;
+    for line in proof.lines() {
+        if let Some(heading) = line.strip_prefix("## ") {
+            inside = heading == "The TypeScript conformance";
+        }
+        if inside && let Some(cell) = cells(line).first().filter(|cell| cell.starts_with('`')) {
+            let names = cell.split([':', '(']).next().unwrap_or(cell);
+            classes.extend(names.split(", ").map(|name| unquoted(name).to_string()));
+        }
+    }
+    classes
 }
 
 /// The cells of a table's line, split at the pipes no backslash escapes;
@@ -185,9 +235,52 @@ pub mod tests {
 | EXT-001 | Blocked | x | — | y |
 ";
 
+    const PROOF: &str = "\
+## The differences, by class
+
+| Class | Tests |
+|---|---|
+| `wording`: the text | 40 |
+
+## The TypeScript conformance
+
+| Class | Lines (shared) | Record |
+|---|---|---|
+| `held-chain`: a part of a chain, `a` | 1 | `D-403` |
+| `renamed` (INT-142): the text | 2 | D-167 |
+| `fallthrough`, `unmatched` | 3 | rows |
+
+## Fixed
+
+| `gone`: a class | 0 | — |
+";
+    const DEFECTS: &str = "\
+# test\tissue\tstage\tfailure\tconsole (of a run)
+1_a.ts\tSUB-7\tresult\t0\t(nothing)
+";
+
     /// The documents the ledger's tests read.
     pub fn sample() -> Documents {
-        Documents::of(DIVERGENCES, PLAN)
+        Documents::of(DIVERGENCES, PLAN, PROOF, DEFECTS)
+    }
+
+    #[test]
+    fn a_class_is_of_the_typescript_conformances_table() {
+        let documents = sample();
+        for class in ["held-chain", "renamed", "fallthrough", "unmatched"] {
+            assert!(documents.is_class(class), "{class}");
+        }
+        for other in ["wording", "gone", "a", "D-403", "Class", ""] {
+            assert!(!documents.is_class(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_defect_is_an_issue_of_the_ledger_of_upstreams_defects() {
+        let documents = sample();
+        assert!(documents.is_defect("SUB-7"));
+        assert!(!documents.is_defect("SUB-8"));
+        assert!(!documents.is_defect("issue"));
     }
 
     #[test]

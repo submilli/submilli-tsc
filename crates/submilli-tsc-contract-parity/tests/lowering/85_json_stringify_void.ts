@@ -1,8 +1,9 @@
-// throws: MissingValueError: JSON.stringify: `undefined` has no JSON text
+// throws: MissingValueError: `s` is missing: `JSON.stringify(u)` on line 11 found no value
 // console: before
+// console: after
 // JSON.stringify of an `unknown` value that holds `undefined` (a `void`
-// result): the run throws a named error there, as for a value that holds
-// a function (script 83, O-126).
+// result): the value is missing where it is read as a `string`, as for a
+// value that holds a function (script 83, O-126, D-1057).
 function noop(): void {}
 function main(): number {
   const u: unknown = noop();

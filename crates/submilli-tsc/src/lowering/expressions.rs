@@ -1335,6 +1335,21 @@ impl Lowerer<'_, '_> {
             .is_some_and(|symbol| symbol == self.checker.undefined_symbol)
     }
 
+    /// Whether `symbol`, read at `node`, is a declaration of a module not
+    /// lowered yet: one the read's module imports round a circle, whose
+    /// error (row `import-cycles`, STC0029) covers the read. Asked where a
+    /// value is read that has no binding yet: what an elided import names
+    /// (a constant enum's member) is lowered by its value before that.
+    pub(super) fn is_of_circular_import(&self, node: Node, symbol: SymbolId) -> bool {
+        let ast = self.ast;
+        let declaration = self.checker.sym(symbol).value_declaration;
+        declaration.is_some()
+            && self.modules.is_across_a_reported_cycle(
+                crate::ast::get_source_file_of_node(ast, declaration),
+                crate::ast::get_source_file_of_node(ast, node),
+            )
+    }
+
     /// What the identifier `node` names, when the subset can read it there:
     /// a binding it knows. Whether the checker narrowed the read is the
     /// read's to ask ([`Self::narrowed_to`]).
@@ -1375,6 +1390,9 @@ impl Lowerer<'_, '_> {
             // lowered (`closures`).
             if let Some(binding) = self.forward_binding(node, symbol)? {
                 return Ok(binding);
+            }
+            if self.is_of_circular_import(node, symbol) {
+                return Err(super::script::Stop::Covered);
             }
             // A name of the global scope (INT-014), or a declaration the
             // subset has no binding for.

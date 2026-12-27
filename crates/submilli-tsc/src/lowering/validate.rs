@@ -173,6 +173,9 @@ pub(super) struct Externals {
     /// The members of the global scope's enums read, by the enum's
     /// mangled name and the member's name, with their values.
     pub(super) enum_members: BTreeMap<(MangledName, String), EnumValue>,
+    /// The union of the values of each enum a checked cast names, by its
+    /// mangled name: a script's own is held to its declaration.
+    pub(super) enum_values: BTreeMap<MangledName, Type>,
     /// The casts a script wrote (`x as T`, `<T>x`; `casts`, INT-023):
     /// which no other form of `Cast` the lowering makes is.
     pub(super) casts: BTreeSet<ExprId>,
@@ -2224,6 +2227,20 @@ impl<'t> Validator<'t> {
         Ok(())
     }
 
+    /// The union of the values of the whole enum `ty`: of the members the
+    /// tree declares, or of the global scope's enum as the lowering read it.
+    fn enum_values_of(&self, ty: &Type) -> Option<Type> {
+        let (Type::NumberEnum { mangled, .. } | Type::StringEnum { mangled, .. }) = ty else {
+            return None;
+        };
+        match self.enums.get(mangled) {
+            Some(members) => Some(Type::union(
+                members.values().map(EnumValue::literal_type).collect(),
+            )),
+            None => self.externals.enum_values.get(mangled).cloned(),
+        }
+    }
+
     /// The expression `id`, the child of an expression `parent` (`None` for
     /// one a statement holds), as every node of the tree is: before its
     /// parent, reached once, of a type whose type parameters are in scope,
@@ -3085,7 +3102,12 @@ impl<'t> Validator<'t> {
                     // `true`, tested as any boolean: `conditions`'
                     // `left_out_operand`.)
                     let tests_its_type = check.as_deref().is_none_or(|check| {
-                        check == target_ty || *check == super::stale_reads::tested_as(target_ty)
+                        check == target_ty
+                            || *check == super::stale_reads::tested_as(target_ty)
+                            || *check
+                                == super::casts::check_of(target_ty, &mut |of| {
+                                    self.enum_values_of(of)
+                                })
                     });
                     // (A value typed `never` is tested as one where it may be
                     // made: `stale_reads`' `ruled_out_apart`.)

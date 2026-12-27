@@ -12315,6 +12315,67 @@ fn the_switches_are_valid_and_each_defect_found() {
 }
 
 #[test]
+fn a_written_casts_check_of_an_enum_is_its_name_over_its_values() {
+    let source = "enum C { A = \"a\", B = \"b\" }\nfunction f(u: unknown): C[] { return u as C[]; }\nfunction main(): void {}";
+    assert_eq!(defect_after(source, |_| {}), "valid");
+    let cast = |t: &TypedAst| {
+        expression_ids(t, |e| {
+            matches!(e.kind, TypedExprKind::Cast { check: Some(_), .. })
+        })[0]
+    };
+    let with_check = |change: &dyn Fn(&mut Type)| {
+        defect_after(source, |t| {
+            let id = cast(t);
+            if let TypedExprKind::Cast {
+                check: Some(check), ..
+            } = &mut t.try_expr_mut(id).unwrap().kind
+            {
+                change(check);
+            }
+        })
+    };
+    // The enum itself is tested for the same values.
+    assert_eq!(
+        defect_after(source, |t| {
+            let id = cast(t);
+            if let TypedExprKind::Cast {
+                check: Some(check),
+                target_ty,
+                ..
+            } = &mut t.try_expr_mut(id).unwrap().kind
+            {
+                *check = Box::new(target_ty.clone());
+            }
+        }),
+        "valid"
+    );
+    // Other values under its name, another name, or no name.
+    let changed = "a written cast that is not of its type";
+    let element = |check: &mut Type, change: &dyn Fn(&mut Type)| match check {
+        Type::Array(element) => change(element),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        with_check(&|check| element(check, &|alias| match alias {
+            Type::Alias { ty, .. } => **ty = Type::StringLiteral("a".to_string()),
+            other => panic!("{other:?}"),
+        })),
+        changed
+    );
+    assert_eq!(
+        with_check(&|check| element(check, &|alias| match alias {
+            Type::Alias { name, .. } => *name = "D".to_string(),
+            other => panic!("{other:?}"),
+        })),
+        changed
+    );
+    assert_eq!(
+        with_check(&|check| element(check, &|alias| *alias = Type::String)),
+        changed
+    );
+}
+
+#[test]
 fn a_written_cast_is_of_its_type_and_checks_nothing_or_its_type() {
     // A cast a script wrote (`casts`, INT-023; the lowering lists it in
     // `Externals::casts`): of the cast's type, its check none or that

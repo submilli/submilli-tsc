@@ -2603,6 +2603,114 @@ fn a_cycle_of_bases_across_modules_at_one_offset_is_the_pins_errors() {
 }
 
 #[test]
+fn a_circular_imports_error_covers_each_read_of_what_it_imports() {
+    let at_lib = [
+        "export const y: number = a;",
+        "export const y: number = a + 1;",
+        "export const y = (): number => a;",
+        "export const y: number = f();",
+        "export const y: () => number = f;",
+        "export const y = new C();",
+        "export class D extends C {}",
+        "export const y: E = E.A;",
+        "export function g(x: T): I { return { x: x.x }; }",
+        "export { a as y };",
+        "export const y = { a };",
+        "export const y = o.k;",
+        "export const y = o[\"k\"];",
+        "export const y = o.m();",
+        "export const y = o.m;",
+        "export const y = o?.k;",
+        "export const y = [...o.l].length;",
+        "export const y = o.l[0] ?? o.l.length;",
+        "export const { k: y } = o;",
+        "export const y = () => { o.k = 2; o.k += 1; o.k++; };",
+        "export const y = `${o.k}${o}` + (o.k > 1 ? o.m() : -o.k);",
+        "export const y = () => { for (const v of o.l) { o.m(); } switch (o.k) { case 1: return a; } return f(); };",
+    ];
+    for reads in at_lib {
+        let b = format!(
+            "import {{ a, f, o, C, E, T, I }} from \"./lib\";\n{reads}\nexport const z = 1;\n"
+        );
+        let lib = "import { z } from \"./b\";\nexport const a: number = z;\n\
+                   export const o = { k: 1, l: [1], m: () => 2 };\n\
+                   export function f(): number { return z; }\nexport class C { v = z; }\n\
+                   export enum E { A, B }\nexport type T = { x: number };\n\
+                   export interface I { x: number }\n";
+        assert_eq!(
+            messages_of("@acme/p", &[("lib", lib), ("b", &b)]),
+            ["circular import: b -> lib -> b"],
+            "{reads}"
+        );
+    }
+    // Through a namespace import: the member, a member of it, a call.
+    for reads in [
+        "L.a",
+        "L.f()",
+        "L.o.k",
+        "L.o[\"k\"]",
+        "L.o.k + L.o.m()",
+        "[L.o].length",
+    ] {
+        let b = format!(
+            "import * as L from \"./lib\";\nexport const y: number = {reads};\nexport const z = 1;\n"
+        );
+        let lib = "import * as B from \"./b\";\nexport const a: number = B.z;\n\
+                   export const o = { k: 1, m: () => 2 };\n\
+                   export function f(): number { return B.z; }\n";
+        assert_eq!(
+            messages_of("@acme/p", &[("lib", lib), ("b", &b)]),
+            ["circular import: b -> lib -> b"],
+            "{reads}"
+        );
+    }
+}
+
+/// A constant enum's import is elided, so its module may be evaluated after
+/// the reader's with no circle: the members are their values, and no error is
+/// taken for granted.
+#[test]
+fn a_constant_enum_of_a_module_evaluated_later_is_read_with_no_circle() {
+    for read in ["K.A", "K[\"A\"]", "K.A + 1", "((): K => K.A)()"] {
+        let b = format!("import {{ K }} from \"./kinds\";\nexport const x: number = {read};\n");
+        let root =
+            "import { x } from \"./b\";\nimport { y } from \"./kinds\";\nexport const z = x + y;\n";
+        let kinds = "export const enum K { A = 1, B }\nexport const y = 2;\n";
+        lowered(&[("lib", root), ("b", &b), ("kinds", kinds)]);
+        lowered(&[("lib", root), ("kinds", kinds), ("b", &b)]);
+    }
+}
+
+/// A cast to a package's enum, whose members the tree does not declare, is
+/// tested for its values under its name too (D-1059).
+#[test]
+fn a_cast_to_an_imported_enum_is_checked_by_its_name() {
+    let tree = script_tree(
+        &[("lib", "export enum C { A = \"a\", B = \"b\" }\n")],
+        "import { C } from \"@acme/p\";\nfunction f(u: unknown): C[] { return u as C[]; }\nfunction main(): void {}\n",
+    );
+    let checks: Vec<Type> = (0..tree.exprs_len())
+        .filter_map(|index| {
+            let id = submilli_front_end::ExprId(u32::try_from(index).unwrap());
+            match &tree.try_expr(id).unwrap().kind {
+                TypedExprKind::Cast {
+                    check: Some(check), ..
+                } => Some((**check).clone()),
+                _ => None,
+            }
+        })
+        .collect();
+    let [Type::Array(element)] = checks.as_slice() else {
+        panic!("{checks:?}");
+    };
+    let Type::Alias { name, ty, .. } = &**element else {
+        panic!("{element:?}");
+    };
+    assert_eq!(name, "C");
+    assert_eq!(ty.to_string(), "\"a\" | \"b\"");
+}
+
+#[test]
 fn a_guard_by_another_modules_predicate_is_keyed_in_its_file() {
     // `isK`'s written type has TS2304's error in `a`: a read it narrows in
     // `lib` is covered by that error, as in one module, whatever `lib`'s

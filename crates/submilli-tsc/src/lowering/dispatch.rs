@@ -2084,7 +2084,7 @@ impl<'l> Lowerer<'l, '_> {
         // `casts`), so that its call passes every argument.
         let (callee, callee_ty) = self.cast_field_view(node, (callee, callee_ty, reached))?;
         let Type::Function { generics, ret, .. } = callee_ty.peel() else {
-            return Err(self.refuse_property_call(node, &name.name));
+            return Err(self.refuse_property_call(node, &name.name, &callee_ty));
         };
         let call_ty = self.field_call_result(node, member, generics, ret)?;
         // JavaScript calls the function with the receiver it
@@ -2425,7 +2425,7 @@ impl<'l> Lowerer<'l, '_> {
         let member = self.absent_member_type(node, left, tag, &name.name)?;
         let callee_ty = self.lower_type_at(member, node)?;
         let Type::Function { generics, ret, .. } = callee_ty.peel() else {
-            return Err(self.refuse_property_call(node, &name.name));
+            return Err(self.refuse_property_call(node, &name.name, &callee_ty));
         };
         let call_ty = self.field_call_result(node, member, generics, ret)?;
         let span = self.span(node)?;
@@ -2597,7 +2597,7 @@ impl<'l> Lowerer<'l, '_> {
             ..
         } = callee_ty.peel()
         else {
-            return Err(self.refuse_property_call(node, name));
+            return Err(self.refuse_property_call(node, name, callee_ty));
         };
         // A dispatched call passes what the union's signature takes, which
         // may be more than a group's function does: the extra arguments
@@ -2763,7 +2763,17 @@ impl<'l> Lowerer<'l, '_> {
     /// is no function type and no interface's with a call signature (a
     /// union of function types is called through its signature,
     /// `callees`; an interface's through its call signature, INT-053).
-    fn refuse_property_call(&mut self, node: Node, name: &str) -> super::script::Stop {
+    /// Covered where `callee_ty`, the type the value was lowered at, is the
+    /// placeholder's of an error.
+    fn refuse_property_call(
+        &mut self,
+        node: Node,
+        name: &str,
+        callee_ty: &Type,
+    ) -> super::script::Stop {
+        if *callee_ty == Type::Error {
+            return super::script::Stop::Covered;
+        }
         let construct = format!(
             "a call of the property `{name}` of type `{}`",
             self.recorded_text(self.callee_of(node))

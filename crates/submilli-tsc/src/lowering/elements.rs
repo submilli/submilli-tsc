@@ -157,6 +157,10 @@ impl<'l> Lowerer<'l, '_> {
             FieldRead::Plain => {}
         }
         let (receiver, receiver_ty) = self.lower_receiver(node.expression(ast))?;
+        // (A receiver whose place holds its error's placeholder.)
+        if receiver_ty == Type::Error {
+            return Err(super::script::Stop::Covered);
+        }
         if !self.reads_by_name(&receiver_ty) {
             return Err(self.refuse_unnamed_field(node, &receiver_ty));
         }
@@ -757,6 +761,8 @@ impl<'l> Lowerer<'l, '_> {
     /// part's too), named so.
     fn refuse_element_of(&mut self, node: Node, receiver_ty: &Type) -> super::script::Stop {
         let of = match unlabeled(receiver_ty) {
+            // (A receiver whose place holds its error's placeholder.)
+            Type::Error => return super::script::Stop::Covered,
             Type::Union(_) => "a union of types",
             Type::Intersection(_) => "an intersection of types",
             _ => return self.refuse_kind(node),

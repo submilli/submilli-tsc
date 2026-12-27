@@ -362,6 +362,11 @@ impl Lowerer<'_, '_> {
         // its names refused with it; what the pattern refuses for its
         // syntax is reported beside the error.
         if self.is_error_value(held) {
+            // (Its names first: a default's read of one before it is no
+            // error of its own, D-1056.)
+            for element in elements.iter().flatten() {
+                self.refuse_element_names(element);
+            }
             // (An element of a name whose own type the fixed program
             // refuses, as it lowers the value, is refused so, I-543; not
             // where the pin rejects the value at the pattern, TS2488, which
@@ -375,9 +380,6 @@ impl Lowerer<'_, '_> {
                         self.report_unlowered_in_elements(vec![*element])?;
                     }
                 }
-            }
-            for element in elements.iter().flatten() {
-                self.refuse_element_names(element);
             }
             return Err(Stop::Covered);
         }
@@ -1679,15 +1681,17 @@ impl Lowerer<'_, '_> {
     /// Reports what in the pattern `pattern`, left out as covered with
     /// nothing of it in the tree, the walk refuses for its syntax (a
     /// computed key), and searches its defaults, in order: a work list
-    /// over the patterns it nests.
+    /// over the patterns it nests. Its names are refused with it, first: a
+    /// default's read of one before it is no error of its own (D-1056).
     pub(super) fn report_unlowered_in_pattern(&mut self, pattern: Node) -> Step<()> {
-        let ast = self.ast;
-        self.report_unlowered_in_elements(
-            pattern_elements(ast, pattern)
-                .into_iter()
-                .flatten()
-                .collect(),
-        )
+        let elements: Vec<PatternElement> = pattern_elements(self.ast, pattern)
+            .into_iter()
+            .flatten()
+            .collect();
+        for element in &elements {
+            self.refuse_element_names(element);
+        }
+        self.report_unlowered_in_elements(elements)
     }
 
     /// [`Self::report_unlowered_in_pattern`] of the elements `elements`, in
@@ -1728,9 +1732,7 @@ impl Lowerer<'_, '_> {
         // (Of a part of its own, not a type the error's `any` makes, which
         // the fixed program may lower; and not of a default that is a
         // name, whose type the checker may take from elsewhere than the
-        // read (a member read's is its member's, a part like any other):
-        // `fn2 = fn1` of a `fn1` read as `any` in the pattern, which the
-        // fixed program refuses at the read, the search's.)
+        // read (a member read's is its member's, a part like any other).)
         let default = element
             .default
             .map(|default| super::expressions::skip_parentheses(ast, default));

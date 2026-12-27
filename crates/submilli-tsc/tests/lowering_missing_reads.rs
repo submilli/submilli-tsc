@@ -2607,3 +2607,160 @@ fn a_pattern_store_into_a_loop_variable_takes_no_undefined() {
         assert!(!widened_texts(&source).is_empty(), "{source}");
     }
 }
+
+/// A `JSON.stringify` whose value may have no JSON text (a function,
+/// `undefined`, or a value of a type that may hold one) is a read that may
+/// find no value (row `json-stringify-result`, I-885): widened where a test
+/// or a place whose type names `undefined` takes it, and held by an
+/// unannotated local; one of a value that always has a text is not.
+#[test]
+fn a_json_text_that_may_be_missing_is_taken_as_undefined() {
+    for (use_, texts) in [
+        ("JSON.stringify(v) ?? \"d\"", vec!["JSON.stringify(v)"]),
+        (
+            "String(JSON.stringify(v) === undefined)",
+            vec!["JSON.stringify(v)"],
+        ),
+        (
+            "String(!JSON.stringify(v, null, 2))",
+            vec!["JSON.stringify(v, null, 2)"],
+        ),
+        (
+            "String(JSON.stringify(v)?.length)",
+            vec!["JSON.stringify(v)"],
+        ),
+        (
+            "(JSON.stringify(v) satisfies string) ?? \"d\"",
+            vec!["JSON.stringify(v)"],
+        ),
+        (
+            "(JSON.stringify(v) as string) ?? \"d\"",
+            vec!["JSON.stringify(v)"],
+        ),
+        (
+            "(JSON[\"stringify\"])(v) || \"d\"",
+            vec!["(JSON[\"stringify\"])(v)"],
+        ),
+        ("JSON.stringify(v)", Vec::new()),
+        ("\"x\" + JSON.stringify(v).length", Vec::new()),
+    ] {
+        for ty in ["unknown", "string | undefined", "(() => void) | number"] {
+            let source = format!("function f(v: {ty}): string {{ return {use_}; }}");
+            assert_eq!(widened_texts(&source), texts, "{source}");
+        }
+        for ty in ["number", "{ a?: string }", "unknown[]", "string | null"] {
+            let source = format!("function f(v: {ty}): string {{ return {use_}; }}");
+            assert!(widened_texts(&source).is_empty(), "{source}");
+        }
+    }
+    // As the packed argument of a generic function value, where the type
+    // argument names `undefined` by another argument (I-889).
+    let source = "function f(v: unknown, u: string | undefined): number { const all = <T>(...xs: T[]): number => xs.length; return all(JSON.stringify(v), u); }";
+    assert_eq!(widened_texts(source), ["JSON.stringify(v)"]);
+    let source = "function f(v: unknown): string { const s = JSON.stringify(v); return s; }";
+    assert_eq!(held_names(source), ["s"]);
+    let source = "function f(v: number): string { const s = JSON.stringify(v); return s; }";
+    assert!(held_names(source).is_empty());
+    let source = "function f(v: unknown): string | undefined { return JSON.stringify(v); }";
+    assert_eq!(widened_texts(source), ["JSON.stringify(v)"]);
+}
+
+/// The array or the tuple that packs a generic function's rest arguments
+/// keeps the callee's own types where one of them is a read that may find
+/// no value (I-889): the read is widened, for the type argument that names
+/// `undefined`, and thrown for one that does not.
+#[test]
+fn a_generic_calls_packed_rest_keeps_its_callees_types_around_a_missing_read() {
+    // A function's own call, and one of a function value, which is a call of
+    // a closure with its type arguments.
+    let values = [
+        (
+            "const all = <T>(...xs: REST): number => xs.length;",
+            "",
+            "all",
+        ),
+        (
+            "",
+            "const all = <T>(...xs: REST): number => xs.length; ",
+            "all",
+        ),
+        (
+            "",
+            "function all<T>(...xs: REST): number { return xs.length; } ",
+            "all",
+        ),
+        (
+            "const o = { all: <T>(...xs: REST): number => xs.length };",
+            "",
+            "o.all",
+        ),
+        (
+            "function g<T>(...xs: REST): number { return xs.length; }",
+            "const all = g; ",
+            "all",
+        ),
+    ];
+    for (rest, packed) in [("T[]", "T[]"), ("[T, T]", "[T, T]")] {
+        for (outer, inner, callee) in values {
+            for (arguments, widened) in [("n[0], u", vec!["n[0]"]), ("n[0], n[1]", Vec::new())] {
+                let source = format!(
+                    "{outer}\nfunction f(n: number[], u: number | undefined): number {{ {inner}return {callee}({arguments}); }}"
+                )
+                .replace("REST", rest);
+                assert_eq!(widened_texts(&source), widened, "{source}");
+            }
+        }
+        for (arguments, widened) in [
+            ("n[0], u", vec!["n[0]"]),
+            ("u, n[1]", vec!["n[1]"]),
+            ("n[0], n[1]", Vec::new()),
+        ] {
+            let source = format!(
+                "function all<T>(...xs: {rest}): number {{ return xs.length; }}\nfunction f(n: number[], u: number | undefined): number {{ return all({arguments}); }}"
+            );
+            assert_eq!(widened_texts(&source), widened, "{source}");
+            let typed_ast = lowered(&source);
+            let types: Vec<String> = (0..typed_ast.exprs_len())
+                .map(|index| {
+                    typed_ast
+                        .try_expr(ExprId(u32::try_from(index).unwrap()))
+                        .unwrap()
+                })
+                .filter(|expr| {
+                    matches!(
+                        expr.kind,
+                        TypedExprKind::ArrayLiteral { .. } | TypedExprKind::TupleLiteral { .. }
+                    )
+                })
+                .map(|expr| expr.ty.to_string())
+                .collect();
+            assert_eq!(types, [packed], "{source}");
+        }
+    }
+}
+
+/// A call that packs many rest arguments asks of its last argument alone
+/// whether the program wrote it, and a `JSON.stringify` asks of its own
+/// value whether it may have no text: neither goes over the others.
+#[test]
+fn many_packed_arguments_and_many_json_texts_are_decided_in_linear_time() {
+    grows_linearly(
+        |count| {
+            let arguments = "n[0], u, ".repeat(count);
+            format!(
+                "function all<T>(...x: T[]): T[] {{ return x; }}\nfunction f(n: number[], u: number | undefined): void {{ all({arguments}n[1]); }}\n"
+            )
+        },
+        |typed_ast, count| assert_eq!(typed_ast.widened_missing_reads.len(), count + 1),
+        2_000,
+    );
+    grows_linearly(
+        |count| {
+            many(count / 100, 100, |_| {
+                "  out += JSON.stringify(xs.length > 1 ? undefined : r) ?? \"none\";\n".to_owned()
+            })
+        },
+        |typed_ast, count| assert_eq!(typed_ast.widened_missing_reads.len(), count),
+        2_000,
+    );
+}

@@ -260,6 +260,83 @@ fn a_cast_the_types_prove_has_no_check_and_any_other_checks_its_type() {
     assert_eq!(casts(source), []);
 }
 
+/// The check of a cast names each whole enum by its name over its
+/// members' values, as upstream's `reduce_enums_to_members` gives it, so
+/// that a failed cast names the enum (D-1059); the cast's own type keeps
+/// the enum, and a union that holds one is tested as it is written.
+#[test]
+fn a_casts_check_names_an_enum_over_its_values() {
+    let checks = |target: &str| {
+        let source = format!(
+            "enum C {{ A = \"a\", B = \"b\" }}\nenum N {{ X, Y }}\ntype Held = {{ c: C }};\nfunction f(u: unknown): void {{ u as {target}; }}"
+        );
+        let typed_ast = lowered(&source);
+        ids(&typed_ast)
+            .into_iter()
+            .find_map(|id| match &expr(&typed_ast, id).kind {
+                TypedExprKind::Cast {
+                    target_ty,
+                    check: Some(check),
+                    ..
+                } => Some((target_ty.clone(), (**check).clone())),
+                _ => None,
+            })
+            .expect("a checked cast")
+    };
+    let named = |ty: &Type, values: &str| match ty {
+        Type::Alias { name, ty, args, .. } => {
+            assert!(args.is_empty());
+            assert_eq!(ty.to_string(), values);
+            name.clone()
+        }
+        other => panic!("no enum by its name: {other:?}"),
+    };
+    for (target, name, values) in [("C", "C", "\"a\" | \"b\""), ("N", "N", "0 | 1")] {
+        let (ty, check) = checks(target);
+        assert!(matches!(
+            ty,
+            Type::StringEnum { member: None, .. } | Type::NumberEnum { member: None, .. }
+        ));
+        assert_eq!(named(&check, values), name);
+    }
+    let (_, check) = checks("C[]");
+    let Type::Array(element) = &check else {
+        panic!("{check:?}");
+    };
+    assert_eq!(named(element, "\"a\" | \"b\""), "C");
+    let (_, check) = checks("Held");
+    let Type::Object { fields, .. } = check.peel() else {
+        panic!("{check:?}");
+    };
+    assert_eq!(named(&fields["c"].ty, "\"a\" | \"b\""), "C");
+    // Past the type limits (an array 510 deep of the enum's values is too
+    // deep), the target as it is, which the validator holds it to as well.
+    let deep = format!("C{}", "[]".repeat(510));
+    let (ty, check) = checks(&deep);
+    assert_eq!(ty, check);
+    let (ty, check) = checks(&format!("C{}", "[]".repeat(500)));
+    assert_ne!(ty, check);
+    // A union names its own enum already; one inside a member of it is
+    // named too.
+    let (_, check) = checks("C | C[]");
+    let Type::Union(members) = &check else {
+        panic!("{check:?}");
+    };
+    assert!(
+        members
+            .iter()
+            .any(|member| matches!(member, Type::StringEnum { member: None, .. }))
+    );
+    assert!(members.iter().any(|member| {
+        matches!(member, Type::Array(element) if named(element, "\"a\" | \"b\"") == "C")
+    }));
+    // Of a member, or in a union, the target as it is.
+    for target in ["C.A", "C | null", "string", "{ a: number }"] {
+        let (ty, check) = checks(target);
+        assert_eq!(ty, check, "{target}");
+    }
+}
+
 #[test]
 fn a_cast_only_another_rows_hook_rejects_has_no_check() {
     // (PRF-018's review, round 2.) What proves a cast in `submilli` mode

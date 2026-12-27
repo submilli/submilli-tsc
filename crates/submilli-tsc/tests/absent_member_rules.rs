@@ -263,6 +263,12 @@ fn a_member_of_a_literal_the_read_makes_is_accepted() {
             "o?: { j: string }",
             "const x = { j: \"s\" }; console.log((o || x).j);",
         ),
+        // A declared `{}` folds into the read's own literal (row
+        // `folded-literal-member`, `Proposed`: TypeScript's behavior).
+        (
+            "o: { j: string } | {} | undefined",
+            "console.log((o ?? {}).j);",
+        ),
     ] {
         accepted(&program(parameters, body));
     }

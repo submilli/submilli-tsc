@@ -667,15 +667,26 @@ fn an_error_values_pattern_is_searched_for_its_defaults() {
 }
 
 #[test]
-fn a_read_default_is_searched_as_at_the_base() {
-    // `intraBindingPatternReferences.ts`: `fn1` in `fn2`'s default the
-    // checker reads as `any` (TS7006 at the value's `x` beside), which the
-    // fixed program refuses at the read; `fn2`'s own type it lowers.
-    let source = "const { fn1 = (x: number) => 0, fn2 = fn1 } = { fn1: x => x + 1, fn2: x => x + 2 };\nfunction main(): void {}\n";
-    let fixed = source.replace("fn2: x =>", "fn2: (x: number) =>");
-    let (found, fixed_found) = beside(source, &fixed);
-    assert_eq!(found, fixed_found);
-    assert_eq!(found, ["fn1".to_string()]);
+fn a_default_reads_a_name_of_its_pattern_left_out_with_no_error_of_its_own() {
+    // `intraBindingPatternReferences.ts`: `fn1` in `fn2`'s default, of a
+    // pattern left out for the error in its value (TS7006 at the value's
+    // `x`): the fixed program lowers the read (D-1056), so the error stands
+    // alone, whatever holds the read.
+    for (default, value) in [
+        ("fn1", "x => x + 2"),
+        ("(fn1)", "x => x + 2"),
+        ("id(fn1)", "x => x + 2"),
+        ("[fn1]", "x => [x]"),
+        ("() => fn1", "x => x"),
+    ] {
+        let source = format!(
+            "function id<T>(x: T): T {{ return x; }}\nconst {{ fn1 = (x: number) => 0, fn2 = {default} }} = {{ fn1: x => x + 1, fn2: {value} }};\nfunction main(): void {{}}\n"
+        );
+        let fixed = source.replace("fn2: x =>", "fn2: (x: number) =>");
+        let (found, fixed_found) = beside(&source, &fixed);
+        assert_eq!(found, fixed_found, "{source}");
+        assert!(found.is_empty(), "{source}\n{found:?}");
+    }
 }
 
 // ---------------------------------------------------------------------

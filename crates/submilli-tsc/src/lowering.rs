@@ -275,6 +275,7 @@ pub(crate) fn lower(
     let library = declared::Library::new(pool.program(), scope);
     let checker = pool.checker();
     modules.bind_imports(ast, checker);
+    modules.note_cycle(reported);
     if !checker.typed_facts().is_settled() {
         return Err(LoweringFailure::from(CompilerFailure::Internal {
             stage: CompilerStage::Infer,

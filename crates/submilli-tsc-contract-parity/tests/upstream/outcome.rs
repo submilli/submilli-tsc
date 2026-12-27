@@ -71,6 +71,23 @@ pub struct Difference {
     /// The codes of `answers` that TypeScript at the pin reports too, each
     /// with the place ([`Compile::pin_reports`]).
     pub typescript: BTreeSet<(String, Place)>,
+    /// All that TypeScript at the pin reports of the case.
+    pub pin: Vec<(String, Place)>,
+    /// What ours lacks.
+    pub lacks: Lacks,
+}
+
+/// What of upstream's outcome, or of `tsc`'s in a TypeScript case, ours
+/// does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lacks {
+    Nothing,
+    /// Diagnostics of upstream's, at places where TypeScript at the pin
+    /// reports no more errors than ours.
+    WhatTypeScriptLacksToo,
+    /// A diagnostic of upstream's where TypeScript reports an error ours
+    /// has not; a type or an error of `tsc`'s in a TypeScript case.
+    More,
 }
 
 /// What came of a case.
@@ -135,11 +152,31 @@ pub fn judge(case: &Case, runners: &Runners) -> (Verdict, Compared) {
         differs(&ours, &upstream, states, case.is_directory())
     };
     let verdict = found.map_or(Verdict::Passes, |(kind, details, answers)| {
+        let reports: Vec<(String, Place)> = ours
+            .calls
+            .compiles
+            .iter()
+            .flat_map(Compile::pin_reports)
+            .collect();
+        let lacks = if compares {
+            // An error of ours is `extra`, which `answers` holds.
+            let more = details.contains("type@") || details.contains("missed@");
+            if more { Lacks::More } else { Lacks::Nothing }
+        } else {
+            lacks(
+                &reported(&ours.calls.compiles),
+                &reported(&upstream.calls.compiles),
+                states,
+                &reports,
+            )
+        };
         Verdict::Differs(Difference {
             kind,
             text: format!("{} {details}", kind.name()),
-            typescript: typescripts(&answers, &ours.calls.compiles),
+            typescript: typescripts(&answers, &reports),
             answers,
+            pin: reports,
+            lacks,
         })
     });
     (verdict, compared)
@@ -158,21 +195,48 @@ fn unswapped(name: &str, ours: &Run) -> Option<String> {
 }
 
 /// The codes of `answers`, no Submilli rule's, that TypeScript at the pin
-/// reports at their places in the sources of `compiles`.
-fn typescripts(answers: &[Reported], compiles: &[Compile]) -> BTreeSet<(String, Place)> {
+/// reports at their places, of all its `reports`.
+fn typescripts(answers: &[Reported], reports: &[(String, Place)]) -> BTreeSet<(String, Place)> {
     let ours: BTreeSet<(&str, &Place)> = answers
         .iter()
         .filter(|one| one.rule.is_none())
         .filter_map(|one| Some((one.code.as_deref()?, &one.place)))
         .collect();
-    if ours.is_empty() {
-        return BTreeSet::new();
-    }
-    compiles
+    reports
         .iter()
-        .flat_map(Compile::pin_reports)
         .filter(|(code, place)| ours.contains(&(code.as_str(), place)))
+        .cloned()
         .collect()
+}
+
+/// What `mine` lacks of `theirs`, upstream's diagnostics of the same case
+/// (its errors, and its warnings where the case states them), where
+/// TypeScript at the pin reports `reports`.
+fn lacks(
+    mine: &[Reported],
+    theirs: &[Reported],
+    states: States,
+    reports: &[(String, Place)],
+) -> Lacks {
+    let (ours, upstream) = (places(mine), places(theirs));
+    let errors = |place: &Place| ours.get(&(true, place)).copied().unwrap_or(0);
+    let mut lacks = Lacks::Nothing;
+    for ((error, place), number) in upstream {
+        let stated = states.diagnostics && (error || states.warnings);
+        if !stated
+            || ours
+                .get(&(error, place))
+                .is_some_and(|have| *have >= number)
+        {
+            continue;
+        }
+        let typescript = reports.iter().filter(|(_, at)| at == place).count();
+        if typescript > errors(place) {
+            return Lacks::More;
+        }
+        lacks = Lacks::WhatTypeScriptLacksToo;
+    }
+    lacks
 }
 
 /// What every one of `compiles` reported.
@@ -690,7 +754,7 @@ mod tests {
     #[test]
     fn typescript_answers_for_its_own_codes_at_their_places() {
         let source = "const n: number = \"a\";\nconst m: number = \"b\";\n";
-        let compiles = [Compile::of_script(source)];
+        let reports = Compile::of_script(source).pin_reports();
         let at = |line, code: &str, rule| Reported {
             place: Place {
                 file: "case".to_string(),
@@ -698,15 +762,52 @@ mod tests {
             },
             ..one(true, line, Some(code), rule)
         };
-        let codes = |answers: &[Reported]| typescripts(answers, &compiles).len();
+        let codes = |answers: &[Reported]| typescripts(answers, &reports).len();
         assert_eq!(codes(&[at(1, "TS2322", None)]), 1);
         assert_eq!(codes(&[at(3, "TS2322", None)]), 0);
         assert_eq!(codes(&[at(1, "TS2345", None)]), 0);
         assert_eq!(codes(&[at(1, "TS2322", Some("array-invariance"))]), 0);
         // Each at its own place.
         let both = [at(1, "TS2322", None), at(2, "TS2322", None)];
-        let found = typescripts(&both, &compiles);
+        let found = typescripts(&both, &reports);
         let places: Vec<u32> = found.iter().map(|(_, place)| place.line).collect();
         assert_eq!(places, [1, 2]);
+    }
+
+    #[test]
+    fn what_ours_lacks_is_typescripts_silence_or_more() {
+        let of = |mine: &[Reported], theirs: &[Reported], states, reports: &[(&str, u32)]| {
+            let reports: Vec<(String, Place)> = reports
+                .iter()
+                .map(|(code, line)| ((*code).to_string(), error(*line, code).place))
+                .collect();
+            lacks(mine, theirs, states, &reports)
+        };
+        let mine = [error(2, "TS2322")];
+        let silent = Lacks::WhatTypeScriptLacksToo;
+        assert_eq!(of(&mine, &[theirs(2)], ERRORS, &[]), Lacks::Nothing);
+        // A second error at our line, and one at another.
+        assert_eq!(
+            of(&mine, &[theirs(2), theirs(2)], ERRORS, &[("TS2322", 2)]),
+            silent
+        );
+        assert_eq!(
+            of(
+                &mine,
+                &[theirs(2), theirs(2)],
+                ERRORS,
+                &[("TS2322", 2), ("TS7006", 2)]
+            ),
+            Lacks::More
+        );
+        assert_eq!(of(&[], &[theirs(5)], ERRORS, &[("TS2322", 2)]), silent);
+        let both = [theirs(4), theirs(5), theirs(6)];
+        assert_eq!(of(&[], &both, ERRORS, &[("TS2322", 5)]), Lacks::More);
+        // A warning, where the case states it; an error is none.
+        let warned = [one(false, 2, None, None)];
+        assert_eq!(of(&mine, &warned, ERRORS, &[]), Lacks::Nothing);
+        assert_eq!(of(&mine, &warned, WARNINGS, &[("TS2322", 2)]), silent);
+        // A program upstream runs states nothing.
+        assert_eq!(of(&mine, &both, NOTHING, &[]), Lacks::Nothing);
     }
 }

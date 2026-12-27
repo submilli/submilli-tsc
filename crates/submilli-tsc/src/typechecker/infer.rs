@@ -399,6 +399,43 @@ pub(crate) fn infer_modules_structured(
     ),
     CompileError,
 > {
+    let (typed_ast, declaration, diagnostics) = with_package_modules(
+        package_name,
+        &modules,
+        (sources, edits),
+        external_packages,
+        transitive_packages,
+        |modules, scope, table| {
+            front_end::check(
+                package_name,
+                modules,
+                Some(root_module),
+                scope,
+                Modules::Package(table),
+                surface,
+                features,
+            )
+        },
+    )?;
+    Ok((
+        typed_ast,
+        declaration.unwrap_or_else(|| PackageDeclaration::with_package(package_name)),
+        diagnostics,
+    ))
+}
+
+/// What the program of a package's `modules` is made of, given to `check`:
+/// the modules at their program paths, the global scope of the
+/// declarations, and what the modules' relative specifiers name. Shared by
+/// the check and the oracle, which checks the same program in `pin` mode.
+pub(crate) fn with_package_modules<T>(
+    package_name: &str,
+    modules: &[(ModulePath, FileId, &SyntaxTree)],
+    (sources, edits): (&Sources, &BTreeMap<FileId, Vec<Edit>>),
+    external_packages: &BTreeMap<String, PackageDeclaration>,
+    transitive_packages: &BTreeMap<String, PackageDeclaration>,
+    check: impl FnOnce(&[SourceModule<'_>], &GlobalScope<'_>, ModuleTable) -> Result<T, CompileError>,
+) -> Result<T, CompileError> {
     // Upstream keys the modules by path, a later module replacing an earlier
     // one of the same path; this compiler checks them in the caller's order.
     let mut last: BTreeMap<&ModulePath, usize> = BTreeMap::new();
@@ -439,20 +476,7 @@ pub(crate) fn infer_modules_structured(
     let transitive: Vec<&PackageDeclaration> = transitive_packages.values().collect();
     check_well_formed(package_name, &packages, &transitive, &[])?;
     let scope = GlobalScope::new(&packages, &transitive)?;
-    let (typed_ast, declaration, diagnostics) = front_end::check(
-        package_name,
-        &source_modules,
-        Some(root_module),
-        &scope,
-        Modules::Package(table),
-        surface,
-        features,
-    )?;
-    Ok((
-        typed_ast,
-        declaration.unwrap_or_else(|| PackageDeclaration::with_package(package_name)),
-        diagnostics,
-    ))
+    check(&source_modules, &scope, table)
 }
 
 /// The result of a package that fails before it is checked: one error at

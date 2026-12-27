@@ -38,7 +38,9 @@ use std::rc::Rc;
 
 use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
 use submilli_front_end::source::SourceError;
-use submilli_front_end::{Diagnostic, FileId, PackageRequest, ScriptRequest};
+use submilli_front_end::{
+    Diagnostic, FileId, ModulePath, PackageDeclaration, PackageRequest, ScriptRequest,
+};
 use submilli_tsc_core::options::Profile;
 
 use crate::front_end::{Library, SCRIPT_PATH, SourceModule, program_options_with};
@@ -138,19 +140,13 @@ fn check_pin_structured_here(
     let (tree, _) = SyntaxTree::parse(source, file)?;
     tree.validate_source(source, file)
         .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))?;
-    let options = crate::prelude::CompilerOptions {
-        profile: Profile::Pin,
-        ..crate::front_end::submilli_options()
-    };
-    with_script_program(&tree, file, request, options, |modules, _, options| {
-        let checked =
-            crate::boundary::check_program_with_checker(options, |program, _, diagnostics| {
-                let files = Files::of(program, modules, CompilerStage::Infer)?;
-                files.project_all(diagnostics)
-            })
-            .map_err(|failure| crate::front_end::located(failure, modules))?;
-        Ok(checked?)
-    })
+    with_script_program(
+        &tree,
+        file,
+        request,
+        pin_options(),
+        |modules, _, options| check_pin_program(modules, options),
+    )
 }
 
 /// The product's check of `source`, a script of `request` (of no test
@@ -238,6 +234,72 @@ pub fn check_submilli_package(
 fn check_submilli_package_here(
     request: &PackageRequest<'_>,
 ) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
+    with_package(request, |modules, importable, transitive| {
+        let (_, _, diagnostics) = crate::typechecker::infer::infer_modules_structured(
+            request.name,
+            request.root_module,
+            modules,
+            (request.sources, &BTreeMap::new()),
+            importable,
+            transitive,
+            request.surface,
+            crate::features::Features::BUILT,
+        )?;
+        Ok(diagnostics)
+    })
+}
+
+/// [`check_pin_structured`] of the package `request`: TypeScript's check
+/// of the program [`check_submilli_package`] checks. `None` where that
+/// gives `None`.
+///
+/// # Errors
+///
+/// The program's failure: an internal failure or a limit.
+pub fn check_pin_package_structured(
+    request: &PackageRequest<'_>,
+) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
+    crate::compile_thread::run("submilli-tsc-oracle", || {
+        check_pin_package_structured_here(request)
+    })
+    .unwrap_or_else(|failure| Err(failure.into()))
+}
+
+fn check_pin_package_structured_here(
+    request: &PackageRequest<'_>,
+) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
+    with_package(request, |modules, importable, transitive| {
+        crate::typechecker::infer::with_package_modules(
+            request.name,
+            &modules,
+            (request.sources, &BTreeMap::new()),
+            importable,
+            transitive,
+            |modules, scope, table| {
+                let resolution = Resolution::new(Modules::Package(table), scope);
+                let options = program_options_with(
+                    modules,
+                    Library::Declarations(scope),
+                    pin_options(),
+                    &resolution,
+                )?;
+                check_pin_program(modules, options)
+            },
+        )
+    })
+}
+
+/// The modules of the package `request`, parsed, with the declarations it
+/// imports and those they rest on, given to `check`: `None` for a package
+/// with a syntax error or of no root module.
+fn with_package<T>(
+    request: &PackageRequest<'_>,
+    check: impl FnOnce(
+        Vec<(ModulePath, FileId, &SyntaxTree)>,
+        &BTreeMap<String, PackageDeclaration>,
+        &BTreeMap<String, PackageDeclaration>,
+    ) -> Result<T, CompileError>,
+) -> Result<Option<T>, CompileError> {
     if !request
         .modules
         .iter()
@@ -265,17 +327,29 @@ fn check_submilli_package_here(
         .iter()
         .map(|(module, tree)| (module.path.clone(), module.file, tree))
         .collect();
-    let (_, _, diagnostics) = crate::typechecker::infer::infer_modules_structured(
-        request.name,
-        request.root_module,
-        modules,
-        (request.sources, &BTreeMap::new()),
-        &importable,
-        &transitive,
-        request.surface,
-        crate::features::Features::BUILT,
-    )?;
-    Ok(Some(diagnostics))
+    check(modules, &importable, &transitive).map(Some)
+}
+
+/// `submilli` mode's options in `pin` mode, with types printed in full.
+fn pin_options() -> crate::prelude::CompilerOptions {
+    crate::prelude::CompilerOptions {
+        profile: Profile::Pin,
+        ..crate::front_end::submilli_options()
+    }
+}
+
+/// The diagnostics of the program `options` over `modules`, structured.
+fn check_pin_program(
+    modules: &[SourceModule<'_>],
+    options: ProgramOptions,
+) -> Result<Vec<crate::diagnostic::Diagnostic>, CompileError> {
+    let checked =
+        crate::boundary::check_program_with_checker(options, |program, _, diagnostics| {
+            let files = Files::of(program, modules, CompilerStage::Infer)?;
+            files.project_all(diagnostics)
+        })
+        .map_err(|failure| crate::front_end::located(failure, modules))?;
+    Ok(checked?)
 }
 
 /// An internal failure for a request of a test owner: the oracle checks

@@ -60,7 +60,6 @@ typescript/es6/arrowFunction/emitArrowFunctionWhenUsingArguments01.ts	12	13
 typescript/es6/destructuring/destructuringArrayBindingPatternAndAssignment2.ts	16	27
 typescript/es6/destructuring/destructuringArrayBindingPatternAndAssignment3.ts	25	27
 typescript/es6/destructuring/destructuringControlFlow.ts	50	51
-typescript/es6/destructuring/destructuringObjectBindingPatternAndAssignment9SiblingInitializer.ts	12	22
 typescript/es6/destructuring/destructuringParameterDeclaration1ES5.ts	30	40
 typescript/es6/destructuring/destructuringParameterDeclaration1ES6.ts	27	36
 typescript/es6/destructuring/destructuringParameterDeclaration3ES6.ts	22	23
@@ -209,7 +208,7 @@ typescript/parser/ecmascript5/parser15.4.4.14-9-2.ts	23	26
 typescript/pedantic/noUncheckedIndexedAccess.ts	126	129
 typescript/pedantic/noUncheckedIndexedAccessDestructuring.ts	38	41
 typescript/salsa/propertyAssignmentUseParentType1.ts	5	6
-typescript/salsa/typeFromPropertyAssignment29.ts	24	62
+typescript/salsa/typeFromPropertyAssignment29.ts	34	62
 typescript/salsa/typeFromPropertyAssignment30.ts	3	5
 typescript/salsa/typeFromPropertyAssignment31.ts	2	13
 typescript/salsa/typeFromPropertyAssignment36.ts	17	27
@@ -352,4 +351,4 @@ typescript/written/numericSeparators.ts	0	13
 typescript/written/typeofBigint.ts	60	68
 typescript/written/undefinedExactOptionalProperties.ts	10	13
 typescript/written/undefinedSemantics.ts	69	85
-all	25214	28241
+all	25234	28241

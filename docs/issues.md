@@ -509,6 +509,11 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-043 — `Object.assign`, `values` and `entries` keep the prelude's loose types
 
+- INT-157 (2026-12-27): upstream issue SUB-2841 (the Submilli team's
+  `interpreter` project), for the two that are left. Upstream's cases it
+  reaches: `loops/for_head_disambiguation.ts`,
+  `object_enumeration/{field_values_checked,typed_values}.ts`, TypeScript's
+  `useObjectValuesAndEntries{1,2}.ts` (row `array-api`).
 - Restated by INT-160 (2026-12-25, D-1020): since `f354577a` (SUB-2694) the
   prelude's `Object.assign` has TypeScript's signatures, so `m.x` is a
   `number`. `Object.values` and `Object.entries` keep `unknown[]` and
@@ -13956,6 +13961,10 @@ said:
 
 ## I-764 — A read of an object pattern's name in a later default of the same pattern is refused as the type `any`
 
+- Closed by INT-157 (2026-12-27, D-1056): the default keeps the record of its own
+  check, where `a` is a `number`; `b = a + 1` and `b = a` lower, and the program
+  has no error (parity `1142_a_default_reads_the_names_before_it.ts`). A default
+  whose own type is `any` is I-1014.
 - Program (found by PRF-015's rust review, round 7, 2026-12-15; the base
   gives the same): `const { a, b = a } = { a: 1 }; console.log(a, b);`
   (also inside a function, `return a + b;`).
@@ -16682,6 +16691,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-885 — `JSON.stringify(v) ?? ""` throws where `v` is `undefined`
 
+- Closed by INT-157 (2026-12-27, D-1057): the call is a read that may find no
+  value (row `missing-value`), so `??`, `?.`, a test, and a result, an argument
+  or a literal's member whose type names `undefined` take the missing text as
+  `undefined` (parity `1140_json_stringify_of_no_text_where_it_is_tested.ts`). A
+  store into a global, a field or an element is I-1017.
 - Program (upstream's fixture `json/stringify_undefined_recovery.ts`, found by
   INT-156's behavior review, 2026-12-24): `function format(value: string |
   undefined): string { return (JSON.stringify(value) ?? "").slice(0, 400); }`,
@@ -16766,6 +16780,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-889 — A generic rest call whose arguments are a missing read and an optional value publishes nothing
 
+- Closed by INT-157 (2026-12-27, D-1061): the array that packs a generic call's
+  rest keeps its callee's type (parity
+  `1143_a_generic_rest_of_a_missing_read_beside_an_optional_value.ts`).
 - Program (PRF-031's differential fuzz, 2026-12-24; at its base too): `type M =
   number | undefined; function arr<T>(...x: T[]): T[] { return x; } function
   f(n: number[], u: M): void { arr(n[0], u); }`.
@@ -16781,6 +16798,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-890 — An `||` of two generic calls, the second of which has an error, publishes nothing
 
+- Closed by INT-157 (2026-12-27): gone at its review base (it reproduces at
+  INT-160's commit, so PRF-034 or PRF-032 fixed it); TS2554 is the one error
+  (`a_failed_generic_call_beside_an_or_is_the_checkers_error_alone`,
+  `lowering_calls_and_chains.rs`).
 - Program (PRF-031's differential fuzz, 2026-12-24; at its base too): `function
   id<T>(x: T): T { return x; } const p = id(-1) || [1].reduce((a, b) => b);`.
 - TypeScript: accepts it. Ours: TS2554 at `reduce`, whose overload with no
@@ -16795,6 +16816,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-891 — An enum's value `??` a read that may miss, as an operand of `||`, gives a tree the back end does not load
 
+- Closed by INT-157 (2026-12-27): gone at its review base, as I-890; it runs and
+  gives JavaScript's `1` (parity
+  `1143_a_generic_rest_of_a_missing_read_beside_an_optional_value.ts`).
 - Program (PRF-031's causes fuzz, seed 3131, 2026-12-24; at its base too):
   `enum E { A = 1, B } function f(a: E, xs: string[]): string { return
   String((a ?? xs[1]) || true); } function main(): void {
@@ -17641,3 +17665,81 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: the rows, where the operator approves them; for a row that is dropped, a
   tested cast of the local, which throws a `TypeError`.
 - Owner: PRF-010, with the two rows.
+
+## I-1014 — A default whose parts TypeScript typed while the pattern's names were `any` is refused
+
+- Programs (INT-157's generated programs and rust review, 2026-12-27; at its base
+  too), each a default `b` of `const { a, b = … } = { a: 1 };`: `(() => a + a)()`
+  and `(() => a)()`, `n.map((q) => q + a)` of an `n: number[]`, `[a].map((q) =>
+  q)`, `new Map([[a, a]])`, `new Set([a])`, `{ [a]: 1 }`; with `function id<T>(x:
+  T): T`, `id([a])`, `id({ a })`, `id({ a }).a` and `[id({ k: a })]`.
+- TypeScript accepts them but for the second (TS7011). It checks the default for
+  the pattern's implied type first, where `a` is `any` (its type is circular
+  there), and keeps what it inferred: the arrow's return type, the call's type
+  arguments, the key's type. So `b` is `any`, `any[]`, `any[]`, `Map<unknown,
+  unknown>`, `Set<unknown>` and `{ [x: number]: number }` to it, where `b = a + a`
+  is a `number`. JavaScript runs each.
+- Ours: STC0025 at the type `any`, `any[]` or `[any, any][]`; STC0065 and the
+  read's own refusal at `[a].map(…)`.
+- Fix: where `b` is `any`, the error of row `any-ban` (STC0065) with the repair:
+  write the arrow's return type or the call's type arguments, or destructure in
+  two statements. Where only a part is (`new Map([[a, a]])`), the part read at
+  its name's own type.
+- Owner: INT-104, with I-496.
+
+## I-1015 — A failed cast to an interface names the values of a member's enum
+
+- Program (INT-157, 2026-12-27; at its base too): `enum Color { Red = "red", Blue
+  = "blue" } interface P { color: Color } JSON.parse('{"color":"green"}') as P`.
+- Upstream's front end: `type mismatch: expected P, got object at $["color"]
+  (expected Color, got string)`. Ours: `(expected "blue" | "red", got string)`.
+  The enum itself, a union of it, an object type's member and an array's or a
+  tuple's element are named (D-1059). JavaScript checks no cast.
+- So for a class's field (`Box<Color>`), a value inside an alias that names itself
+  (`kids[0].c` of `type Tree = { c: Color; kids: Tree[] }`) and a value of a `Map<string, Color>`.
+- Fix: a declaration's description, which the declaration gives and not the cast,
+  names the enum.
+- Owner: DIA-004.
+
+## I-1016 — A checked cast to an enum writes the enum's values out at each cast
+
+- Program (INT-157, 2026-12-27): `enum E { A0 = 0, … A799 = 799 }` and 800 casts
+  `v as E` of a `v: unknown`: 336 MB and 0.72 s through this compiler, where the
+  base took 174 MB and 0.52 s; at 400 of each, 204 MB and 0.30 s, where the base
+  took 163 MB and 0.25 s. The back end refuses both programs, for a limit of its
+  own at the casts.
+- Cause: a cast's `check` holds the union of the enum's values under its name
+  (D-1059), a copy at each cast, and the validator makes it again; the back end
+  expands the enum so at each cast too. The type limits bound one cast.
+- Fix: with HRD-002's work budgets.
+- Owner: HRD-002 (D-204, D-984).
+
+## I-1017 — A `JSON.stringify` of no text stored into a global, a field or an element throws at the store
+
+- Program (INT-157's behavior review, 2026-12-27; at its base too): `let g: string |
+  undefined; function set(): void { g = JSON.stringify(undefined); } function
+  main(): string { set(); return g ?? "none"; }`. So for a module-level `const g:
+  string | undefined = …`, `k.s = …` of an `s?: string`, `ys[0] = …`, a captured
+  local, a parameter (assigned, or its default) and `static t?: string = …`.
+- TypeScript accepts it; JavaScript gives `"none"`, and so does upstream's front
+  end on the same back end. Ours throws O-126's `MissingValueError`. With `xs[3]`
+  in the call's place the program gives `"none"`.
+- Cause: `text_may_miss` answers none before the stores of row
+  `missing-read-storage` are decided (`stored_reads.is_decided`), since that row
+  (O-137) checks, and may reject, the reads of a place TypeScript narrowed by a
+  missing value's store, and it is of the reads of row `missing-value` alone.
+- Fix: the call as a source of that row's stores, its reads then checked as any
+  other's, with the operator's word where the row would reject a program that it
+  accepts today.
+- Owner: INT-147.
+
+## I-1018 — The error of a held `JSON.stringify` of no text no longer says why, nor the repair
+
+- Program (INT-157's behavior review, 2026-12-27): `const s = JSON.stringify(u);
+  return s.length;` of a `u: unknown` that holds `undefined`.
+- Ours says: "`s` is missing: `JSON.stringify(u)` on line 13 found no value", as
+  upstream's front end does. At the call itself the error is "JSON.stringify:
+  `undefined` has no JSON text; check the value first, or use
+  `JSON.stringify(value) ?? …`", which gives the reason and the repair.
+- Fix: the held local's message for such a call (`maybe_missing_locals`) with both.
+- Owner: DIA-004.

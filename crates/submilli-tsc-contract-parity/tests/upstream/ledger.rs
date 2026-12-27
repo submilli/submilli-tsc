@@ -13,6 +13,14 @@
 //!   - `proposed <id>`: a row still `Proposed`;
 //!   - `typescript TS<n>`: TypeScript at the pin reports this code at each
 //!     place where ours does and upstream does not, which the run checks;
+//!   - `typescript none`: TypeScript at the pin reports no error more than
+//!     ours at each place where upstream reports more, which the run checks:
+//!     an error or a warning of upstream's alone;
+//!   - `class <name>`: a class `docs/integration-proof.md` gives the type
+//!     lines of the TypeScript conformance; it answers for those alone;
+//!   - `defect <SUB-n>`: a defect of upstream's back end, by the issue the
+//!     ledger of run tests (`tests/lowering/upstream-defects.tsv`) holds a
+//!     script to; it answers for the run of a case alone;
 //!   - `owner <ID>`: the row of `docs/plan.md`, not `Done`, that owns it;
 //! - a note, where the reasons do not say enough.
 //!
@@ -21,22 +29,26 @@
 //! that passes, gives another outcome or does not exist fails. The counts
 //! (`counts.tsv`) are committed beside it.
 //!
-//! What only the text of the outcome holds, and no reason is matched to:
-//! the errors of upstream's that ours lacks (`accepted`, and in `differs`),
-//! and in a TypeScript case a type (`type@`) and an error of `tsc`'s we
-//! lack (`missed@`). Any reason stands for them, so the reader of the line
-//! judges it.
+//! What ours lacks (a diagnostic of upstream's, in `accepted` and
+//! `differs`; in a TypeScript case a type, `type@`, and an error of `tsc`'s,
+//! `missed@`) needs `typescript none`, a row, a class or an owner. The run
+//! cannot tell which row or class explains it, so any stands, and the reader
+//! of the line judges it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 
 use crate::documents::Documents;
-use crate::outcome::{Compared, Difference, Kind, Verdict};
+use crate::outcome::{Compared, Difference, Kind, Lacks, Verdict};
 use crate::suites::Suite;
 
 /// What a line of no reason yet has in their place, as the update writes
 /// it; it is no reason, so the gate fails until one is written.
 const UNEXPLAINED: &str = "?";
+
+/// What stands for a code in the reason that TypeScript reports nothing
+/// where upstream does.
+const NO_CODE: &str = "none";
 
 const HEADER: &str = "\
 # The cases of upstream's suites that do not give upstream's outcome through
@@ -68,6 +80,8 @@ pub enum Reason {
     Dropped(String),
     Proposed(String),
     TypeScript(String),
+    Class(String),
+    Defect(String),
     Owner(String),
 }
 
@@ -83,6 +97,8 @@ impl Reason {
             "dropped" => Some(Self::Dropped(name)),
             "proposed" => Some(Self::Proposed(name)),
             "typescript" => Some(Self::TypeScript(name)),
+            "class" => Some(Self::Class(name)),
+            "defect" => Some(Self::Defect(name)),
             "owner" => Some(Self::Owner(name)),
             _ => None,
         }
@@ -92,9 +108,12 @@ impl Reason {
     fn counted(&self) -> String {
         match self {
             Self::TypeScript(_) => "typescript".to_string(),
-            Self::Row(_) | Self::Dropped(_) | Self::Proposed(_) | Self::Owner(_) => {
-                self.to_string()
-            }
+            Self::Row(_)
+            | Self::Dropped(_)
+            | Self::Proposed(_)
+            | Self::Class(_)
+            | Self::Defect(_)
+            | Self::Owner(_) => self.to_string(),
         }
     }
 
@@ -110,13 +129,20 @@ impl Reason {
             Self::Proposed(row) if !documents.is_proposed(row) => Some(format!(
                 "`{row}` is no `Proposed` row of docs/divergences.md"
             )),
+            Self::Class(class) if !documents.is_class(class) => Some(format!(
+                "`{class}` is no class of docs/integration-proof.md's TypeScript conformance"
+            )),
+            Self::Defect(issue) if !documents.is_defect(issue) => Some(format!(
+                "`{issue}` is no issue of tests/lowering/upstream-defects.tsv"
+            )),
             Self::Owner(issue) if !documents.is_open(issue) => Some(format!(
                 "`{issue}` is no row of docs/plan.md that is still to do"
             )),
             Self::TypeScript(code)
-                if !code.strip_prefix("TS").is_some_and(|number| {
-                    !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-                }) =>
+                if code != NO_CODE
+                    && !code.strip_prefix("TS").is_some_and(|number| {
+                        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+                    }) =>
             {
                 Some(format!("`{code}` is no code of TypeScript's"))
             }
@@ -132,6 +158,8 @@ impl fmt::Display for Reason {
             Self::Dropped(name) => write!(f, "dropped {name}"),
             Self::Proposed(name) => write!(f, "proposed {name}"),
             Self::TypeScript(name) => write!(f, "typescript {name}"),
+            Self::Class(name) => write!(f, "class {name}"),
+            Self::Defect(name) => write!(f, "defect {name}"),
             Self::Owner(name) => write!(f, "owner {name}"),
         }
     }
@@ -384,8 +412,10 @@ fn messages(difference: &Difference) -> String {
 /// What of `difference` the `reasons` of its line do not answer for: a
 /// refusal and a Cargo feature that is off have their owner, a Submilli
 /// rule's diagnostic its row, and an error of TypeScript's checks
-/// TypeScript's own report of it at its place, an owner or a row; and
-/// TypeScript reports each code a reason says it does.
+/// TypeScript's own report of it at its place, an owner or a row; what ours
+/// lacks TypeScript's silence, an owner or a row, or, of a type, its class;
+/// and TypeScript reports each code a reason says it does, a class is of a
+/// type, and a defect of a run.
 fn unanswered(difference: &Difference, reasons: &[Reason]) -> Vec<String> {
     if reasons.is_empty() {
         // The line's own problem says so.
@@ -426,13 +456,46 @@ fn unanswered(difference: &Difference, reasons: &[Reason]) -> Vec<String> {
             ));
         }
     }
+    let silent = reasons
+        .iter()
+        .any(|one| matches!(one, Reason::TypeScript(code) if code == NO_CODE));
+    if silent && difference.lacks != Lacks::WhatTypeScriptLacksToo {
+        problems.push(
+            "`typescript none`: upstream reports nothing ours does not, or TypeScript at the pin \
+             reports there too"
+                .to_string(),
+        );
+    }
+    // A type of a TypeScript case is no diagnostic of ours, so the row of
+    // one beside it does not explain it.
+    let types = difference.text.contains("type@");
+    let explained = silent
+        || reasons.iter().any(|one| match one {
+            Reason::TypeScript(_) | Reason::Defect(_) => false,
+            Reason::Class(_) => types,
+            Reason::Row(row) => !types || !is_rule(difference, row),
+            Reason::Dropped(_) | Reason::Proposed(_) | Reason::Owner(_) => true,
+        });
+    if difference.lacks != Lacks::Nothing && !explained {
+        problems.push("no reason of its line answers for what ours lacks".to_string());
+    }
     for reason in reasons {
-        if let Reason::TypeScript(code) = reason
-            && !difference.typescript.iter().any(|(one, _)| one == code)
-        {
-            problems.push(format!(
-                "TypeScript at the pin reports no {code} where ours does and upstream's does not"
-            ));
+        match reason {
+            Reason::TypeScript(code)
+                if code != NO_CODE && !difference.typescript.iter().any(|(one, _)| one == code) =>
+            {
+                problems.push(format!(
+                    "TypeScript at the pin reports no {code} where ours does and upstream's does \
+                     not"
+                ));
+            }
+            Reason::Class(_) if !types => {
+                problems.push(format!("`{reason}`: every type is `tsc`'s"));
+            }
+            Reason::Defect(_) if difference.kind != Kind::Fails => {
+                problems.push(format!("`{reason}`: the case is not run"));
+            }
+            _ => {}
         }
     }
     problems
@@ -461,9 +524,9 @@ pub fn report(verdicts: &BTreeMap<String, Verdict>) -> String {
                     difference.text,
                     messages(difference)
                 );
-                if !difference.typescript.is_empty() {
+                if !difference.pin.is_empty() {
                     let reports: Vec<String> = difference
-                        .typescript
+                        .pin
                         .iter()
                         .map(|(code, place)| format!("{code}@{}:{}", place.file, place.line))
                         .collect();
@@ -505,6 +568,8 @@ mod tests {
                 .iter()
                 .map(|code| ((*code).to_string(), reported(None, None).place))
                 .collect(),
+            pin: Vec::new(),
+            lacks: Lacks::Nothing,
         })
     }
 
@@ -544,7 +609,7 @@ mod tests {
         let text = "# a comment\n\n\
             fixtures/a.ts\tout\trow array-invariance; owner INT-157\ta note\n\
             fixtures/b.ts\tout\tproposed implicit-calls; typescript TS2322\n\
-            fixtures/c.ts\tout\tdropped generic-defaults\n";
+            fixtures/c.ts\tout\tdropped generic-defaults; class held-chain; defect SUB-7\n";
         let ledger = parsed(text);
         let line = &ledger.lines["fixtures/a.ts"];
         assert_eq!(line.note, "a note");
@@ -568,6 +633,11 @@ mod tests {
             ("row generic-defaults", "the operator decided"),
             ("owner INT-150", "still to do"),
             ("owner INT-999", "still to do"),
+            ("class wording", "no class of docs/integration-proof.md's"),
+            (
+                "defect SUB-8",
+                "no issue of tests/lowering/upstream-defects.tsv",
+            ),
             ("typescript STC0025", "no code of TypeScript's"),
             ("typescript TS", "no code of TypeScript's"),
             ("typescript 2322", "no code of TypeScript's"),
@@ -720,6 +790,78 @@ mod tests {
         assert!(problems[0].contains("TS2322 at a.ts:9"), "{problems:?}");
         let answered = ledger("typescript TS2322; owner INT-157");
         assert_eq!(answered.check(&run, false), Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_ours_lacks_is_answered_by_typescripts_silence_a_row_or_an_owner() {
+        let problems = |reasons, lacks| {
+            let ledger = parsed(&format!("fixtures/a.ts\tout\t{reasons}\n"));
+            let answers = vec![reported(Some("TS2322"), None)];
+            let Verdict::Differs(mut found) =
+                difference(Kind::Differs, "out", answers, &["TS2322"])
+            else {
+                panic!("a difference");
+            };
+            found.lacks = lacks;
+            let run = verdicts(vec![("fixtures/a.ts", Verdict::Differs(found))]);
+            ledger.check(&run, false).len()
+        };
+        let silent = "typescript TS2322; typescript none";
+        assert_eq!(problems(silent, Lacks::WhatTypeScriptLacksToo), 0);
+        assert_eq!(problems(silent, Lacks::Nothing), 1);
+        assert_eq!(problems(silent, Lacks::More), 1);
+        let reported = "typescript TS2322";
+        assert_eq!(problems(reported, Lacks::Nothing), 0);
+        assert_eq!(problems(reported, Lacks::WhatTypeScriptLacksToo), 1);
+        assert_eq!(problems(reported, Lacks::More), 1);
+        for named in [
+            "owner INT-157",
+            "row array-invariance",
+            "typescript TS2322; proposed implicit-calls",
+            "typescript TS2322; dropped generic-defaults",
+        ] {
+            assert_eq!(problems(named, Lacks::More), 0, "{named}");
+        }
+    }
+
+    #[test]
+    fn a_type_is_answered_by_its_class_an_owner_or_a_row_of_no_diagnostic_beside_it() {
+        let problems = |reasons: &str, text: &str| {
+            let ledger = parsed(&format!("typescript/a.ts\t{text}\t{reasons}\n"));
+            let answers = vec![reported(Some("STC0086"), Some("array-invariance"))];
+            let Verdict::Differs(mut found) = difference(Kind::Diverges, text, answers, &[]) else {
+                panic!("a difference");
+            };
+            found.lacks = Lacks::More;
+            let run = verdicts(vec![("typescript/a.ts", Verdict::Differs(found))]);
+            ledger.check(&run, false).len()
+        };
+        let beside = "row array-invariance";
+        assert_eq!(problems(beside, "diverges type@3(a: b)"), 1);
+        for answered in ["class held-chain", "owner INT-157", "row missing-value"] {
+            let reasons = format!("{beside}; {answered}");
+            assert_eq!(problems(&reasons, "diverges type@3(a: b)"), 0, "{answered}");
+        }
+        // A class says nothing of an error of `tsc`'s.
+        assert_eq!(
+            problems(
+                "row array-invariance; class held-chain",
+                "diverges missed@3(TS2345)"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn a_defect_answers_for_a_run_alone() {
+        let problems = |kind| {
+            let ledger = parsed("fixtures/a.ts\tout\tdefect SUB-7\n");
+            let verdict = difference(kind, "out", Vec::new(), &[]);
+            let run = verdicts(vec![("fixtures/a.ts", verdict)]);
+            ledger.check(&run, false).len()
+        };
+        assert_eq!(problems(Kind::Fails), 0);
+        assert_eq!(problems(Kind::Accepted), 1);
     }
 
     #[test]

@@ -34,6 +34,10 @@
 //! - anywhere else the read throws `MissingValueError` where it finds no
 //!   value, which the back end does for a read typed `T`.
 //!
+//! A `JSON.stringify` call of a value that may have no JSON text
+//! (`undefined`, a function), typed `string`, is such a read (O-126,
+//! I-885): `JSON.stringify(v) ?? ""` takes its missing text as `undefined`.
+//!
 //! The pass runs once the lowering built the whole tree, over each root
 //! (the top level, each function, each class member's body and field
 //! initializer), in the evaluation order TypeScript's checker infers in:
@@ -75,18 +79,20 @@ use submilli_front_end::typed_ast::{
     TypedSwitchValue, TypedTypeDecl,
 };
 use submilli_front_end::{
-    BinOp, ExprId, FileId, MaybeMissingLocal, Span, StmtId, Type, TypedAst, UnOp,
+    BinOp, ExprId, FileId, Intrinsic, MaybeMissingLocal, Span, StmtId, Type, TypedAst, UnOp,
 };
 
 use super::script::{Lowerer, MAX_TYPED_HEIGHT, Step, Stop};
-use crate::prelude::{Node, SyntaxKind, TypeData, TypeFlags, TypeId};
+use crate::prelude::{Node, SignatureKind, SyntaxKind, TypeData, TypeFlags, TypeId};
 use crate::sources::Files;
 
 /// What the lowering records for the pass that the tree cannot tell.
 #[derive(Default)]
 pub(super) struct MissingFacts {
     /// The spans of the element and property reads TypeScript resolved to
-    /// no property: through an index signature (`may_find_no_value`).
+    /// no property: through an index signature (`may_find_no_value`), and
+    /// of the `JSON.stringify` calls that may give no text
+    /// (`text_may_miss`).
     pub(super) unresolved: FxHashSet<Span>,
     /// The values that go straight into a place whose type names
     /// `undefined` that the tree does not type (an argument's parameter, a
@@ -311,6 +317,7 @@ fn decide(
         chain_reads: FxHashMap::default(),
         stored_visited: Vec::new(),
         plain_places: FxHashSet::default(),
+        packed_generic: FxHashSet::default(),
     };
     for root in &roots {
         pass.root(root)?;
@@ -483,6 +490,9 @@ struct Pass<'t, 'f> {
     /// `never` read as their place's plain read
     /// ([`Self::read_place_plainly`]).
     plain_places: FxHashSet<ExprId>,
+    /// The array and tuple literals that pack the rest arguments of a call
+    /// of a generic function ([`Self::packed_literal`]).
+    packed_generic: FxHashSet<ExprId>,
 }
 
 /// The slack past the lowering's height a walk allows (a node of the tree
@@ -905,6 +915,23 @@ impl Pass<'_, '_> {
             }
             _ => {}
         }
+        let last = match &expr.kind {
+            TypedExprKind::GenericCall { args, .. } => args.last().map(|arg| arg.expr),
+            TypedExprKind::CallClosure {
+                args, type_args, ..
+            } if !type_args.is_empty() => args.last().copied(),
+            _ => None,
+        };
+        if let Some(last) = last
+            && self.ast.is_rest_packed_call(expr.span)
+            && self
+                .ast
+                .authored_call_arguments(expr.span)
+                .is_none_or(|authored| !authored.iter().any(|argument| argument.expr_id() == last))
+        {
+            self.packed_generic.extend(self.packed_literal(last)?);
+        }
+        let expr = self.ast.try_expr(id).map_err(arena)?;
         let children = children(&expr.kind);
         for child in &children.walked {
             self.expr(*child)?;
@@ -1077,6 +1104,14 @@ impl Pass<'_, '_> {
             TypedExprKind::FieldAccess { receiver, name, .. } => {
                 let (receiver, name) = (*receiver, name.name.clone());
                 self.field_read(id, receiver, &name)?;
+            }
+            TypedExprKind::IntrinsicCall {
+                kind: Intrinsic::JsonStringify,
+                ..
+            } => {
+                if Self::decided_type(&expr.ty) && self.facts.unresolved.contains(&expr.span) {
+                    self.missable.insert(id);
+                }
             }
             TypedExprKind::ObjectLiteral { .. } => self.object_literal(id)?,
             TypedExprKind::ArrayLiteral { .. } => self.array_literal(id)?,
@@ -1855,10 +1890,33 @@ impl Pass<'_, '_> {
         Ok(())
     }
 
+    /// The literal that packs the rest arguments of a call of a generic
+    /// function or function value, `packed` its last argument, none the call
+    /// writes: the array or tuple literal, or the one viewed as the rest's union. Its
+    /// element types are those the callee declares, of its type parameters
+    /// (`...x: T[]`), whose type arguments the call holds: an element that
+    /// may be missing is taken as `undefined` where its type argument
+    /// names it, and the literal keeps its type (I-889).
+    fn packed_literal(&self, packed: ExprId) -> Result<Option<ExprId>, CompilerFailure> {
+        Ok(match &self.ast.try_expr(packed).map_err(arena)?.kind {
+            TypedExprKind::ArrayLiteral { .. } | TypedExprKind::TupleLiteral { .. } => Some(packed),
+            TypedExprKind::Cast { value, .. } => {
+                match &self.ast.try_expr(*value).map_err(arena)?.kind {
+                    TypedExprKind::ArrayLiteral { .. } | TypedExprKind::TupleLiteral { .. } => {
+                        Some(*value)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+    }
+
     /// An array literal, its elements walked: an element the lowering
     /// recorded as going into an element whose contextual type names
     /// `undefined` takes a missing value so, and the literal's element
-    /// type takes the types the pass wrote of its elements.
+    /// type takes the types the pass wrote of its elements (but for one
+    /// that packs a generic call's rest arguments, [`Self::packed_literal`]).
     fn array_literal(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
         let expr = self.ast.try_expr(id).map_err(arena)?;
         let TypedExprKind::ArrayLiteral { elements, .. } = &expr.kind else {
@@ -1881,7 +1939,7 @@ impl Pass<'_, '_> {
         for value in values.iter().filter(|value| self.retyped.contains(value)) {
             members.push(self.ast.try_expr(*value).map_err(arena)?.ty.clone());
         }
-        if members.is_empty() {
+        if members.is_empty() || self.packed_generic.contains(&id) {
             return Ok(());
         }
         let expr = self.ast.try_expr_mut(id).map_err(arena)?;
@@ -1899,7 +1957,9 @@ impl Pass<'_, '_> {
     /// A tuple literal, its elements walked: an element whose type in the
     /// literal names `undefined`, or that the lowering recorded as going
     /// into such a place, takes a missing value so, and the literal's
-    /// element types take the types the pass wrote of its elements.
+    /// element types take the types the pass wrote of its elements (but for
+    /// one that packs a generic call's rest arguments,
+    /// [`Self::packed_literal`]).
     fn tuple_literal(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
         let expr = self.ast.try_expr(id).map_err(arena)?;
         let TypedExprKind::TupleLiteral {
@@ -1927,7 +1987,7 @@ impl Pass<'_, '_> {
                 updates.push((at, self.ast.try_expr(*element).map_err(arena)?.ty.clone()));
             }
         }
-        if updates.is_empty() {
+        if updates.is_empty() || self.packed_generic.contains(&id) {
             return Ok(());
         }
         let expr = self.ast.try_expr_mut(id).map_err(arena)?;
@@ -3052,6 +3112,11 @@ impl Lowerer<'_, '_> {
             let span = self.span(inner)?;
             self.missing_facts.unresolved.insert(span);
         }
+        // (The call itself, under a `satisfies` or a cast to its own type.)
+        if self.text_may_miss(read) {
+            let span = self.span(read)?;
+            self.missing_facts.unresolved.insert(span);
+        }
         // The right operand of a name's logical assignment, whose store the
         // operator is (`absorb_store`).
         let parent = node.parent(ast);
@@ -3113,6 +3178,10 @@ impl Lowerer<'_, '_> {
                     ..
                 }
                 | TypedExprKind::Cast { check: None, .. }
+                | TypedExprKind::IntrinsicCall {
+                    kind: Intrinsic::JsonStringify,
+                    ..
+                }
         );
         if may_carry && !expr.ty.holds_undefined() && self.goes_into_undefined_place(node) {
             self.missing_facts.places.insert(id);
@@ -3475,6 +3544,54 @@ impl Lowerer<'_, '_> {
             || self.union_read_may_miss(node)
     }
 
+    /// Whether `node` (with no parentheses) is a call of `JSON.stringify`
+    /// that may give no text, `undefined` at the type `string` (O-126): of
+    /// a value that may be `undefined` or a function (upstream's
+    /// `stringifies_to_undefined`, by the checker's type of it), or of a
+    /// spread one. Every other value has a text.
+    ///
+    /// None before row `missing-read-storage` is decided: that row is of
+    /// the reads of row `missing-value` alone, so a missing text stored
+    /// into a place of its own throws at the store, as O-126 says.
+    fn text_may_miss(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        if !self.stored_reads.is_decided || node.kind(ast) != SyntaxKind::CallExpression {
+            return false;
+        }
+        let callee = super::expressions::skip_parentheses(ast, node.expression(ast));
+        let is_stringify = self
+            .expression_facts(callee)
+            .and_then(|facts| facts.symbol)
+            .and_then(|symbol| self.intrinsic(symbol))
+            == Some(Intrinsic::JsonStringify);
+        if !is_stringify {
+            return false;
+        }
+        let Some(value) = node.arguments(ast).first() else {
+            return false;
+        };
+        let Some(facts) = self.expression_facts(value) else {
+            // (A spread is no expression of a type of its own.)
+            return true;
+        };
+        self.union_members(facts.ty).into_iter().any(|member| {
+            let flags = self.checker.ty(member).flags;
+            flags.intersects(
+                TypeFlags::ANY
+                    | TypeFlags::UNKNOWN
+                    | TypeFlags::UNDEFINED
+                    | TypeFlags::VOID
+                    | TypeFlags::NON_PRIMITIVE
+                    | TypeFlags::INSTANTIABLE_NON_PRIMITIVE
+                    | TypeFlags::INTERSECTION,
+            ) || (flags.intersects(TypeFlags::OBJECT)
+                && (self.checker.is_empty_object_type(member)
+                    || [SignatureKind::CALL, SignatureKind::CONSTRUCT]
+                        .into_iter()
+                        .any(|kind| !self.checker.get_signatures_of_type(member, kind).is_empty())))
+        })
+    }
+
     /// Whether the element read `node` (in parentheses or not) is by a key
     /// whose values are names (a union of them, or a type parameter's
     /// bound to one, `keyed`' [`Self::key_names`]) that each member of the
@@ -3731,6 +3848,13 @@ impl Lowerer<'_, '_> {
                 }
                 SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression => {
                     if self.read_may_miss(node) {
+                        sources.found = Some(node);
+                        return sources;
+                    }
+                    continue;
+                }
+                SyntaxKind::CallExpression => {
+                    if self.text_may_miss(node) {
                         sources.found = Some(node);
                         return sources;
                     }

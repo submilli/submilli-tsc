@@ -146,6 +146,9 @@ impl<'l> Lowerer<'l, '_> {
         // A namespace's object read as a value (`Temporal.Now`; CD-018,
         // rejected for now, D-411).
         if let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol) {
+            if self.is_of_circular_import(node, symbol) {
+                return super::script::Stop::Covered;
+            }
             if self.is_namespace_object(symbol) {
                 return self.refuse_namespace_object(node);
             }

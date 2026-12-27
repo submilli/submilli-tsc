@@ -48,6 +48,7 @@
 
 use std::collections::BTreeSet;
 
+use submilli_front_end::type_size::{TypeBudget, TypeLimits, map_children};
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{Dispatch, ExprId, MangledName, Type, TypeKind};
 
@@ -206,7 +207,7 @@ impl Lowerer<'_, '_> {
             && self.untested_part(&target_ty).is_none();
         self.checker.begin_query();
         let is_proven = !is_ruled_out && self.checker.is_cast_proven(source, target);
-        let check = (!is_proven).then(|| Box::new(target_ty.clone()));
+        let check = (!is_proven).then(|| Box::new(self.cast_check(&target_ty)));
         // A proven cast tests nothing, so any target lowers (upstream's
         // rule too); a checked one only to a target the back end tests.
         if check.is_some()
@@ -227,6 +228,22 @@ impl Lowerer<'_, '_> {
         self.externals.casts.insert(id);
         self.hold_value(node);
         Ok((id, target_ty))
+    }
+
+    /// The type a checked cast to `target` tests its value against
+    /// ([`check_of`]). The values of each enum it names are kept for the
+    /// validator, which knows the script's own alone.
+    fn cast_check(&mut self, target: &Type) -> Type {
+        check_of(target, &mut |of| {
+            let (Type::NumberEnum { mangled, .. } | Type::StringEnum { mangled, .. }) = of else {
+                return None;
+            };
+            let values = self.enum_members(of).ok()??;
+            self.externals
+                .enum_values
+                .insert(mangled.clone(), values.clone());
+            Some(values)
+        })
     }
 
     /// Whether each type parameter of the class `mangled` is named by a
@@ -1156,6 +1173,95 @@ fn named_type_parameters(ty: &Type, named: &mut BTreeSet<String>) {
 fn is_prelude_collection(mangled: &MangledName) -> bool {
     *mangled == submilli_front_end::mangle::prelude("Map")
         || *mangled == submilli_front_end::mangle::prelude("Set")
+}
+
+/// The type a checked cast to `target` tests its value against: `target`
+/// with each whole enum an alias of its name for the union of its members'
+/// values, which `values` gives, so that a failed test names the enum and
+/// not its values (upstream's `reduce_enums_to_members`). `target` itself
+/// where that is beyond the type limits: its test is the same.
+pub(super) fn check_of(target: &Type, values: &mut dyn FnMut(&Type) -> Option<Type>) -> Type {
+    let limits = TypeLimits::default();
+    with_enums_by_values(target, 1, values, &mut limits.budget()).unwrap_or_else(|| target.clone())
+}
+
+/// [`check_of`] of the part `ty` at `depth`, which the type limits bound;
+/// `None` past them, and for an enum of no known values.
+fn with_enums_by_values(
+    ty: &Type,
+    depth: u32,
+    values: &mut dyn FnMut(&Type) -> Option<Type>,
+    budget: &mut TypeBudget<'_>,
+) -> Option<Type> {
+    let below = depth.checked_add(1)?;
+    match ty {
+        Type::NumberEnum {
+            mangled,
+            package,
+            name,
+            member: None,
+        }
+        | Type::StringEnum {
+            mangled,
+            package,
+            name,
+            member: None,
+        } => {
+            let values = values(ty)?;
+            budget.charge(depth).ok()?;
+            budget.charge_copy(&values, below).ok()?;
+            Some(Type::Alias {
+                mangled: mangled.clone(),
+                package: package.clone(),
+                name: name.clone(),
+                args: Vec::new(),
+                ty: Box::new(values),
+            })
+        }
+        Type::Alias {
+            mangled,
+            package,
+            name,
+            args,
+            ty: body,
+        } => {
+            budget.charge(depth).ok()?;
+            for arg in args {
+                budget.charge_copy(arg, below).ok()?;
+            }
+            Some(Type::Alias {
+                mangled: mangled.clone(),
+                package: package.clone(),
+                name: name.clone(),
+                args: args.clone(),
+                ty: Box::new(with_enums_by_values(body, below, values, budget)?),
+            })
+        }
+        // (A union names an enum of its own members already, and
+        // `Type::union` would take the alias apart.)
+        Type::Union(_) => {
+            budget.charge(depth).ok()?;
+            map_children(ty, |part| match part.peel() {
+                Type::NumberEnum { .. } | Type::StringEnum { .. } => {
+                    budget.charge_copy(part, below).map_err(|_| ())?;
+                    Ok(part.clone())
+                }
+                _ => with_enums_by_values(part, below, values, budget).ok_or(()),
+            })
+            .ok()
+        }
+        Type::Object { .. } | Type::Array(_) | Type::Readonly(_) | Type::Tuple(_) => {
+            budget.charge(depth).ok()?;
+            map_children(ty, |part| {
+                with_enums_by_values(part, below, values, budget).ok_or(())
+            })
+            .ok()
+        }
+        _ => {
+            budget.charge_copy(ty, depth).ok()?;
+            Some(ty.clone())
+        }
+    }
 }
 
 /// The help of the row that refuses a checked cast whose part `untested`

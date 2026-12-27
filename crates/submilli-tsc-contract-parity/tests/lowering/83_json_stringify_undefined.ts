@@ -1,10 +1,12 @@
-// throws: MissingValueError: JSON.stringify: a function has no JSON text
+// throws: MissingValueError: `s` is missing: `JSON.stringify(u)` on line 13 found no value
 // console: before
+// console: after
 // JSON.stringify of an `unknown` value that holds a function, where
 // JavaScript gives `undefined` at the type `string` TypeScript gives the
-// call: the run throws a named error there (O-126, D-198: the call stays
-// `string`), which the back end does since `b13b1727` (SUB-2262; row
-// `json-stringify-undefined`).
+// call: the value is missing where it is read as a `string` (O-126, D-198: the
+// call stays `string`; D-1057), here at `s.length`, where JavaScript throws
+// too; the call itself throws nothing, as in JavaScript (row
+// `json-stringify-result`).
 function main(): number {
   const u: unknown = main;
   console.log("before");
