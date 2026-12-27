@@ -1,0 +1,7 @@
+# A package's class's statics run on a script's classes below it, through
+# their names, `this`, `super` and keys, and a static method read as a
+# value: one that reads no `this` (CD-042) is the package's function on any
+# class, each half of an accessor by its own flag; a static field written
+# through the subclass is its own property.
+@test/base   lib   -
+main         app   @test/base   root

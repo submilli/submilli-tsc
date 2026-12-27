@@ -1,0 +1,7 @@
+# A package's class lists the `protected` statics it inherits, a field that
+# holds `undefined` and the accessors with a half that is not public, marked
+# with the class that declares them (CD-046): a script's subclass of the base
+# uses them through a sibling subclass, as TypeScript allows, each on the
+# class JavaScript runs it on.
+@test/base   lib   -
+main         app   @test/base   root

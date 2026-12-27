@@ -1,0 +1,7 @@
+# A package's test uses the `protected` statics of a class of a non-entry
+# module: `Sub`, which the root exports without its base, names `Base` as
+# the class that declares them in the build for the tests, which see it
+# (CD-046), so a test's class below `Base` uses them through `Sub`.
+# name     dir    deps     root
+@t/geo     geo    -
+main       test   @t/geo   root test=@t/geo

@@ -18,9 +18,10 @@
 //! JavaScript privacy is the checker's alone and either runs. But a
 //! package exports no `private` static (upstream's `static_export_entries`)
 //! and a consumer's codegen imports none (`imported_classes`), so the
-//! program would not link: each such access, read, written or called, is
-//! a planned refusal at its name until the contract lets a package export
-//! one (CD-045, INT-138). A `private` instance member, and a `private`
+//! program would not link: each such access, read, written or called, by its
+//! name or by a key one of whose names is its (`Box[k]` of a `k: "pm" |
+//! "pub"`, I-660), is refused at its name; the operator rejected a
+//! declaration that exports one (CD-045, D-771). A `private` instance member, and a `private`
 //! static of a class of the program, run as JavaScript's (the tree reads
 //! what the program holds) and stay lowered.
 //!
@@ -62,7 +63,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use crate::diagnostic::Diagnostic;
 
 use super::script::{Lowerer, Stop, span_key};
-use crate::prelude::{ModifierFlags, Node, SyntaxKind};
+use crate::prelude::{ModifierFlags, Node, SymbolId, SyntaxKind};
 
 /// TS1361 and TS1362: a name a type-only import or export names, used as a
 /// value.
@@ -172,25 +173,43 @@ impl Lowerer<'_, '_> {
     /// The use the access `node` is where it reaches a static of a class
     /// declared outside the program's files: a `private` one, or a
     /// `readonly` one written (see the module documentation).
-    fn foreign_static_use(&self, node: Node) -> Option<Hidden> {
+    fn foreign_static_use(&mut self, node: Node) -> Option<Hidden> {
         let ast = self.ast;
         let name = match node.kind(ast) {
             SyntaxKind::PropertyAccessExpression => node.name(ast),
             SyntaxKind::ElementAccessExpression => node.argument_expression(ast),
             _ => return None,
         };
-        let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
-        let declaration = self.checker.sym(symbol).declarations.first().copied()?;
-        let flags = declaration.modifier_flags(ast);
-        let file = crate::ast::get_source_file_of_node(ast, declaration);
-        if !flags.contains(ModifierFlags::STATIC) || self.modules.of_root(file).is_some() {
-            return None;
-        }
+        let Some(symbol) = self.expression_facts(node)?.symbol else {
+            // By a key of several names (`Box[k]` of a `k: "pm" | "pub"`,
+            // I-660), one of them a `private` static's.
+            if node.kind(ast) != SyntaxKind::ElementAccessExpression {
+                return None;
+            }
+            return self
+                .static_key_properties(node)
+                .into_iter()
+                .filter_map(|property| self.foreign_static_flags(property))
+                .any(|flags| flags.contains(ModifierFlags::PRIVATE))
+                .then_some(Hidden::ForeignPrivateStatic { access: node, name });
+        };
+        let flags = self.foreign_static_flags(symbol)?;
         if flags.contains(ModifierFlags::PRIVATE) {
             return Some(Hidden::ForeignPrivateStatic { access: node, name });
         }
         (flags.contains(ModifierFlags::READONLY) && crate::ast::is_assignment_target(ast, node))
             .then_some(Hidden::ForeignReadonlyWrite { access: node, name })
+    }
+
+    /// The modifiers of the static `symbol` of a class declared outside the
+    /// program's files; `None` for any other member.
+    fn foreign_static_flags(&self, symbol: SymbolId) -> Option<ModifierFlags> {
+        let ast = self.ast;
+        let declaration = self.checker.sym(symbol).declarations.first().copied()?;
+        let flags = declaration.modifier_flags(ast);
+        let file = crate::ast::get_source_file_of_node(ast, declaration);
+        (flags.contains(ModifierFlags::STATIC) && self.modules.of_root(file).is_none())
+            .then_some(flags)
     }
 
     /// The place of which the refusal of the access `access` is the one
@@ -242,9 +261,9 @@ impl Lowerer<'_, '_> {
             &format!("the private static `{read}` of another package's class"),
             "JavaScript reads a `private` static from outside its class (TypeScript accepts an \
              element access of one, and reports a property access as TS2341), but a package \
-             exports no private static and a consumer imports none, so the program would not \
-             link; lowered once the contract lets a package export one (CD-045, INT-138): \
-             read a public static"
+             exports no private static (CD-045, rejected) and a consumer imports none, so the \
+             program would not link: read a public static, or have the package export a \
+             function that reads it"
                 .to_string(),
         )
     }

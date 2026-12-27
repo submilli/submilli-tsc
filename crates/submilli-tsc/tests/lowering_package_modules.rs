@@ -2050,8 +2050,9 @@ fn a_test_reads_the_statics_of_its_owners_modules_classes() {
     // A class of a module's surface alone: its own statics (which the
     // owner's `runtime_types` clears, I-657) and those it inherits
     // (INT-135, D-756), which a build for the tests exports. Of a public
-    // build, the inherited method another function holds is not listed:
-    // its call through `Other` is the chain's refusal.
+    // build, the inherited method another function holds is not listed: its
+    // call through `Other`, as it reads no `this`, is `Base`'s function
+    // (CD-042).
     let owner = [
         ("lib", "export function start(): number { return 0; }\n"),
         (
@@ -2087,17 +2088,14 @@ fn a_test_reads_the_statics_of_its_owners_modules_classes() {
     )
     .unwrap();
     assert_eq!(checked.diagnostics, []);
-    let messages: Vec<String> = match check_test_of(&owner, PackageSurface::Public, source) {
-        Ok(checked) => checked.diagnostics,
-        Err(error) => error.diagnostics,
-    }
-    .into_iter()
-    .map(|diagnostic| diagnostic.message)
-    .collect();
+    let checked = check_test_of(&owner, PackageSurface::Public, source).unwrap();
+    assert_eq!(checked.diagnostics, []);
     assert_eq!(
-        messages,
+        called(&checked.typed_ast),
         [
-            "this compiler cannot lower the static `Base.label` through `Other`, a package's class that inherits it to the runtime's typed AST yet"
+            "mod:@acme/p#geo#Base#static#label",
+            "mod:@acme/p#geo#Other#static#count#<own>#<get>",
+            "mod:@acme/p#geo#Other#static#count#<own>#<set>"
         ]
     );
 }

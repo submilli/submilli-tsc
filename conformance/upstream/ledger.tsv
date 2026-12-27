@@ -92,14 +92,10 @@ fixtures/classes/map_set_instanceof.ts	rejected STC0065[any-ban]@30	row any-ban
 fixtures/classes/mutable_conversion_cross_package	rejected STC0078[method-slot-write]@main:7 STC0078[method-slot-write]@main:8	row method-slot-write
 fixtures/classes/optional_method_override.ts	rejected STC0078[method-slot-write]@56	row method-slot-write
 fixtures/classes/private_constructor_packages	rejected TS2675@lib:13	typescript TS2675
-fixtures/classes/static_classref_cross_package	refused STC0025[not-lowered]@main:15	owner INT-138
-fixtures/classes/static_cross_package	refused STC0025[not-lowered]@main:5 STC0025[not-lowered]@main:13	owner INT-138
-fixtures/classes/static_mutable_cross_package	refused STC0025[not-lowered]@main:11 STC0025[not-lowered]@main:17 STC0025[not-lowered]@main:30 STC0025[not-lowered]@main:36 STC0025[not-lowered]@main:38	owner INT-138
 fixtures/classes/static_mutable_hidden_ancestor_cross_package	rejected TS2417[readonly-member-view]@lib:17	row readonly-member-view
 fixtures/classes/static_mutable_private.ts	rejected TS2341@12	typescript TS2341
 fixtures/classes/temporal_subclass.ts	refused STC0025[not-lowered]@63 STC0025[not-lowered]@65 STC0025[not-lowered]@76 STC0025[not-lowered]@87 STC0025[not-lowered]@91 STC0025[not-lowered]@101 STC0025[not-lowered]@101	owner INT-098; owner PRF-009
 fixtures/classes/transitive_dep_not_importable_cross_package	differs ours STC0028[type-only-transitive]@lib:3 upstream @lib:3 @lib:5	typescript none
-fixtures/classes/unused_statics_not_imported_cross_package	refused STC0025[not-lowered]@main:6	owner INT-138
 fixtures/closure_sig_accessor_dispatch.ts	rejected TS18046@13 TS18046@14	typescript TS18046
 fixtures/closures/function_arity_edges.ts	rejected STC0086[cast-targets]@103 STC0086[cast-targets]@107	row cast-targets
 fixtures/closures/function_this.ts	rejected STC0113[this-outside-class]@3 STC0113[this-outside-class]@8 STC0113[this-outside-class]@10 STC0113[this-outside-class]@13 STC0113[this-outside-class]@15 STC0113[this-outside-class]@17 STC0113[this-outside-class]@19 STC0113[this-outside-class]@27 STC0113[this-outside-class]@31 STC0113[this-outside-class]@40 STC0113[this-outside-class]@43 STC0113[this-outside-class]@45 STC0113[this-outside-class]@45	row this-outside-class
@@ -255,7 +251,6 @@ fixtures/fs/recursive_options.ts	rejected TS2345[readonly-member-view]@11 TS2345
 fixtures/fs/stat_stays_its_host_type.ts	rejected STC0086[cast-targets]@19	row cast-targets
 fixtures/function_at_constructor_interface.ts	refused STC0054[function-expando]@70 STC0054[function-expando]@79 STC0054[function-expando]@87 STC0054[function-expando]@96 STC0054[function-expando]@271 TS2322[empty-object-type]@481 STC0113[this-outside-class]@489 STC0025[not-lowered]@503 STC0025[not-lowered]@504 STC0025[not-lowered]@519 STC0113[this-outside-class]@524 STC0086[cast-targets]@590 STC0072[no-function-type]@593 STC0025[not-lowered]@597 STC0025[not-lowered]@599 STC0025[not-lowered]@601 STC0025[not-lowered]@603 STC0025[not-lowered]@615 TS2322[writable-member-invariance]@616 STC0025[not-lowered]@619 STC0025[not-lowered]@622 TS2322[writable-member-invariance]@639 TS2322[writable-member-invariance]@653 TS2322[optional-member-width]@667 TS2352[cast-call-missing-argument]@745 TS2352[cast-call-missing-argument]@753 STC0086[cast-targets]@795 STC0086[cast-targets]@808 TS2741@837 STC0025[not-lowered]@909 STC0025[not-lowered]@956 STC0025[not-lowered]@973 STC0025[not-lowered]@988	row empty-object-type; typescript TS2741; row writable-member-invariance; row optional-member-width; row cast-call-missing-argument; row function-expando; row no-function-type; row this-outside-class; owner INT-098; row cast-targets
 fixtures/function_at_constructor_interface_cross_package	refused STC0025[not-lowered]@main:23 STC0025[not-lowered]@main:25 STC0072[no-function-type]@main:29	row no-function-type; owner INT-098
-fixtures/function_identity_cross_package	refused STC0025[not-lowered]@lib:8	owner INT-138
 fixtures/generic_call_infers_common_supertype.ts	rejected TS2345[writable-member-invariance]@37	row writable-member-invariance
 fixtures/generic_type_argument_variance.ts	rejected TS2322[writable-member-invariance]@33 TS2322[writable-member-invariance]@37 TS2322[writable-member-invariance]@39 TS2322[writable-member-invariance]@46 TS2322[writable-member-invariance]@54 TS2345[writable-member-invariance]@58	row writable-member-invariance
 fixtures/generics/class_error_subclass.ts	rejected STC0065[any-ban]@28 STC0065[any-ban]@29 TS2314@35	typescript TS2314; row any-ban

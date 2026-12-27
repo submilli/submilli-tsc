@@ -6073,6 +6073,14 @@ INT-030.
   package's subclass) needs the declaration to say whether the static
   reads `this` (CD-042, `Proposed`): its refusals name CD-042 and
   INT-138.
+- **Closed by INT-138 (2026-12-27, D-1077 to D-1079):** a static that reads no
+  `this` is the package's function on any class, and a package lists its
+  `protected` and optional statics and its accessors with a half that is not
+  public, marked with their class (CD-046). Parity cases
+  `statics_run_on_a_dependents_class`, `statics_through_packages_subclasses`,
+  `inherited_protected_statics`, `statics_below_a_hidden_class`,
+  `test_module_protected_statics`. One that reads `this` stays refused where its
+  package has no function for the class: INT-182.
 
 ## I-359 — A static accessor read after a write is narrowed to the written value
 
@@ -11600,6 +11608,7 @@ said:
   entries alone does not link, as a consumer's codegen imports no private
   static (test
   `a_private_static_of_another_packages_class_is_a_planned_refusal`).
+- The refusal stays (INT-138, 2026-12-27, D-1080): CD-045 is `Rejected`.
 
 ## I-648 — A predicate whose type intersects its own class is refused in the class's method
 
@@ -11879,6 +11888,7 @@ said:
   that a package export its `private` statics and a consumer's codegen
   import them. Test
   `a_private_static_of_another_packages_class_is_a_planned_refusal`.
+- The refusal stays (INT-138, 2026-12-27, D-1080): CD-045 is `Rejected`.
 
 ## I-659 — A package's declaration lists every static a class's chain declares
 
@@ -11919,6 +11929,9 @@ said:
   the access lowers; until then the refusal should find each literal of
   the key's type along the receiver's class (`class_keys`), picked up
   with INT-138 or earlier if a consumer meets it.
+- **Closed by INT-138 (2026-12-27, D-1080) as a refusal:** CD-045 is
+  `Rejected`, and the access is refused as any other of a `private` static
+  (test `another_packages_private_static_by_a_key_of_several_names_is_refused`).
 
 ## I-661 — A class's own `name` and `length` are read as a base's static of the name
 
@@ -16338,8 +16351,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `an_inherited_static_function_written_through_a_subclass_is_unresolved`);
   and less code. It does not cover an own property over an accessor
   (I-352), nor a redeclared field read early (I-354).
-- Nothing is wrong today: both run as JavaScript. Owner: INT-138 (a
-  dependency's statics on a consumer's class, the same slots).
+- Nothing is wrong today: both run as JavaScript. Owner: INT-182 (INT-138
+  did not need the slots: a consumer's class gets our own property over a
+  dependency's field as over one of the tree).
 
 ## I-870 — A class a package exports under two names was two types to a consumer
 
@@ -17729,3 +17743,55 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   name; the repair asks whether the name is taken; a construct signature among the places
   where TypeScript has no `this` parameter.
 - Owner: DIA-004.
+
+## I-1074 — A write of a package's static through a consumer's class below one that lists it unmarked is refused
+
+- Program (INT-138's generated programs, 2026-12-27): a package's `class Base {
+  static s: number = 1; }`, `export class Sub extends Base {}`; a consumer's
+  `class Mine extends Sub {}` and `Mine.s = 3; console.log(Mine.s, Sub.s);`. The
+  same with a `protected` static. (With an exported class above the unexported
+  one, the static is marked and the write lowers.)
+- TypeScript accepts it; JavaScript gives `3 1`.
+- Ours: STC0025 "the static `Sub.s` of a package's class, run on `Mine`". `Base` is
+  not exported, so `Sub` lists `s` as an accessor of its own with no mark
+  (D-1078 (3)), and a consumer cannot tell it from an accessor whose setter
+  reads `this`. Refused at INT-138's base too. The write through `Sub` lowers.
+- Fix: the listing says that it is a data property (a contract change), or the
+  package's declaration holds the hidden class for the mark to name.
+- Owner: INT-182.
+
+## I-1075 — A static of classes a package does not export at all is not a consumer's where a listing cannot say what it is
+
+- Program (INT-138, 2026-12-27; the same error at its base), with a package's
+  `class Base { protected static p(): string { return "p"; } }`, `export class A
+  extends Base {}` and `export class Sub extends Base {}`: `Sub.p()` in a static of
+  a consumer's `class Mine extends Sub`: TS2339.
+- TypeScript accepts it; JavaScript gives `p`.
+- Cause: the declaration does not hold `Base`, so a static listed is the listing
+  class's own to the checker, and `A`'s and `Sub`'s `protected` one would be two
+  declarations (TS2445 of `Sub.p()` in a class below `A`). So neither is listed
+  (D-1078 (3)); where one exported class alone inherits the `protected` static, it
+  is. (An optional static of `Base` is not listed either, as a listing has no mark
+  for it; row `static-field-init`, O-08, rejects one at its declaration.)
+- The same cause, where the unexported class lies below an exported one and
+  declares its static again (review, fix check 1; the base's checker said the
+  same): the checker reads the exported class's. With `export class Top {
+  protected static p: number = 1; }`, `class Hid extends Top { protected static p:
+  number = 2; }`, `export class A extends Hid {}`: `A.p` in a static of a consumer's
+  `class M extends Top` is accepted (it gives `2`, as JavaScript), where TypeScript
+  says TS2445.
+- Fix: that of I-1074, by the hidden class in the declaration.
+- Owner: INT-182.
+
+## I-1076 — An optional call of a static of a package's class that declares others is refused
+
+- Program (INT-138's behavior review, round 1, 2026-12-27; the base gives the
+  same): a package's `export class Base { static cb?: (x: number) => number = (x)
+  => x + 1; }`, a consumer's `Base.cb?.(1)`; the same through a subclass, and of an
+  accessor whose value is a function, `Base.g?.(1)`.
+- TypeScript accepts it; JavaScript gives `2`.
+- Ours: STC0025 "the reference to `Base`". `Base.cb!(1)`, `const c = Base.cb;
+  c?.(1)` and the same program in one file lower.
+- Fix: the optional call's callee reads a dependency's static as the read
+  outside a call does.
+- Owner: INT-098.

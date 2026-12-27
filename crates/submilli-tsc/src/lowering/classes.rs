@@ -236,6 +236,9 @@ struct StaticHalves {
         Visibility,
         Option<submilli_front_end::DocComment>,
     )>,
+    /// Whether its getter and its setter use a `this` or a `super` of their
+    /// own (CD-042's `reads_this`).
+    reads_this: [bool; 2],
 }
 
 impl Members {
@@ -865,6 +868,8 @@ impl Lowerer<'_, '_> {
             SyntaxKind::MethodDeclaration => {
                 let sig = MethodSig {
                     private_name,
+                    // (CD-042: of a static, for a consumer alone.)
+                    reads_this: is_static && crate::class_rules::uses_own_this(ast, member),
                     ..self.class_method(class, &name, member)?
                 };
                 let (into, visible) = if is_static {
@@ -904,9 +909,17 @@ impl Lowerer<'_, '_> {
                 let doc = self.doc_of(member)?;
                 let noted = members.static_accessors.entry(name).or_default();
                 noted.private_name = private_name;
+                let reads_this = crate::class_rules::uses_own_this(ast, member);
+                let [getter_reads, setter_reads] = &mut noted.reads_this;
                 match &accessor {
-                    AccessorSig::Getter { ret_ty, .. } => noted.getter = Some(ret_ty.clone()),
-                    AccessorSig::Setter { param, .. } => noted.setter = Some(param.ty.clone()),
+                    AccessorSig::Getter { ret_ty, .. } => {
+                        noted.getter = Some(ret_ty.clone());
+                        *getter_reads = reads_this;
+                    }
+                    AccessorSig::Setter { param, .. } => {
+                        noted.setter = Some(param.ty.clone());
+                        *setter_reads = reads_this;
+                    }
                 }
                 noted
                     .sigs
@@ -1034,6 +1047,8 @@ impl Lowerer<'_, '_> {
                         .into_iter()
                         .map(|half| (half, visibility, doc.clone()))
                         .collect(),
+                    // (Its halves are of `this`'s storage.)
+                    reads_this: [true; 2],
                 },
             );
             return Ok(());
@@ -3787,7 +3802,10 @@ fn named_static_accessors(
                 setter: halves.setter,
                 functions,
                 private_name: halves.private_name,
+                reads_this: [false; 2],
+                inherited_from: None,
             };
+            let [getter_reads, setter_reads] = halves.reads_this;
             let mut halves = halves.sigs;
             halves.sort_by_key(|(half, ..)| matches!(half, AccessorSig::Setter { .. }));
             sigs.extend(halves.into_iter().map(|(half, visibility, doc)| {
@@ -3797,7 +3815,11 @@ fn named_static_accessors(
                     accessor: half,
                     visibility,
                     inherited_from: None,
-                    reads_this: false,
+                    reads_this: if is_getter {
+                        getter_reads
+                    } else {
+                        setter_reads
+                    },
                     doc,
                 }
             }));
@@ -3958,6 +3980,18 @@ impl<'l> ClassMember<'l> {
             kind,
             runs_on: None,
             declared: None,
+        }
+    }
+
+    /// Of a static that a dependency's class lists though it inherits it,
+    /// the class its declaration says declares it (`inherited_from`,
+    /// CD-046).
+    pub(super) fn inherited_from(&self) -> Option<&'l MangledName> {
+        match self.kind {
+            ClassMemberKind::StaticMethod(_, sig) => sig.inherited_from.as_ref(),
+            ClassMemberKind::StaticField(_, sig) => sig.inherited_from.as_ref(),
+            ClassMemberKind::StaticAccessor(_, accessor) => accessor.inherited_from.as_ref(),
+            ClassMemberKind::Field(..) | ClassMemberKind::Method(..) => None,
         }
     }
 
@@ -4155,187 +4189,6 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
-    /// The refusal of a dependency's static method or accessor `member`
-    /// run at `node` on `running`, a class of the tree below it (`Mine.m()`,
-    /// `this.m()` or `super.m()` in a static of `Mine`): its body may read
-    /// `this`, which JavaScript makes the class it runs on, and the
-    /// declaration has no body to copy nor says whether it reads `this`
-    /// (CD-042, owner INT-138).
-    /// `None` for any other static.
-    pub(super) fn refuse_dependency_static_run(
-        &mut self,
-        node: Node,
-        member: ClassMember<'l>,
-        running: &'l TypeSymbol,
-    ) -> Option<Stop> {
-        if !matches!(
-            member.kind,
-            ClassMemberKind::StaticMethod(..) | ClassMemberKind::StaticAccessor(..)
-        ) || running.mangled_name == member.owner.mangled_name
-            || !self.is_dependency_class(member.owner)
-        {
-            return None;
-        }
-        let construct = format!(
-            "the static `{}.{}` of a package's class, run on `{}`",
-            member.owner.name,
-            member.name(),
-            running.name
-        );
-        let note = format!(
-            "JavaScript runs an inherited static with `this` the class it is called through, and a package's declaration does not say whether its static reads `this`, which the lowering supports once the declaration says it (CD-042, INT-138): call it through `{}`",
-            member.owner.name
-        );
-        Some(self.refuse_with_note(node, &construct, note))
-    }
-
-    /// The refusal at `node` of the static `member` named through
-    /// `subclass`, a package's class that inherits it and does not list it
-    /// as its own (D-756), read or written, with the note of why it is not
-    /// listed: of another package's class, whether the static reads `this`
-    /// is not in the declaration (CD-042, owner INT-138); a `protected`
-    /// one, an accessor with a half that is not public, or an optional
-    /// field, which the subclass listing it would declare unlike its
-    /// declaring class for TypeScript's checks (CD-046, owner INT-138); a
-    /// `name` or a `length`, which JavaScript gives each class as its own
-    /// (I-661, owner INT-098); or one that a declaration another compiler
-    /// wrote does not list, as one this compiler writes does.
-    pub(super) fn refuse_through_package_subclass(
-        &mut self,
-        node: Node,
-        member: ClassMember<'l>,
-        subclass: &TypeSymbol,
-    ) -> Stop {
-        let construct = format!(
-            "the static `{}.{}` through `{}`, a package's class that inherits it",
-            member.owner.name,
-            member.name(),
-            subclass.name
-        );
-        let owner = &member.owner.name;
-        let package_of = |lowerer: &mut Self, class: &TypeSymbol| {
-            lowerer
-                .library
-                .type_by_mangled(&class.mangled_name)
-                .map(|(_, package)| package)
-        };
-        let own_package = package_of(self, member.owner);
-        let note = if own_package.is_none() || own_package != package_of(self, subclass) {
-            format!(
-                "a package lists as its class's own only the statics the class inherits from the package's own classes, and the declaration does not say whether another package's static reads `this`, which the lowering supports once it says it (CD-042, INT-138): name the static through `{owner}`"
-            )
-        } else if super::inherited_statics::is_own_of_every_class(member.name()) {
-            format!(
-                "JavaScript gives each class its own `name` and `length`, so the subclass's is not `{owner}`'s static, which the lowering does not model yet (I-661, INT-098): read the static through `{owner}`"
-            )
-        } else if self.is_unlisted_by_declaration(node, member) {
-            format!(
-                "a package does not list as the own of a class that inherits it a `protected` static, an accessor with a half that is not public, or an optional field: listed, the subclass would declare it for TypeScript's checks, which then tell it apart from `{owner}`'s (the visibility of the subclass, of one half, or no optional property); the lowering supports it once the declaration marks a static its class inherits (CD-046, INT-138): name the static through `{owner}`"
-            )
-        } else {
-            format!(
-                "the package's declaration does not list the static as `{}`'s own, though its class inherits it (another compiler wrote the declaration: this one lists it): name the static through `{owner}`",
-                subclass.name
-            )
-        };
-        self.refuse_with_note(node, &construct, note)
-    }
-
-    /// Whether the static `member` reached at `node` is one a package does
-    /// not list on a class that inherits it for what its declaration says
-    /// (D-760, D-761): a declaration of it `protected` or `private` (a
-    /// `protected` static, an accessor's half), or an optional field.
-    fn is_unlisted_by_declaration(&mut self, node: Node, member: ClassMember<'_>) -> bool {
-        if matches!(member.kind, ClassMemberKind::StaticField(_, field) if field.optional) {
-            return true;
-        }
-        let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol) else {
-            return false;
-        };
-        self.checker
-            .sym(symbol)
-            .declarations
-            .iter()
-            .any(|declaration| {
-                declaration
-                    .modifier_flags(self.ast)
-                    .intersects(ModifierFlags::PROTECTED | ModifierFlags::PRIVATE)
-            })
-    }
-
-    /// Whether `node` reads, and does not write, the `readonly` static
-    /// field `member`: through a package's class that inherits it and does
-    /// not list it, the read of the declaring class's global, as no
-    /// TypeScript code gives the subclass an own property over it (one
-    /// written in an initializer or a static block of the declaring class
-    /// is its own, D-760).
-    pub(super) fn is_readonly_static_read(&self, node: Node, member: ClassMember<'_>) -> bool {
-        matches!(member.kind, ClassMemberKind::StaticField(_, field) if field.readonly)
-            && !crate::ast::is_assignment_target(self.ast, node)
-    }
-
-    /// The refusal of the write target `node` (`Sub.s`, `Sub["s"]`), a
-    /// static of a package's class named through a package's class that
-    /// inherits it ([`Self::package_subclass_static`]).
-    pub(super) fn refuse_package_subclass_write(&mut self, node: Node) -> Option<Stop> {
-        let (member, subclass) = self.package_subclass_static(node)?;
-        Some(self.refuse_through_package_subclass(node, member, subclass))
-    }
-
-    /// Whether the reference `node` is a static of a package's class named
-    /// through a package's class that inherits it.
-    pub(super) fn is_package_subclass_static(&mut self, node: Node) -> bool {
-        self.package_subclass_static(node).is_some()
-    }
-
-    /// Of the reference `node` (`Sub.s`, `Sub["s"]`), the static of a
-    /// package's class it names and the package's class that inherits it
-    /// it is named through ([`Self::package_subclass_named`]).
-    fn package_subclass_static(&mut self, node: Node) -> Option<(ClassMember<'l>, &'l TypeSymbol)> {
-        let ast = self.ast;
-        let node = super::expressions::skip_parentheses(ast, node);
-        if !matches!(
-            node.kind(ast),
-            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-        ) {
-            return None;
-        }
-        let symbol = self.expression_facts(node)?.symbol?;
-        let member = self.class_member(symbol)?;
-        if !matches!(
-            member.kind,
-            ClassMemberKind::StaticField(..)
-                | ClassMemberKind::StaticMethod(..)
-                | ClassMemberKind::StaticAccessor(..)
-        ) || !self.is_dependency_class(member.owner)
-        {
-            return None;
-        }
-        let left = skip_parentheses_and_assertions(ast, node.expression(ast));
-        // Through a class of the tree, by its name or as a static's `this`
-        // or `super` (whose receiver is the class it runs on), below a
-        // dependency's subclass (`Mine.s` of `Mine extends Sub`).
-        let receiver = if left.kind(ast) == SyntaxKind::SuperKeyword {
-            self.running_class()
-        } else {
-            self.static_receiver_class(left, member.owner)
-        };
-        if let Some(receiver) = receiver {
-            let subclass = self.package_class_between(receiver, member.owner)?;
-            return Some((member, subclass));
-        }
-        let subclass = self.package_subclass_named(left, member.owner)?;
-        Some((member, subclass))
-    }
-
-    /// Whether `class` is a class of a package the compile depends on, not
-    /// of the tree and not of the runtime's (`submilli:`) packages: one
-    /// this compiler may have compiled, whose static members may read
-    /// `this`, which its declaration does not say.
-    fn is_dependency_class(&self, class: &'l TypeSymbol) -> bool {
-        !self.is_script_entry(class) && !submilli_front_end::mangle::is_builtin(&class.mangled_name)
-    }
-
     /// Whether the tree declares `class` (a class of the script or of the
     /// package being compiled), not a caller's package or the global
     /// scope.
@@ -4344,78 +4197,6 @@ impl<'l> Lowerer<'l, '_> {
             .script()
             .and_then(|script| script.of_entry(class))
             .is_some()
-    }
-
-    /// The class `node` names, by its name or through an own module's
-    /// namespace import, where it is a class of a package the compile
-    /// depends on ([`Self::is_dependency_class`]) that extends the class
-    /// `owner` below it.
-    fn package_subclass_named(&mut self, node: Node, owner: &TypeSymbol) -> Option<&'l TypeSymbol> {
-        let node = skip_parentheses_and_assertions(self.ast, node);
-        if node.kind(self.ast) != SyntaxKind::Identifier
-            && node.kind(self.ast) != SyntaxKind::PropertyAccessExpression
-        {
-            return None;
-        }
-        let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
-        let symbol = self.resolved_alias(symbol);
-        let super::declared::TypeDeclaration::Declared(named, _) = self.type_declaration(symbol)
-        else {
-            return None;
-        };
-        if named.mangled_name == owner.mangled_name || !self.is_dependency_class(named) {
-            return None;
-        }
-        // Up its `extends` chain, each class once.
-        let mut class = named;
-        let mut seen = rustc_hash::FxHashSet::default();
-        loop {
-            let TypeKind::Class {
-                extends: Some(extends),
-                ..
-            } = &class.kind
-            else {
-                return None;
-            };
-            if !seen.insert(&class.mangled_name) {
-                return None;
-            }
-            class = self.library.type_by_mangled(&extends.parent)?.0;
-            if class.mangled_name == owner.mangled_name {
-                return Some(named);
-            }
-        }
-    }
-
-    /// The first class of a package the compile depends on
-    /// ([`Self::is_dependency_class`]) along the `extends` chain from the
-    /// class `from` (itself included) up to the class `owner` (not
-    /// included): the subclass of `owner` that a static of `owner` read
-    /// through `from` passes. `None` where `from` is `owner`, or the chain
-    /// passes no such class or does not reach `owner`.
-    pub(super) fn package_class_between(
-        &mut self,
-        from: &'l TypeSymbol,
-        owner: &TypeSymbol,
-    ) -> Option<&'l TypeSymbol> {
-        let mut class = from;
-        let mut seen = rustc_hash::FxHashSet::default();
-        loop {
-            if class.mangled_name == owner.mangled_name || !seen.insert(&class.mangled_name) {
-                return None;
-            }
-            if self.is_dependency_class(class) {
-                return Some(class);
-            }
-            let TypeKind::Class {
-                extends: Some(extends),
-                ..
-            } = &class.kind
-            else {
-                return None;
-            };
-            class = self.library.type_by_mangled(&extends.parent)?.0;
-        }
     }
 
     /// Notes that the static `member` is read or called at `node` through
@@ -4432,8 +4213,12 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<()> {
         use super::static_copies::Half;
         let ast = self.ast;
-        if let Some(stop) = self.refuse_dependency_static_run(node, member, subclass) {
+        if let Some(stop) = self.refuse_dependency_static(node, member, subclass) {
             return Err(stop);
+        }
+        // (A dependency's class is defined before the tree runs.)
+        if !self.is_script_entry(subclass) {
+            return Ok(());
         }
         let class = &member.owner.mangled_name;
         let mangled = match member.kind {
@@ -4731,16 +4516,9 @@ impl<'l> Lowerer<'l, '_> {
                     );
                     return Err(self.refuse(node, &construct));
                 }
-                // Of a package's class, whose declaration does not say
-                // whether the method reads `this` (CD-042, INT-138).
-                if self.is_dependency_class(member.owner) {
-                    let construct = format!(
-                        "the static method `{class}.{method}` of a package's class, read as a value"
-                    );
-                    let note = format!(
-                        "JavaScript calls a static method read as a value with `this` `undefined`, and a package's declaration does not say whether its static reads `this`, which the lowering supports once the declaration says it (CD-042, INT-138): call it through `{class}`"
-                    );
-                    return Err(self.refuse_with_note(node, &construct, note));
+                // (Of a dependency's class, as its declaration says.)
+                if let Some(stop) = self.refuse_dependency_method_value(node, member) {
+                    return Err(stop);
                 }
                 // Of the function's own type, whatever the read's: a step
                 // of an optional chain (`C?.["m"]`) is of the chain's type,
@@ -5243,19 +5021,6 @@ impl<'l> Lowerer<'l, '_> {
                     // at (a copy's `this`), that one's; a static method or
                     // accessor that class has a copy of, the copy
                     // (`static_copies`).
-                    // Through a class of the tree below a dependency's
-                    // subclass that inherits it (`Mine.s` of a `Mine
-                    // extends Sub`) of another package: the subclass's
-                    // package does not list it (D-756), and whether it
-                    // reads `this` is not said (CD-042, INT-138).
-                    // (A `readonly` field read is the declaring class's
-                    // global, which no TypeScript code gives a subclass an
-                    // own property over, D-760.)
-                    if let Some(subclass) = self.package_class_between(named, member.owner)
-                        && !self.is_readonly_static_read(node, member)
-                    {
-                        return Err(self.refuse_through_package_subclass(node, member, subclass));
-                    }
                     let member = self.resolved_static(member, named);
                     if named.mangled_name != member.owner.mangled_name {
                         self.note_static_receiver(node, member, named)?;
@@ -5278,12 +5043,14 @@ impl<'l> Lowerer<'l, '_> {
                     // `inheritance`): its refusal is the root.
                     Err(self.refused_receiver_stop(node, left, true))
                 } else if let Some(subclass) = self.package_subclass_named(left, member.owner) {
-                    // A `readonly` field read through it: the declaring
-                    // class's global (D-760).
-                    if self.is_readonly_static_read(node, member) {
-                        return Ok(Some(member));
+                    // A dependency's subclass: its own entry of the static,
+                    // or the declaring class's where that gives the same
+                    // (`dependency_statics`).
+                    let member = self.resolved_static(member, subclass);
+                    match self.refuse_dependency_static(node, member, subclass) {
+                        Some(stop) => Err(stop),
+                        None => Ok(Some(member)),
                     }
-                    Err(self.refuse_through_package_subclass(node, member, subclass))
                 } else {
                     let text = self.source_text(left);
                     let construct = format!("the class `{text}` read as a value");
@@ -6458,9 +6225,15 @@ impl<'l> Lowerer<'l, '_> {
                     ..own.reached_through(running)
                 });
             }
-            return Some(member.reached_through(running));
+            // (Of a dependency's class, what its subclass lists: an
+            // accessor's half, over the checker's field too,
+            // `dependency_statics`.)
+            return Some(self.static_of_base(member).reached_through(running));
         }
-        let named = self.static_receiver_class(left, member.owner)?;
+        let named = match self.static_receiver_class(left, member.owner) {
+            Some(named) => named,
+            None => self.package_subclass_named(left, member.owner)?,
+        };
         Some(self.resolved_static(member, named))
     }
 
@@ -6492,7 +6265,11 @@ impl<'l> Lowerer<'l, '_> {
     /// the script that extends it: by its name (in parentheses or under
     /// `!` too), or as the `this` of its static block or static field's
     /// initializer (`receivers`).
-    fn static_receiver_class(&mut self, left: Node, owner: &TypeSymbol) -> Option<&'l TypeSymbol> {
+    pub(super) fn static_receiver_class(
+        &mut self,
+        left: Node,
+        owner: &TypeSymbol,
+    ) -> Option<&'l TypeSymbol> {
         if let Some(named) = self.named_class_extending(left, owner) {
             return Some(named);
         }
@@ -7007,9 +6784,9 @@ impl Lowerer<'_, '_> {
     ) -> Option<(MangledName, Type, String, Node)> {
         let ast = self.ast;
         let member = self.class_member(symbol)?;
-        let ClassMemberKind::StaticField(field, sig) = member.kind else {
+        if !matches!(member.kind, ClassMemberKind::StaticField(..)) {
             return None;
-        };
+        }
         let left = skip_parentheses_and_assertions(ast, node.expression(ast));
         if left.kind(ast) != SyntaxKind::Identifier {
             return None;
@@ -7017,7 +6794,24 @@ impl Lowerer<'_, '_> {
         let named = self.symbol_at(left);
         let named = self.resolved_alias(named);
         let class = self.checker.get_symbol_of_declaration(holder);
-        if !named.is_some() || named != class {
+        if !named.is_some() {
+            return None;
+        }
+        // Through a subclass, only the field its package lists as its own
+        // (a `readonly` one, whose write is the pin's TS2540).
+        let member = if named == class {
+            member
+        } else {
+            let subclass = self.package_subclass_named(left, member.owner)?;
+            self.resolved_static(member, subclass)
+        };
+        let ClassMemberKind::StaticField(field, sig) = member.kind else {
+            return None;
+        };
+        if member
+            .runs_on
+            .is_some_and(|on| on.mangled_name != member.owner.mangled_name)
+        {
             return None;
         }
         let mangled = submilli_front_end::mangle::static_member(&member.owner.mangled_name, field);

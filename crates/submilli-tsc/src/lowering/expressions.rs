@@ -2556,10 +2556,9 @@ impl Lowerer<'_, '_> {
             let span = self.span(at)?;
             return Ok((Assigned::Global(mangled, ty), Ident { name, span }));
         }
-        // Through a package's subclass that inherits it and does not list
-        // it: refused, its note by its cause (`classes`'
-        // `refuse_through_package_subclass`).
-        if let Some(stop) = self.refuse_package_subclass_write(node) {
+        // A static of a dependency's class whose write through the class it
+        // is named through has no lowering (`dependency_statics`).
+        if let Some(stop) = self.refuse_dependency_static_write(node) {
             return Err(stop);
         }
         // A write of a member or an element is `elements`' (INT-019); any

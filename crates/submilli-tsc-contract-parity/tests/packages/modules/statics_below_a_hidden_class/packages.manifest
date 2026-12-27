@@ -1,0 +1,7 @@
+# The statics a class inherits from one its package does not export are its
+# own for a consumer, with the visibility the hidden class gives them; those
+# below a class between that the package does not export are read at the class
+# a consumer sees, or as the subclass's own: the property that the package's
+# own code wrote there, a `protected` static's too.
+@test/base   lib   -
+main         app   @test/base   root

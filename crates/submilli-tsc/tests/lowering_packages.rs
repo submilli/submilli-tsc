@@ -108,6 +108,18 @@ fn lowered_beside_predicates(modules: &[(&str, &str)]) -> CheckedPackage {
     checked
 }
 
+/// [`lowered`] of a package of an optional static field (row
+/// `static-field-init`'s error, O-08, which leaves its declaration and its
+/// tree as they are).
+fn lowered_beside_optional_statics(modules: &[(&str, &str)]) -> CheckedPackage {
+    let mut checked = check_with("@acme/p", modules, None).unwrap();
+    checked
+        .diagnostics
+        .retain(|diagnostic| !diagnostic.message.ends_with("` cannot be optional"));
+    assert_eq!(checked.diagnostics, [], "{modules:?}");
+    checked
+}
+
 /// The messages of the check of the package `name` of `modules`.
 fn messages_of(name: &str, modules: &[(&str, &str)]) -> Vec<String> {
     match check_with(name, modules, None) {
@@ -127,7 +139,6 @@ fn messages_of(name: &str, modules: &[(&str, &str)]) -> Vec<String> {
     }
 }
 
-/// The STC0025 message of `construct`.
 /// The statics the declaration of `checked` gives its class `name`, as a
 /// consumer sees them: each method, each static field, and each accessor
 /// half (`get x` or `set x`) with the export's target of its function.
@@ -167,10 +178,72 @@ fn listed_statics(checked: &CheckedPackage, name: &str) -> Vec<String> {
     methods.chain(fields).chain(halves).collect()
 }
 
+/// The class each static of the class `name` is marked as inherited from
+/// (`inherited_from`, CD-046; an accessor's halves alike), by its name.
+fn inherited_marks(checked: &CheckedPackage, name: &str) -> Vec<(String, Option<String>)> {
+    let TypeKind::Class {
+        statics,
+        static_fields,
+        static_accessors,
+        ..
+    } = &checked.declaration.types[name].kind
+    else {
+        panic!("a class");
+    };
+    let mut marks: Vec<_> = statics
+        .iter()
+        .map(|(name, sig)| (name.clone(), sig.inherited_from.clone()))
+        .chain(
+            static_fields
+                .iter()
+                .map(|(name, sig)| (name.clone(), sig.inherited_from.clone())),
+        )
+        .chain(static_accessors.iter().map(|half| {
+            let name = half.accessor.name().to_string();
+            (name, half.inherited_from.clone())
+        }))
+        .map(|(name, mark)| (name, mark.map(|mark| mark.as_str().to_string())))
+        .collect();
+    marks.sort();
+    marks.dedup();
+    marks
+}
+
+/// The statics of the class `name` that use a `this` of their own as its
+/// declaration says (`reads_this`, CD-042): each method by its name, each
+/// accessor's half as `get x` or `set x`, sorted.
+fn reading_this(checked: &CheckedPackage, name: &str) -> Vec<String> {
+    let TypeKind::Class {
+        statics,
+        static_accessors,
+        ..
+    } = &checked.declaration.types[name].kind
+    else {
+        panic!("a class");
+    };
+    let mut reading: Vec<String> = statics
+        .iter()
+        .filter(|(_, sig)| sig.reads_this)
+        .map(|(name, _)| name.clone())
+        .chain(
+            static_accessors
+                .iter()
+                .filter(|half| half.reads_this)
+                .map(|half| match &half.accessor {
+                    submilli_front_end::AccessorSig::Getter { name, .. } => format!("get {name}"),
+                    submilli_front_end::AccessorSig::Setter { name, .. } => format!("set {name}"),
+                }),
+        )
+        .collect();
+    reading.sort();
+    reading
+}
+
 /// The warning at a suppression directive (row `suppression-directives`).
 const WARNING: &str =
     "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
 
+/// The STC0025 message of `construct`.
 fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
@@ -1062,23 +1135,17 @@ fn a_write_of_a_packages_static_through_a_scripts_subclass_lowers() {
 }
 
 #[test]
-fn a_write_of_a_packages_static_through_a_scripts_subclass_of_its_subclass_is_a_planned_refusal() {
-    // `Sub` lists `count` as its own property, whose halves a consumer
-    // cannot tell from an accessor that reads `this` (CD-042, INT-138).
+fn a_write_of_a_packages_static_through_a_scripts_subclass_of_its_subclass_lowers() {
+    // `Sub` lists `count` as its own property over `Base`'s field, marked
+    // (CD-046): a write through `Mine` gives `Mine` one over `Sub`'s.
     for form in STATIC_WRITES {
         let messages = script_messages(&STATICS, &static_write_script("Sub", form));
-        assert_eq!(
-            messages,
-            [not_lowered(
-                "the static `Sub.count` of a package's class, run on `Mine`"
-            )],
-            "{form}"
-        );
+        assert_eq!(messages, Vec::<String>::new(), "{form}");
     }
 }
 
 #[test]
-fn a_write_of_a_dependencys_static_through_a_packages_subclass_lowers_or_is_refused() {
+fn a_write_of_a_dependencys_static_through_a_packages_subclass_lowers() {
     // As a script's (`static_write_script`), in a package over `STATICS`.
     let dependency = lowered(&STATICS).declaration;
     for base in ["Base", "Sub"] {
@@ -1097,14 +1164,7 @@ fn a_write_of_a_dependencys_static_through_a_packages_subclass_lowers_or_is_refu
                 .into_iter()
                 .map(|diagnostic| diagnostic.message)
                 .collect();
-            let expected = if base == "Base" {
-                Vec::new()
-            } else {
-                vec![not_lowered(
-                    "the static `Sub.count` of a package's class, run on `Mine`",
-                )]
-            };
-            assert_eq!(messages, expected, "{base}: {form}");
+            assert_eq!(messages, Vec::<String>::new(), "{base}: {form}");
         }
     }
 }
@@ -1264,54 +1324,28 @@ fn a_static_field_that_holds_undefined_is_declared_with_it() {
 }
 
 #[test]
-fn a_static_through_a_scripts_subclass_of_a_packages_subclass_is_a_planned_refusal() {
+fn a_static_through_a_scripts_subclass_of_a_packages_subclass_lowers() {
     // `Mine extends Sub extends Base`: JavaScript reads `count` through
-    // `Sub`, which may have an own property over it. `Sub` lists `Base`'s
-    // statics as its own (D-756), but a consumer cannot tell which of them
-    // read `this` (CD-042, INT-138).
+    // `Sub`, which may have an own property over it, listed on `Sub`
+    // (D-756); `label` reads no `this` (CD-042).
     for source in [
         "console.log(Mine.count);",
         "Mine.count += 1;",
         "console.log(Mine.label());",
-        "console.log(Mine.read());",
-        "console.log(Mine.viaSuper());",
-        "console.log(Mine.made);",
     ] {
         let messages = script_messages(
             &STATICS,
             &format!(
-                "import {{ Sub }} from \"@acme/p\";\nclass Mine extends Sub {{\n  static made: number = 0;\n  static read(): number {{ return 0; }}\n  static viaSuper(): number {{ return 0; }}\n}}\nfunction main(): number {{\n  {source}\n  return 0;\n}}\n"
+                "import {{ Sub }} from \"@acme/p\";\nclass Mine extends Sub {{}}\nfunction main(): number {{\n  {source}\n  return 0;\n}}\n"
             ),
         );
-        let expected: Vec<String> =
-            if source.contains("made") || source.contains("read") || source.contains("viaSuper") {
-                Vec::new()
-            } else {
-                let member = if source.contains("label") {
-                    "label"
-                } else {
-                    "count"
-                };
-                vec![not_lowered(&format!(
-                    "the static `Sub.{member}` of a package's class, run on `Mine`"
-                ))]
-            };
-        assert_eq!(messages, expected, "{source}");
+        assert_eq!(messages, Vec::<String>::new(), "{source}");
     }
     // In Mine's statics: `this.count` and `super.count`.
-    for (body, construct) in [
-        (
-            "static read(): number { return this.count; }",
-            "the static `Sub.count` of a package's class, run on `Mine`",
-        ),
-        (
-            "static read(): number { return super.count; }",
-            "the static `Sub.count` of a package's class, run on `Mine`",
-        ),
-        (
-            "static made: number = this.count;",
-            "the static `Sub.count` of a package's class, run on `Mine`",
-        ),
+    for body in [
+        "static read(): number { return this.count; }",
+        "static read(): number { return super.count; }",
+        "static made: number = this.count;",
     ] {
         let messages = script_messages(
             &STATICS,
@@ -1319,7 +1353,7 @@ fn a_static_through_a_scripts_subclass_of_a_packages_subclass_is_a_planned_refus
                 "import {{ Sub }} from \"@acme/p\";\nclass Mine extends Sub {{\n  {body}\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
             ),
         );
-        assert_eq!(messages, [not_lowered(construct)], "{body}");
+        assert_eq!(messages, Vec::<String>::new(), "{body}");
     }
     // Through a script's class that extends the base itself, the base's
     // global: lowered.
@@ -2276,6 +2310,70 @@ fn a_class_inheriting_many_static_accessors_is_listed_in_bounded_time() {
 }
 
 #[test]
+fn a_deep_chain_of_exported_classes_is_listed_and_read_in_bounded_time() {
+    // 300 classes, each below the one before (a deeper chain costs more in
+    // the lowering of the classes themselves, I-361), list the statics of the
+    // first (CD-046's marks decided the bases first, each class once), and a
+    // script reads, calls and writes them through the last and through a
+    // class of its own below it, 3,000 times each.
+    const DEPTH: usize = 300;
+    const USES: usize = 3_000;
+    let mut source = String::from(
+        "export class C0 {\n  static s: number = 1;\n  static m(): number { return 2; }\n  static who(): number { return this.s; }\n}\n",
+    );
+    for i in 1..DEPTH {
+        writeln!(source, "export class C{i} extends C{} {{}}", i - 1).unwrap();
+    }
+    let started = std::time::Instant::now();
+    let checked = lowered(&[("lib", source.as_str())]);
+    let last = format!("C{}", DEPTH - 1);
+    assert_eq!(
+        inherited_marks(&checked, &last),
+        ["m", "s", "who"].map(|name| (name.to_string(), Some("@acme/p#C0".to_string())))
+    );
+    let uses = (0..USES)
+        .map(|i| {
+            format!("function f{i}(): number {{\n  {last}.s = Mine.s + {last}.m() + Mine.m();\n  Mine.s = 1;\n  return Mine.s;\n}}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let script =
+        format!("import {{ {last} }} from \"@acme/p\";\nclass Mine extends {last} {{}}\n{uses}");
+    assert_eq!(
+        script_messages_against(&checked.declaration, &script),
+        Vec::<String>::new()
+    );
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+}
+
+#[test]
+fn many_accesses_by_a_key_of_many_names_are_searched_in_bounded_time() {
+    // I-660's search: 300 reads of a class by a key of 300 names, the last
+    // one a `private` static's.
+    const NAMES: usize = 300;
+    const READS: usize = 300;
+    let mut source = String::from("export class Box {\n  private static hidden: number = 0;\n");
+    let mut key = String::from("\"hidden\"");
+    for i in 0..NAMES {
+        writeln!(source, "  static s{i}: number = {i};").unwrap();
+        write!(key, " | \"s{i}\"").unwrap();
+    }
+    source.push_str("}\n");
+    let package = lowered(&[("lib", source.as_str())]).declaration;
+    let reads = (0..READS)
+        .map(|i| format!("function f{i}(k: Key): number {{\n  return Box[k];\n}}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let script = format!("import {{ Box }} from \"@acme/p\";\ntype Key = {key};\n{reads}");
+    let started = std::time::Instant::now();
+    let messages = script_messages_against(&package, &script);
+    let elapsed = started.elapsed();
+    assert_eq!(messages.len(), READS);
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+}
+
+#[test]
 fn the_lowerings_errors_are_in_the_order_of_the_files() {
     // `lib`'s refusal is past `m`'s offset, and `lib` is the first file.
     let messages = messages_of(
@@ -2388,24 +2486,36 @@ fn a_runtime_type_is_named_by_the_roots_export() {
 }
 
 #[test]
-fn a_packages_static_method_read_as_a_value_is_refused_and_super_on_its_class_lowers() {
+fn a_packages_static_method_read_as_a_value_lowers_where_it_reads_no_this() {
     // JavaScript calls a static method read as a value with `this`
-    // `undefined`; the declaration does not say whether the method reads
-    // `this` (I-357), so the read is a planned refusal. A `super` call
-    // runs the package's method on the script's object.
+    // `undefined`: one that reads no `this` is the package's function
+    // (CD-042); one that does stays a planned refusal (I-357, INT-182). A
+    // `super` call runs the package's method on the script's object.
     let modules = [(
         "lib",
-        "export class Base {\n  static n: number = 4;\n  static label(): string { return \"base\"; }\n  static get_n(): number { return this.n; }\n  m(): string { return \"m\"; }\n}\n",
+        "export class Base {\n  static n: number = 4;\n  static label(): string { return \"base\"; }\n  static get_n(): number { return this.n; }\n  m(): string { return \"m\"; }\n}\nexport class Sub extends Base {}\n",
     )];
-    for method in ["label", "get_n"] {
+    for (class, method, refused) in [
+        ("Base", "label", None),
+        ("Sub", "label", None),
+        ("Base", "get_n", Some("Base")),
+        ("Sub", "get_n", Some("Sub")),
+    ] {
         let value = format!(
-            "import {{ Base }} from \"@acme/p\";\nfunction main(): string {{\n  const f = Base.{method};\n  return `${{f()}}`;\n}}\n"
+            "import {{ {class} }} from \"@acme/p\";\nfunction main(): string {{\n  const f = {class}.{method};\n  return `${{f()}}`;\n}}\n"
         );
+        let expected: Vec<String> = refused
+            .map(|class| {
+                not_lowered(&format!(
+                    "the static method `{class}.{method}` of a package's class, which reads `this`, read as a value"
+                ))
+            })
+            .into_iter()
+            .collect();
         assert_eq!(
             script_messages(&modules, &value),
-            [not_lowered(&format!(
-                "the static method `Base.{method}` of a package's class, read as a value"
-            ))]
+            expected,
+            "{class}.{method}"
         );
     }
     // Called through its class, it lowers.
@@ -3174,17 +3284,41 @@ fn the_four_forms_lower_beside_the_checkers_errors() {
 }
 
 #[test]
-fn a_packages_static_accessor_run_on_a_subclass_is_a_planned_refusal() {
+fn a_packages_static_accessor_run_on_a_subclass_lowers_where_it_reads_no_this() {
     // As a package's other statics: run on a script's subclass (its `this`
-    // and `super` too), which needs whether it reads `this` (CD-042,
-    // INT-138).
-    let messages = script_messages(
-        &STATIC_ACCESSORS,
-        "import { Box } from \"@acme/p\";\nclass Mine extends Box {\n  static f(): number { return this.count + super.count; }\n}\nfunction main(): number {\n  Mine.count = 5;\n  return Mine.count + Mine.f();\n}\n",
+    // and `super` too), the package's functions (CD-042).
+    let source = |property: &str| {
+        format!(
+            "import {{ Box }} from \"@acme/p\";\nclass Mine extends Box {{\n  static f(): number {{ return this.{property} + super.{property}; }}\n}}\nfunction main(): number {{\n  Mine.{property} = 5;\n  return Mine.{property} + Mine.f();\n}}\n"
+        )
+    };
+    assert_eq!(
+        script_messages(&STATIC_ACCESSORS, &source("count")),
+        Vec::<String>::new()
+    );
+    // Each half has its own flag: a getter that reads none lowers beside a
+    // setter that does, whose uses are refused.
+    let halves = [(
+        "lib",
+        "export class Box {\n  static n: number = 1;\n  static get count(): number { return Box.n; }\n  static set count(v: number) { this.n = v; }\n  static get other(): number { return this.n; }\n  static set other(v: number) { Box.n = v; }\n}\n",
+    )];
+    let refusal = |property: &str| {
+        not_lowered(&format!(
+            "the static `Box.{property}` of a package's class, run on `Mine`"
+        ))
+    };
+    assert_eq!(
+        script_messages(&halves, &source("count")),
+        [refusal("count")]
     );
     assert_eq!(
-        messages,
-        vec![not_lowered("the static `Box.count` of a package's class, run on `Mine`"); 3]
+        script_messages(&halves, &source("other")),
+        vec![refusal("other"); 2]
+    );
+    let compound = "import { Box } from \"@acme/p\";\nclass Mine extends Box {}\nfunction main(): number {\n  Mine.count += 5;\n  Mine.other += 5;\n  return 0;\n}\n";
+    assert_eq!(
+        script_messages(&halves, compound),
+        [refusal("count"), refusal("other")]
     );
     let sub = [(
         "lib",
@@ -3362,39 +3496,72 @@ fn a_package_whose_name_is_escaped_exports_under_other_names() {
 }
 
 #[test]
-fn a_static_a_declaration_does_not_list_on_a_subclass_is_a_planned_refusal() {
+fn a_static_a_declaration_does_not_list_on_a_subclass_is_its_declaring_classs_or_refused() {
     // A declaration another compiler wrote lists on `Sub` no static it
-    // inherits: a consumer's call of one through `Sub` is refused, its note
-    // naming the declaration.
+    // inherits: a consumer reaches each at `Base`, as far as that gives
+    // JavaScript's result on `Sub`; the others are refused, each note
+    // naming its cause.
     let mut package = lowered(&[(
         "lib",
-        "export class Base {\n  static m(): number { return 7; }\n}\nexport class Sub extends Base {}\n",
+        "export class Base {\n  static n: number = 1;\n  static readonly k: number = 2;\n  static m(): number { return 7; }\n  static t(): number { return this.n; }\n}\nexport class Sub extends Base {}\n",
     )])
     .declaration;
-    let TypeKind::Class { statics, .. } = &mut package.types.get_mut("Sub").unwrap().kind else {
+    let TypeKind::Class {
+        statics,
+        static_fields,
+        static_accessors,
+        ..
+    } = &mut package.types.get_mut("Sub").unwrap().kind
+    else {
         panic!("a class");
     };
-    assert!(statics.remove("m").is_some());
-    let helps: Vec<_> = script_diagnostics_against(
-        &package,
-        "import { Sub } from \"@acme/p\";\nfunction main(): number {\n  return Sub.m();\n}\n",
-    )
-    .into_iter()
-    .map(help_and_notes)
-    .collect();
-    let [(message, notes)] = helps.as_slice() else {
-        panic!("{helps:?}");
+    assert!(statics.remove("m").is_some() && statics.remove("t").is_some());
+    assert!(static_fields.remove("k").is_some() && static_accessors.len() == 2);
+    static_accessors.clear();
+    let notes = |read: &str| {
+        script_diagnostics_against(
+            &package,
+            &format!(
+                "import {{ Sub }} from \"@acme/p\";\nfunction main(): void {{\n  {read};\n}}\n"
+            ),
+        )
+        .into_iter()
+        .map(help_and_notes)
+        .collect::<Vec<_>>()
     };
-    assert_eq!(
-        *message,
-        not_lowered("the static `Base.m` through `Sub`, a package's class that inherits it")
-    );
-    assert!(
-        notes.iter().any(|note| note
-            .contains("the package's declaration does not list the static as `Sub`'s own")
-            && note.contains("name the static through `Base`")),
-        "{notes:?}"
-    );
+    for read in ["Sub.m()", "console.log(Sub.k)"] {
+        assert!(notes(read).is_empty(), "{read}: {:?}", notes(read));
+    }
+    for (read, name, cause) in [
+        ("Sub.t()", "t", "`Base.t` reads `this`"),
+        (
+            "console.log(Sub.n)",
+            "n",
+            "`Sub`'s package does not list in its declaration",
+        ),
+        (
+            "Sub.n = 3",
+            "n",
+            "`Sub`'s package does not list in its declaration",
+        ),
+    ] {
+        let helps = notes(read);
+        let [(message, notes)] = helps.as_slice() else {
+            panic!("{read}: {helps:?}");
+        };
+        assert_eq!(
+            *message,
+            not_lowered(&format!(
+                "the static `Base.{name}` through `Sub`, a package's class that inherits it"
+            ))
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains(cause) && note.contains("INT-182")),
+            "{read}: {notes:?}"
+        );
+    }
 }
 
 #[test]
@@ -3553,9 +3720,9 @@ fn a_consumer_reads_every_predicate_of_this_a_setter_alone_and_a_string_named_ty
 fn a_packages_class_lists_its_inherited_statics_but_the_private_and_its_own() {
     // D-756: a method and an accessor's halves (aliases of the base's,
     // none reading `this`), a `readonly` field (the base's global), a
-    // public writable field (the class's own property); a private static
-    // (by modifier or private name), a `protected` one (CD-046, D-760), and
-    // one the class declares itself, are not listed.
+    // writable field (the class's own property), a `protected` one too
+    // (CD-046); a private static (by modifier or private name) and one the
+    // class declares itself are not listed.
     let package = [(
         "lib",
         "export class Base {\n  private static p: number = 1;\n  static #q: number = 2;\n  private static pm(): number { return 1; }\n  protected static prot: number = 3;\n  static readonly fixed: number = 4;\n  static get g(): number { return 5; }\n  static set g(v: number) {}\n  static read(): number { return Base.#q + Base.p + Base.pm(); }\n  static mine(): number { return 0; }\n}\nexport class Sub extends Base {\n  static own: number = 6;\n  static override mine(): number { return 1; }\n}\n",
@@ -3569,9 +3736,11 @@ fn a_packages_class_lists_its_inherited_statics_but_the_private_and_its_own() {
             "field fixed",
             "field own",
             "get g -> Base#static#g#<get>",
+            "get prot -> Sub#static#prot#<own>#<get>",
             "mine()",
             "read()",
             "set g -> Base#static#g#<set>",
+            "set prot -> Sub#static#prot#<own>#<set>",
         ]
     );
     let TypeKind::Class {
@@ -3584,31 +3753,36 @@ fn a_packages_class_lists_its_inherited_statics_but_the_private_and_its_own() {
         static_visibility.get("read"),
         Some(&submilli_front_end::Visibility::Public)
     );
+    // Each names the class that declares it but `Sub`'s own.
+    assert_eq!(
+        inherited_marks(&checked, "Sub"),
+        [
+            ("fixed".to_string(), Some("@acme/p#Base".to_string())),
+            ("g".to_string(), Some("@acme/p#Base".to_string())),
+            ("mine".to_string(), None),
+            ("own".to_string(), None),
+            ("prot".to_string(), Some("@acme/p#Base".to_string())),
+            ("read".to_string(), Some("@acme/p#Base".to_string())),
+        ]
+    );
     // A consumer's other subclass of `Base` reads the `protected` one
-    // through its own class and `Base`, as TypeScript accepts; through
-    // `Sub` too (TS2445 had `Sub` listed it), a planned refusal until the
-    // declaration marks a static its class inherits (CD-046, INT-138).
-    let protected = script_helps(
-        &package,
-        "import { Base, Sub } from \"@acme/p\";\nclass Other extends Base {\n  static f(): number {\n    return Other.prot + Base.prot;\n  }\n  static h(): number {\n    return Sub.prot;\n  }\n}\nfunction main(): number {\n  return Other.f() + Other.h();\n}\n",
+    // through its own class, `Base` and `Sub`, as TypeScript accepts
+    // (TS2445 had `Sub` declared it).
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { Base, Sub } from \"@acme/p\";\nclass Other extends Base {\n  static f(): number {\n    return Other.prot + Base.prot;\n  }\n  static h(): number {\n    Sub.prot = 9;\n    return Sub.prot;\n  }\n}\nfunction main(): number {\n  return Other.f() + Other.h();\n}\n",
+        ),
+        Vec::<String>::new()
     );
     assert_eq!(
-        protected
-            .iter()
-            .map(|(message, _)| message.as_str())
-            .collect::<Vec<_>>(),
-        [not_lowered(
-            "the static `Base.prot` through `Sub`, a package's class that inherits it"
-        )]
-    );
-    assert!(
-        protected[0]
-            .1
-            .iter()
-            .any(|help| help.contains("`protected`")
-                && help.contains("(CD-046, INT-138)")
-                && !help.contains("CD-042")),
-        "{protected:?}"
+        script_messages(
+            &package,
+            "import { Sub } from \"@acme/p\";\nfunction main(): number {\n  return Sub.prot;\n}\n"
+        ),
+        [
+            "Property 'prot' is protected and only accessible within class 'Base' and its subclasses."
+        ]
     );
     // A consumer reads each through `Sub`; the private ones stay the
     // checker's errors.
@@ -3662,8 +3836,8 @@ fn a_listed_static_named_as_an_own_propertys_function_is_listed_apart() {
 fn a_static_a_packages_class_inherits_from_another_packages_class() {
     // `@acme/q`'s `Mid extends Base` of `@acme/p`: `Mid` lists its own
     // property over `Base`'s writable field (its package writes it), but
-    // not `Base`'s method, whose body `@acme/q` has not: whether it reads
-    // `this` is not in the declaration (CD-042, INT-138).
+    // not `Base`'s method, which a consumer reaches at `Base`: one that
+    // reads no `this` lowers (CD-042), one that does is refused.
     let p = lowered(&STATICS).declaration;
     let q = check_against(
         "@acme/q",
@@ -3718,9 +3892,7 @@ fn a_static_a_packages_class_inherits_from_another_packages_class() {
         messages(
             "import { Mid } from \"@acme/q\";\nexport function f(): string {\n  return Mid.label();\n}\n"
         ),
-        [not_lowered(
-            "the static `Base.label` through `Mid`, a package's class that inherits it"
-        )]
+        Vec::<String>::new()
     );
 }
 
@@ -3731,11 +3903,11 @@ fn a_readonly_static_through_another_packages_subclass_is_the_declaring_classs()
     // its name or a key, or through a consumer's class below it by its
     // name, `super` or `this`) is the read of `Base`'s global, which no
     // TypeScript code gives a subclass an own property over (D-760). A
-    // write stays the checker's error, and a method is refused with the
-    // note of its cause (CD-042, INT-138).
+    // write stays the checker's error, and a method that reads `this` is
+    // refused with the note of its cause.
     let p = lowered(&[(
         "lib",
-        "export class Base {\n  static readonly fixed: number = 5;\n  static label(): string { return \"base\"; }\n}\n",
+        "export class Base {\n  static readonly fixed: number = 5;\n  static label(): string { return `${this.fixed}`; }\n}\n",
     )])
     .declaration;
     let q = check_against(
@@ -3789,7 +3961,7 @@ fn a_readonly_static_through_another_packages_subclass_is_the_declaring_classs()
         called[0]
             .1
             .iter()
-            .any(|help| help.contains("(CD-042, INT-138)")),
+            .any(|help| help.contains("`Base.label` reads `this`") && help.contains("INT-182")),
         "{called:?}"
     );
 }
@@ -3949,6 +4121,102 @@ fn a_class_of_another_module_lists_its_inherited_statics() {
     assert_eq!(e, [vec!["m()".to_string()], own.to_vec()].concat());
 }
 
+/// Packages, each with a class and the statics its declaration lists.
+const LISTED_FORMS: [(&str, &str, &[&str]); 13] = [
+    (
+        "export class Base {\n  private static p: number = 1;\n  static f(): void { Sub.p = 2; }\n}\nexport class Sub extends Base {}\n",
+        "Sub",
+        &["f()"],
+    ),
+    (
+        "export class Base {\n  static #h(): number { return 1; }\n  static f(): number { return Base.#h(); }\n}\nexport class Sub extends Base {}\n",
+        "Sub",
+        &["f()"],
+    ),
+    (
+        "export class Base {\n  private static readonly k: number = 1;\n  static f(): number { return Base.k; }\n}\nexport class Sub extends Base {}\n",
+        "Sub",
+        &["f()"],
+    ),
+    (
+        "export class Box {\n  private static get pg(): number { return 3; }\n  static get pub(): number { return 4; }\n  static f(): number { return Box.pg; }\n}\nexport class Sub extends Box {}\n",
+        "Sub",
+        &["f()", "get pub -> Box#static#pub#<get>"],
+    ),
+    (
+        "class A { static x: number = 1; }\nclass B extends A {\n  static get x(): number { return 2; }\n  static set x(v: number) {}\n}\nexport class C extends B {}\nexport function w(): number { C.x = 5; return C.x; }\n",
+        "C",
+        &[
+            "get x -> mod:@acme/p#lib#B#static#x#<get>",
+            "set x -> mod:@acme/p#lib#B#static#x#<set>",
+        ],
+    ),
+    (
+        "class A { static x: number = 1; }\nexport class B extends A {\n  static get x(): number { return 2; }\n  static set x(v: number) {}\n  static w(): void { super.x = 3; }\n}\nexport class C extends B {}\n",
+        "C",
+        &[
+            "get x -> C#static#x#<own>#<get>",
+            "set x -> C#static#x#<own>#<set>",
+            "w()",
+        ],
+    ),
+    (
+        "export class Base {\n  static label: string | undefined = \"a\";\n}\nexport class Sub extends Base {}\n",
+        "Sub",
+        &[
+            "get label -> Sub#static#label#<own>#<get>",
+            "set label -> Sub#static#label#<own>#<set>",
+        ],
+    ),
+    (
+        HALF_PROTECTED,
+        "Sub",
+        &[
+            "get g -> Base#static#g#<get>",
+            "set g -> Base#static#g#<set>",
+        ],
+    ),
+    (
+        "let stored = 1;\nexport class Base {\n  static get g(): number { return stored; }\n  private static set g(v: number) { stored = v; }\n  static f(): void { Base.g = 2; }\n}\nexport class Sub extends Base {}\n",
+        "Sub",
+        &["f()", "get g -> Base#static#g#<get>"],
+    ),
+    // Below a class the root does not export, a `protected` one too
+    // where a class a consumer sees above it has it.
+    (
+        "export class Base {\n  protected static q: number = 1;\n  static p: number = 1;\n}\nclass Mid extends Base {}\nexport class Sub extends Mid {}\n",
+        "Sub",
+        &[
+            "get p -> Sub#static#p#<own>#<get>",
+            "get q -> Sub#static#q#<own>#<get>",
+            "set p -> Sub#static#p#<own>#<set>",
+            "set q -> Sub#static#q#<own>#<set>",
+        ],
+    ),
+    // Below one with none above that a consumer sees: not an optional
+    // one, and a `protected` one where no other class would declare it
+    // too; an accessor always.
+    (
+        "class Base {\n  static o?: string = \"o\";\n  protected static p(): number { return 1; }\n  protected static get g(): number { return 1; }\n}\nexport class Sub extends Base {}\nexport class Low extends Sub {}\n",
+        "Low",
+        &["get g -> mod:@acme/p#lib#Base#static#g#<get>", "p()"],
+    ),
+    (
+        "class Base {\n  static m(): number { return 1; }\n  protected static p(): number { return 1; }\n  protected static get g(): number { return 1; }\n}\nexport class Sub extends Base {}\nexport class Other extends Base {}\n",
+        "Sub",
+        &["get g -> mod:@acme/p#lib#Base#static#g#<get>", "m()"],
+    ),
+    (
+        "class A { static x: number = 1; }\nexport class B extends A {\n  static get x(): number { return 2; }\n  protected static set x(v: number) {}\n  static w(): void { super.x = 3; }\n}\nexport class C extends B {}\n",
+        "C",
+        &[
+            "get x -> C#static#x#<own>#<get>",
+            "set x -> C#static#x#<own>#<set>",
+            "w()",
+        ],
+    ),
+];
+
 #[test]
 fn each_form_of_an_inherited_static_is_listed_or_left_out() {
     // D-756, each arm of the listing: a static of a private name or
@@ -3956,64 +4224,12 @@ fn each_form_of_an_inherited_static_is_listed_or_left_out() {
     // not listed; an accessor a class inherits is listed as its base's
     // halves, with no own property over the field below it; an own
     // property over an accessor that a `super` write gives the class
-    // (`ShadowOver::Accessor`) is listed as its own halves; an optional
-    // field's own property, an accessor with a `protected` half, and an
-    // own property over one, are not listed (CD-046, D-761).
-    let cases: [(&str, &str, &[&str]); 9] = [
-        (
-            "export class Base {\n  private static p: number = 1;\n  static f(): void { Sub.p = 2; }\n}\nexport class Sub extends Base {}\n",
-            "Sub",
-            &["f()"],
-        ),
-        (
-            "export class Base {\n  static #h(): number { return 1; }\n  static f(): number { return Base.#h(); }\n}\nexport class Sub extends Base {}\n",
-            "Sub",
-            &["f()"],
-        ),
-        (
-            "export class Base {\n  private static readonly k: number = 1;\n  static f(): number { return Base.k; }\n}\nexport class Sub extends Base {}\n",
-            "Sub",
-            &["f()"],
-        ),
-        (
-            "export class Box {\n  private static get pg(): number { return 3; }\n  static get pub(): number { return 4; }\n  static f(): number { return Box.pg; }\n}\nexport class Sub extends Box {}\n",
-            "Sub",
-            &["f()", "get pub -> Box#static#pub#<get>"],
-        ),
-        (
-            "class A { static x: number = 1; }\nclass B extends A {\n  static get x(): number { return 2; }\n  static set x(v: number) {}\n}\nexport class C extends B {}\nexport function w(): number { C.x = 5; return C.x; }\n",
-            "C",
-            &[
-                "get x -> mod:@acme/p#lib#B#static#x#<get>",
-                "set x -> mod:@acme/p#lib#B#static#x#<set>",
-            ],
-        ),
-        (
-            "class A { static x: number = 1; }\nexport class B extends A {\n  static get x(): number { return 2; }\n  static set x(v: number) {}\n  static w(): void { super.x = 3; }\n}\nexport class C extends B {}\n",
-            "C",
-            &[
-                "get x -> C#static#x#<own>#<get>",
-                "set x -> C#static#x#<own>#<set>",
-                "w()",
-            ],
-        ),
-        (
-            "export class Base {\n  static label: string | undefined = \"a\";\n}\nexport class Sub extends Base {}\n",
-            "Sub",
-            &[
-                "get label -> Sub#static#label#<own>#<get>",
-                "set label -> Sub#static#label#<own>#<set>",
-            ],
-        ),
-        (HALF_PROTECTED, "Sub", &[]),
-        (
-            "class A { static x: number = 1; }\nexport class B extends A {\n  static get x(): number { return 2; }\n  protected static set x(v: number) {}\n  static w(): void { super.x = 3; }\n}\nexport class C extends B {}\n",
-            "C",
-            &["w()"],
-        ),
-    ];
-    for (source, class, expected) in cases {
-        let checked = lowered(&[("lib", source)]);
+    // (`ShadowOver::Accessor`) is listed as its own halves, those the
+    // accessor declares; an optional field's own property, and an accessor
+    // with a `protected` half, are listed (CD-046), a `private` half is
+    // not.
+    for (source, class, expected) in LISTED_FORMS {
+        let checked = lowered_beside_optional_statics(&[("lib", source)]);
         let mut listed = listed_statics(&checked, class);
         listed.sort();
         assert_eq!(listed, expected, "{source}");
@@ -4037,23 +4253,41 @@ fn each_form_of_an_inherited_static_is_listed_or_left_out() {
 }
 
 #[test]
-fn an_unlisted_static_is_read_at_its_declaring_class() {
-    // A consumer's checker reads each unlisted one at its declaring class,
-    // as TypeScript (a `protected` setter, TS2445 outside a subclass); a use
-    // through the subclass is a planned refusal naming CD-046, where listed
-    // it was TS2540.
-    let helps = script_helps(
-        &[("lib", HALF_PROTECTED)],
-        "import { Base, Sub } from \"@acme/p\";\nclass Mine extends Base {\n  static f(): void {\n    Sub.g = 5;\n  }\n}\nfunction main(): number {\n  Mine.f();\n  return Sub.g;\n}\n",
-    );
-    let construct = "the static `Base.g` through `Sub`, a package's class that inherits it";
-    assert!(
-        !helps.is_empty()
-            && helps
-                .iter()
-                .all(|(message, help)| *message == not_lowered(construct)
-                    && help.iter().any(|help| help.contains("(CD-046, INT-138)"))),
-        "{helps:?}"
+fn a_listed_static_is_checked_at_its_declaring_class() {
+    // A consumer's checker reads each marked one at its declaring class,
+    // as TypeScript (an optional property, a `protected` setter, TS2445
+    // outside a subclass), and a use through the subclass lowers; listed
+    // as the subclass's own, it was TS18048 or TS2540.
+    let optional = "export class Base {\n  static label?: string = \"a\";\n}\nexport class Sub extends Base {}\n";
+    for (package, source) in [
+        (
+            optional,
+            "import { Sub } from \"@acme/p\";\ntype L = Required<typeof Sub>[\"label\"];\nfunction len(v: L): number {\n  return v.length;\n}\nfunction main(): number {\n  return len(\"x\");\n}\n",
+        ),
+        (
+            optional,
+            "import { Sub } from \"@acme/p\";\nfunction main(): string {\n  Sub.label = undefined;\n  return Sub.label ?? \"none\";\n}\n",
+        ),
+        (
+            HALF_PROTECTED,
+            "import { Base, Sub } from \"@acme/p\";\nclass Mine extends Base {\n  static f(): void {\n    Sub.g = 5;\n  }\n}\nfunction main(): number {\n  Mine.f();\n  return Sub.g;\n}\n",
+        ),
+    ] {
+        assert_eq!(
+            script_messages_against(
+                &lowered_beside_optional_statics(&[("lib", package)]).declaration,
+                source
+            ),
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+    assert_eq!(
+        script_messages(
+            &[("lib", HALF_PROTECTED)],
+            "import { Sub } from \"@acme/p\";\nfunction main(): number {\n  Sub.g = 5;\n  return 0;\n}\n",
+        ),
+        ["Property 'g' is protected and only accessible within class 'Base' and its subclasses."]
     );
     assert_eq!(
         script_messages(
@@ -4064,6 +4298,544 @@ fn an_unlisted_static_is_read_at_its_declaring_class() {
             "import { C } from \"@acme/p\";\nfunction main(): number {\n  C.x = 5;\n  return 0;\n}\n",
         ),
         ["Property 'x' is protected and only accessible within class 'B' and its subclasses."]
+    );
+}
+
+#[test]
+fn a_static_that_uses_this_says_so() {
+    // CD-042: a `this` or a `super` of the member's own, in its parameters'
+    // defaults and arrow functions; not an instance's member's.
+    let methods = [
+        ("plain", "(): number { return Base.n; }", false),
+        ("direct", "(): number { return this.n; }", true),
+        (
+            "by_default",
+            "(x: number = this.n): number { return x; }",
+            true,
+        ),
+        ("arrow", "(): () => number { return () => this.n; }", true),
+        ("super_call", "(): number { return super.r(); }", true),
+        ("super_field", "(): number { return super.k; }", true),
+    ];
+    let members: String = methods
+        .iter()
+        .map(|(name, rest, _)| format!("  static {name}{rest}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = format!(
+        "class Root {{\n  v: number = 1;\n  static k: number = 1;\n  static r(): number {{ return 1; }}\n}}\nexport class Base extends Root {{\n  static n: number = 1;\n{members}\n  static get a(): number {{ return this.n; }}\n  static set a(v: number) {{ Base.n = v; }}\n  static get b(): number {{ return Base.n; }}\n  static set b(v: number) {{ this.n = v; }}\n  static accessor c: number = 1;\n  m(): number {{ return this.v; }}\n}}\nexport class Sub extends Base {{}}\n"
+    );
+    let checked = lowered(&[("lib", &source)]);
+    let mut expected: Vec<String> = methods
+        .iter()
+        .filter(|(_, _, reads)| *reads)
+        .map(|(name, ..)| (*name).to_string())
+        .chain(["get a", "set b", "get c", "set c"].map(str::to_string))
+        .collect();
+    expected.sort();
+    // (`Base`'s own property over `Root.k`, which a write through it
+    // defines: its setter is `Base`'s alone.)
+    expected.push("set k".to_string());
+    expected.sort();
+    assert_eq!(reading_this(&checked, "Base"), expected);
+    // A static listed though inherited has the flag of the one it
+    // inherits, and `Sub`'s own properties theirs.
+    expected.push("set n".to_string());
+    expected.sort();
+    assert_eq!(reading_this(&checked, "Sub"), expected);
+    let TypeKind::Class { methods, .. } = &checked.declaration.types["Base"].kind else {
+        panic!("a class");
+    };
+    assert!(!methods["m"].reads_this);
+}
+
+#[test]
+fn a_packages_statics_on_other_classes_beside_the_checkers_errors() {
+    // INT-026: the forms of INT-138 (a `protected` static and one
+    // that holds `undefined` through a subclass, a static run on a class of the program, a listing
+    // over another package's class) with an error of the checker give that
+    // error alone, in a package and in a script.
+    const BASE: &str = "export class Base {\n  static s: number = 1;\n  static o: string | undefined = \"o\";\n  protected static p(): number { return 1; }\n  static get g(): number { return 2; }\n}\nexport class Sub extends Base {}\n";
+    let errored = format!("{BASE}const wrong: number = \"x\";\n");
+    assert_eq!(
+        messages_of("@acme/p", &[("lib", &errored)]),
+        ["Type 'string' is not assignable to type 'number'."]
+    );
+    let package = lowered(&[("lib", BASE)]).declaration;
+    let uses = "import { Sub } from \"@acme/p\";\nexport class Mine extends Sub {\n  static all(): string { return `${this.p()} ${super.p()} ${Sub.p()} ${Mine.g} ${Sub.o} ${Mine.s}`; }\n}\nexport function f(): string {\n  Mine.s = 2;\n  Sub.o = undefined;\n  return Mine.all();\n}\n";
+    assert_eq!(
+        script_messages_against(&package, uses),
+        Vec::<String>::new()
+    );
+    let errored = format!("{uses}const wrong: number = \"x\";\n");
+    assert_eq!(
+        script_messages_against(&package, &errored),
+        ["Type 'string' is not assignable to type 'number'."]
+    );
+    let dependent = check_against("@acme/q", &[("lib", &errored)], None, &[&package]);
+    let messages: Vec<String> = match dependent {
+        Ok(checked) => checked.diagnostics,
+        Err(error) => {
+            assert!(error.fatal.is_none(), "{:?}", error.fatal);
+            error.diagnostics
+        }
+    }
+    .into_iter()
+    .map(|diagnostic| diagnostic.message)
+    .collect();
+    assert_eq!(
+        messages,
+        ["Type 'string' is not assignable to type 'number'."]
+    );
+}
+
+#[test]
+fn a_listed_static_is_marked_where_a_consumer_finds_it_above() {
+    // CD-046: a class above declares the static or lists it, as a consumer
+    // sees it: a class the root does not export is seen by none but the
+    // package's tests.
+    let base = "export class Base {\n  static s: number = 1;\n  protected static p(): number { return 1; }\n}\n";
+    let marked = |class: &str| Some(format!("{class}#Base"));
+    let both =
+        |mark: Option<String>| vec![("p".to_string(), mark.clone()), ("s".to_string(), mark)];
+    // Through a chain of classes the root exports.
+    let chain =
+        format!("{base}export class Mid extends Base {{}}\nexport class Sub extends Mid {{}}\n");
+    let checked = lowered(&[("lib", &chain)]);
+    assert_eq!(inherited_marks(&checked, "Mid"), both(marked("@acme/p")));
+    assert_eq!(inherited_marks(&checked, "Sub"), both(marked("@acme/p")));
+    // Below one it does not: the class's own, a `protected` one too.
+    let hidden = format!(
+        "{}export class Sub extends Base {{}}\n",
+        base.replace("export ", "")
+    );
+    let checked = lowered(&[("lib", &hidden)]);
+    assert_eq!(inherited_marks(&checked, "Sub"), both(None));
+    let between = format!("{base}class Mid extends Base {{}}\nexport class Sub extends Mid {{}}\n");
+    let checked = lowered(&[("lib", &between)]);
+    assert_eq!(inherited_marks(&checked, "Sub"), both(marked("@acme/p")));
+    // An accessor, which the declaration holds of such a class too, names
+    // its class; and a static below a class that lists it unmarked, its.
+    let accessor = "class Base {\n  static m(): number { return 1; }\n  static get g(): number { return 1; }\n}\nexport class Sub extends Base {}\nexport class Low extends Sub {}\n";
+    let checked = lowered(&[("lib", accessor)]);
+    let g = ("g".to_string(), marked("mod:@acme/p#lib"));
+    assert_eq!(
+        inherited_marks(&checked, "Sub"),
+        [g.clone(), ("m".to_string(), None)]
+    );
+    assert_eq!(
+        inherited_marks(&checked, "Low"),
+        [g, ("m".to_string(), marked("mod:@acme/p#lib"))]
+    );
+    // A class another module exports and the root does not is one it does
+    // not export; the package's tests see it.
+    let modules = [
+        (
+            "lib",
+            "import { Base } from \"./base\";\nexport class Sub extends Base {}\n",
+        ),
+        ("base", base),
+    ];
+    let checked = lowered(&modules);
+    assert_eq!(inherited_marks(&checked, "Sub"), both(None));
+    let tests = check_surface(
+        "@acme/p",
+        &modules,
+        None,
+        &[],
+        PackageSurface::WithTestModules,
+    )
+    .unwrap();
+    assert_eq!(tests.diagnostics, []);
+    assert_eq!(
+        inherited_marks(&tests, "Sub"),
+        both(Some("mod:@acme/p#base#Base".to_string()))
+    );
+    // Another package's class over a listed own property names the class
+    // that declares the field.
+    let p = lowered(&[("lib", &chain)]).declaration;
+    let q = check_against(
+        "@acme/q",
+        &[(
+            "lib",
+            "import { Sub } from \"@acme/p\";\nexport class Far extends Sub {}\n",
+        )],
+        None,
+        &[&p],
+    )
+    .unwrap();
+    assert_eq!(q.diagnostics, []);
+    assert_eq!(
+        inherited_marks(&q, "Far"),
+        [("s".to_string(), marked("@acme/p"))]
+    );
+}
+
+#[test]
+fn a_marked_static_that_no_class_above_declares_is_the_classs_own() {
+    // A declaration by hand whose mark is wrong: of a class with no parent,
+    // of a circle of one class or two, or below a parent that has no such static. The class
+    // declares the static then: none is lost in silence.
+    let package = "export class Base {\n  static readonly s: number = 1;\n  static m(): number { return 2; }\n}\nexport class None {}\nexport class Sub extends Base {}\n";
+    let script = "import { Sub } from \"@acme/p\";\nfunction main(): number {\n  return Sub.s + Sub.m();\n}\n";
+    let declaration = lowered(&[("lib", package)]).declaration;
+    let none = declaration.types["None"].mangled_name.clone();
+    let sub = declaration.types["Sub"].mangled_name.clone();
+    for (parent, of_base) in [
+        (None, false),
+        (Some(none), false),
+        (Some(sub.clone()), false),
+        (Some(declaration.types["Base"].mangled_name.clone()), true),
+    ] {
+        let mut declaration = declaration.clone();
+        let entries = declaration.types.values_mut();
+        for entry in entries.chain(declaration.runtime_types.values_mut()) {
+            let TypeKind::Class { extends, .. } = &mut entry.kind else {
+                continue;
+            };
+            // (`Base` extends `Sub`: a circle of two.)
+            if entry.name == "Base" && of_base {
+                *extends = Some(submilli_front_end::ClassExtends::plain(sub.clone()));
+            }
+            if entry.name != "Sub" {
+                continue;
+            }
+            match (&parent, extends.as_mut()) {
+                (Some(parent), Some(extends)) => extends.parent = parent.clone(),
+                _ => *extends = None,
+            }
+        }
+        assert_eq!(
+            script_messages_against(&declaration, script),
+            Vec::<String>::new(),
+            "{parent:?}"
+        );
+    }
+}
+
+#[test]
+fn a_static_below_a_hidden_class_is_read_through_the_class_that_lists_it() {
+    // `Base` is not exported: `Sub` declares its statics for a consumer,
+    // each with the visibility `Base` gives it (a `protected` one was
+    // TS2339), but an optional one (I-1075); a write through a consumer's
+    // own class below would be `Sub`'s, and is refused (INT-182).
+    let package = [(
+        "lib",
+        "class Base {\n  static s: number = 1;\n  protected static p(): number { return 1; }\n}\nexport class Sub extends Base {}\n",
+    )];
+    let script = |member: &str, main: &str| {
+        script_messages(
+            &package,
+            &format!(
+                "import {{ Sub }} from \"@acme/p\";\nclass Mine extends Sub {{\n  {member}\n}}\nfunction main(): void {{\n  {main}\n}}\n"
+            ),
+        )
+    };
+    assert_eq!(
+        script(
+            "static f(): string { return `${this.p()} ${Sub.p()} ${super.s}`; }",
+            "Sub.s = 3; console.log(Mine.f());",
+        ),
+        Vec::<String>::new()
+    );
+    let optional = lowered_beside_optional_statics(&[(
+        "lib",
+        "class Base {\n  static o?: string = \"o\";\n}\nexport class Sub extends Base {}\n",
+    )]);
+    assert_eq!(
+        script_messages_against(
+            &optional.declaration,
+            "import { Sub } from \"@acme/p\";\nfunction main(): void {\n  console.log(Sub.o);\n}\n",
+        ),
+        ["Property 'o' does not exist on type 'typeof Sub'."]
+    );
+    assert_eq!(
+        script("", "Sub.p();"),
+        ["Property 'p' is protected and only accessible within class 'Sub' and its subclasses."]
+    );
+    assert_eq!(
+        script("", "Mine.s = 3;"),
+        [not_lowered(
+            "the static `Sub.s` of a package's class, run on `Mine`"
+        )]
+    );
+    // Its note names the repair of a field's.
+    let helps = script_helps(
+        &package,
+        "import { Sub } from \"@acme/p\";\nclass Mine extends Sub {}\nfunction main(): void {\n  Mine.s = 3;\n}\n",
+    );
+    assert_eq!(helps.len(), 1);
+    assert!(
+        format!("{:?} {:?}", helps[0].0, helps[0].1)
+            .contains("export the class that declares the field"),
+        "{helps:?}"
+    );
+}
+
+#[test]
+fn a_consumers_types_of_statics_below_a_hidden_class_are_typescripts() {
+    // What a listing would declare otherwise than TypeScript is not
+    // listed: an optional static, which a class below declares again, and a
+    // `protected` one of two classes, of one type in both.
+    let optional = "class Hidden {\n  static o?: string = \"a\";\n  protected static size?: number = 1;\n  static n: number = 1;\n}\nexport class A extends Hidden {}\n";
+    let two = "class Hidden {\n  protected static p(): string { return \"p\"; }\n  protected static f: number = 1;\n  static q: number = 1;\n}\nexport class A extends Hidden {}\nexport class B extends Hidden {}\n";
+    // (The other class declares it itself, or below a further hidden one.)
+    let sibling = "class Hidden {\n  protected static p(): string { return \"p\"; }\n}\nexport class A extends Hidden {}\nexport class B extends Hidden {\n  protected static p(): string { return \"b\"; }\n}\n";
+    let public = "class Hidden {\n  protected static p(): string { return \"p\"; }\n}\nexport class A extends Hidden {}\nexport class B extends Hidden {\n  static p(): string { return \"b\"; }\n}\n";
+    let twice = "class Hidden {\n  protected static p(): string { return \"p\"; }\n}\nclass Again extends Hidden {\n  protected static p(): string { return \"a\"; }\n}\nexport class A extends Hidden {}\nexport class B extends Again {}\n";
+    // (Below a class a consumer sees, a hidden one declares them again.)
+    let again = "export class Top {\n  protected static p: number = 0;\n  static o?: string = \"t\";\n}\nclass Hidden extends Top {\n  protected static p: number = 1;\n  static o?: string = \"h\";\n}\nexport class A extends Hidden {}\nexport class B extends Hidden {}\n";
+    let alike = "import { A, B } from \"@acme/p\";\ntype T = typeof B extends typeof A ? \"yes\" : \"no\";\nconst t: T = \"yes\";\nfunction main(): string {\n  return t;\n}\n";
+    let declared = "import { A } from \"@acme/p\";\nclass M extends A {\n  static o: string | undefined = \"m\";\n}\nfunction main(): string {\n  return String(M.o);\n}\n";
+    for (package, script) in [
+        (optional, declared),
+        (
+            optional,
+            "import { A } from \"@acme/p\";\nclass Other {\n  static n: number = 2;\n}\ntype T = typeof Other extends Omit<typeof A, \"prototype\"> ? \"yes\" : \"no\";\nconst t: T = \"yes\";\nfunction main(): string {\n  return t;\n}\n",
+        ),
+        (two, alike),
+        (sibling, alike),
+        (public, alike),
+        (twice, alike),
+        (again, alike),
+        (again, declared),
+    ] {
+        assert_eq!(
+            script_messages_against(
+                &lowered_beside_optional_statics(&[("lib", package)]).declaration,
+                script
+            ),
+            Vec::<String>::new(),
+            "{package}{script}"
+        );
+    }
+}
+
+#[test]
+fn a_static_through_super_is_the_entry_of_the_packages_subclass() {
+    // `Base` is exported as a type alone, so its functions are none of the
+    // package's: a call, a read and a write through `super` name what `Sub`
+    // lists, with a hidden class between too (they failed to link).
+    let script = "import { Sub } from \"@acme/p\";\nclass M extends Sub {\n  static f(): number {\n    super.g = 2;\n    super.g++;\n    return super.m() + super.p() + super.g + super.s;\n  }\n}\nfunction main(): number {\n  return M.f();\n}\n";
+    let base = "let stored: number = 1;\nclass Base {\n  static readonly s: number = 1;\n  static m(): number { return 3; }\n  protected static p(): number { return 4; }\n  static get g(): number { return stored; }\n  protected static set g(v: number) { stored = v; }\n}\nexport type { Base };\n";
+    for package in [
+        format!("{base}export class Sub extends Base {{}}\n"),
+        format!("{base}class Mid extends Base {{}}\nexport class Sub extends Mid {{}}\n"),
+    ] {
+        let tree = script_tree(&[("lib", &package)], script);
+        let mut names: Vec<&str> = (0..tree.exprs_len())
+            .filter_map(|id| {
+                let id = submilli_front_end::ExprId(u32::try_from(id).unwrap());
+                match &tree.try_expr(id).unwrap().kind {
+                    TypedExprKind::Call { mangled, .. } => Some(mangled.as_str()),
+                    _ => None,
+                }
+            })
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(
+            names,
+            [
+                "@acme/p#Sub#static#g#<get>",
+                "@acme/p#Sub#static#g#<set>",
+                "@acme/p#Sub#static#m",
+                "@acme/p#Sub#static#p",
+                "main#M#static#f"
+            ]
+        );
+    }
+    // A setter that reads `this` is refused where the class overrides the
+    // accessor too, and a static a hidden class redeclares at another type
+    // is no read of the checker's.
+    let refused = |package: &str, script: &str| script_messages(&[("lib", package)], script);
+    assert_eq!(
+        refused(
+            "export class C {\n  static n: number = 1;\n  static get at(): number { return this.n; }\n  static set at(v: number) { this.n = v; }\n}\n",
+            "import { C } from \"@acme/p\";\nclass M extends C {\n  static get at(): number { return 0; }\n  static set at(v: number) { super.at = v; }\n}\nfunction main(): void {\n  M.at = 4;\n}\n",
+        ),
+        [not_lowered(
+            "the static `C.at` of a package's class, run on `M`"
+        )]
+    );
+    assert_eq!(
+        refused(
+            "export class Top {\n  protected static p: string | number = 0;\n}\nclass Hidden extends Top {\n  protected static p: string = \"h\";\n}\nexport class A extends Hidden {}\n",
+            "import { A } from \"@acme/p\";\nclass M extends A {\n  static f(): string { return `${super.p}`; }\n}\nfunction main(): string {\n  return M.f();\n}\n",
+        ),
+        [not_lowered(
+            "the static `Top.p` that a class its package does not export redeclares at another type, through `super`"
+        )]
+    );
+}
+
+#[test]
+fn a_public_static_a_hidden_class_declares_again_is_its_own() {
+    // Below a class that declares or lists the name, seen by a consumer,
+    // `Hidden` widens its visibility, narrows its type or adds a parameter:
+    // `C` lists `Hidden`'s, no `Top`'s.
+    let messages = |top: &str, hidden: &str, body: &str| {
+        script_messages(
+            &[(
+                "lib",
+                &format!(
+                    "{top}\nexport class A extends Top {{}}\nclass Hidden extends A {{ {hidden} }}\nexport class C extends Hidden {{}}\n"
+                ),
+            )],
+            &format!("import {{ C }} from \"@acme/p\";\nfunction main(): void {{ {body} }}\n"),
+        )
+    };
+    let method = "static p(): string { return \"h\"; }";
+    let call = "const s: string = C.p(); console.log(s);";
+    for (top, hidden, body) in [
+        (
+            "export class Top { protected static p(): string { return \"p\"; } }",
+            method,
+            call,
+        ),
+        (
+            "class Top { protected static p(): string { return \"p\"; } }",
+            method,
+            call,
+        ),
+        // (`A`'s is not listed, as `B` has one: `C`'s is.)
+        (
+            "class Top { protected static p(): string { return \"p\"; } }\nexport class B extends Top { protected static p(): string { return \"b\"; } }",
+            method,
+            call,
+        ),
+        (
+            "export class Top { protected static p: number = 1; }",
+            "static p: number = 2;",
+            "C.p = 5; const n: number = C.p; console.log(n);",
+        ),
+        (
+            "export class Top { static p: number | undefined = 1; }",
+            "static p: number = 2;",
+            "const n: number = C.p; console.log(n);",
+        ),
+        (
+            "export class Top { static readonly p: string | number = 1; }",
+            "static readonly p: string = \"h\";",
+            "console.log(C.p.length);",
+        ),
+        (
+            "export class Top { static p(x: number): number { return x; } }",
+            "static p(x: number, y: number = 2): number { return x + y; }",
+            "console.log(C.p(1, 2));",
+        ),
+    ] {
+        assert_eq!(
+            messages(top, hidden, body),
+            Vec::<String>::new(),
+            "{top} {hidden} {body}"
+        );
+    }
+}
+
+#[test]
+fn a_write_through_super_past_a_hidden_class_runs_its_setter_or_is_refused() {
+    // `Hidden`, which the package does not export, declares the checker's
+    // field again: a field of it is no property the declaration tells from
+    // an accessor whose setter reads `this`, so its write is refused, once,
+    // in each form (it published nothing: the class got an own property
+    // over an accessor it cannot call); an accessor's setter is called.
+    let messages = |field: &str, hidden: &str, write: &str| {
+        script_messages(
+            &[(
+                "lib",
+                &format!(
+                    "export class Top {{ {field} }}\nclass Hidden extends Top {{ {hidden} }}\nexport class A extends Hidden {{}}\n"
+                ),
+            )],
+            &format!(
+                "import {{ A }} from \"@acme/p\";\nclass M extends A {{\n  static n: number = 1;\n  {write}\n}}\nfunction main(): void {{\n  console.log(M.n);\n}}\n"
+            ),
+        )
+    };
+    let method = |write: &str| format!("static w(): void {{ {write} }}");
+    for (field, hidden) in [
+        (
+            "protected static p: number = 1;",
+            "protected static p: number = 2;",
+        ),
+        (
+            "static p: number | undefined = 1;",
+            "static p: number | undefined = 2;",
+        ),
+    ] {
+        for write in [
+            method("super.p = 8;"),
+            method("super[\"p\"] = 8;"),
+            method("const q = (super.p = 8); console.log(q);"),
+            method("[super.p] = [8];"),
+            method("for (super.p of [8]) {}"),
+            method("const f = () => { super.p = 8; }; f();"),
+            "static { super.p = 8; }".to_string(),
+        ] {
+            assert_eq!(
+                messages(field, hidden, &write),
+                [not_lowered(
+                    "the static `A.p` of a package's class, run on `M`"
+                )],
+                "{field} {write}"
+            );
+        }
+    }
+    let accessor = "private static h: number = 2; static get p(): number { return Hidden.h; } static set p(v: number) { Hidden.h = v; }";
+    for write in ["super.p = 8;", "super.p += 8;", "[super.p] = [8];"] {
+        assert_eq!(
+            messages("static p: number = 1;", accessor, &method(write)),
+            Vec::<String>::new(),
+            "{write}"
+        );
+    }
+}
+
+#[test]
+fn another_packages_private_static_by_a_key_of_several_names_is_refused() {
+    // I-660: `Box[k]` of a key one of whose names is a `private` static's
+    // (TypeScript accepts it), which no package exports (CD-045, rejected):
+    // through the class, a package's subclass or the script's, read,
+    // written and called; not a key of public names, nor a class of the
+    // script's own. A key of a type parameter is the pin's TS2536.
+    let package = [(
+        "lib",
+        "export class Box {\n  private static pm: number = 1;\n  static pub: number = 2;\n  static other: number = 3;\n  private static pf(): number { return Box.pm; }\n  static pg(): number { return Box.pf(); }\n}\nexport class Sub extends Box {}\n",
+    )];
+    let messages = |body: &str| {
+        script_messages(
+            &package,
+            &format!(
+                "import {{ Box, Sub }} from \"@acme/p\";\nclass Mine extends Box {{}}\nclass Own {{\n  private static pm: number = 1;\n  static pub: number = 2;\n}}\nfunction f<K extends \"pm\" | \"pub\">(k: \"pm\" | \"pub\", p: \"pub\" | \"other\", c: \"pf\" | \"pg\", g: K): void {{\n  {body}\n}}\nfunction main(): void {{\n  f(\"pub\", \"other\", \"pg\", \"pub\");\n}}\n"
+            ),
+        )
+    };
+    for access in ["Box[k]", "Sub[k]", "Mine[k]", "(Box)[(k)]"] {
+        assert_eq!(
+            messages(&format!("console.log({access});")),
+            [not_lowered(&format!(
+                "the private static `{access}` of another package's class"
+            ))],
+            "{access}"
+        );
+    }
+    assert_eq!(
+        messages("console.log(Box[g]);"),
+        ["Type 'K' cannot be used to index type 'typeof Box'."]
+    );
+    let refused = not_lowered("the private static `Box[k]` of another package's class");
+    assert_eq!(messages("Box[k] = 3;"), std::slice::from_ref(&refused));
+    assert_eq!(messages("Box[k] += 3;"), [refused]);
+    assert_eq!(
+        messages("Box[c]();"),
+        [not_lowered(
+            "the private static `Box[c]` of another package's class"
+        )]
+    );
+    assert_eq!(
+        messages("console.log(Box[p] + Sub[p] + Mine[p] + Own[k]);"),
+        Vec::<String>::new()
     );
 }
 
@@ -4096,11 +4868,15 @@ fn an_inherited_static_name_or_length_is_not_listed() {
             "`${Sub.length()}`",
             "the static `Base.length` through `Sub`, a package's class that inherits it",
         ),
+        (
+            "`${Mine.length()}`",
+            "the static `Base.length` through `Sub`, a package's class that inherits it",
+        ),
     ] {
         let helps = script_helps(
             &package,
             &format!(
-                "import {{ Sub }} from \"@acme/p\";\nfunction main(): string {{\n  return {read};\n}}\n"
+                "import {{ Sub }} from \"@acme/p\";\nclass Mine extends Sub {{}}\nfunction main(): string {{\n  return {read};\n}}\n"
             ),
         );
         assert!(

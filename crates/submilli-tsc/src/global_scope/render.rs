@@ -765,6 +765,45 @@ impl<'d> Renderer<'d> {
         }
     }
 
+    /// The names of the statics that the class `symbol` lists as inherited
+    /// (`inherited_from`, CD-046) and that a class up its chain declares:
+    /// one the scope holds, with a static of the name that is its own. (A
+    /// declaration whose mark is wrong, whose chain is a circle or whose
+    /// parent no package declares keeps its static in the class.)
+    fn statics_above<'t>(&self, symbol: &'t TypeSymbol) -> BTreeSet<&'t str> {
+        let mut found = BTreeSet::new();
+        let mut pending = static_names(symbol, true);
+        if pending.is_empty() {
+            return found;
+        }
+        let mut seen = BTreeSet::from([symbol.mangled_name.as_str()]);
+        let mut class: &TypeSymbol = symbol;
+        // (To the end of the chain, which may be a circle past the last.)
+        while let TypeKind::Class {
+            extends: Some(extends),
+            ..
+        } = &class.kind
+            && let Some(place) = self
+                .places
+                .get(extends.parent.as_str())
+                .and_then(Places::shared)
+        {
+            class = place.target;
+            if !seen.insert(class.mangled_name.as_str()) {
+                return BTreeSet::new();
+            }
+            if pending.is_empty() {
+                continue;
+            }
+            for name in static_names(class, false) {
+                if let Some(name) = pending.take(name) {
+                    found.insert(name);
+                }
+            }
+        }
+        found
+    }
+
     /// Whether the class `symbol` inherits an abstract member (a field, a
     /// method, an accessor) that neither it nor a class between declares
     /// concretely ([`Self::find_unimplemented_abstract`], which every
@@ -1836,10 +1875,12 @@ impl<'d> Renderer<'d> {
                 // own type of such a name is written otherwise.
                 self.leave_generics(depth);
                 self.shadow_on(generics);
+                let above = self.statics_above(symbol);
                 let rendered = self.statics(
                     out,
                     (static_fields, statics, static_visibility),
                     static_accessors,
+                    &above,
                     ctx,
                 );
                 self.shadow_off(generics);
@@ -1852,7 +1893,11 @@ impl<'d> Renderer<'d> {
 
     /// A class's static fields and methods, then its static accessors'
     /// halves (`static get x(): T;`, `static set x(v: T);`, CD-038), each
-    /// with its visibility.
+    /// with its visibility. One the class lists though it inherits it
+    /// (`inherited_from`, CD-046) is left to the class that declares it, up
+    /// the `extends` chain, where one there declares it (`above`,
+    /// [`Self::statics_above`]): the checker finds it there, with that
+    /// class's visibility and optional property.
     fn statics(
         &mut self,
         out: &mut String,
@@ -1862,10 +1907,14 @@ impl<'d> Renderer<'d> {
             &BTreeMap<String, Visibility>,
         ),
         static_accessors: &[StaticAccessorSig],
+        above: &BTreeSet<&str>,
         ctx: &Context,
     ) -> Result<(), CompilerFailure> {
+        let is_left_out = |name: &str, inherited_from: &Option<MangledName>| {
+            inherited_from.is_some() && above.contains(name)
+        };
         for (field, sig) in static_fields {
-            if sig.private_name {
+            if sig.private_name || is_left_out(field, &sig.inherited_from) {
                 continue;
             }
             visibility(out, sig.visibility);
@@ -1876,7 +1925,7 @@ impl<'d> Renderer<'d> {
         // Each signature of an overloaded static method is `static` (and
         // carries its visibility).
         for (method, sig) in statics {
-            if sig.private_name {
+            if sig.private_name || is_left_out(method, &sig.inherited_from) {
                 continue;
             }
             let mut written = String::new();
@@ -1886,7 +1935,9 @@ impl<'d> Renderer<'d> {
             self.member(out, &written, sig, ctx)?;
         }
         for half in static_accessors {
-            if half.accessor.private_name() {
+            if half.accessor.private_name()
+                || is_left_out(half.accessor.name(), &half.inherited_from)
+            {
                 continue;
             }
             visibility(out, half.visibility);
@@ -4509,6 +4560,34 @@ pub(super) fn deeper(depth: usize) -> Result<usize, CompilerFailure> {
             help: vec!["flatten the declaration's types".to_string()],
         }),
     }
+}
+
+/// The names of the statics of the class `symbol` that TypeScript sees:
+/// those it lists as inherited (`inherited_from`) where `inherited` says,
+/// else its own.
+fn static_names(symbol: &TypeSymbol, inherited: bool) -> BTreeSet<&str> {
+    let TypeKind::Class {
+        statics,
+        static_fields,
+        static_accessors,
+        ..
+    } = &symbol.kind
+    else {
+        return BTreeSet::new();
+    };
+    let methods = statics
+        .iter()
+        .filter(|(_, sig)| !sig.private_name && sig.inherited_from.is_some() == inherited)
+        .map(|(name, _)| name.as_str());
+    let fields = static_fields
+        .iter()
+        .filter(|(_, sig)| !sig.private_name && sig.inherited_from.is_some() == inherited)
+        .map(|(name, _)| name.as_str());
+    let accessors = static_accessors
+        .iter()
+        .filter(|half| !half.accessor.private_name() && half.inherited_from.is_some() == inherited)
+        .map(|half| half.accessor.name());
+    methods.chain(fields).chain(accessors).collect()
 }
 
 /// Whether the class `kind` has a member of a private name its source

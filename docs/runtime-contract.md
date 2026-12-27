@@ -4004,11 +4004,13 @@ written before it reads as before.
   SUB-2683): the class is declared `abstract`, whatever its members. Codegen
   reads neither. This compiler writes `false` until INT-139.
 - `inherited_from` on `MethodSig`, `FieldSig` and `StaticAccessorSig` (CD-046,
-  SUB-2684): the class that declares a static its subclass lists. `None` until
-  INT-138.
+  SUB-2684): the class that declares a static its subclass lists. Written since
+  INT-138 where a consumer finds the static up the class's chain (D-1078); the
+  renderer then leaves the static to that class.
 - `reads_this` on `MethodSig` and `StaticAccessorSig` (CD-042, SUB-2682): the
-  static reads `this`. `false` until INT-138, which also reads it: an absent
-  field says nothing of a declaration made before it.
+  static reads `this` (or `super`). Written and read since INT-138 (D-1077).
+  An absent field reads as `false`, which holds of a package that upstream's
+  front end compiled (it rejects `this` in a static member).
 - `TypedExprKind::PrivateStaticDefined { mangled }` (SUB-2659, #547): whether a
   private static field's initializer has run. A brand check of one is `o === C
   && d`; this compiler writes it so, and the check of a known class as `d`

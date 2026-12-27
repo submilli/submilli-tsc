@@ -28,7 +28,7 @@ use submilli_front_end::{ExprId, Ident, Span, StmtId, Type};
 use super::classes::ClassMember;
 use super::dispatch::{KEY_TEMPORARY, MEMBER_TEMPORARY, Temporary};
 use super::script::{Lowerer, Step};
-use crate::prelude::{Node, SymbolId, TypeData, TypeFlags};
+use crate::prelude::{Node, SymbolId, TypeData, TypeFlags, TypeId};
 
 /// A member a name of a key of several names names.
 struct KeyMember<'l> {
@@ -68,46 +68,9 @@ impl<'l> Lowerer<'l, '_> {
         ) else {
             return Ok(None);
         };
-        // A key of a type parameter of the class itself (`C[k]`, `k: K`,
-        // `K extends "x" | "y"`): its statics are globals, read by the
-        // names of the key's bound, each value of the key one of them
-        // (an instance's is read by the key's name, `generic_classes`).
-        // (A bound of one name too: the member route reads no key of a
-        // type parameter.)
-        let generic_static =
-            self.checker.is_generic_index_type(key_ty) && self.is_class_constructor(left);
-        let key_ty = if generic_static {
-            self.checker.get_base_constraint_of_type(key_ty)
-        } else {
-            key_ty
-        };
-        // A circular bound (`K extends K`, the pin's TS2313) has no base
-        // constraint: no names.
-        if key_ty.is_nil() {
+        let Some(names) = self.names_of_key(left, key_ty) else {
             return Ok(None);
-        }
-        // Each a string's or a number's literal, named as the checker
-        // names a property by it (`getPropertyNameFromType`: a number by
-        // its canonical text, which JavaScript's ToPropertyKey gives).
-        let parts = match &self.checker.ty(key_ty).data {
-            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
-            _ if generic_static => vec![key_ty],
-            _ => return Ok(None),
         };
-        let mut names = Vec::with_capacity(parts.len());
-        for part in parts {
-            let literal = self
-                .checker
-                .ty(part)
-                .flags
-                .intersects(TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL);
-            if !literal {
-                return Ok(None);
-            }
-            names.push(crate::sources::literal_text(
-                &self.checker.get_property_name_from_type_exported(part),
-            ));
-        }
         let apparent = self.checker.get_apparent_type_exported(receiver_ty);
         let key_span = self.span(key)?;
         let mut members = Vec::with_capacity(names.len());
@@ -144,6 +107,86 @@ impl<'l> Lowerer<'l, '_> {
             members,
             of_class: of_class.unwrap_or(false),
         }))
+    }
+
+    /// The names a key of the type `key_ty` of an element of `left` holds,
+    /// where that is a union of string and number literals (or, of a class
+    /// `left` names, a type parameter bounded by literals); `None` for any
+    /// other key.
+    fn names_of_key(&mut self, left: Node, key_ty: TypeId) -> Option<Vec<String>> {
+        // A key of a type parameter of the class itself (`C[k]`, `k: K`,
+        // `K extends "x" | "y"`): its statics are globals, read by the
+        // names of the key's bound, each value of the key one of them
+        // (an instance's is read by the key's name, `generic_classes`).
+        // (A bound of one name too: the member route reads no key of a
+        // type parameter.)
+        let generic_static =
+            self.checker.is_generic_index_type(key_ty) && self.is_class_constructor(left);
+        let key_ty = if generic_static {
+            self.checker.get_base_constraint_of_type(key_ty)
+        } else {
+            key_ty
+        };
+        // A circular bound (`K extends K`, the pin's TS2313) has no base
+        // constraint: no names.
+        if key_ty.is_nil() {
+            return None;
+        }
+        // Each a string's or a number's literal, named as the checker
+        // names a property by it (`getPropertyNameFromType`: a number by
+        // its canonical text, which JavaScript's ToPropertyKey gives).
+        let parts = match &self.checker.ty(key_ty).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ if generic_static => vec![key_ty],
+            _ => return None,
+        };
+        let mut names = Vec::with_capacity(parts.len());
+        for part in parts {
+            let literal = self
+                .checker
+                .ty(part)
+                .flags
+                .intersects(TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL);
+            if !literal {
+                return None;
+            }
+            names.push(crate::sources::literal_text(
+                &self.checker.get_property_name_from_type_exported(part),
+            ));
+        }
+        Some(names)
+    }
+
+    /// The checker's properties of the class that the element access `node`
+    /// names (`C[k]`) that a key of several names names; none of any other
+    /// element, nor by a key of a type parameter (one whose bound names a
+    /// `private` static is the pin's TS2536).
+    pub(super) fn static_key_properties(&mut self, node: Node) -> Vec<SymbolId> {
+        let ast = self.ast;
+        let left = super::expressions::skip_parentheses(ast, node.expression(ast));
+        let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
+        if !self.is_class_constructor(left) {
+            return Vec::new();
+        }
+        let (Some(receiver_ty), Some(key_ty)) = (
+            self.expression_facts(left).map(|facts| facts.ty),
+            self.expression_facts(key).map(|facts| facts.ty),
+        ) else {
+            return Vec::new();
+        };
+        if self.checker.is_generic_index_type(key_ty) {
+            return Vec::new();
+        }
+        let names = self.names_of_key(left, key_ty).unwrap_or_default();
+        let apparent = self.checker.get_apparent_type_exported(receiver_ty);
+        names
+            .iter()
+            .map(|name| {
+                self.checker
+                    .get_property_of_type_exported(apparent, &crate::sources::port_text(name))
+            })
+            .filter(|property| property.is_some())
+            .collect()
     }
 
     /// The read `node` of an element by the key of several names `names`,

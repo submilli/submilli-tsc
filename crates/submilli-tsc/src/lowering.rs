@@ -114,6 +114,7 @@ mod covering;
 mod declarations;
 mod declared;
 mod deletes;
+mod dependency_statics;
 mod dispatch;
 mod docs;
 mod elements;

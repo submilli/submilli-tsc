@@ -1,0 +1,8 @@
+# Statics of one package's class through another package's subclasses and a
+# script's class below them: each class's own property over the field it
+# inherits, listed on it (D-756, CD-046) and read up the chain, a method
+# that reads no `this` and a `readonly` field at the class that declares
+# them.
+@test/base   base   -
+@test/mid    mid    @test/base
+main         app    @test/base,@test/mid   root

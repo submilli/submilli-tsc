@@ -198,6 +198,8 @@ pub(super) struct Lowerer<'l, 'a> {
     /// Of a package, the statics each class lists as its own for a
     /// consumer (`inherited_statics`), noted before the exports.
     pub(super) inherited_statics: super::inherited_statics::Listings,
+    /// Those statics as decided before any static is lowered.
+    pub(super) listing_plan: super::inherited_statics::ListingPlan<'l>,
     /// The places of the uses of a value that no build links
     /// (`hidden_uses`), and their refusals.
     pub(super) hidden_uses: Vec<Span>,
@@ -1121,6 +1123,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             surfaces: Vec::new(),
             surface_interfaces: FxHashSet::default(),
             inherited_statics: super::inherited_statics::Listings::default(),
+            listing_plan: super::inherited_statics::ListingPlan::default(),
             hidden_uses: Vec::new(),
             hidden_refusals: Vec::new(),
             refusals: Vec::new(),

@@ -1938,18 +1938,45 @@ pub(crate) fn reads_this_of_its_own(
     ast: &Ast,
     declaration: Node,
 ) -> Option<ThisRead> {
+    let mut reads = None;
+    let reads_this = any_own_this(ast, declaration, |node| {
+        if node.kind(ast) == SyntaxKind::ThisKeyword {
+            return true;
+        }
+        if passes_this_through_super(checker, ast, node) {
+            reads = Some(ThisRead::Super);
+        }
+        false
+    });
+    if reads_this {
+        Some(ThisRead::This)
+    } else {
+        reads
+    }
+}
+
+/// Whether the function-like `declaration` uses a `this` or a `super` of
+/// its own (see [`reads_this_of_its_own`], which leaves out a field read
+/// through `super`): what a package's declaration says of a static method
+/// or a static accessor's half (`reads_this`, CD-042).
+pub(crate) fn uses_own_this(ast: &Ast, declaration: Node) -> bool {
+    any_own_this(ast, declaration, |_| true)
+}
+
+/// Whether `found` holds of a `this` or a `super` (each a keyword's node)
+/// of the function-like `declaration`'s own (see
+/// [`reads_this_of_its_own`]): called on each until it does.
+fn any_own_this(ast: &Ast, declaration: Node, mut found: impl FnMut(Node) -> bool) -> bool {
     let mut pending = Vec::new();
     declaration.for_each_child(ast, |child| {
         pending.push(child);
         false
     });
-    let mut reads = None;
     while let Some(node) = pending.pop() {
         match node.kind(ast) {
-            SyntaxKind::ThisKeyword => return Some(ThisRead::This),
-            SyntaxKind::SuperKeyword => {
-                if passes_this_through_super(checker, ast, node) {
-                    reads = Some(ThisRead::Super);
+            SyntaxKind::ThisKeyword | SyntaxKind::SuperKeyword => {
+                if found(node) {
+                    return true;
                 }
                 continue;
             }
@@ -1976,7 +2003,7 @@ pub(crate) fn reads_this_of_its_own(
             false
         });
     }
-    reads
+    false
 }
 
 /// Whether the `super` `node` of a static method passes the method's

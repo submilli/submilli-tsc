@@ -1,0 +1,6 @@
+# A package exports its base class as a type alone, so none of the base's
+# functions: a dependent package and script name what the subclass lists,
+# through `super`, `this` and its name.
+@test/base   lib    -
+@test/next   next   @test/base
+main         app    @test/base,@test/next   root

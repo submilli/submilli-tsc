@@ -104,7 +104,8 @@ failures were not classed again, and PRF-010 restates them.
   since reject them (`field_redeclared_narrowing_write_throws`,
   `object_spread_integration`, `in_accessors`), and
   `static_mutable_cross_package` runs a package's static on a script's
-  subclass, a planned refusal (INT-138). The classes `js-*` are empty.
+  subclass, a planned refusal then, which passes since INT-138. The classes
+  `js-*` are empty.
 - `workspace`: 6,797 passed, 179 failed. Upstream's fixtures: 1,940 of
   3,153 pass, 1,213 fail.
 

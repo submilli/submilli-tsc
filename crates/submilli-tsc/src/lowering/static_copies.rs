@@ -320,7 +320,8 @@ impl<'l> Lowerer<'l, '_> {
     /// is its class or extends it: the static of its name of the nearest
     /// class from `named` up to the member's (not included) that has one
     /// (an own property over a static field, `static_shadows`; a static
-    /// it declares), or `member` itself; reached through `named`
+    /// it declares; one a dependency's class lists though it inherits it,
+    /// `dependency_statics`), or `member` itself; reached through `named`
     /// (`ClassMember::runs_on`). A static named through its class or a
     /// subclass by name is the nearest the checker resolved, past which
     /// only an own property can be; one named through `this` of a copy
@@ -339,8 +340,15 @@ impl<'l> Lowerer<'l, '_> {
                 break;
             }
             if let Some(found) = self.own_static(class, name) {
+                // (One a dependency's class lists though it inherits it is
+                // the static the checker resolved, of its type, unless a
+                // class between that its package does not export declares
+                // it again.)
+                let is_redeclared = !self.is_dependency_class(class)
+                    || self.is_declared_between(found, member.owner);
+                let declared = is_redeclared.then_some((member.owner, member.kind));
                 return ClassMember {
-                    declared: Some((member.owner, member.kind)),
+                    declared,
                     ..found.reached_through(named)
                 };
             }

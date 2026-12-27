@@ -426,27 +426,20 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
         }
-        // Of a package, each exported class's own property over every
-        // writable static field it inherits, which a consumer may write
-        // through it: the class lists the property as its own
-        // (`inherited_statics`, D-756). (A class no module exports is
-        // none a consumer names; its own code's writes are noted above.)
-        if self.modules.root_module().is_some() {
-            let exported = self.exported_symbols();
-            for script_type in script.classes() {
-                if !exported.contains(&script_type.symbol) {
-                    continue;
-                }
-                let Some(entry) = script_type.built() else {
-                    continue;
-                };
-                for (name, ty) in self.inherited_writable_fields(entry) {
-                    written
-                        .entry(entry.mangled_name.clone())
-                        .or_default()
-                        .entry(name)
-                        .or_insert((ty, Under::Field));
-                }
+        // Of a package, each class's own property over every writable
+        // static field it lists, which a consumer may write through it
+        // (`inherited_statics`, D-756).
+        self.plan_listings();
+        for script_type in script.classes() {
+            let Some(entry) = script_type.built() else {
+                continue;
+            };
+            for (name, ty) in self.listed_writable_fields(entry) {
+                written
+                    .entry(entry.mangled_name.clone())
+                    .or_default()
+                    .entry(name)
+                    .or_insert((ty, Under::Field));
             }
         }
         // The redeclared static fields its class's code may read before
@@ -475,12 +468,14 @@ impl<'l> Lowerer<'l, '_> {
         self.note_static_copies(&plan);
     }
 
-    /// The symbols the modules of the package export, each alias resolved:
-    /// the classes among them are those a consumer may name.
-    pub(super) fn exported_symbols(&mut self) -> rustc_hash::FxHashSet<SymbolId> {
-        let roots: Vec<Node> = self.modules.roots().collect();
+    /// The symbols the modules `roots` export, each alias resolved: the
+    /// classes among them are those code that imports the modules may name.
+    pub(super) fn symbols_exported_by(
+        &mut self,
+        roots: &[Node],
+    ) -> rustc_hash::FxHashSet<SymbolId> {
         let mut exported = rustc_hash::FxHashSet::default();
-        for root in roots {
+        for &root in roots {
             let module = self.checker.get_symbol_of_declaration(root);
             if module.is_nil() {
                 continue;
@@ -496,54 +491,33 @@ impl<'l> Lowerer<'l, '_> {
         exported
     }
 
-    /// The writable static fields the class `entry` inherits and does not
-    /// redeclare, each the nearest of its name up the chain, with its
-    /// type: of a class of the tree or of a dependency's, public, not
-    /// optional, not a `name` or a `length` and not of the runtime's
-    /// packages (those the class lists as its own, `inherited_statics`).
-    fn inherited_writable_fields(&mut self, entry: &'l TypeSymbol) -> Vec<(String, Type)> {
-        let Some(parent) = self.parent_class(entry) else {
+    /// The writable static fields that the class `entry` lists though it
+    /// inherits them (`plan_listings`), each with its type: of a class of
+    /// the tree or of a dependency's, one the dependency's class lists
+    /// itself too.
+    fn listed_writable_fields(&mut self, entry: &'l TypeSymbol) -> Vec<(String, Type)> {
+        let Some(planned) = self.listing_plan.get(&entry.mangled_name) else {
             return Vec::new();
         };
-        // One walk up the chain: each name decided at the nearest class
-        // that declares it (`declared_static_along`'s, for every name at
-        // once), kept where that is a writable field.
-        let mut decided: rustc_hash::FxHashSet<&'l str> = rustc_hash::FxHashSet::default();
-        let mut fields: BTreeMap<String, Type> = BTreeMap::new();
-        let mut next = Some(parent);
-        let mut seen = rustc_hash::FxHashSet::default();
-        while let Some(class) = next.take() {
-            if !seen.insert(&class.mangled_name) {
-                break;
-            }
-            for name in super::inherited_statics::declared_statics(class) {
-                if decided.contains(name) {
-                    continue;
+        let members: Vec<ClassMember<'l>> =
+            planned.values().map(|planned| planned.member).collect();
+        let mut fields = Vec::new();
+        for member in members {
+            let ty = match member.kind {
+                ClassMemberKind::StaticField(_, sig) if !sig.readonly => {
+                    submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone())
                 }
-                let Some(nearest) = self.own_static(class, name) else {
-                    continue;
-                };
-                decided.insert(name);
-                let ClassMemberKind::StaticField(_, sig) = nearest.kind else {
-                    continue;
-                };
-                // (One the class does not list, `protected` or optional,
-                // gets none: `inherited_statics`, D-761.)
-                if sig.readonly
-                    || sig.private_name
-                    || sig.optional
-                    || sig.visibility != submilli_front_end::Visibility::Public
-                    || submilli_front_end::mangle::is_builtin(&nearest.owner.mangled_name)
-                    || super::inherited_statics::is_own_of_every_class(name)
-                    || self.declares_own_static(entry, name)
-                {
-                    continue;
+                ClassMemberKind::StaticAccessor(_, accessor) if self.is_data_property(member) => {
+                    let Some(ty) = accessor.getter.clone() else {
+                        continue;
+                    };
+                    ty
                 }
-                fields.insert(name.to_string(), sig.ty.clone());
-            }
-            next = self.parent_class(class);
+                _ => continue,
+            };
+            fields.push((member.name().to_string(), ty));
         }
-        fields.into_iter().collect()
+        fields
     }
 
     /// The static fields the class `entry` declares, each with its type,
@@ -599,9 +573,12 @@ impl<'l> Lowerer<'l, '_> {
             ClassMemberKind::StaticAccessor(_, accessor) if accessor.getter.is_none() => {
                 return false;
             }
-            ClassMemberKind::StaticMethod(method, _) => {
+            ClassMemberKind::StaticMethod(method, sig) => {
                 let symbol = self.static_symbol(inherited.owner, method);
-                if symbol.is_some_and(|symbol| self.static_method_reads_this(symbol).is_some()) {
+                // (Of a dependency's class, as its declaration says.)
+                if sig.reads_this
+                    || symbol.is_some_and(|symbol| self.static_method_reads_this(symbol).is_some())
+                {
                     return false;
                 }
             }
@@ -696,7 +673,15 @@ impl<'l> Lowerer<'l, '_> {
                     if nearest.owner.mangled_name == class.mangled_name {
                         continue;
                     }
+                    let is_data = self.is_data_property(nearest);
                     match nearest.kind {
+                        // (One a dependency's class lists over a field,
+                        // `inherited_statics`.)
+                        ClassMemberKind::StaticAccessor(_, accessor) if is_data => {
+                            if let Some(ty) = accessor.getter.clone() {
+                                properties.push((class, ty, Under::Field));
+                            }
+                        }
                         ClassMemberKind::StaticField(_, sig) => {
                             let ty = submilli_front_end::ObjectField::widen_optional(
                                 sig.optional,
@@ -707,7 +692,14 @@ impl<'l> Lowerer<'l, '_> {
                         // (Over an accessor of no getter, whose read before
                         // the write JavaScript gives `undefined`, none:
                         // the write is refused, row `setter-only-read`.)
-                        ClassMemberKind::StaticAccessor(_, accessor) if through_super => {
+                        // (Nor over an accessor a dependency's class lists,
+                        // which lies below the checker's field where the
+                        // dependency does not export the class that declares
+                        // it: the write runs its setter, or is refused,
+                        // `dependency_statics`.)
+                        ClassMemberKind::StaticAccessor(_, accessor)
+                            if through_super && !self.is_dependency_class(nearest.owner) =>
+                        {
                             if let Some(ty) = accessor.getter.clone() {
                                 let owner = nearest.owner.mangled_name.clone();
                                 properties.push((class, ty, Under::Accessor(owner)));
@@ -1376,10 +1368,12 @@ impl<'l> Lowerer<'l, '_> {
                         "an own static field is over an accessor of no getter",
                     )));
                 };
-                let mangled = self.called_static_function(
-                    inherited.reached_through(entry),
-                    super::static_copies::Half::Getter,
-                );
+                let half = super::static_copies::Half::Getter;
+                let inherited = inherited.reached_through(entry);
+                if let Some(stop) = self.refuse_dependency_half(at, half, inherited, entry) {
+                    return Err(stop);
+                }
+                let mangled = self.called_static_function(inherited, half);
                 self.push_expr(
                     TypedExprKind::Call {
                         mangled,
@@ -1583,7 +1577,14 @@ impl<'l> Lowerer<'l, '_> {
             )?);
         }
         if inherited.setter.is_some() {
-            let mangled = self.called_static_function(accessor, super::static_copies::Half::Setter);
+            let half = super::static_copies::Half::Setter;
+            if let Some(runs_on) = accessor.runs_on
+                && let Some(stop) =
+                    self.refuse_dependency_half(statement.name(ast), half, accessor, runs_on)
+            {
+                return Err(stop);
+            }
+            let mangled = self.called_static_function(accessor, half);
             let value = self.push_expr(
                 TypedExprKind::LocalRef {
                     ident: param.clone(),
@@ -1640,8 +1641,10 @@ impl<'l> Lowerer<'l, '_> {
                 };
             }
             if let Some(own) = self.own_static(class, name) {
-                return matches!(own.kind, ClassMemberKind::StaticAccessor(..))
-                    .then(|| class.mangled_name.clone());
+                // (Not a dependency's class's own property over a field.)
+                let is_accessor = matches!(own.kind, ClassMemberKind::StaticAccessor(..))
+                    && !self.is_data_property(own);
+                return is_accessor.then(|| class.mangled_name.clone());
             }
             next = self.parent_class(class);
         }
@@ -1682,13 +1685,17 @@ impl<'l> Lowerer<'l, '_> {
                 .script()
                 .and_then(|script| script.of_entry(class));
             if mangled == *owner {
-                // (A class of the script's: the global scope's classes
-                // declare no static accessor, `PackageDeclaration`.)
-                let accessor = script_type.and_then(|script_type| {
-                    script_type.static_accessor(name).map(|(name, accessor)| {
-                        ClassMember::new(class, ClassMemberKind::StaticAccessor(name, accessor))
-                    })
-                });
+                // (Its declared accessor, past an own property over it.)
+                let accessor = match script_type {
+                    Some(script_type) => {
+                        script_type.static_accessor(name).map(|(name, accessor)| {
+                            ClassMember::new(class, ClassMemberKind::StaticAccessor(name, accessor))
+                        })
+                    }
+                    None => self
+                        .own_static(class, name)
+                        .filter(|own| matches!(own.kind, ClassMemberKind::StaticAccessor(..))),
+                };
                 let Some(accessor) = accessor else {
                     return Err(Stop::Failed(internal(
                         "a static shadow's accessor is no static accessor",
@@ -1789,6 +1796,21 @@ impl<'l> Lowerer<'l, '_> {
                     type_predicate: None,
                 });
             }
+            // One a dependency's class lists over the field.
+            if self.is_dependency_class(class)
+                && let Some(own) = self.own_static(class, name)
+                && matches!(own.kind, ClassMemberKind::StaticAccessor(..))
+            {
+                let mangled = self.called_static_function(
+                    own.reached_through(entry),
+                    super::static_copies::Half::Getter,
+                );
+                return Ok(TypedExprKind::Call {
+                    mangled,
+                    args: Vec::new(),
+                    type_predicate: None,
+                });
+            }
             let TypeKind::Class {
                 static_fields,
                 extends,
@@ -1879,6 +1901,8 @@ fn shadows_of(
                     setter: Some(ty),
                     functions,
                     private_name: static_fields.get(&name).is_some_and(|sig| sig.private_name),
+                    reads_this: [false; 2],
+                    inherited_from: None,
                 },
                 value,
                 present,

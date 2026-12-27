@@ -460,7 +460,7 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The base's entry of the class whose member's body the walk is in.
-    fn current_base(&mut self) -> Option<&'l TypeSymbol> {
+    pub(super) fn current_base(&mut self) -> Option<&'l TypeSymbol> {
         let context = self.class_context.as_ref()?;
         let entry = self
             .library
@@ -663,6 +663,18 @@ impl<'l> Lowerer<'l, '_> {
             // copy of the base's method where it has one
             // (`static_copies`).
             Some((_, ClassMemberKind::StaticMethod(_, sig))) if in_class => {
+                // (Of a dependency's class, the entry its subclass below
+                // lists, `dependency_statics`.)
+                let call = super::static_copies::StaticUse::Call;
+                let member = match member {
+                    Some(member) => Some(self.super_static(callee, member, call)?),
+                    None => None,
+                };
+                let sig = match member.map(|member| member.kind) {
+                    Some(ClassMemberKind::StaticMethod(_, found)) => found,
+                    _ => sig,
+                };
+                let below = member.is_some_and(|member| member.declared.is_some());
                 let member = match (member, self.running_class()) {
                     (Some(member), Some(running)) => member.reached_through(running),
                     // A defence: a static's `super` is in a static member,
@@ -671,7 +683,7 @@ impl<'l> Lowerer<'l, '_> {
                     (None, _) => return Err(self.refuse_kind(node)),
                 };
                 if let Some(running) = member.runs_on
-                    && let Some(stop) = self.refuse_dependency_static_run(callee, member, running)
+                    && let Some(stop) = self.refuse_dependency_static(callee, member, running)
                 {
                     return Err(stop);
                 }
@@ -688,7 +700,7 @@ impl<'l> Lowerer<'l, '_> {
                 // binds it, by the class that declares the call, so the
                 // call takes that method's parameters: never a copy's
                 // redeclaration below the checker's, D-918.)
-                self.lower_static_call(node, (member.owner, mangled), sig, false)
+                self.lower_static_call(node, (member.owner, mangled), sig, below)
             }
             // A static method a write names, held in a static field (or a
             // static field of a function's type): the call of the value
@@ -926,16 +938,20 @@ impl<'l> Lowerer<'l, '_> {
         else {
             return Ok(None);
         };
-        // Of a dependency's class through a dependency's subclass below it
-        // (`super.s` in a static of `Mine extends Sub`, `Sub extends Base`
-        // of another package's `Base`): the subclass's package does not
-        // list it (D-756), nor whether it reads `this` (CD-042, INT-138).
-        // (A `readonly` field read is the declaring class's global, D-760.)
+        // A dependency's subclass of the class that declares it lists it
+        // as its own (`super.s` in a static of `Mine extends Sub`): its
+        // entry, or a refusal where the use has no lowering
+        // (`dependency_statics`).
+        let member = self.super_static(node, member, super::static_copies::StaticUse::Read)?;
         if let Some(running) = self.running_class()
-            && let Some(subclass) = self.package_class_between(running, member.owner)
-            && !self.is_readonly_static_read(node, member)
+            && let Some(stop) = self.refuse_dependency_half(
+                node,
+                super::static_copies::Half::Getter,
+                member,
+                running,
+            )
         {
-            return Err(self.refuse_through_package_subclass(node, member, subclass));
+            return Err(stop);
         }
         // A static accessor's property: its getter's call, run on the
         // class the static member runs on (`this`), that class's copy of
@@ -958,12 +974,6 @@ impl<'l> Lowerer<'l, '_> {
                 return Ok(None);
             };
             let member = member.reached_through(running);
-            // A dependency's getter, run on a class of the tree: its body
-            // may read `this`, which the declaration does not say (CD-042,
-            // INT-138).
-            if let Some(stop) = self.refuse_dependency_static_run(node, member, running) {
-                return Err(stop);
-            }
             if self.is_copy(member, super::static_copies::Half::Getter)
                 && let Some(stop) = self.refuse_held_super(node)
             {
@@ -1177,7 +1187,7 @@ impl<'l> Lowerer<'l, '_> {
 /// its parentheses, the left operand of a compound or a logical
 /// assignment (`super.s += 1`, `super.s ??= 1`), or the operand of `++` or
 /// `--`.
-fn is_read_target(ast: &crate::ast::Ast, node: Node) -> bool {
+pub(super) fn is_read_target(ast: &crate::ast::Ast, node: Node) -> bool {
     let mut target = node;
     while target.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression {
         target = target.parent(ast);

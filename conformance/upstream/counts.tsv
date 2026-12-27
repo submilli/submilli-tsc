@@ -2,8 +2,8 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3158
-fixtures	pass	2597
-fixtures	refused	45
+fixtures	pass	2602
+fixtures	refused	40
 fixtures	rejected	205
 fixtures	accepted	124
 fixtures	differs	182
@@ -57,7 +57,6 @@ reason	owner INT-098	30
 reason	owner INT-101	1
 reason	owner INT-116	1
 reason	owner INT-127	2
-reason	owner INT-138	5
 reason	owner INT-143	2
 reason	owner PRF-009	5
 reason	proposed folded-literal-member	1

@@ -42,7 +42,7 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::{
     Dispatch, GenericParameters, Ident, IndexSignature, MangledName, MemberKey, MethodOverload,
-    MethodSig, Param, PropertySig, Span, Type, TypeKind, TypeSymbol, mangle,
+    MethodSig, Param, PropertySig, Span, StaticAccessorSig, Type, TypeKind, TypeSymbol, mangle,
 };
 
 use super::module_set::ModuleSet;
@@ -244,6 +244,13 @@ pub(super) struct StaticAccessor {
     /// Whether the property is a private name (`static get #g()`, `static
     /// accessor #a`).
     pub(super) private_name: bool,
+    /// Whether its getter and its setter read `this`, as the declaration of
+    /// a dependency's class says (`StaticAccessorSig::reads_this`,
+    /// `dependency_statics`); a class of the tree's reads its own bodies.
+    pub(super) reads_this: [bool; 2],
+    /// The class a dependency's class lists it as inherited from, where its
+    /// declaration says one (`StaticAccessorSig::inherited_from`).
+    pub(super) inherited_from: Option<submilli_front_end::MangledName>,
 }
 
 /// The static accessors of the classes `types` of the global scope, each
@@ -270,7 +277,7 @@ fn declared_static_accessors<'t>(
             continue;
         }
         let prefix = submilli_front_end::mangle::static_member(&symbol.mangled_name, "");
-        let mut halves: BTreeMap<&str, [Option<(&Type, &MangledName)>; 2]> = BTreeMap::new();
+        let mut halves: BTreeMap<&str, [Option<(&Type, &StaticAccessorSig)>; 2]> = BTreeMap::new();
         let mut malformed: BTreeSet<&str> = BTreeSet::new();
         for half in static_accessors {
             let name = half.accessor.name();
@@ -281,14 +288,13 @@ fn declared_static_accessors<'t>(
                 malformed.insert(name);
                 continue;
             }
-            let function = &half.function;
             let [getter, setter] = halves.entry(name).or_default();
             match &half.accessor {
                 submilli_front_end::AccessorSig::Getter { ret_ty, .. } => {
-                    *getter = Some((ret_ty, function));
+                    *getter = Some((ret_ty, half));
                 }
                 submilli_front_end::AccessorSig::Setter { param, .. } => {
-                    *setter = Some((&param.ty, function));
+                    *setter = Some((&param.ty, half));
                 }
             }
         }
@@ -296,16 +302,21 @@ fn declared_static_accessors<'t>(
             .into_iter()
             .filter(|(name, _)| !malformed.contains(name))
             .map(|(name, [getter, setter])| {
-                let function = |half: Option<(&Type, &MangledName)>, is_getter: bool| {
+                let function = |half: Option<(&Type, &StaticAccessorSig)>, is_getter: bool| {
                     half.map_or_else(
                         || {
                             let half = super::static_names::half(is_getter);
                             super::static_names::marked(&symbol.mangled_name, name, &[half])
                         },
-                        |(_, function)| function.clone(),
+                        |(_, sig)| sig.function.clone(),
                     )
                 };
                 let accessor = StaticAccessor {
+                    reads_this: [getter, setter]
+                        .map(|half| half.is_some_and(|(_, sig)| sig.reads_this)),
+                    inherited_from: getter
+                        .or(setter)
+                        .and_then(|(_, sig)| sig.inherited_from.clone()),
                     getter: getter.map(|(ty, _)| ty.clone()),
                     setter: setter.map(|(ty, _)| ty.clone()),
                     functions: [function(getter, true), function(setter, false)],
