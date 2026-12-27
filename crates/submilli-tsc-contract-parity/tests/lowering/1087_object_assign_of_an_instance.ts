@@ -2,7 +2,7 @@
 // `Object.assign` of a class's instance or an array, whose value is the
 // target with the source's own properties and no instance (INT-160, row
 // `object-assign-instance-source`): lowered where it is used at `unknown`,
-// `object` or a type of own fields, refused elsewhere (PRF-009).
+// `object` or a type of own fields, refused elsewhere (PRF-061).
 class P {
   x = 1;
   f = (): number => 3;

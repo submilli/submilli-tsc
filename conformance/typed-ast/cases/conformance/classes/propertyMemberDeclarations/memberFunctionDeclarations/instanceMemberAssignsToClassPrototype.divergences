@@ -1,0 +1,6 @@
+types: 4 of 37 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: the class `C` has no prototype object to read (tsc accepts)
+line 8: ours: the class `C` has no prototype object to read (tsc accepts)
+line 9: ours: the class `C` has no prototype object to read (tsc accepts)

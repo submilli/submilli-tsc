@@ -349,6 +349,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// What of each checked cast's target the back end cannot test
     /// (`casts`, INT-023), by the target.
     pub(super) untested_parts: std::collections::BTreeMap<Type, Option<super::casts::Untested>>,
+    /// Why each type asked of a model has no JSON Schema a request carries,
+    /// and what to write (`host_generics`, PRF-009), by the type.
+    pub(super) schema_problems: FxHashMap<TypeId, Option<(String, &'static str)>>,
     /// Of each class a cast's target names at type arguments, its type
     /// parameters and those the back end's test of an instance compares
     /// (`casts`' `fields_name_every_parameter`, INT-120), by the class.
@@ -1169,6 +1172,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             cast_calls: FxHashMap::default(),
             in_static_member: false,
             untested_parts: std::collections::BTreeMap::new(),
+            schema_problems: FxHashMap::default(),
             compared_parameters: std::collections::BTreeMap::new(),
             deferred_conversions: FxHashSet::default(),
             lowered_labels: FxHashMap::default(),
@@ -2114,7 +2118,12 @@ impl Lowerer<'_, '_> {
         let (ty, value) = match present(declaration.type_(ast)) {
             Some(annotation) => {
                 let ty = self.lower_annotated_type_at(declared, declaration, Some(annotation))?;
-                (ty, lower_value(self)?.0)
+                let value = if !rejected && self.checker.hook_json_slot(declaration) {
+                    self.lower_json_slot(declaration, declared, &ty)?.0
+                } else {
+                    lower_value(self)?.0
+                };
+                (ty, value)
             }
             None => {
                 let (value, value_ty) = lower_value(self)?;

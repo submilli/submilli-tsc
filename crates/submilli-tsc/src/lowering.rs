@@ -129,6 +129,7 @@ mod guarded;
 mod held_generics;
 mod hidden_uses;
 mod higher_order;
+mod host_generics;
 mod inheritance;
 mod inherited_statics;
 mod interfaces;

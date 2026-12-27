@@ -370,16 +370,9 @@ fn an_element_of_a_type_parameters_value_is_read_by_the_keys_name() {
 }
 
 #[test]
-fn an_object_literals_proto_is_refused_for_the_operators_row() {
-    // `__proto__: v` sets the prototype, which the operator's row
-    // `prototype-mutation` (O-85) rejects; PRF-009 builds its rule
-    // (I-149, D-262). A computed `["__proto__"]` is an own property.
-    assert_eq!(
-        messages(
-            "function main(): number { const p = { __proto__: { a: 1 }, b: 2 }; return p.b; }"
-        ),
-        [not_lowered("a `__proto__` property")]
-    );
+fn a_computed_proto_of_an_object_literal_is_an_own_property() {
+    // (`__proto__: v`, which sets the prototype, is row
+    // `prototype-mutation`'s error, `tests/prototype_rules.rs`.)
     assert_eq!(
         messages("function main(): number { const p = { [\"__proto__\"]: 1, b: 2 }; return p.b; }"),
         Vec::<String>::new()

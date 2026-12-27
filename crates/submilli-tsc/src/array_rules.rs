@@ -1,6 +1,7 @@
 //! The rules of arrays: the calls of the array methods whose types
 //! JavaScript does not keep (`methods`: `flat`, O-140, STC0089, and a
-//! tuple's length-changing methods, O-123, STC0092; PRF-007), and the
+//! tuple's length-changing methods, O-123, STC0092; PRF-007; `Array.from`
+//! of an array-like, O-124, STC0128; PRF-009), and the
 //! length form of the `Array` constructor (the operator's O-180,
 //! D-676; INT-122): a rule of the layer after the check (D-231), which
 //! only adds its errors (STC0040) in `submilli` mode, each with the
@@ -60,6 +61,7 @@
 )]
 
 mod flat;
+mod from;
 mod methods;
 mod tuple_mutators;
 
@@ -82,7 +84,7 @@ const MESSAGE: &str = "`new Array(n)` makes an array of `n` holes, which Submill
 const REPAIR: &str = "`Array.from({ length: n }, (_, i) => …)` builds it with a value at each index; for one element, write `[x]`";
 
 /// The errors of the array rules: the length form's (STC0040), then the
-/// calls' of the array methods (`methods`: STC0089, STC0092), each in the
+/// calls' of the array methods (`methods`: STC0089, STC0092, STC0128), each in the
 /// caller's order and by position in each source.
 ///
 /// # Errors

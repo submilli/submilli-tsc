@@ -3,7 +3,7 @@
 //! written onto it, which TypeScript types `T & U`. Where a part of that
 //! type is none the target is, a read, a test or a cast of the value by it
 //! would not mean what JavaScript does, so the call is a planned refusal
-//! (PRF-009) wherever its value goes somewhere:
+//! (PRF-061) wherever its value goes somewhere:
 //!
 //! - **a primitive's** (row `object-assign-primitive-source`): `T & U` of
 //!   `Object.assign({ a: 1 }, flag && { b: 2 })` holds a `{ a: number } &
@@ -85,14 +85,14 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_with_note(
                 node,
                 "the value of an `Object.assign` onto a value that may be a primitive",
-                "the value is an object that wraps the primitive, but TypeScript types it as the primitive (owner PRF-009): assign onto an object (`Object.assign({}, source)`), or use the primitive itself".to_string(),
+                "the value is an object that wraps the primitive, but TypeScript types it as the primitive (owner PRF-061): assign onto an object (`Object.assign({}, source)`), or use the primitive itself".to_string(),
             ));
         }
         if self.may_be_primitive(ty) {
             return Err(self.refuse_with_note(
                 node,
                 "the value of an `Object.assign` of a source that may be a primitive",
-                "the value is always the target object, but TypeScript types it as the primitive that a source may be (`false` of `flag && { b: 2 }`) too (owner PRF-009): spread the source (`{ ...target, ...(flag && { b: 2 }) }`), or pass an object in each case (`flag ? { b: 2 } : {}`)".to_string(),
+                "the value is always the target object, but TypeScript types it as the primitive that a source may be (`false` of `flag && { b: 2 }`) too (owner PRF-061): spread the source (`{ ...target, ...(flag && { b: 2 }) }`), or pass an object in each case (`flag ? { b: 2 } : {}`)".to_string(),
             ));
         }
         let sources = self.checker.get_parameter_count(signature);
@@ -107,7 +107,7 @@ impl<'l> Lowerer<'l, '_> {
                     return Err(self.refuse_with_note(
                         node,
                         "the value of an `Object.assign` of a source that is an instance, an array or a function",
-                        format!("the value is always the target object, which is no `{part}`, but TypeScript types it as the source's `{part}` too (owner PRF-009): {repair}, or assign onto a `{part}`"),
+                        format!("the value is always the target object, which is no `{part}`, but TypeScript types it as the source's `{part}` too (owner PRF-061): {repair}, or assign onto a `{part}`"),
                     ));
                 }
             }

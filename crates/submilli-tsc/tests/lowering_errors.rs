@@ -285,11 +285,6 @@ const CASES: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     (
-        "proto_searched",
-        "function main(): number {\n  const n: number = { __proto__: {}, b: nope };\n  return 0;\n}\n",
-        &["{ __proto__: {}, b: nope }"],
-    ),
-    (
         "inherited_member_write_rejected",
         "function main(): number {\n  const o = { a: 1 };\n  o.toString = 5;\n  return 0;\n}\n",
         &[],
@@ -1002,7 +997,6 @@ const BESIDE: &[(&str, &str)] = &[
     ("element_key_searched", "a `GetAccessor`"),
     ("computed_key_searched", "a `GetAccessor`"),
     ("array_spread_searched", "a `GetAccessor`"),
-    ("proto_searched", "a `__proto__` property"),
     // (A method read off a value whose value is more than tested has no
     // form yet, INT-054; INT-052.)
     (

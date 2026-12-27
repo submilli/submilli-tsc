@@ -5,9 +5,9 @@
 //! pin's whether it is on or off. The features whose forms the lowering
 //! lowers and upstream's back end runs are on by default
 //! (`tagged-templates`, `labels`, `generic-closures`, `intersections`,
-//! `record-keys`; the operator's D-862), the others off. The API
-//! stays upstream's (O-48): the product reads the features the crate was
-//! built with ([`Features::BUILT`]); only the tests check with another set
+//! `record-keys`, `intrinsic-values`; the operator's D-862), the others
+//! off. The API stays upstream's (O-48): the product reads the features the
+//! crate was built with ([`Features::BUILT`]); only the tests check with another set
 //! (`compile::FeaturedFrontEnd`, `test-support`, D-857).
 
 #![deny(
@@ -67,11 +67,16 @@ pub enum Feature {
     NestedClasses,
     /// Keys of a `Record` that rest on a type parameter.
     RecordKeys,
+    /// `JSON.parse`, `JSON.stringify`, `assert` and `BigInt.fromString`
+    /// read as values.
+    IntrinsicValues,
+    /// The regular-expression syntax the runtime's engine does not run.
+    RegexFeatures,
 }
 
 impl Feature {
     /// Every feature, in the order of `docs/divergences.md` §3.
-    pub const ALL: [Feature; 16] = [
+    pub const ALL: [Feature; 18] = [
         Feature::Async,
         Feature::Namespaces,
         Feature::Intersections,
@@ -88,6 +93,8 @@ impl Feature {
         Feature::EnumForms,
         Feature::NestedClasses,
         Feature::RecordKeys,
+        Feature::IntrinsicValues,
+        Feature::RegexFeatures,
     ];
 
     /// The feature's Cargo name (`tagged-templates`).
@@ -110,6 +117,8 @@ impl Feature {
             Feature::EnumForms => "enum-forms",
             Feature::NestedClasses => "nested-classes",
             Feature::RecordKeys => "record-keys",
+            Feature::IntrinsicValues => "intrinsic-values",
+            Feature::RegexFeatures => "regex-features",
         }
     }
 
@@ -134,11 +143,13 @@ impl Feature {
             Feature::EnumForms => "feature:enum-forms",
             Feature::NestedClasses => "feature:nested-classes",
             Feature::RecordKeys => "feature:record-keys",
+            Feature::IntrinsicValues => "feature:intrinsic-values",
+            Feature::RegexFeatures => "feature:regex-features",
         }
     }
 
     /// The feature's bit in a [`Features`] set.
-    const fn bit(self) -> u16 {
+    const fn bit(self) -> u32 {
         match self {
             Feature::Async => 1,
             Feature::Namespaces => 1 << 1,
@@ -156,6 +167,8 @@ impl Feature {
             Feature::Intersections => 1 << 13,
             Feature::EnumForms => 1 << 14,
             Feature::RecordKeys => 1 << 15,
+            Feature::IntrinsicValues => 1 << 16,
+            Feature::RegexFeatures => 1 << 17,
         }
     }
 
@@ -178,13 +191,15 @@ impl Feature {
             Feature::Intersections => cfg!(feature = "intersections"),
             Feature::EnumForms => cfg!(feature = "enum-forms"),
             Feature::RecordKeys => cfg!(feature = "record-keys"),
+            Feature::IntrinsicValues => cfg!(feature = "intrinsic-values"),
+            Feature::RegexFeatures => cfg!(feature = "regex-features"),
         }
     }
 }
 
 /// A set of [`Feature`]s: those on in a compile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Features(u16);
+pub struct Features(u32);
 
 impl Features {
     /// No feature: every form of §3 rejected.
@@ -267,6 +282,8 @@ mod tests {
                 Feature::Intersections => cfg!(feature = "intersections"),
                 Feature::EnumForms => cfg!(feature = "enum-forms"),
                 Feature::RecordKeys => cfg!(feature = "record-keys"),
+                Feature::IntrinsicValues => cfg!(feature = "intrinsic-values"),
+                Feature::RegexFeatures => cfg!(feature = "regex-features"),
             };
             assert_eq!(Features::BUILT.has(feature), built, "{}", feature.name());
         }
@@ -306,7 +323,7 @@ mod tests {
             );
         }
         // The bits are distinct.
-        let bits: std::collections::BTreeSet<u16> =
+        let bits: std::collections::BTreeSet<u32> =
             Feature::ALL.iter().map(|feature| feature.bit()).collect();
         assert_eq!(bits.len(), Feature::ALL.len());
     }

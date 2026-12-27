@@ -170,7 +170,7 @@ fn finding(ast: &Ast, patterns: &mut Patterns, node: Node) -> Option<(Node, Find
 /// Whether each object or array literal asked about is an assignment
 /// pattern, memoized along the chains of literals nested in one another.
 #[derive(Default)]
-struct Patterns {
+pub(crate) struct Patterns {
     known: FxHashMap<Node, bool>,
 }
 
@@ -180,7 +180,7 @@ impl Patterns {
     /// nested in one another (through the parents its walk climbs alike:
     /// parentheses, spreads, `!`, array literals and property values), so
     /// the rests of a deep pattern cost no climb each.
-    fn is_assignment_pattern(&mut self, ast: &Ast, literal: Node) -> bool {
+    pub(crate) fn is_assignment_pattern(&mut self, ast: &Ast, literal: Node) -> bool {
         let mut chain = Vec::new();
         let mut node = literal;
         let answer = loop {

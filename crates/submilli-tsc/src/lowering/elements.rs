@@ -1151,6 +1151,7 @@ impl<'l> Lowerer<'l, '_> {
     /// value whose bound reads no element by index, which `element_read`
     /// takes before, has no such key: its values read elements by name).
     pub(super) fn lower_written_member(&mut self, node: Node) -> Step<WriteRoute<'l>> {
+        self.stop_at_written_prototype(node)?;
         // A private name (`o.#x`), its declaring class's member
         // (`private_names`).
         if super::private_names::is_private_access(self.ast, node) {

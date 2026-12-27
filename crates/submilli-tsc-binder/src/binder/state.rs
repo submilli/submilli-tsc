@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 
+use crate::binder::flow_graph::TypeName;
 use crate::prelude::*;
 
 // Go: binder/binder.go:44 ExpandoAssignmentInfo
@@ -113,6 +114,10 @@ pub struct Binder<'a> {
     /// writes of its tests (`CaseWrites`); empty in `pin` mode; Go:
     /// binder/binder.go:Binder
     pub(crate) case_writes: CaseWrites,
+    /// SUBMILLI INTERVENTION (O-196): the names of types the file declares
+    /// (`declared_type_names`), once a catch clause's annotation asks; never
+    /// asked in `pin` mode; Go: binder/binder.go:Binder
+    pub(crate) catch_names: Option<FxHashMap<&'a str, TypeName>>,
 }
 
 /// SUBMILLI INTERVENTION (O-187): of the `switch` being bound, the holder
@@ -727,6 +732,9 @@ impl<'a> Binder<'a> {
             call_steps: FxHashMap::default(),
             label_bases: FxHashMap::default(),
             case_writes: CaseWrites::default(),
+            // SUBMILLI INTERVENTION (O-196): not asked yet; Go:
+            // binder/binder.go:Binder
+            catch_names: None,
         }
     }
     /// Go `symbol` field reads: `self.sym(s).flags`.

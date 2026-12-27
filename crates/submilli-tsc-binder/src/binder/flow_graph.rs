@@ -934,6 +934,83 @@ impl<'a> Binder<'a> {
         }
     }
 
+    // SUBMILLI INTERVENTION (O-196): whether an error may leave the `try`
+    // statement `node` past every catch clause, by the last clause's syntax
+    // (`submilli` mode's grammar takes several, and an annotation of an
+    // `Error` class, row `typed-multi-catch`; none in `pin` mode): a clause
+    // of no variable, of no annotation, or of one that names every error
+    // (`catches_every_error`) lets none out, and one of any other annotation
+    // may (the class it names is the checker's); Go:
+    // binder/binder.go:bindTryStatement
+    fn may_leave_uncaught(&mut self, node: Node) -> bool {
+        if !self.call_sites {
+            return false;
+        }
+        let ast = self.ast;
+        let last = node
+            .later_catch_clauses(ast)
+            .nodes(ast)
+            .last()
+            .unwrap_or_else(|| node.catch_clause(ast));
+        let variable = last.variable_declaration(ast);
+        if variable.is_nil() {
+            return false;
+        }
+        let annotation = variable.type_(ast);
+        if annotation.is_nil() {
+            return false;
+        }
+        !self.catches_every_error(annotation)
+    }
+
+    // SUBMILLI INTERVENTION (O-196): whether a clause of the annotation
+    // `annotation` catches every error, by the text of the file: through
+    // parentheses and the aliases the file declares, `unknown`, `any`, or
+    // `Error` where the file declares nothing else of that name. A name is
+    // read as every declaration of it in the file at once, wherever each is
+    // in scope; Go: binder/binder.go:bindTryStatement
+    fn catches_every_error(&mut self, annotation: Node) -> bool {
+        // More aliases than this in a chain are taken for a class.
+        const MAX_ALIASES: usize = 64;
+        let ast = self.ast;
+        let names = self
+            .catch_names
+            .get_or_insert_with(|| declared_type_names(ast, self.file));
+        let mut met: Vec<&str> = Vec::new();
+        let mut pending = vec![annotation];
+        while let Some(at) = pending.pop() {
+            match at.kind(ast) {
+                SyntaxKind::UnknownKeyword | SyntaxKind::AnyKeyword => {}
+                SyntaxKind::ParenthesizedType => pending.push(at.type_(ast)),
+                SyntaxKind::TypeReference => {
+                    let name = at.type_name(ast);
+                    if name.kind(ast) != SyntaxKind::Identifier {
+                        return false;
+                    }
+                    let name = name.text(ast);
+                    if met.contains(&name) {
+                        continue;
+                    }
+                    if met.len() == MAX_ALIASES {
+                        return false;
+                    }
+                    met.push(name);
+                    match names.get(name) {
+                        None if name == "Error" => {}
+                        Some(TypeName::Aliases(types))
+                            if types.len().saturating_add(met.len()) <= MAX_ALIASES =>
+                        {
+                            pending.extend(types);
+                        }
+                        _ => return false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
     // Go: binder/binder.go:2015 bindTryStatement
     pub fn bind_try_statement(&mut self, node: Node) {
         // We conservatively assume that *any* code in the try block can cause an exception, but we only need
@@ -1007,6 +1084,17 @@ impl<'a> Binder<'a> {
                     thrown.push(clause);
                 }
                 self.add_antecedent(normal_exit_label, self.current_flow);
+            }
+            // SUBMILLI INTERVENTION (O-196): with no `finally`, whose own
+            // way out passes the exceptions on, an error that no clause may
+            // catch (`may_leave_uncaught`, never in `pin` mode) reaches the
+            // outer exception target from where the clauses start; Go:
+            // binder/binder.go:bindTryStatement
+            if finally_block.is_nil()
+                && save_exception_target.is_some()
+                && self.may_leave_uncaught(node)
+            {
+                self.add_antecedent(save_exception_target, catch_start);
             }
         }
         self.current_return_target = save_return_target;
@@ -2811,4 +2899,56 @@ pub fn past_wrappers(ast: &Ast, target: Node) -> Node {
 enum CaseWritesReach {
     SoFar,
     Every,
+}
+
+// SUBMILLI INTERVENTION (O-196): what the file declares a type's name as, for
+// the annotation of a catch clause (`catches_every_error`); Go:
+// binder/binder.go:bindTryStatement
+pub(crate) enum TypeName {
+    /// Type aliases alone: the type each is of.
+    Aliases(Vec<Node>),
+    /// A declaration that is no alias, or an import.
+    Other,
+}
+
+// SUBMILLI INTERVENTION (O-196): the names of types the file declares
+// anywhere, or imports; read once per file, where a catch clause has an
+// annotation; Go: binder/binder.go:bindTryStatement
+fn declared_type_names(ast: &Ast, file: Node) -> FxHashMap<&str, TypeName> {
+    let mut names: FxHashMap<&str, TypeName> = FxHashMap::default();
+    // An explicit stack: a source nests as deep as the parser allows.
+    let mut stack = vec![file];
+    while let Some(node) = stack.pop() {
+        let kind = node.kind(ast);
+        let alias = kind == SyntaxKind::TypeAliasDeclaration;
+        if alias
+            || matches!(
+                kind,
+                SyntaxKind::ClassDeclaration
+                    | SyntaxKind::ClassExpression
+                    | SyntaxKind::InterfaceDeclaration
+                    | SyntaxKind::EnumDeclaration
+                    | SyntaxKind::TypeParameter
+                    | SyntaxKind::ImportClause
+                    | SyntaxKind::ImportSpecifier
+                    | SyntaxKind::ImportEqualsDeclaration
+            )
+        {
+            let name = node.name(ast);
+            if name.is_some() && name.kind(ast) == SyntaxKind::Identifier {
+                let known = names
+                    .entry(name.text(ast))
+                    .or_insert_with(|| TypeName::Aliases(Vec::new()));
+                match known {
+                    TypeName::Aliases(types) if alias => types.push(node.type_(ast)),
+                    _ => *known = TypeName::Other,
+                }
+            }
+        }
+        node.for_each_child(ast, |child| {
+            stack.push(child);
+            false
+        });
+    }
+    names
 }

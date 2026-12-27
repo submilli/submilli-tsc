@@ -220,10 +220,12 @@ impl Lowerer<'_, '_> {
             None => None,
         };
         let rejected = self.is_rejected_value(declaration, initializer)?;
-        let lowered = if rejected {
-            self.rejected_placeholder(initializer)
-        } else {
-            self.lower_expression(initializer)
+        let lowered = match &ty {
+            _ if rejected => self.rejected_placeholder(initializer),
+            Some(ty) if self.checker.hook_json_slot(declaration) => {
+                self.lower_json_slot(declaration, checked, ty)
+            }
+            _ => self.lower_expression(initializer),
         };
         // A refused initializer hides nothing the pattern refuses for its
         // syntax: the pattern is searched (its defaults too).

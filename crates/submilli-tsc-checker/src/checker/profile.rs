@@ -71,6 +71,12 @@
 //!   array literal's spread of a regex match gives the match's elements,
 //!   `string | undefined`, not the `string` of its index signature.
 //!
+//! The type row of PRF-009 (`json_slots`):
+//!
+//! - `hook_json_slot` (row `typed-json-slot`, O-114): an annotated `const`
+//!   or `let` that a direct `JSON.parse` call initializes takes the call's
+//!   `unknown`, which the lowering tests against the annotation.
+//!
 //! The type rows of PRF-027:
 //!
 //! - `hook_nan_literal` (row `nan-literal-truthiness`, O-191): a number
@@ -139,6 +145,7 @@ mod context_places;
 mod finished_loops;
 mod fresh_values;
 mod held_arrays;
+mod json_slots;
 mod left_out_calls;
 mod left_ways;
 mod match_arrays;

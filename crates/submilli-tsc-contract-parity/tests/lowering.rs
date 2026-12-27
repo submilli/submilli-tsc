@@ -143,7 +143,7 @@ fn our_typed_asts_compile_through_upstreams_back_end_and_run_as_they_state() {
 /// PRF-014): the feature, the form, a script of `tests/lowering` that
 /// holds it, and a text of the script within which the gate's error of the
 /// form starts while the feature is off (empty: anywhere in the script).
-const FORMS_ON_BY_DEFAULT: [(Feature, &str, &str, &str); 27] = [
+const FORMS_ON_BY_DEFAULT: [(Feature, &str, &str, &str); 32] = [
     (
         Feature::TaggedTemplates,
         "a tagged template of no substitution",
@@ -306,6 +306,36 @@ const FORMS_ON_BY_DEFAULT: [(Feature, &str, &str, &str); 27] = [
         "1121_records_keyed_by_type_parameters.ts",
         "readonly record: Record<K, number>",
     ),
+    (
+        Feature::IntrinsicValues,
+        "an intrinsic held",
+        "1148_intrinsics_as_values.ts",
+        "const parse = JSON.parse;",
+    ),
+    (
+        Feature::IntrinsicValues,
+        "an intrinsic read by a literal key",
+        "1148_intrinsics_as_values.ts",
+        "JSON[\"stringify\"];",
+    ),
+    (
+        Feature::IntrinsicValues,
+        "an intrinsic passed to a function",
+        "1148_intrinsics_as_values.ts",
+        "JSON.parse, text)",
+    ),
+    (
+        Feature::IntrinsicValues,
+        "an intrinsic in an object",
+        "1148_intrinsics_as_values.ts",
+        "assert };",
+    ),
+    (
+        Feature::IntrinsicValues,
+        "an intrinsic compared and tested by `typeof`",
+        "1148_intrinsics_as_values.ts",
+        "typeof JSON.parse",
+    ),
 ];
 
 /// The message of the gate's error of `feature` (PRF-001), for the
@@ -320,6 +350,9 @@ fn gate_message(feature: Feature) -> Option<&'static str> {
         Feature::RecordKeys => Some(
             "`Record` keys that rest on a type parameter are deferred in this language profile.",
         ),
+        Feature::IntrinsicValues => {
+            Some("Compiler intrinsics read as values are deferred in this language profile.")
+        }
         _ => None,
     }
 }

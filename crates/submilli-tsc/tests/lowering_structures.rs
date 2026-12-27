@@ -1001,21 +1001,26 @@ fn an_or_of_an_element_that_may_be_missing_keeps_its_right_operand() {
 }
 
 #[test]
-fn a_proto_property_is_refused_and_a_spread_of_a_union_in_a_computed_literal_lowers() {
-    // `__proto__: v` sets the prototype in JavaScript (I-149); a computed
+fn a_proto_property_is_rejected_and_a_spread_of_a_union_in_a_computed_literal_lowers() {
+    // `__proto__: v` sets the prototype in JavaScript (I-149; row
+    // `prototype-mutation`, PRF-009); a computed
     // `["__proto__"]` is an own property and lowers, and so does a spread
     // of a union beside a computed key (INT-032).
     assert_eq!(
         messages(
             "function main(): number { const p = { __proto__: { a: 1 }, b: 2 }; return p.b; }"
         ),
-        [not_lowered("a `__proto__` property")]
+        [
+            "`__proto__` sets the prototype of the object literal, and objects have no prototype to set"
+        ]
     );
     assert_eq!(
         messages(
             "function main(): number { const p = { \"__proto__\": { a: 1 }, b: 2 }; return p.b; }"
         ),
-        [not_lowered("a `__proto__` property")]
+        [
+            "`__proto__` sets the prototype of the object literal, and objects have no prototype to set"
+        ]
     );
     lowered("function main(): number { const p = { [\"__proto__\"]: 1, b: 2 }; return p.b; }");
     lowered(

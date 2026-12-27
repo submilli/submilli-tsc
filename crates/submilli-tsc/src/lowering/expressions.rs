@@ -727,11 +727,8 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         for member in node.properties(ast).iter().rev() {
             match member.kind(ast) {
-                SyntaxKind::PropertyAssignment
-                    if member.name(ast).kind(ast) != SyntaxKind::ComputedPropertyName
-                        && self.declared_member_name(member).as_deref() == Some("__proto__") =>
-                {
-                    self.report_unlowered(member, "a `__proto__` property")?;
+                SyntaxKind::PropertyAssignment if self.is_prototype_property(member) => {
+                    self.report_once(member, |lowerer| lowerer.refuse_prototype_property(member))?;
                 }
                 SyntaxKind::PropertyAssignment => {
                     pending.push((member.initializer(ast), true));

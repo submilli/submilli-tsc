@@ -5913,7 +5913,7 @@ fn an_object_assign_of_a_source_that_may_be_a_primitive_is_refused_where_its_val
             call,
             "the value of an `Object.assign` of a source that may be a primitive",
         );
-        let note = "the value is always the target object, but TypeScript types it as the primitive that a source may be (`false` of `flag && { b: 2 }`) too (owner PRF-009): spread the source (`{ ...target, ...(flag && { b: 2 }) }`), or pass an object in each case (`flag ? { b: 2 } : {}`)";
+        let note = "the value is always the target object, but TypeScript types it as the primitive that a source may be (`false` of `flag && { b: 2 }`) too (owner PRF-061): spread the source (`{ ...target, ...(flag && { b: 2 }) }`), or pass an object in each case (`flag ? { b: 2 } : {}`)";
         let expected = Diagnostic {
             notes: vec![(expected.span, note.to_string())],
             ..expected
@@ -5928,7 +5928,7 @@ fn an_object_assign_of_a_source_that_may_be_a_primitive_is_refused_where_its_val
         call,
         "the value of an `Object.assign` onto a value that may be a primitive",
     );
-    let note = "the value is an object that wraps the primitive, but TypeScript types it as the primitive (owner PRF-009): assign onto an object (`Object.assign({}, source)`), or use the primitive itself";
+    let note = "the value is an object that wraps the primitive, but TypeScript types it as the primitive (owner PRF-061): assign onto an object (`Object.assign({}, source)`), or use the primitive itself";
     let expected = Diagnostic {
         notes: vec![(expected.span, note.to_string())],
         ..expected
@@ -5997,7 +5997,7 @@ fn an_object_assign_of_an_instance_is_refused_where_its_value_is_used() {
             "the value of an `Object.assign` of a source that is an instance, an array or a function",
         );
         let note = format!(
-            "the value is always the target object, which is no `{part}`, but TypeScript types it as the source's `{part}` too (owner PRF-009): {repair}, or assign onto a `{part}`"
+            "the value is always the target object, which is no `{part}`, but TypeScript types it as the source's `{part}` too (owner PRF-061): {repair}, or assign onto a `{part}`"
         );
         let expected = Diagnostic {
             notes: vec![(expected.span, note)],

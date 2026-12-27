@@ -599,3 +599,190 @@ fn a_flat_of_an_array_type_that_expands_at_each_level_is_walked_within_a_bound()
         started.elapsed()
     );
 }
+
+/// The error of row `array-from-array-like` at `at`, of the element type `ty`.
+fn missing(at: &str, ty: &str) -> (String, String, Vec<String>) {
+    (
+        at.to_string(),
+        format!(
+            "`Array.from` gives `undefined` for each element of a value that has only a `length`, and the element type `{ty}` does not hold `undefined`"
+        ),
+        vec!["build each element from its index, with no type on the callback's first parameter (`Array.from({ length: n }, (_, i) => …)`), or give the elements a type that holds `undefined`".to_string()],
+    )
+}
+
+#[test]
+fn an_array_from_whose_elements_are_missing_is_rejected() {
+    // Row `array-from-array-like` (O-124, PRF-009).
+    for (declared, call, ty) in [
+        (
+            "const xs: number[] = ",
+            "Array.from({ length: 2 })",
+            "number",
+        ),
+        ("const xs = ", "Array.from<string>({ length: 2 })", "string"),
+        (
+            "const xs = ",
+            "Array[\"from\"]<string>({ length: 2 })",
+            "string",
+        ),
+        (
+            "const xs = ",
+            "Array.from({ length: 2 }, (v: number, i) => v + i)",
+            "number",
+        ),
+        (
+            "const n = 2;\nconst xs: string[] = ",
+            "Array.from({ length: n, step: 1 } as { length: number })",
+            "string",
+        ),
+        (
+            "interface L { length: number }\nconst l: L = { length: 2 };\nconst xs: string[] = ",
+            "Array.from(l)",
+            "string",
+        ),
+        (
+            "const s: number[] | { length: number } = [1].length > 0 ? { length: 1 } : [1];\nconst xs: number[] = ",
+            "Array.from<number>(s)",
+            "number",
+        ),
+        (
+            "function f<T>(): T[] { return ",
+            "Array.from<T>({ length: 1 })",
+            "T",
+        ),
+        (
+            "const args: [{ length: number }] = [{ length: 1 }];\nconst xs: number[] = ",
+            "Array.from(...args)",
+            "number",
+        ),
+        // A generic callback is read as the call instantiates it.
+        (
+            "const xs = ",
+            "Array.from<number, number>({ length: 2 }, <T,>(x: T) => x)",
+            "number",
+        ),
+        (
+            "const xs = ",
+            "Array.from<number, number>({ length: 2 }, <T extends number>(x: T) => x)",
+            "number",
+        ),
+        // The callback of a spread tuple.
+        (
+            "const args: [{ length: number }, (v: number) => number] = [{ length: 1 }, (v) => v];\nconst xs = ",
+            "Array.from(...args)",
+            "number",
+        ),
+        (
+            "const args: [{ length: number }] = [{ length: 1 }];\nconst xs = ",
+            "Array.from(...args, (v: string) => v)",
+            "string",
+        ),
+        (
+            "const args: [{ length: number }, ((v: unknown) => number)?] = [{ length: 1 }];\nconst xs = ",
+            "Array.from<string, number>(...args)",
+            "string",
+        ),
+        (
+            "function f<T>(g: (v: T, i: number) => T): T[] { return ",
+            "Array.from({ length: 1 }, g)",
+            "T",
+        ),
+    ] {
+        let end = if declared.starts_with("function") {
+            "; }\nconsole.log(f);"
+        } else {
+            ";\nconsole.log(xs);"
+        };
+        assert_eq!(
+            found(&format!("{declared}{call}{end}\n")),
+            [missing(call, ty)],
+            "{call}"
+        );
+    }
+    // A callback that may be absent: the result holds the elements.
+    let source = "function f(g?: (v: unknown) => number): (string | number)[] { return Array.from<string, number>({ length: 1 }, g); }\nconsole.log(f());\n";
+    assert_eq!(
+        found(source),
+        [missing(
+            "Array.from<string, number>({ length: 1 }, g)",
+            "string"
+        )]
+    );
+}
+
+#[test]
+fn an_array_from_of_a_union_of_other_elements_is_rejected() {
+    // One member of the union gives the element type (row
+    // `array-from-array-like`).
+    for (union, value, ty, part, given) in [
+        (
+            "string[] | number[]",
+            "[\"a\"]",
+            "string",
+            "number[]",
+            "number",
+        ),
+        (
+            "string | number[]",
+            "\"ab\"",
+            "string",
+            "number[]",
+            "number",
+        ),
+    ] {
+        let source = format!(
+            "const s: {union} = [1].length > 1 ? [1] : {value};\nconst xs = Array.from(s);\nconsole.log(xs);\n"
+        );
+        assert_eq!(
+            found(&source),
+            [(
+                "Array.from(s)".to_string(),
+                format!(
+                    "`Array.from` gives the elements of `{part}`, a member of the source's union, as `{given}`, and the element type `{ty}` does not hold them"
+                ),
+                vec!["write an element type that holds the elements of every member of the source's union (`Array.from<string | number>(…)` for `string[] | number[]`)".to_string()],
+            )],
+            "{union}"
+        );
+    }
+}
+
+#[test]
+fn an_array_from_of_elements_or_of_none_read_is_accepted() {
+    for source in [
+        "const xs = Array.from({ length: 2 }, (_, i) => i);",
+        "const xs: string[] = Array.from({ length: 2 }, (_, i) => String(i));",
+        "const xs = Array.from({ length: 2 }, () => 0);",
+        "const xs = Array.from({ length: 2 });",
+        "const xs: (number | undefined)[] = Array.from({ length: 2 });",
+        "const xs = Array.from({ length: 2 }, (v: number | undefined, i) => i);",
+        "const xs = Array.from<number, number>({ length: 2 }, (v: unknown, i) => i);",
+        "const xs: number[] = Array.from([1, 2]);",
+        "const xs = Array.from([1, 2], (v: number) => v + 1);",
+        "const xs: string[] = Array.from(\"ab\");",
+        "const xs = Array.from(new Set([1]), (v: number) => v);",
+        "const xs = Array.from(new Map([[\"a\", 1]]).keys(), (v: string) => v);",
+        "const r: readonly number[] = [1];\nconst xs: number[] = Array.from(r);",
+        "const s: number[] | Set<number> = [1];\nconst xs: number[] = Array.from<number>(s);",
+        "function pair<T>(_: T, i: number): [number, number] { return [i, i + 1]; }\nconst xs: [number, number][] = Array.from({ length: 2 }, pair);",
+        "const xs = Array.from({ length: 2 }, <T,>(x: T): T => x);",
+        "const xs = Array.from({ length: 2 }, <T,>(x: T | string, i: number) => i);",
+        "const xs = Array.from({ length: 2 }, <T,>(...x: T[]) => x.length);",
+        "const args: [number[], (x: number, i: number) => number] = [[5], (x, i) => x + i];\nconst xs: number[] = Array.from(...args);",
+        "const args = [[5, 6], (x: number) => x * 2] as const;\nconst xs = Array.from(...args);",
+        "const args: [number[], undefined] = [[5], undefined];\nconst xs: number[] = Array.from(...args);",
+        "const args: [number[], ((x: number) => number)?] = [[5]];\nconst xs = Array.from(...args);",
+        "const xs: number[] = Array.from<number, number>(...([{ length: 1 }] as const), ...([(_: unknown, i: number) => i] as const));",
+        "const args: [{ length: number }] = [{ length: 1 }];\nconst xs: number[] = Array.from<number, number>(...args, (_: unknown, i) => i);",
+        "function w(...args: [string, (x: string) => string]): string[] { return Array.from(...args); }\nconst xs = w(\"ab\", (x) => x);",
+        "const s: string[] | number[] = [1].length > 1 ? [\"a\"] : [1];\nconst xs = Array.from<string | number>(s);",
+        "const s: string[] | number[] = [1].length > 1 ? [\"a\"] : [1];\nconst xs = Array.from(s, (v: string | number) => v);",
+        "class Own { static from<T>(x: { length: number }): T[] { return []; } }\nconst xs: number[] = Own.from<number>({ length: 1 });",
+    ] {
+        accepted(&format!("{source}\nconsole.log(xs);\n"));
+    }
+    // The pin's error in the call is the one error.
+    let unknown = found("const xs: number[] = Array.from({ length: nope });\nconsole.log(xs);\n");
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+}

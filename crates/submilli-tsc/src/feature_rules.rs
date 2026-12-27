@@ -53,6 +53,10 @@
 //!   outermost of nested ones; not in an alias's or an interface's
 //!   declaration by its own type parameter, which each use resolves.
 //!
+//! - **`intrinsic-values`** (O-97, STC0024; PRF-009): `JSON.parse`,
+//!   `JSON.stringify`, `assert` or `BigInt.fromString` read as a value, at
+//!   the read: not the callee of a call (through parentheses and `!`).
+//!
 //! Each skips a form the pin reports an error within (that error is the
 //! form's), and each walk asks the checker once per node; a type's parts
 //! are walked within [`crate::type_parts::holds_part`]'s bound, and a type
@@ -85,6 +89,7 @@ use crate::ast::{Ast, skip_parentheses};
 use crate::diagnostic::{Diagnostic, Stc};
 use crate::features::{Feature, Features};
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY};
+use crate::namespace_rules::global_value;
 use crate::prelude::{
     Checker, ElementFlags, LiteralValue, Node, ObjectFlags, SymbolFlags, SymbolId, SyntaxKind,
     TypeData, TypeFlags, TypeId,
@@ -137,10 +142,11 @@ enum Rule {
     ConstructorType,
     TupleRest,
     RecordKey,
+    IntrinsicValue,
 }
 
 impl Rule {
-    const ALL: [Rule; 7] = [
+    const ALL: [Rule; 8] = [
         Rule::Intersection,
         Rule::MixedEnum,
         Rule::ReverseMapping,
@@ -148,6 +154,7 @@ impl Rule {
         Rule::ConstructorType,
         Rule::TupleRest,
         Rule::RecordKey,
+        Rule::IntrinsicValue,
     ];
 
     const fn feature(self) -> Feature {
@@ -157,6 +164,7 @@ impl Rule {
             Rule::ClassValue | Rule::ConstructorType => Feature::ClassValues,
             Rule::TupleRest => Feature::TupleRest,
             Rule::RecordKey => Feature::RecordKeys,
+            Rule::IntrinsicValue => Feature::IntrinsicValues,
         }
     }
 
@@ -167,6 +175,7 @@ impl Rule {
             Rule::ClassValue | Rule::ConstructorType => Stc::ClassValues,
             Rule::TupleRest => Stc::InstantiatedTupleRest,
             Rule::RecordKey => Stc::RecordKeys,
+            Rule::IntrinsicValue => Stc::IntrinsicAsValue,
         }
     }
 
@@ -191,6 +200,9 @@ impl Rule {
             Rule::RecordKey => {
                 "`Record` keys that rest on a type parameter are deferred in this language profile."
             }
+            Rule::IntrinsicValue => {
+                "Compiler intrinsics read as values are deferred in this language profile."
+            }
         }
     }
 
@@ -210,6 +222,9 @@ impl Rule {
             Rule::TupleRest => "use an object with an array field",
             Rule::RecordKey => {
                 "write a key type the declaration knows (`string`, `number`, a union of literals), or use a `Map<K, V>`"
+            }
+            Rule::IntrinsicValue => {
+                "call it directly, or pass a function that calls it (`(text) => JSON.parse(text)`)"
             }
         }
     }
@@ -251,9 +266,9 @@ pub(crate) fn check(
         .into_iter()
         .filter(|rule| !features.has(rule.feature()) || !crate::gate::is_lowered(rule.feature()))
         .collect();
-    // (No build reaches it yet: of the features, only `intersections`
-    // lowers its forms once on, so with any set another rule is active. It
-    // saves the walk once every feature lowers.)
+    // (No build reaches it yet: some features of these rules lower none of
+    // their forms, so with any set another rule is active. It saves the
+    // walk once every feature lowers.)
     if active.is_empty() {
         return Ok(findings);
     }
@@ -273,6 +288,11 @@ pub(crate) fn check(
         .collect();
     let checker = pool.checker();
     checker.begin_query();
+    let intrinsics = if active.contains(&Rule::IntrinsicValue) {
+        intrinsics(checker)
+    } else {
+        Vec::new()
+    };
     let mut rules = Rules {
         checker,
         ast,
@@ -280,6 +300,7 @@ pub(crate) fn check(
         gate_errors,
         active,
         prelude,
+        intrinsics,
         enums: FxHashMap::default(),
         classes: FxHashMap::default(),
         holds: FxHashMap::default(),
@@ -356,6 +377,8 @@ struct Rules<'r, 'c, 'a> {
     active: Vec<Rule>,
     /// The syntax trees of the prelude's rendered files.
     prelude: FxHashSet<Node>,
+    /// The compiler's intrinsics (`intrinsics`), where their rule runs.
+    intrinsics: Vec<SymbolId>,
     /// The enums asked about, by symbol, each once: the declaration its
     /// error is at (its first in the caller's files), or none where it is
     /// of one kind of member.
@@ -379,6 +402,14 @@ impl Rules<'_, '_, '_> {
             {
                 Rule::RecordKey
             }
+            // (A read of an intrinsic is none of a class or an enum.)
+            SyntaxKind::Identifier
+            | SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::ElementAccessExpression
+                if self.active.contains(&Rule::IntrinsicValue) && self.is_intrinsic_value(node) =>
+            {
+                Rule::IntrinsicValue
+            }
             SyntaxKind::IntersectionType => Rule::Intersection,
             SyntaxKind::EnumDeclaration => Rule::MixedEnum,
             SyntaxKind::ElementAccessExpression => Rule::ReverseMapping,
@@ -397,7 +428,7 @@ impl Rules<'_, '_, '_> {
             Rule::ClassValue => self.is_class_value(node).then_some(node),
             Rule::ConstructorType => self.is_constructor_type(node).then_some(node),
             Rule::TupleRest => self.is_tuple_rest(node).then_some(node),
-            Rule::RecordKey => Some(node),
+            Rule::RecordKey | Rule::IntrinsicValue => Some(node),
         }?;
         // (A reverse mapping's refusal is at the enum's name, its receiver.)
         let token = match rule {
@@ -544,6 +575,23 @@ impl Rules<'_, '_, '_> {
             return false;
         }
         !is_by_name(ast, node) && self.is_own_class(symbol)
+    }
+
+    /// Whether the identifier or the access `node` reads a compiler
+    /// intrinsic as a value: not as the callee of a call.
+    fn is_intrinsic_value(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let is_intrinsic = self
+            .checker
+            .typed_facts()
+            .expression(node)
+            .and_then(|facts| facts.symbol)
+            .is_some_and(|symbol| self.intrinsics.contains(&symbol));
+        if !is_intrinsic {
+            return false;
+        }
+        let (inner, outer) = wrapped(ast, node);
+        !(outer.kind(ast) == SyntaxKind::CallExpression && outer.expression(ast) == inner)
     }
 
     /// Whether the class `symbol` is the script's or a package's: it has a
@@ -785,7 +833,11 @@ impl Rules<'_, '_, '_> {
                 made.rest_tuples
                     .insert(self.checker.get_type_from_type_node(at));
             }
-            Rule::Intersection | Rule::MixedEnum | Rule::ReverseMapping | Rule::RecordKey => {}
+            Rule::Intersection
+            | Rule::MixedEnum
+            | Rule::ReverseMapping
+            | Rule::RecordKey
+            | Rule::IntrinsicValue => {}
         }
     }
 
@@ -811,13 +863,31 @@ impl Rules<'_, '_, '_> {
     }
 }
 
-/// Whether the read `node` of a class is a use by its name, which the
-/// lowering lowers (but `new C!()`, I-757): through parentheses, `!` and
-/// type arguments (`new (G<number>)(8)`), the callee of `new`, the receiver
-/// of a member, the right operand of `instanceof`, a class's heritage, an
-/// `export default` (whose refusal is row `default-exports`'), or the
-/// callee of a call (the pin's TS2348, whose repair is `new`).
-fn is_by_name(ast: &Ast, node: Node) -> bool {
+/// The compiler's intrinsics (row `product-intrinsics`): the members of the
+/// internal file's `JSON`, its `assert` and the prelude's
+/// `BigInt.fromString` (each there in `submilli` mode).
+fn intrinsics(checker: &mut Checker<'_>) -> Vec<SymbolId> {
+    let mut intrinsics: Vec<SymbolId> = global_value(checker, "assert").into_iter().collect();
+    for (object, member) in [
+        ("JSON", "parse"),
+        ("JSON", "stringify"),
+        ("BigInt", "fromString"),
+    ] {
+        let Some(object) = global_value(checker, object) else {
+            continue;
+        };
+        let object = checker.get_type_of_symbol(object);
+        let member = checker.get_property_of_type_exported(object, member);
+        if !member.is_nil() {
+            intrinsics.push(member);
+        }
+    }
+    intrinsics
+}
+
+/// The expression `node` within the parentheses, `!` and instantiations
+/// around it, and the node around those.
+fn wrapped(ast: &Ast, node: Node) -> (Node, Node) {
     let mut inner = node;
     let mut outer = node.parent(ast);
     while matches!(
@@ -829,6 +899,17 @@ fn is_by_name(ast: &Ast, node: Node) -> bool {
         inner = outer;
         outer = outer.parent(ast);
     }
+    (inner, outer)
+}
+
+/// Whether the read `node` of a class is a use by its name, which the
+/// lowering lowers (but `new C!()`, I-757): through parentheses, `!` and
+/// type arguments (`new (G<number>)(8)`), the callee of `new`, the receiver
+/// of a member, the right operand of `instanceof`, a class's heritage, an
+/// `export default` (whose refusal is row `default-exports`'), or the
+/// callee of a call (the pin's TS2348, whose repair is `new`).
+fn is_by_name(ast: &Ast, node: Node) -> bool {
+    let (inner, outer) = wrapped(ast, node);
     match outer.kind(ast) {
         SyntaxKind::NewExpression
         | SyntaxKind::CallExpression

@@ -49,7 +49,7 @@ use submilli_front_end::{ExprId, Span, StmtId, Type};
 use super::assignments::{UPDATED_TEMPORARY, Write, WriteKind, is_mixed_update};
 use super::dispatch::Temporary;
 use super::elements::{WriteRoute, Written};
-use super::script::{Lowerer, Step};
+use super::script::{Lowerer, Step, Stop};
 use crate::prelude::{Node, SyntaxKind};
 
 /// The role of the temporary that holds a written member's receiver,
@@ -159,6 +159,17 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
+    /// The stop of a write to a class's `prototype`, `target`, where row
+    /// `prototype-mutation`'s error (O-85, STC0126) is at it.
+    pub(super) fn stop_at_written_prototype(&mut self, target: Node) -> Step<()> {
+        if crate::prototype_rules::prototype_of(self.ast, self.checker, target).is_some()
+            && self.is_reported_at_node(target)?
+        {
+            return Err(Stop::Covered);
+        }
+        Ok(())
+    }
+
     /// Holds the receiver of the property or element `target`, and its key
     /// where it is no literal, each in a temporary declared after `stmts`
     /// at the current level (its value a level below it), which every
@@ -166,6 +177,7 @@ impl<'l> Lowerer<'l, '_> {
     /// ([`Self::held_operand`]): JavaScript's order, the receiver, then the
     /// key.
     pub(super) fn hold_operands(&mut self, target: Node, stmts: &mut Vec<StmtId>) -> Step<()> {
+        self.stop_at_written_prototype(target)?;
         let ast = self.ast;
         let receiver = super::expressions::skip_parentheses(ast, target.expression(ast));
         // A static's class is named, with no value (`classes`): its key

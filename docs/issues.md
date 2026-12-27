@@ -2101,6 +2101,8 @@ fixes an entry removes it in the same change. IDs are never reused.
 
 ## I-149 — An object literal's `__proto__` property sets the prototype
 
+- Closed by PRF-009 (2026-12-27, D-1093): STC0126 at the name (row
+  `prototype-mutation`), the lowering's refusal its root.
 - Program: `const p = { __proto__: { a: 1 }, b: 2 }; JSON.stringify(p)` (or
   `"__proto__": …`), found by INT-019's review, round 1 (2026-11-16).
 - JavaScript: `{"b":2}`: a `__proto__` property written by name (not
@@ -4913,6 +4915,9 @@ INT-030.
 
 ## I-288 — A function declared in a catch block of the catch variable's name
 
+- Closed by PRF-009 (2026-12-27, D-1088): written as the `Proposed` row
+  `catch-block-function`, the operator's to decide; TypeScript's behavior
+  until then.
 - Program (found by INT-056's rust review, round 1, 2026-11-23):
   `function main(): number { let t = 0; try { t = 1; } catch (e) {
   function e() { return 2; } t = e(); } return t; }`.
@@ -5167,6 +5172,9 @@ INT-030.
 
 ## I-297 — The prelude's `Object` declares only `toString`
 
+- Closed by PRF-009 (2026-12-27, D-1088): the operator decided it, row
+  `no-reflection-members` (O-112): `Object`'s members are the prelude's
+  `toString` and `toJson`, and `Object.hasOwn` is the repair.
 - Found by INT-060's behavior review, round 1 (2026-11-23): in `submilli`
   mode `({}).hasOwnProperty`, `valueOf`, `constructor`, `isPrototypeOf`,
   `propertyIsEnumerable` and `toLocaleString` are the pin's TS2339, as
@@ -6438,7 +6446,7 @@ INT-030.
   Q()` throws in JavaScript and gives `2` here: `assign.rs` copies an
   instance's methods on purpose, as the result's type may name them. Row
   `object-assign-instance-source` (O-217, D-1025).
-- Owner: PRF-009 (rows `spread-built-in`, `generic-instance-spread`,
+- Owner: PRF-061 (rows `spread-built-in`, `generic-instance-spread`,
   `interface-instance-spread`, `object-assign-instance-source`), once the
   operator decides.
 
@@ -6456,7 +6464,7 @@ INT-030.
 - Ours: `cast failure`: the caller views the plain copy as `Q`. No tree is
   both for such an instantiation; for an instantiation by an object type
   the tree is right, so the lowering keeps TypeScript's behavior.
-- Owner: PRF-009, with row `generic-instance-spread`'s second part
+- Owner: PRF-061, with row `generic-instance-spread`'s second part
   (`Proposed`, D-477), once the operator decides.
 
 ## I-405 — A method of a generic element whose constraint is an object type literal is refused with no owner
@@ -6547,12 +6555,12 @@ INT-030.
   undefined]`, JavaScript passes `[]`, so `xs.length` is `0` and a read of
   `xs[1]` (narrowed by the length to `[string, string]`) gives node's
   `undefined` and ours `MissingValueError: index 1 is out of range`.
-- Owner: PRF-009 (row `optional-spread-generic-rest`), once the operator
+- Owner: PRF-061 (row `optional-spread-generic-rest`), once the operator
   decides.
 - Since PRF-007 (D-1030) each of these forms with an argument after the
   spread is STC0091's error (row `spread-position-shift`, O-145); a spread
   alone over a fixed parameter and a union's rest (`opt(...short)`) stays
-  O-170's, PRF-009.
+  O-170's, PRF-061.
 
 ## I-412 — A generic function value at a union of function types it fits at other instances is refused
 
@@ -6928,7 +6936,7 @@ INT-030.
   `793_spreads_of_generic_intersections.ts`). A spread of a generic mapped
   type over a type parameter whose bound holds a class's instance
   (`Partial<T> & { t: 1 }`, `Required<T>` of a `T extends K`) is refused as
-  a spread of `T` is (row `generic-instance-spread`, owner PRF-009, D-555):
+  a spread of `T` is (row `generic-instance-spread`, owner PRF-061, D-555):
   whether O-168's rule covers it is that row's question. So is one beside
   a class's instance (`Partial<T> & K`) and a mapped type over a generic
   type whose bound holds one (`Required<T["a"]>`, `Partial<T & { x: 1
@@ -6936,7 +6944,7 @@ INT-030.
   `Pick<T, "m"> & { t?: 1 }` of a `T extends K` (TypeScript's `{ m:
   T["m"] }`, no generic mapped type) is lowered and its copy read as
   holding `m`, which JavaScript's has not (node `undefined`, ours the
-  method): owner PRF-009 (row `generic-instance-spread`).
+  method): owner PRF-061 (row `generic-instance-spread`).
 
 ## I-465 — A `new` of a class expression in a pattern's later default fails internally
 
@@ -9816,7 +9824,7 @@ said:
 - Ours: lowered by the type's names; upstream's back end gives `2`.
 - Row `this-mapped-rest` (`Proposed`): the rest's form of O-162's
   unsoundness, for the operator to decide.
-- Owner: PRF-009 (spreads and rests of class instances). The operator
+- Owner: PRF-061 (spreads and rests of class instances). The operator
   decided the row on 2026-12-04: rejected (O-181, D-677).
 
 ## I-567 — O-161 rejects a read through `super` that a test after the write narrowed soundly
@@ -9898,7 +9906,7 @@ said:
   constraint is one; row `generic-instance-spread` (`Proposed`) takes a
   type parameter whose constraint holds a class's instance, of which
   this is a form.
-- Owner: PRF-009, with row `generic-instance-spread`'s decision (its
+- Owner: PRF-061, with row `generic-instance-spread`'s decision (its
   rule should take a constraint that is a mapped type over `this` that
   keeps a method, by O-162's criterion). The operator extended O-168 so
   on 2026-12-04 (D-677).
@@ -9918,7 +9926,7 @@ said:
   held at an interface that declares a method; a property of a type the
   member is merely assignable to (`Box<this>`, `{}`) is neither's. Row
   `object-instance-spread` (`Proposed`).
-- Owner: PRF-009, with O-169's rule. The operator decided the row on
+- Owner: PRF-061, with O-169's rule. The operator decided the row on
   2026-12-04: rejected (O-182, D-677).
 
 ## I-572 — A class extending the prelude's `Array` would reach the length form through `super(n)` and its inherited constructor
@@ -12299,6 +12307,9 @@ said:
 
 ## I-677 — A checked host call that upstream's gate refuses fails in codegen
 
+- Closed by PRF-009 (2026-12-27, D-1091): STC0127 (row `host-generics`),
+  and no type argument it accepts fails for its schema in the engine; one
+  nested in itself fails for its tests' descriptors (I-1106, SUB-2848).
 - Programs (INT-009, upstream's tests `stdlib::optional_tests::
   an_unknown_type_argument_is_refused_in_agents_words` and
   `finalizers::a_finalizer_value_type_the_runtime_cannot_check_does_not_
@@ -14125,7 +14136,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - A rejection TypeScript does not make, with no row: the prelude's array
   (and the other built-in iterables) should satisfy the prelude's
   `Iterable<T>`.
-- Owner: PRF-009 (the prelude rules).
+- Owner: INT-186 (split from PRF-009, D-1087).
 
 
 ## I-770 — An arrow whose type predicate TypeScript infers is written with a `boolean` result
@@ -15226,8 +15237,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`relate_fresh_entries` for `MapIterator`), and `Array` in
   `prelude_container_base`'s chain; an aliased readonly view is
   covariant only where no other view writes.
-- Owner: PRF-009 (runtime-semantic modeling and the prelude rules, whose
-  area the prelude's containers and iterators are); pick up there.
+- Owner: INT-186 (split from PRF-009, D-1087).
 
 ## I-819 — One inference inside a generic target's own body gets two rows' errors
 
@@ -17795,6 +17805,84 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: the optional call's callee reads a dependency's static as the read
   outside a call does.
 - Owner: INT-098.
+
+## I-1104 — Upstream note: characters of a regular expression the engine reads as its own syntax
+
+- Programs (PRF-009, comparing the pinned engine's translation with
+  JavaScript's grammar, 2026-12-27): `/^[a&&b]+$/.test("a&b")`,
+  `/^[+--]$/.test(",")`, `/^[a~~b]+$/.test("a~b")`, `/^\<a$/.test("<a")`,
+  `/\<a/.test("a")`, `/^[\d-a-z]+$/.test("y")`.
+- JavaScript: `true`, `true`, `true`, `true`, `false`, `false`.
+- The back end: the opposite of each, with no error: `translate_js_pattern`
+  passes the text to the `regex` crate, whose class has set operators and
+  whose `\<` and `\>` are a word's start and end.
+- Proposed fix (a runtime change): escape `&`, `~` and a literal `-` in a
+  class, and translate `\<` and `\>` to the characters.
+- Upstream issue: SUB-2847.
+- Records: row `regexp-class-operators` (§12, D-1090); parity
+  `tests/lowering/1149_regular_expression_classes_and_angles.ts`, in the
+  ledger of upstream defects.
+
+## I-1105 — Upstream note: a regular expression of a large count does not compile
+
+- Programs (PRF-009's behavior review, 2026-12-27): `/^[^,]{1,2000}$/.test("a")`,
+  `/^\p{L}{1,100}$/u.test("a")`, `/a{4294967296}/.test("a")`.
+- JavaScript: `true`, `true`, `false`.
+- The back end: a `SyntaxError` at each: "Compiled regex exceeds size limit of 1048576
+  bytes" (`REGEX_SIZE_LIMIT`), "decimal literal invalid".
+- Proposed fix (a runtime change): raise or lift the limit for a program's own patterns, or
+  name the count in the error; take a count above 32 bits as unbounded.
+- Upstream issue: SUB-2849.
+- Records: row `regexp-limits` (§12); parity
+  `tests/lowering/1152_a_regular_expression_of_a_large_count.ts`, in the ledger of
+  upstream defects.
+
+## I-1106 — Upstream note: codegen fails on a host call at a generic interface nested in its own type argument
+
+- Programs (PRF-009's behavior review, 2026-12-27), of `interface Box<T> { v: T }`:
+  `session.get<Box<Box<number>>>("k")`, `llm.call<Box<Box<Box<number>>>>("m", "p")`.
+- TypeScript: accepted; the value stored.
+- The back end: an internal failure of its codegen, "type descriptor allocated" and "a type
+  the schema gate admitted has a descriptor schema": the run-time tests do not follow an
+  interface being recorded (upstream's `record_generic_interface_validators`, which the
+  lowering's `record_interface_members` is), so the inner instance has no entry. With an
+  unrelated `const b: Box<number> = { v: 1 }` both run. The nest ends, unlike SUB-2270's.
+- Proposed fix (a runtime change): allocate the descriptor and the schema of every type a
+  host call's type argument holds.
+- Upstream issue: SUB-2848.
+- Records: row `nested-host-type-argument` (§12); parity
+  `tests/lowering/1151_a_host_type_argument_nested_in_itself.ts`, in the ledger of upstream
+  defects.
+
+## I-1107 — Upstream note: `Array.from` reads no element of an array-like
+
+- Programs (PRF-009, 2026-12-27): `Array.from(d)` of `d: { length: number; [key: string]:
+  number | undefined }` that holds `7` and `8`; `Array.from({ length: 1, 0: "a" }, (v: string) => v)`;
+  `Array.from(al)` of an `interface AL { length: number }`.
+- TypeScript: `7,8`; `["a"]`; TS2769 (no number index signature).
+- The back end: `undefined` for each element (so a `d` of `number` alone is STC0128); an
+  error, as the parameter `{ readonly length: number }` has no `0`; accepted. The prelude's signature (SUB-2694) is not of
+  `ArrayLike<T>`, and upstream's checks beside it are its front end's own (SUB-1464).
+- Proposed fix (a runtime change): declare `ArrayLike<T>` and read the elements by index.
+- Upstream issue: SUB-2850. When it is fixed, O-124's condition is met: row
+  `array-from-array-like`'s rule (STC0128) goes, or the operator decides what TypeScript
+  itself leaves unsound of it.
+- Records: row `array-like-elements` (§12); parity
+  `tests/lowering/1153_the_elements_of_an_array_like.ts`, in the ledger of upstream defects.
+
+## I-1108 — STC0128 speaks of a union where the source is none, and misses a source after an empty spread
+
+- Programs (PRF-009's behavior review, 2026-12-27), of `const s: string[] = ["a"]`:
+  `Array.from(s, (v: number) => typeof v)`, `Array.from<number>(s)`, `Array.from("ab", (v:
+  number) => v)`; and `const a: [] = []; const xs: number[] = Array.from(...a, { length: 2 })`.
+- TypeScript: an error at each of the first three (the elements are strings); the fourth is
+  `number[]` that holds `undefined`, which O-124 rejects.
+- Ours: the first three are refused, rightly, but STC0128 calls `string[]` "a member of the
+  source's union" and has the union's repair; the repair they need is the callback's
+  parameter type, or the type argument, set to the source's element type. The fourth is
+  accepted, as before the rule: `arguments` (`array_rules/from.rs`) stops at a tuple of no
+  element.
+- Owner: DIA-004 (the words and the repair; the spread with them).
 
 ## I-1134 — `new Array(n).fill(v)` with no type argument is `unknown[]`
 

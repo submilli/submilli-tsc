@@ -356,5 +356,5 @@ conformance notes:
 The entries INT-009 found: I-670 to I-683 (I-672 and I-678 fixed here;
 I-673 to I-676, I-679, I-680 and I-683 owned by INT-142, which fixed them
 or, I-679's weak type and I-683, attributed them (D-784 to D-788); I-677 by
-PRF-009 (row `host-generics`); I-682 by PRF-010; I-681 the pin's own, row
+PRF-009, which fixed it (row `host-generics`); I-682 by PRF-010; I-681 the pin's own, row
 `binding-hole-implicit-any`).

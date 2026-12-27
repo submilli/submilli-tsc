@@ -744,8 +744,7 @@ fn a_class_value_is_refused_where_its_place_names_a_member() {
 fn a_class_value_is_refused_where_its_place_holds_the_constructor_s_type() {
     // The contract has no type of a class's constructor (`typeof Map`,
     // row `construct-signatures`, O-64): a place that holds the value at
-    // it is refused for the type; the receiver of a member's access for
-    // what the access does, as a script's class's is; a class of the
+    // it is refused for the type; a class of the
     // script read as a value is row `class-values`' alone.
     for (declared, body, construct) in [
         ("", "const m = Map;", "the type `typeof Map`"),
@@ -762,29 +761,6 @@ fn a_class_value_is_refused_where_its_place_holds_the_constructor_s_type() {
             "const m = Map satisfies unknown;",
             "the type `typeof Map`",
         ),
-        // The receiver of a member's access is refused for what the access
-        // does (a script's class here: every `prototype` of a host class
-        // is of a generic one's, `Map<any, any>`, row `any-ban`'s, below).
-        (
-            "class C {}\n",
-            "const p: unknown = C.prototype;",
-            "the class `C` read as a value",
-        ),
-        (
-            "class C {}\n",
-            "const p: unknown = (C)[\"prototype\"];",
-            "the class `C` read as a value",
-        ),
-        (
-            "class C {}\n",
-            "const p: unknown = C!.prototype;",
-            "the class `C` read as a value",
-        ),
-        (
-            "class C {}\n",
-            "const p: unknown = (C!)[\"prototype\"];",
-            "the class `C` read as a value",
-        ),
         (
             "class C {}\n",
             "const c: unknown = C;",
@@ -798,9 +774,24 @@ fn a_class_value_is_refused_where_its_place_holds_the_constructor_s_type() {
     ] {
         assert_refused_in_main(declared, body, construct);
     }
+    // Its `prototype` is row `prototype-mutation`'s error (PRF-009), and the
+    // class has no refusal beside it.
+    for read in [
+        "C.prototype",
+        "(C)[\"prototype\"]",
+        "C!.prototype",
+        "(C!)[\"prototype\"]",
+    ] {
+        assert_eq!(
+            messages(&format!(
+                "class C {{}}\nfunction main(): number {{\n  const p: unknown = {read};\n  return 0;\n}}\n"
+            )),
+            ["the class `C` has no prototype object to read"],
+            "{read}"
+        );
+    }
     // The `prototype` of a generic class is its instance at `any` for each
-    // type parameter (`Map<any, any>`): row `any-ban`'s error at the
-    // access (PRF-015), which covers the receiver's refusal.
+    // type parameter (`Map<any, any>`): the same one error at the access.
     for access in [
         "Map.prototype",
         "(Map)[\"prototype\"]",
@@ -822,11 +813,7 @@ fn a_class_value_is_refused_where_its_place_holds_the_constructor_s_type() {
                     diagnostic.message.as_str()
                 ))
                 .collect::<Vec<_>>(),
-            [(
-                at,
-                end,
-                "TypeScript types this expression 'Map<any, any>', whose 'any' is excluded from this language profile."
-            )],
+            [(at, end, "the class `Map` has no prototype object to read")],
             "{source}"
         );
     }

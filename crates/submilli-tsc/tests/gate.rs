@@ -103,6 +103,7 @@ const CONSTRUCT: &str =
 const TUPLE_REST: &str = "Rest elements in tuple types are deferred in this language profile.";
 const NESTED_CLASSES: &str =
     "Class expressions and classes below the top level are deferred in this language profile.";
+const REGEX: &str = "Regular-expression syntax the runtime's engine does not run is deferred in this language profile.";
 
 // Rows of §2: never lifted.
 
@@ -317,7 +318,7 @@ fn a_binding_named_namespace_is_rejected() {
 
 /// Each feature: a program of its construct, and its error with the
 /// feature off.
-const FEATURES: [(Feature, &str, &str, &str); 13] = [
+const FEATURES: [(Feature, &str, &str, &str); 14] = [
     (
         Feature::Async,
         "export async function f(): Promise<number> { return 1; }\n",
@@ -390,6 +391,12 @@ const FEATURES: [(Feature, &str, &str, &str); 13] = [
         "function f(): number { class C { x = 1; } return new C().x; }\nconsole.log(f());\n",
         "class C",
         NESTED_CLASSES,
+    ),
+    (
+        Feature::RegexFeatures,
+        "console.log(/a(?=b)/.test(\"ab\"));\n",
+        "(?=",
+        REGEX,
     ),
 ];
 
@@ -473,6 +480,8 @@ fn phrase(feature: Feature) -> &'static str {
         Feature::Intersections => "intersections of no object types",
         Feature::EnumForms => "enums of number and string members and reverse mappings",
         Feature::RecordKeys => "`Record` keys of a type parameter",
+        Feature::IntrinsicValues => "compiler intrinsics read as values",
+        Feature::RegexFeatures => "this regular-expression syntax",
     }
 }
 
@@ -1900,5 +1909,70 @@ fn the_holes_of_one_chain_of_nested_literals_are_decided_alike() {
             (",", HOLE),
             (",", HOLE),
         ],
+    );
+}
+
+#[test]
+fn a_regular_expressions_constructs_are_rejected_at_their_text() {
+    // (Each construct's own table is `gate::regex_syntax`'s unit test; the
+    // parity crate holds it to the engine.)
+    let source = "const é = \"é\";\nconst a = /(é)(?=b)\\1(?!c)[a[]/dg;\nconst b = \"x\".replace(/\\y/, é);\nconsole.log(a, b);\n";
+    assert_gate(
+        NONE,
+        source,
+        &[
+            ("(?=", REGEX),
+            ("\\1", REGEX),
+            ("[", REGEX),
+            ("d", REGEX),
+            ("\\y", REGEX),
+        ],
+    );
+    let all = diagnostics(NONE, source);
+    assert_eq!(
+        all[0].help,
+        [
+            "this build of the compiler has the Cargo feature `regex-features` off: the runtime does not run this regular-expression syntax yet (`docs/divergences.md` §3)",
+            "`(?=` is a lookahead assertion",
+            "match the text after it too and read the part before it from a capture group, or test a second expression in code",
+        ]
+    );
+    assert_eq!(all[3].help[1], "`d` is the flag of match indices");
+    // On, the pattern is TypeScript's.
+    assert!(diagnostics(Features::ALL, source).is_empty());
+}
+
+#[test]
+fn a_regular_expression_the_engine_runs_or_the_pin_rejects_is_none_of_the_gates() {
+    for source in [
+        "console.log(/^(?:[a-z\\d_-]+\\.)*(?<n>\\w{2,})\\/[^\\]]+$/giu.test(\"a\"));\n",
+        // A pattern in a string is the runtime's `SyntaxError`.
+        "console.log(new RegExp(\"(?=a)\"));\n",
+        "console.log(\"/(?=a)/\", `/(?=a)/`);\n",
+    ] {
+        assert!(diagnostics(NONE, source).is_empty(), "{source}");
+    }
+    // The pin's error within the literal is its only one; beside it, the
+    // gate's.
+    let source = "console.log(/(?=a)(?<b>x)\\k<c>/u, /(?=a)/);\n";
+    let all = diagnostics(NONE, source);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(!all[0].message.ends_with(GATE), "{all:?}");
+    assert_eq!(all[1].message, REGEX);
+}
+
+#[test]
+fn a_long_regular_expression_is_walked_in_linear_time() {
+    let mut source = String::from("console.log(/");
+    for index in 0..60_000 {
+        write!(source, "(?<n{index}>[a-z]\\u0041{{2}})").unwrap();
+    }
+    source.push_str("(?=x)/);\n");
+    let started = std::time::Instant::now();
+    assert_gate(NONE, &source, &[("(?=", REGEX)]);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
     );
 }

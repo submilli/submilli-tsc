@@ -263,16 +263,6 @@ fn an_element_read_narrowed_by_its_key_is_rejected_where_it_is_narrowed() {
 }
 
 #[test]
-fn a_generic_classs_prototype_is_rejected() {
-    let source = "class Box<T> { v?: T; }\nfunction f(): boolean { const p = Box.prototype; return p.v === undefined; }\nconsole.log(f());\n";
-    let rule: Vec<Found> = found(source)
-        .into_iter()
-        .filter(|(_, message, _)| message.contains("'any'"))
-        .collect();
-    assert_eq!(rule, [made("Box.prototype", "Box<any>")]);
-}
-
-#[test]
 fn an_implicit_any_is_typescripts_error_alone() {
     // TS7006 (`strict`), its uses no refusal.
     let source = "function f(x) { return x.a; }\nconsole.log(f(1));\n";
@@ -454,18 +444,24 @@ fn rule(source: &str) -> Vec<Found> {
 fn a_warning_within_an_expression_does_not_hide_its_finding() {
     // Only an error within an expression makes its `any` the error's: the
     // warning of an inert suppression directive does not.
-    let source = "class Box<T> { v?: T; }\nfunction f(): boolean {\n  const p = Box\n    // @ts-ignore\n    .prototype;\n  return p.v === undefined;\n}\nconsole.log(f());\n";
+    let source = "function f(v: Function): number {\n  const r: number = v\n    // @ts-ignore\n    ().length;\n  return r;\n}\nconsole.log(f(() => \"a\"));\n";
     assert_eq!(
         rule(source),
-        [made("Box\n    // @ts-ignore\n    .prototype", "Box<any>")]
+        [untyped_call("v\n    // @ts-ignore\n    ()", "Function")]
     );
     assert_eq!(
         others(source),
-        [(
-            "// @ts-ignore".to_string(),
-            "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
-                .to_string()
-        )]
+        [
+            (
+                "Function".to_string(),
+                "`Function` is not available in Submilli".to_string()
+            ),
+            (
+                "// @ts-ignore".to_string(),
+                "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors"
+                    .to_string()
+            )
+        ]
     );
 }
 
@@ -613,37 +609,6 @@ fn a_non_null_read_of_a_variable_typed_by_its_assignments_is_rejected() {
     assert_eq!(found(source), []);
 }
 
-#[test]
-fn a_generic_classs_prototype_its_name_holds_is_rejected() {
-    // (Round 2's behavior review.) A static member that returns the
-    // prototype makes the class's name hold its `any`, which is the class
-    // declaration's own: the prototype's read is still the finding.
-    for (source, at) in [
-        (
-            "class Box<T> { v?: T; static p() { return Box.prototype; } }\nconsole.log(1);\n",
-            "Box.prototype",
-        ),
-        (
-            "class Box<T> { v?: T; static p() { const q = Box.prototype; return q; } }\nconsole.log(1);\n",
-            "Box.prototype",
-        ),
-        (
-            "class Box<T> { v?: T; static p() { return this.prototype; } }\nconsole.log(1);\n",
-            "this.prototype",
-        ),
-        // (Round 3's rust review: an element access of the prototype.)
-        (
-            "class Box<T> { v?: T; static p() { return Box[\"prototype\"]; } }\nconsole.log(1);\n",
-            "Box[\"prototype\"]",
-        ),
-    ] {
-        assert_eq!(rule(source), [made(at, "Box<any>")], "{source}");
-    }
-    // A class of no type parameters: its prototype is its instance type.
-    let source = "class Box { v = 1; static p(): number { return Box.prototype.v; } }\nconsole.log(Box.p());\n";
-    assert_eq!(rule(source), []);
-}
-
 fn pattern(at: &str, ty: &str) -> Found {
     (
         at.to_string(),
@@ -719,15 +684,6 @@ fn each_guard_of_the_innermost_expression_holds_its_side() {
         (
             "function f(v: Function): number { const r: number = v().length; return r; }\nconsole.log(f(() => \"a\"));\n",
             vec![untyped_call("v()", "Function")],
-        ),
-        // The findings in source order, a made one before a written one
-        // it contains.
-        (
-            "class Box<T> { v?: T; static p() { return Box[(\"prototype\" as any) as \"prototype\"]; } }\nconsole.log(1);\n",
-            vec![
-                made("Box[(\"prototype\" as any) as \"prototype\"]", "Box<any>"),
-                written(),
-            ],
         ),
         // A `this` parameter's default narrows the parameter's `this`
         // (beside the lowering's refusal of a `this` parameter).

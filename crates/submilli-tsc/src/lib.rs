@@ -118,6 +118,7 @@ mod predicate_rules;
 pub mod prelude;
 #[cfg(test)]
 mod profile_hook_tests;
+mod prototype_rules;
 mod quoting;
 mod sources;
 mod span_sets;

@@ -35,7 +35,10 @@
 //!   below the top level, a call signature or a function type (STC0050); a
 //!   construct signature and a constructor type (STC0051); a written tuple
 //!   type the checker gives a rest element (STC0052); a class expression
-//!   and a class declared below the top level (STC0053).
+//!   and a class declared below the top level (STC0053); the constructs of
+//!   a regular-expression literal the runtime's engine does not run, the
+//!   first of each kind (STC0125, `regex_syntax`), none where the pin
+//!   reports an error within the literal.
 //!
 //! The rows TypeScript rejects itself are the pin's (`with`, TS1101 and
 //! TS2410; `jsdoc-types`, TS8020), and a binding named `eval` or
@@ -86,6 +89,8 @@ use crate::scanner_util::get_range_of_token_at_position;
 use crate::sources::Files;
 use crate::span_sets::Inners;
 use crate::unavailable::TokenStarts;
+
+mod regex_syntax;
 
 /// What the gate found in a program: its errors, the constructs it
 /// rejected and the constructs a feature that is on let through.
@@ -193,11 +198,12 @@ impl Gate {
     }
 
     /// Drops from `lowered` (the lowering's diagnostics) each STC0025
-    /// refusal, and each error of a cast's rows the lowering reports, that lies within a construct the gate rejected or holds the
-    /// gate's error there (D-859); notes on each refusal that holds the
-    /// distinctive token of a construct a feature let through (the
-    /// construct refused, or what holds it: no refusal of another cause
-    /// inside it) that the runtime does not run it yet.
+    /// refusal, and each error of a cast's rows or of a host function's type
+    /// argument the lowering reports, that lies within a construct the gate
+    /// rejected or holds the gate's error there (D-859); notes on each
+    /// refusal that holds the distinctive token of a construct a feature let
+    /// through (the construct refused, or what holds it: no refusal of
+    /// another cause inside it) that the runtime does not run it yet.
     pub(crate) fn recover(&self, lowered: &mut Vec<Diagnostic>) {
         if self.codes.is_empty() && self.lifted.is_empty() {
             return;
@@ -205,7 +211,7 @@ impl Gate {
         lowered.retain(|diagnostic| {
             !matches!(
                 diagnostic.code,
-                Code::Stc(Stc::NotLowered | Stc::ErasedCast | Stc::UntestedCast)
+                Code::Stc(Stc::NotLowered | Stc::ErasedCast | Stc::UntestedCast | Stc::HostGeneric)
             ) || !(self.constructs.hold(diagnostic.span) || self.errors.any_within(diagnostic.span))
         });
         for diagnostic in lowered.iter_mut() {
@@ -347,7 +353,8 @@ const fn global_types(rule: Rule) -> &'static [&'static str] {
         | Rule::GenericClosure
         | Rule::ConstructSignature
         | Rule::TupleRest
-        | Rule::NestedClass => &[],
+        | Rule::NestedClass
+        | Rule::RegexSyntax => &[],
     }
 }
 
@@ -362,7 +369,8 @@ enum Gap {
     Lowering,
     /// Nothing: the lowering lowers it (labels since INT-058, tagged
     /// templates since INT-045, generic closures since INT-038, a
-    /// `Record` of generic keys as any generic mapped type), so a
+    /// `Record` of generic keys as any generic mapped type, an intrinsic's
+    /// value since INT-052), so a
     /// refusal around one is of another cause and gets no note; such a
     /// feature is on by default (D-862, `Cargo.toml`).
     None,
@@ -375,7 +383,8 @@ const fn gap(feature: Feature) -> Gap {
         | Feature::TaggedTemplates
         | Feature::GenericClosures
         | Feature::Intersections
-        | Feature::RecordKeys => Gap::None,
+        | Feature::RecordKeys
+        | Feature::IntrinsicValues => Gap::None,
         Feature::ClassValues => Gap::Lowering,
         Feature::Async
         | Feature::Namespaces
@@ -386,7 +395,8 @@ const fn gap(feature: Feature) -> Gap {
         | Feature::ObjectAccessors
         | Feature::TupleRest
         | Feature::EnumForms
-        | Feature::NestedClasses => Gap::Runtime,
+        | Feature::NestedClasses
+        | Feature::RegexFeatures => Gap::Runtime,
     }
 }
 
@@ -409,6 +419,8 @@ const fn feature_phrase(feature: Feature) -> &'static str {
         Feature::Intersections => "intersections of no object types",
         Feature::EnumForms => "enums of number and string members and reverse mappings",
         Feature::RecordKeys => "`Record` keys of a type parameter",
+        Feature::IntrinsicValues => "compiler intrinsics read as values",
+        Feature::RegexFeatures => "this regular-expression syntax",
     }
 }
 
@@ -440,6 +452,7 @@ enum Rule {
     ConstructSignature,
     TupleRest,
     NestedClass,
+    RegexSyntax,
 }
 
 impl Rule {
@@ -469,6 +482,7 @@ impl Rule {
             Rule::ConstructSignature => Stc::ConstructSignatures,
             Rule::TupleRest => Stc::TupleRest,
             Rule::NestedClass => Stc::NestedClasses,
+            Rule::RegexSyntax => Stc::RegexFeatures,
         }
     }
 
@@ -488,6 +502,7 @@ impl Rule {
             Rule::ConstructSignature => Some(Feature::ClassValues),
             Rule::TupleRest => Some(Feature::TupleRest),
             Rule::NestedClass => Some(Feature::NestedClasses),
+            Rule::RegexSyntax => Some(Feature::RegexFeatures),
             Rule::Decorator
             | Rule::Var
             | Rule::ImportEquals
@@ -556,6 +571,9 @@ impl Rule {
             Rule::NestedClass => {
                 "Class expressions and classes below the top level are deferred in this language profile."
             }
+            Rule::RegexSyntax => {
+                "Regular-expression syntax the runtime's engine does not run is deferred in this language profile."
+            }
         }
     }
 
@@ -590,20 +608,24 @@ impl Rule {
             Rule::ConstructSignature => "pass a factory function",
             Rule::TupleRest => "use an object with an array field",
             Rule::NestedClass => "declare the class at the top level",
+            // (Each construct has its own, `regex_syntax`.)
+            Rule::RegexSyntax => "write the expression without it",
         }
     }
 }
 
 /// A finding: its rule, the span of its error and the spans of its
-/// constructs (several for an overload set), in the file `root`.
+/// constructs (several for an overload set), in the file `root`; of a
+/// regular expression's, the construct and its text as a message quotes it.
 struct Finding {
     rule: Rule,
     at: (i32, i32),
     constructs: Vec<(i32, i32)>,
+    regex: Option<(regex_syntax::Construct, String)>,
 }
 
 /// The gate's errors over the caller's files (`files`), with the features
-/// `features` lifted.
+/// `features` lifted; `pin_errors` are the spans of the pin's.
 ///
 /// # Errors
 ///
@@ -613,6 +635,7 @@ pub(crate) fn check(
     pool: &mut CheckerPool<'_>,
     files: &Files<'_>,
     features: Features,
+    pin_errors: &Inners,
 ) -> Result<Gate, CompilerFailure> {
     let ast = program.ast();
     let checker = pool.checker();
@@ -645,6 +668,12 @@ pub(crate) fn check(
         found.sort_by_key(|finding| (finding.at, finding.rule));
         for finding in found {
             let at = files.span(root, finding.at.0, finding.at.1)?;
+            if finding.regex.is_some()
+                && let Some(&(start, end)) = finding.constructs.first()
+                && pin_errors.any_within(files.span(root, start, end)?)
+            {
+                continue;
+            }
             let mut found_constructs = Vec::with_capacity(finding.constructs.len());
             for (start, end) in finding.constructs {
                 found_constructs.push(files.span(root, start, end)?);
@@ -670,7 +699,8 @@ pub(crate) fn check(
                     if !gate.first.iter().any(|(rule, _)| *rule == finding.rule) {
                         gate.first.push((finding.rule, at));
                     }
-                    gate.diagnostics.push(diagnostic(finding.rule, feature, at));
+                    gate.diagnostics
+                        .push(diagnostic(finding.rule, feature, at, finding.regex));
                     let code = finding.rule.code();
                     if !gate.codes.contains(&code) {
                         gate.codes.push(code);
@@ -703,13 +733,23 @@ pub(crate) fn check(
 /// runtime lacks the construct, then the repair (`docs/diagnostics.md`,
 /// "Cargo features off"). A `var` gets no rewrite to `let`: a `let` is
 /// scoped to its block, so a read after the block or a second declaration
-/// of the name would no longer compile.
-fn diagnostic(rule: Rule, feature: Option<Feature>, at: Span) -> Diagnostic {
+/// of the name would no longer compile. A regular expression's construct
+/// (`regex`) is named after the feature, and its repair is its own.
+fn diagnostic(
+    rule: Rule,
+    feature: Option<Feature>,
+    at: Span,
+    regex: Option<(regex_syntax::Construct, String)>,
+) -> Diagnostic {
     let mut diagnostic = Diagnostic::stc(rule.code(), at, rule.message());
     if let Some(feature) = feature {
         diagnostic = diagnostic.with_note(feature_off_note(feature));
     }
-    diagnostic.with_note(rule.repair())
+    if let Some((construct, text)) = &regex {
+        diagnostic = diagnostic.with_note(format!("`{text}` {}", construct.phrase()));
+    }
+    let repair = regex.map_or(rule.repair(), |(construct, _)| construct.repair());
+    diagnostic.with_note(repair)
 }
 
 /// The note of an error of a construct of the feature `feature`, off: the
@@ -853,6 +893,7 @@ impl Walk<'_, '_> {
             rule,
             at,
             constructs,
+            regex: None,
         });
     }
 
@@ -935,6 +976,7 @@ impl Walk<'_, '_> {
                 self.generic_signature(node);
             }
             SyntaxKind::TupleType => self.tuple_rest(node),
+            SyntaxKind::RegularExpressionLiteral => self.regular_expression(node),
             SyntaxKind::ClassExpression => self.nested_class(node),
             SyntaxKind::ClassDeclaration if !is_top_level(ast, node) => self.nested_class(node),
             _ => {}
@@ -1198,6 +1240,35 @@ impl Walk<'_, '_> {
         };
         if rest {
             self.report_node(Rule::TupleRest, node);
+        }
+    }
+
+    /// The constructs of the regular-expression literal `node` that the
+    /// runtime's engine does not run, each at its own text.
+    fn regular_expression(&mut self, node: Node) {
+        let text = node.text(self.ast);
+        let literal = self.token_span(node);
+        for found in regex_syntax::unsupported(text) {
+            // (Defences: a place of the literal's text is one of its file,
+            // whose positions are `i32`s.)
+            let place = |offset: usize| {
+                i32::try_from(offset)
+                    .ok()
+                    .and_then(|offset| literal.0.checked_add(offset))
+            };
+            let (Some(start), Some(end)) = (place(found.start), place(found.end)) else {
+                continue;
+            };
+            let quoted = text.get(found.start..found.end).unwrap_or_default();
+            self.found.push(Finding {
+                rule: Rule::RegexSyntax,
+                at: (start, end),
+                constructs: vec![literal],
+                regex: Some((
+                    found.construct,
+                    crate::quoting::shortened(&crate::sources::text_of(quoted)),
+                )),
+            });
         }
     }
 
@@ -1509,7 +1580,7 @@ mod tests {
         assert!(!holders.hold(span(2, 0, 500)));
     }
 
-    const RULES: [Rule; 24] = [
+    const RULES: [Rule; 25] = [
         Rule::Decorator,
         Rule::Var,
         Rule::ImportEquals,
@@ -1534,6 +1605,7 @@ mod tests {
         Rule::ConstructSignature,
         Rule::TupleRest,
         Rule::NestedClass,
+        Rule::RegexSyntax,
     ];
 
     #[test]
@@ -1557,12 +1629,14 @@ mod tests {
 
     #[test]
     fn every_feature_has_its_rule_and_its_phrase() {
-        // (`intersections`, `enum-forms` and `record-keys` are only the
-        // checker's to tell: their rules are `feature_rules`', PRF-013.)
+        // (`intersections`, `enum-forms`, `record-keys` and
+        // `intrinsic-values` are only the checker's to tell: their rules
+        // are `feature_rules`', PRF-013.)
         let checkers = [
             Feature::Intersections,
             Feature::EnumForms,
             Feature::RecordKeys,
+            Feature::IntrinsicValues,
         ];
         for feature in Feature::ALL {
             assert_eq!(

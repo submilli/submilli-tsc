@@ -316,10 +316,12 @@ impl Covering {
             // comes in there, as an implicit `any`'s: of the value it is
             // at, whatever type holds it, PRF-015; so is row
             // `no-function-type`'s at a read narrowed to `Function`,
-            // PRF-017.)
+            // PRF-017, and row `prototype-mutation`'s at a generic class's
+            // `prototype`, which TypeScript types with `any`, PRF-009.)
             if code.is_some_and(is_implicit_any_code)
                 || diagnostic.code == Code::Stc(Stc::AnyBan)
                 || diagnostic.code == Code::Stc(Stc::FunctionType)
+                || diagnostic.code == Code::Stc(Stc::PrototypeMutation)
             {
                 implicit_any.push(key);
             }

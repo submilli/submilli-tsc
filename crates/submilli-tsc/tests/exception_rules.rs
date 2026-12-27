@@ -633,3 +633,134 @@ fn a_clause_of_a_mixins_class_derives_through_the_mixins_base() {
         Vec::<Found>::new()
     );
 }
+
+/// `inner` in an outer `try` whose clause reads `x`, `string | number` and
+/// a string before the `try`, as a string's length.
+fn nested(classes: &str, inner: &str) -> Vec<(String, String)> {
+    let source = format!(
+        "{classes}function f(k: number): number {{\n  let x: string | number = \"a\";\n  try {{\n    {inner}\n  }} catch (e) {{\n    return x.length;\n  }}\n  return 0;\n}}\nfunction main(): number {{ return f(1); }}\n"
+    );
+    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
+    located(&source, &diagnostics)
+        .into_iter()
+        .map(|(at, message, ..)| (at, message))
+        .collect()
+}
+
+const WRITES: &str = "x = 1; throw new Error(\"b\");";
+
+#[test]
+fn an_error_no_clause_catches_carries_the_writes_before_it_to_the_outer_clause() {
+    // Row `nested-try-rethrow-flow` (O-196, PRF-009): a typed clause lets an
+    // error of another class out, so the outer clause sees the writes of the
+    // inner `try`.
+    let number = (
+        "length".to_string(),
+        "Property 'length' does not exist on type 'string | number'.".to_string(),
+    );
+    let own = "class Own extends Error { }\n";
+    for clauses in [
+        "catch (e: RangeError) { x = \"c\"; }",
+        "catch (e: RangeError) { x = \"c\"; } catch (e: TypeError) { x = \"d\"; }",
+        "catch (e: Own) { x = \"c\"; }",
+        "catch ({ message }: Own) { x = message; }",
+    ] {
+        assert_eq!(
+            nested(own, &format!("try {{ {WRITES} }} {clauses}")),
+            std::slice::from_ref(&number),
+            "{clauses}"
+        );
+    }
+    // Two levels of it, and one inside a clause.
+    assert_eq!(
+        nested(
+            "",
+            &format!(
+                "try {{ try {{ {WRITES} }} catch (e: RangeError) {{ x = \"c\"; }} }} catch (e: TypeError) {{ x = \"d\"; }}"
+            )
+        ),
+        std::slice::from_ref(&number)
+    );
+    // A class of the program's named `Error` catches its own alone.
+    assert_eq!(
+        nested(
+            "class Error extends RangeError { }\n",
+            "try { x = 1; throw new RangeError(\"b\"); } catch (e: Error) { x = \"c\"; }"
+        ),
+        std::slice::from_ref(&number)
+    );
+    // An alias, of the name `Error` too, is what it names.
+    for (declared, annotation) in [
+        ("type Error = RangeError;\n", "Error"),
+        ("export type Error = RangeError;\n", "Error"),
+        ("type Error<T> = RangeError;\n", "Error<1>"),
+        ("type R = RangeError;\ntype S = (R);\n", "S"),
+        ("", "(RangeError)"),
+    ] {
+        assert_eq!(
+            nested(
+                declared,
+                &format!("try {{ {WRITES} }} catch (e: {annotation}) {{ x = \"c\"; }}")
+            ),
+            std::slice::from_ref(&number),
+            "{declared}{annotation}"
+        );
+    }
+}
+
+#[test]
+fn many_clauses_of_a_chain_of_aliases_are_bound_in_bounded_time() {
+    let started = std::time::Instant::now();
+    let aliases: Vec<String> = (1..3_000)
+        .map(|index| format!("type A{index} = A{};\n", index - 1))
+        .collect();
+    let declared = format!("type A0 = unknown;\n{}", aliases.concat());
+    let clauses = "try { x = \"b\"; } catch (e: A2999) { x = \"c\"; }\n".repeat(3_000);
+    nested(&declared, &clauses);
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+}
+
+#[test]
+fn clauses_that_catch_every_error_keep_typescripts_flow() {
+    for clauses in [
+        "catch { x = \"c\"; }",
+        "catch (e) { x = \"c\"; }",
+        "catch (e: Error) { x = \"c\"; }",
+        "catch (e: unknown) { x = \"c\"; }",
+        "catch (e: RangeError) { x = \"c\"; } catch (e) { x = \"d\"; }",
+        // An explicit rethrow is TypeScript's own hole, kept (O-196).
+        "catch (e) { if (k > 0) throw e; }",
+    ] {
+        assert_eq!(
+            nested("", &format!("try {{ {WRITES} }} {clauses}")),
+            [],
+            "{clauses}"
+        );
+    }
+    // Through parentheses and aliases.
+    for (declared, annotation) in [
+        ("", "(unknown)"),
+        ("", "(Error)"),
+        ("type U = unknown;\n", "U"),
+        ("type U = (Error);\ntype V = U;\n", "V"),
+    ] {
+        assert_eq!(
+            nested(
+                declared,
+                &format!("try {{ {WRITES} }} catch (e: {annotation}) {{ x = \"c\"; }}")
+            ),
+            [],
+            "{declared}{annotation}"
+        );
+    }
+    // What the inner `try` leaves as it was keeps its narrowing, and so
+    // does the code after it.
+    assert_eq!(
+        nested(
+            "",
+            "try { throw new Error(\"b\"); } catch (e: RangeError) { x = \"c\"; }\n    k = x.length;"
+        ),
+        []
+    );
+}

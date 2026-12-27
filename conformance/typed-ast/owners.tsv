@@ -77,7 +77,7 @@ the overloads of the constructor of the class `…`	EXT-001	Cargo feature `overl
 the private name `…` beside a member named by its text, of the class `…`	EXT-001	contract shape: a class keys its members by name (CD-028, D-744)
 the read of `…` in a pattern, of a value of the type `…`	INT-098	a pattern's read of a value the lowering does not express
 the reference to `…`	INT-098	a read of a name the lowering refuses with its declaration
-the spread of a value of type `…`	PRF-009	rows of spreads (`spread-built-in`, `generic-spread`)
+the spread of a value of type `…`	PRF-061	rows of spreads (`spread-built-in`, `generic-spread`)
 the static member `…` that no class declares, written as `…`	INT-098	a static member no class declares
 the static member that no class declares, written as `…`	INT-098	a static member no class declares
 the type `…`	INT-098	a type the lowering does not express: conditional, template and constructor types, `typeof` a class, and others

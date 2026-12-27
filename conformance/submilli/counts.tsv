@@ -19,6 +19,7 @@ excluded	feature:namespaces	564
 excluded	feature:nested-classes	85
 excluded	feature:object-accessors	15
 excluded	feature:overloads	171
+excluded	feature:regex-features	9
 excluded	feature:symbols	140
 excluded	feature:tuple-rest	14
 excluded	feature:using	8
@@ -26,7 +27,8 @@ excluded	function-expando	22
 excluded	generic-value-conversions	6
 excluded	import-equals	17
 excluded	interface-merging	17
-excluded	not-lowered	244
+excluded	not-lowered	242
+excluded	prototype-mutation	5
 excluded	require	5
 excluded	runtime-evaluation	12
 excluded	this-outside-class	31
@@ -45,10 +47,10 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1580
+pass		1571
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
-strict	any-ban	197
+strict	any-ban	194
 strict	array-invariance	1
 strict	assertion-predicates	2
 strict	cast-targets	1
@@ -79,7 +81,7 @@ row	absent-globals	122
 row	accessor-half-redefinition	3
 row	ambient-declarations	2058
 row	and-falsy-operand	1
-row	any-ban	1050
+row	any-ban	1046
 row	arguments	45
 row	array-holes	21
 row	array-invariance	54
@@ -108,6 +110,7 @@ row	feature:namespaces	1132
 row	feature:nested-classes	265
 row	feature:object-accessors	110
 row	feature:overloads	580
+row	feature:regex-features	11
 row	feature:symbols	381
 row	feature:tuple-rest	39
 row	feature:using	89
@@ -122,7 +125,7 @@ row	index-variance	37
 row	interface-merging	37
 row	loose-eq-as-strict	3
 row	method-parameter-variance	16
-row	method-slot-write	17
+row	method-slot-write	12
 row	named-iterator-protocol	3
 row	new-target-function	4
 row	no-evolving-any	12
@@ -130,10 +133,11 @@ row	no-function-type	6
 row	nominal-classes	110
 row	nominal-enums	11
 row	nominal-method-interfaces	7
-row	not-lowered	611
+row	not-lowered	608
 row	object-type-truthiness	1
 row	optional-member-width	35
 row	overload-type-parameter-erasure	3
+row	prototype-mutation	18
 row	readonly-member-view	33
 row	relation-depth	1
 row	relational-same-type	10

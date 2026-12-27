@@ -5,7 +5,9 @@
 //! the check is the pin's, and the lowering's refusal, where it has one,
 //! notes that the construct is not run yet. `intersections` (O-50,
 //! STC0056), `enum-forms` (O-66, STC0057), `class-values` (O-64, STC0058),
-//! `tuple-rest` (O-65, STC0059) and `record-keys` (O-46, STC0090, PRF-007). TypeScript accepts each program.
+//! `tuple-rest` (O-65, STC0059) `record-keys` (O-46, STC0090, PRF-007) and
+//! `intrinsic-values` (O-97, STC0024, PRF-009). TypeScript accepts each
+//! program.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -37,6 +39,10 @@ const TUPLE_REST: &str = "Rest elements in tuple types are deferred in this lang
 const RECORD_KEY: &str =
     "`Record` keys that rest on a type parameter are deferred in this language profile.";
 const RECORD_KEY_REPAIR: &str = "write a key type the declaration knows (`string`, `number`, a union of literals), or use a `Map<K, V>`";
+
+const INTRINSIC: &str = "Compiler intrinsics read as values are deferred in this language profile.";
+const INTRINSIC_REPAIR: &str =
+    "call it directly, or pass a function that calls it (`(text) => JSON.parse(text)`)";
 
 const REFUSAL: &str = "this compiler cannot lower ";
 
@@ -839,4 +845,64 @@ fn many_forms_are_checked_within_a_time_bound() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// The errors of `source` with `intrinsic-values` alone off: each one's
+/// text.
+fn intrinsic_values(source: &str) -> Vec<String> {
+    let all = found(without(Feature::IntrinsicValues), source);
+    for one in &all {
+        assert_eq!(
+            *one,
+            error(
+                &one.0,
+                INTRINSIC,
+                Feature::IntrinsicValues,
+                INTRINSIC_REPAIR
+            ),
+            "{source}"
+        );
+    }
+    all.into_iter().map(|(at, ..)| at).collect()
+}
+
+#[test]
+fn an_intrinsic_read_as_a_value_is_rejected_with_the_feature_off() {
+    for (source, at) in [
+        (
+            "const f = JSON.parse;\nconsole.log(f(\"1\"));",
+            "JSON.parse",
+        ),
+        (
+            "const f = JSON[\"stringify\"];\nconsole.log(f(1));",
+            "JSON[\"stringify\"]",
+        ),
+        ("console.log([\"1\"].map(JSON.parse).length);", "JSON.parse"),
+        (
+            "const f = (BigInt.fromString)!;\nconsole.log(f(\"1\"));",
+            "BigInt.fromString",
+        ),
+        (
+            "const check = true ? assert : null;\nconsole.log(check === null);",
+            "assert",
+        ),
+        ("const o = { assert };\no.assert(true);", "assert"),
+        ("console.log(typeof JSON.parse);", "JSON.parse"),
+        ("console.log(JSON.parse.length);", "JSON.parse"),
+    ] {
+        let source = format!("{source}\n");
+        assert_eq!(intrinsic_values(&source), [at], "{source}");
+        assert!(
+            !diagnostics(Features::ALL, &source)
+                .iter()
+                .any(|d| d.message == INTRINSIC),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_call_of_an_intrinsic_and_a_name_of_the_programs_own_are_accepted() {
+    let source = "interface P { parse(text: string): number }\nconst own: P = { parse: (text) => text.length };\nfunction f(assert: (x: boolean) => void): void { const g = assert; g(true); }\nf((x) => assert(x));\nconst p = own.parse;\nassert(true);\n(assert)(true, \"m\");\nconsole.log(p(\"1\"), JSON.stringify(JSON.parse!(\"1\")), JSON[\"parse\"](\"2\"), BigInt.fromString(\"1\"), own.parse.length);\ntype Q = typeof JSON.parse;\nconst q: Q = (text) => text;\nconsole.log(q(\"\"));\n";
+    assert_eq!(intrinsic_values(source), [] as [&str; 0]);
 }

@@ -26,7 +26,7 @@
 //! parameters of their own types (`f(1, ...xs)`), which no argument
 //! follows, is row `spread-over-optionals`' (`Proposed`), and a rest
 //! parameter of a type parameter's tuple is row
-//! `optional-spread-generic-rest`'s (O-170, PRF-009).
+//! `optional-spread-generic-rest`'s (O-170, PRF-061).
 
 #![deny(
     clippy::unwrap_used,

@@ -22,11 +22,10 @@
 //!     variable's resolved type, or an error lies within the place;
 //!   - a read or a call of a declaration of another file than the caller's
 //!     (a package's) whose type holds `any`;
-//!   - any other expression of an `any` none of those explains (`C.prototype`
-//!     of a generic class `C`, `C<any>`, even where `C` holds it through a
-//!     static member that returns it; `v!` of a variable TypeScript types
-//!     by its assignments, which it reads with no error as `any` where the
-//!     flow walk does not type it, `isAutomaticTypeInNonNull`);
+//!   - any other expression of an `any` none of those explains (`v!` of a
+//!     variable TypeScript types by its assignments, which it reads with no
+//!     error as `any` where the flow walk does not type it,
+//!     `isAutomaticTypeInNonNull`);
 //!   - a parameter's array pattern of no type, no initializer and no
 //!     context whose type TypeScript makes with an `any` no error reports
 //!     (`function f([]) {}`, `([,]) => 1`: an empty pattern's `Iterable`, an
@@ -335,7 +334,7 @@ pub(crate) fn check(
                         continue;
                     }
                     let holds = rule.holds_any(facts.ty);
-                    if holds && (!held_below || rule.is_generic_prototype(node, &facts)) {
+                    if holds && !held_below {
                         let start = get_token_pos_of_node(ast, node, root, false);
                         let span = files.span(root, start, node.end(ast))?;
                         if !errors.any_within(span)
@@ -424,7 +423,7 @@ impl Rule<'_, '_> {
             return *holds;
         }
         // (Not through a class's `prototype`, the instance with its type
-        // arguments `any`: a read of it is the finding, `C.prototype`.)
+        // arguments `any`: a read of it is row `prototype-mutation`'s error.)
         let holds = crate::type_parts::holds_part_but(
             self.checker,
             ty,
@@ -438,35 +437,6 @@ impl Rule<'_, '_> {
         ) == Some(true);
         self.holds.insert(ty, holds);
         holds
-    }
-
-    /// Whether `node` reads a generic class's `prototype`, the instance
-    /// with its type arguments `any` (`getTypeOfPrototypeProperty`), of a
-    /// member or an element access (`Box["prototype"]`): its own finding, also where the class's name holds that `any` (a static
-    /// member that returns it, `static p() { return Box.prototype; }`),
-    /// which is the class's own declaration's, no finding.
-    fn is_generic_prototype(&mut self, node: Node, facts: &ExpressionFacts) -> bool {
-        if !matches!(
-            node.kind(self.ast),
-            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-        ) {
-            return false;
-        }
-        let Some(symbol) = facts.symbol else {
-            return false;
-        };
-        if !self
-            .checker
-            .sym(symbol)
-            .flags
-            .intersects(SymbolFlags::PROTOTYPE)
-        {
-            return false;
-        }
-        let class = self.checker.get_parent_of_symbol_exported(symbol);
-        class.is_some()
-            && self.checker.get_declared_type_of_symbol(class)
-                != self.checker.get_type_of_symbol(symbol)
     }
 
     /// Of a parameter `node` whose name is an array pattern, of no type, no

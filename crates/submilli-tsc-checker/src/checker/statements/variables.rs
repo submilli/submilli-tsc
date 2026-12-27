@@ -153,7 +153,12 @@ impl<'a> Checker<'a> {
                 );
                 if need_check_initializer {
                     let initializer_type = self.check_expression_cached(initializer);
-                    if self.strict_null_checks && need_check_widened_type {
+                    // SUBMILLI INTERVENTION (O-114): in `submilli` mode a
+                    // direct `JSON.parse` call's `unknown` is tested against
+                    // the annotation at run time (`hook_json_slot`), not
+                    // here; Go: checker/checker.go:checkVariableLikeDeclaration
+                    if self.hook_json_slot(node) {
+                    } else if self.strict_null_checks && need_check_widened_type {
                         self.check_non_null_non_void_type(initializer_type, node);
                     } else {
                         let target =
@@ -202,14 +207,20 @@ impl<'a> Checker<'a> {
                 && !is_for_in_statement(self.ast, node.parent(self.ast).parent(self.ast))
             {
                 let initializer_type = self.check_expression_cached(initializer);
-                self.check_type_assignable_to_and_optionally_elaborate(
-                    initializer_type,
-                    t,
-                    node,
-                    initializer,
-                    None, /*headMessage*/
-                    None,
-                );
+                // SUBMILLI INTERVENTION (O-114): as a pattern's above, a
+                // direct `JSON.parse` call's `unknown` is tested against the
+                // annotation at run time (`hook_json_slot`), not here; Go:
+                // checker/checker.go:checkVariableLikeDeclaration
+                if !self.hook_json_slot(node) {
+                    self.check_type_assignable_to_and_optionally_elaborate(
+                        initializer_type,
+                        t,
+                        node,
+                        initializer,
+                        None, /*headMessage*/
+                        None,
+                    );
+                }
                 let block_scope_kind =
                     self.get_combined_node_flags_cached(node) & NodeFlags::BLOCK_SCOPED;
                 if block_scope_kind == NodeFlags::AWAIT_USING {

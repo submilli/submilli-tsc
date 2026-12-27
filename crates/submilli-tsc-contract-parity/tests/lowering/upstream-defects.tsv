@@ -92,3 +92,8 @@ packages/modules/synthesized_alias_export	SUB-2640	codegen	uses private type `Pa
 1116_a_dictionary_of_undefined.ts	SUB-2830	codegen	error cannot occupy a value slot
 1131_to_string_of_another_signature.ts	SUB-2844	throws	cast failure	(nothing)
 packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/fin#finalizer:argument` already defined
+1149_regular_expression_classes_and_angles.ts	SUB-2847	result	1	1\n2\n3\n4\n5\n6\n7\n8\n
+1150_a_host_type_argument_that_grows.ts	SUB-2270	codegen	type descriptor allocated
+1151_a_host_type_argument_nested_in_itself.ts	SUB-2848	codegen	type descriptor allocated
+1152_a_regular_expression_of_a_large_count.ts	SUB-2849	throws	SyntaxError	(nothing)
+1153_the_elements_of_an_array_like.ts	SUB-2850	result	,|	(nothing)

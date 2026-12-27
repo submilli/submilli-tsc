@@ -495,7 +495,7 @@ fn a_parameter_property_of_the_class_is_a_member_of_it() {
 #[test]
 fn the_class_read_as_a_value_in_its_bodies_is_refused_as_in_the_fixed_program() {
     // Row `class-values` (EXT-001): its name alone, a cast of it whose
-    // static is read, its prototype; each at the place the fixed program
+    // static is read (its prototype is STC0126's, `prototype_rules`); each at the place the fixed program
     // refuses, not hidden as a use of the class.
     let r = r();
     for (form, place) in [
@@ -508,7 +508,6 @@ fn the_class_read_as_a_value_in_its_bodies_is_refused_as_in_the_fixed_program() 
             format!("static s() {{ return (C as typeof C).t + {r}; }} static t = 1;"),
             "(C as typeof C)",
         ),
-        (format!("m() {{ return k(C.prototype.b, {r}); }}"), "C"),
     ] {
         let class = format!("{HEAD}class C extends B {{ MEMBER b = 1; {form} }}");
         class_as_fixed(&class);

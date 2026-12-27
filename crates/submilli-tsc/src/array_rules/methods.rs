@@ -4,10 +4,13 @@
 //!
 //! - `flat` (row `flat-static-type`, O-140, STC0089): [`super::flat`];
 //! - `push`, `pop`, `shift`, `unshift` and `splice` of a tuple (row
-//!   `tuple-mutators`, O-123, STC0092): [`super::tuple_mutators`].
+//!   `tuple-mutators`, O-123, STC0092): [`super::tuple_mutators`];
+//! - `Array.from` of an array-like (row `array-from-array-like`, O-124,
+//!   STC0128; PRF-009): [`super::from`].
 //!
 //! A call is of one of them where the signature it resolved to is one the
-//! prelude's `Array` or `ReadonlyArray` declares for that name: through
+//! prelude's `Array` or `ReadonlyArray` (for `from`, the `Array` value's
+//! type) declares for that name: through
 //! `.` and a literal key, `?.`, parentheses and `!`, a union's or a type
 //! parameter's receiver and an interface over an array; a method of a
 //! program's own class is not. None where the pin reports an error within
@@ -35,7 +38,7 @@ use rustc_hash::FxHashMap;
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use super::flat::FlatTypes;
-use super::tuple_mutators;
+use super::{from, tuple_mutators};
 use crate::ast::{Ast, skip_parentheses};
 use crate::diagnostic::Diagnostic;
 use crate::prelude::{Checker, IterationUse, Node, SymbolId, SyntaxKind, TypeId};
@@ -53,9 +56,11 @@ pub(super) enum Method {
     Shift,
     Unshift,
     Splice,
+    From,
 }
 
 impl Method {
+    /// The methods of an array's own.
     const ALL: [Method; 6] = [
         Method::Flat,
         Method::Push,
@@ -74,11 +79,12 @@ impl Method {
             Method::Shift => "shift",
             Method::Unshift => "unshift",
             Method::Splice => "splice",
+            Method::From => "from",
         }
     }
 }
 
-/// The STC0089 and STC0092 errors of the caller's sources, in the caller's
+/// The STC0089, STC0092 and STC0128 errors of the caller's sources, in the caller's
 /// order and by position in each; none in a call the pin reports an error
 /// within (`pin_errors`).
 ///
@@ -116,6 +122,7 @@ pub(super) fn check(
             }
             let error = match call.method {
                 Method::Flat => flats.error(checker, ast, &call, span),
+                Method::From => from::error(checker, ast, &call, span),
                 _ => tuple_mutators::error(checker, ast, root, &call, span),
             };
             found.extend(error);
@@ -135,9 +142,14 @@ pub(super) struct MethodCall {
 }
 
 /// The declarations of the methods in the prelude's `Array` and
-/// `ReadonlyArray`.
+/// `ReadonlyArray`, and of `from` in its `ArrayConstructor`.
 fn declarations(checker: &mut Checker<'_>) -> FxHashMap<Node, Method> {
     let mut declarations = FxHashMap::default();
+    // (A defence: the prelude declares `Array`.)
+    if let Some(array) = crate::namespace_rules::global_value(checker, "Array") {
+        let constructor = checker.get_type_of_symbol(array);
+        note_method(checker, constructor, Method::From, &mut declarations);
+    }
     for array in [
         checker.global_array_type,
         checker.global_readonly_array_type,
@@ -147,16 +159,26 @@ fn declarations(checker: &mut Checker<'_>) -> FxHashMap<Node, Method> {
             continue;
         }
         for method in Method::ALL {
-            let member: SymbolId = checker.get_property_of_type_exported(array, method.name());
-            if member.is_nil() {
-                continue;
-            }
-            for &declaration in &checker.sym(member).declarations {
-                declarations.insert(declaration, method);
-            }
+            note_method(checker, array, method, &mut declarations);
         }
     }
     declarations
+}
+
+/// Adds the declarations of `method` in the type `holder`.
+fn note_method(
+    checker: &mut Checker<'_>,
+    holder: TypeId,
+    method: Method,
+    declarations: &mut FxHashMap<Node, Method>,
+) {
+    let member: SymbolId = checker.get_property_of_type_exported(holder, method.name());
+    if member.is_nil() {
+        return;
+    }
+    for &declaration in &checker.sym(member).declarations {
+        declarations.insert(declaration, method);
+    }
 }
 
 /// The call of one of the methods that `node` is, by the declaration of

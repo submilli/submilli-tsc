@@ -521,12 +521,11 @@ fn every_write_to_a_method_is_rejected() {
             "export function w(a: A): void {\n  (a.m as () => number) = () => 2;\n}\n",
             "a.m",
         ),
-        // `this`, the prototype, a static method.
+        // `this`, a static method.
         (
             "export class B {\n  m(): number {\n    return 1;\n  }\n  reset(): void {\n    this.m = () => 2;\n  }\n}\n",
             "this.m",
         ),
-        ("A.prototype.m = () => 2;\nexport {};\n", "A.prototype.m"),
         (
             "export class S {\n  static make(): number {\n    return 1;\n  }\n}\nS.make = () => 2;\n",
             "S.make",

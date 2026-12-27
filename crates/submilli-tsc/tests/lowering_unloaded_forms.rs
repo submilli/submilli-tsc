@@ -365,7 +365,7 @@ fn a_spread_of_a_generic_mapped_type_s_intersection_is_built_by_name() {
     // Of a type parameter whose bound is a class's instance, alone or in
     // an intersection: TypeScript types the copy with the class's
     // methods, which JavaScript's copy has not: refused as a spread of `T`
-    // is (row `generic-instance-spread`, owner PRF-009).
+    // is (row `generic-instance-spread`, owner PRF-061).
     for (parameter, printed) in [
         ("Partial<T> & { t: 1 }", "Partial<T> & { t: 1; }"),
         ("Required<T>", "Required<T>"),

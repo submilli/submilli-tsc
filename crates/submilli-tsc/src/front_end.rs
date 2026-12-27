@@ -306,7 +306,8 @@ pub type Checked = (
 /// after a `delete`'s, `delete_rules`), the reads of a member a value may
 /// not have by its type (`absent_member_rules`), the writes through a cast (`cast_rules`), and of a module-level `let`'s initializer, a variable's definite
 /// assignment assertion and a union with `void` outside a return type
-/// among them (`declaration_rules`); then a read narrowed to the type
+/// among them (`declaration_rules`), and the prototypes a program sets or
+/// reads (`prototype_rules`, before them); then a read narrowed to the type
 /// `Function` (`function_type_rules`), the narrowings the profile does not
 /// take (`narrowing_rules`), the type predicates a function writes
 /// (`predicate_rules`) and a value of a type parameter a
@@ -329,7 +330,7 @@ pub(crate) fn submilli_checks(
     // (The pin's errors, before the checks after it add theirs: a rule
     // leaves a construct the pin reports an error inside to that error.)
     let pin_errors = crate::span_sets::Inners::pin_errors(reported);
-    let mut gate = crate::gate::check(program, pool, files, features)?;
+    let mut gate = crate::gate::check(program, pool, files, features, &pin_errors)?;
     gate.relate_global_types(reported);
     gate.place(reported);
     let mut unavailable = crate::unavailable::check(program, pool, files, scope)?;
@@ -403,6 +404,12 @@ pub(crate) fn submilli_checks(
         files,
         &pin_errors,
     )?);
+    reported.extend(crate::prototype_rules::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
     reported.extend(crate::declaration_rules::check(
         program,
         pool,
@@ -461,9 +468,9 @@ pub(crate) fn submilli_checks(
 /// read the profile does not narrow and a call whose flow it does not
 /// take, D-989, a type predicate its function does not keep, D-1012, a `flat`,
 /// a spread argument and a tuple's method whose types the run does not
-/// keep, PRF-007), so that the lowering runs as without them, as it runs without the gate's
+/// keep, PRF-007; an `Array.from` whose elements are missing, PRF-009), so that the lowering runs as without them, as it runs without the gate's
 /// errors (D-859).
-const UNCOVERING: [crate::diagnostic::Stc; 13] = [
+const UNCOVERING: [crate::diagnostic::Stc; 14] = [
     crate::diagnostic::Stc::UnionMemberWrite,
     crate::diagnostic::Stc::BrandedMemberWrite,
     crate::diagnostic::Stc::GenericLimits,
@@ -477,6 +484,7 @@ const UNCOVERING: [crate::diagnostic::Stc; 13] = [
     crate::diagnostic::Stc::FlatStaticType,
     crate::diagnostic::Stc::SpreadPositionShift,
     crate::diagnostic::Stc::TupleMutators,
+    crate::diagnostic::Stc::ArrayFromArrayLike,
 ];
 
 /// `covering` without the errors of [`UNCOVERING`]'s codes.

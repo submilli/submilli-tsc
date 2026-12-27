@@ -402,7 +402,7 @@ fn a_spread_of_a_generic_value_bounded_by_a_class_is_refused() {
         assert!(
             found[0].notes[0]
                 .1
-                .contains("row `generic-instance-spread`, `Proposed`, owner PRF-009"),
+                .contains("row `generic-instance-spread`, `Proposed`, owner PRF-061"),
             "{found:#?}"
         );
     }

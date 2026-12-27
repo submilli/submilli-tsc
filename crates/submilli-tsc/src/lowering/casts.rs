@@ -230,6 +230,50 @@ impl Lowerer<'_, '_> {
         Ok((id, target_ty))
     }
 
+    /// The initializer of the annotated `declaration`, a direct call of
+    /// `JSON.parse` (row `typed-json-slot`, O-114, the checker's
+    /// `hook_json_slot`), of the declared type `declared`, lowered to
+    /// `target_ty`: the call's value under the checked cast `JSON.parse(…) as
+    /// T` is, at the current level, the call a level below it. A type the
+    /// back end cannot test is the cast's error, at the annotation; an
+    /// `unknown` needs no test.
+    pub(super) fn lower_json_slot(
+        &mut self,
+        declaration: Node,
+        declared: TypeId,
+        target_ty: &Type,
+    ) -> Step<(ExprId, Type)> {
+        let initializer = declaration.initializer(self.ast);
+        self.enter(declaration)?;
+        let lowered = self.lower_expression(initializer);
+        self.leave();
+        let (value, value_ty) = lowered?;
+        if value_ty == *target_ty || value_ty == Type::Error {
+            return Ok((value, value_ty));
+        }
+        if let Some(untested) = self.untested_part(target_ty) {
+            let annotation = declaration.type_(self.ast);
+            let what = format!(
+                "the value `JSON.parse` gives the type `{}`",
+                self.type_text(declared)
+            );
+            return Err(self.refuse_untested(annotation, what, untested));
+        }
+        let check = Some(Box::new(self.cast_check(target_ty)));
+        let span = self.span(initializer)?;
+        let id = self.push_expr(
+            TypedExprKind::Cast {
+                value,
+                target_ty: target_ty.clone(),
+                check,
+            },
+            span,
+            target_ty.clone(),
+        )?;
+        self.externals.casts.insert(id);
+        Ok((id, target_ty.clone()))
+    }
+
     /// The type a checked cast to `target` tests its value against
     /// ([`check_of`]). The values of each enum it names are kept for the
     /// validator, which knows the script's own alone.
@@ -586,10 +630,13 @@ impl Lowerer<'_, '_> {
         target: crate::prelude::TypeId,
         untested: Untested,
     ) -> Stop {
-        let message = format!(
-            "a cast to `{}` cannot be checked at run time",
-            self.type_text(target)
-        );
+        let what = format!("a cast to `{}`", self.type_text(target));
+        self.refuse_untested(node, what, untested)
+    }
+
+    /// [`Self::refuse_untested_cast`] of the check `what`, at `node`.
+    fn refuse_untested(&mut self, node: Node, what: String, untested: Untested) -> Stop {
+        let message = format!("{what} cannot be checked at run time");
         let note_at = match self.span(node) {
             Ok(span) => span,
             Err(stop) => return stop,

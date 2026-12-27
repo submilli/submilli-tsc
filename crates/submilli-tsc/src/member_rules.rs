@@ -273,7 +273,10 @@ impl Rules<'_, '_, '_> {
                 findings.push(Finding::Receiver(kind, ty));
             }
         }
+        // (A write through a class's `prototype` has the error of the
+        // prototype's read, STC0126.)
         if access == Access::Write
+            && crate::prototype_rules::prototype_of(ast, self.checker, receiver).is_none()
             && let Some(method) = self.written_method(target)
         {
             findings.push(Finding::Method(method));

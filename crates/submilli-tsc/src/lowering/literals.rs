@@ -75,6 +75,25 @@ struct Origin {
 }
 
 impl Lowerer<'_, '_> {
+    /// Whether `member` of an object literal is a `__proto__: v`, which sets
+    /// the object's prototype in JavaScript (by a name, not computed).
+    pub(super) fn is_prototype_property(&mut self, member: Node) -> bool {
+        member.kind(self.ast) == SyntaxKind::PropertyAssignment
+            && member.name(self.ast).kind(self.ast) != SyntaxKind::ComputedPropertyName
+            && self.declared_member_name(member).as_deref() == Some("__proto__")
+    }
+
+    /// The stop of a literal's `__proto__: v`: the error of row
+    /// `prototype-mutation` (O-85, `prototype_rules`) at its name is its,
+    /// and it is refused where the rule left it to an error of the pin's.
+    pub(super) fn refuse_prototype_property(&mut self, member: Node) -> Stop {
+        match self.is_reported_at_node(member.name(self.ast)) {
+            Ok(true) => Stop::Covered,
+            Ok(false) => self.refuse(member, "a `__proto__` property"),
+            Err(failure) => Stop::Failed(failure),
+        }
+    }
+
     /// The object literal `node`.
     pub(super) fn lower_object_literal(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         self.refuse_written_this_parameter(node)?;
@@ -427,14 +446,8 @@ impl Lowerer<'_, '_> {
             written.push(match member.kind(ast) {
                 SyntaxKind::PropertyAssignment => {
                     let name = member.name(ast);
-                    // `__proto__: v` sets the object's prototype in
-                    // JavaScript (written by name, not computed), which the
-                    // operator's row `prototype-mutation` rejects (O-85),
-                    // its rule PRF-009's (I-149, D-262).
-                    if name.kind(ast) != SyntaxKind::ComputedPropertyName
-                        && self.declared_member_name(member).as_deref() == Some("__proto__")
-                    {
-                        return Err(self.refuse_syntax(member, "a `__proto__` property"));
+                    if self.is_prototype_property(member) {
+                        return Err(self.refuse_prototype_property(member));
                     }
                     if name.kind(ast) == SyntaxKind::ComputedPropertyName {
                         Written::Computed {
@@ -842,7 +855,7 @@ impl Lowerer<'_, '_> {
     /// own fields, with no method or accessor of its class's prototype, so
     /// no view of it as the class (the reads of its members) holds it, and
     /// the back end traps there (`cast failure`). Row
-    /// `generic-instance-spread` (`Proposed`, rule 4, D-472), owner PRF-009;
+    /// `generic-instance-spread` (`Proposed`, rule 4, D-472), owner PRF-061;
     /// a bound of object types and interfaces is lowered.
     fn refuse_generic_instance_spread(&mut self, written: &[Written]) -> Step<()> {
         for member in written {
@@ -878,7 +891,7 @@ impl Lowerer<'_, '_> {
             }
             let text = self.recorded_text(operand);
             let note = format!(
-                "JavaScript's copy of a class's instance is a plain object of its own fields, with no method or accessor of the class, while TypeScript types the copy as `{text}` (row `generic-instance-spread`, `Proposed`, owner PRF-009); spread a value of an object type of the fields, or copy the fields by name"
+                "JavaScript's copy of a class's instance is a plain object of its own fields, with no method or accessor of the class, while TypeScript types the copy as `{text}` (row `generic-instance-spread`, `Proposed`, owner PRF-061); spread a value of an object type of the fields, or copy the fields by name"
             );
             let construct = format!("the spread of a value of type `{text}`");
             return Err(self.refuse_with_note(*spread, &construct, note));

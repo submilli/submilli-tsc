@@ -1181,6 +1181,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             (count, _) => self.call_type_arguments(node, signature, count)?,
         };
+        self.check_host_generic(node, &callee.mangled, signature, &type_args)?;
         let ty = self.recorded_type(node)?;
         let ty = match callee.ret {
             Some(ret) => self.value_type(node, ret, ty)?,

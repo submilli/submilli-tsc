@@ -44,7 +44,7 @@ line 176: ours: 'var' declarations are excluded from this language profile. (tsc
 line 179: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 193: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 197: ours: `declare` is not allowed in a script (tsc accepts)
-line 209: ours: 'Point.prototype.add' writes the method 'add'; a write to a method is excluded from this language profile. (tsc accepts)
+line 209: ours: the class `Point` has no prototype object to read (tsc accepts)
 line 210: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
 line 213: ours: Type '{ x: number; y: number; add: (dx: number, dy: number) => Point; }' is not assignable to type 'Point'. (tsc accepts)
 line 217: ours: `this` is only valid inside a class method or constructor body (tsc accepts)

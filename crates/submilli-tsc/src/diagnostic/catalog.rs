@@ -5,9 +5,10 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0118` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0127` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
-/// STC0034, STC0035) and those of no rule yet (STC0095 to STC0112).
+/// STC0034, STC0035) and those of no rule yet (STC0095 to STC0112, STC0119
+/// to STC0124).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stc {
     InternalFailure,
@@ -100,11 +101,15 @@ pub enum Stc {
     StaticFieldInit,
     ToStringShape,
     SetterOnlyRead,
+    RegexFeatures,
+    PrototypeMutation,
+    HostGeneric,
+    ArrayFromArrayLike,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 90] = [
+    pub const ALL: [Stc; 94] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -195,6 +200,10 @@ impl Stc {
         Stc::StaticFieldInit,
         Stc::ToStringShape,
         Stc::SetterOnlyRead,
+        Stc::RegexFeatures,
+        Stc::PrototypeMutation,
+        Stc::HostGeneric,
+        Stc::ArrayFromArrayLike,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -291,6 +300,10 @@ impl Stc {
             Stc::StaticFieldInit => 116,
             Stc::ToStringShape => 117,
             Stc::SetterOnlyRead => 118,
+            Stc::RegexFeatures => 125,
+            Stc::PrototypeMutation => 126,
+            Stc::HostGeneric => 127,
+            Stc::ArrayFromArrayLike => 128,
         }
     }
 
@@ -394,6 +407,10 @@ impl Stc {
             Stc::StaticFieldInit => "a static field with no initializer",
             Stc::ToStringShape => "a `toString` or `toJson` that conversions do not use",
             Stc::SetterOnlyRead => "a read of a property with only a setter",
+            Stc::RegexFeatures => "regular-expression syntax the engine does not run",
+            Stc::PrototypeMutation => "a prototype set or read",
+            Stc::HostGeneric => "a type argument no JSON answer has",
+            Stc::ArrayFromArrayLike => "an `Array.from` whose elements are missing",
         }
     }
 
@@ -421,7 +438,7 @@ impl Stc {
             Stc::Overloads => &["feature:overloads"],
             Stc::Symbols => &["feature:symbols"],
             Stc::SuppressionDirective => &["suppression-directives"],
-            Stc::IntrinsicAsValue => &["product-intrinsics"],
+            Stc::IntrinsicAsValue => &["feature:intrinsic-values"],
             Stc::NotLowered => &["not-lowered"],
             Stc::CheckerOnlyName => &["absent-globals"],
             Stc::TypeOnlyPackageImport => &["type-only-transitive"],
@@ -516,6 +533,10 @@ impl Stc {
             Stc::StaticFieldInit => &["static-field-init"],
             Stc::ToStringShape => &["to-string-shape"],
             Stc::SetterOnlyRead => &["setter-only-read"],
+            Stc::RegexFeatures => &["feature:regex-features"],
+            Stc::PrototypeMutation => &["prototype-mutation"],
+            Stc::HostGeneric => &["host-generics"],
+            Stc::ArrayFromArrayLike => &["array-from-array-like"],
         }
     }
 
