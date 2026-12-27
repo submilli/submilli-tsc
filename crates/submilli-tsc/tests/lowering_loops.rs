@@ -380,7 +380,7 @@ fn a_head_outside_the_loop_is_written_from_a_fresh_const_each_pass() {
     assert_eq!(
         body_of(&typed_ast, "main"),
         "{ let x: number = 0; \
-         for (const #element_0: number of [1, 2]: number[]) [Array] { x = #element_0; { g = (g Add <IntrinsicCall>) } }; \
+         for (const #element_0: number of [1, 2]: number[]) [Array] { x = #element_0; { g = ((g as string) Add <IntrinsicCall>) } }; \
          for (const #element_1: string of [\"a\"]: string[]) [Array] { g = #element_1; {  } }; \
          return x }"
     );
@@ -417,7 +417,7 @@ fn a_generic_objects_keys_are_strings_read_as_typescript_types_them() {
     // TypeScript types the key `Extract<keyof T, string>`: the binding holds
     // each string, and each read of it is viewed as that type.
     let typed_ast = lowered(
-        "function f<T extends object>(t: T): string {\n  let out = \"\";\n  for (const k in t) out = out + k;\n  return out;\n}\n",
+        "function f<T extends object>(t: T): string {\n  let out = \"\";\n  for (const k in t) out = k;\n  return out;\n}\n",
     );
     let body = body_of(&typed_ast, "f");
     assert!(

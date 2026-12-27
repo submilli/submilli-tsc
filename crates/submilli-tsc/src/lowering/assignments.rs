@@ -14,9 +14,7 @@
 //! `++x` and `--x`, the read plus or minus one of its kind (row
 //! `prefix-update`, the operator's O-52). Upstream's `infer_compound_assign`
 //! builds the same. A logical one writes its operator's value back, which
-//! for a name is what JavaScript's skipped write leaves; one whose right
-//! operand TypeScript leaves out of its type (`conditions`'
-//! `sole_left_operand`) is the target's read alone.
+//! for a name is what JavaScript's skipped write leaves.
 //!
 //! As a value, a write is a `Sequence` that holds its value in a
 //! temporary (`#assigned_<n>`), writes the temporary and reads it back:
@@ -298,13 +296,8 @@ impl Lowerer<'_, '_> {
     }
 
     /// The write of a name `write` as a statement at `span`: the
-    /// assignment of its value, or, for a logical one whose right operand
-    /// TypeScript leaves out, the target's read.
+    /// assignment of its value.
     pub(super) fn lower_write_statement(&mut self, write: Write, span: Span) -> Step<StmtId> {
-        if self.sole_left_operand(write.node).is_some() {
-            let (read, _) = self.lower_expression(write.read)?;
-            return self.push_stmt(TypedStmtKind::Expr(read), span);
-        }
         let (assigned, ident) = self.assignment_target(write.target)?;
         let ((value, _), reached) =
             self.reach(|lowerer| lowerer.lower_write_value_of(write, Used::Discarded))?;
@@ -621,8 +614,8 @@ impl Lowerer<'_, '_> {
                 op: BinOp::Add,
                 value,
             } if *ty == Type::String => {
-                let lhs = self.lower_plus_operand(target)?;
-                let rhs = self.lower_plus_operand(value)?;
+                let lhs = self.lower_plus_operand(target, value)?;
+                let rhs = self.lower_plus_operand(value, target)?;
                 Ok(TypedExprKind::Binary { op, lhs, rhs })
             }
             WriteKind::Compound { value, .. } => {
@@ -646,7 +639,7 @@ impl Lowerer<'_, '_> {
                     let (lhs, target_ty) = self.lower_expression(target)?;
                     (lhs, self.read_type(target, target_ty)?)
                 };
-                let (rhs, value_ty) = self.lower_viewed_operand(value)?;
+                let (rhs, value_ty) = self.lower_made_operand(value)?;
                 // A defence: the pin rejects the operator on other
                 // operands (TS2362, TS2363, TS2365).
                 let numbers = is_operand_of(&target_ty, &Type::Number)
@@ -696,9 +689,7 @@ impl Lowerer<'_, '_> {
                 Ok(TypedExprKind::Sequence { stmts, result })
             }
             WriteKind::Step { .. } => {
-                // A type parameter's value through its bound (I-193).
-                let (lhs, target_ty) = self.lower_viewed_operand(target)?;
-                self.refuse_step_of(node, target, target_ty, ty)?;
+                let lhs = self.lower_stepped(node, target, op, ty)?;
                 let rhs = self.step_one(node, ty)?;
                 Ok(TypedExprKind::Binary { op, lhs, rhs })
             }

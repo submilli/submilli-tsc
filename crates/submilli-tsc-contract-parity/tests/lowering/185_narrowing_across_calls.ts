@@ -2,11 +2,10 @@
 // Variables that functions assign, read where TypeScript narrowed them
 // (INT-006): a global filled on its first use, a counter, a flag a
 // function sets, and a read after a call that assigns the variable again.
-// Each read is the value the variable holds, as in JavaScript. Since
-// PRF-005 (rows `narrowing-across-calls`, O-127, and
-// `narrowing-across-own-calls`, O-132) a read after a call that assigns
-// the variable has the declared type, so the script narrows a `const`
-// read of the variable instead, which keeps the value the check saw.
+// Each read is the value the variable holds, as in JavaScript. Two
+// functions narrow a `const` read of the variable, which keeps the value
+// the check saw past the call (row `narrowing-across-calls`; scripts 1088
+// on read the variable itself).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {

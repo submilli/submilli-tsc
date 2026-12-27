@@ -685,6 +685,9 @@ pub(super) struct Work {
     pub(super) interface_tests_built: usize,
     /// How many questions it asked the checker's relation.
     pub(super) relations_asked: usize,
+    /// How many expressions its questions whether a value may be stale went
+    /// through (`stale_reads`' `may_be_stale`).
+    pub(super) stale_steps: usize,
     /// The entries of the script's own types it built.
     #[cfg(test)]
     pub(super) entries: Vec<submilli_front_end::TypeSymbol>,
@@ -719,6 +722,7 @@ pub(super) fn lower_script_counting<'a>(
         listed_declarations: lowerer.library.listed_declarations(),
         interface_tests_built: lowerer.interfaces.built(),
         relations_asked: lowerer.interfaces.related(),
+        stale_steps: lowerer.narrowing.stale_steps,
         #[cfg(test)]
         entries: script_types.built_entries(),
     };

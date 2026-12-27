@@ -273,7 +273,7 @@ fn an_assignment_pattern_as_a_statement_is_a_block_that_takes_its_value_apart() 
          const #pattern_2: { d: boolean } = #pattern_0.c; d: boolean = #pattern_2.d; \
          global g: number = #pattern_0.e; \
          r: { h: number } = { ...#pattern_0 by name }: { h: number } }; \
-         return ((\"\" Add <IntrinsicCall>) Add (x Add (<IntrinsicCall> Add <IntrinsicCall>))) }"
+         return ((\"\" Add <IntrinsicCall>) Add (<Cast> Add (<IntrinsicCall> Add <IntrinsicCall>))) }"
     );
 }
 

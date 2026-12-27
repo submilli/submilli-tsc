@@ -405,8 +405,8 @@ fn a_template_converts_a_never_value_to_a_string() {
         })
         .count();
     assert_eq!(conversions, 2, "{source}");
-    // A string substitution needs none.
-    let source = "function g(a: string, b: string): string {\n  return `${a}${b}`;\n}\n";
+    // A string substitution beside a text needs none.
+    let source = "function g(a: string, b: string): string {\n  return `${a}-${b}`;\n}\n";
     let typed_ast = lowered(source);
     assert!(!expressions(&typed_ast).into_iter().any(|expr| matches!(
         &expr.kind,
@@ -439,12 +439,12 @@ fn a_never_left_operand_keeps_both_operands() {
             .any(|expr| matches!(&expr.kind, TypedExprKind::NullishCoalesce { .. })),
         "{source}"
     );
-    // A left operand of a type with no truthy value (`null`) is still its
-    // own operator's whole value, as before.
+    // So does a parameter of a type with no truthy value (`null`), as the
+    // argument may be a read whose narrowing no longer holds (D-1021).
     let source = "function g(n: null): string {\n  const c = n && 5;\n  return \"\" + c;\n}\n";
     let typed_ast = lowered(source);
     assert!(
-        !expressions(&typed_ast)
+        expressions(&typed_ast)
             .into_iter()
             .any(|expr| matches!(&expr.kind, TypedExprKind::Binary { op: BinOp::And, .. }))
     );

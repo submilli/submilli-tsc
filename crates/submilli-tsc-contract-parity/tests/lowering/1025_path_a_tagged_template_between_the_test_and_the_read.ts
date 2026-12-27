@@ -3,9 +3,9 @@
 // the call of its tag, which clears the path): TypeScript's flow walk
 // does not follow the call, so `b.v` keeps the narrowing to `number`, and
 // the `??` on it is left out of the type, though JavaScript reads `null`.
-// In `submilli` mode the read has the declared type (row
-// `path-narrowing-across-calls`, O-136, PRF-025), so the `??` is
-// kept and the script runs as JavaScript.
+// The read keeps TypeScript's type (row `path-narrowing-across-calls`,
+// O-136, PRF-034), and the `??` its right operand, so the script runs as
+// JavaScript.
 type Box = {
   v: number | null;
 };

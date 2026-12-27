@@ -332,7 +332,7 @@ impl<'l> Lowerer<'l, '_> {
                             self.leave();
                             return wrapped;
                         }
-                        return self.narrow_held(node, instance.clone(), recorded, |_, _| {
+                        return self.narrow_held(node, instance.clone(), recorded, None, |_, _| {
                             Ok((TypedExprKind::This, instance))
                         });
                     }

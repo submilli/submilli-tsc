@@ -95,7 +95,8 @@ failures were not classed again, and PRF-010 restates them.
   `path-narrowing-across-calls`. Of the 27 packages 11 compile, and every
   one of their 151 tests passes; the other 16 stop at the rows of PRF-020
   and PRF-025 (I-801, `path-narrowing-across-calls`) and at I-671, each
-  line in `curated-outcomes.tsv`.
+  line in `curated-outcomes.tsv`. (PRF-034 built the row as amended by D-1015: no
+  package stops at `path-narrowing-across-calls` now.)
 - **SUB-2695** (the `js-*` fixtures): each states JavaScript's result now.
   Four of the eight pass (`issue_2484_private_field_in_and_json`,
   `static_mutable_inherited_write`, `static_mutable_postfix`,

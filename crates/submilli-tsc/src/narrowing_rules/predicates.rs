@@ -2,12 +2,9 @@
 //! user's predicate (`isNum(o.v)`) or assertion (`assert(o.v !== null)`)
 //! narrows the path by what it saw of it, and runs code of the program,
 //! which may write the property through any alias before it returns. The
-//! flow walk ends a path's narrowing at a call (row
-//! `path-narrowing-across-calls`, O-136), and then applies the call's own
-//! predicate, as TypeScript does. Here: whether such a call, or an aliased
-//! condition with a call or a write after it (`const ok = typeof o.v ===
-//! "number"; run(); if (ok) o.v`) or discriminant (`const kind = o.s.kind;
-//! run(); if (kind === "a") o.s`), narrows a read, and the type the read has
+//! flow walk applies the call's predicate, as TypeScript does. Here: whether
+//! such a call, or an aliased condition that holds one (`const ok =
+//! isNum(o.v); if (ok) o.v`), narrows a read, and the type the read has
 //! without it.
 
 #![deny(
@@ -28,16 +25,14 @@
     clippy::cast_precision_loss
 )]
 
-use std::rc::Rc;
-
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ast::Ast;
 use crate::flow_walks::{At, FlowWalks, Visit, is_join};
 use crate::prelude::{
-    Checker, FlowFlags, FlowNode, FlowNodeId, FlowState, KeyBuilder, Node, PathReads, SignatureId,
+    Checker, FlowFlags, FlowNode, FlowNodeId, FlowState, KeyBuilder, Node, SignatureId,
     SignatureKind, SymbolId, SyntaxKind, TypeId, TypePredicateKind, call_node_antecedent,
-    get_candidate_variable_declaration_initializer, skip_parentheses,
+    skip_parentheses,
 };
 use crate::sources::Files;
 
@@ -65,42 +60,18 @@ const TESTS: usize = 1024;
 pub(super) type PathKey = (u64, u64);
 
 /// What a walk looks for: of a path, a node whose test names it in a
-/// predicate's call, an aliased condition or a kept discriminant; one that
-/// narrows it so; of a path and an alias's declaration, a call or a write
-/// between the two.
+/// predicate's call; one that narrows it so.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Sought {
     Named(PathKey),
     Predicate(PathKey),
-    EndAfter(PathKey, Node),
 }
 
-/// A name in a source of a `const` that holds a member of an object read
-/// through a path, by which TypeScript narrows that path as by the member
-/// itself (`getCandidateDiscriminantPropertyAccess`): `const kind =
-/// o.s.kind`, `const { kind } = o.s`.
-#[derive(Clone, Copy)]
-struct Kept {
-    name: Node,
-    /// The variable's declaration, or the pattern's element.
-    declaration: Node,
-    /// The object, `o.s`.
-    object: Node,
-}
-
-/// What of a source narrows a path by what it was before code ran.
-#[derive(Default)]
-struct Marks {
-    /// Its calls of a signature with a type predicate that may run code of
-    /// the program, by position.
-    calls: Vec<Node>,
-    /// Its names of kept discriminants, by position.
-    kept: Vec<Kept>,
-}
-
-/// The marks of the caller's sources, and the walks from the reads to them.
+/// The calls of predicates in the caller's sources, and the walks from the reads to them.
 pub(super) struct Predicates {
-    marks: FxHashMap<Node, Marks>,
+    /// By source: its calls of a signature with a type predicate that may run
+    /// code of the program, by position.
+    calls: FxHashMap<Node, Vec<Node>>,
     walks: FlowWalks<Sought>,
 }
 
@@ -108,7 +79,6 @@ pub(super) struct Predicates {
 struct Path {
     read: Node,
     declared: TypeId,
-    reads: Rc<PathReads>,
     key: Option<PathKey>,
     /// Whether TypeScript inlines an aliased condition of the path
     /// (`isConstantReference`).
@@ -118,7 +88,7 @@ struct Path {
 impl Predicates {
     pub(super) fn new() -> Self {
         Predicates {
-            marks: FxHashMap::default(),
+            calls: FxHashMap::default(),
             walks: FlowWalks::new(QUERIES),
         }
     }
@@ -155,45 +125,19 @@ impl Predicates {
         {
             return;
         }
-        self.marks.entry(root).or_default().calls.push(call);
-    }
-
-    /// Notes the identifier `name` of the source `root` where it names a
-    /// kept discriminant ([`Kept`]).
-    pub(super) fn note_name(
-        &mut self,
-        checker: &mut Checker<'_>,
-        ast: &Ast,
-        root: Node,
-        name: Node,
-    ) {
-        let Some(symbol) = variable(checker, name) else {
-            return;
-        };
-        let declaration = checker.sym(symbol).value_declaration;
-        if let Some(object) = kept_object(ast, declaration)
-            && checker.is_constant_variable(symbol)
-        {
-            self.marks.entry(root).or_default().kept.push(Kept {
-                name,
-                declaration,
-                object,
-            });
-        }
+        self.calls.entry(root).or_default().push(call);
     }
 
     /// Sorts what was noted, before the first read is asked about.
     pub(super) fn sort(&mut self, ast: &Ast) {
-        for marks in self.marks.values_mut() {
-            marks.calls.sort_unstable_by_key(|call| call.pos(ast));
-            marks.kept.sort_unstable_by_key(|kept| kept.name.pos(ast));
+        for calls in self.calls.values_mut() {
+            calls.sort_unstable_by_key(|call| call.pos(ast));
         }
     }
 
-    /// The type that the read `read` of the source `root`, of the type
-    /// `declared` before its narrowing, has without the narrowing of a
-    /// predicate's call, where one narrows it; `None` where none does, or
-    /// `read` is no property path.
+    /// The type that the read `read` of the source `root`, an access of the
+    /// type `declared` before its narrowing, has without the narrowing of a
+    /// predicate's call, where one narrows it; `None` where none does.
     pub(super) fn without(
         &mut self,
         checker: &mut Checker<'_>,
@@ -202,59 +146,50 @@ impl Predicates {
         read: Node,
         declared: TypeId,
     ) -> Option<TypeId> {
-        let reads = checker.hook_path_reads(read, declared)?;
-        let constant = checker.is_constant_reference(read);
-        if !constant && !self.marks.contains_key(&root) {
-            return None;
-        }
+        // (Out of the map while the walks borrow it: a copy for each read
+        // would cost the source's calls times its reads.)
+        let calls = self.calls.remove(&root)?;
         let path = Path {
             read,
             declared,
-            reads,
             key: path_key(checker, ast, read, declared),
-            constant,
+            constant: checker.is_constant_reference(read),
         };
-        // (Out of the map while the walks borrow it: a copy for each read
-        // would cost the source's marks times its reads.)
-        let marks = self.marks.remove(&root);
-        let none = Marks::default();
-        let without = self.without_marks(checker, ast, marks.as_ref().unwrap_or(&none), &path);
-        if let Some(marks) = marks {
-            self.marks.insert(root, marks);
-        }
+        let without = self.without_calls(checker, ast, &calls, &path);
+        self.calls.insert(root, calls);
         without
     }
 
-    /// [`Self::without`] of the path `path`, by the source's marks `marks`.
-    fn without_marks(
+    /// [`Self::without`] of the path `path`, by the source's calls `calls`.
+    fn without_calls(
         &mut self,
         checker: &mut Checker<'_>,
         ast: &Ast,
-        marks: &Marks,
+        calls: &[Node],
         path: &Path,
     ) -> Option<TypeId> {
         let start = path.read.flow_node(ast);
         // First by the syntax alone: most paths meet no such call, and ask
         // the checker nothing.
-        let named =
-            self.walks
-                .reaches(ast, start, path.key.map(Sought::Named), &mut |walks, at| {
-                    if ends_before(checker, path, at.data) {
-                        Visit::Stop
-                    } else if names_unstably(walks, checker, ast, marks, path, at.data) {
-                        Visit::Found
-                    } else {
-                        Visit::Past
-                    }
-                });
+        let named = self
+            .walks
+            .reaches(ast, start, path.key.map(Sought::Named), &mut |_, at| {
+                if ends_before(checker, path, at.data) {
+                    Visit::Stop
+                } else if names_unstably(checker, ast, calls, path, at.data) {
+                    Visit::Found
+                } else {
+                    Visit::Past
+                }
+            });
         if !named {
             return None;
         }
         let key = path.key.map(Sought::Predicate);
         let found = self.walks.reaches(ast, start, key, &mut |walks, at| {
-            visit(walks, checker, ast, marks, path, at)
+            visit(walks, checker, ast, calls, path, at)
         });
-        found.then(|| self.tested_after(checker, ast, marks, path, start))
+        found.then(|| self.tested_after(checker, ast, calls, path, start))
     }
 
     /// The type the tests of the path `path` between a predicate's call and
@@ -265,7 +200,7 @@ impl Predicates {
         &mut self,
         checker: &mut Checker<'_>,
         ast: &Ast,
-        marks: &Marks,
+        calls: &[Node],
         path: &Path,
         start: FlowNodeId,
     ) -> TypeId {
@@ -281,7 +216,7 @@ impl Predicates {
                 .flags
                 .intersects(FlowFlags::CONDITION | FlowFlags::CALL)
             {
-                if narrows_unstably(&mut self.walks, checker, ast, marks, path, flow, data) {
+                if narrows_unstably(&mut self.walks, checker, ast, calls, path, flow, data) {
                     met = true;
                     break;
                 }
@@ -308,7 +243,6 @@ impl Predicates {
             reference_kind: path.read.kind(ast),
             declared_type: path.declared,
             initial_type: path.declared,
-            path: Some(Rc::clone(&path.reads)),
             ..FlowState::default()
         };
         tests
@@ -321,16 +255,12 @@ impl Predicates {
 }
 
 /// Whether no narrowing before the node of `data` is a read's of `path`: an
-/// assignment of the path or of a prefix, which gives its own type, or what
-/// ends the narrowing of a path.
+/// assignment of the path or of a prefix, which gives its own type.
 fn ends_before(checker: &mut Checker<'_>, path: &Path, data: &FlowNode) -> bool {
     data.flags.intersects(FlowFlags::ASSIGNMENT)
         && data.node.is_some()
         && (checker.is_matching_reference(path.read, data.node)
             || checker.contains_matching_reference(path.read, data.node))
-        || checker
-            .path_narrowing_ends_at(path.read, &path.reads, data)
-            .is_some()
 }
 
 /// The walk from a read of `path` to a predicate's call that narrows it.
@@ -338,14 +268,14 @@ fn visit(
     walks: &mut FlowWalks<Sought>,
     checker: &mut Checker<'_>,
     ast: &Ast,
-    marks: &Marks,
+    calls: &[Node],
     path: &Path,
     at: At<'_>,
 ) -> Visit {
     if ends_before(checker, path, at.data) {
         return Visit::Stop;
     }
-    if narrows_unstably(walks, checker, ast, marks, path, at.flow, at.data) {
+    if narrows_unstably(walks, checker, ast, calls, path, at.flow, at.data) {
         return Visit::Found;
     }
     // (A join that gives the declared type back: no narrowing before it is
@@ -365,12 +295,12 @@ fn narrows_unstably(
     walks: &mut FlowWalks<Sought>,
     checker: &mut Checker<'_>,
     ast: &Ast,
-    marks: &Marks,
+    calls: &[Node],
     path: &Path,
     flow: FlowNodeId,
     data: &FlowNode,
 ) -> bool {
-    if !names_unstably(walks, checker, ast, marks, path, data) {
+    if !names_unstably(checker, ast, calls, path, data) {
         return false;
     }
     // (Of a test of another value beside the path's, the type is the same
@@ -383,105 +313,20 @@ fn narrows_unstably(
 
 /// Whether the node of `data`, a test, an assertion's call or a `switch
 /// (true)`'s clauses, tests the path `path` by a call of `calls`, or by an
-/// aliased condition or a kept discriminant the path may have changed
-/// after.
+/// aliased condition that holds one.
 fn names_unstably(
-    walks: &mut FlowWalks<Sought>,
     checker: &mut Checker<'_>,
     ast: &Ast,
-    marks: &Marks,
+    calls: &[Node],
     path: &Path,
     data: &FlowNode,
 ) -> bool {
-    let from = data.antecedent;
-    // (A `switch` over a kept discriminant narrows by its value.)
-    if data.flags.intersects(FlowFlags::SWITCH_CLAUSE) {
-        let switch = data.as_flow_switch_clause_data(ast).switch_statement;
-        if kept_changes(
-            walks,
-            checker,
-            ast,
-            marks,
-            path,
-            switch.expression(ast),
-            from,
-        ) {
-            return true;
-        }
-    }
-    for tested in tests_of(ast, data) {
-        if calls_of(checker, ast, marks, path, tested)
-            || kept_changes(walks, checker, ast, marks, path, tested, from)
-        {
-            return true;
-        }
-        for declaration in aliases(checker, ast, path, tested) {
-            let condition = declaration.initializer(ast);
-            // (One that names the path by another alias alone is that one's:
-            // it is declared before.)
-            if calls_of(checker, ast, marks, path, condition)
-                || kept_changes(walks, checker, ast, marks, path, condition, from)
-                || names(checker, ast, marks, path, condition)
-                    && changes_after(walks, checker, ast, path, declaration, from)
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Whether `tested`, the test after the node `from`, names a kept
-/// discriminant of the path `path` that the path may have changed after.
-fn kept_changes(
-    walks: &mut FlowWalks<Sought>,
-    checker: &mut Checker<'_>,
-    ast: &Ast,
-    marks: &Marks,
-    path: &Path,
-    tested: Node,
-    from: FlowNodeId,
-) -> bool {
-    kept_within(ast, marks, tested).iter().any(|kept| {
-        checker.is_matching_reference(path.read, kept.object)
-            && changes_after(walks, checker, ast, path, kept.declaration, from)
+    tests_of(ast, data).into_iter().any(|tested| {
+        calls_of(checker, ast, calls, path, tested)
+            || aliases(checker, ast, path, tested)
+                .into_iter()
+                .any(|alias| calls_of(checker, ast, calls, path, alias.initializer(ast)))
     })
-}
-
-/// The names of kept discriminants within the expression `node`.
-fn kept_within<'m>(ast: &Ast, marks: &'m Marks, node: Node) -> &'m [Kept] {
-    let (start, end) = (node.pos(ast), node.end(ast));
-    let first = marks
-        .kept
-        .partition_point(|kept| kept.name.pos(ast) < start);
-    let last = marks.kept.partition_point(|kept| kept.name.pos(ast) < end);
-    marks.kept.get(first..last).unwrap_or_default()
-}
-
-/// The object whose member the variable or the pattern's element
-/// `declaration` holds, where it is one TypeScript narrows by the variable
-/// and is itself read through a path.
-fn kept_object(ast: &Ast, declaration: Node) -> Option<Node> {
-    if declaration.is_nil() {
-        return None;
-    }
-    let object = match declaration.kind(ast) {
-        SyntaxKind::VariableDeclaration => {
-            let member = get_candidate_variable_declaration_initializer(ast, declaration);
-            (member.is_some() && super::is_access(ast, member)).then(|| member.expression(ast))
-        }
-        SyntaxKind::BindingElement if declaration.initializer(ast).is_nil() => {
-            let of = declaration.parent(ast).parent(ast);
-            Some(get_candidate_variable_declaration_initializer(ast, of))
-        }
-        _ => None,
-    }?;
-    (object.is_some()
-        && !matches!(
-            object.kind(ast),
-            SyntaxKind::Identifier | SyntaxKind::ThisKeyword
-        ))
-    .then_some(object)
 }
 
 /// The conditions that the node of `data` tests: a condition's, a call's,
@@ -527,17 +372,15 @@ fn type_at(checker: &mut Checker<'_>, path: &Path, flow: FlowNodeId) -> TypeId {
 
 /// Whether one of `calls` within `tested` has a predicate that may narrow
 /// the path: of an argument (or a receiver) that is the path or a member
-/// of it, or one that asserts a condition that names it. (A kept
-/// discriminant as the argument narrows nothing: `hasMatchingArgument`.)
+/// of it, or one that asserts a condition that names it.
 fn calls_of(
     checker: &mut Checker<'_>,
     ast: &Ast,
-    marks: &Marks,
+    calls: &[Node],
     path: &Path,
     tested: Node,
 ) -> bool {
     let (start, end) = (tested.pos(ast), tested.end(ast));
-    let calls = &marks.calls;
     let first = calls.partition_point(|call| call.pos(ast) < start);
     for &call in calls.iter().skip(first) {
         if call.pos(ast) >= end {
@@ -562,10 +405,10 @@ fn calls_of(
         let mut argument = checker.get_type_predicate_argument(predicate, call);
         if asserts_condition {
             if argument.is_some()
-                && (names(checker, ast, marks, path, argument)
+                && (names(checker, ast, path, argument)
                     || aliases(checker, ast, path, argument)
                         .into_iter()
-                        .any(|alias| names(checker, ast, marks, path, alias.initializer(ast))))
+                        .any(|alias| names(checker, ast, path, alias.initializer(ast))))
             {
                 return true;
             }
@@ -589,15 +432,8 @@ fn calls_of(
     false
 }
 
-/// Whether the path, or a kept discriminant of it, is written in the
-/// expression `node`.
-fn names(checker: &mut Checker<'_>, ast: &Ast, marks: &Marks, path: &Path, node: Node) -> bool {
-    if kept_within(ast, marks, node)
-        .iter()
-        .any(|kept| checker.is_matching_reference(path.read, kept.object))
-    {
-        return true;
-    }
+/// Whether the path is written in the expression `node`.
+fn names(checker: &mut Checker<'_>, ast: &Ast, path: &Path, node: Node) -> bool {
     let mut stack = vec![node];
     while let Some(node) = stack.pop() {
         if super::is_access(ast, node) && checker.is_matching_reference(path.read, node) {
@@ -657,32 +493,6 @@ fn aliases(checker: &mut Checker<'_>, ast: &Ast, path: &Path, tested: Node) -> V
 fn variable(checker: &mut Checker<'_>, node: Node) -> Option<SymbolId> {
     let symbol = checker.get_resolved_symbol_or_nil(node);
     symbol.is_some().then_some(symbol)
-}
-
-/// Whether a call or a write that ends the path's narrowing lies on a way
-/// from the declaration `declaration` of an aliased condition or a kept
-/// discriminant to the test
-/// whose antecedent is `from`, or the test is in a function the
-/// declaration is not in, which runs later.
-fn changes_after(
-    walks: &mut FlowWalks<Sought>,
-    checker: &mut Checker<'_>,
-    ast: &Ast,
-    path: &Path,
-    declaration: Node,
-    from: FlowNodeId,
-) -> bool {
-    let key = path.key.map(|key| Sought::EndAfter(key, declaration));
-    walks.reaches(ast, from, key, &mut |_, at| {
-        let data = at.data;
-        if data.flags.intersects(FlowFlags::ASSIGNMENT) && data.node == declaration {
-            return Visit::Stop;
-        }
-        if data.flags.intersects(FlowFlags::START) || ends_before(checker, path, data) {
-            return Visit::Found;
-        }
-        Visit::Past
-    })
 }
 
 /// The key of the path `read` ([`PathKey`]); `None` of one the checker

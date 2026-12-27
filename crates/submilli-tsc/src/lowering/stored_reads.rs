@@ -100,6 +100,10 @@ const MAX_QUOTED: usize = 64;
 /// The rule's state over one program.
 #[derive(Default)]
 pub(super) struct StoredReads {
+    /// Whether the rule has run: from then on, while the lowering runs, a
+    /// local's value is asked of its declaration, lowered yet or not
+    /// (`may_hold_missing_read`).
+    pub(super) is_decided: bool,
     /// The reads a store of a missing value reaches that are checked or go
     /// into a place whose type names `undefined`: the lowering retypes
     /// them as reads that may find no value (`missing_reads`).
@@ -570,6 +574,7 @@ impl<'a> Lowerer<'_, 'a> {
         // reads were known, which are such values, and before the lowering
         // declared the locals whose values it follows.)
         self.missing_facts.forget_values();
+        self.stored_reads.is_decided = true;
         Ok(diagnostics)
     }
 
@@ -2110,9 +2115,8 @@ impl<'a> Lowerer<'_, 'a> {
     /// the flow container being `container`, as the parameter is assigned
     /// after it), whichever value it holds when the closure runs: any store
     /// of a missing value into it, the default or an assignment, may reach
-    /// the read. (Row `closure-parameter-default`, O-194: only where each
-    /// value assigned is defined by its written type, as a missing one is;
-    /// otherwise the read has the declared type.)
+    /// the read. (Another value of `undefined` is met by the back end's
+    /// check of the read, row `closure-parameter-default`, O-194.)
     fn outer_parameter_store(&mut self, rep: Node, container: Node) -> Option<Node> {
         let ast = self.ast;
         if rep.kind(ast) != SyntaxKind::Identifier {

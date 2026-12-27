@@ -678,7 +678,10 @@ fn a_cast_in_each_place_of_a_value_lowers() {
     // template's substitution, a condition, an operand, an argument, a
     // `typeof`, a double assertion through `unknown` (O-41).
     let source = "function take(n: number): number {\n  return n;\n}\nfunction f(u: unknown, k: unknown, g: unknown): string {\n  const a = (u as string).length;\n  const b = (take as typeof take)(1);\n  const c = (u as number[])[k as number];\n  const d = [...(u as number[])];\n  const e = `${u as string}`;\n  const h = (k as boolean) ? 1 : 2;\n  const i = (k as number) + 1;\n  const j = take(k as number);\n  const l = typeof (u as string);\n  const m = (1 as unknown) as number;\n  return e + a + b + c + d.length + h + i + j + l + m;\n}\n";
-    assert_eq!(casts(source).len(), 11);
+    // The eleven the source writes; `e` and `u` held to a string (beside a
+    // number converted, in the template), and the eight operands of `+`
+    // converted by ToString to the primitives (`stale_reads`, PRF-034).
+    assert_eq!(casts(source).len(), 21);
 }
 
 // ---------------------------------------------------------------------
@@ -701,7 +704,8 @@ fn a_write_through_a_non_null_assertion_writes_what_it_asserts() {
             "{ const #object_0 = o; const #assigned_1 = (narrowed <LocalNarrowRef>! Add 1); #object_0.p = #assigned_1; } #assigned_1",
             "x = 2",
             "x = (narrowed <LocalNarrowRef>! Mul 2)",
-            "x = (narrowed <LocalNarrowRef>! Add 1)",
+            // (`++` adds to the target's ToNumeric, PRF-034.)
+            "x = (<Unary> Add 1)",
             "const y = (narrowed <LocalNarrowRef>!, xInc)",
         ]
     );

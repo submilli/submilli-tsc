@@ -4,17 +4,14 @@
 //! `null` or `undefined`) that the flow walk cannot type.
 //!
 //! The walk of such a read starts in another function than the variable's
-//! (`function g() { return b; }` after `b = 1`), or another function
-//! assigns the variable and any call may change it (row
-//! `narrowing-across-calls`, whose refusal leaves the variable no type).
-//! TypeScript reports TS7034 and TS7005 and reads an `any`; at the receiver
-//! of `x.length`, `x.push(…)`, `x.unshift(…)` and `x[k] = …`, where the
-//! variable may hold an evolving array, it reads the `any` with no error,
-//! and at `x!` an `any` too, or the types assigned on some ways alone; and
-//! an exported variable read off its module's namespace (`ns.x`, `ns["x"]`)
-//! is an `any` with no error. In
-//! `submilli` mode each is `unknown`, which every value has, narrowed by the
-//! tests of the read's own function.
+//! (`function g() { return b; }` after `b = 1`). TypeScript reports TS7034
+//! and TS7005 and reads an `any`; at the receiver of `x.length`,
+//! `x.push(…)`, `x.unshift(…)` and `x[k] = …`, where the variable may hold
+//! an evolving array, it reads the `any` with no error, and at `x!` an
+//! `any` too, or the types assigned on some ways alone; and an exported
+//! variable read off its module's namespace (`ns.x`, `ns["x"]`) is an `any`
+//! with no error. In `submilli` mode each is `unknown`, which every value
+//! has, narrowed by the tests of the read's own function.
 //!
 //! What it does not own: the left operand of `x ??= v`, `x ||= v` and `x
 //! &&= v`, which TypeScript takes at its declared type, an `any` that row
@@ -76,15 +73,12 @@ impl Checker<'_> {
     /// TypeScript types by its assignments that something assigns after its
     /// declaration, where the walk cannot type it (`walked` is the evolving
     /// marker) `unknown`, as the tests between the function's start and the
-    /// read narrow it, and where row `narrowing-across-calls` leaves the
-    /// read no narrowing (`refused`) `unknown` alone. `None` for any other
-    /// read, and in `pin` mode.
+    /// read narrow it. `None` for any other read, and in `pin` mode.
     pub(crate) fn hook_undetermined_variable(
         &mut self,
         node: Node,
         symbol: SymbolId,
         (declared, walked): (TypeId, TypeId),
-        refused: Option<RefusedNarrowing>,
         flow_container: Node,
     ) -> Option<TypeId> {
         self.compiler_options.submilli_scope()?;
@@ -97,15 +91,11 @@ impl Checker<'_> {
         // value of a plain `any` is taken for one too, in another function
         // than the variable's: the ban has rejected its expression, and the
         // read is `unknown` beside that error.)
-        if refused.is_none()
-            && walked != self.auto_type
-            && (!self.is_type_any(walked) || self.is_error_type(walked))
-        {
+        if walked != self.auto_type && (!self.is_type_any(walked) || self.is_error_type(walked)) {
             return None;
         }
         let declaration = self.undetermined_declaration(symbol)?;
-        if refused.is_none()
-            && walked != self.auto_type
+        if walked != self.auto_type
             && self.get_control_flow_container(declaration) == flow_container
         {
             // (In the variable's own function the walk starts at its
@@ -115,9 +105,6 @@ impl Checker<'_> {
         self.refused_narrowings
             .insert(node, RefusedNarrowing::Undetermined { declaration });
         let unknown = self.unknown_type;
-        if refused.is_some() {
-            return Some(unknown);
-        }
         Some(self.get_flow_type_of_reference_ex(
             node,
             unknown,

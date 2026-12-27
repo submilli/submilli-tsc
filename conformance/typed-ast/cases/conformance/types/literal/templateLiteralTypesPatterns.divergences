@@ -1,4 +1,4 @@
-types: 32 of 364 tsc entries compared, 5 differ
+types: 33 of 364 tsc entries compared, 5 differ
 
 line 170: t1
   tsc:  "1foo" | `foo${string}`

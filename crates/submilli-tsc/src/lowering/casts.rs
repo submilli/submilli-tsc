@@ -54,7 +54,9 @@ use submilli_front_end::{Dispatch, ExprId, MangledName, Type, TypeKind};
 use super::expressions::skip_parentheses;
 use super::script::{Lowerer, Step, Stop};
 use crate::diagnostic::Stc;
-use crate::prelude::{Node, SignatureId, SignatureKind, SymbolFlags, SyntaxKind, TypeId};
+use crate::prelude::{
+    Node, SignatureId, SignatureKind, SymbolFlags, SyntaxKind, TypeFlags, TypeId,
+};
 
 impl Lowerer<'_, '_> {
     /// The cast `node` (`x as T`, `<T>x`), at the current level, its
@@ -75,7 +77,11 @@ impl Lowerer<'_, '_> {
             return Err(stop);
         }
         let mark = self.part_mark();
-        let (value, value_ty) = match self.lower_expression(written) {
+        let lowered = match self.untested_past_never(node) {
+            Some(target) => self.lower_ruled_out(written, &target),
+            None => self.lower_expression(written),
+        };
+        let (value, value_ty) = match lowered {
             Err(Stop::Covered) => return Err(self.refuse_written_cast_type(node)),
             Err(Stop::Refused) if self.is_rooted_since(mark) => {
                 return Err(self.refuse_cast_past_rooted(node));
@@ -83,6 +89,18 @@ impl Lowerer<'_, '_> {
             lowered => lowered?,
         };
         self.cast_value(node, written, value, value_ty)
+    }
+
+    /// The type of the cast `node` where it is of a value typed `never` and the
+    /// back end does not test that type (a function's): a boolean that may be
+    /// made all the same is then tested by itself ([`Self::lower_ruled_out`]).
+    fn untested_past_never(&mut self, node: Node) -> Option<Type> {
+        if !self.is_typed_never(node.expression(self.ast)) {
+            return None;
+        }
+        let target = self.expression_facts(node).map(|facts| facts.ty)?;
+        let target = self.lower_type(target).ok().flatten()?;
+        self.untested_part(&target).is_some().then_some(target)
     }
 
     /// The stop of the cast `node` whose operand stopped at a use rooted at
@@ -147,6 +165,7 @@ impl Lowerer<'_, '_> {
         value: ExprId,
         value_ty: Type,
     ) -> Step<(ExprId, Type)> {
+        self.missing_facts.decided_casts.insert(node);
         let facts = self.checker.typed_facts();
         let operand = skip_parentheses(self.ast, operand);
         let source = self
@@ -176,9 +195,18 @@ impl Lowerer<'_, '_> {
         // `method-parameter-variance` and `callback-return-variance` do
         // (D-919): a cast TypeScript proves only by their bivariance is
         // checked. (No other row's: `n as E` stays TypeScript's, O-31.)
+        // (Nor is one of a value typed `never` that may be made,
+        // `stale_reads`' `is_ruled_out`, where the back end tests its target
+        // and a boolean is not of it.)
+        let is_ruled_out = self.checker.ty(source).flags.intersects(TypeFlags::NEVER)
+            && !matches!(target_ty, Type::Never | Type::Unknown)
+            && (value_ty == Type::Unknown
+                || (self.is_boolean_local(operand)
+                    && !super::stale_reads::has_member(&target_ty, &Type::Boolean)))
+            && self.untested_part(&target_ty).is_none();
         self.checker.begin_query();
-        let check =
-            (!self.checker.is_cast_proven(source, target)).then(|| Box::new(target_ty.clone()));
+        let is_proven = !is_ruled_out && self.checker.is_cast_proven(source, target);
+        let check = (!is_proven).then(|| Box::new(target_ty.clone()));
         // A proven cast tests nothing, so any target lowers (upstream's
         // rule too); a checked one only to a target the back end tests.
         if check.is_some()
@@ -197,6 +225,7 @@ impl Lowerer<'_, '_> {
             target_ty.clone(),
         )?;
         self.externals.casts.insert(id);
+        self.hold_value(node);
         Ok((id, target_ty))
     }
 

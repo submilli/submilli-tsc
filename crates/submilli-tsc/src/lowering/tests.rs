@@ -16,8 +16,8 @@ use submilli_front_end::typed_ast::{
     TypedFunction, TypedGlobal, TypedParam, TypedStmt, TypedStmtKind, TypeofTagKind,
 };
 use submilli_front_end::{
-    ExprId, FileId, ForOfKind, GenericParameters, Ident, MangledName, Member, Span, StmtId, Type,
-    TypedAst, TypedCatchClause,
+    BinOp, ExprId, FileId, ForOfKind, GenericParameters, Ident, MangledName, Member, Span, StmtId,
+    Type, TypedAst, TypedCatchClause,
 };
 use submilli_tsc_core::options::Profile;
 
@@ -1794,6 +1794,75 @@ fn a_narrowed_read_of_a_held_value_is_valid_in_its_role() {
         defect_of_value(held("#narrowing_0")),
         "a sequence declares no temporary"
     );
+}
+
+#[test]
+fn a_narrowed_read_of_a_held_property_names_the_property() {
+    // A read the walk holds, of a property or an element (`this.#v`, `o[k]`
+    // of a key of several names), narrowed as the place it reads, which the
+    // back end checks at its use (PRF-034): the path is the reference's,
+    // not the temporary's, of the held value itself alone.
+    let held = |name: &'static str, chain: Vec<PathElem>, field: bool| {
+        move |t: &mut TypedAst| {
+            let declared = Type::union(vec![Type::Number, Type::Null]);
+            let held_ty = if field {
+                object_of_x(declared)
+            } else {
+                declared
+            };
+            held_sequence(t, name, held_ty.clone(), |t, name| {
+                let local = TypedExprKind::LocalRef {
+                    ident: ident(name),
+                    boxed: false,
+                };
+                let source_kind = if field {
+                    TypedExprKind::FieldAccess {
+                        private_name: None,
+                        receiver: expr(t, local, held_ty),
+                        name: ident("x"),
+                    }
+                } else {
+                    local
+                };
+                let path = ReferencePath {
+                    root: BindingId::Local {
+                        name: "p".to_string(),
+                        decl_scope: ScopeId(1),
+                    },
+                    chain,
+                };
+                narrowed_read(
+                    t,
+                    NarrowedParts {
+                        path: path.clone(),
+                        source_kind,
+                        inner_path: path,
+                        ..narrowed_parts()
+                    },
+                )
+            })
+        }
+    };
+    let step = |name: &str| PathElem::Field(name.to_string());
+    assert_eq!(
+        defect_of_value(held("#narrowed_0", vec![step("#v")], false)),
+        "valid"
+    );
+    let not_its_reference = "a narrowed read's path is not the reference its source reads";
+    for (name, chain, field) in [
+        // Of a binding, which its read names.
+        ("#narrowed_0", Vec::new(), false),
+        // Held in another role.
+        ("#member_0", vec![step("v")], false),
+        // A step further than the held value.
+        ("#narrowed_0", vec![step("v"), step("x")], true),
+    ] {
+        assert_eq!(
+            defect_of_value(held(name, chain.clone(), field)),
+            not_its_reference,
+            "{name} {chain:?}"
+        );
+    }
 }
 
 #[test]
@@ -12294,12 +12363,29 @@ fn a_written_cast_is_of_its_type_and_checks_nothing_or_its_type() {
             Type::Number,
             "a written cast that is not of its type",
         ),
+        (
+            "a test of a value typed `never`",
+            Type::Never,
+            Type::Never,
+            Some(Type::Never),
+            Type::Never,
+            "valid",
+        ),
+        (
+            "no test of a value typed `never`",
+            Type::Never,
+            Type::Never,
+            None,
+            Type::Never,
+            "a written cast that is not of its type",
+        ),
     ];
     for (case, value_ty, target_ty, check, ty, expected) in cases {
         let mut cast = None;
         let typed_ast = tree(|t| {
             let value = match value_ty {
                 Type::String => string(t),
+                Type::Never => expr(t, TypedExprKind::Number(1.0), Type::Never),
                 _ => number(t),
             };
             let id = expr(
@@ -12324,6 +12410,299 @@ fn a_written_cast_is_of_its_type_and_checks_nothing_or_its_type() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn an_operand_held_to_its_type_is_a_cast_to_the_operators_with_no_check() {
+    // The cast of an operand held to its operator's type (`stale_reads`; the
+    // lowering lists it in `Externals::held_types`): to the primitive its
+    // operand is of, a literal's too, or, converted beside a string, to any
+    // primitive, with no check.
+    let not_had = "a value held to a type it does not have";
+    let text = || Type::StringLiteral("a".to_string());
+    let cases = [
+        ("a string", Type::String, Type::String, None, "valid"),
+        ("a string literal", text(), Type::String, None, "valid"),
+        ("a bigint", Type::BigInt, Type::BigInt, None, "valid"),
+        (
+            "checked",
+            Type::String,
+            Type::String,
+            Some(Type::String),
+            not_had,
+        ),
+        ("to a literal", text(), text(), None, not_had),
+        (
+            "a number to a string",
+            Type::Number,
+            Type::String,
+            None,
+            not_had,
+        ),
+        (
+            "a string to a bigint",
+            Type::String,
+            Type::BigInt,
+            None,
+            not_had,
+        ),
+        ("a number", Type::Number, Type::Number, None, "valid"),
+        ("a `never`", Type::Never, Type::String, None, "valid"),
+        (
+            "a `never` as itself",
+            Type::Never,
+            Type::Never,
+            None,
+            not_had,
+        ),
+        (
+            "any primitive",
+            Type::Number,
+            super::stale_reads::any_primitive(),
+            None,
+            "valid",
+        ),
+        (
+            "an array to a primitive",
+            Type::Array(Box::new(Type::Number)),
+            super::stale_reads::any_primitive(),
+            None,
+            not_had,
+        ),
+    ];
+    for (case, value_ty, target_ty, check, expected) in cases {
+        let mut cast = None;
+        let typed_ast = tree(|t| {
+            let kind = match value_ty.widen_literal() {
+                Type::String => TypedExprKind::String("a".to_string()),
+                Type::BigInt => TypedExprKind::BigInt("1".to_string()),
+                _ => TypedExprKind::Number(1.0),
+            };
+            let value = expr(t, kind, value_ty.clone());
+            let id = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: target_ty.clone(),
+                    check: check.clone().map(Box::new),
+                },
+                target_ty.clone(),
+            );
+            cast = Some(id);
+            vec![stmt(t, TypedStmtKind::Expr(id))]
+        });
+        let mut externals = Externals::default();
+        externals.held_types.extend(cast);
+        assert_eq!(defect_with(&typed_ast, &externals), expected, "{case}");
+    }
+}
+
+#[test]
+fn an_operator_wider_than_its_type_is_cast_to_it_and_tested() {
+    // The cast of an operator that may give a boolean TypeScript does not
+    // know of, or a template it types `never` (`stale_reads`'
+    // `operator_value`; the lowering lists the operator in
+    // `Externals::wider_operators`): its operand's type holds a boolean or a
+    // string and more than the target, and the test is of the target, a
+    // boolean for `true` or `false` alone, or left out (a type the back end
+    // cannot test).
+    let no_test = "a cast that is no test of an operator wider than its type";
+    let either = |ty: Type| Type::union(vec![Type::Boolean, ty]);
+    let yes = || Type::BooleanLiteral(true);
+    let cases = [
+        (
+            "a union",
+            either(Type::Number),
+            Type::Number,
+            Some(Type::Number),
+            "valid",
+        ),
+        (
+            "an unknown",
+            Type::Unknown,
+            Type::Number,
+            Some(Type::Number),
+            "valid",
+        ),
+        (
+            "to `true`",
+            either(Type::Number),
+            yes(),
+            Some(Type::Boolean),
+            "valid",
+        ),
+        (
+            "untested",
+            either(Type::Number),
+            Type::Number,
+            None,
+            "valid",
+        ),
+        (
+            "tested as `true`",
+            either(Type::Number),
+            yes(),
+            Some(yes()),
+            no_test,
+        ),
+        (
+            "tested as another type",
+            either(Type::Number),
+            Type::Number,
+            Some(Type::String),
+            no_test,
+        ),
+        (
+            "with a string",
+            Type::union(vec![Type::Number, Type::String]),
+            Type::Number,
+            Some(Type::Number),
+            "valid",
+        ),
+        (
+            "with no boolean and no string",
+            Type::union(vec![Type::Number, Type::BigInt]),
+            Type::Number,
+            Some(Type::Number),
+            no_test,
+        ),
+        (
+            "to its own type",
+            either(Type::Number),
+            either(Type::Number),
+            Some(either(Type::Number)),
+            no_test,
+        ),
+    ];
+    for (case, value_ty, target_ty, check, expected) in cases {
+        let mut operator = None;
+        let typed_ast = tree(|t| {
+            let lhs = expr(t, TypedExprKind::Boolean(true), Type::Boolean);
+            let rhs = expr(t, TypedExprKind::Number(1.0), Type::Number);
+            let value = expr(
+                t,
+                TypedExprKind::Binary {
+                    op: BinOp::And,
+                    lhs,
+                    rhs,
+                },
+                value_ty.clone(),
+            );
+            operator = Some(value);
+            let id = expr(
+                t,
+                TypedExprKind::Cast {
+                    value,
+                    target_ty: target_ty.clone(),
+                    check: check.clone().map(Box::new),
+                },
+                target_ty.clone(),
+            );
+            vec![stmt(t, TypedStmtKind::Expr(id))]
+        });
+        let mut externals = Externals::default();
+        externals.wider_operators.extend(operator);
+        assert_eq!(defect_with(&typed_ast, &externals), expected, "{case}");
+    }
+}
+
+#[test]
+fn locals_that_start_as_one_another_ask_once_each_what_they_hold() {
+    // Whether `!found` of the last of a chain of locals may be stale goes
+    // through every initializer: each answer is kept, so a use of each
+    // local asks of its own alone.
+    let steps = |count: usize| {
+        let locals: String = (1..count)
+            .map(|at| {
+                let before = at - 1;
+                format!("  const a{at} = a{before};\n  if (!a{at} && k) {{\n    return 1;\n  }}\n")
+            })
+            .collect();
+        let source = format!(
+            "function f(p: string[], k: number): number {{\n  const a0 = p;\n{locals}  return 0;\n}}\n"
+        );
+        let (lowered, work) = lowered_with_externals(&source, &[]);
+        assert!(lowered.unwrap().is_ok());
+        work.stale_steps
+    };
+    let (few, some, many) = (steps(50), steps(100), steps(200));
+    assert!(few >= 50, "{few}");
+    assert_eq!(many - some, 2 * (some - few), "{few} {some} {many}");
+}
+
+#[test]
+fn a_part_of_two_questions_is_walked_once_where_one_of_it_is_stale() {
+    // Each template asks of a stale read and of the last of a chain of
+    // constants, which starts as the ones before it: what the walk rules out
+    // is kept beside the read it finds.
+    let steps = |count: usize| {
+        let constants: String = (1..count)
+            .map(|at| format!("const a{at} = c ? a{} : t;\n", at - 1))
+            .collect();
+        let functions: String = (0..count)
+            .map(|at| {
+                let last = count - 1;
+                format!(
+                    "function g{at}(o: O): string {{\n  if (o.v === null) {{\n    return \"\";\n  }}\n  touch(o);\n  return `${{c ? o.v : a{last}}}`;\n}}\n"
+                )
+            })
+            .collect();
+        let source = format!(
+            "type O = {{ v: string | null }};\nfunction touch(o: O): void {{\n  o.v = null;\n}}\nconst t: string = \"t\";\nconst c: boolean = t.length > 1;\nconst a0 = t;\n{constants}{functions}"
+        );
+        let (lowered, work) = lowered_with_externals(&source, &[]);
+        assert!(lowered.unwrap().is_ok());
+        work.stale_steps
+    };
+    let (few, some, many) = (steps(50), steps(100), steps(200));
+    assert!(few >= 100, "{few}");
+    assert_eq!(many - some, 2 * (some - few), "{few} {some} {many}");
+}
+
+#[test]
+fn the_casts_of_locals_a_function_reads_before_them_are_decided_once() {
+    // The function is lowered before the locals it reads, so whether a cast
+    // ends each one's value is decided from their initializers, one inside the
+    // next, in one walk of them all (no call within a call).
+    let steps = |count: usize| {
+        let locals: String = (1..count)
+            .map(|at| format!("  const a{at} = (a{} || !b) ?? xs[{at}];\n", at - 1))
+            .collect();
+        let uses: String = (0..count)
+            .map(|at| format!("    use(a{at} || 5);\n"))
+            .collect();
+        let source = format!(
+            "function use(x: unknown): void {{}}\nfunction f(k: \"k\", b: true, xs: string[]): void {{\n  function g(): void {{\n{uses}  }}\n  const a0 = k;\n{locals}  g();\n}}\n"
+        );
+        let (lowered, work) = lowered_with_externals(&source, &[]);
+        assert!(lowered.unwrap().is_ok());
+        work.stale_steps
+    };
+    let (few, some, many) = (steps(50), steps(100), steps(200));
+    assert!(few >= 100, "{few}");
+    assert_eq!(many - some, 2 * (some - few), "{few} {some} {many}");
+    steps(3_000);
+}
+
+#[test]
+fn operators_nested_on_their_left_ask_once_each_whether_they_are_stale() {
+    // Each operator's right operand is left out, and asks of the whole of
+    // its left one whether a read in it may be stale: each answer is kept,
+    // so the questions go through each operand a bounded number of times.
+    let steps = |count: usize| {
+        let source = format!(
+            "function f(s: string, k: number): string {{\n  return {}s{};\n}}\n",
+            "(".repeat(count),
+            " ?? k)".repeat(count)
+        );
+        let (lowered, work) = lowered_with_externals(&source, &[]);
+        assert!(lowered.unwrap().is_ok());
+        work.stale_steps
+    };
+    let (few, some, many) = (steps(50), steps(100), steps(200));
+    assert!(few >= 50, "{few}");
+    assert_eq!(many - some, 2 * (some - few), "{few} {some} {many}");
+    assert!(many <= 4 * 200, "{many}");
 }
 
 #[test]
@@ -16279,6 +16658,42 @@ fn a_held_calls_authored_list_reads_temporaries_its_function_declares() {
                 .insert((span.file.0, span.start, span.end), list);
         }),
         message
+    );
+}
+
+#[test]
+fn a_held_calls_authored_list_reads_an_element_at_the_type_written_for_it() {
+    // The held `lines[0]`, which may be missing, is stored with `undefined`;
+    // the parameters and the list take it at `string`.
+    const HELD: &str = "class A {\n  k = 1;\n  m(x: string): number {\n    return this.k + x.length;\n  }\n}\nclass B {\n  k = \"b\";\n  m(x: string, n?: number): number {\n    return this.k.length + x.length + (n ?? 0);\n  }\n}\nfunction f(u: A | B, lines: string[]): number {\n  return u.m(lines[0]);\n}";
+    let listed = |t: &TypedAst| {
+        let list = t.authored_arguments.values().next().unwrap();
+        let read = list
+            .iter()
+            .map(submilli_front_end::typed_ast::TypedArrayElement::expr_id)
+            .find(|id| {
+                matches!(
+                    t.try_expr(*id).unwrap().kind,
+                    TypedExprKind::LocalRef { .. }
+                )
+            });
+        t.try_expr(read.unwrap()).unwrap().clone()
+    };
+    let (typed_ast, externals) = lowered_tree(HELD);
+    assert_eq!(listed(&typed_ast).ty, Type::String);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    // A list of its own, at another type than the one written.
+    assert_eq!(
+        defect_after(HELD, |t| {
+            let mut read = listed(t);
+            read.ty = Type::Number;
+            let read = t.try_push_expr(read).unwrap();
+            let list = t.authored_arguments.values_mut().next().unwrap();
+            *list = vec![submilli_front_end::typed_ast::TypedArrayElement::Value(
+                read,
+            )];
+        }),
+        "a held call's authored arguments read temporaries its function does not declare"
     );
 }
 

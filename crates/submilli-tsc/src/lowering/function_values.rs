@@ -322,8 +322,9 @@ impl<'l> Lowerer<'l, '_> {
             if declared != facts.ty {
                 let declared = self.lower_type_at(declared, node)?;
                 if declared != ty {
-                    return self
-                        .narrow_held(node, declared.clone(), ty, |_, _| Ok((reference, declared)));
+                    return self.narrow_held(node, declared.clone(), ty, None, |_, _| {
+                        Ok((reference, declared))
+                    });
                 }
             }
         }

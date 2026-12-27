@@ -4,9 +4,7 @@
 // the whole chain (`=== undefined`, `!`, a `switch` case, a `delete`),
 // which does not narrow the variable, gives a narrowed read of the chain
 // that reads through it to the variable (the review of INT-146, round 1).
-// Each runs as JavaScript does. (No call stands between a test and a
-// narrowed read, not even in another branch: since PRF-025 a call ends a
-// path's narrowing, row `path-narrowing-across-calls`.)
+// Each runs as JavaScript does.
 interface I {
   s?: string;
 }

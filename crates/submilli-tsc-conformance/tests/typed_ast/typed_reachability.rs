@@ -250,7 +250,7 @@ impl Reachable {
                 value, target_ty, ..
             } => work.push(held(
                 *value,
-                !is_conversion_of_a_read(ta, *value, target_ty),
+                !is_conversion_of_a_read(ta, *value, target_ty) && !is_hold(ta, expr),
             )),
             kind => work.extend(
                 operands(kind)
@@ -398,6 +398,37 @@ fn is_conversion_of_a_read(ta: &TypedAst, value: ExprId, target_ty: &Type) -> bo
     });
     let refined = read && matches!(target_ty, Type::Refined { .. });
     narrowed || refined
+}
+
+/// (Ours.) Whether `expr` holds the operand at its span to the primitive its
+/// type is of, or to the primitives beside a string (`+`, a template, the
+/// operands of `&&`, PRF-034): a cast with no check, to no type the operand's
+/// own does not fit. The operand is the source's. (A cast of a wider slot's
+/// read, or of a generic value to its bound, is to another type.)
+pub(super) fn is_hold(ta: &TypedAst, expr: &TypedExpr) -> bool {
+    let TypedExprKind::Cast {
+        value,
+        target_ty,
+        check: None,
+    } = &expr.kind
+    else {
+        return false;
+    };
+    let Ok(operand) = ta.try_expr(*value) else {
+        return false;
+    };
+    let is_primitives = matches!(target_ty, Type::Union(members)
+        if [Type::String, Type::Number, Type::Boolean, Type::BigInt, Type::Null, Type::Undefined]
+            .iter()
+            .all(|primitive| members.contains(primitive)));
+    let is_widened = match target_ty {
+        Type::String => operand.ty.is_string_shaped(),
+        Type::Number | Type::Boolean | Type::BigInt => {
+            operand.ty.peel().widen_literal() == *target_ty
+        }
+        _ => false,
+    };
+    operand.span == expr.span && (is_primitives || is_widened)
 }
 
 /// Whether the sequence at `span` of `stmts` declares a temporary of a

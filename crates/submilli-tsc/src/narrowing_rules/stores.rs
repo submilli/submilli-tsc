@@ -213,7 +213,6 @@ fn reaches(
         reference_kind: read.kind(ast),
         declared_type: declared,
         initial_type: declared,
-        path: checker.hook_path_reads(read, declared),
         ..FlowState::default()
     };
     // (The node of a name written through an assertion is the name, O-203.)

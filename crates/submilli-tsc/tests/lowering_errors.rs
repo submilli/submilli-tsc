@@ -517,7 +517,7 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "operand_left_out_around",
-        "function main(): number {\n  const n: number = 1;\n  const m: string = n ?? (({ get v() { return \"a\"; } }).v).length;\n  const k: string = true || (({ get v() { return \"a\"; } }).v).length;\n  return 0;\n}\n",
+        "function main(): number {\n  const n: number = 1;\n  const m: string = 1 ?? (({ get v() { return \"a\"; } }).v).length;\n  const k: string = true || (({ get v() { return \"a\"; } }).v).length;\n  return 0;\n}\n",
         &[],
     ),
     (

@@ -113,8 +113,8 @@ impl Getters {
     /// auto-accessor) in a class, an interface or a type, or in an object
     /// literal where the receiver is that literal's object (a spread of it
     /// copies the value). One of the global scope (`Map.size`) runs no code
-    /// of the program and gives the same value until a call, which ends a
-    /// path's narrowing (O-136): it is a property's.
+    /// of the program and gives the same value until a call, past which the
+    /// back end checks a path's read (O-136): it is a property's.
     pub(crate) fn is_getter(
         &mut self,
         checker: &mut Checker<'_>,

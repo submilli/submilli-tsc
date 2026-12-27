@@ -19,8 +19,9 @@
 //! mode since PRF-016 (D-888), and their programs run as JavaScript;
 //! `nominal-enums` is the checker's strict check since PRF-004 (D-906),
 //! and `array-invariance` since PRF-020 (D-933), which reject their
-//! programs; `narrowing-across-calls` is the checker's since PRF-005
-//! (D-954), which gives such a read the declared type; and since PRF-026
+//! programs; `narrowing-across-calls` and `path-narrowing-across-calls` are
+//! run-time checks of the back end since PRF-034 (D-1021), so such a read
+//! of a stale value throws; and since PRF-026
 //! (D-970, D-972) `loop-incomplete-narrowing` and
 //! `coalesce-condition-narrowing` are the checker's flow walk, whose reads
 //! have a finished analysis's type and narrow nothing by a `??` in a
@@ -54,9 +55,7 @@ use submilli_front_end::{FileId, ScriptRequest, Span};
 
 use crate::ast::Ast;
 use crate::boundary;
-use crate::prelude::{
-    Checker, ExpressionFacts, FlowNodeId, FlowWalk, Node, SymbolId, SyntaxKind, TypeFlags, TypeId,
-};
+use crate::prelude::{Checker, ExpressionFacts, Node, SymbolId, SyntaxKind, TypeFlags, TypeId};
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
 use crate::syntax_tree::SyntaxTree;
@@ -79,11 +78,6 @@ pub enum Cause {
     /// D-955, one of the script's top level the checker ends at such a
     /// call: a `let` a closure captures).
     NarrowingAcrossOwnCalls,
-    /// `delete-element-narrowing` (`Proposed`): a narrowed read of a
-    /// property path with a `delete` of the path or of a prefix of it
-    /// between the test and the read that the flow walk does not match:
-    /// one whose operand is no property access as written (INT-035).
-    DeleteElementNarrowing,
     /// `flat-static-type` (`Proposed`): a call of `Array#flat` whose
     /// type, `FlatArray`, decides from the depth's and the elements'
     /// types what JavaScript decides from the values (INT-036).
@@ -92,18 +86,13 @@ pub enum Cause {
 
 impl Cause {
     /// Every cause, in the order of `docs/divergences.md` §7.
-    pub const ALL: [Cause; 3] = [
-        Cause::NarrowingAcrossOwnCalls,
-        Cause::DeleteElementNarrowing,
-        Cause::FlatStaticType,
-    ];
+    pub const ALL: [Cause; 2] = [Cause::NarrowingAcrossOwnCalls, Cause::FlatStaticType];
 
     /// The cause's row in `docs/divergences.md`.
     #[must_use]
     pub fn row(self) -> &'static str {
         match self {
             Cause::NarrowingAcrossOwnCalls => "narrowing-across-own-calls",
-            Cause::DeleteElementNarrowing => "delete-element-narrowing",
             Cause::FlatStaticType => "flat-static-type",
         }
     }
@@ -246,7 +235,6 @@ impl<'s, 'a> Scan<'s, 'a> {
     /// Every detector over the script, its sites in source order.
     fn detect(mut self) -> Result<Vec<Detection>, CompilerFailure> {
         self.narrowing_across_own_calls()?;
-        self.delete_element_narrowing()?;
         self.flat_static_type()?;
         let mut found = self.found;
         found.sort_by_key(|detection| {
@@ -310,19 +298,6 @@ impl<'s, 'a> Scan<'s, 'a> {
         (declared != facts.ty).then_some((symbol, facts))
     }
 
-    /// The flow type of the reference `read` at `flow` (its own flow node
-    /// for `NIL`), asked as its own walk asked it (the walk record,
-    /// `TypedFacts::walk_of`, D-238).
-    fn walk_from(&mut self, read: Node, walk: FlowWalk, flow: FlowNodeId) -> TypeId {
-        self.checker.get_flow_type_of_reference_ex(
-            read,
-            walk.declared,
-            walk.initial,
-            walk.container,
-            flow,
-        )
-    }
-
     /// The symbol the check of the expression `node` recorded (an
     /// identifier's, an assignment's target too): no name is resolved
     /// again after the check.
@@ -373,17 +348,5 @@ impl<'s, 'a> Scan<'s, 'a> {
         } else {
             vec![t]
         }
-    }
-
-    /// The node over `node` and the child of it that holds `node`, past
-    /// any parentheses: `(parent, child)`, `None` at the top.
-    fn up(&self, node: Node) -> Option<(Node, Node)> {
-        let mut child = node;
-        let mut parent = node.parent(self.ast);
-        while parent.is_some() && parent.kind(self.ast) == SyntaxKind::ParenthesizedExpression {
-            child = parent;
-            parent = parent.parent(self.ast);
-        }
-        parent.is_some().then_some((parent, child))
     }
 }

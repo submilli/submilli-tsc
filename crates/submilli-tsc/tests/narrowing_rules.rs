@@ -218,7 +218,7 @@ fn each_row_says_what_it_rejects_and_how_to_repair_it() {
     );
     assert_eq!(
         message,
-        "'o.v' reads a property that the call which tested it, or code after the test, may have changed, so the test does not narrow it: TypeScript types it 'number' here, this language profile 'string | number'."
+        "'o.v' reads a property that the call which tested it may have changed, so the test does not narrow it: TypeScript types it 'number' here, this language profile 'string | number'."
     );
     assert_eq!(
         help,
@@ -797,8 +797,12 @@ fn a_store_takes_the_type_before_the_test_where_each_read_after_it_does() {
     check(&[
         // A read that takes the declared type, and one that does not.
         taken("if (xs[0] !== null) { const t: string | null = xs[0]; take(t); return t; }"),
+        // (The operator keeps its right operand, and its value may be it.)
+        taken("if (xs[0] !== null) { const t: string | null = xs[0]; return t ?? 1; }"),
         needed("if (xs[0] !== null) { const t: string | null = xs[0]; return t.length; }"),
-        needed("if (xs[0] !== null) { const t: string | null = xs[0]; return t ?? 1; }"),
+        needed(
+            "if (xs[0] !== null) { const t: string | null = xs[0]; const s: string = t ?? 1; return s; }",
+        ),
         needed("if (xs[0] !== null) { const t: string | null = xs[0]; const q = { t }; q; }"),
         needed(
             "if (xs[0] !== null) { const t: string | null = xs[0]; const q: typeof t = \"a\"; q; }",
@@ -1192,7 +1196,10 @@ function f(o: { u: S | T }): number { if (isS(o.u)) { return o.u.v + 1; } return
 }
 
 #[test]
-fn a_condition_kept_in_a_const_narrows_a_path_nothing_changed_since() {
+fn a_condition_kept_in_a_const_narrows_as_typescript_narrows() {
+    // Past code that may change the path too, which the runtime's check of the
+    // read meets (row `path-narrowing-across-calls`, D-1021); a predicate's
+    // call in the condition narrows nothing, as where it is tested.
     const RO: &str = "type Ro = { readonly v: string | number };\n";
     let program = |body: &str| format!("{RO}{body}");
     let rows: Vec<(String, Vec<(&str, &str)>)> = vec![
@@ -1206,20 +1213,20 @@ fn a_condition_kept_in_a_const_narrows_a_path_nothing_changed_since() {
             program(
                 "function f(w: Box): number { const o: Ro = w; const ok = typeof o.v === \"number\"; touch(w); if (ok) { return o.v + 1; } return 0; }",
             ),
-            vec![("o.v", "predicate")],
+            vec![],
         ),
         (
             program(
                 "function f(w: Box): number { const o: Ro = w; const ok = typeof o.v === \"number\"; touch(w); if (!ok) { return 0; } return o.v + 1; }",
             ),
-            vec![("o.v", "predicate")],
+            vec![],
         ),
         // One condition in another.
         (
             program(
                 "function f(w: Box, b: boolean): number { const o: Ro = w; const ok = typeof o.v === \"number\"; const both = ok && b; touch(w); if (both) { return o.v + 1; } return 0; }",
             ),
-            vec![("o.v", "predicate")],
+            vec![],
         ),
         // A predicate's call in it.
         (
@@ -1246,60 +1253,41 @@ fn a_condition_kept_in_a_const_narrows_a_path_nothing_changed_since() {
     check(&rows);
 }
 
-/// A discriminant of the path kept in a `const`, which narrows a path that
-/// may be written too.
+/// A discriminant of the path kept in a `const` narrows as in TypeScript,
+/// past code that may change the path too (D-1021).
 #[test]
-fn a_discriminant_kept_in_a_const_narrows_a_path_nothing_changed_since() {
+fn a_discriminant_kept_in_a_const_narrows_as_typescript_narrows() {
     const TYPES: &str = "type S = { kind: \"a\"; r: number } | { kind: \"b\"; w: string };
 type O = { s: S };
 type Ro = { readonly s: S };
 function run(): void {}
 ";
     let rows: Vec<(String, Vec<(&str, &str)>)> = [
-        ("const kind = o.s.kind; if (kind === \"a\") { return o.s.r; }", 0),
-        ("const { kind } = o.s; switch (kind) { case \"a\": return o.s.r; }", 0),
-        ("run(); const kind = o.s.kind; if (kind === \"a\") { return o.s.r; }", 0),
+        "const kind = o.s.kind; if (kind === \"a\") { return o.s.r; }",
+        "const { kind } = o.s; switch (kind) { case \"a\": return o.s.r; }",
         // A call, a write of the path's, or of its root, between.
-        ("const kind = o.s.kind; run(); if (kind === \"a\") { return o.s.r; }", 1),
-        ("const { kind } = o.s; run(); if (kind === \"a\") { return o.s.r; }", 1),
-        ("const { kind: k } = o.s; run(); if (k === \"a\") { return o.s.r; }", 1),
-        ("const kind = o.s.kind; p.s = q.s; if (kind === \"a\") { return o.s.r; }", 1),
-        ("const kind = o.s.kind; o = p; if (kind === \"a\") { return o.s.r; }", 1),
-        ("const kind = o.s.kind; run(); switch (kind) { case \"a\": return o.s.r; }", 1),
-        (
-            "const kind = o.s.kind; run(); switch (true) { case kind === \"a\": return o.s.r; }",
-            1,
-        ),
+        "const kind = o.s.kind; run(); if (kind === \"a\") { return o.s.r; }",
+        "const { kind: k } = o.s; run(); if (k === \"a\") { return o.s.r; }",
+        "const kind = o.s.kind; p.s = q.s; if (kind === \"a\") { return o.s.r; }",
+        "const kind = o.s.kind; o = p; if (kind === \"a\") { return o.s.r; }",
+        "const kind = o.s.kind; run(); switch (true) { case kind === \"a\": return o.s.r; }",
         // In a condition kept in a `const` itself, of a constant path.
-        (
-            "const kind = q.s.kind; const ok = kind === \"a\"; run(); if (ok) { return q.s.r; }",
-            1,
-        ),
-        ("const kind = q.s.kind; const ok = kind === \"a\"; if (ok) { return q.s.r; }", 0),
-        // The assertion's own call may change it.
-        ("const kind = o.s.kind; assert(kind === \"a\"); return o.s.r;", 1),
-        ("const { kind } = o.s; assert(kind === \"a\"); return o.s.r;", 1),
+        "const kind = q.s.kind; const ok = kind === \"a\"; run(); if (ok) { return q.s.r; }",
+        // An assertion's own call.
+        "const kind = o.s.kind; assert(kind === \"a\"); return o.s.r;",
         // In a function that runs later.
-        (
-            "const kind = o.s.kind; const g = (): number => kind === \"a\" ? o.s.r : 0; return g();",
-            1,
-        ),
-        // Of another path, or no `const`.
-        (
-            "const kind = p.s.kind; run(); if (o.s.kind === \"a\" && kind === \"a\") { return o.s.r; }",
-            0,
-        ),
-        ("let kind = o.s.kind; run(); if (kind === \"b\") { kind = \"a\"; }", 0),
+        "const kind = o.s.kind; const g = (): number => kind === \"a\" ? o.s.r : 0; return g();",
     ]
     .into_iter()
-    .map(|(body, errors)| {
-        let read = if body.contains("q.s.r") { "q.s" } else { "o.s" };
+    .map(|body| {
+        let end = if body.ends_with("return o.s.r;") || body.ends_with("g();") {
+            ""
+        } else {
+            " return 0;"
+        };
         (
-            format!(
-                "{TYPES}function f(o: O, p: O, q: Ro): number {{ {body}{} }}",
-                if body.ends_with("return o.s.r;") || body.ends_with("g();") { "" } else { " return 0;" }
-            ),
-            vec![(read, "predicate"); errors],
+            format!("{TYPES}function f(o: O, p: O, q: Ro): number {{ {body}{end} }}"),
+            vec![],
         )
     })
     .collect();
@@ -1951,158 +1939,6 @@ export function got(a: C) { if (isZ(a)) { return a; } return null; }
     }
 }
 
-/// Row `closure-parameter-default` (O-194) reads what a value imported from
-/// another module is declared, and types no expression for it: the type of
-/// an `export default` of one may be the type being asked for.
-#[test]
-fn an_import_a_defaulted_parameter_takes_is_read_by_its_declaration() {
-    let undone = |message: &String| message.contains("undefined");
-    // The default is a member's value, whose type is the function's result.
-    let a = "import d from \"./b\";\nexport function f(p: number | undefined = 1) { const r = () => p; p = d; return r; }\n";
-    let b = "import { f } from \"./lib\";\nconst o = { v: f(2)() };\nexport default o.v;\n";
-    for modules in [[("lib", a), ("b", b)], [("b", b), ("lib", a)]] {
-        let messages = package_messages(&modules);
-        assert!(
-            !messages
-                .iter()
-                .any(|message| message.contains("Circular definition")
-                    || message.contains("implicitly has")),
-            "{messages:#?}"
-        );
-    }
-    // Each form of import and re-export, of a value that has no `undefined`
-    // and of one that has.
-    let c = "export const sure: number = 1;\nexport const may: number | undefined = undefined;\nexport type Sure = number;\nexport type May = number | undefined;\nexport default sure;\nexport namespace N { export const sure: number = 1; export const may: number | undefined = undefined; export type Sure = number; export type May = number | undefined; }\n";
-    let d = "export const sure: number = 1;\nexport const may: number | undefined = undefined;\nexport { sure as s, may as m };\n";
-    let bar = "import { sure as s, may as m } from \"./c\";\nexport { s, m };\nexport * from \"./c\";\nexport * as ns from \"./c\";\nexport { may as default } from \"./c\";\n";
-    for (import, sure, may) in [
-        (
-            "import { sure, may } from \"./c\";",
-            "p = sure;",
-            "p = may;",
-        ),
-        ("import { s, m } from \"./bar\";", "p = s;", "p = m;"),
-        (
-            "import { sure, may } from \"./bar\";",
-            "p = sure;",
-            "p = may;",
-        ),
-        (
-            "import { ns } from \"./bar\";",
-            "p = ns.sure;",
-            "p = ns.may;",
-        ),
-        (
-            "import * as ns from \"./bar\";",
-            "p = ns.sure;",
-            "p = ns.may;",
-        ),
-        ("import { N } from \"./bar\";", "p = N.sure;", "p = N.may;"),
-        ("import * as ns from \"./d\";", "p = ns.s;", "p = ns.m;"),
-        (
-            "import { type Sure, type May, may } from \"./bar\";",
-            "const k: Sure = 1; p = k;",
-            "const k: May = may; p = k;",
-        ),
-        (
-            "import { N } from \"./bar\"; import * as ns from \"./c\";",
-            "const k: N.Sure = 1; const j: ns.N.Sure = 1; p = k; p = j;",
-            "const k: N.May = N.may; p = k;",
-        ),
-        (
-            "import x from \"./c\"; import y from \"./bar\";",
-            "p = x;",
-            "p = y;",
-        ),
-    ] {
-        for (body, count) in [(sure, 0), (may, 1)] {
-            let uses = format!(
-                "{import}\nexport function f(p: number | undefined = 0): number {{ const g = (): number => p; {body} return g(); }}\n"
-            );
-            let messages = package_messages(&[("lib", &uses), ("c", c), ("bar", bar), ("d", d)]);
-            assert_eq!(
-                messages.iter().filter(|message| undone(message)).count(),
-                count,
-                "{uses}{messages:#?}"
-            );
-            // (The others' refuse the forms this profile excludes.)
-            assert!(
-                !messages
-                    .iter()
-                    .any(|message| message.contains("Cannot find")
-                        || message.contains("exported member")),
-                "{uses}{messages:#?}"
-            );
-        }
-    }
-    // Names that name each other end, and name nothing.
-    let messages = package_messages(&[
-        (
-            "lib",
-            "import { q } from \"./x\";\nexport function f(p: number | undefined = 0): number { const g = (): number => p; p = q; return g(); }\n",
-        ),
-        ("x", "export { q } from \"./y\";\n"),
-        ("y", "export { q } from \"./x\";\n"),
-    ]);
-    assert!(!messages.is_empty());
-}
-
-#[test]
-fn an_import_through_the_export_stars_of_a_module_is_read_by_its_declaration() {
-    let undone = |message: &String| message.contains("undefined");
-    // Modules of a module's `export *`: two that give one name, one that
-    // is not there.
-    let lib = "import { q } from \"./x\";\nexport function f(p: number | undefined = 0): number { const g = (): number => p; p = q; return g(); }\n";
-    let one = "export const q: number = 1;\n";
-    for (modules, refused) in [
-        (vec![("x", "export * from \"./y\";\n"), ("y", one)], false),
-        // (One declaration by two ways is one name.)
-        (
-            vec![
-                ("x", "export * from \"./y\";\nexport * from \"./z\";\n"),
-                ("y", one),
-                ("z", "export * from \"./y\";\n"),
-            ],
-            false,
-        ),
-        // (Of two, TypeScript exports none.)
-        (
-            vec![
-                ("x", "export * from \"./y\";\nexport * from \"./z\";\n"),
-                ("y", one),
-                ("z", "export const q: number | undefined = undefined;\n"),
-            ],
-            true,
-        ),
-        (vec![("x", "export * from \"./gone\";\n")], true),
-    ] {
-        let mut all = vec![("lib", lib)];
-        all.extend(modules.iter().copied());
-        let messages = package_messages(&all);
-        assert_eq!(
-            messages.iter().any(undone),
-            refused,
-            "{modules:#?}{messages:#?}"
-        );
-        assert_eq!(!messages.is_empty(), refused, "{modules:#?}{messages:#?}");
-    }
-    // Modules that name each other are the package's own error.
-    for q in ["", "export const q: number = 1;\n"] {
-        let cycle = format!("export * from \"./x\";\n{q}");
-        let messages = package_messages(&[
-            ("lib", lib),
-            ("x", "export * from \"./y\";\n"),
-            ("y", &cycle),
-        ]);
-        assert!(
-            messages
-                .iter()
-                .any(|message| message.contains("circular import")),
-            "{messages:#?}"
-        );
-    }
-}
-
 /// Members that an index signature, or a key of more than one name, names.
 #[test]
 fn a_view_with_an_index_signature_writes_what_every_subclass_declares() {
@@ -2331,7 +2167,7 @@ fn an_aliased_condition_is_one_of_a_const_and_a_constant_path() {
             program(
                 "function f(o: Ro): number { const ok = typeof o.v === \"number\"; const g = (): number => ok ? o.v + 1 : 0; return g(); }",
             ),
-            vec![("o.v", "predicate")],
+            vec![],
         ),
         // A test of the path itself beside it narrows.
         (
@@ -2745,7 +2581,7 @@ fn a_negation_is_a_boolean_where_its_value_is_kept() {
 }
 
 #[test]
-fn an_operator_that_the_narrowed_type_decides_needs_it() {
+fn an_operator_whose_right_operand_the_narrowed_type_rules_out_keeps_it() {
     // (A getter's value is taken anew, by its type before the test: the
     // right operand runs where it gives a value the test ruled out.)
     reads_c_g(&[
@@ -2770,10 +2606,10 @@ fn an_operator_that_the_narrowed_type_decides_needs_it() {
             "function f(c: N, s: string): number { if (c.g !== null) { if (c.g ?? s) { return 1; } } return 0; }",
             0,
         ),
-        // Through a negation, and one operator in another.
+        // Through a negation (D-1021), and one operator in another.
         (
             "function f(c: O, y: boolean): number { if (c.g !== null) { if (!c.g && y) { return 1; } } return 0; }",
-            1,
+            0,
         ),
         (
             "function f(c: O, y: boolean): number { if (c.g !== null) { if (!c.g || y) { return 1; } } return 0; }",
@@ -2789,7 +2625,7 @@ fn an_operator_that_the_narrowed_type_decides_needs_it() {
             .to_string(),
         vec![("b.v", "predicate")],
     )]);
-    // Of an element, which only the test's own call may have changed.
+    // Of an element, by a test and by a predicate's call.
     let element = |test: &str| {
         format!(
             "function isNull(x: unknown): x is null {{ return x === null; }}\nfunction f(xs: (string | null)[], s: string): string | null {{ if ({test}) {{ return xs[0] && s; }} return s; }}"
@@ -2797,7 +2633,7 @@ fn an_operator_that_the_narrowed_type_decides_needs_it() {
     };
     check(&[
         (element("xs[0] === null"), vec![]),
-        (element("isNull(xs[0])"), vec![("xs[0]", "element")]),
+        (element("isNull(xs[0])"), vec![]),
     ]);
 }
 
@@ -3131,10 +2967,10 @@ fn a_switch_narrows_by_its_own_tests() {
             "function f(o: Box): number { switch (true) { default: return o.v.length; case isNum(o.v): return 0; } }".to_string(),
             vec![("o.v", "predicate")],
         ),
-        // An aliased condition.
+        // An aliased condition; asserted, the assertion's call narrows.
         (
             format!("{RO}function f(o: Ro, w: Box): number {{ const ok = typeof o.v === \"number\"; touch(w); switch (true) {{ case ok: return o.v + 1; default: return 0; }} }}"),
-            vec![("o.v", "predicate")],
+            vec![],
         ),
         (
             format!("{RO}function f(o: Ro, w: Box): number {{ touch(w); const ok = typeof o.v === \"number\"; switch (true) {{ case ok: return o.v + 1; default: return 0; }} }}"),
@@ -3434,7 +3270,7 @@ fn many_tests_kept_in_consts_are_checked_in_bounded_time() {
     for i in 0..500 {
         let _ = writeln!(
             source,
-            "  const ok{i} = typeof o.v === \"number\"; touch(w); if (ok{i}) {{ n += o.v; }}"
+            "  const ok{i} = isNum(o.v); touch(w); if (ok{i}) {{ n += o.v; }}"
         );
     }
     source.push_str("  return n;\n}\n");

@@ -74,10 +74,10 @@ row	absent-globals	122
 row	accessor-half-redefinition	3
 row	ambient-declarations	2058
 row	and-falsy-operand	1
-row	any-ban	1050
+row	any-ban	1051
 row	arguments	45
 row	array-holes	21
-row	array-invariance	55
+row	array-invariance	54
 row	array-length-constructor	8
 row	assertion-predicates	5
 row	builtin-namespace-write	1
@@ -92,7 +92,7 @@ row	delete	5
 row	dynamic-import	22
 row	empty-object-type	12
 row	eq-null	35
-row	evolving-variable-fallback	3
+row	evolving-variable-fallback	2
 row	export-equals	74
 row	feature:async	313
 row	feature:class-values	447
@@ -116,7 +116,6 @@ row	loose-eq-as-strict	3
 row	method-parameter-variance	16
 row	method-slot-write	17
 row	named-iterator-protocol	3
-row	narrowing-across-calls	20
 row	new-target-function	4
 row	no-evolving-any	12
 row	no-function-type	6
@@ -127,7 +126,6 @@ row	not-lowered	873
 row	object-type-truthiness	1
 row	optional-member-width	35
 row	overload-type-parameter-erasure	3
-row	path-narrowing-across-calls	1
 row	readonly-member-view	33
 row	relation-depth	1
 row	relational-same-type	10

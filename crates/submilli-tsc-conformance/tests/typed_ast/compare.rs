@@ -424,8 +424,8 @@ fn is_synthesized_literal(kind: &TypedExprKind, text: &str) -> bool {
 }
 
 /// Implicit property-key/interpolation conversions share their operand's
-/// span. Compare the authored operand, not its generated string wrapper or
-/// default radix. A written `String(x)` / `x.toString()` has a distinct call span.
+/// span, as an operand's hold to its primitive does (ours). Compare the
+/// authored operand, not its generated string wrapper or default radix. A written `String(x)` / `x.toString()` has a distinct call span.
 fn implicit_string_conversion_nodes(typed: &TypedAst) -> BTreeSet<ExprId> {
     let mut generated = BTreeSet::new();
     for i in 0..typed.exprs_len() {
@@ -449,6 +449,9 @@ fn implicit_string_conversion_nodes(typed: &TypedAst) -> BTreeSet<ExprId> {
             {
                 generated.insert(id);
                 generated.extend(args.iter().copied());
+            }
+            _ if typed_reachability::is_hold(typed, expr) => {
+                generated.insert(id);
             }
             _ => {}
         }

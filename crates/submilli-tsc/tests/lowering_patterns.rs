@@ -477,7 +477,7 @@ fn a_parameters_pattern_is_taken_apart_in_its_prologue() {
     assert_eq!(
         top_level(&lowered(source)),
         [
-            "g = () => { #pattern_p_0 = #pattern_p_0; let k: string = #pattern_p_0[0]; let v: number = #pattern_p_0[1]; return (k Add <IntrinsicCall>) }"
+            "g = () => { #pattern_p_0 = #pattern_p_0; let k: string = #pattern_p_0[0]; let v: number = #pattern_p_0[1]; return ((k as string) Add <IntrinsicCall>) }"
         ]
     );
 }
@@ -703,7 +703,7 @@ fn a_key_naming_an_index_of_a_string_is_its_element() {
     let source = "function f(s: string): string {\n  const { 0: c, length } = s;\n  return c + length;\n}\nfunction main(): number { return f(\"ab\").length; }\n";
     assert_eq!(
         body_of(&lowered(source), "f"),
-        "{ const #pattern_0: string = s; const c: string | undefined = #pattern_0[0]; const length: number = #pattern_0.length; return (c Add <IntrinsicCall>) }"
+        "{ const #pattern_0: string = s; const c: string | undefined = #pattern_0[0]; const length: number = #pattern_0.length; return ((c as string) Add <IntrinsicCall>) }"
     );
 }
 

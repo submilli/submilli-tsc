@@ -918,31 +918,18 @@ impl Rules<'_, '_, '_> {
         let checker = &mut *self.checker;
         // Reads of one form match the same writes: they share the answers.
         let key = reference_form(checker, ast, read).map(|form| (symbol, form));
-        // The properties the read's path reads, at whose calls and writes
-        // the checker's walk ends its narrowing (row
-        // `path-narrowing-across-calls`, O-136).
-        let reads = checker.hook_path_reads(read, declared);
         self.super_writes
             .reaches(ast, read.flow_node(ast), key, &mut |walks, at| {
                 let data = at.data;
                 let writes = data.flags.intersects(FlowFlags::ASSIGNMENT)
                     && data.node.is_some()
                     && checker.is_matching_reference(read, data.node);
-                // A call or a write that ends the narrowing of the read's
-                // path gives its declared type there (O-136): no write past
-                // it narrows the read.
-                if !writes
-                    && let Some(reads) = &reads
-                    && checker.path_narrowing_ends_at(read, reads, data).is_some()
-                {
-                    return Visit::Stop;
-                }
                 // (The read's own node is narrowed: its caller asks.) Only a
                 // join or a write of the reference can give the declared
                 // type back: every other node (a test, a `switch` clause, a
                 // call, an assignment of another reference, which cannot
                 // hold `super`, a call node of `submilli` mode's binder,
-                // PRF-005, that does not end the narrowing, above) narrows
+                // PRF-005) narrows
                 // its antecedent's type or keeps it, so where the type at
                 // such a node is the declared one, it is at its antecedents
                 // too, up to the join or write that the walk asks. Asking

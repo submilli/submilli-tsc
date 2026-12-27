@@ -1,4 +1,4 @@
-types: 261 of 681 tsc entries compared, 3 differ
+types: 254 of 681 tsc entries compared, 3 differ
 
 line 275: foobarPred
   tsc:  (fb: typeof foobar) => fb is { type: "foo"; foo: number; }
@@ -16,17 +16,11 @@ errors:
 line 39: ours: the guard says `o is string`, so a caller takes `string` out of the type of `o` where it returns `false`, but its body does not show that it returns `true` for every `string`: at `!!o`, `false` is returned here with `o` possibly of type `string` (tsc accepts)
 line 94: ours: the guard says `x is number`, but its body does not narrow `x` to `number`: at `typeof x === 'string'`, `true` is returned here with `x` of type `string` (tsc accepts)
 line 102: ours: `declare` is not allowed in a script (tsc accepts)
-line 104: ours: Type 'string | number' is not assignable to type 'string'. (tsc accepts)
-line 106: ours: Type 'string | number' is not assignable to type 'number'. (tsc accepts)
 line 125: ours: `declare` is not allowed in a script (tsc accepts)
 line 186: ours: `declare` is not allowed in a script (tsc accepts)
-line 189: ours: Type 'string | number' is not assignable to type 'number'. (tsc accepts)
-line 191: ours: Type 'string | number' is not assignable to type 'string'. (tsc accepts)
 line 203: ours: `declare` is not allowed in a script (tsc accepts)
 line 217: ours: `declare` is not allowed in a script (tsc accepts)
-line 230: ours: Type 'string' is not assignable to type 'never'. (tsc accepts)
 line 237: ours: `declare` is not allowed in a script (tsc accepts)
-line 239: ours: Type 'unknown' is not assignable to type 'string | number'. (tsc accepts)
 line 259: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 271: ours: `declare` is not allowed in a script (tsc accepts)
 line 282: ours: '!=' against 'null' compares like '!==' in this language profile, so it does not also match 'undefined'. (tsc accepts)

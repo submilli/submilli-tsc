@@ -311,7 +311,8 @@ impl<'l> Lowerer<'l, '_> {
         {
             return match self.access_narrowing(node)? {
                 Some((declared, narrowed)) => {
-                    self.narrow_held(node, declared, narrowed, |lowerer, ty| {
+                    let path = self.held_reference_path(node);
+                    self.narrow_held(node, declared, narrowed, path, |lowerer, ty| {
                         lowerer.lower_class_key_read(node, &names, ty)
                     })
                 }
@@ -336,7 +337,8 @@ impl<'l> Lowerer<'l, '_> {
         {
             return match self.access_narrowing(node)? {
                 Some((declared, narrowed)) => {
-                    self.narrow_held(node, declared, narrowed, |lowerer, ty| {
+                    let path = self.held_reference_path(node);
+                    self.narrow_held(node, declared, narrowed, path, |lowerer, ty| {
                         lowerer.lower_member_or_element(node, names, ty)
                     })
                 }

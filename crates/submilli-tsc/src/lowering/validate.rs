@@ -176,6 +176,15 @@ pub(super) struct Externals {
     /// The casts a script wrote (`x as T`, `<T>x`; `casts`, INT-023):
     /// which no other form of `Cast` the lowering makes is.
     pub(super) casts: BTreeSet<ExprId>,
+    /// The casts of an operand to the operator's type, which the operand has
+    /// (`stale_reads`' `lower_held_to_type`), with no check of the tree's:
+    /// the back end tests the value where it may have changed since its type
+    /// was found.
+    pub(super) held_types: BTreeSet<ExprId>,
+    /// The operators whose value may be a boolean, or a right operand, that
+    /// TypeScript's type of them does not hold (`stale_reads`'
+    /// `operator_value`), each the value of a `Cast` to that type.
+    pub(super) wider_operators: BTreeSet<ExprId>,
     /// The calls of a member through a cast to a type its own is
     /// assignable to, each viewed as the cast's result (`expressions`'
     /// `lower_cast_viewed_call`, I-340): the value of a `Cast` that the
@@ -2247,6 +2256,21 @@ impl<'t> Validator<'t> {
         self.expression_at(id, parent, Place::Other)
     }
 
+    /// Whether a read of the local `name` typed `ty` is at its own type
+    /// where it is a temporary: the one declared, or, of one that holds a
+    /// read that may find no value, the type written before `undefined`
+    /// joined it. (That type is rebuilt from the storage, which names no
+    /// alias of a union: a read at the alias is at its type, I-714.)
+    fn reads_temporary(&self, name: &str, ty: &Type) -> bool {
+        self.temporaries
+            .get(name)
+            .is_none_or(|declared| *declared == ty)
+            || self
+                .held_temporaries
+                .get(name)
+                .is_some_and(|written| written.without_aliases() == ty.without_aliases())
+    }
+
     /// Checks the authored lists kept under the spans of the calls of the
     /// function just walked (`held_list_calls`) where they hold reads of
     /// held arguments (`#argument_<n>`, a dispatched call's, INT-030): the
@@ -2274,7 +2298,9 @@ impl<'t> Validator<'t> {
                 if !is_held_argument(&ident.name) {
                     continue;
                 }
-                if self.temporaries.get(ident.name.as_str()) != Some(&&expression.ty) {
+                if !self.temporaries.contains_key(ident.name.as_str())
+                    || !self.reads_temporary(&ident.name, &expression.ty)
+                {
                     return Err(invalid(
                         "a held call's authored arguments read temporaries its function does not declare",
                     ));
@@ -2424,18 +2450,7 @@ impl<'t> Validator<'t> {
                     ));
                 }
                 self.local(&ident.name)?;
-                // (A held value's written type is rebuilt from its storage,
-                // which names no alias of a union: a read at the alias is
-                // at its type, I-714.)
-                if let Some(declared) = self.temporaries.get(ident.name.as_str())
-                    && **declared != expression.ty
-                    && !self
-                        .held_temporaries
-                        .get(ident.name.as_str())
-                        .is_some_and(|written| {
-                            written.without_aliases() == expression.ty.without_aliases()
-                        })
-                {
+                if !self.reads_temporary(&ident.name, &expression.ty) {
                     return Err(invalid("a temporary is read at another type than its own"));
                 }
             }
@@ -3029,11 +3044,54 @@ impl<'t> Validator<'t> {
                             "a cast that is no check of an inherited static a field narrows",
                         ));
                     }
-                } else if self.externals.casts.contains(&id) {
-                    if *target_ty != expression.ty
-                        || check.as_deref().is_some_and(|check| check != target_ty)
+                } else if self.externals.wider_operators.contains(value) {
+                    // (One that carries a missing value: with room for it.)
+                    let widened = self.typed_ast.widened_missing_reads.get(&id);
+                    // (A boolean, or a template TypeScript types `never`.)
+                    let holds_another = viewed.ty == Type::Unknown
+                        || super::stale_reads::has_member(&viewed.ty, &Type::Boolean)
+                        || super::stale_reads::has_member(&viewed.ty, &Type::String);
+                    let tested = match widened {
+                        Some(written) => {
+                            let tested = super::stale_reads::tested_as(written);
+                            Type::union(vec![tested, Type::Undefined])
+                        }
+                        None => super::stale_reads::tested_as(target_ty),
+                    };
+                    if check.as_deref().is_some_and(|check| *check != tested)
+                        || *target_ty != expression.ty
                         || viewed.ty == *target_ty
+                        || !holds_another
                     {
+                        return Err(invalid(
+                            "a cast that is no test of an operator wider than its type",
+                        ));
+                    }
+                } else if self.externals.held_types.contains(&id) {
+                    let own = super::stale_reads::held_type(&viewed.ty);
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || own.is_none_or(|own| {
+                            own != *target_ty && *target_ty != super::stale_reads::any_primitive()
+                        })
+                    {
+                        return Err(invalid("a value held to a type it does not have"));
+                    }
+                    // (A type parameter's value is viewed through its bound,
+                    // as any operand's.)
+                    value_place = Place::Operand;
+                } else if self.externals.casts.contains(&id) {
+                    // (The right operand of an operator typed `false` or
+                    // `true`, tested as any boolean: `conditions`'
+                    // `left_out_operand`.)
+                    let tests_its_type = check.as_deref().is_none_or(|check| {
+                        check == target_ty || *check == super::stale_reads::tested_as(target_ty)
+                    });
+                    // (A value typed `never` is tested as one where it may be
+                    // made: `stale_reads`' `ruled_out_apart`.)
+                    let is_its_own =
+                        viewed.ty == *target_ty && (*target_ty != Type::Never || check.is_none());
+                    if *target_ty != expression.ty || !tests_its_type || is_its_own {
                         return Err(invalid("a written cast that is not of its type"));
                     }
                 } else if let TypedExprKind::ObjectLiteral { members, fields } = &viewed.kind {
@@ -7028,6 +7086,15 @@ impl<'t> Validator<'t> {
                 // The reference a narrowed read of a held value names
                 // (`chains`' `#chain_n`).
                 (TypedExprKind::LocalRef { ident, .. }, None) if matches!(&path.root, BindingId::Local { name, .. } if *name == ident.name) =>
+                {
+                    return Ok(true);
+                }
+                // A held read (`narrowing`'s `narrow_held`), narrowed as
+                // the property or element of the script it holds the value
+                // of: its last step is the held read's own, of any form.
+                (TypedExprKind::LocalRef { ident, .. }, Some(_))
+                    if rest == path.chain.len()
+                        && is_role(&ident.name, super::narrowing::NARROWED_TEMPORARY) =>
                 {
                     return Ok(true);
                 }

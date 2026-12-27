@@ -13,18 +13,23 @@
 //! that one read. No `NarrowRegion` is built: a region would state where
 //! a narrowing holds, which is the flow walk's to say, read by read.
 //!
-//! The read has the type the checker gives it, whatever narrowed it. Where
-//! TypeScript's narrowing does not hold at run time, the rows of
-//! `docs/divergences.md` §7 decide what the checker gives in `submilli`
-//! mode: a variable another function assigns holds no narrowing
-//! (`narrowing-across-calls`, O-127, PRF-005), a `??` in a condition
-//! narrows nothing (`coalesce-condition-narrowing`, O-128, PRF-026) and a
-//! read in or after a loop has the type of a finished analysis
-//! (`loop-incomplete-narrowing`, O-130, PRF-026), each in the checker's
-//! flow walk. Where a row is still `Proposed`, the read has the pin's
-//! type, and the back end, which trusts the tree's types, may run the
-//! program unlike JavaScript until the operator decides. The lowering has
-//! no rule of its own about them: the tree says what the checker says.
+//! The read has the type the checker gives it, whatever narrowed it.
+//! TypeScript keeps a narrowing past code that may have changed the value:
+//! a call of a function that assigns the variable
+//! (`narrowing-across-calls`, O-127), a call or a write that may write the
+//! property (`path-narrowing-across-calls`, O-136). Its tree is the same:
+//! the path says which place the read is of, and the back end reads every
+//! place other code can write (a global, a variable a closure shares, a
+//! property) at its use again, and checks the value where the narrowed
+//! type is needed: a stale one throws a `TypeError` (PRF-034, D-1021). So
+//! the path must name the place itself, never a temporary that holds its
+//! value, which nothing writes and the back end trusts
+//! ([`Lowerer::held_reference_path`]). Two rows of `docs/divergences.md`
+//! §7 decide otherwise what the checker gives, in its flow walk: a `??` in
+//! a condition narrows nothing (`coalesce-condition-narrowing`, O-128) and
+//! a read in or after a loop has the type of a finished analysis
+//! (`loop-incomplete-narrowing`, O-130). The lowering has no rule of its
+//! own about any: the tree says what the checker says.
 //!
 //! A read of a property or an element that the flow walk narrowed
 //! (INT-030) is the same `Narrowed`, around the plain read at the type the
@@ -40,13 +45,25 @@ use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
 use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{ExprId, Ident, Span, Type};
 
+use rustc_hash::{FxHashMap, FxHashSet};
+
 use super::script::{Binding, Lowerer, Step};
+use super::stale_reads::Question;
 use crate::pattern_rules::{CircularRead, Undecided, circular_read_of};
 use crate::prelude::{Node, SymbolId, SyntaxKind, TypeFlags, TypeId};
 
 /// The role of a narrowed read's held value, whose temporaries are
 /// `#narrowed_<n>` ([`Lowerer::narrow_held`]).
 pub(super) const NARROWED_TEMPORARY: &str = "narrowed";
+
+/// Whose path [`Lowerer::path_of`] gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathForm {
+    /// A plain read's, which reads its path step by step.
+    Plain,
+    /// A held read's, of any form.
+    Held,
+}
 
 /// The state of the narrowed reads of one script.
 #[derive(Default)]
@@ -57,6 +74,21 @@ pub(super) struct Narrowing {
     /// many scopes the walk entered.
     scopes: Vec<ScopeId>,
     entered: u32,
+    /// The answers to the questions about the values of expressions
+    /// (`stale_reads`' `asks`), and how many expressions they went through.
+    pub(super) answers: FxHashMap<(Question, Node), bool>,
+    /// The questions `answers` says yes to (`stale_reads`' `hold_value`).
+    pub(super) yeses: Vec<(Question, Node)>,
+    pub(super) stale_steps: usize,
+    /// The operators typed `true` or `false` that may give the other, of an
+    /// operand held to a boolean (`stale_reads`' `operator_value`).
+    pub(super) unknown_booleans: FxHashSet<Node>,
+    /// The operators typed `never` that may give a boolean TypeScript rules
+    /// out, as foreseen (`stale_reads`' `foresee_casts`).
+    pub(super) ruled_out: FxHashSet<Node>,
+    /// The narrowed element whose read is lowered at its type before the
+    /// narrowing (`stale_reads`' `lower_fallback_left`).
+    pub(super) plain_read: Option<Node>,
 }
 
 impl Lowerer<'_, '_> {
@@ -283,28 +315,36 @@ impl Lowerer<'_, '_> {
         let Some(facts) = self.expression_facts(node) else {
             return Err(self.refuse_kind(node));
         };
-        let declared = if facts.narrowed_inside {
+        let Some(declared) = self.type_before_narrowing(node)? else {
+            return Ok(None);
+        };
+        let declared_ty = self.lower_type_at(declared, node)?;
+        let narrowed_ty = self.lower_type_at(facts.ty, node)?;
+        Ok((declared_ty != narrowed_ty).then_some((declared_ty, narrowed_ty)))
+    }
+
+    /// The checker's type of the plain read of [`Self::access_narrowing`];
+    /// `None` where the walk narrowed nothing.
+    pub(super) fn type_before_narrowing(&mut self, node: Node) -> Step<Option<TypeId>> {
+        let Some(facts) = self.expression_facts(node) else {
+            return Err(self.refuse_kind(node));
+        };
+        Ok(if facts.narrowed_inside {
             match facts.symbol {
-                Some(member) => self.member_read_type(node, member),
+                Some(member) => Some(self.member_read_type(node, member)),
                 // A key of a union of literals (`o[k]`, `k: "a" | "b"`):
                 // the walk narrowed each property it names, and the plain
                 // read is the indexed access of the receiver by the key,
                 // which TypeScript asked each walk with a part of
                 // (`getPropertyTypeForIndexType`).
                 None => match self.unnarrowed_indexed_access(node) {
-                    Some(declared) => declared,
+                    Some(declared) => Some(declared),
                     None => return Err(self.refuse_kind(node)),
                 },
             }
         } else {
-            match facts.declared {
-                Some(declared) if declared != facts.ty => declared,
-                _ => return Ok(None),
-            }
-        };
-        let declared_ty = self.lower_type_at(declared, node)?;
-        let narrowed_ty = self.lower_type_at(facts.ty, node)?;
-        Ok((declared_ty != narrowed_ty).then_some((declared_ty, narrowed_ty)))
+            facts.declared.filter(|declared| *declared != facts.ty)
+        })
     }
 
     /// The type of the read `node` of the property `member` by a literal
@@ -407,6 +447,9 @@ impl Lowerer<'_, '_> {
         let Some((declared, narrowed)) = self.access_narrowing(node)? else {
             return read(self, None);
         };
+        if self.narrowing.plain_read == Some(node) {
+            return read(self, Some(declared));
+        }
         if let Some(recorded) = self.expression_facts(node).map(|facts| facts.ty) {
             self.narrowed_in_scope(node, recorded, &narrowed)?;
         }
@@ -414,22 +457,46 @@ impl Lowerer<'_, '_> {
         // is `undefined`, which reads no place: held, and the held value
         // narrowed.
         if self.reads_phantom_member(node) {
-            return self.narrow_held(node, declared, narrowed, read);
+            return self.narrow_held(node, declared, narrowed, None, read);
         }
-        let Some(path) = self.reference_path(node) else {
-            // The flow walk narrows a reference only (`isMatchingReference`),
-            // whose root may be no binding of the tree: the intrinsics'
-            // object (`JSON.parse`, I-269). Its read is held and the held
-            // value narrowed ([`Self::narrow_held`]). (A reference whose
+        let path = self.reference_path(node);
+        self.enter(node)?;
+        let wrapped = self
+            .reach(|lowerer| read(lowerer, Some(declared.clone())))
+            .and_then(|((plain, ty), reached)| {
+                // The flow walk narrows a reference only
+                // (`isMatchingReference`), whose root may be no binding by
+                // its syntax: a class's static field (`C.s`, a static
+                // `this.s`), whose read names its global, is that global's
+                // path, so that the narrowing is of the variable, which any
+                // code may write, and not of a value held once.
+                let path = path.or_else(|| match &plain {
+                    TypedExprKind::GlobalRef { mangled, .. } => {
+                        Some(ReferencePath::root(BindingId::Global(mangled.clone())))
+                    }
+                    _ => None,
+                });
+                match path {
+                    Some(path) => Ok(Ok(self.wrap_narrowed(node, plain, ty, narrowed, path)?)),
+                    None => Ok(Err(((plain, ty), narrowed, reached))),
+                }
+            });
+        self.leave();
+        match wrapped? {
+            Ok(wrapped) => Ok(wrapped),
+            // The read of a reference with no binding of the tree (the
+            // intrinsics' object, `JSON.parse`, I-269), or whose plain read
+            // names it in a form of its own (a private name's, a member of
+            // a narrowed `this`), is held and the held value narrowed
+            // ([`Self::narrow_held`]), a level deeper. (A reference whose
             // root's declaration was refused has none either: the plain
             // read stops at that root, whose error is the one.)
-            return self.narrow_held(node, declared, narrowed, read);
-        };
-        self.enter(node)?;
-        let wrapped = read(self, Some(declared))
-            .and_then(|(plain, ty)| self.wrap_narrowed(node, plain, ty, narrowed, path));
-        self.leave();
-        wrapped
+            Err((plain, narrowed, reached)) => {
+                self.sink(node, reached, 2)?;
+                let path = self.held_reference_path(node);
+                self.narrow_held(node, declared, narrowed, path, |_, _| Ok(plain))
+            }
+        }
     }
 
     /// The refusal of the read `node` narrowed to `narrowed` (the checker's
@@ -485,10 +552,15 @@ impl Lowerer<'_, '_> {
     /// type `narrowed` the checker narrowed it to, where the reference has
     /// no binding of the tree to narrow (a function of the global scope,
     /// `v4` of a named import; a property of the intrinsics' object,
-    /// `JSON.parse`; I-269, INT-054): the read held in a temporary of its
+    /// `JSON.parse`; I-269, INT-054) or its read is a form of its own (a
+    /// key of several names): the read held in a temporary of its
     /// own (`#narrowed_<n>`), whose read is narrowed, `Sequence { const
     /// #narrowed_n = read; Narrowed(#narrowed_n) }`. The value is the
     /// read's, at the checker's type, as every narrowed read's is (D-357).
+    /// The narrowing is of the reference `path`, a place other code may
+    /// write after the test, whose value the back end checks where it is
+    /// used (PRF-034); of the temporary where there is none (`None`), a
+    /// value nothing writes.
     /// The declaration and the `Narrowed` are a level below the node, the
     /// read and the binding's read two.
     pub(super) fn narrow_held(
@@ -496,12 +568,13 @@ impl Lowerer<'_, '_> {
         node: Node,
         declared: Type,
         narrowed: Type,
+        path: Option<ReferencePath>,
         read: impl FnOnce(&mut Self, Option<Type>) -> Step<(TypedExprKind, Type)>,
     ) -> Step<(TypedExprKind, Type)> {
         let span = self.span(node)?;
         self.enter(node)?;
         let held = self.enter(node).and_then(|()| {
-            let parts = self.held_and_narrowed(node, span, declared, narrowed, read);
+            let parts = self.held_and_narrowed(node, span, (declared, narrowed), path, read);
             self.leave();
             parts
         });
@@ -535,16 +608,18 @@ impl Lowerer<'_, '_> {
         &mut self,
         node: Node,
         span: Span,
-        declared: Type,
-        narrowed: Type,
+        (declared, narrowed): (Type, Type),
+        path: Option<ReferencePath>,
         read: impl FnOnce(&mut Self, Option<Type>) -> Step<(TypedExprKind, Type)>,
     ) -> Step<(Ident, Type, ExprId, TypedExprKind, Type)> {
         let (kind, held_ty) = read(self, Some(declared))?;
         let value = self.push_expr(kind, span, held_ty.clone())?;
         let name = self.temporary(NARROWED_TEMPORARY, span);
-        let path = ReferencePath::root(BindingId::Local {
-            name: name.name.clone(),
-            decl_scope: self.current_scope(),
+        let path = path.unwrap_or_else(|| {
+            ReferencePath::root(BindingId::Local {
+                name: name.name.clone(),
+                decl_scope: self.current_scope(),
+            })
         });
         let local = TypedExprKind::LocalRef {
             ident: name.clone(),
@@ -574,6 +649,23 @@ impl Lowerer<'_, '_> {
     /// a number, else of a property); `None` for any other expression.
     /// The walk is a loop down the receivers, as long as the expression.
     pub(super) fn reference_path(&mut self, node: Node) -> Option<ReferencePath> {
+        self.path_of(node, PathForm::Plain)
+    }
+
+    /// The path of the property or element `node`, whose read is held
+    /// ([`Self::narrow_held`]): [`Self::reference_path`]'s, and that of a
+    /// reference whose plain read is a form of its own too: a private
+    /// name's, by its name (`#v`); a member of a narrowed `this`, whose
+    /// root is `this`; a class's static by a key, whose root is the
+    /// class's name. `None` for a reference of no steps, whose held value
+    /// is the one narrowed.
+    pub(super) fn held_reference_path(&mut self, node: Node) -> Option<ReferencePath> {
+        self.path_of(node, PathForm::Held)
+            .filter(|path| !path.chain.is_empty())
+    }
+
+    /// [`Self::reference_path`] and [`Self::held_reference_path`].
+    fn path_of(&mut self, node: Node, form: PathForm) -> Option<ReferencePath> {
         let ast = self.ast;
         let mut chain = Vec::new();
         let mut node = node;
@@ -582,14 +674,22 @@ impl Lowerer<'_, '_> {
                 SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression => {
                     node = node.expression(ast);
                 }
+                SyntaxKind::Identifier | SyntaxKind::ThisKeyword
+                    if form == PathForm::Held
+                        && let Some(class) = self.named_class(node) =>
+                {
+                    break BindingId::Global(class);
+                }
                 SyntaxKind::Identifier => break self.binding_id(node)?,
                 // A class member's `this` (`classes`). A static block's or
                 // a static field's initializer's names its class, whose
-                // statics are no binding's paths (their reads are held,
-                // as `C.s`'s, `narrow_held`); a narrowed `this` is held
+                // statics are paths of their globals (as `C.s`'s,
+                // `lower_narrowable_access`); a narrowed `this` is held
                 // itself (`receivers`), so a member of it is too.
                 SyntaxKind::ThisKeyword if self.class_context.is_some() => {
-                    if self.static_this_class(node).is_some() || self.is_narrowed_this(node) {
+                    if self.static_this_class(node).is_some()
+                        || (form == PathForm::Plain && self.is_narrowed_this(node))
+                    {
                         return None;
                     }
                     break BindingId::This;
@@ -603,7 +703,7 @@ impl Lowerer<'_, '_> {
                 }
                 SyntaxKind::PropertyAccessExpression => {
                     let name = node.name(ast);
-                    if name.kind(ast) != SyntaxKind::Identifier {
+                    if name.kind(ast) != SyntaxKind::Identifier && form == PathForm::Plain {
                         return None;
                     }
                     chain.push(PathElem::Field(crate::sources::literal_text(
@@ -622,12 +722,31 @@ impl Lowerer<'_, '_> {
         Some(ReferencePath { root, chain })
     }
 
+    /// The mangled name of the class whose statics the receiver `node` (a
+    /// name, or the `this` of a class's static) names.
+    fn named_class(&mut self, node: Node) -> Option<submilli_front_end::MangledName> {
+        if let Some(class) = self.static_this_class(node) {
+            return Some(class.mangled_name.clone());
+        }
+        if !self.names_class(node) {
+            return None;
+        }
+        let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
+        let symbol = self.resolved_alias(symbol);
+        match self.type_declaration(symbol) {
+            super::declared::TypeDeclaration::Declared(class, _) => {
+                Some(class.mangled_name.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// The step of a path that the key `key` of an element access reads:
     /// a literal, or an entity name of one literal type, by the property's
     /// name (a number's name as its number, which names the same
     /// element); an entity name of no literal type by the name TypeScript
     /// gives it; another binding as a `Key`.
-    fn key_element(&mut self, key: Node) -> Option<PathElem> {
+    pub(super) fn key_element(&mut self, key: Node) -> Option<PathElem> {
         let ast = self.ast;
         let key = super::expressions::skip_parentheses(ast, key);
         match key.kind(ast) {
@@ -756,7 +875,7 @@ impl Lowerer<'_, '_> {
     /// The binding the identifier `node` names: a variable of the script
     /// (a local with the scope that declares it, or a global), or a value
     /// of the global scope; `None` for a function or anything else.
-    fn binding_id(&mut self, node: Node) -> Option<BindingId> {
+    pub(super) fn binding_id(&mut self, node: Node) -> Option<BindingId> {
         let symbol = self.expression_facts(node).and_then(|facts| facts.symbol)?;
         match self.bound(symbol) {
             Some(Binding::Local(_, scope)) => {

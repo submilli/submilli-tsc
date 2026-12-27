@@ -308,19 +308,11 @@ fn a_call_ends_the_path_only_where_its_effects_signature_takes_undefined_out() {
         let source = format!("{prefix}  {body}\n}}");
         assert_eq!(rejected(&source), [read], "{source}");
     }
-    // An assertion of `this` with no type takes no `undefined` out; a
-    // call ends a path's narrowing anyway (row
-    // `path-narrowing-across-calls`, O-136, PRF-025): the read has the
-    // declared type, the checker's error, not the row's.
+    // An assertion of `this` with no type takes no `undefined` out: the
+    // read keeps the store's narrowing past the call (row
+    // `path-narrowing-across-calls`, O-136, D-1021).
     let source = format!("{prefix}  a.x = xs[5]; a.touch(); return a.x + 1;\n}}");
-    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-    assert!(rejected(&source).is_empty(), "{source}");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message == "'a.x' is possibly 'undefined'."),
-        "{source}\n{diagnostics:#?}"
-    );
+    assert_eq!(rejected(&source), ["a.x"], "{source}");
 }
 
 /// A read TypeScript narrows to `never` by a check of the place after the
@@ -2606,44 +2598,23 @@ fn a_later_rounds_store_walks_only_the_reads_it_may_reach() {
         assert_eq!(rejected(&format!("{prefix}{body}")), ["v"], "{body}");
     }
     // A store into a parameter a later round finds, in one closure, and
-    // a read of it in another: in `submilli` mode the read has the
-    // parameter's declared type, `undefined` included, as `set` assigns
-    // it (row `narrowing-across-calls`, O-127, D-957): the pin's TS18048,
-    // and no store is the rule's there.
+    // a read of it in another, narrowed by the default (row
+    // `narrowing-across-calls`, O-127, D-1021).
     let parameter = |read: &str| {
         format!(
             "{prefix}const xs: number[] = [];\nexport function f(p: number | undefined = 1): number {{\n  const set = () => {{ G = xs[5]; p = G; }};\n  const get = (): number => {read};\n  set();\n  return get();\n}}\n"
         )
     };
-    let source = parameter("p + 1");
-    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-    assert_eq!(rule_errors(&source, &diagnostics), []);
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message == "'p' is possibly 'undefined'."),
-        "{diagnostics:#?}"
-    );
+    assert_eq!(rejected(&parameter("p + 1")), ["p"]);
     accepted(&parameter("p ?? 2"));
     // A store into the parameter in its own function, after the closure,
-    // reaches the closure's read too (`outer_parameter_store`), which has
-    // the declared type where the value stored may be `undefined` by its
-    // written type (row `closure-parameter-default`, O-194): the pin's
-    // TS18048.
+    // reaches the closure's read too (`outer_parameter_store`).
     let own = |read: &str| {
         format!(
             "{prefix}const xs: number[] = [];\nexport function f(p: number | undefined = 1): number {{\n  const get = (): number => {read};\n  G = xs[5]; p = G;\n  return get();\n}}\n"
         )
     };
-    let source = own("p + 1");
-    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-    assert_eq!(rule_errors(&source, &diagnostics), []);
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message == "'p' is possibly 'undefined'."),
-        "{diagnostics:#?}"
-    );
+    assert_eq!(rejected(&own("p + 1")), ["p"]);
     accepted(&own("p ?? 2"));
     assert_eq!(
         rejected(&own("p + 1").replace("p = G;", "p = xs[5];")),
@@ -2652,26 +2623,14 @@ fn a_later_rounds_store_walks_only_the_reads_it_may_reach() {
     accepted(&format!(
         "{prefix}export function f(xs: number[]): () => number {{ let v: number | undefined = 0; G = xs[5]; v = G; return () => v ?? 2; }}"
     ));
-    // A store into a global another function assigns too: in `submilli`
-    // mode `g`'s read of `K` has the declared type (row
-    // `narrowing-across-calls`, O-127, D-957), the pin's error, and no
-    // store of `f` is the rule's there.
-    let source = format!(
+    // A store into a global another function assigns: `g`'s read is
+    // narrowed by its own store (row `narrowing-across-calls`, O-127,
+    // D-1021), and no store of `f` is the rule's there.
+    accepted(&format!(
         "{prefix}export function f(xs: number[]): number {{ G = xs[5]; K = G; return 0; }} export function g(): number {{ K = 1; return K + 1; }}"
-    );
-    let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-    assert_eq!(rule_errors(&source, &diagnostics), []);
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message == "'K' is possibly 'undefined'."),
-        "{diagnostics:#?}"
-    );
+    ));
     // (Two hundred chains of twelve copies, each copy a round's store
-    // into a place another function reads after four hundred branches.
-    // Each read is under `??`: `chains` assigns the place too, so in
-    // `submilli` mode the read in `big` has the declared type, row
-    // `narrowing-across-calls`, O-127, D-957.)
+    // into a place another function reads after four hundred branches.)
     let (roots, depth, branches) = (200, 12, 400);
     let mut source = String::new();
     for j in 0..roots {
@@ -2750,7 +2709,8 @@ fn a_short_chain_in_a_large_program_is_decided_under_the_rounds_budget() {
 /// container's under its own), followed by a second round, are decided.
 #[test]
 fn the_first_rounds_walks_are_not_charged_to_the_later_rounds() {
-    let (globals, calls) = (600, 4_500);
+    // (Each call is two nodes of the flow in `submilli` mode, O-132.)
+    let (globals, calls) = (600, 2_000);
     let mut source = String::from("let H: number | undefined = 0;\nfunction a(): void {}\n");
     for i in 0..globals {
         writeln!(source, "let G{i}: number | undefined = 0;").unwrap();

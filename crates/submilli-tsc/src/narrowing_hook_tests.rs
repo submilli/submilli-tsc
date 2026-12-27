@@ -1,13 +1,11 @@
-//! The checker's narrowing hooks of PRF-005 in both modes (D-954): the
-//! same script gives the pin's types in `pin` mode, and in `submilli` mode
-//! those of rows `narrowing-across-calls` (O-127, with
-//! `captured-reassignment`, O-36), a read of a variable that a container
-//! other than the reading one assigns holds no narrowing, and
-//! `narrowing-across-own-calls` (O-132), the narrowing of a variable of
-//! the top level that only the reading function assigns ends at a call
-//! that may run that function again. Row `closure-parameter-default`
-//! (O-194, PRF-030): a closure's read of a parameter that has a default
-//! holds the declared type where an assignment may store `undefined`.
+//! The checker's narrowing of variables in both modes. Rows
+//! `narrowing-across-calls` (O-127 as amended by D-1015, with
+//! `captured-reassignment`, O-36) and `closure-parameter-default` (O-194):
+//! a read of a variable that another function assigns has the pin's type in
+//! `submilli` mode too, which the back end checks at the read's use. Row
+//! `narrowing-across-own-calls` (O-132, D-955): in `submilli` mode the
+//! narrowing of a variable of the top level that only the reading function
+//! assigns ends at a call that may run that function again.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -49,52 +47,47 @@ fn probes(source: &str) -> (Vec<String>, Vec<String>) {
 const LENGTH: &str = "TS2339";
 
 // ---------------------------------------------------------------------
-// O-127: a variable another container assigns
+// O-127: a variable another function assigns
 
 #[test]
-fn a_global_another_function_assigns_holds_no_narrowing_in_submilli_mode() {
-    // The row's program: `set()` makes `g` a number after the test.
-    refused(
+fn a_global_another_function_assigns_keeps_typescripts_narrowing() {
+    // The row's program: `set()` makes `g` a number after the test, which
+    // the read's check meets at run time.
+    kept(
         "let g: string | number = \"a\";\nfunction set(): void { g = 5; }\nfunction main(): number {\n  if (typeof g === \"string\") {\n    set();\n    return g.length;\n  }\n  return 0;\n}\nmain();\n",
-        LENGTH,
     );
-    // An assignment narrows it no more than a test does.
-    refused(
+    // An assignment narrows it as a test does.
+    kept(
         "let g: string | number = 1;\nfunction set(): void { g = 5; }\nfunction main(): number {\n  g = \"a\";\n  set();\n  return g.length;\n}\nmain();\n",
-        LENGTH,
     );
-    // Nor with no call between: the rule is the variable's.
-    refused(
+    // With no call between.
+    kept(
         "let g: string | number = 1;\nfunction set(): void { g = 5; }\nfunction main(): number {\n  g = \"a\";\n  return g.length;\n}\nset();\nmain();\n",
-        LENGTH,
     );
 }
 
 #[test]
-fn a_read_of_the_top_level_has_the_declared_type_where_a_function_assigns_it() {
+fn a_read_of_the_top_level_has_typescripts_type_where_a_function_assigns_it() {
     let source = "let done = false;\nfunction finish(): void { done = true; }\nfinish();\nconst probe = done;\n";
     assert_eq!(
         probes(source),
-        (vec!["false".to_string()], vec!["boolean".to_string()])
+        (vec!["false".to_string()], vec!["false".to_string()])
     );
 }
 
 #[test]
-fn a_local_a_closure_reassigns_holds_no_narrowing_in_submilli_mode() {
+fn a_local_a_closure_reassigns_keeps_typescripts_narrowing() {
     // Row `captured-reassignment` (O-36), O-127's case.
-    refused(
+    kept(
         "function main(): number {\n  let r: string | undefined = \"a\";\n  const clear = (): void => { r = undefined; };\n  if (r !== undefined) {\n    clear();\n    return r.length;\n  }\n  return 0;\n}\nmain();\n",
-        "TS18048",
     );
     // A parameter too.
-    refused(
+    kept(
         "function main(p: string | number): number {\n  const set = (): void => { p = 1; };\n  if (typeof p === \"string\") {\n    set();\n    return p.length;\n  }\n  return 0;\n}\nmain(\"a\");\n",
-        LENGTH,
     );
     // And in a closure that reads what another one assigns.
-    refused(
+    kept(
         "function main(): number {\n  let r: string | number = \"a\";\n  const set = (): void => { r = 1; };\n  const read = (): number => {\n    if (typeof r === \"string\") {\n      set();\n      return r.length;\n    }\n    return 0;\n  };\n  return read();\n}\nmain();\n",
-        LENGTH,
     );
 }
 
@@ -125,34 +118,30 @@ fn the_definite_assignment_of_a_closures_variable_stays_the_pins() {
 }
 
 #[test]
-fn a_variable_typed_by_its_assignments_is_undetermined_where_another_function_assigns_it() {
-    // The read is one the walk cannot type: `unknown` (row
-    // `evolving-variable-fallback`, O-186).
-    refused(
+fn a_variable_typed_by_its_assignments_keeps_the_walks_type_where_another_function_assigns_it() {
+    // The walk types the read, a `string`, so it is none of row
+    // `evolving-variable-fallback`'s (O-186).
+    kept(
         "let g;\nfunction set(): void { g = 5; }\nfunction main(): string {\n  g = \"a\";\n  set();\n  return g;\n}\nmain();\n",
-        "TS2322",
     );
 }
 
 #[test]
-fn a_class_static_block_is_its_containers_flow() {
-    // The walk of the enclosing function sees its body: its write is the
-    // function's own, which keeps its narrowing.
+fn a_write_in_a_class_keeps_typescripts_narrowing() {
+    // A static block, whose write the walk of the enclosing function sees.
     kept(
         "let g: string | number = 1;\nfunction main(): number {\n  g = \"a\";\n  class C { static { g = \"b\"; } }\n  return g.length;\n}\nmain();\n",
     );
     // A static field's initializer is a container of its own.
-    refused(
+    kept(
         "let g: string | number = 1;\nfunction main(): number {\n  g = \"a\";\n  class C { static x = (g = \"b\"); }\n  return g.length;\n}\nmain();\n",
-        LENGTH,
     );
 }
 
 #[test]
-fn a_mutable_variable_of_an_ambient_declaration_holds_no_narrowing() {
-    refused(
+fn a_mutable_variable_of_an_ambient_declaration_keeps_typescripts_narrowing() {
+    kept(
         "declare let shared: string | number;\nfunction main(): number {\n  if (typeof shared === \"string\") {\n    return shared.length;\n  }\n  return 0;\n}\nmain();\n",
-        LENGTH,
     );
     kept(
         "declare const fixed: string | number;\nfunction main(): number {\n  if (typeof fixed === \"string\") {\n    return fixed.length;\n  }\n  return 0;\n}\nmain();\n",
@@ -400,7 +389,7 @@ fn a_long_chain_of_calls_is_analysed_in_linear_time() {
 }
 
 #[test]
-fn the_rows_former_cause_programs_are_refused_in_submilli_mode() {
+fn the_own_calls_rows_former_cause_programs_are_refused_in_submilli_mode() {
     // The programs of the rows' causes before PRF-005 built them
     // (`tests/narrowing_refused/`): each has no error in `pin` mode, and in
     // `submilli` mode an error at a read whose narrowing the row refuses.
@@ -411,7 +400,7 @@ fn the_rows_former_cause_programs_are_refused_in_submilli_mode() {
         .filter(|path| path.extension().is_some_and(|extension| extension == "ts"))
         .collect();
     paths.sort();
-    assert_eq!(paths.len(), 12);
+    assert_eq!(paths.len(), 10);
     for path in paths {
         let source = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
@@ -529,9 +518,7 @@ fn a_switch_whose_tests_hold_no_own_call_narrows() {
     );
     // One `switch` two readers walk: its `case` holds `f`'s own call, not
     // `h`'s (whose one writer is `h`): `f`'s read of `g` past it is
-    // refused, `h`'s read of `k`, in a closure of `h`'s own, is not a
-    // reader of this `switch`; and a read of `k` in `f`, which `h` alone
-    // assigns, is O-127's.
+    // refused.
     let source = "let g: string | number = \"a\";\nlet k: string | number = \"b\";\nfunction h(n: number): number {\n  if (n === 0) { k = 5; return 0; }\n  return 1;\n}\nfunction f(n: number): number {\n  if (n === 0) { g = 5; return 0; }\n  if (typeof g === \"string\") {\n    switch (n) { case f(0): break; default: break; }\n    return g.length;\n  }\n  return -1;\n}\nf(1);\nh(1);\n";
     refused(source, "TS2339");
 }
@@ -983,126 +970,33 @@ fn a_constructor_the_library_makes_a_value_by_is_the_programs() {
 }
 
 #[test]
-fn a_namespaces_mutable_export_the_program_may_write_holds_no_narrowing() {
+fn a_namespaces_mutable_export_the_program_may_write_keeps_typescripts_narrowing() {
     // The namespace's object holds its exports, which code that reaches it
     // may write: by a qualified name, through a value of it, through a
-    // merged class's `this` (I-836: with no such write in the program, it
-    // is a variable like another).
-    let program = |declare: &str, after: &str| {
+    // merged class's `this`, by a bare name in the namespace.
+    let program = |after: &str| {
         format!(
-            "namespace N {{\n  export {declare} g: string | number = \"a\";\n  export function main(): number {{\n    if (typeof g === \"string\") {{ other(); return g.length; }}\n    return 0;\n  }}\n}}\nfunction other(): void {{ {after} }}\nN.main();\n"
+            "namespace N {{\n  export let g: string | number = \"a\";\n  export function set(): void {{ g = 5; }}\n  export function main(): number {{\n    if (typeof g === \"string\") {{ other(); return g.length; }}\n    return 0;\n  }}\n}}\nfunction other(): void {{ {after} }}\nN.main();\n"
         )
     };
     for after in [
+        "",
         "N.g = 5;",
         "N[\"g\"] = 5;",
         "[N.g] = [5];",
+        "N.set();",
         "const A = N; A.g = 5;",
-        "Object.assign(N, { g: 5 });",
         "(N).g = 5;",
-        "(N as { g: number }).g = 5;",
         "for (N.g of [5]) { }",
-        "const o: { [k: string]: string | number } = {}; const k: string = \"g\"; o[k] = 5;",
-        "const o = { v: N }; o.v.g = 5;",
-        "function set(x: { h: number }): void { x.h = 5; } const all: unknown[] = [N];",
-        "globalThis;",
     ] {
-        refused(&program("let", after), "TS2339");
+        kept(&program(after));
     }
-    // Nothing in the program may write it: a read, a write of another
-    // name, one by a number's key or in a container of the library's.
-    for after in [
-        "",
-        "const s = N.g; void s;",
-        "const s = N[\"g\"]; void s;",
-        "const o = { h: 1 }; o.h = 2;",
-        "const xs: number[] = [1]; let i = 0; xs[i] = 5;",
-        "const r: Record<string, number> = {}; const k: string = \"g\"; r[k] = 5;",
-        "const n: typeof N.g = 1; void n;",
-    ] {
-        kept(&program("let", after));
-    }
-    // A bare write in another function of the namespace is one of any
-    // variable's.
-    refused(
-        "namespace N {\n  export let g: string | number = \"a\";\n  export function set(): void { g = 5; }\n  export function main(): number {\n    if (typeof g === \"string\") { set(); return g.length; }\n    return 0;\n  }\n}\nN.main();\n",
-        "TS2339",
-    );
-    // In a module that exports, whose importers the file does not show.
-    refused(
-        &format!("{}export {{ N }};\n", program("let", "")),
-        "TS2339",
-    );
-    refused(
-        &program("let", "").replace("namespace N", "export namespace N"),
-        "TS2339",
-    );
-    // A nested namespace's, whose parent the program reads as a value, or
-    // whose own name it does.
-    let nested = |after: &str| {
-        format!(
-            "namespace A {{\n  export namespace B {{\n    export let g: string | number = \"a\";\n    export function main(): number {{\n      if (typeof g === \"string\") {{ other(); return g.length; }}\n      return 0;\n    }}\n  }}\n}}\nfunction other(): void {{ {after} }}\nA.B.main();\n"
-        )
-    };
-    kept(&nested(""));
-    refused(&nested("A.B.g = 5;"), "TS2339");
-    refused(&nested("const a = A; void a;"), "TS2339");
-    refused(&nested("const b = A.B; void b;"), "TS2339");
-    refused(
-        "class K { static set(): void { this.g = 5; } }\nnamespace K {\n  export let g: string | number = \"a\";\n  export function main(): number {\n    if (typeof g === \"string\") { K.set(); return g.length; }\n    return 0;\n  }\n}\nK.main();\n",
-        "TS2339",
-    );
-    // `N.w()` gives `w` the namespace as its `this`, which a declared
-    // `this` parameter or a context types as a container.
-    for w in [
-        "export function w(this: Partial<G>, k: \"g\"): void { const r: Partial<G> = this; r[k] = null; }",
-        "export const w: (this: Partial<G>, k: \"g\") => void = function (k: \"g\"): void { const r: Partial<G> = this; r[k] = null; };",
-    ] {
-        refused(
-            &format!(
-                "type G = {{ g: string | null }};\nnamespace N {{\n  export let g: string | null = \"a\";\n  {w}\n  export function main(): string {{\n    if (g !== null) {{ N.w(\"g\"); return g; }}\n    return \"\";\n  }}\n}}\nN.main();\n"
-            ),
-            "TS2322",
-        );
-    }
-    // A `this` out of any function, whose container has no parent.
-    let source = program("let", "").replace("N.main();", "N.main();\nvoid this;");
-    assert!(has(&submilli(&source), "TS2339"), "{source}");
-    // A class's own `this` is no namespace.
-    kept(&program(
-        "let",
-        "class K { h: number = 1; set(): void { this.h = 2; } } new K().set();",
-    ));
-    // A binding element of an exported `let`, of an object pattern and of
-    // an array pattern, nested or not: the namespace's object holds it too.
-    for (declare, read) in [("{ a }", "a"), ("[b]", "b"), ("{ c: [d] }", "d")] {
-        refused(
-            &format!(
-                "const init: {{ a: string | number; c: (string | number)[] }} = {{ a: \"x\", c: [\"y\"] }};\nconst list: (string | number)[] = [\"z\"];\nnamespace N {{\n  export let {declare} = {init};\n  export function main(): number {{\n    if (typeof {read} === \"string\") {{ other(); return {read}.length; }}\n    return 0;\n  }}\n}}\nfunction other(): void {{ N.{read} = 5; }}\nN.main();\n",
-                init = if declare.starts_with('[') {
-                    "list"
-                } else {
-                    "init"
-                },
-            ),
-            "TS2339",
-        );
-    }
-    // An exported `const`'s binding element keeps its narrowing.
     kept(
-        "const init: { a: string | number } = { a: \"x\" };\nnamespace N {\n  export const { a } = init;\n  export function main(): number {\n    if (typeof a === \"string\") { return a.length; }\n    return 0;\n  }\n}\nN.main();\n",
+        "class K { static set(): void { K.g = 5; } }\nnamespace K {\n  export let g: string | number = \"a\";\n  export function main(): number {\n    if (typeof g === \"string\") { K.set(); return g.length; }\n    return 0;\n  }\n}\nK.main();\n",
     );
-    // An exported `const`, and a namespace's `let` it does not export,
-    // which only its own top level assigns.
-    kept(&program("const", "console.log(N);"));
+    // A binding element of an exported `let`.
     kept(
-        "namespace N {\n  let g: string | number = \"a\";\n  g = 1;\n  export function main(): number {\n    if (typeof g === \"string\") { return g.length; }\n    return 0;\n  }\n}\nN.main();\n",
-    );
-    // Such a `let` another of its functions assigns: row
-    // `narrowing-across-calls`.
-    refused(
-        "namespace N {\n  let g: string | number = \"a\";\n  export function set(): void { g = 5; }\n  export function main(): number {\n    if (typeof g === \"string\") { set(); return g.length; }\n    return 0;\n  }\n}\nN.main();\n",
-        "TS2339",
+        "const init: { a: string | number } = { a: \"x\" };\nnamespace N {\n  export let { a } = init;\n  export function main(): number {\n    if (typeof a === \"string\") { other(); return a.length; }\n    return 0;\n  }\n}\nfunction other(): void { N.a = 5; }\nN.main();\n",
     );
 }
 
@@ -1134,13 +1028,8 @@ fn the_analysis_asks_the_checker_nothing_that_checks_an_expression() {
 #[test]
 fn an_alias_the_analysis_passes_over_may_name_its_target_or_an_outer_value() {
     // The analysis's lookup resolves no alias's target (D-954): a name it
-    // meets an alias for may be the outer scope's value, as where the
-    // alias names a type only: `g = 5` writes the top level's `g`.
-    refused(
-        "let g: string | number = \"a\";\nnamespace T { export interface g { x: number } }\nfunction main(): number {\n  if (typeof g === \"string\") { M.set(); return g.length; }\n  return 0;\n}\nnamespace M {\n  import g = T.g;\n  export function set(): void { g = 5; }\n}\nmain();\n",
-        "TS2339",
-    );
-    // Or it may be the alias's target: `k` here is `N.k`, a function of
+    // meets an alias for may be the outer scope's value, as where the alias
+    // names a type only, or the alias's target: `k` here is `N.k`, a function of
     // the program, not the outer `const` of a primitive, and the library's
     // call may run it, which runs `main` again.
     refused(
@@ -1605,19 +1494,18 @@ fn many_calls_in_a_try_are_bound_and_walked_in_linear_time() {
 }
 
 #[test]
-fn the_declaring_functions_writes_count_where_the_reader_suspends() {
-    // A generator's read after a `yield`: its declaring function's write
-    // may run at the suspension. (The runtime has no generator types: the
-    // pin's TS2318 in both modes; `async` functions need a `Promise` it
-    // lacks too.)
+fn a_closure_that_reads_what_its_declaring_function_writes_keeps_typescripts_narrowing() {
+    // A generator's read after a `yield`, where the declaring function's
+    // write may have run. (The runtime has no generator types: the pin's
+    // TS2318 in both modes.)
     let source = "function main(): number {\n  let g: string | number = \"a\";\n  function* run() {\n    if (typeof g === \"string\") {\n      yield 0;\n      console.log(g.length);\n    }\n  }\n  const it = run();\n  g = 1;\n  return 0;\n}\nmain();\n";
     assert!(!has(&pin(source), LENGTH), "{:?}", pin(source).diagnostics);
     assert!(
-        has(&submilli(source), LENGTH),
+        !has(&submilli(source), LENGTH),
         "{:?}",
         submilli(source).diagnostics
     );
-    // The same closure with no suspension keeps it.
+    // And one with no suspension.
     kept(
         "function main(): number {\n  let g: string | number = \"a\";\n  const run = (): number => {\n    if (typeof g === \"string\") {\n      return g.length;\n    }\n    return 0;\n  };\n  const p = run();\n  g = 1;\n  return p;\n}\nmain();\n",
     );
@@ -1750,7 +1638,7 @@ fn a_function_of_two_bodies_is_no_direct_call() {
 }
 
 #[test]
-fn a_write_through_an_assertion_is_a_write() {
+fn a_write_of_another_functions_through_an_assertion_keeps_typescripts_narrowing() {
     for write in [
         "(g as string | number) = 5",
         "(<string | number>g) = 5",
@@ -1758,12 +1646,9 @@ fn a_write_through_an_assertion_is_a_write() {
         "((g) as string | number) = 5",
         "(g! as string | number) = 5",
     ] {
-        refused(
-            &format!(
-                "let g: string | number = \"a\";\nfunction set(): void {{ {write}; }}\nfunction main(): number {{\n  if (typeof g === \"string\") {{\n    set();\n    return g.length;\n  }}\n  return 0;\n}}\nmain();\n"
-            ),
-            LENGTH,
-        );
+        kept(&format!(
+            "let g: string | number = \"a\";\nfunction set(): void {{ {write}; }}\nfunction main(): number {{\n  if (typeof g === \"string\") {{\n    set();\n    return g.length;\n  }}\n  return 0;\n}}\nmain();\n"
+        ));
     }
 }
 
@@ -1795,10 +1680,9 @@ fn a_test_that_holds_the_reading_functions_own_call_narrows_nothing() {
 }
 
 #[test]
-fn a_parameter_another_function_assigns_has_its_declared_type_with_its_default() {
-    refused(
+fn a_parameter_another_function_assigns_keeps_its_type_past_its_default() {
+    kept(
         "function f(p: string | undefined = \"d\"): number {\n  const clear = (): void => {\n    p = undefined;\n  };\n  clear();\n  return p.length;\n}\nf();\n",
-        "TS18048",
     );
 }
 
@@ -1828,1166 +1712,26 @@ fn a_new_of_a_function_expression_runs_it() {
 // ---------------------------------------------------------------------
 // O-194: a parameter with a default, read in a closure
 
-/// A function whose closure `g` reads `p`, which has a default, around
-/// the assignments `body`.
-fn defaulted(body: &str) -> String {
-    format!(
-        "type Maybe = number | undefined;\ntype Sure = number | (1 & Col);\nclass W {{ x?: number; y = 1; z(): number {{ return 1; }} }}\ninterface O {{ a: number; b?: number; m(): number; q(): Maybe }}\nenum Col {{ Red, Blue }}\nfunction f(o: O, n: O | null, xs: number[], s: string, b: boolean, p: Maybe = 0): number {{\n  const g = (): number => p + 1;\n  {body}\n  return g();\n}}\nf;\n"
-    )
-}
-
 #[test]
-fn a_closures_read_of_a_defaulted_parameter_may_find_an_undefined_stored_later() {
-    const POSSIBLY_UNDEFINED: &str = "TS18048";
-    for body in [
-        "p = undefined;",
-        "p = o.b;",
-        "p = n?.a;",
-        "p = o.q();",
-        "p = b ? 1 : undefined;",
-        "p = b ? undefined : 1;",
-        "p = o.b ?? undefined;",
-        "p = (s.length, undefined);",
-        "p = xs.at(0);",
-        "p = s.codePointAt(0);",
-        "p = void 0;",
-        "p = new W().x;",
-        "const m: Maybe = undefined; p = m;",
-        "p = o.a && o.b;",
-        // (A result with no written type.)
-        "const r = () => o.b; p = r();",
-        // (A pattern's value is not told.)
-        "[p] = [undefined];",
-        "[p = 1] = xs;",
-        "for (p of [undefined]) { }",
-        // One of the writes suffices.
-        "p = 1; p = undefined; p = 2;",
-        // (A type parameter's value may be `undefined`.)
-        "const id = <T>(x: T): T => x; p = id(undefined);",
-        // (Constants that name each other tell nothing.)
-        "const k = (): Maybe => p; p = k();",
-    ] {
-        refused(&defaulted(body), POSSIBLY_UNDEFINED);
-    }
+fn a_closures_read_of_a_defaulted_parameter_keeps_typescripts_type() {
+    // TypeScript types the closure's read without `undefined`, whatever
+    // the parameter holds when the closure runs; the back end checks it.
     for body in [
         "",
+        "p = undefined;",
+        "p = o.b;",
+        "p = b ? 1 : undefined;",
+        "[p] = [undefined];",
+        "p = 1; p = undefined; p = 2;",
         "p = 3; p += 2; p++; --p;",
-        "p = o.a;",
-        "p = o.m();",
-        "p = o.b ?? 3;",
-        "p = o.b || 3;",
-        "p = o.b!;",
-        "p = b ? 1 : (2);",
-        "p = s.length;",
-        "p = xs.length;",
-        "p = Math.max(p, 2);",
-        "p = Col.Red;",
-        "const y: Sure = 1; p = y;",
-        "const w: W = new W(); p = w.y; p = w.z();",
-        "p = (o.m(), 1);",
-        "const k = 5; p = k;",
-        "const r = () => 1; p = r();",
-        "p = xs.map((x) => x + 1).length;",
-        "p = xs[0];",
-        "p = o.a + 1;",
         "p ??= 1;",
     ] {
-        kept(&defaulted(body));
+        kept(&format!(
+            "interface O {{ b?: number }}\nfunction f(o: O, b: boolean, p: number | undefined = 0): number {{\n  const g = (): number => p + 1;\n  {body}\n  return g();\n}}\nf;\n"
+        ));
     }
-    // A function's, a class's and an enum's name is a value.
-    for (stated, value) in [
-        ("() => number", "k"),
-        ("typeof W", "W"),
-        ("typeof Col", "Col"),
-    ] {
-        let source = format!(
-            "class W {{ y = 1; }}\nenum Col {{ Red }}\nfunction k(): number {{ return 1; }}\nfunction f(d: {stated}, p: ({stated}) | undefined = d): {stated} {{ const g = () => p; p = {value}; return g(); }}\nf;\n"
-        );
-        kept(&source);
-    }
-    // The closure's own test, a fallback, and a read of the function's own.
-    let source = defaulted("p = undefined;");
-    for read in ["(p ?? 7) + 1", "p === undefined ? 0 : p + 1"] {
-        kept(&source.replace("=> p + 1;", &format!("=> {read};")));
-    }
-    kept(
-        "function f(p: number | undefined = 0): number { const n = p + 1; p = undefined; return n; }\nf();\n",
-    );
-    // A parameter with no default has its declared type in both modes, and
-    // one no code assigns keeps the default's.
-    let source = "function f(p: number | undefined = 0): number { const g = (): number => p + 1; return g(); }\nf();\n";
-    kept(source);
-    let error = pin(&source.replace("number | undefined = 0", "number | undefined"));
-    assert!(has(&error, POSSIBLY_UNDEFINED));
-    // A nested closure, a method and an accessor read it as well.
-    for reader in [
-        "const g = (): number => { const h = (): number => p + 1; return h(); };",
-        "function g(): number { return p + 1; }",
-        "class K { static m(): number { return p + 1; } } const g = K.m;",
-        "const w = { get v(): number { return p + 1; } }; const g = (): number => w.v;",
-    ] {
-        let source = defaulted("p = undefined;").replace("const g = (): number => p + 1;", reader);
-        refused(&source, POSSIBLY_UNDEFINED);
-    }
-}
-
-/// A closure that reads the parameter `p`, of the type `string |
-/// undefined` with a default, which `body` assigns.
-fn default_text(body: &str) -> String {
-    format!(
-        r#"interface O {{ a: string; b?: string; m(): string; q(): string | undefined; n: {{ b?: string }}; f?: () => string }}
-type Fn = (x: number) => string;
-type Mb = (x: number) => string | undefined;
-type Maybe<T> = T | undefined;
-interface Called {{ (x: number): string }}
-interface CalledMb {{ (x: number): string | undefined }}
-class W {{ static s: string = "a"; static mk(): string {{ return "a"; }} static nk(): string | undefined {{ return "a"; }} get gg(): string {{ return "a"; }} get hh(): string | undefined {{ return "a"; }} x?: string; y = "a"; }}
-class B<T> {{ constructor(public v: T) {{}} get(): T {{ return this.v; }} }}
-class BB extends B<string> {{}}
-namespace N {{ export function mk(): string {{ return "a"; }} export function nk(): string | undefined {{ return "a"; }} export type S = string; export type M = string | undefined; export let t: string = "a"; }}
-import mk = N.mk; import nk = N.nk; import S = N.S; import M = N.M;
-function first<T>(d: T, xs: T[]): T {{ return d; }}
-function id<T>(x: T): T {{ return x; }}
-function made<T>(mk: () => T, d: T): T {{ return d; }}
-function two<T>(x: T, h: (v: T, w: T) => T): T {{ return h(x, x); }}
-function none<T>(): T {{ throw new Error(""); }}
-function guard(x: unknown): x is string {{ return true; }}
-function ens(x: unknown): asserts x is string {{}}
-function f(o: O, q: string[], u: (string | undefined)[], b: boolean, fn: Fn, mb: Mb, w: W, bs: B<string>, bu: B<string | undefined>, m: Map<string, string>, c: string | undefined, r: Record<string, string>, ca: Called, cm: CalledMb, bb: BB, n: O | null, p: string | undefined = ""): string {{
-  const g = (): string => p;
-  {body}
-  return g();
-}}
-f;
-"#
-    )
-}
-
-/// What a value's declarations tell of an assigned value (D-999): each
-/// form's two sides.
-#[test]
-fn a_defaults_writes_are_read_by_the_types_the_program_writes() {
-    const NOT_ASSIGNABLE: &str = "TS2322";
-    for body in [
-        // Results: the library's, a variable's, a signature's, a static's.
-        "p = q.join(\",\");",
-        "p = q.map((x) => x).join(\"\");",
-        "p = [1, 2].map((x) => String(x)).join(\"\");",
-        "p = o.a.trim().split(\",\").join(\"\");",
-        "p = String(q);",
-        "p = o.a.length.toString().trim().padStart(3);",
-        "p = JSON.stringify(q);",
-        "p = q.reduce((x, y) => x + y, \"\");",
-        "const h = (): string => \"a\"; p = h();",
-        "const h = function (): string { return \"a\"; }; p = h();",
-        "p = fn(1);",
-        "p = ca(1);",
-        "p = W.mk();",
-        "p = N.mk();",
-        "p = mk();",
-        "p = W.s;",
-        "p = N.t;",
-        "p = guard(o) ? \"a\" : \"b\";",
-        // Members and elements, a pattern's and a loop's.
-        "p = w.gg;",
-        "p = w.y;",
-        "const { a } = o; p = a;",
-        "const { a: k } = o; p = k;",
-        "const { b: k = \"a\" } = o; p = k;",
-        "for (const x of q) { p = x; }",
-        "for (p of q) { }",
-        "for (p in o) { }",
-        "p = r.a;",
-        // Type parameters: a receiver's, an argument's, a written one.
-        "p = bs.v;",
-        "p = bs.get();",
-        "p = id(\"a\");",
-        "p = id<string>(\"a\");",
-        // Names of imports and of namespaces.
-        "const k: S = \"a\"; p = k;",
-        "const k: N.S = \"a\"; p = k;",
-        "const k: NonNullable<string | undefined> = \"a\"; p = k;",
-        "const k: Readonly<string> = \"a\"; p = k;",
-        // The parameter itself.
-        "p = o.b ?? p;",
-        "p = b ? p : \"x\";",
-        // Tests around the value.
-        "if (o.b !== undefined) p = o.b;",
-        "if (o.b !== undefined) { p = o.b; }",
-        "if (o.b) { p = o.b; }",
-        "if (b && (o.n.b !== undefined)) { p = o.n.b; }",
-        "if (typeof o.b === \"string\") { p = o.b; }",
-        "if (typeof c !== \"undefined\") { q.push(\"a\"); p = c; }",
-        "if (c && b) { q.push(\"a\"); p = c; }",
-        "const d = o.b; if (d !== undefined) { for (const x of q) { p = d; } }",
-        "p = o.b !== undefined ? o.b : \"a\";",
-        "o.b && (p = o.b);",
-        // A callback that takes the type parameter and writes no type of its own.
-        "p = q.reduce((x, y) => { return x + y; }, \"\");",
-        // An inferred result: an expression's, each `return`'s, a getter's.
-        "const h = () => \"a\"; p = h();",
-        "function k() { if (b) { return \"a\"; } for (const x of q) { return x; } if (q.length > 1) { try { return \"b\"; } catch { return \"c\"; } } switch (q.length) { case 1: { return \"d\"; } } throw new Error(\"\"); } p = k();",
-        "function k() { const inner = (): string | undefined => { return c; }; function other() { return c; } inner(); other(); return \"a\"; } p = k();",
-        "const w2 = { get v() { return \"a\"; } }; p = w2.v;",
-        // A member of an object literal, by a name, a string and a pattern.
-        "const l = { v: \"a\", \"w\": 1 }; p = l.v;",
-        "const l = { v: \"a\" }; const { v } = l; p = v;",
-        "const v = \"a\"; const l = { v }; p = l.v;",
-        "const l = { m() { return \"a\"; } }; const t = l; p = typeof t.m;",
-        // Elements: an array literal's, a tuple's, a set's, one by an index.
-        "const xs = [\"a\", \"b\"]; for (const x of xs) { p = x; }",
-        "const t: [string, string] = [\"a\", \"b\"]; p = t[1];",
-        "const t: readonly [x: string, y: string] = [\"a\", \"b\"]; const [, y] = t; p = y;",
-        "const s = new Set<string>(); const t: Set<string> = s; for (const x of t) { p = x; }",
-        "const t: (readonly string[]) = q; p = t[0];",
-        "const [e] = q; p = e;",
-        // The rest of an object or an array is a value.
-        "const { a, ...rest } = o; p = typeof rest;",
-        // A chain of calls whose length is read.
-        "p = String(q.map((x) => x).length);",
-        "const n2: number | undefined = q.map((x) => x).length; p = String(n2);",
-        // An assertion, an operator, a class's, a function's and an enum's name.
-        "p = c as string;",
-        "p = \"a\" as const;",
-        "p = o.a + 1;",
-        "p = typeof W;",
-        // Tests: an early exit, the other branch, a negation, `||`.
-        "if (c === undefined) { return \"\"; } p = c;",
-        "if (c === undefined) return \"\"; q.push(\"a\"); p = c;",
-        "if (!c) { throw new Error(\"\"); } p = c;",
-        "for (const x of q) { if (c === undefined) { continue; } p = c; }",
-        "for (const x of q) { if (c === undefined) break; p = c; }",
-        "if (o.b === undefined) { return \"\"; } p = o.b;",
-        "if (o.b === undefined) { } else { p = o.b; }",
-        "p = o.b === undefined ? \"a\" : o.b;",
-        "if (b || o.b === undefined) { } else { p = o.b; }",
-        "if (c === undefined || b) { return \"\"; } p = c;",
-        "o.b === undefined || (p = o.b);",
-        "if (!(typeof c === \"undefined\")) { p = c; }",
-    ] {
-        kept(&default_text(body));
-    }
-    for body in [
-        "p = q.find((x) => x === \"a\");",
-        "p = q.pop();",
-        "p = m.get(\"a\");",
-        "p = q.reduce<string | undefined>((x, y) => x, \"\");",
-        "const h = (): string | undefined => \"a\"; p = h();",
-        "p = mb(1);",
-        "p = cm(1);",
-        "p = W.nk();",
-        "p = N.nk();",
-        "p = nk();",
-        "p = o.q();",
-        "p = o.f?.();",
-        "p = w.hh;",
-        "p = w.x;",
-        "const { b: k } = o; p = k;",
-        "const { b: k = c } = o; p = k;",
-        "for (const x of u) { p = x; }",
-        "for (p of u) { }",
-        "p = bu.v;",
-        "p = bu.get();",
-        "p = id(c);",
-        "p = id<string | undefined>(\"a\");",
-        // (What a callback's result or an array's elements give a type
-        // parameter too, and one nothing gives.)
-        "p = first<string | undefined>(\"a\", u);",
-        "p = made(() => c, \"a\");",
-        "p = none();",
-        "const k: M = c; p = k;",
-        "const k: N.M = c; p = k;",
-        "const k: Maybe<string> = c; p = k;",
-        "const k: Readonly<string | undefined> = c; p = k;",
-        "p = o.b ?? c;",
-        "p = b ? c : \"x\";",
-        "p = p; p = undefined;",
-        // Tests that do not tell, or may no longer.
-        "if (o.b !== undefined) { o.m(); p = o.b; }",
-        "if (o.b !== undefined && o.m()) { p = o.b; }",
-        "if (o.n.b !== undefined) { p = o.b; }",
-        "if (o.b !== null) { p = o.b; }",
-        "if (o.b === undefined) { p = o.b; }",
-        "if (typeof c === \"undefined\") { p = c; }",
-        "if (typeof o.b !== \"string\") { p = o.b; }",
-        "if (w.hh !== undefined) { p = w.hh; }",
-        "if (o.b !== undefined) { } else { p = o.b; }",
-        "p = o.b !== undefined ? \"a\" : o.b;",
-        "let d = c; if (d !== undefined) { d = c; p = d; }",
-        "for (const x of q) { if (o.b !== undefined) { for (const y of q) { p = o.b; } o.b = c; } }",
-        // A callback whose own types give the type parameter more.
-        "p = q.reduce((x, y): string | undefined => c, \"\");",
-        "p = q.reduce(function (x, y): string | undefined { return c; }, \"\");",
-        "p = two(\"a\", (x, y: string | undefined) => y ?? x);",
-        "p = two(\"a\", (x, y: string | undefined): string | undefined => y);",
-        // An inferred result one way of which gives none.
-        "const h = () => c; p = h();",
-        "function k() { if (b) { return c; } return \"a\"; } p = k();",
-        "function k() { try { return c; } catch { } return \"a\"; } p = k();",
-        "function k() { switch (q.length) { case 1: return c; default: return \"b\"; } } p = k();",
-        "function k() { if (b) { return; } return \"a\"; } p = k();",
-        "const w2 = { get v() { return c; } }; p = w2.v;",
-        "const l = { v: c }; p = l.v;",
-        "const l = { v: c }; const { v } = l; p = v;",
-        "const v = c; const l = { v }; p = l.v;",
-        "const l = { v: 1, ...o }; p = l.b;",
-        "const xs = [\"a\", c]; for (const x of xs) { p = x; }",
-        "const xs = [...u]; for (const x of xs) { p = x; }",
-        "const t: [string, string | undefined] = [\"a\", \"b\"]; p = t[1];",
-        "const t: [string, (string | undefined)?] = [\"a\"]; p = t[1];",
-        "const t: Set<string | undefined> = new Set<string | undefined>(); for (const x of t) { p = x; }",
-        "p = u[0];",
-        "const [e] = u; p = e;",
-        "p = q.at(0);",
-        "p = q.map((x) => x).at(0);",
-        "p = c as string | undefined;",
-        "p = n?.a.trim();",
-        // Tests that tell another value, or that a write may undo.
-        "if (c === undefined) { q.push(\"a\"); } p = c;",
-        "if (c === undefined) { return \"\"; } else { q.push(\"a\"); } p = u[0];",
-        "if (c !== undefined) { return \"\"; } p = c;",
-        "if (c) { return \"\"; } p = c;",
-        "if (c === undefined && b) { return \"\"; } p = c;",
-        "if (o.b === undefined) { return \"\"; } o.b = c; p = o.b;",
-        "if (o.b === undefined || o.m()) { } else { p = o.b; }",
-        "if (!(c === undefined)) { } else { p = c; }",
-        "if (typeof c > \"a\") { p = c; }",
-        "p = c || o.b;",
-    ] {
-        refused(&default_text(body), NOT_ASSIGNABLE);
-    }
-}
-
-/// What the annotations state of a value whose declarations alone do not
-/// tell (I-881): each form's two sides.
-#[test]
-fn a_defaults_writes_are_read_by_the_types_the_annotations_state() {
-    let program = |body: &str| {
-        format!(
-            r#"type M = number | undefined;
-type Maybe<T> = {{ v: T; w: T | undefined }};
-interface Base {{ v: number; w?: number; m(): number; q(): M; }}
-interface Sub extends Base {{ s: string; }}
-class Box<T> {{ constructor(public v: T) {{}} get(): T {{ return this.v; }} may(): T | undefined {{ return this.v; }} }}
-class Kid extends Box<number> {{ again(): number {{ return this.v; }} }}
-class Kid2 extends Box<M> {{}}
-class Plain {{ v = 1; w: M = 1; x = Math.max(1, 2); get g(): number {{ return 1; }} get h(): M {{ return 1; }} static of<T>(x: T) {{ return new Box2(x); }} static plain() {{ return new Plain(); }} }}
-class Box2<T> {{ constructor(public v: T) {{}} static of<T>(x: T) {{ return new Box2(x); }} get(): T {{ return this.v; }} }}
-class Kids extends Plain {{ f(p: M = 0): number {{ const g = (): number => p; p = this.v; return g(); }} }}
-class Kids2 extends Plain {{ static sv: number = 1; a = (): number => this.v; }}
-type S = {{ kind: "a"; v: number }} | {{ kind: "b"; v: number; w: M }} | {{ kind: "c"; u: string }};
-type R = {{ a: number }} | {{ a: M }};
-function apply<A, B>(x: A, h: (x: A) => B): B {{ return h(x); }}
-function lib<T>(x: T, y: T[]): T {{ return x; }}
-function f(b: Sub, k: Kid, k2: Kid2, s: S, r: R, m: Map<string, number>, mu: Map<string, M>, xs: number[], us: M[], u: M, n: Base | null, x2: Maybe<number>, p: M = 0): number {{
-  const g = (): number => p;
-  {body}
-  return g();
-}}
-f; Kids; Kids2;
-"#
-        )
-    };
-    let mut wrong = Vec::new();
-    for body in [
-        // An inherited member, and one of an instance.
-        "p = b.v;",
-        "p = b.m();",
-        "p = k.v;",
-        "p = k.get();",
-        "const c = new Box(1); p = c.v;",
-        "const c = new Box<number>(1); p = c.get();",
-        "const c = new Kid(1); p = c.again();",
-        "p = new Plain().v;",
-        "p = new Plain().g;",
-        "p = Plain.plain().v;",
-        "p = new Map<string, number>([[\"a\", 1]]).size;",
-        // A union's.
-        "if (s.kind !== \"c\") { p = s.v; }",
-        "if (s.kind === \"a\") { p = s.v; }",
-        "if (n !== null) { p = n.v; }",
-        "p = n!.v;",
-        "p = (xs.length > 1 ? b : k).v;",
-        // A nested literal's.
-        "const l = { n: { v: 1 } }; p = l.n.v;",
-        "const l = { n: { b } }; const c = { l: { b: new Box(1) } }; p = c.l.b.v; l;",
-        "const l = { n: { v: 1 } } as const; p = l.n.v;",
-        "const l = { \"n\": { \"v\": 1 } }; p = l[\"n\"][\"v\"];",
-        // Entries, a tuple's place.
-        "for (const [, x] of m) { p = x; }",
-        "const [x] = [...xs, 1] as [number, M]; p = x;",
-        // A callback's result and parameter.
-        "p = xs.map((x) => x + 1)[0];",
-        "p = xs.map((x) => x)[0];",
-        "p = xs.map((x) => x > 1 ? 1 : b.v)[0];",
-        "p = apply(1, (x) => x);",
-        "p = apply(\"a\", (x) => { return b.v; });",
-        "xs.forEach((x) => { p = x; });",
-        "xs.forEach((x, i) => { p = i; });",
-        "xs.forEach(function (x) { p = x; });",
-        "const h: (x: number) => void = (x) => { p = x; }; h(1);",
-        "p = lib(1, xs);",
-        // A computed type, and a generic alias's.
-        "const v: Maybe<number>[\"v\"] = 1; p = v;",
-        "p = x2.v;",
-        "const v: Pick<Sub, \"v\"> = b; p = v.v;",
-        "const v = b; p = v.v;",
-        "let v = b.v; v = 2; p = v;",
-        "const v = b.v ?? u; p = v;",
-        "const v = u ?? b.v; p = v;",
-        "const v = u || b.v; p = v;",
-        "p = Math.max(b.v, 1);",
-    ] {
-        let source = program(body);
-        let (ours, pinned) = (submilli(&source).diagnostics, pin(&source).diagnostics);
-        if !ours.is_empty() || !pinned.is_empty() {
-            wrong.push((body, ours, pinned));
-        }
-    }
-    for body in [
-        "p = b.w;",
-        "p = b.q();",
-        "p = k.may();",
-        "p = k2.v;",
-        "p = k2.get();",
-        "const c = new Box(u); p = c.v;",
-        "const c = new Box<M>(1); p = c.get();",
-        "p = new Plain().w;",
-        "p = new Plain().h;",
-        "if (s.kind === \"b\") { p = s.w; }",
-        "p = r.a;",
-        "const l = { n: { v: u } }; p = l.n.v;",
-        "const l = { n: { ...b } }; p = l.n.w;",
-        "const l: { n: { v: M } } = { n: { v: 1 } }; p = l.n.v;",
-        "for (const [, x] of mu) { p = x; }",
-        "p = xs.map((x) => u)[0];",
-        "p = xs.map((x): M => x)[0];",
-        "p = us.map((x) => x)[0];",
-        "p = xs.map((x) => { if (x > 1) { return u; } return 1; })[0];",
-        "p = apply(u, (x) => x);",
-        "p = apply(1, (x) => u);",
-        "us.forEach((x) => { p = x; });",
-        "const h: (x: M) => void = (x) => { p = x; }; h(1);",
-        "p = Box2.of(u).get();",
-        // (Its inference would ask for the body: an over-refusal.)
-        "p = Box2.of(1).get();",
-        "p = lib(1, us);",
-        "p = lib<M>(1, xs);",
-        "p = m.get(\"a\");",
-        "const v: Maybe<number>[\"w\"] = u; p = v;",
-        "p = x2.w;",
-        "const v: Partial<Sub> = b; p = v.v;",
-        "let v; v = u; p = v;",
-        "const v: typeof u = u; p = v;",
-        "p = b.w ?? u;",
-        "p = b.v || u;",
-        "p = b?.w;",
-    ] {
-        let source = program(body);
-        let (ours, pinned) = (submilli(&source), pin(&source).diagnostics);
-        if !has(&ours, "TS2322") || !pinned.is_empty() {
-            wrong.push((body, ours.diagnostics, pinned));
-        }
-    }
-    // An iterator of the library's, which TypeScript iterates by its own.
-    for (body, defined) in [
-        ("for (const [, x] of m.entries()) { p = x; }", true),
-        ("for (const x of m.values()) { p = x; }", true),
-        ("for (p of m.values()) { }", true),
-        ("for (const [i, x] of xs.entries()) { p = x + i; }", true),
-        ("for (const [i] of us.entries()) { p = i; }", true),
-        ("for (const x of mu.values()) { p = x; }", false),
-        ("for (p of mu.values()) { }", false),
-        ("for (const [, x] of us.entries()) { p = x; }", false),
-    ] {
-        let ours = submilli(&program(body));
-        if has(&ours, "TS2322") == defined || defined && !ours.diagnostics.is_empty() {
-            wrong.push((body, ours.diagnostics, Vec::new()));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// The type arguments a call is stated with are those its arguments tell:
-/// one that no argument tells of, or that another callback's result tells
-/// too, TypeScript infers from more.
-#[test]
-fn a_stated_calls_type_arguments_are_told_by_its_arguments() {
-    let program = |body: &str| {
-        format!(
-            r#"type M = number | undefined;
-function last<T>(x: T, y: () => T, h: (v: T) => void): void {{ h(y()); }}
-function first<T extends M = number>(h: (v: T) => void, y: () => T): void {{ h(y()); }}
-function both<T>(x: T, h: (v: T, w: T) => void): void {{ h(x, x); }}
-function dflt<T = number>(x?: T): T {{ return x as T; }}
-function part<A, B = number>(a: A, b?: B): B {{ return b as B; }}
-function known<A, B = number>(a: A, b?: B): A {{ return a; }}
-function to<A, B>(x: A, h: (x: A) => B): B {{ return h(x); }}
-class Cb<T> {{ constructor(x: T, y: () => T, h: (v: T) => void) {{ h(y()); }} }}
-class Bx<T = number> {{ v: T | undefined = undefined; get(): T {{ return this.v as T; }} of<U = number>(x?: U): U {{ return x as U; }} }}
-function made<T = number>(): Bx<T> {{ return new Bx<T>(); }}
-function un<T>(b: Bx<T>): T {{ return b.get(); }}
-function f(u: M, n: number, p: M = 0): number {{
-  const g = (): number => p;
-  {body}
-  return g();
-}}
-f;
-"#
-        )
-    };
-    let mut wrong = Vec::new();
-    for (body, defined) in [
-        ("last(1, () => u, (v) => {{ p = v; }});", false),
-        ("last(1, () => n, (v) => {{ p = v; }});", false),
-        ("first((v) => {{ p = v; }}, () => u);", false),
-        ("new Cb(1, () => u, (v) => {{ p = v; }});", false),
-        ("both(1, (v, w: M) => {{ p = v; }});", false),
-        ("both(1, (v, w) => {{ p = v; }});", true),
-        ("p = dflt();", false),
-        ("p = dflt(n);", true),
-        ("p = dflt<number>();", true),
-        ("p = part(1);", false),
-        ("p = part(1, n);", true),
-        ("p = known(1);", true),
-        ("p = un(made());", false),
-        ("p = un(made<number>());", true),
-        ("p = new Bx<number>().of();", false),
-        ("p = new Bx<number>().of(n);", true),
-        ("p = to(1, (v) => v);", true),
-    ] {
-        let source = program(&body.replace("{{", "{").replace("}}", "}"));
-        let (ours, pinned) = (submilli(&source), pin(&source).diagnostics);
-        if !pinned.is_empty()
-            || has(&ours, "TS2322") == defined
-            || defined && !ours.diagnostics.is_empty()
-        {
-            wrong.push((body, ours.diagnostics, pinned));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// A type computed from members that no annotation types states nothing:
-/// the member's own type may ask for the read, which TypeScript does not
-/// call circular.
-#[test]
-fn a_type_that_asks_for_an_unwritten_member_states_nothing() {
-    for (types, write) in [
-        (
-            "function pick<T>(o: { x: T }): T { return o.x; }\nclass C { x = f(null!); }",
-            "p = pick(c);",
-        ),
-        ("class C { x = f(null!); }", "const v: C[\"x\"] = 1; p = v;"),
-        (
-            "class C { x = f(null!); y: number = 1; }",
-            "const v: Pick<C, \"x\" | \"y\"> = c; p = v.y;",
-        ),
-        (
-            "type Num<T> = { [K in keyof T]: T[K] extends number ? number : 0 };\nclass C { x = f(null!); y: number = 1; }",
-            "const v: Num<C> = { x: 1, y: 1 }; p = v.y;",
-        ),
-        (
-            "class Hold<T> { constructor(public t: T) { } first(): T[keyof T] { throw new Error(\"\"); } }\nclass C { x = f(null!); }",
-            "p = new Hold<C>(c).first();",
-        ),
-        (
-            "class Hold<T> { constructor(public t: T, public k: T[keyof T]) { } }\nclass C { x = f(null!); }",
-            "p = new Hold<C>(c, 1).k;",
-        ),
-        (
-            "function id<T>(x: T): T { return x; }\nclass C { x = f(null!); y: number = 1; }",
-            "p = id(c).y;",
-        ),
-        (
-            "class C { m() { return f(null!); } y: number = 1; }\nfunction id<T extends { y: number }>(x: T): T { return x; }",
-            "p = id(c).y;",
-        ),
-        (
-            "class C { x = f(null!); y: number = 1; }\nconst none: { y: number } = { y: 2 };",
-            "p = (c || none).y;",
-        ),
-        (
-            "class C { y: number = 1; }\nfunction make() { return f(null!); }\nfunction call<T>(h: () => T): T { return h(); }",
-            "p = call(make);",
-        ),
-    ] {
-        let source = format!(
-            "{types}\nfunction f(c: C, p: number | undefined = 0) {{\n  const g = () => p;\n  {write}\n  return g();\n}}\nf(new C({}));\nexport {{}};\n",
-            ""
-        );
-        let (ours, pinned) = (submilli(&source).diagnostics, pin(&source).diagnostics);
-        assert!(pinned.is_empty(), "{source}: {pinned:#?}");
-        // (An over-refusal at most: the read may be `undefined`.)
-        assert!(
-            ours.iter().all(|error| error.contains("TS2322")),
-            "{source}: {ours:#?}"
-        );
-    }
-    // The same forms of written members tell.
-    for (types, write) in [
-        (
-            "function pick<T>(o: { x: T }): T { return o.x; }",
-            "p = pick(c);",
-        ),
-        ("", "const v: C[\"x\"] = 1; p = v;"),
-        ("", "const v: Pick<C, \"x\"> = c; p = v.x;"),
-        ("function id<T>(x: T): T { return x; }", "p = id(c).x;"),
-        ("", "p = (c || c).x;"),
-        (
-            "function call<T>(h: () => T): T { return h(); }\nfunction one(): number { return 1; }",
-            "p = call(one);",
-        ),
-        (
-            "class Hold<T> { constructor(public t: T) { } get(): T { return this.t; } }",
-            "p = new Hold<C>(c).get().x;",
-        ),
-    ] {
-        let source = format!(
-            "{types}\nclass Base {{ static s = 1; b: string[] = []; }}\nclass C extends Base {{ x: number = 1; [\"q\"] = 1; constructor(readonly r: number = 1) {{ super(); }} get z(): number {{ return 1; }} set z(v: number) {{ }} m(a: number, b = 1): Map<string, C> {{ throw new Error(\"\"); }} }}\nfunction f(c: C, p: number | undefined = 0): number {{\n  const g = (): number => p;\n  {write}\n  return g();\n}}\nf(new C());\nexport {{}};\n"
-        );
-        let (ours, pinned) = (submilli(&source).diagnostics, pin(&source).diagnostics);
-        assert!(pinned.is_empty(), "{source}: {pinned:#?}");
-        assert!(ours.is_empty(), "{source}: {ours:#?}");
-    }
-}
-
-/// The checker resolves every member of a class or an interface with one of
-/// them, and an inference asks for a body: where one of these asks for the
-/// very read, nothing is stated, and no valid program is called circular,
-/// whichever is asked first.
-#[test]
-fn a_type_whose_shape_asks_for_an_expression_states_nothing() {
-    let program = |types: &str, value: &str, first: bool| {
-        let (before, after) = if first {
-            ("const early = size();\n", "")
-        } else {
-            ("", "const late = size();\n")
-        };
-        format!(
-            "{before}{types}\nfunction measure(limit: number | undefined = 1) {{\n  const get = () => limit;\n  limit = {value};\n  return get;\n}}\nfunction size() {{ return measure()(); }}\n{after}export {{}};\n"
-        )
-    };
-    for (types, value) in [
-        // An index signature, its own, inherited, and of a class.
-        (
-            "interface Row { [k: string]: ReturnType<typeof size>; w: number }\nfunction row(): Row { return { w: 1 }; }",
-            "row().w",
-        ),
-        (
-            "interface Base { [k: string]: ReturnType<typeof size> }\ninterface Row extends Base { w: number }\nfunction row(): Row { return { w: 1 }; }",
-            "row().w",
-        ),
-        (
-            "class Row { [k: string]: ReturnType<typeof size>; w: number = 1; }",
-            "new Row().w",
-        ),
-        // A member named by a constant.
-        (
-            "interface Row { [key]: number; w: number }\nconst key = size() === 1 ? \"a\" : \"a\";\nfunction row(): Row { return { a: 1, w: 1 }; }",
-            "row().w",
-        ),
-        (
-            "interface Base { [key]: number; w: number }\ninterface Row extends Base { }\nconst key = size() === 1 ? \"a\" : \"a\";\nfunction row(): Row { return { a: 1, w: 1 }; }",
-            "row().w",
-        ),
-        (
-            "const key = size() === 1 ? \"a\" : \"a\";\nclass Row { [key]: number = 1; w: number = 2; }",
-            "new Row().w",
-        ),
-        // One of the program's own `Symbol`, which is not the library's.
-        (
-            "const Symbol = { k: \"z\", q: size() } as const;\nclass Row { [Symbol.k]: number = 1; w: number = 2; }",
-            "new Row().w",
-        ),
-        (
-            "const Symbol = { k: \"z\", q: size() } as const;\ninterface Row { [Symbol.k]: number; w: number }\nfunction row(): Row { return { z: 1, w: 1 }; }",
-            "row().w",
-        ),
-        // A function with a member that a computed key assigns.
-        (
-            "const K = { k: \"z\", q: size() } as const;\nfunction give<T, U>(x: T, y: (x: T) => U): U { return y(x); }\nfunction h(x: number): number { return x; }\nh[K.k] = 2;",
-            "give(1, h)",
-        ),
-        (
-            "const K = { k: \"z\", q: size() } as const;\nfunction give<T, U>(x: T, y: (x: T) => U): U { return y(x); }\nconst h = (x: number): number => x;\nh[K.k] = 2;",
-            "give(1, h)",
-        ),
-        // An interface merged with the class, and one with another.
-        (
-            "class Row { w: number = 1; }\ninterface Row extends Base<typeof value> { }\ninterface Base<T> { t?: T }\nconst value = size();",
-            "new Row().w",
-        ),
-        (
-            "interface Row { w: number }\ninterface Row { [key]: number }\nconst key = size() === 1 ? \"a\" : \"a\";\nfunction row(): Row { return { a: 1, w: 1 }; }",
-            "row().w",
-        ),
-        // An enum's computed value.
-        ("enum E { A = size() ?? 1, B = 2 }", "E.B"),
-        (
-            "enum E { A = size() ?? 1, B = 2 }\nfunction one(): E { return E.B; }",
-            "one()",
-        ),
-        // The class of a namespace.
-        (
-            "function base() { size(); return class { q = 1; }; }\nnamespace N { export class Row extends base() { w: number = 1; } }",
-            "new N.Row().w",
-        ),
-        // A generic function, arrow and method of no written result.
-        (
-            "function wrap<T>(v: T) { return { v, at: size() }; }",
-            "wrap(2).v",
-        ),
-        (
-            "const wrap = <T,>(v: T) => ({ v, at: size() });",
-            "wrap(1).v",
-        ),
-        (
-            "class M { wrap<T>(v: T) { return { v, at: size() }; } }",
-            "new M().wrap(1).v",
-        ),
-        (
-            "function each<T>(v: T, h: (v: T) => void) { h(v); return size(); }",
-            "[1].map((q) => { each(q, (w) => { limit = w; }); return q; }).length",
-        ),
-    ] {
-        for first in [true, false] {
-            let source = program(types, value, first);
-            let ours = submilli(&source).diagnostics;
-            let pinned = pin(&source).diagnostics;
-            // (An over-refusal at most, or a construct the profile defers.)
-            let wrong: Vec<&String> = ours
-                .iter()
-                .filter(|error| {
-                    !pinned.contains(error) && !error.contains("TS2322") && error.contains("TS")
-                })
-                .collect();
-            assert!(wrong.is_empty(), "{source}: {wrong:#?}");
-        }
-    }
-    // The same shapes, written, tell.
-    for (types, value) in [
-        (
-            "interface Base { [k: string]: number }\ninterface Row extends Base { w: number }\ninterface Row { [\"q\"]: number }\nfunction row(): Row { return { w: 1, q: 2 }; }",
-            "row().w",
-        ),
-        ("enum E { A = 1, B = -A, C = (1 << 2) | A }", "E.B"),
-        // (A key of the library's `Symbol`.)
-        (
-            "class Row { [Symbol.iterator](): Iterator<number> { return [1][Symbol.iterator](); } w: number = 1; }",
-            "new Row().w",
-        ),
-        (
-            "namespace N { export class Base { } export class Row extends Base { w: number = 1; } }",
-            "new N.Row().w",
-        ),
-        (
-            "function wrap<T>(v: T): { v: T } { return { v }; }",
-            "wrap(2).v",
-        ),
-    ] {
-        let source = program(types, value, false).replace(
-            "function size() { return measure()(); }",
-            "function size(): number { return 1; }",
-        );
-        let source = source.replace(
-            "const get = () => limit;",
-            "const get = (): number => limit;",
-        );
-        let (ours, pinned) = (submilli(&source).diagnostics, pin(&source).diagnostics);
-        assert!(pinned.is_empty(), "{source}: {pinned:#?}");
-        assert!(ours.is_empty(), "{source}: {ours:#?}");
-    }
-}
-
-/// A method that writes the type of its `this` reads a member of that type,
-/// and a key of an index signature may be missing: neither is stated.
-#[test]
-fn a_written_this_and_a_key_of_an_index_signature_state_nothing() {
-    let written =
-        "class Z { y = 1; m(this: { y: number | undefined }) { p = this.y; } n() { p = this.y; } }";
-    let source = |call: &str| {
-        format!(
-            "function f(p: number | undefined = 0): () => number {{\n  {}\n  const g = (): number => p;\n  p = 2;\n  {call}\n  return g;\n}}\nf;\nexport {{}};\n",
-            written
-        )
-    };
-    let ours = submilli(&source("new Z();"));
-    assert!(has(&ours, "TS2322"), "{:#?}", ours.diagnostics);
-    let own = source("new Z();").replace("m(this: { y: number | undefined }) { p = this.y; } ", "");
-    assert_eq!(submilli(&own).diagnostics, Vec::<String>::new(), "{own}");
-    for value in ["a.x", "a[\"x\"]", "a[k]", "o.a.x"] {
-        let source = format!(
-            "function f(k: string, p: number | undefined = 1): number {{ interface A {{ [k: string]: number }} const a: A = {{}}; const o: {{ a: A }} = {{ a }}; const h = () => p; p = {value}; return (h() ?? 1) + o.a.y!; }}\nf;\nexport {{}};\n"
-        );
-        let ours = submilli(&source).diagnostics;
-        assert!(
-            ours.iter().all(|error| !error.contains("STC0041")),
-            "{source}: {ours:#?}"
-        );
-    }
-}
-
-/// The other forms of a value the annotations state, and what they state
-/// nothing of (I-881).
-#[test]
-fn a_defaults_writes_are_read_by_every_form_that_states_a_type() {
-    const TYPES: &str = r#"type M = number | undefined;
-class Num { v: number = 1; w: M = undefined; ["c"]: number = 1; static s: number = 1; static t: M = undefined; }
-class Both { get v(): number { return 1; } set v(x: number) { } set only(x: number) { } }
-class Pair<A, B> { constructor(public a: A, public b: B) { } }
-class C { v: M = undefined; }
-class CbNew { constructor(h: (x: number) => void) { h(1); } }
-enum En { A, B }
-interface X { [i: number]: number; w: M }
-interface Opt { o?: number; v: number }
-type Aa = { k: "a"; a: number };
-type Vv = { k: "v"; v: number };
-interface A1 { m(): number }
-interface B1 { m(): M }
-type Flip<T> = [T] extends [number] ? undefined : number;
-type Nested = { a: { b: number }; t: [number, M] };
-type Deep = { v: number } | { v: number; w1: 1 };
-function apply<A, B>(x: A, h: (x: A) => B): B { return h(x); }
-function id<T>(x: T): T { return x; }
-function two<T>(x: T, h: (v: T) => T): T { return h(x); }
-function flip<T>(x: T): Flip<T> { throw new Error(""); }
-function flipped<T>(x: T) { const r: Flip<T> = flip(x); return r; }
-function pad(n: number, by = 2): number { return n + by; }
-function opt(a: number, b?: number): Num { return new Num(); }
-function rest(...a: number[]): Num { return new Num(); }
-function take(a: number, b: number, h: (x: M) => void): void { h(undefined); }
-function mk(x: number): Num { return new Num(); }
-function cb(h: (x: number, y?: number) => void): void { h(1); }
-function fa(): number { return 1; }
-function fb(): M { return undefined; }
-"#;
-    let program = |more: &str, body: &str| {
-        format!(
-            r#"{TYPES}{more}
-function f(b: Num, c: Both, u: M, n: number, s: string, xs: number[], us: M[], t: [number, number], y: Aa | Vv, z: A1 | B1, x: X, o: Opt, ne: Nested, de: Deep, on: boolean, p: M = 0): number {{
-  const g = (): number => p;
-  {body}
-  return g();
-}}
-f;
-export {{}};
-"#
-        )
-    };
-    let mut wrong = Vec::new();
-    for body in [
-        "p = (b satisfies Num).v;",
-        "p = (<Num>b).v;",
-        "p = (b as Num).v;",
-        "p = apply(\"a\", (q) => -n);",
-        "p = apply(1, (q) => q * 2);",
-        "p = apply(b, (q) => q.v);",
-        "p = apply(1, (q) => q && b.v);",
-        "p = apply(1, function (q) { return q; });",
-        "const w = apply(1, (q) => q > 1); if (w) { p = 1; } p = `${w}`.length;",
-        "p = two(1, (q) => q + 1);",
-        "p = id(b)[\"v\"];",
-        "p = id(t)[1];",
-        "p = id(b).c;",
-        "p = id(c).v;",
-        "p = apply(En.A, (q) => q);",
-        "p = apply(1, (q) => Num.s);",
-        "p = id(o).v;",
-        "const { v: q } = id(b); p = q;",
-        "const { \"v\": q } = id(b); p = q;",
-        "const { a: { b: q }, t: [r] } = ne; p = q; p = r;",
-        "const l = { r: { m() { return 1; } } }; p = l.r.m();",
-        "const l = { r: { n } }; p = l.r.n;",
-        "const l = { r: { v: -1 } }; p = l.r.v;",
-        "p = pad(1);",
-        "p = opt(1).v;",
-        "p = opt(1, 2).v;",
-        "p = rest(1, 2, 3).v;",
-        "p = rest().v;",
-        "new CbNew((q) => { p = q; });",
-        "xs.forEach(((q) => { p = q; }));",
-        "p = new Pair(1, u).a;",
-        "for (const q of id(\"ab\")) { p = q.length; }",
-        "for (const k in b) { p = id(k).length; }",
-        // Each member of a union that is called, or read.
-        "const h = on ? (() => 1) : (() => 2); p = h();",
-        "const h = on ? fa : (() => 2); p = h();",
-        "p = de.v;",
-        "if (y.k === \"v\") { p = y.v; }",
-        "try { p = 1; } catch (e) { if (e instanceof Error) { p = 2; } } if (y.k === \"v\") { p = y.v; }",
-    ] {
-        let source = program("", body);
-        let (ours, pinned) = (submilli(&source).diagnostics, pin(&source).diagnostics);
-        if !ours.is_empty() || !pinned.is_empty() {
-            wrong.push((body, ours, pinned));
-        }
-    }
-    for (more, body) in [
-        ("", "p = id(b).w;"),
-        ("", "p = id(c).only;"),
-        ("", "p = apply(1, (q) => Num.t);"),
-        ("", "p = id(o).o;"),
-        ("", "const { w: q } = id(b); p = q;"),
-        ("", "const { t: [, q] } = ne; p = q;"),
-        ("", "const { v: q = u } = { v: u }; p = q;"),
-        ("", "const l = { r: { u } }; p = l.r.u;"),
-        ("", "const l = { r: { m() { return u; } } }; p = l.r.m();"),
-        ("", "p = apply(b, (q) => q.w);"),
-        ("", "p = apply(1, (q) => q > 0 ? u : q);"),
-        ("", "p = new Pair(1, u).b;"),
-        ("", "cb((q, r) => { p = r; });"),
-        ("", "let q = null; p = q ?? u;"),
-        // A callback that gives an outer one's parameter, and a call of the
-        // generic function itself.
-        ("", "p = apply(u, (q) => apply(1, (r) => q));"),
-        (
-            "class Two<A extends M, B extends M> { constructor(public a: A, public b: B) { } m(p: M = 0): number { const g = (): number => p; p = new Two(1, this.a).b; return g(); } }",
-            "",
-        ),
-        (
-            "function pick<T extends M, U>(a: T, b: U, n: number, p: M = 0): U { const g = (): number => p; if (n > 0) { p = pick(1, a, 0); } g(); return b; }",
-            "",
-        ),
-        // One member of a union gives an `undefined`.
-        (
-            "",
-            "const h = xs.length > 1 ? (() => 1) : (() => u); p = h();",
-        ),
-        ("", "const h = on ? fa : fb; p = h();"),
-        ("", "p = z.m();"),
-        // A key that names a member beside the index signature.
-        ("", "const key = \"w\"; p = x[key];"),
-        ("", "p = x[\"w\" as \"w\"];"),
-        // A spread moves the callback's place.
-        ("", "take(...t, (q) => { p = q; });"),
-        // A test may tell a class the union does not name.
-        ("", "if (y instanceof C) { p = y.v; }"),
-        (
-            "function isC(q: unknown): q is C { return q instanceof C; }",
-            "if (isC(y)) { p = y.v; }",
-        ),
-        // A conditional type of what a test left of the argument.
-        ("", "if (u !== undefined) { p = flip(u); }"),
-        ("", "if (u !== undefined) { p = flipped(u); }"),
-        // A write that names no member.
-        (
-            "",
-            "const l = { v: p }; Object.assign(l, { v: undefined }); p = l.v;",
-        ),
-    ] {
-        let source = program(more, body);
-        let (ours, pinned) = (submilli(&source), pin(&source).diagnostics);
-        if !has(&ours, "TS2322") || !pinned.is_empty() {
-            wrong.push((body, ours.diagnostics, pinned));
-        }
-    }
-    // What asks for the read's own type states nothing: no circularity.
-    for (more, body) in [
-        ("", "type Q = typeof p; const q: Q = 1; p = q;"),
-        (
-            "type T = ReturnType<typeof gt>; function gt(): number { return 1; } function k1(): T { return 1; }",
-            "p = k1();",
-        ),
-        ("", "const get = () => p; p = ((h) => 1)(get());"),
-        (
-            "",
-            "const get = () => p; const h = p === 3 ? fa : get; p = h();",
-        ),
-        ("", "p = ((h) => { return 1; })(() => p);"),
-    ] {
-        let source = program(more, body);
-        let (ours, pinned) = (submilli(&source), pin(&source).diagnostics);
-        if ours.diagnostics.iter().any(|code| !code.contains("TS2322")) || !pinned.is_empty() {
-            wrong.push((body, ours.diagnostics, pinned));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// A callee as long as a question reads, and one past it: the first is
-/// followed, the second keeps the row's answer.
-#[test]
-fn a_defaults_writes_are_read_as_deep_as_a_question_goes() {
-    let nested = |deep: usize| {
-        let value = (0..deep).fold("\"a\"".to_string(), |value, _| format!("id({value})"));
-        format!(
-            "type M = number | undefined;\nfunction id<T>(x: T): T {{ return x; }}\nfunction f(p: M = 0): number {{\n  const g = (): number => p;\n  p = {value}.length;\n  return g();\n}}\nf;\n"
-        )
-    };
-    let members = |many: usize| {
-        let union: Vec<String> = (0..many)
-            .map(|at| format!("{{ k: {at}; v: number }}"))
-            .collect();
-        format!(
-            "type M = number | undefined;\ntype U = {};\nfunction f(y: U, p: M = 0): number {{\n  const g = (): number => p;\n  p = y.v;\n  return g();\n}}\nf;\n",
-            union.join(" | ")
-        )
-    };
-    for (followed, past) in [(nested(20), nested(30)), (members(32), members(33))] {
-        let kept = submilli(&followed).diagnostics;
-        assert!(kept.is_empty(), "{followed}\n{kept:?}");
-        assert!(has(&submilli(&past), "TS2322"), "{past}");
-    }
-}
-
-/// What another variable, typed by the parameter's value or by a test's,
-/// may hold later is no value of the parameter's.
-#[test]
-fn a_defaults_writes_through_what_its_value_types_may_give_an_undefined() {
-    const NOT_ASSIGNABLE: &str = "TS2322";
-    // (After the call `p` has its declared type at the reads of `body`.)
-    let held = |body: &str| {
-        format!(
-            "type M = number | undefined;\nfunction id<T>(x: T): T {{ return x; }}\nfunction f(u: M, p: M = 0): number {{\n  const g = (): number => {{ const r: number = p; p = 1; return r; }};\n  g();\n  {body}\n  return g();\n}}\nf(undefined);\n"
-        )
-    };
-    for body in [
-        "let x = p; x = undefined; p = x;",
-        "const o = { v: p }; o.v = undefined; p = o.v;",
-        "const o = { p }; o.p = undefined; p = o.p;",
-        "const o = { v: p }; o.v = undefined; const { v } = o; p = v;",
-        "const o = { v: 1, get w() { return p; } }; p = o.w;",
-        "const o = { m() { return p; } }; p = o.m();",
-        "class A { m() { return p; } } class B extends A { override m() { return undefined; } } const a: A = new B(); p = a.m();",
-        "const xs = [p]; xs.push(undefined); for (const x of xs) { p = x; }",
-        "const xs = [p]; xs[0] = undefined; p = xs[0];",
-        "const o = { v: p }; const w: { v: M } = o; w.v = undefined; p = o.v;",
-        "const o = { v: p }; const k: string = \"v\"; const w: Record<string, M> = o; w[k] = undefined; p = o.v;",
-        "let o = { v: p }; o = { v: undefined }; p = o.v;",
-        "let x = p; x = undefined; p = id(x);",
-        "p = id<M>(u);",
-        "p = id(u);",
-        "const k = () => p; let x = k(); x = undefined; p = x;",
-        "let k = () => p; k = () => undefined; p = k();",
-        "const o: { v?: number } = {}; let { v = p } = o; v = undefined; p = v;",
-    ] {
-        // (TypeScript gives `p` its type without `undefined` past the call.)
-        let checked = submilli(&held(body));
-        assert!(has(&checked, NOT_ASSIGNABLE), "{body}\n{checked:#?}");
-    }
-    for body in [
-        "const saved = p; p = 5; p = saved;",
-        "const saved = b2 ? p : 1; p = saved;",
-        "const o: { v?: number } = {}; const { v = p } = o; p = v;",
-        "const k = () => p; p = k();",
-        "function k() { return p; } p = k();",
-        "p = p;",
-        // I-881: what takes the value now, and what nothing writes since.
-        "p = id(p);",
-        "const k = id(p); p = k;",
-        "const o = { v: p }; p = o.v;",
-        "const o = { p }; const { p: v } = o; p = v;",
-    ] {
-        kept(&held(body).replace("  g();\n", "  g(); const b2 = g() > 1;\n"));
-    }
-    // A test around a hoisted function, or one a class declares, which
-    // reads the parameter where it alone writes it.
-    let tested = |body: &str| {
-        let own = "{ if (n === 1) { p = u; return again(0); } const r: number = p; return r; }";
-        let body = body.replace("{ own }", own);
-        format!(
-            "type M = number | undefined;\nfunction f(u: M, q: number[], p: M = 0): number {{\n  let again = (n: number): number => n;\n  {body}\n  return 1;\n}}\nf(undefined, []);\n"
-        )
-    };
-    for body in [
-        "h(1); if (u === undefined) { return 1; } function h(n: number): number { own }",
-        "h(1); if (u !== undefined) { function h(n: number): number { own } h(0); } function h(n: number): number { return n; }",
-        "if (u === undefined) { return 1; } class C { static m(n: number): number { own } } C.m(1);",
-        "if (u !== undefined) { class C { m(n: number): number { own } } new C().m(1); }",
-    ] {
-        refused(&tested(body), NOT_ASSIGNABLE);
-    }
-    for body in [
-        "if (u === undefined) { return 1; } const h = (n: number): number => { own }; h(1);",
-        "if (u === undefined) { return 1; } const h = function (n: number): number { own }; h(1);",
-        "if (u !== undefined) { const o = { m(n: number): number { own } }; o.m(1); }",
-        "if (u !== undefined) { q.forEach((n) => { own }); }",
-        "function h(n: number): number { if (u === undefined) { return 1; } { own } } h(1);",
-        "class C { static m(n: number): number { if (u !== undefined) { own } return n; } } C.m(1);",
-    ] {
-        kept(&tested(body));
-    }
-    // The target of an assignment around the write runs after the test.
-    let around = |body: &str| {
-        format!(
-            "type M = number | undefined;\nfunction f(p: M = 0): number {{\n  const g = (): number => p;\n  let q: M = 1;\n  let z: M = 1;\n  const set = (): number => {{ q = undefined; return 0; }};\n  const ys: M[] = [1];\n  set(); z;\n  {body}\n  return g();\n}}\nf();\n"
-        )
-    };
-    for body in [
-        "if (q === undefined) { return 1; } ys[set()] = p = q;",
-        "if (q !== undefined) { ys[set()] = p = q; }",
-        "if (q !== undefined) { ys[set()] = (p = q); }",
-    ] {
-        refused(&around(body), NOT_ASSIGNABLE);
-    }
-    for body in [
-        "if (q === undefined) { return 1; } z = p = q;",
-        "if (q !== undefined) { z = (p = q); }",
-    ] {
-        kept(&around(body));
-    }
-}
-
-#[test]
-fn a_defaults_writes_by_values_that_name_each_other_end() {
-    // The initializers form a cycle (the pin's own errors in both modes).
-    let source = defaulted("const a = (b2); const b2 = (a); p = a;");
-    assert!(!pin(&source).diagnostics.is_empty());
-    assert!(!submilli(&source).diagnostics.is_empty());
-}
-
-#[test]
-fn many_writes_of_defaulted_parameters_are_read_in_linear_time() {
-    // 3,000 writes of one parameter that 3,000 closures read, and a chain
-    // of 3,000 constants the last of which is written.
-    let count = 3_000;
-    let writes = "  p = o.b ?? o.m();\n".repeat(count);
-    let reads: String = (0..count)
-        .map(|i| format!("  const g{i} = (): number => p + {i}; g{i}();\n"))
-        .collect();
-    let chain: String = (1..count)
-        .map(|i| format!("  const k{i} = k{};\n", i - 1))
-        .collect();
-    let chained = format!("const k0 = 1;\n{chain}  p = k{};", count - 1);
-    for source in [defaulted(&format!("{writes}{reads}")), defaulted(&chained)] {
-        let start = Instant::now();
-        let checked = submilli(&source);
-        let elapsed = start.elapsed();
-        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
-        // (The chain is longer than the question follows.)
-        let expected = usize::from(source.contains("k2999"));
-        assert_eq!(
-            checked.diagnostics.len(),
-            expected,
-            "{:?}",
-            checked.diagnostics
-        );
-    }
-}
-
-#[test]
-fn many_written_types_are_read_in_linear_time() {
-    // 3,000 calls of containers' methods whose receivers and arguments are
-    // read through nested written types, and as many writes by a key of a
-    // record beside a namespace's mutable export (each about 1.5 s at most
-    // in a release build).
-    let count = 3_000;
-    let calls: String = (0..count)
-        .map(|i| format!("  m.set(\"k{i}\", d.a.b.c[0]); d.a.b.c.push({i});\n"))
-        .collect();
-    let methods = format!(
-        "let g: string | null = \"a\";\ntype D = {{ a: {{ b: {{ c: number[] }} }} }};\nconst m: Map<string, number | undefined> = new Map();\nconst d: D = {{ a: {{ b: {{ c: [1] }} }} }};\nconst held = [f];\nfunction f(n: number): number {{\n  if (n === 0) {{ g = null; return 0; }}\n  if (g === null) {{ return 1; }}\n{calls}  return g.length;\n}}\nf(1);\n"
-    );
-    let writes: String = (0..count).map(|_| "r[k] = 1;\n").collect();
-    let keyed = format!(
-        "namespace N {{\n  export let g: string | null = \"a\";\n  export function f(): number {{ if (g !== null) {{ return g.length; }} return 0; }}\n}}\nconst r: Record<string, number> = {{}};\nlet k: string = \"a\";\n{writes}N.f();\n"
-    );
-    for source in [methods, keyed] {
-        let start = Instant::now();
-        let checked = submilli(&source);
-        let elapsed = start.elapsed();
-        assert_eq!(checked.diagnostics, Vec::<String>::new());
-        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
-    }
+    // One with no default has its declared type in both modes.
+    let source = "function f(p: number | undefined): number { const g = (): number => p + 1; p = undefined; return g(); }\nf(1);\n";
+    assert!(has(&pin(source), "TS18048"));
+    assert!(has(&submilli(source), "TS18048"));
 }

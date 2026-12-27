@@ -34,16 +34,13 @@ fn notes(source: &str, code: &str) -> Vec<(Vec<String>, Vec<(String, String)>)> 
         .collect()
 }
 
-#[test]
-fn a_read_another_function_assigns_names_the_write_and_the_repair() {
-    let source = "let g: string | number = \"a\";\nfunction set(): void { g = 5; }\nfunction main(): number {\n  if (typeof g === \"string\") {\n    set();\n    return g.length;\n  }\n  return 0;\n}\nmain();\n";
-    assert_eq!(
-        notes(source, "TS2339"),
-        [(
-            vec!["`g` holds no narrowing here: another function assigns it, and any call may run that function, so a test or an assignment of `g` does not hold after it (row `narrowing-across-calls`); read `g` into a `const` and narrow that".to_string()],
-            vec![("g".to_string(), "`g` is assigned here, in another function".to_string())]
-        )]
-    );
+/// A function that reads the global `g` of the type `ty`, narrowed by
+/// `test`, in `read`, past a call of its own that may assign it (row
+/// `narrowing-across-own-calls`).
+fn own_call(ty: &str, test: &str, read: &str) -> String {
+    format!(
+        "let g: {ty} = \"a\";\nfunction f(n: number): number {{\n  if (n === 0) {{\n    g = \"b\";\n    return 0;\n  }}\n  if ({test}) {{\n    f(0);\n    {read}\n  }}\n  return -1;\n}}\nf(1);\n"
+    )
 }
 
 #[test]
@@ -59,31 +56,24 @@ fn a_read_past_an_own_call_names_the_call_and_the_repair() {
 }
 
 #[test]
-fn a_read_of_a_namespaces_mutable_export_names_why() {
-    let source = "namespace N {\n  export let g: string | number = \"a\";\n  export function main(): number {\n    if (typeof g === \"string\") { return g.length; }\n    return 0;\n  }\n}\nN.main();\nN.g = 5;\n";
-    assert_eq!(
-        notes(source, "TS2339"),
-        [(
-            vec!["`g` holds no narrowing: it is a mutable export of a namespace, which any code that reaches the namespace's object may assign (row `narrowing-across-calls`); read `g` into a `const` and narrow that".to_string()],
-            Vec::new()
-        )]
-    );
-}
-
-#[test]
 fn a_diagnostic_in_another_statement_gets_no_note() {
     // The refused read is `k`'s initializer; the error is the next
     // statement's.
-    let source = "let g: string | number = \"a\";\nfunction set(): void { g = 5; }\nfunction main(): number {\n  if (typeof g === \"string\") {\n    set();\n    const k = g;\n    const n: number = \"x\";\n    return n + String(k).length;\n  }\n  return 0;\n}\nmain();\n";
-    assert_eq!(notes(source, "TS2322"), [(Vec::new(), Vec::new())]);
+    let source = own_call(
+        "string | number",
+        "typeof g === \"string\"",
+        "const k = g;\n    const n: number = \"x\";\n    return n + String(k).length;",
+    );
+    assert_eq!(notes(&source, "TS2322"), [(Vec::new(), Vec::new())]);
 }
 
 #[test]
 fn a_read_no_check_narrows_is_not_told_to_check_it() {
-    // The pin's repair checks the read; a check of `found` does not hold
-    // where another function assigns it: the repair checks a `const`.
-    let source = "let found: string | null = null;\nfunction find(): void {\n  found = \"x\";\n}\nfunction main(): number {\n  if (found !== null) {\n    find();\n    return found.length;\n  }\n  return 0;\n}\nmain();\n";
-    let notes: Vec<String> = structured(source)
+    // The pin's repair checks the read; a check of `g` does not hold past a
+    // call of the function's own that assigns it: the repair checks a
+    // `const`.
+    let source = own_call("string | null", "g !== null", "return g.length;");
+    let notes: Vec<String> = structured(&source)
         .iter()
         .filter(|diagnostic| diagnostic.code.to_string() == "TS18047")
         .flat_map(|diagnostic| diagnostic.help.iter())
@@ -93,7 +83,7 @@ fn a_read_no_check_narrows_is_not_told_to_check_it() {
         })
         .collect();
     assert!(
-        notes.contains(&"or store it in a `const` and check that first: `const value = found; if (value !== null) { … }`".to_string()),
+        notes.contains(&"or store it in a `const` and check that first: `const value = g; if (value !== null) { … }`".to_string()),
         "{notes:?}"
     );
     assert!(
@@ -102,7 +92,7 @@ fn a_read_no_check_narrows_is_not_told_to_check_it() {
             .any(|note| note.starts_with("or check it first")),
         "{notes:?}"
     );
-    // A local no other function assigns keeps the pin's repair.
+    // A read no row refused keeps the pin's repair.
     let source =
         "function main(found: string | null): number {\n  return found.length;\n}\nmain(null);\n";
     let notes: Vec<String> = structured(source)
@@ -133,7 +123,7 @@ fn each_former_cause_program_is_rejected_with_the_repair() {
         .filter(|path| path.extension().is_some_and(|extension| extension == "ts"))
         .collect();
     paths.sort();
-    assert_eq!(paths.len(), 12);
+    assert_eq!(paths.len(), 10);
     for path in paths {
         let source = std::fs::read_to_string(&path).unwrap();
         let noted = structured(&source).iter().any(|diagnostic| {
@@ -150,13 +140,20 @@ fn each_former_cause_program_is_rejected_with_the_repair() {
 #[test]
 fn a_note_is_of_the_field_or_arrow_body_that_holds_the_read() {
     // A field's initializer: its own declaration, not the class's.
-    let source = "let g: string | number = \"a\";\nfunction set(): void { g = 5; }\nclass C {\n  a: number = typeof g === \"string\" ? g.length : 0;\n  b: string = 1;\n}\nset();\nconsole.log(new C().a);\n";
-    assert_eq!(notes(source, "TS2339").len(), 1);
-    assert_eq!(notes(source, "TS2339")[0].0.len(), 1);
-    assert_eq!(notes(source, "TS2322"), [(Vec::new(), Vec::new())]);
+    let condition = |read: &str| format!("(o.v ?? false) ? null : {read}");
+    let source = format!(
+        "{BOX}const o: Box = {{ v: 1 }};\nclass C {{\n  a: null = {};\n  b: string = 1;\n}}\nclear(o);\nconsole.log(new C().a);\n",
+        condition("o.v")
+    );
+    let noted: Vec<usize> = path_notes(&source, "TS2322").iter().map(Vec::len).collect();
+    assert_eq!(noted, [1, 0], "{:#?}", structured(&source));
     // An arrow function's expression body.
-    let source = "let g: string | number = \"a\";\nfunction set(): void { g = 5; }\nconst f = (): number => typeof g === \"string\" ? g.length : 0;\nset();\nconsole.log(f());\n";
-    assert_eq!(notes(source, "TS2339")[0].0.len(), 1);
+    let source = format!(
+        "{BOX}const o: Box = {{ v: 1 }};\nconst f = (): null => {};\nclear(o);\nconsole.log(f());\n",
+        condition("o.v")
+    );
+    let noted: Vec<usize> = path_notes(&source, "TS2322").iter().map(Vec::len).collect();
+    assert_eq!(noted, [1], "{:#?}", structured(&source));
 }
 
 #[test]
@@ -182,7 +179,7 @@ fn a_read_whose_type_the_call_did_not_change_gets_no_note() {
 
 #[test]
 fn a_members_note_at_a_refused_read_narrows_a_const() {
-    // `typeof g` narrows nothing past `set()`: the union's repair narrows
+    // `typeof g` narrows nothing past `f(0)`: the union's repair narrows
     // a `const` of `g`.
     let notes = |source: &str| -> Vec<String> {
         structured(source)
@@ -195,9 +192,13 @@ fn a_members_note_at_a_refused_read_narrows_a_const() {
             })
             .collect()
     };
-    let source = "let g: string | number = \"a\";\nfunction set(): void { g = 5; }\nfunction main(): number {\n  if (typeof g === \"string\") {\n    set();\n    return g.length;\n  }\n  return 0;\n}\nmain();\n";
+    let source = own_call(
+        "string | number",
+        "typeof g === \"string\"",
+        "return g.length;",
+    );
     assert_eq!(
-        notes(source),
+        notes(&source),
         [
             "read `g` into a `const` and narrow that to one member first: `typeof`, `instanceof` or a discriminant field"
         ]
@@ -218,8 +219,10 @@ fn the_notes_of_many_refused_reads_in_one_statement_are_linear() {
     // diagnostic's note looks at one read per variable of the statement,
     // not at every read (about 15 s when it looked at each).
     let reads = vec!["g.length"; 20_000].join(", ");
-    let source = format!(
-        "let g: string | number = \"a\";\nfunction set(): void {{ g = 5; }}\nfunction main(): number {{\n  if (typeof g === \"string\") {{\n    set();\n    const ls = [{reads}];\n    return ls.length;\n  }}\n  return 0;\n}}\nmain();\n"
+    let source = own_call(
+        "string | number",
+        "typeof g === \"string\"",
+        &format!("const ls = [{reads}];\n    return ls.length;"),
     );
     let start = std::time::Instant::now();
     let noted = notes(&source, "TS2339");
@@ -329,94 +332,38 @@ fn the_walks_for_notes_have_an_allowance_of_their_own() {
     }
 }
 
-/// The notes of the diagnostics of `code` in `source` of row
-/// `path-narrowing-across-calls`, and the related locations of their
-/// causes with the text each spans.
-fn path_notes(source: &str, code: &str) -> Vec<(Vec<String>, Vec<(String, String)>)> {
+/// The notes of row `coalesce-condition-narrowing`, whose reads may be
+/// property paths, of each diagnostic of `code` in `source`.
+fn path_notes(source: &str, code: &str) -> Vec<Vec<String>> {
     structured(source)
         .iter()
         .filter(|diagnostic| diagnostic.code.to_string() == code)
         .map(|diagnostic: &Diagnostic| {
-            let notes = diagnostic
+            diagnostic
                 .help
                 .iter()
                 .filter_map(|help| match help {
-                    Help::Note { text } if text.contains("path-narrowing-across-calls") => {
+                    Help::Note { text } if text.contains("coalesce-condition-narrowing") => {
                         Some(text.clone())
                     }
                     _ => None,
                 })
-                .collect();
-            let related = diagnostic
-                .related
-                .iter()
-                .filter(|related| related.message.starts_with("this "))
-                .map(|related| {
-                    let (start, end) = (related.span.start as usize, related.span.end as usize);
-                    (source[start..end].to_string(), related.message.clone())
-                })
-                .collect();
-            (notes, related)
+                .collect()
         })
         .collect()
 }
 
+/// Whether each of `noted` has one note, which names its read as `names`
+/// does.
+fn names(noted: &[Vec<String>], names: &[&str]) -> bool {
+    noted.len() == names.len()
+        && noted.iter().zip(names).all(|(notes, name)| {
+            notes.len() == 1 && notes[0].starts_with(&format!("`{name}` holds no narrowing"))
+        })
+}
+
 const BOX: &str =
     "type Box = { v: number | null };\nfunction clear(b: Box): void { b.v = null; }\n";
-
-#[test]
-fn a_path_read_past_a_call_names_the_call_and_the_repair() {
-    let source = format!(
-        "{BOX}export function f(b: Box): number {{\n  if (b.v !== null) {{\n    clear(b);\n    return b.v + 0;\n  }}\n  return 0;\n}}\n"
-    );
-    assert_eq!(
-        path_notes(&source, "TS18047"),
-        [(
-            vec!["`b.v` holds no narrowing past a call: a call may write any object it reaches, so a test or an assignment of a property does not hold after it (row `path-narrowing-across-calls`); read `b.v` into a `const` and narrow that before the call, and read the `const`, not `b.v`, after it".to_string()],
-            vec![("clear(b)".to_string(), "this call may write `b.v`".to_string())]
-        )]
-    );
-}
-
-#[test]
-fn a_path_read_past_a_write_through_another_reference_names_the_write() {
-    let source = format!(
-        "{BOX}export function f(o: Box, p: Box): number {{\n  if (o.v !== null) {{\n    p.v = null;\n    return o.v + 0;\n  }}\n  return 0;\n}}\n"
-    );
-    assert_eq!(
-        path_notes(&source, "TS18047"),
-        [(
-            vec!["`o.v` holds no narrowing past a write of a property it reads through another reference, which may hold the same object (row `path-narrowing-across-calls`); read `o.v` into a `const` and narrow that before the write, and read the `const`, not `o.v`, after it".to_string()],
-            vec![("p.v".to_string(), "this write may change `o.v`".to_string())]
-        )]
-    );
-}
-
-#[test]
-fn a_path_read_past_a_loop_another_read_walked_first_has_its_note() {
-    // The second read's walk takes the loop's type from the first read's
-    // cache: it meets the loop's call too (`WalkEnds`), so its error has
-    // the note, and the nullable repair stores the path in a `const`.
-    let source = "interface Spec { headers?: string[] }\nexport function f(spec: Spec, out: number[]): void {\n  if (spec.headers !== undefined) {\n    for (const h of spec.headers) out.push(h.length);\n    const n = spec.headers.length;\n    out.push(n + spec.headers.length);\n  }\n}\n";
-    let noted = path_notes(source, "TS18048");
-    assert_eq!(noted.len(), 2, "{noted:?}");
-    for (notes, related) in &noted {
-        assert_eq!(notes.len(), 1, "{noted:?}");
-        assert_eq!(
-            related,
-            &[(
-                "out.push(h.length)".to_string(),
-                "this call may write `spec.headers`".to_string()
-            )]
-        );
-    }
-    let stores = structured(source)
-        .iter()
-        .flat_map(|diagnostic| diagnostic.help.iter())
-        .filter(|help| matches!(help, Help::Note { text } if text.starts_with("or store it in a `const`")))
-        .count();
-    assert_eq!(stores, 2);
-}
 
 #[test]
 fn a_statements_reads_of_one_path_get_one_note() {
@@ -424,224 +371,92 @@ fn a_statements_reads_of_one_path_get_one_note() {
     // one note of `b.v`; a long path is named by its object and the first
     // 60 characters of its name.
     let source = format!(
-        "{BOX}export function f(b: Box): number {{\n  if (b.v !== null) {{\n    clear(b);\n    return b.v + b.v;\n  }}\n  return 0;\n}}\n"
+        "{BOX}export function f(b: Box): null[] {{\n  if (b.v ?? false) {{\n    return [];\n  }}\n  return [b.v, b.v];\n}}\n"
     );
-    let noted = path_notes(&source, "TS18047");
-    assert_eq!(noted.len(), 2, "{noted:?}");
-    assert!(noted.iter().all(|(notes, _)| notes.len() == 1), "{noted:?}");
+    let noted = path_notes(&source, "TS2322");
+    assert!(names(&noted, &["b.v", "b.v"]), "{noted:?}");
     let long = "a".repeat(70);
     let source = format!(
-        "type Box = {{ {long}: number | null }};\nfunction clear(b: Box): void {{ b.{long} = null; }}\nexport function f(b: Box): number {{\n  if (b.{long} !== null) {{\n    clear(b);\n    return b.{long} + 0;\n  }}\n  return 0;\n}}\n"
+        "type Box = {{ {long}: number | null }};\nexport function f(b: Box): null {{\n  if (b.{long} ?? false) {{\n    return null;\n  }}\n  return b.{long};\n}}\n"
     );
-    let noted = path_notes(&source, "TS18047");
-    let shown = format!("`b.{}…`", "a".repeat(60));
-    assert_eq!(noted.len(), 1, "{noted:?}");
-    assert!(
-        noted.iter().all(|(notes, related)| notes.len() == 1
-            && notes.iter().all(|note| note.starts_with(&shown))
-            && related.len() == 1),
-        "{noted:?}"
-    );
+    let noted = path_notes(&source, "TS2322");
+    let shown = format!("b.{}…", "a".repeat(60));
+    assert!(names(&noted, &[&shown]), "{noted:?}");
 }
 
 #[test]
 fn a_destructurings_read_is_named_by_its_object_and_property() {
     // `const { v } = o` reads `o.v` by a synthetic access, which has no
-    // source text: the note names it by its object and its property, and
-    // the call; a key that is no identifier is written as an element.
+    // source text: the note names it by its object and its property; a key
+    // that is no identifier is written as an element.
     let source = format!(
-        "{BOX}type Odd = {{ \"a-b\": number | null }};\nfunction clearOdd(b: Odd): void {{ b[\"a-b\"] = null; }}\nexport function f(b: Box): number {{\n  if (b.v !== null) {{\n    clear(b);\n    const {{ v }} = b, n: number = v;\n    return n;\n  }}\n  return 0;\n}}\nexport function h(b: Odd): number {{\n  if (b[\"a-b\"] !== null) {{\n    clearOdd(b);\n    const {{ \"a-b\": v }} = b, n: number = v;\n    return n;\n  }}\n  return 0;\n}}\n"
+        "{BOX}type Odd = {{ \"a-b\": number | null }};\nexport function f(b: Box): null {{\n  if (b.v ?? false) {{\n    return null;\n  }}\n  const {{ v }} = b, n: null = v;\n  return n;\n}}\nexport function h(b: Odd): null {{\n  if (b[\"a-b\"] ?? false) {{\n    return null;\n  }}\n  const {{ \"a-b\": v }} = b, n: null = v;\n  return n;\n}}\n"
     );
     let noted = path_notes(&source, "TS2322");
-    assert_eq!(noted.len(), 2, "{noted:?}");
-    let (first, second) = (&noted[0], &noted[1]);
-    assert!(
-        first.0.len() == 1 && first.0[0].starts_with("`b.v` holds no narrowing past a call"),
-        "{noted:?}"
-    );
-    assert_eq!(
-        first.1,
-        [(
-            "clear(b)".to_string(),
-            "this call may write `b.v`".to_string()
-        )]
-    );
-    assert!(
-        second.0.len() == 1
-            && second.0[0].starts_with("`b[\"a-b\"]` holds no narrowing past a call"),
-        "{noted:?}"
-    );
+    assert!(names(&noted, &["b.v", "b[\"a-b\"]"]), "{noted:?}");
 }
 
 #[test]
 fn a_read_with_no_quoted_text_is_named_by_its_private_name_or_its_key() {
     // A private name on two lines is written after a dot; a long key that
     // is no literal by its own text, cut at 60 characters.
-    let source = "class C {\n  #p: number | null = 1;\n  m(g: () => void): number {\n    if (this.#p !== null) {\n      g();\n      return this\n        .#p;\n    }\n    return 0;\n  }\n}\n";
+    let source = "class C {\n  #p: number | null = 1;\n  m(): null {\n    if (this.#p ?? false) {\n      return null;\n    }\n    return this\n      .#p;\n  }\n}\n";
     let noted = path_notes(source, "TS2322");
-    assert!(
-        noted.len() == 1 && noted[0].0.len() == 1 && noted[0].0[0].starts_with("`this.#p` holds"),
-        "{noted:?}"
-    );
+    assert!(names(&noted, &["this.#p"]), "{noted:?}");
     let key = "k".repeat(70);
     let source = format!(
-        "type R = {{ [key: string]: number | null }};\nexport function f(o: R, {key}: string, j: string, g: () => void): number {{\n  if (o[{key}] !== null && o[j] !== null) {{\n    g();\n    const n: number = o[{key}];\n    const m: number = o[j];\n    return n + m;\n  }}\n  return 0;\n}}\n"
+        "type R = {{ [key: string]: number | null }};\nexport function f(o: R, {key}: string, j: string): null {{\n  if ((o[{key}] ?? false) || (o[j] ?? false)) {{\n    return null;\n  }}\n  const n: null = o[{key}];\n  const m: null = o[j];\n  return n ?? m;\n}}\n"
     );
     let noted = path_notes(&source, "TS2322");
-    assert_eq!(noted.len(), 2, "{noted:?}");
-    assert!(
-        noted[0].0.len() == 1
-            && noted[0].0[0].starts_with(&format!("`o[{}…]` holds", "k".repeat(60))),
-        "{noted:?}"
-    );
-    assert!(
-        noted[1].0.len() == 1 && noted[1].0[0].starts_with("`o[j]` holds"),
-        "{noted:?}"
-    );
+    let cut = format!("o[{}…]", "k".repeat(60));
+    assert!(names(&noted, &[&cut, "o[j]"]), "{noted:?}");
 }
 
 #[test]
 fn a_path_on_lines_of_its_own_is_named_by_its_steps() {
     // `o\r\n .a\r\n .v` has no one-line text, nor has its object: the note
     // names it by its root's text and each step.
+    let nested = "type A = { v: number | null };\ntype O = { a: A };\n";
     let source = format!(
-        "type A = {{ v: number | null }};\ntype O = {{ a: A }};\nfunction clear(o: O): void {{ o.a.v = null; }}\nexport function f(o: O): number {{\r\n  if (o.a.v !== null) {{\r\n    clear(o);\r\n    const probe: number = o\r\n      .a\r\n      .v;\r\n    return probe;\r\n  }}\r\n  return 0;\r\n}}\r\n"
+        "{nested}export function f(o: O): null {{\r\n  if (o.a.v ?? false) {{\r\n    return null;\r\n  }}\r\n  const probe: null = o\r\n    .a\r\n    .v;\r\n  return probe;\r\n}}\r\n"
     );
     let noted = path_notes(&source, "TS2322");
-    assert!(
-        noted.len() == 1 && noted[0].0.len() == 1 && noted[0].0[0].starts_with("`o.a.v` holds"),
-        "{noted:?}"
-    );
+    assert!(names(&noted, &["o.a.v"]), "{noted:?}");
     // An object that is no access and has no one-line text is `…`.
-    let source = "type A = { v: number | null };\ntype O = { a: A };\nfunction clear(o: O): void { o.a.v = null; }\nexport function f(o: O): number {\n  if (o.a.v !== null) {\n    clear(o);\n    const probe: number = (o\n      )\n      .a\n      .v;\n    return probe;\n  }\n  return 0;\n}\n";
-    let noted = path_notes(source, "TS2322");
-    assert!(
-        noted.len() == 1 && noted[0].0.len() == 1 && noted[0].0[0].starts_with("`….a.v` holds"),
-        "{noted:?}"
+    let source = format!(
+        "{nested}export function f(o: O): null {{\n  if (o.a.v ?? false) {{\n    return null;\n  }}\n  const probe: null = (o\n    )\n    .a\n    .v;\n  return probe;\n}}\n"
     );
+    let noted = path_notes(&source, "TS2322");
+    assert!(names(&noted, &["….a.v"]), "{noted:?}");
     // A key of no literal with no one-line text is `[…]`; a type query's
     // qualified name on two lines is named by its steps.
-    let source = "type B = { v: number | null };\nnamespace N { export const K = \"v\"; }\nfunction clear(o: B): void { o.v = null; }\nexport function f(o: B, u: unknown): number {\n  if (o[N.K] !== null && o.v !== null) {\n    clear(o);\n    const probe: number = o[N\n      .K];\n    const typed: number = u as typeof o\n      .v;\n    return probe + typed;\n  }\n  return 0;\n}\n";
+    let source = "type B = { v: number | null };\nnamespace N { export const K = \"v\"; }\nexport function f(o: B, u: unknown): null {\n  if ((o[N.K] ?? false) || (o.v ?? false)) {\n    return null;\n  }\n  const probe: null = o[N\n    .K];\n  const typed: null = u as typeof o\n    .v;\n  return probe ?? typed;\n}\n";
     let noted = path_notes(source, "TS2322");
-    assert_eq!(noted.len(), 2, "{noted:?}");
-    assert!(
-        noted[0].0.len() == 1 && noted[0].0[0].starts_with("`o[…]` holds"),
-        "{noted:?}"
-    );
-    assert!(
-        noted[1].0.len() == 1 && noted[1].0[0].starts_with("`o.v` holds"),
-        "{noted:?}"
-    );
+    assert!(names(&noted, &["o[…]", "o.v"]), "{noted:?}");
     // Past 60 steps, the rest is `…`.
     let steps = 70;
     let types: String = (0..steps)
         .map(|i| format!("type T{i} = {{ n: T{} }};\n", i + 1))
         .collect();
-    let chain = "\n      .n".repeat(steps);
+    let chain = "\n    .n".repeat(steps);
     let source = format!(
-        "{types}type T{steps} = {{ v: number | null }};\nfunction clear(o: T0): void {{}}\nexport function f(o: T0): number {{\n  if (o{}.v !== null) {{\n    clear(o);\n    const probe: number = o{chain}\n      .v;\n    return probe;\n  }}\n  return 0;\n}}\n",
+        "{types}type T{steps} = {{ v: number | null }};\nexport function f(o: T0): null {{\n  if (o{}.v ?? false) {{\n    return null;\n  }}\n  const probe: null = o{chain}\n    .v;\n  return probe;\n}}\n",
         ".n".repeat(steps)
     );
     let noted = path_notes(&source, "TS2322");
-    let shown = format!("`…{}.v` holds", ".n".repeat(59));
-    assert!(
-        noted.len() == 1 && noted[0].0.len() == 1 && noted[0].0[0].starts_with(&shown),
-        "{noted:?}"
-    );
-}
-
-#[test]
-fn a_range_that_is_no_call_is_named_as_code_that_may_run_a_call_or_write() {
-    // A `case`'s test that runs a call: the note says code that may run a
-    // call or write a property, and names the test.
-    let source = "type Box = { v: number | null; w: number };\nexport function f(o: Box, p: Box, x: number): number {\n  if (o.v !== null) {\n    switch (x) {\n      case x + clear(p):\n        return o.v;\n    }\n  }\n  return 0;\n}\ndeclare function clear(b: Box): number;\n";
-    let noted = path_notes(source, "TS2322");
-    assert_eq!(noted.len(), 1, "{noted:?}");
-    assert!(
-        noted[0].0.len() == 1
-            && noted[0].0[0].starts_with(
-                "`o.v` holds no narrowing past code that may run a call or write a property"
-            ),
-        "{noted:?}"
-    );
-    assert_eq!(
-        noted[0].1,
-        [(
-            "x + clear(p)".to_string(),
-            "this code may run a call or write a property, which may change `o.v`".to_string()
-        )]
-    );
-    // One that writes the path's property is named by the write.
-    let source = source.replace("x + clear(p)", "(p.w = 1, p.v = 2)");
-    let noted = path_notes(&source, "TS2322");
-    assert!(
-        noted.len() == 1
-            && noted[0].0.len() == 1
-            && noted[0].0[0].starts_with("`o.v` holds no narrowing past a write of a property"),
-        "{noted:?}"
-    );
-    assert_eq!(
-        noted[0].1,
-        [("p.v".to_string(), "this write may change `o.v`".to_string())]
-    );
+    let shown = format!("…{}.v", ".n".repeat(59));
+    assert!(names(&noted, &[&shown]), "{noted:?}");
 }
 
 #[test]
 fn the_end_named_is_the_one_whose_type_reaches_the_read() {
-    // I-837: a call before the test, whose `null` the test takes away, and
-    // a write on one branch after it.
-    let on = |before: &str, after: &str, code: &str| {
-        path_notes(
-            &format!(
-                "{BOX}export function f(o: Box, p: Box, c: boolean): number {{\n  {before}\n  if (o.v !== null) {{\n    {after}\n    const n: number = o.v;\n    return n;\n  }}\n  return 0;\n}}\n"
-            ),
-            code,
-        )
-    };
-    let named = |noted: &[(Vec<String>, Vec<(String, String)>)]| {
-        let [(notes, related)] = noted else {
-            panic!("{noted:?}");
-        };
-        assert_eq!(notes.len(), 1, "{noted:?}");
-        related[0].0.clone()
-    };
-    for (before, after, end) in [
-        ("clear(p);", "if (c) { } else { p.v = null; }", "p.v"),
-        ("clear(p);", "if (c) { p.v = null; }", "p.v"),
-        ("clear(o);", "if (c) { clear(p); }", "clear(p)"),
-        ("clear(o);", "while (c) { p.v = null; c = false; }", "p.v"),
-        (
-            "while (c) { clear(o); c = false; }",
-            "clear(p);",
-            "clear(p)",
-        ),
-        ("clear(o);", "try { clear(p); } catch { }", "clear(p)"),
-    ] {
-        assert_eq!(named(&on(before, after, "TS2322")), end, "{before} {after}");
-    }
-    // A `switch`'s clause and an assertion's call let no `null` through
-    // either.
-    for tested in [
-        "switch (typeof o.v) {\n    case \"number\":",
-        "assert(o.v !== null);\n  {",
-    ] {
-        let source = format!(
-            "{BOX}function assert(c: boolean): asserts c {{\n  if (!c) throw new Error(\"no\");\n}}\nexport function f(o: Box, p: Box, c: boolean): number {{\n  clear(p);\n  {tested}\n    if (c) {{ p.v = null; }}\n    const n: number = o.v;\n    return n;\n  }}\n  return 0;\n}}\n"
-        );
-        assert_eq!(named(&path_notes(&source, "TS2322")), "p.v", "{tested}");
-    }
-    // The same for a variable's own calls.
+    // I-837: a call before the test, whose type the test takes away, and
+    // another on one branch after it.
     let source = "let g: string | number = \"a\";\nfunction f(n: number): number {\n  if (n === 0) {\n    g = 5;\n    return 0;\n  }\n  f(1);\n  if (typeof g === \"string\") {\n    if (n > 1) { f(2); }\n    return g.length;\n  }\n  return -1;\n}\nf(1);\n";
     let noted = notes(source, "TS2339");
     assert_eq!(noted.len(), 1);
     assert_eq!(noted[0].1.len(), 1, "{noted:?}");
     assert_eq!(noted[0].1[0].0, "f(2)");
-    // No end's type reaches a read TypeScript types alike: no note.
-    let source = format!(
-        "{BOX}export function f(o: Box, p: Box): string {{\n  clear(p);\n  if (o.v !== null) {{\n    const s: string = o.v;\n    return s;\n  }}\n  const s: string = o.v;\n  return s;\n}}\n"
-    );
-    let noted = path_notes(&source, "TS2322");
-    assert_eq!(noted, [(Vec::new(), Vec::new()), (Vec::new(), Vec::new())]);
 }
 
 #[test]
@@ -649,47 +464,44 @@ fn an_error_of_a_const_that_holds_a_refused_read_names_the_reads_cause() {
     // I-839: the error is at the `const`'s read, not at the path's.
     let program = |body: &str| {
         format!(
-            "{BOX}export function f(b: Box): number {{\n  if (b.v !== null) {{\n    clear(b);\n    {body}\n  }}\n  return 0;\n}}\n"
+            "type Box = {{ w: number }};\nlet g: number | null = 1;\nexport function f(b: Box): number {{\n  if (b.w === 0) {{\n    g = null;\n    return 0;\n  }}\n  if (g !== null) {{\n    f(b);\n    {body}\n  }}\n  return 0;\n}}\n"
         )
     };
     let note = |held: &str| {
         (
             vec![format!(
-                "`b.v` holds no narrowing past a call: a call may write any object it reaches, so a test or an assignment of a property does not hold after it (row `path-narrowing-across-calls`); `{held}` holds the value read from it: narrow `{held}`"
+                "`g` holds no narrowing past a call that may run this function again, which assigns `g` (row `narrowing-across-own-calls`); `{held}` holds the value read from it: narrow `{held}`"
             )],
             vec![(
-                "clear(b)".to_string(),
-                "this call may write `b.v`".to_string(),
+                "f(b)".to_string(),
+                "this call may run the function that assigns `g`".to_string(),
             )],
         )
     };
     for (body, held) in [
-        ("const k = b.v;\n    return k;", "k"),
-        ("const k = (b.v);\n    return k;", "k"),
-        ("const { v } = b;\n    return v;", "v"),
-        ("const { v: k } = b;\n    return k;", "k"),
+        ("const k = g;\n    return k;", "k"),
+        ("const k = (g);\n    return k;", "k"),
         (
-            "const k = b.v;\n    const each = (): number => {\n      return k;\n    };\n    return each();",
+            "const k = g;\n    const each = (): number => {\n      return k;\n    };\n    return each();",
             "k",
         ),
     ] {
-        assert_eq!(path_notes(&program(body), "TS2322"), [note(held)], "{body}");
+        assert_eq!(notes(&program(body), "TS2322"), [note(held)], "{body}");
     }
     // The repair the note states checks.
     let repaired =
-        program("const k = b.v;\n    if (k !== null) {\n      return k;\n    }\n    return 1;");
+        program("const k = g;\n    if (k !== null) {\n      return k;\n    }\n    return 1;");
     assert_eq!(structured(&repaired), []);
     // A `const` a test narrowed, a `let`, one with a type of its own, a
     // pattern's element with a default, another variable of the name.
     for body in [
-        "const k = b.v;\n    if (k !== null) {\n      const s: string = k;\n      return s.length;\n    }",
-        "let k = b.v;\n    k = null;\n    const n: number = k;\n    return n;",
-        "const k: number | null = b.v;\n    return k;",
-        "const { v: k = 1 } = b;\n    return k;",
-        "const k = b.v;\n    if (k === null) {\n      const k: string = \"\";\n      return k;\n    }",
+        "const k = g;\n    if (k !== null) {\n      const s: string = k;\n      return s.length;\n    }",
+        "let k = g;\n    k = null;\n    const n: number = k;\n    return n;",
+        "const k: number | null = g;\n    return k;",
+        "const k = g;\n    if (k === null) {\n      const k: string = \"\";\n      return k;\n    }",
     ] {
         assert_eq!(
-            path_notes(&program(body), "TS2322"),
+            notes(&program(body), "TS2322"),
             [(Vec::new(), Vec::new())],
             "{body}"
         );
@@ -697,32 +509,32 @@ fn an_error_of_a_const_that_holds_a_refused_read_names_the_reads_cause() {
     // Another argument's error is not of the `const` a call also reads.
     let call = |arguments: &str| {
         program(&format!(
-            "const k = b.v;\n    const take = (a: number | null, n: number): number => n;\n    return take({arguments});"
+            "const k = g;\n    const take = (a: number | null, n: number): number => n;\n    return take({arguments});"
         ))
     };
     assert_eq!(
-        path_notes(&call("k, \"wrong\""), "TS2345"),
+        notes(&call("k, \"wrong\""), "TS2345"),
         [(Vec::new(), Vec::new())]
     );
-    assert_eq!(path_notes(&call("1, k"), "TS2345"), [note("k")]);
+    assert_eq!(notes(&call("1, k"), "TS2345"), [note("k")]);
     // Nor another member's, a callee's, or one of a value made from it.
     for (body, code) in [
         (
-            "const k = b.v;\n    const z: { a: number; b: number | null } = { a: \"x\", b: k };\n    return z.a;",
+            "const k = g;\n    const z: { a: number; b: number | null } = { a: \"x\", b: k };\n    return z.a;",
             "TS2322",
         ),
-        ("const k = b.v;\n    nope(k);\n    return 1;", "TS2304"),
+        ("const k = g;\n    nope(k);\n    return 1;", "TS2304"),
         (
-            "const k = b.v;\n    const z: number = \"s\" + String(k);\n    return z;",
+            "const k = g;\n    const z: number = \"s\" + String(k);\n    return z;",
             "TS2322",
         ),
         (
-            "const k = b.v;\n    const z: number = k === null ? \"s\" : 1;\n    return z;",
+            "const k = g;\n    const z: number = k === null ? \"s\" : 1;\n    return z;",
             "TS2322",
         ),
     ] {
         assert_eq!(
-            path_notes(&program(body), code),
+            notes(&program(body), code),
             [(Vec::new(), Vec::new())],
             "{body}"
         );
@@ -730,34 +542,19 @@ fn an_error_of_a_const_that_holds_a_refused_read_names_the_reads_cause() {
     // Where the value goes, it is the `const`'s: a name, a member, a
     // target, through what gives it on.
     for body in [
-        "const k = b.v;\n    const z: number = k;\n    return z;",
-        "const k = b.v;\n    const z: { a: number } = { a: k };\n    return z.a;",
-        "const k = b.v;\n    let z: number = 1;\n    z = b.w > 1 ? (k) : 2;\n    return z;",
-        "const k = b.v;\n    const z: number = b.w > 1 && k!== 1 ? 1 : k!== 2 ? (0, k) : 1;\n    return z;",
+        "const k = g;\n    const z: number = k;\n    return z;",
+        "const k = g;\n    const z: { a: number } = { a: k };\n    return z.a;",
+        "const k = g;\n    let z: number = 1;\n    z = b.w > 1 ? (k) : 2;\n    return z;",
+        "const k = g;\n    const z: number = b.w > 1 && k!== 1 ? 1 : k!== 2 ? (0, k) : 1;\n    return z;",
     ] {
-        assert_eq!(path_notes(&program(body), "TS2322"), [note("k")], "{body}");
+        assert_eq!(notes(&program(body), "TS2322"), [note("k")], "{body}");
     }
     assert_eq!(
-        path_notes(
-            &program("const k = b.v;\n    return k.toFixed(1).length;"),
+        notes(
+            &program("const k = g;\n    return k.toFixed(1).length;"),
             "TS18047"
         ),
         [note("k")]
-    );
-}
-
-#[test]
-fn a_member_of_a_union_at_a_refused_path_names_the_path() {
-    let source = "interface U { t: { k: \"a\"; a: string } | { k: \"b\"; b: number } }\nfunction g(): void { }\nexport function f(u: U): string {\n  if (u.t.k === \"a\") {\n    g();\n    return u.t.a;\n  }\n  return \"\";\n}\n";
-    let found = structured(source);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(
-        found[0].help.iter().any(|help| matches!(
-            help,
-            Help::Note { text }
-                if text.starts_with("read `u.t` into a `const` and narrow that to one member first")
-        )),
-        "{found:?}"
     );
 }
 
@@ -1198,254 +995,6 @@ fn a_loop_analysed_again_gives_no_note_at_a_read_typed_as_typescript_types_it() 
         })
         .collect();
     assert_eq!(noted, [false, false]);
-}
-
-#[test]
-fn a_call_that_returns_a_defaulted_parameter_names_the_assignment() {
-    // I-880: the closure writes no result, so the error is at its call.
-    let source = "export function f(p: number | undefined = 1): number {\n  const g = () => p;\n  p = undefined;\n  return g();\n}\n";
-    let row = "closure-parameter-default";
-    let note = |call: &str| {
-        (
-            format!(
-                "`{call}` returns the value of `p`, which may be `undefined` when that function runs, though it has a default: an assignment may store `undefined` in it first (row `closure-parameter-default`); give the function a return type, and there test `p` or give a fallback (`p ?? …`)"
-            ),
-            "p".to_string(),
-            "this may store `undefined` in `p`".to_string(),
-        )
-    };
-    assert_eq!(row_notes(source, "TS2322", row), [note("g()")]);
-    // Its repair checks.
-    let repaired = source.replace("() => p", "(): number => p ?? 1");
-    assert_eq!(structured(&repaired), [], "{repaired}");
-    // Each form of the function, of the value it returns and of its use.
-    for (function, call) in [
-        ("function g() { return p; }", "g()"),
-        ("const g = function () { return (p); };", "g()"),
-        ("const g = (n = 1) => n > 0 ? p : 2;", "g()"),
-        (
-            "const g = () => { if (p === 3) { return 2; } return p; };",
-            "g()",
-        ),
-        ("const h = () => p; const g = () => h();", "g()"),
-        ("const g = () => { const v = p; return v; };", "g()"),
-        ("const o = { g: () => p };", "o.g()"),
-        ("const o = { g() { return p; } };", "o.g()"),
-        ("class C { static g() { return p; } }", "C.g()"),
-        ("class C { static g = function () { return p; }; }", "C.g()"),
-        ("const g = () => (n1(), p);", "g()"),
-        ("const g = () => q1 ?? p;", "g()"),
-        ("const g = () => q1 || p;", "g()"),
-        ("const g = () => n1() && p;", "g()"),
-        ("const g = () => (p satisfies number | undefined);", "g()"),
-        ("const g = (() => p);", "g()"),
-        // One note, whatever the number of its returns.
-        (
-            "const g = () => { if (n1() > 1) { return p; } return p; };",
-            "g()",
-        ),
-    ] {
-        let source = source
-            .replace("const g = () => p;", function)
-            .replace("g();", &format!("{call};"));
-        let source = format!(
-            "{source}let q1: number | undefined = undefined;\nfunction n1() {{ return 1; }}\n"
-        );
-        assert_eq!(row_notes(&source, "TS2322", row), [note(call)], "{source}");
-    }
-    // None where what is called has a type of its own.
-    for (function, call) in [
-        ("const g: () => number | undefined = () => p;", "g()"),
-        (
-            "const o: { g: () => number | undefined } = { g: () => p };",
-            "o.g()",
-        ),
-        (
-            "class C { static g: () => number | undefined = () => p; }",
-            "C.g()",
-        ),
-        ("const o = { get v() { return p; } };", "o.v"),
-        ("const g = () => () => p;", "g()()"),
-        ("const g = () => ({ p });", "g().p"),
-    ] {
-        let source = source
-            .replace("const g = () => p;", function)
-            .replace("g();", &format!("{call};"));
-        assert_eq!(row_notes(&source, "TS2322", row), [], "{source}");
-        assert!(!structured(&source).is_empty(), "{source}");
-    }
-    for (used, code) in [
-        ("const v: number = g(); return v;", "TS2322"),
-        ("const v = g(); return v;", "TS2322"),
-        ("return g() + 1;", "TS2532"),
-        ("return Math.max(g(), 1);", "TS2345"),
-        ("return g().toFixed(1).length;", "TS2532"),
-    ] {
-        let source = source.replace("return g();", used);
-        assert_eq!(row_notes(&source, code, row), [note("g()")], "{source}");
-    }
-    // An error of another cause, a use that takes the `undefined`, a value
-    // that the function tested or does not return, and one it types itself.
-    for (function, used, code) in [
-        (
-            "const g = () => p;",
-            "const s: string = g() ?? 1; return s.length;",
-            "TS2322",
-        ),
-        (
-            "const g = () => p;",
-            "g(); const s: string = 1; return s.length;",
-            "TS2322",
-        ),
-        (
-            "const g = () => p;",
-            "const v = { a: g(), b: q }; const w: number = v.b; return w;",
-            "TS2322",
-        ),
-        (
-            "const g = () => { console.log(p); return q; };",
-            "return g();",
-            "TS2322",
-        ),
-        (
-            "const g = () => p === undefined ? q : p;",
-            "return g();",
-            "TS2322",
-        ),
-        ("const g = () => (p, q);", "return g();", "TS2322"),
-        (
-            "const g = () => p! + (q as number);",
-            "const s: string = g(); return s.length;",
-            "TS2322",
-        ),
-    ] {
-        let source = source
-            .replace("(p:", "(q: number | undefined, p:")
-            .replace("const g = () => p;", function)
-            .replace("return g();", used);
-        assert!(
-            structured(&source)
-                .iter()
-                .any(|diagnostic| diagnostic.code.to_string() == code),
-            "{source}"
-        );
-        assert_eq!(row_notes(&source, code, row), [], "{source}");
-    }
-}
-
-#[test]
-fn a_closures_read_of_a_defaulted_parameter_names_the_assignment() {
-    // Row `closure-parameter-default`.
-    let source = "export function f(p: number | undefined = 0): number {\n  const g = (): number => p + 1;\n  p = 2;\n  p = undefined;\n  return g();\n}\n";
-    assert_eq!(
-        row_notes(source, "TS18048", "closure-parameter-default"),
-        [(
-            "`p` may be `undefined` when this function runs, though it has a default: an assignment may store `undefined` in it first (row `closure-parameter-default`); test `p` or give a fallback here (`p ?? …`), or assign it a value whose stated type has no `undefined` (a variable's annotation, a function's return type)".to_string(),
-            "p".to_string(),
-            "this may store `undefined` in `p`".to_string()
-        )]
-    );
-    // The location is the assignment that may, not the first one.
-    let [diagnostic] = structured(source).try_into().unwrap();
-    let start = diagnostic.related[0].span.start as usize;
-    assert!(source[start..].starts_with("p = undefined;"));
-    // Each repair checks.
-    for repaired in [
-        source.replace("=> p + 1", "=> (p ?? 0) + 1"),
-        source.replace("=> p + 1", "=> p === undefined ? 0 : p + 1"),
-        source.replace("p = undefined;", "p = 3;"),
-    ] {
-        assert_eq!(structured(&repaired), [], "{repaired}");
-    }
-    // A value whose type nothing written tells, and the type stated.
-    let untold = format!(
-        "export class A {{ v = Math.max(1, 2); }}\nexport class B extends A {{}}\n{}",
-        source
-            .replace("p = undefined;", "p = b.v;")
-            .replace("f(p", "f(b: B, p")
-    );
-    assert_eq!(
-        row_notes(&untold, "TS18048", "closure-parameter-default").len(),
-        1
-    );
-    let stated = untold.replace("p = b.v;", "const v: number = b.v; p = v;");
-    assert_eq!(structured(&stated), [], "{stated}");
-    // A read whose own test gave it a value has another error's helps only.
-    let tested = source.replace(
-        "=> p + 1",
-        "=> { if (p === undefined) { return 0; } const s: string = p; return s.length; }",
-    );
-    assert_eq!(structured(&tested).len(), 1);
-    assert_eq!(
-        row_notes(&tested, "TS2322", "closure-parameter-default"),
-        []
-    );
-    // So has a read that its own function set or tested to `undefined`, one
-    // whose `undefined` its use takes, and one of an error of another cause.
-    let of = |ty: &str, first: &str, read: &str| {
-        format!(
-            "export function f(q: string | undefined, p: {ty} | undefined = {first}): void {{\n  const g = (): number => {{ {read} }};\n  p = undefined;\n  g();\n}}\n"
-        )
-    };
-    for (source, code) in [
-        (of("number", "0", "p = undefined; return p;"), "TS2322"),
-        (
-            of(
-                "string",
-                "\"\"",
-                "if (p === undefined) { return p; } return 0;",
-            ),
-            "TS2322",
-        ),
-        (
-            of("string", "\"\"", "return p!.length + q.length;"),
-            "TS18048",
-        ),
-        (
-            of("string", "\"\"", "return ((p) ?? \"\").length + q.length;"),
-            "TS18048",
-        ),
-        (
-            of("string", "\"\"", "return (p || \"\").length + q.length;"),
-            "TS18048",
-        ),
-        (
-            of("string", "\"\"", "return (typeof p).length + q.length;"),
-            "TS18048",
-        ),
-        (
-            of("\"a\" | \"b\"", "\"a\"", "return p === \"c\" ? 1 : 2;"),
-            "TS2367",
-        ),
-        (of("{ a: number }", "{ a: 1 }", "return p?.b;"), "TS2339"),
-    ] {
-        assert!(
-            structured(&source)
-                .iter()
-                .any(|diagnostic| diagnostic.code.to_string() == code),
-            "{source}"
-        );
-        assert_eq!(
-            row_notes(&source, code, "closure-parameter-default"),
-            [],
-            "{source}"
-        );
-    }
-    for source in [
-        of("string", "\"\"", "return (q ?? p).length;"),
-        of("number", "0", "return p;"),
-    ] {
-        let code = if source.contains("??") {
-            "TS2532"
-        } else {
-            "TS2322"
-        };
-        assert_eq!(
-            row_notes(&source, code, "closure-parameter-default").len(),
-            1,
-            "{source}"
-        );
-    }
 }
 
 /// Every help of the one diagnostic of `source`, whose code is `code`, in

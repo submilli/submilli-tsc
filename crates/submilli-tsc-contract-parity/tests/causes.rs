@@ -42,12 +42,6 @@ const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lowering");
 /// run as JavaScript (or, listed in the ledger, run otherwise for an
 /// upstream defect), by row.
 const NAMED: &[(&str, &[&str])] = &[
-    // (Its read after `delete o["a"]` is converted by `String(…)`, which
-    // reads the value: it runs as JavaScript.)
-    (
-        "delete-element-narrowing",
-        &["391_delete_by_a_key_keeps_a_narrowing.ts"],
-    ),
     // (Its `bounded<A extends unknown[]>(a: A)` flattens a receiver of a
     // type parameter's type, which a caller may give elements that hold
     // arrays at no array type; the script gives it `number[][]`: it runs

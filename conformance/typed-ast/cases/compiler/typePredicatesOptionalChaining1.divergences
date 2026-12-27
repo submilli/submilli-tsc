@@ -5,4 +5,4 @@ line 11: x
   ours: (A & {}) | A & undefined
 
 errors:
-line 18: ours: 'x.y.z' reads a property that the call which tested it, or code after the test, may have changed, so the test does not narrow it: TypeScript types it 'string' here, this language profile 'string | undefined'. (tsc accepts)
+line 18: ours: 'x.y.z' reads a property that the call which tested it may have changed, so the test does not narrow it: TypeScript types it 'string' here, this language profile 'string | undefined'. (tsc accepts)

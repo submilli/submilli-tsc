@@ -1,6 +1,6 @@
 //! What the types that a type node names, or that a type is made of, would
 //! ask the checker for: which of the program's members and expressions
-//! (`stated_types`, D-1009).
+//! (D-1009).
 //!
 //! TypeScript types a member of no annotation by its initializer or its
 //! body, once it is asked for. A question asked while a read is typed must
@@ -64,8 +64,6 @@ enum Refused {
     /// That, down the members of each type, or a member with no written
     /// type.
     Unwritten,
-    /// A type that asks for an expression's, or a conditional type.
-    Conditions,
 }
 
 /// What the walks of a program found, by type node, class or function.
@@ -73,7 +71,6 @@ enum Refused {
 pub(super) struct NamedTypes {
     asks: FxHashMap<Node, Asks>,
     writes_members: FxHashMap<Node, bool>,
-    decides_none: FxHashMap<Node, bool>,
     /// By declaration of a class or an interface: what resolving its
     /// members reads ([`Checker::shape_of`]).
     shapes: FxHashMap<Node, Option<Rc<Vec<Node>>>>,
@@ -232,16 +229,15 @@ impl Checker<'_> {
     /// Whether every member of each type that `node`, a type node, a class
     /// or a function, names, down the members' own, has its type written.
     pub(super) fn writes_members(&mut self, node: Node, names: &mut WrittenNames<'_>) -> bool {
-        self.walks(node, Refused::Unwritten, names)
-    }
-
-    /// Whether no type that `node`, a type node or a class, names or holds
-    /// at a member is a conditional one, but within an interface of the
-    /// library's: the types stated of a call's arguments are those of their
-    /// declarations, and a conditional type may be another type of a value
-    /// that a test narrowed (`[T] extends [number] ? undefined : number`).
-    pub(super) fn decides_nothing(&mut self, node: Node, names: &mut WrittenNames<'_>) -> bool {
-        self.walks(node, Refused::Conditions, names)
+        if node.is_nil() {
+            return false;
+        }
+        if let Some(&known) = self.strict_check.named.writes_members.get(&node) {
+            return known;
+        }
+        let found = self.walk_named(node, Refused::Unwritten, names).is_some();
+        self.strict_check.named.writes_members.insert(node, found);
+        found
     }
 
     /// The index signatures of the class or the interface `declaration`,
@@ -276,31 +272,6 @@ impl Checker<'_> {
         shape
     }
 
-    /// Whether a walk of what `node` names meets nothing `refused`: found
-    /// once.
-    fn walks(&mut self, node: Node, refused: Refused, names: &mut WrittenNames<'_>) -> bool {
-        if node.is_nil() {
-            return false;
-        }
-        let known = &self.strict_check.named;
-        let known = if refused == Refused::Conditions {
-            &known.decides_none
-        } else {
-            &known.writes_members
-        };
-        if let Some(&known) = known.get(&node) {
-            return known;
-        }
-        let found = self.walk_named(node, refused, names).is_some();
-        let known = &mut self.strict_check.named;
-        if refused == Refused::Conditions {
-            known.decides_none.insert(node, found);
-        } else {
-            known.writes_members.insert(node, found);
-        }
-        found
-    }
-
     /// Walks the types that `node` names, down to one that `refused` says,
     /// which gives none, as more than [`NAMED`] nodes do; and whether one is
     /// computed from others' members.
@@ -333,7 +304,6 @@ impl Checker<'_> {
             }
             match node.kind(ast) {
                 SyntaxKind::TypeQuery | SyntaxKind::ImportType => return None,
-                SyntaxKind::ConditionalType if refused == Refused::Conditions => return None,
                 SyntaxKind::ConditionalType
                 | SyntaxKind::MappedType
                 | SyntaxKind::IndexedAccessType
@@ -346,23 +316,8 @@ impl Checker<'_> {
                             break;
                         }
                         charge(&mut left)?;
-                        match refused {
-                            Refused::Expressions => {}
-                            Refused::Unwritten => pending.extend(written_parts(ast, member)?),
-                            Refused::Conditions => {
-                                pending.push(member.type_(ast));
-                                if is_function_like(ast, member) {
-                                    pending.extend(
-                                        member
-                                            .parameters(ast)
-                                            .iter()
-                                            .map(|parameter| parameter.type_(ast)),
-                                    );
-                                }
-                            }
-                        }
+                        pending.extend(written_parts(ast, member)?);
                     }
-                    pending.retain(|part| part.is_some());
                     let base = get_class_extends_heritage_element(ast, node);
                     if base.is_some() {
                         pending.extend(base.type_arguments(ast));
@@ -410,18 +365,12 @@ impl Checker<'_> {
                         continue;
                     }
                     let symbol = self.sure_type(name, names)?;
-                    let librarys = self.is_librarys(symbol, names);
-                    if librarys {
+                    if self.is_librarys(symbol, names) {
                         // (Most of the library's aliases are computed.)
                         computed |= self.sym(symbol).flags.intersects(SymbolFlags::TYPE_ALIAS);
-                        if refused != Refused::Conditions {
-                            continue;
-                        }
+                        continue;
                     }
                     for declaration in self.sym(symbol).declarations.clone() {
-                        if librarys && declaration.kind(ast) != SyntaxKind::TypeAliasDeclaration {
-                            continue;
-                        }
                         if !seen.insert(declaration) {
                             continue;
                         }
@@ -456,155 +405,5 @@ impl Checker<'_> {
             });
         }
         Some(computed)
-    }
-
-    /// Whether the checker may ask for each member of the type `ty`, down
-    /// their types, and ask for no expression's: each is written. As far as
-    /// the types' own declarations tell: an anonymous type that an
-    /// instantiation made hides its type arguments.
-    pub(super) fn is_written_out(
-        &mut self,
-        ty: TypeId,
-        budget: &mut usize,
-        names: &mut WrittenNames<'_>,
-    ) -> bool {
-        self.each_written_out(vec![ty], budget, names).is_some()
-    }
-
-    fn each_written_out(
-        &mut self,
-        mut pending: Vec<TypeId>,
-        budget: &mut usize,
-        names: &mut WrittenNames<'_>,
-    ) -> Option<()> {
-        let mut seen = FxHashSet::default();
-        while let Some(ty) = pending.pop() {
-            if !seen.insert(ty) {
-                continue;
-            }
-            charge(budget)?;
-            let data = self.ty(ty);
-            if data
-                .flags
-                .intersects(TypeFlags::PRIMITIVE | TypeFlags::ANY_OR_UNKNOWN | TypeFlags::NEVER)
-            {
-                continue;
-            }
-            let object = data.object_flags;
-            let symbol = data.symbol;
-            if let Some(alias) = data.alias.clone() {
-                pending.extend(alias.type_arguments());
-                self.each_declaration_written_out(alias.symbol(), names)?;
-                continue;
-            }
-            if data
-                .flags
-                .intersects(TypeFlags::UNION | TypeFlags::INTERSECTION)
-            {
-                pending.extend(data.types());
-                continue;
-            }
-            if data.flags.intersects(TypeFlags::OBJECT) && object.intersects(ObjectFlags::REFERENCE)
-            {
-                pending.extend(self.get_type_arguments(ty).iter().copied());
-                // (A tuple is of no declaration.)
-                if self.is_tuple_type(ty) {
-                    continue;
-                }
-            } else if !data
-                .flags
-                .intersects(TypeFlags::OBJECT | TypeFlags::TYPE_PARAMETER)
-                || object.intersects(ObjectFlags::INSTANTIATED)
-            {
-                return None;
-            }
-            self.each_declaration_written_out(symbol, names)?;
-        }
-        Some(())
-    }
-
-    /// Goes on where each declaration of a type `symbol` is the library's,
-    /// or has every member's type written.
-    fn each_declaration_written_out(
-        &mut self,
-        symbol: SymbolId,
-        names: &mut WrittenNames<'_>,
-    ) -> Option<()> {
-        let ast = self.ast;
-        if symbol.is_nil() {
-            return None;
-        }
-        if self.is_librarys(symbol, names) {
-            return Some(());
-        }
-        let declarations = self.sym(symbol).declarations.clone();
-        for &declaration in &declarations {
-            let written = match declaration.kind(ast) {
-                SyntaxKind::TypeAliasDeclaration => declaration.type_(ast),
-                SyntaxKind::TypeParameter
-                | SyntaxKind::InterfaceDeclaration
-                | SyntaxKind::TypeLiteral
-                | SyntaxKind::MappedType
-                | SyntaxKind::FunctionType
-                | SyntaxKind::ConstructorType => declaration,
-                _ if is_class_like(ast, declaration)
-                    || is_function_like_declaration(ast, declaration) =>
-                {
-                    declaration
-                }
-                _ => return None,
-            };
-            if !self.writes_members(written, names) {
-                return None;
-            }
-        }
-        (!declarations.is_empty()).then_some(())
-    }
-
-    /// Whether each declaration of the member `member` of a value of the
-    /// type `object` states its type.
-    pub(super) fn is_stated(
-        &mut self,
-        member: SymbolId,
-        object: TypeId,
-        budget: &mut usize,
-        names: &mut WrittenNames<'_>,
-    ) -> bool {
-        let ast = self.ast;
-        let declarations = self.sym(member).declarations.clone();
-        let read = declarations
-            .iter()
-            .any(|declaration| declaration.kind(ast) == SyntaxKind::GetAccessor);
-        declarations
-            .iter()
-            .all(|&declaration| match declaration.kind(ast) {
-                SyntaxKind::MethodDeclaration
-                | SyntaxKind::MethodSignature
-                | SyntaxKind::FunctionDeclaration => true,
-                SyntaxKind::ClassDeclaration => self.asks_no_expression(declaration, names),
-                SyntaxKind::EnumMember => self.is_constant_enum(declaration.parent(ast)),
-                // (A setter's is no type of a read.)
-                SyntaxKind::SetAccessor => read,
-                SyntaxKind::PropertyDeclaration
-                | SyntaxKind::PropertySignature
-                | SyntaxKind::Parameter
-                | SyntaxKind::GetAccessor
-                | SyntaxKind::VariableDeclaration => {
-                    let stated = declaration.type_(ast);
-                    if stated.is_some() {
-                        // (It may be computed from the object's own type
-                        // arguments.)
-                        match self.asks(stated, names) {
-                            Asks::Expressions => false,
-                            Asks::Members => self.is_written_out(object, budget, names),
-                            Asks::Nothing => true,
-                        }
-                    } else {
-                        declaration.kind(ast) == SyntaxKind::PropertyDeclaration
-                            && is_primitive_literal(ast, declaration.initializer(ast))
-                    }
-                }
-                _ => false,
-            })
     }
 }

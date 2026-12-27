@@ -6,4 +6,4 @@ line 4: cancel
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
-line 8: ours: This expression is not callable. (tsc accepts)
+line 8: ours: TypeScript types this expression 'any', whose 'any' is excluded from this language profile. (tsc accepts)

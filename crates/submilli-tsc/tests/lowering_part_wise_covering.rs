@@ -958,12 +958,13 @@ fn a_written_any_of_a_part_of_no_question_is_its_own() {
 #[test]
 fn a_left_operand_nullish_of_its_own_type_makes_the_right_one_a_part() {
     // `undefined`, `null`, `unknown` alone (no union): the right operand is
-    // a part; a left one never nullish leaves it none.
+    // a part; so for a left one never nullish by its type, whose value may
+    // be stale (D-1021), and not for one that makes its value.
     for (left, refused) in [
         ("undefined", true),
         ("null", true),
         ("1 as unknown", true),
-        ("1 as number", false),
+        ("1 as number", true),
     ] {
         let source = format!(
             "const f = (x) => x;\nconst n = {left};\nconst v = n ?? [f(1), 1 as unknown as symbol];\nconst o = {{ v }};\nfunction main(): void {{}}\n"
@@ -1035,11 +1036,6 @@ fn the_remaining_arms_of_parts_and_aliases_by_their_programs() {
     );
     through_implicit_any(
         "type S = symbol;\nconst v = f(1);\ntype A = { a: typeof v; s: (S) };\nfunction h(x: A) {}",
-    );
-    // A left operand of a union of no nullish member: the right one is no
-    // part.
-    refuses_nothing(
-        "const f = (x) => x;\nconst n = 1 as number | string;\nconst v = n ?? [f(1), 1 as unknown as symbol];\nconst o = { v };\nfunction main(): void {}\n",
     );
 }
 

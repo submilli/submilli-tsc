@@ -33,9 +33,7 @@
 //!   { const #assigned_n = v; <write> } #assigned_n` (`||`, `??`), which
 //!   writes only where the operator evaluates its right operand, as
 //!   JavaScript's does (a name's writes its value back, which no program
-//!   tells apart; a property's write may run a setter or throw). One whose
-//!   right operand TypeScript leaves out of its type is the read alone
-//!   (`conditions`' `sole_left_operand`).
+//!   tells apart; a property's write may run a setter or throw).
 //!
 //! An update of a value that may be a number or a bigint adds the one of
 //! the value's kind (`assignments`' `mixed_step`, I-189). The read of a
@@ -136,14 +134,14 @@ impl<'l> Lowerer<'l, '_> {
             }
             WriteKind::Step { op, postfix: true } => {
                 let ty = self.recorded_type(node)?;
-                let (read, read_ty) = self.lower_expression(write.read)?;
+                let (read, read_ty) = self.lower_updated(node, write.read, &ty)?;
                 let updated =
                     self.declare_temporary(UPDATED_TEMPORARY, read, read_ty, span, &mut stmts)?;
                 self.enter(node)?;
                 let step = if is_mixed_update(&ty) {
                     self.mixed_step(node, write.read, &updated, op, &ty)
                 } else {
-                    self.held_step(node, write.read, &updated, op, &ty)
+                    self.held_step(node, &updated, op, &ty)
                 };
                 self.leave();
                 let assigned = self.declare_assigned(step?, ty.clone(), span, &mut stmts)?;
@@ -258,22 +256,13 @@ impl<'l> Lowerer<'l, '_> {
 
     /// `#updated_n op 1` of the kind of `ty` (TypeScript's type of the
     /// update), at the current level, its operands a level below it: the
-    /// held read of `target`, viewed through its bound where it is a type
-    /// parameter's value, as the operator reads it (I-193, INT-042).
-    fn held_step(
-        &mut self,
-        node: Node,
-        target: Node,
-        updated: &Temporary,
-        op: BinOp,
-        ty: &Type,
-    ) -> Step<ExprId> {
+    /// held read, converted (`stale_reads`' `lower_updated`).
+    fn held_step(&mut self, node: Node, updated: &Temporary, op: BinOp, ty: &Type) -> Step<ExprId> {
         let span = self.span(node)?;
         self.enter(node)?;
-        let lhs = self.read_viewed_temporary(target, updated, span);
+        let lhs = self.read_temporary(span, updated);
         self.leave();
-        let (lhs, lhs_ty) = lhs?;
-        self.refuse_step_of(node, target, lhs_ty, ty)?;
+        let lhs = lhs?;
         let rhs = self.step_one(node, ty)?;
         self.push_expr(TypedExprKind::Binary { op, lhs, rhs }, span, ty.clone())
     }

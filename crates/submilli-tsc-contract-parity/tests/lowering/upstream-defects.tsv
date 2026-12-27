@@ -82,4 +82,12 @@ packages/modules/synthesized_alias_export	SUB-2640	codegen	uses private type `Pa
 985_literal_field_test_of_a_host_value.ts	SUB-2689	result	1	1\n
 986_required_object_member_of_a_structural_value.ts	SUB-2526	result	1	1\n
 1015_falsy_primitive_at_a_structural_object_type.ts	SUB-2762	result	1	1\n2\n3\n4\n5\n6\n7\n8\n9\n
+1091_stale_read_of_a_class_reads_another_classs_field.ts	SUB-2824	result	d	(nothing)
+1092_stale_read_of_an_error_reads_another_classs_field.ts	SUB-2824	throws	out of bounds array access	(nothing)
+1102_a_local_assigned_by_a_switch_over_a_stale_value.ts	SUB-2829	throws	cast failure	(nothing)
+1103_a_stale_argument_of_a_library_call.ts	SUB-2828	throws	cast failure	(nothing)
+1104_a_library_method_of_a_stale_string.ts	SUB-2828	result	[OBJECT FUNCTION]	(nothing)
+1105_a_stale_message_of_an_error.ts	SUB-2828	throws	cast failure	(nothing)
+1109_a_stored_not_of_a_stale_read_narrowed_again.ts	SUB-2825	throws	cast failure	(nothing)
+1116_a_dictionary_of_undefined.ts	SUB-2830	codegen	error cannot occupy a value slot
 packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/fin#finalizer:argument` already defined

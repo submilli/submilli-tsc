@@ -19,7 +19,9 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::narrowing::{
     BindingId, CastInfo, CastKind, ReferencePath, ScopeId, cast_info_for,
 };
-use submilli_front_end::typed_ast::{TypedExpr, TypedExprKind, TypedStmtKind, TypeofTagKind};
+use submilli_front_end::typed_ast::{
+    Intrinsic, TypedExpr, TypedExprKind, TypedStmtKind, TypeofTagKind,
+};
 use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{
     BinOp, Diagnostic, ExprId, FileId, MangledName, PackageDeclaration, Span, Type, TypedAst, UnOp,
@@ -377,20 +379,27 @@ fn narrowed_types(typed_ast: &TypedAst, name: &str) -> Vec<Type> {
 }
 
 #[test]
-fn a_read_of_a_variable_another_function_assigns_has_the_declared_type() {
-    // Row `narrowing-across-calls` (O-127, D-954): a variable that
-    // another function assigns holds no narrowing, so the read after the
-    // check has the declared type, and a use that needs the narrowing is
-    // an error; the row's repair, the value read into a `const`, narrows
-    // that `const`.
+fn a_read_of_a_variable_another_function_assigns_is_narrowed_as_typescript_narrows_it() {
+    // Row `narrowing-across-calls` (O-127, D-1021): a variable that another
+    // function assigns keeps the narrowing past the call, and the read is a
+    // `Narrowed` of the place, which the runtime reads and checks where a
+    // use needs the type; so does the value read into a `const`.
     let source = "let found: string | null = null;\nfunction find(): void {\n  found = \"x\";\n}\nfunction main(): number {\n  if (found !== null) {\n    find();\n    return found.length;\n  }\n  return 0;\n}\n";
-    assert_eq!(messages(source), ["'found' is possibly 'null'."]);
+    let typed_ast = lowered(source);
+    assert_eq!(narrowed_types(&typed_ast, "found"), [Type::String]);
+    assert!(matches!(
+        narrowed_reads(&typed_ast)[0].path.root,
+        BindingId::Global(_)
+    ));
     let source = "let found: string | null = null;\nfunction find(): void {\n  found = \"x\";\n}\nfunction main(): number {\n  const value = found;\n  if (value !== null) {\n    find();\n    return value.length;\n  }\n  return 0;\n}\n";
     assert_eq!(narrowed_types(&lowered(source), "value"), [Type::String]);
     assert_eq!(narrowed_types(&lowered(source), "found"), []);
-    // The flag a function sets, read at the top level: its declared type.
+    // The flag a function sets, read at the top level.
     let source = "let done = false;\nfunction finish(): void {\n  done = true;\n}\nfinish();\nconst seen = done;\n";
-    assert_eq!(narrowed_types(&lowered(source), "done"), []);
+    assert_eq!(
+        narrowed_types(&lowered(source), "done"),
+        [Type::BooleanLiteral(false)]
+    );
     // The lazily filled global its one writer reads, with no call between
     // that may run it again (O-132): narrowed as TypeScript narrows it.
     let source = "let cache: string | null = null;\nfunction get(): string {\n  if (cache === null) {\n    cache = \"v\";\n  }\n  return cache;\n}\n";
@@ -1345,29 +1354,20 @@ fn a_value_of_a_package_is_narrowed_by_its_mangled_name() {
         assert_eq!(narrowed.node.ty, Type::Number);
         assert_eq!(narrowed.node.span, last_span(&source, read));
     }
-    // A package's `let` by a named import is a mutable variable of a
-    // declaration, which holds no narrowing (row `narrowing-across-calls`,
-    // D-954): the read has its declared type.
+    // A package's `let` by a named import, too (row
+    // `narrowing-across-calls`, D-1021).
     let source = "import { level } from \"@acme/state\";\nfunction f(): number {\n  if (level !== null) {\n    return level;\n  }\n  return 0;\n}\n";
-    let (_, diagnostics) = with_state(source);
-    let messages: Vec<&str> = diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic.message.as_str())
-        .collect();
+    let (typed_ast, diagnostics) = with_state(source);
+    assert_eq!(diagnostics, []);
+    let reads = narrowed_reads(&typed_ast);
+    let [narrowed] = reads.as_slice() else {
+        panic!("{reads:#?}");
+    };
     assert_eq!(
-        messages,
-        ["Type 'number | null' is not assignable to type 'number'."]
+        *narrowed.path,
+        ReferencePath::root(BindingId::Global(kit_name("level")))
     );
-    // (At the `return`, as the pin reports TS2322 of a returned value.)
-    let at = u32::try_from(source.rfind("return level").unwrap()).unwrap();
-    assert_eq!(diagnostics[0].span, Span::new(FILE, at, at + 6).unwrap());
-    assert!(
-        diagnostics[0]
-            .help
-            .iter()
-            .any(|help| help.contains("`level` holds no narrowing")),
-        "{diagnostics:?}"
-    );
+    assert_eq!(narrowed.node.ty, Type::Number);
 }
 
 #[test]
@@ -1573,81 +1573,520 @@ fn the_operators_of_truth_and_equality_take_values_of_any_type() {
 }
 
 #[test]
-fn an_operator_whose_right_operand_typescript_leaves_out_is_its_left_operand() {
+fn an_operator_whose_right_operand_typescript_leaves_out_keeps_it() {
     // TypeScript gives `a ?? b` its left operand's type where the left is
     // never nullish, `a || b` where it is never falsy and `a && b` where
-    // it is never truthy: the right operand is no part of the type, and
-    // the expression is its left operand, the node there is with its own
-    // span (at `at` in the expression).
-    for (params, check, expression, at, ty) in [
-        ("s: string | null", "s === null", "s ?? 5", 0, Type::String),
-        ("b: boolean", "!b", "b || 5", 0, Type::BooleanLiteral(true)),
+    // it is never truthy. The left operand may be a read narrowed to a type
+    // it no longer has (rows `narrowing-across-calls` and
+    // `path-narrowing-across-calls`, D-1021), so the node holds both; a
+    // right operand of no type of the operator's, beside a value that had
+    // its type when it was held, is checked at the operator's type.
+    for (params, check, expression, ty) in [
+        ("s: string | null", "s === null", "s ?? 5", Type::String),
         (
             "s: string",
             "s !== \"t\"",
-            "s || 7",
-            0,
+            "s || 5",
             Type::StringLiteral("t".to_string()),
         ),
-        (
-            "n: number | null",
-            "n !== null",
-            "n && \"x\"",
-            0,
-            Type::Null,
-        ),
+        ("n: number | null", "n !== null", "n && 5", Type::Null),
         // A left operand in parentheses.
-        (
-            "s: string | null",
-            "s === null",
-            "(s) ?? 5",
-            1,
-            Type::String,
-        ),
+        ("s: string | null", "s === null", "(s) ?? 5", Type::String),
     ] {
         let source = format!(
             "function f({params}): number {{\n  if ({check}) {{\n    return 0;\n  }}\n  const t = {expression};\n  return 1;\n}}\n"
         );
         let typed_ast = lowered(&source);
         let whole = last_span(&source, expression);
-        let left = Span::new(FILE, whole.start + at, whole.start + at + 1).unwrap();
-        let value = only(&typed_ast, |expr| {
-            (expr.span == left && matches!(expr.kind, TypedExprKind::Narrowed { .. }))
-                .then_some(expr)
+        // (The cast of the right operand is the operator's too.)
+        let node = only(&typed_ast, |expr| {
+            let cast = matches!(expr.kind, TypedExprKind::Cast { .. });
+            (expr.span == whole && !cast).then_some(expr)
         });
-        assert_eq!(value.ty, ty, "{expression}");
-        // No node has the whole expression's span.
+        assert_eq!(node.ty, ty, "{expression}");
+        let (TypedExprKind::NullishCoalesce { lhs, rhs }
+        | TypedExprKind::Binary {
+            op: BinOp::And | BinOp::Or,
+            lhs,
+            rhs,
+        }) = &node.kind
+        else {
+            panic!("{node:?}");
+        };
+        let expr = |id: &ExprId| typed_ast.try_expr(*id).unwrap();
         assert!(
-            expressions(&typed_ast)
-                .iter()
-                .all(|expr| expr.span != whole),
+            matches!(expr(lhs).kind, TypedExprKind::Narrowed { .. }),
             "{expression}"
         );
-        // Neither the operator nor its right operand is in the tree.
-        assert!(
-            !expressions(&typed_ast).iter().any(|expr| match &expr.kind {
-                TypedExprKind::Binary {
-                    op: BinOp::And | BinOp::Or,
-                    ..
-                }
-                | TypedExprKind::NullishCoalesce { .. }
-                | TypedExprKind::Number(5.0 | 7.0) => true,
-                TypedExprKind::String(text) => text == "x",
-                _ => false,
-            }),
-            "{expression}"
+        let TypedExprKind::Cast {
+            value,
+            check: Some(check),
+            ..
+        } = &expr(rhs).kind
+        else {
+            panic!("{:?}", expr(rhs));
+        };
+        assert_eq!((&expr(rhs).ty, &**check), (&ty, &ty), "{expression}");
+        assert_eq!(expr(value).kind, TypedExprKind::Number(5.0));
+    }
+}
+
+#[test]
+fn a_template_typescript_types_never_is_a_string() {
+    // One whose substitution the left operand's test rules out takes the
+    // substitution's `never`; it is a string where it is reached.
+    for (params, expression) in [
+        ("s: \"a\" | \"b\"", "s ?? `no ${s}`"),
+        ("s: \"a\" | \"b\"", "s || `no ${s}`"),
+        ("s: `p${string}`", "s ?? `no ${s}`"),
+        (
+            "s: \"a\" | \"b\", c: boolean",
+            "s ?? (c ? `no ${s}` : \"\")",
+        ),
+    ] {
+        let source = format!(
+            "function f({params}): string {{\n  const t = {expression};\n  return t;\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let whole = last_span(&source, "`no ${s}`");
+        let template = only(&typed_ast, |expr| {
+            let concatenation = matches!(expr.kind, TypedExprKind::Binary { op: BinOp::Add, .. });
+            (expr.span == whole && concatenation).then_some(expr)
+        });
+        assert_eq!(template.ty, Type::String, "{expression}");
+    }
+}
+
+#[test]
+fn a_generic_value_an_array_spreads_in_a_left_out_operand_is_no_conversion() {
+    // (An assertion's type is a slot of its own: the conversion is refused.)
+    for (statement, lowers) in [
+        ("const v = ok ?? [...t];", true),
+        ("const v = ok ?? [...[...t]];", true),
+        ("const v = ok ?? [t];", true),
+        ("const v = h ?? [...[id]];", true),
+        ("const v = h ?? (id as unknown);", false),
+    ] {
+        let source = format!(
+            "function id<T>(x: T): T {{\n  return x;\n}}\nfunction f<T>(t: T[], ok: string[], h: (n: number) => number): void {{\n  {statement}\n}}\n"
+        );
+        let refused = messages(&source);
+        assert_eq!(refused.is_empty(), lowers, "{statement}: {refused:?}");
+    }
+}
+
+/// The operands the tree holds to an operator's type (`stale_reads`): the
+/// types of the casts with no check to a string or a bigint.
+fn held_operands(typed_ast: &TypedAst) -> Vec<Type> {
+    expressions(typed_ast)
+        .iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::Cast {
+                check: None,
+                target_ty: target_ty @ (Type::String | Type::BigInt),
+                ..
+            } => Some(target_ty.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_string_beside_a_converted_operand_is_held_to_its_type() {
+    // `text + 1` converts the `1` by TypeScript's type of `text`, which is
+    // then held to it, but where it is a string whatever its operands hold.
+    for (statement, held) in [
+        ("return s + n;", 1),
+        ("return n + s;", 1),
+        ("return (s) + n;", 1),
+        ("return s + s;", 0),
+        ("return \"a\" + n;", 0),
+        ("return `a` + n;", 0),
+        // (A template holds its own substitution.)
+        ("return `${s}` + n;", 1),
+        ("return typeof s + n;", 0),
+        // (A converted operand makes the sum before it a string.)
+        ("return s + n + n;", 1),
+        ("return \"a\" + s + n;", 0),
+        ("return s + s + n;", 1),
+        ("return s + (n + \"a\");", 0),
+        // (An object's ToPrimitive is the addition's: nothing is converted.)
+        ("return s + String(u);", 0),
+        ("return s + `${u}`;", 0),
+        // (A key of a type parameter's object is of no type the back end
+        // tests as a string.)
+        (
+            "let t = \"\"; for (const k in o) { t = k + n; } return t;",
+            0,
+        ),
+        ("return x + n;", 0),
+        ("s += n; return s;", 1),
+        ("s += s; return s;", 0),
+        ("return `${E.a}`;", 0),
+        ("return E.a + n;", 0),
+        ("let t = \"a\"; t += n; return t;", 1),
+        ("let i = 1n; ++i; return `${i}`;", 1),
+        ("let i = 1n; --i; return `${i}`;", 0),
+        ("let i = 1; ++i; return `${i}`;", 0),
+    ] {
+        let source = format!(
+            "enum E {{ a = \"a\" }}\nfunction f<T>(s: string, n: number, u: unknown, o: T, x: Extract<keyof T, string>): string {{ {statement} }}\n"
+        );
+        assert_eq!(held_operands(&lowered(&source)).len(), held, "{statement}");
+    }
+}
+
+#[test]
+fn an_operand_converted_beside_a_string_is_held_to_the_primitives() {
+    // JavaScript's `+` asks an object for its `valueOf`, ToString for its
+    // `toString`: a value TypeScript has as a primitive is held to them
+    // before it is converted, but where it is one whatever it reads.
+    let is_primitives = |ty: &Type| matches!(ty, Type::Union(members) if members.len() == 6);
+    for (operand, held) in [
+        ("n", 1),
+        ("(n)", 1),
+        ("b.n", 1),
+        ("c", 1),
+        ("(c ? n : 1)", 1),
+        ("n!", 1),
+        // A literal, an operator that makes a primitive, a constant.
+        ("1", 0),
+        ("null", 0),
+        ("-n", 0),
+        ("(n * 2)", 0),
+        ("(n > 1)", 0),
+        ("!c", 0),
+        ("E.a", 0),
+        ("(E.a)", 0),
+        ("undefined", 0),
+        // A string, and a value that may be an object: neither is converted.
+        ("s", 0),
+        ("u", 0),
+        // A template converts any value by ToString, as JavaScript does.
+        ("`${n}`", 0),
+    ] {
+        let source = format!(
+            "enum E {{ a }}\nfunction f(s: string, n: number, c: boolean, u: unknown, b: {{ n: number }}): string {{ return \"a\" + {operand}; }}\n"
+        );
+        let found = expressions(&lowered(&source))
+            .iter()
+            .filter(|expr| {
+                matches!(&expr.kind, TypedExprKind::Cast { check: None, target_ty, .. } if is_primitives(target_ty))
+            })
+            .count();
+        assert_eq!(found, held, "{operand}");
+    }
+}
+
+#[test]
+fn a_string_of_a_deferred_type_is_converted_to_the_operators() {
+    // The contract's `+` is of strings: a value TypeScript reads as a string
+    // whose lowered type is none (a deferred `Uppercase<T>`, a key of a type
+    // parameter's object) is converted by ToString, which gives it itself.
+    let converted = |parameter: &str, value: &str| {
+        let source = format!(
+            "function f<T extends string, O>(x: {parameter}, n: number): string {{ return {value}; }}\n"
+        );
+        let typed_ast = lowered(&source);
+        expressions(&typed_ast)
+            .into_iter()
+            .filter(|expr| {
+                matches!(
+                    expr.kind,
+                    TypedExprKind::IntrinsicCall {
+                        kind: Intrinsic::ToString,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    for (parameter, value, count) in [
+        ("Uppercase<T>", "x + \"a\"", 1),
+        ("Uppercase<T>", "`${x}`", 1),
+        ("Uppercase<T>", "`${x}${n}`", 2),
+        ("Uppercase<T>", "x + n", 2),
+        ("Uppercase<T>", "x", 0),
+        ("Extract<keyof O, string>", "\"a\" + x", 1),
+        ("T", "x + \"a\"", 0),
+        ("T", "`${x}`", 0),
+        ("string", "x + n", 1),
+        ("`a${string}`", "x + \"a\"", 0),
+    ] {
+        assert_eq!(converted(parameter, value), count, "{parameter}: {value}");
+    }
+}
+
+#[test]
+fn an_update_that_adds_converts_the_read_it_steps() {
+    // `++` of a number adds one to its ToNumeric, `+x`; `--` converts by its
+    // own operator. A postfix update of a member gives that number too, which
+    // the read may not be: a stale one, itself or stored.
+    let program = |update: &str| {
+        format!(
+            "type Box = {{ n: number | string; k: number; i: bigint | string }};\nfunction f(b: Box, x: number): void {{\n  if (typeof b.n === \"number\" && typeof b.i === \"bigint\") {{\n    {update};\n  }}\n}}\n"
+        )
+    };
+    for (update, converted, held) in [
+        ("++x", 1, 0),
+        ("--x", 0, 0),
+        ("++b.k", 1, 0),
+        ("--b.k", 0, 0),
+        ("++b.n", 1, 0),
+        ("b.k++", 1, 0),
+        ("b.k--", 1, 0),
+        ("b.n++", 1, 0),
+        ("b.n--", 1, 0),
+        ("++b.i", 0, 1),
+        ("b.i++", 0, 1),
+        ("b.i--", 0, 1),
+        ("--b.i", 0, 0),
+    ] {
+        let typed_ast = lowered(&program(update));
+        let found = expressions(&typed_ast)
+            .iter()
+            .filter(|expr| matches!(expr.kind, TypedExprKind::Unary { op: UnOp::Pos, .. }))
+            .count();
+        assert_eq!(found, converted, "{update}");
+        assert_eq!(
+            held_operands(&typed_ast),
+            vec![Type::BigInt; held],
+            "{update}"
         );
     }
-    // A left operand that is no read: a literal's `false`.
-    let source = "function f(): number {\n  const off = false;\n  const t = off && 7;\n  return t ? 1 : 2;\n}\n";
-    let typed_ast = lowered(source);
-    assert!(
-        !expressions(&typed_ast)
+}
+
+#[test]
+fn a_substitution_that_may_be_no_string_is_converted() {
+    // A template joins its parts as strings: a substitution that may be
+    // stale is converted, and any other of a string is held to that, but
+    // where it is one whatever its operands hold.
+    for (template, converted, held) in [
+        ("`${s}`", 0, 1),
+        ("`${s}-${s}`", 0, 2),
+        ("`${s}${s}`", 0, 2),
+        ("`${`a`}${s}`", 0, 1),
+        ("`${typeof s}`", 0, 0),
+        ("`${s}${n}`", 1, 1),
+        ("`${b.v}`", 1, 0),
+        ("`a${b.v}b`", 1, 0),
+        ("`${b.v!}`", 1, 0),
+        ("`${b.v as string}`", 1, 0),
+        ("`${b.v satisfies string}`", 1, 0),
+        ("`${b.w}`", 0, 1),
+        // (A member of an object that may be another.)
+        ("`${b.o.k}`", 1, 0),
+        ("`${n}`", 1, 0),
+    ] {
+        let source = format!(
+            "type Box = {{ v: string | null; w: string; o: {{ k: string }} | null }};\nfunction f(b: Box, s: string, n: number): string {{\n  if (b.v === null || b.o === null) {{\n    return s;\n  }}\n  return {template};\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let found = expressions(&typed_ast)
             .iter()
-            .any(|expr| matches!(expr.kind, TypedExprKind::Binary { .. }))
-    );
-    // Where the left operand may give way to the right one, both are in
-    // the node: a string may be empty, a `number | null` may be `null`.
+            .filter(|expr| {
+                matches!(
+                    expr.kind,
+                    TypedExprKind::IntrinsicCall {
+                        kind: Intrinsic::ToString,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(found, converted, "{template}");
+        assert_eq!(held_operands(&typed_ast).len(), held, "{template}");
+    }
+}
+
+#[test]
+fn an_element_a_fallback_reads_is_read_with_no_narrowing_where_the_operator_takes_it() {
+    // `q[0] ?? "z"` past the test of `q[0]`: the element may be gone since,
+    // and the operator takes its right operand of none. A place that always
+    // holds a value, or whose other members are no value of the operator,
+    // is the narrowed read.
+    for (ty, test, expression, narrowed) in [
+        ("string[]", "q[0] === \"x\"", "q[0] ?? \"z\"", false),
+        ("(string | null)[]", "q[0] !== null", "q[0] ?? \"z\"", false),
+        (
+            "(string | null)[]",
+            "q[0] !== null",
+            "(q[0]) ?? \"z\"",
+            false,
+        ),
+        ("(string | null)[]", "q[0] !== null", "q[0] || \"z\"", false),
+        ("(string | null)[]", "q[0] !== null", "q[0]", true),
+        ("(string | null)[]", "q[0] !== null", "q[0] && \"z\"", true),
+        (
+            "(string | number)[]",
+            "typeof q[0] === \"string\"",
+            "q[0] ?? \"z\"",
+            true,
+        ),
+        ("[string | null]", "q[0] !== null", "q[0] ?? \"z\"", true),
+        ("{ v: string | null }", "q.v !== null", "q.v ?? \"z\"", true),
+    ] {
+        let source = format!(
+            "function f(q: {ty}): unknown {{\n  if ({test}) {{\n    return {expression};\n  }}\n  return 0;\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        assert_eq!(
+            !narrowed_reads(&typed_ast).is_empty(),
+            narrowed,
+            "{ty}: {expression}"
+        );
+    }
+}
+
+/// How the tree holds the right operand of an operator TypeScript leaves
+/// it out of.
+#[derive(Debug, PartialEq)]
+enum RightOperand {
+    /// As it is.
+    Plain,
+    /// Seen as an `unknown`.
+    Unknown,
+    /// Checked at the operator's type.
+    Checked,
+    Never,
+}
+
+#[test]
+fn a_right_operand_left_out_beside_a_stale_read_is_seen_as_it_is() {
+    use RightOperand::{Checked, Never, Plain, Unknown};
+    let program = |test: &str, expression: &str| {
+        format!(
+            "type Box = {{ v: string | null; o: {{ a: number }} | null; n: number; f: (() => string) | null }};\nclass Late {{\n  late!: string;\n  early = \"a\";\n}}\nlet g: string | null = \"a\";\nfunction call(): string {{\n  g = null;\n  return \"a\";\n}}\nfunction f(b: Box, c: boolean, xs: string[], u: unknown, h: () => string, k: Late): number {{\n  let own: string | null = c ? \"a\" : null;\n  let set: string | null = c ? \"a\" : null;\n  let read: string | null = c ? \"a\" : null;\n  const clear = (): string | null => {{\n    set = null;\n    return read;\n  }};\n  if ({test}) {{\n    return 0;\n  }}\n  own;\n  clear();\n  const t = {expression};\n  return 1;\n}}\n"
+        )
+    };
+    for (test, expression, held) in [
+        // A path, a global, and a local a closure reads: read again, but a
+        // local nothing assigns, or no closure reads.
+        ("b.v === null", "b.v ?? 5", Unknown),
+        ("b[\"v\"] === null", "b[\"v\"] ?? 5", Unknown),
+        ("g === null", "g ?? 5", Unknown),
+        ("set === null", "set ?? 5", Unknown),
+        ("read === null", "read ?? 5", Checked),
+        ("own === null", "own ?? 5", Checked),
+        // A path nothing narrowed, and a call's value.
+        ("c", "b.n ?? null", Checked),
+        ("c", "call() ?? null", Checked),
+        ("b.v === null", "b.v.trim() ?? null", Checked),
+        // Beside a boolean TypeScript does not know of, whose operator is
+        // typed with both operands' types.
+        ("b.o === null", "!b.o && 5", Plain),
+        // Through the operators whose value is an operand's, not `!`, whose
+        // value is its own.
+        ("b.v === null", "(b.v) ?? 5", Unknown),
+        ("b.v === null", "(c ? \"x\" : b.v) ?? 5", Unknown),
+        ("b.v === null", "(c ? b.v : \"x\") ?? 5", Unknown),
+        ("own === null", "(c ? own : \"x\") ?? 5", Checked),
+        ("b.v === null", "(call(), b.v) ?? 5", Unknown),
+        ("b.v === null", "(b.v, call()) ?? 5", Checked),
+        ("b.v === null", "(b.v ?? call()) ?? 5", Unknown),
+        ("b.v === null", "(call() || b.v) ?? 5", Unknown),
+        ("b.v === null", "(c && b.v) ?? 5", Unknown),
+        // Of an `unknown`, and of a type of the operator's.
+        ("b.v === null", "b.v ?? u", Plain),
+        ("own === null", "own ?? u", Checked),
+        ("b.v === null", "b.v ?? \"x\"", Plain),
+        // A read that may find no value, by its value (row `missing-value`).
+        ("c", "xs[0] ?? 5", Plain),
+        // A field declared `x!: T`, which may be read before it is assigned
+        // (row `definite-assignment-field`), and one that is not.
+        ("c", "k.late ?? 5", Unknown),
+        ("c", "k[\"late\"] ?? 5", Unknown),
+        ("c", "k.early ?? 5", Checked),
+        // A type whose test the back end cannot make, which nothing it is
+        // left out for is of; beside a stale one, as any.
+        ("c", "h ?? 5", Never),
+        ("c", "b ?? 5", Never),
+        ("b.f === null", "b.f ?? 5", Unknown),
+        // Past a cast of a stale read, which gives a value of its type; an
+        // assertion of the read's own type is the read.
+        ("b.v === null", "(b.v as \"a\") ?? 5", Checked),
+        ("b.v === null", "(c ? (b.v as \"a\") : \"b\") ?? 5", Checked),
+        ("b.v === null", "(c ? (b.v as \"a\") : b.v) ?? 5", Unknown),
+        ("b.v === null", "(b.v as string) ?? 5", Unknown),
+    ] {
+        let source = program(test, expression);
+        let typed_ast = lowered(&source);
+        let whole = last_span(&source, expression);
+        // (The cast of the right operand is the operator's too.)
+        let node = only(&typed_ast, |expr| {
+            let cast = matches!(expr.kind, TypedExprKind::Cast { .. });
+            (expr.span == whole && !cast).then_some(expr)
+        });
+        let (TypedExprKind::NullishCoalesce { rhs, .. }
+        | TypedExprKind::Binary {
+            op: BinOp::And | BinOp::Or,
+            rhs,
+            ..
+        }) = &node.kind
+        else {
+            panic!("{expression}: {node:?}");
+        };
+        let rhs = typed_ast.try_expr(*rhs).unwrap();
+        let found = match &rhs.kind {
+            TypedExprKind::Cast {
+                check: None,
+                target_ty: Type::Unknown,
+                ..
+            } => Unknown,
+            TypedExprKind::Cast {
+                check: Some(check),
+                target_ty,
+                ..
+            } if *target_ty == node.ty && **check == node.ty => Checked,
+            TypedExprKind::Cast {
+                check: Some(check),
+                target_ty: Type::Never,
+                ..
+            } if **check == Type::Never => Never,
+            _ => Plain,
+        };
+        assert_eq!(found, held, "{expression}: {rhs:?}");
+    }
+}
+
+#[test]
+fn an_operator_whose_left_operand_is_surely_its_value_is_that_operand() {
+    // A value the operand makes, a declared function, and, for a
+    // `??`, an `x!`, which is checked: the right operand is never taken.
+    let kept = |expression: &str| {
+        let source = format!(
+            "class C {{ k: number = 1; }}\nfunction g(): number {{\n  return 1;\n}}\nfunction f(s: \"a\" | null): number {{\n  let l: unknown = s;\n  const t = {expression};\n  return 1;\n}}\n"
+        );
+        expressions(&lowered(&source))
+            .iter()
+            .any(|expr| expr.kind == TypedExprKind::Number(5.0))
+    };
+    for expression in [
+        "typeof s || 5",
+        "new C() ?? 5",
+        "new C() || 5",
+        "g || 5",
+        "(g) ?? 5",
+        "s! ?? 5",
+        "(l = \"\") && 5",
+        "(l = (l = typeof s)) || 5",
+    ] {
+        assert!(!kept(expression), "{expression}");
+    }
+    // (`s!` is checked to be no `null`; its value may still be stale.)
+    for expression in [
+        "s! || 5",
+        "g() ?? 5",
+        "(s as string) ?? 5",
+        "(l = g()) ?? 5",
+    ] {
+        assert!(kept(expression), "{expression}");
+    }
+}
+
+#[test]
+fn an_operator_whose_left_operand_may_give_way_holds_both() {
+    // A string may be empty, a `number | null` may be `null`.
     let source = "function f(s: string, n: number | null): number {\n  const a = s || 7;\n  const b = n ?? 7;\n  const c = s && 7;\n  return 1;\n}\n";
     let typed_ast = lowered(source);
     let nodes: Vec<&str> = expressions(&typed_ast)
@@ -1660,27 +2099,15 @@ fn an_operator_whose_right_operand_typescript_leaves_out_is_its_left_operand() {
         })
         .collect();
     assert_eq!(nodes, ["||", "??", "&&"]);
-    // A chain of them as long as its author made it is one read: the
-    // tree has no level for an operator that is its left operand, and the
-    // walk counts none.
-    let chain = |terms: usize| {
-        format!(
-            "function f(b: boolean): boolean {{\n  if (!b) {{\n    return false;\n  }}\n  return b{};\n}}\n",
-            " || b".repeat(terms)
-        )
-    };
-    let typed_ast = lowered(&chain(1200));
-    assert!(
-        expressions(&typed_ast)
-            .iter()
-            .all(|expr| !matches!(expr.kind, TypedExprKind::Binary { op: BinOp::Or, .. }))
-    );
-    // A call that is such a left operand is the call's own node: its
-    // authored arguments (it packs a rest parameter's) are under its span.
+    // A call that is such a left operand keeps its authored arguments (it
+    // packs a rest parameter's) under its own span.
     let source = "function f(p: \"a\" | \"b\"): string {\n  return p.concat(\"q\") ?? \"d\";\n}\n";
     let typed_ast = lowered(source);
     let call = last_span(source, "p.concat(\"q\")");
-    assert_eq!(returned(&typed_ast).span, call);
+    let TypedExprKind::NullishCoalesce { lhs, .. } = &returned(&typed_ast).kind else {
+        panic!("{:?}", returned(&typed_ast));
+    };
+    assert_eq!(typed_ast.try_expr(*lhs).unwrap().span, call);
     assert_eq!(
         typed_ast.authored_arguments.keys().collect::<Vec<_>>(),
         [&(call.file.0, call.start, call.end)]
@@ -2162,4 +2589,985 @@ fn the_truth_of_many_object_types_is_checked_in_linear_time() {
         large < small * 14 + std::time::Duration::from_millis(50),
         "{small:?} -> {large:?}"
     );
+}
+
+/// Statements past a closure that may set `found`, an operator of each, and
+/// what the lowering makes its type, with the cast of its value.
+const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
+    // Only its truth is used.
+    ("if (!found && n) {}", "!found && n", "unknown"),
+    ("while (!found && n) {}", "!found && n", "unknown"),
+    ("do {} while (!found && n);", "!found && n", "unknown"),
+    ("for (; !found && n; ) {}", "!found && n", "unknown"),
+    ("n = (!found && n) ? 1 : 2;", "!found && n", "unknown"),
+    ("c = !(!found && n);", "!found && n", "unknown"),
+    ("if (c || (!found && n)) {}", "!found && n", "unknown"),
+    ("if (c ? !found && n : s) {}", "!found && n", "unknown"),
+    (
+        "if (c ? !found && n : s) {}",
+        "c ? !found && n : s",
+        "unknown",
+    ),
+    ("if ((!found && n) ?? c) {}", "!found && n", "unknown"),
+    ("if ((h(), !found && n)) {}", "!found && n", "unknown"),
+    (
+        "if (c ? (h(), !found && n) : s) {}",
+        "c ? (h(), !found && n) : s",
+        "unknown",
+    ),
+    ("if (!found || n) {}", "!found || n", "unknown"),
+    (
+        "if ((c ? !found : null) || c) {}",
+        "c ? !found : null",
+        "unknown",
+    ),
+    // (With no such boolean, but an operand of no type of its own.)
+    ("if (xs ?? n) {}", "xs ?? n", "unknown"),
+    ("const t = xs ?? n;", "xs ?? n", "number[]"),
+    // Nothing of it is.
+    ("!found && h();", "!found && h()", "unknown"),
+    ("!found || h();", "!found || h()", "unknown"),
+    ("c ? h() : !found && h();", "!found && h()", "unknown"),
+    ("void (!found && h());", "!found && h()", "unknown"),
+    ("(!found && h(), h());", "!found && h()", "unknown"),
+    ("for (!found && h(); c; ) {}", "!found && h()", "unknown"),
+    ("for (; c; !found && h()) {}", "!found && h()", "unknown"),
+    (
+        "!found || (o.a ??= xs[5]);",
+        "!found || (o.a ??= xs[5])",
+        "unknown",
+    ),
+    // Its value is.
+    (
+        "const t = !found && n;",
+        "!found && n",
+        "boolean|number as number",
+    ),
+    (
+        "const t = !found || n;",
+        "!found || n",
+        "boolean|number as true, a boolean",
+    ),
+    (
+        "const t = c ? !found : null;",
+        "c ? !found : null",
+        "boolean|null as null|true",
+    ),
+    (
+        "const t = s ?? !found;",
+        "s ?? !found",
+        "boolean|string as string|true",
+    ),
+    ("const t = !found && h;", "!found && h", "() => string"),
+    (
+        "const t = !found || u;",
+        "!found || u",
+        "unknown as true, a boolean",
+    ),
+    // (From the start of a local, a member, a call, and a read that may
+    // find no value.)
+    (
+        "const none = !found; const t = none && n;",
+        "none && n",
+        "boolean|number as number",
+    ),
+    (
+        "const t = !p.h || n;",
+        "!p.h || n",
+        "boolean|number as number",
+    ),
+    (
+        "const t = !p.h && n;",
+        "!p.h && n",
+        "boolean|number as false, a boolean",
+    ),
+    (
+        "const t = !xs[0].toFixed && n;",
+        "!xs[0].toFixed && n",
+        "boolean|number as false, a boolean",
+    ),
+    (
+        "const t = !pick() && n;",
+        "!pick() && n",
+        "boolean|number as false, a boolean",
+    ),
+    (
+        "const got = ps[0]; const t = !got && n;",
+        "!got && n",
+        "boolean|number as false, a boolean",
+    ),
+    // (An operand that is such an operator, of a stale read as well.)
+    (
+        "const t = ((xs || found) && !found) || s;",
+        "((xs || found) && !found) || s",
+        "boolean|null|string as true, a boolean",
+    ),
+    (
+        "const t = ((found || !found) ?? null) && s;",
+        "((found || !found) ?? null) && s",
+        "boolean|null|string as null|string",
+    ),
+    // Any boolean is of its type.
+    ("const t = !found && c;", "!found && c", "boolean"),
+    ("const t = !found && u;", "!found && u", "unknown"),
+    ("const t = c ? !found : c;", "c ? !found : c", "boolean"),
+    // The value of a read that may find none is followed by the back end.
+    (
+        "const t = !found && xs[0];",
+        "!found && xs[0]",
+        "number|undefined",
+    ),
+    (
+        "const t = !found && (xs[0] ?? null);",
+        "!found && (xs[0] ?? null)",
+        "number",
+    ),
+    (
+        "const hit = xs[0] ?? null; const t = !found && hit;",
+        "!found && hit",
+        "number",
+    ),
+    ("const t = xs[0] ?? !found;", "xs[0] ?? !found", "number"),
+    (
+        "const t = ((ps[0] ?? null) && !found) || n;",
+        "((ps[0] ?? null) && !found) || n",
+        "true",
+    ),
+    // (Where TypeScript leaves it out, too.)
+    (
+        "const t = !found || xs[0];",
+        "!found || xs[0]",
+        "true|undefined",
+    ),
+    // What a constant says holds, and a read that may be stale is followed
+    // by the back end.
+    ("const t = true && n;", "true && n", "number"),
+    ("const on = true; const t = on && n;", "on && n", "number"),
+    ("let on = true; const t = on && n;", "on && n", "number"),
+    (
+        "const off = false; const t = off && u;",
+        "off && u",
+        "false",
+    ),
+    (
+        "const off = false; const t = !off && u;",
+        "!off && u",
+        "unknown",
+    ),
+    ("const on = true; const t = on || u;", "on || u", "true"),
+    // (A parameter or a member may have been given another.)
+    (
+        "const t = !xs && n;",
+        "!xs && n",
+        "boolean|number as false, a boolean",
+    ),
+    (
+        "const t = q.ok && n;",
+        "q.ok && n",
+        "boolean|number as number",
+    ),
+    ("const t = found || n;", "found || n", "number"),
+    // Brought to the operator any other way.
+    (
+        "let m = false; m = !found; if (m && n) {}",
+        "m && n",
+        "unknown",
+    ),
+    (
+        "let m = false; m = !found; const t = m && n;",
+        "m && n",
+        "boolean|number as number",
+    ),
+    (
+        "let m = false; const t = (m = !found) && n;",
+        "(m = !found) && n",
+        "boolean|number as number",
+    ),
+    (
+        "let m = true; m &&= !found; const t = m && n;",
+        "m && n",
+        "boolean|number as number",
+    ),
+    (
+        "let m = false; m = found; const t = !m && n;",
+        "!m && n",
+        "boolean|number as number",
+    ),
+    (
+        "let m = !found; const t = m && n;",
+        "m && n",
+        "boolean|number as number",
+    ),
+    (
+        "const t = id(!found) && n;",
+        "id(!found) && n",
+        "boolean|number as number",
+    ),
+    (
+        "const m = { a: !found } as const; const t = m.a && n;",
+        "m.a && n",
+        "boolean|number as number",
+    ),
+    (
+        "const [m] = [!found] as const; const t = m && n;",
+        "m && n",
+        "number",
+    ),
+    (
+        "const t = (!found as true) && n;",
+        "(!found as true) && n",
+        "boolean|number as number",
+    ),
+    ("const t = y && n;", "y && n", "boolean|number as number"),
+    (
+        "const t = !y && n;",
+        "!y && n",
+        "boolean|number as false, a boolean",
+    ),
+    // (One that may find no value is followed by the back end.)
+    ("const t = ys[0] && n;", "ys[0] && n", "number|undefined"),
+    ("const t = ys[0] || s;", "ys[0] || s", "true"),
+    (
+        "const t = rs[\"a\"] && n;",
+        "rs[\"a\"] && n",
+        "number|undefined",
+    ),
+    ("if (rs[\"a\"] || n) {}", "rs[\"a\"] || n", "true|undefined"),
+    (
+        "const t = rs[\"a\"] || (c ? \"maybe\" : rs[\"b\"]);",
+        "rs[\"a\"] || (c ? \"maybe\" : rs[\"b\"])",
+        "true|undefined",
+    ),
+    (
+        "const m = (ps[0] ?? null) && !found; const t = m || n;",
+        "m || n",
+        "true",
+    ),
+    (
+        "const m = (ps[0] ?? null) && !found; if (m || n) {}",
+        "m || n",
+        "unknown",
+    ),
+    // (Beside one, a boolean the operator's type holds is held, or that of
+    // an operand it takes; one TypeScript leaves out is not.)
+    (
+        "const m = !found; const t = m && ys[0];",
+        "m && ys[0]",
+        "boolean|undefined",
+    ),
+    (
+        "const t = `${n}`[0] || (h(), q.ok);",
+        "`${n}`[0] || (h(), q.ok)",
+        "string|true",
+    ),
+    (
+        "if (typeof s === \"string\" && s !== \"\") { const t = `a${n}` as \"b\" || xs[0] || (h(), q.ok); }",
+        "`a${n}` as \"b\" || xs[0] || (h(), q.ok)",
+        "\"b\"|boolean as \"b\"",
+    ),
+    // (The negation of a missing value is a `true` as any other.)
+    (
+        "const got = ps[0]; const t = c ? n : !got;",
+        "c ? n : !got",
+        "boolean|number as false|number",
+    ),
+    // A template TypeScript types `never` is a string: of no type of the
+    // operator's, but where that is `never` too, or takes a string.
+    (
+        "const t = k || (c && `u ${k}`);",
+        "c && `u ${k}`",
+        "false|string as false, a boolean",
+    ),
+    (
+        "const t = k || (c ? n : `u ${k}`);",
+        "c ? n : `u ${k}`",
+        "number|string as number",
+    ),
+    (
+        "const t = k || (c ? s : `u ${k}`);",
+        "c ? s : `u ${k}`",
+        "null|string as \"a\"|\"b\"",
+    ),
+    (
+        "const t = k || (c ? u : `u ${k}`);",
+        "c ? u : `u ${k}`",
+        "unknown as \"a\"|\"b\"",
+    ),
+    (
+        "const t = k || (y && `u ${k}`);",
+        "y && `u ${k}`",
+        "boolean|string",
+    ),
+    (
+        "const t = k || (c ? `u ${k}` : `v ${k}`);",
+        "c ? `u ${k}` : `v ${k}`",
+        "string",
+    ),
+    ("if (k || (c && `u ${k}`)) {}", "c && `u ${k}`", "unknown"),
+    (
+        "const t = k || (ys[0] && `u ${k}`);",
+        "ys[0] && `u ${k}`",
+        "string|undefined",
+    ),
+    // A tested one typed `false` has room for a `true`, beside the
+    // `undefined` a missing value is taken as.
+    (
+        "const got = ps[0]; if (!got && !got) {}",
+        "!got && !got",
+        "boolean|undefined",
+    ),
+    (
+        "const got = ps[0]; c = !(!got && !got);",
+        "!got && !got",
+        "boolean|undefined",
+    ),
+    ("if (!q && !q) {}", "!q && !q", "false"),
+    (
+        "const got = ps[0]; const t = !got && !got;",
+        "!got && !got",
+        "false",
+    ),
+    // (Of a function or a class, which nothing else is.)
+    ("const t = !pick && n;", "!pick && n", "false"),
+    // (Of an element as well, whose missing value is not followed.)
+    (
+        "const t = k || (c ? xs[0] : `u ${k}`);",
+        "c ? xs[0] : `u ${k}`",
+        "number|string as number",
+    ),
+    // An operator whose right operand is cast to its type gives no missing
+    // value: one that takes it is of what the two may be.
+    (
+        "const t = q.ok || c || (s && c && `${n}`[0]);",
+        "q.ok || c || (s && c && `${n}`[0])",
+        "\"\"|boolean|null as true, a boolean",
+    ),
+    (
+        "const t = !(y || c) && ((s && c) && xs[0]);",
+        "!(y || c) && ((s && c) && xs[0])",
+        "\"\"|boolean|null as false, a boolean",
+    ),
+    (
+        "const m = q.ok || c || (s && c && `${n}`[0]); const t = m || \"e\";",
+        "m || \"e\"",
+        "\"e\"|boolean as true, a boolean",
+    ),
+    // (Of a type no cast tests as well.)
+    (
+        "const t = y || (p ?? xs[0]);",
+        "y || (p ?? xs[0])",
+        "boolean|{ h: () => string } as true, a boolean",
+    ),
+    (
+        "const m = h || `${n}`[0]; const t = !y && m;",
+        "!y && m",
+        "() => string|boolean as false, a boolean",
+    ),
+    // (Beside a left one that may be stale, what is followed is that.)
+    (
+        "const t = q.ok || c || (found ?? xs[0]);",
+        "q.ok || c || (found ?? xs[0])",
+        "true",
+    ),
+    // (But a left one that is itself cast is not followed.)
+    (
+        "if (o.a === 1) { h(); const m = o.a || xs[0]; const t = y && m; }",
+        "y && m",
+        "1",
+    ),
+    (
+        "if (o.a === 1) { h(); const m = (o.a || !found) || xs[0]; const t = y && m; }",
+        "y && m",
+        "1|boolean as 1",
+    ),
+    // (So of a local of a function that is lowered before it: whether its
+    // value will be cast is known from its initializer. The right operand of
+    // the `??`, tested at `k`'s type, and that of an element's, which is not;)
+    (
+        "function g(): void { const t = y || (c && m); } const m = (k ?? xs[0]) ?? n;",
+        "y || (c && m)",
+        "\"a\"|\"b\"|boolean as true, a boolean",
+    ),
+    (
+        "function g(): void { const t = y || (c && m); } const m = (xs[0] ?? null) ?? n;",
+        "y || (c && m)",
+        "true",
+    ),
+    // (beside a stale one, which is followed;)
+    (
+        "if (o.a === 1) { h(); g(); function g(): void { const w = m || xs[0]; const t = y && w; } const m = o.a ?? xs[1]; }",
+        "y && w",
+        "1|undefined",
+    ),
+    (
+        "if (o.a === 1) { h(); const m = o.a ?? xs[1]; const g = () => { const w = m || xs[0]; const t = y && w; }; g(); }",
+        "y && w",
+        "1|undefined",
+    ),
+    // (the operator itself, and one whose type has room for any boolean;)
+    (
+        "if (o.a === 1) { h(); g(); function g(): void { const w = m || xs[0]; const t = y && w; } const m = o.a || !found; }",
+        "y && w",
+        "1|boolean as 1",
+    ),
+    (
+        "if (o.a) { h(); g(); function g(): void { const w = m || xs[0]; const t = y && w; } const m = o.a || !found; }",
+        "y && w",
+        "number|true|undefined",
+    ),
+    (
+        "if (o.a === 1) { h(); g(); function g(): void { const w = m || xs[0]; const t = y && w; } const m = o.a || (!found && !found); }",
+        "y && w",
+        "1|boolean as 1",
+    ),
+    // (one that holds a boolean beside an element is followed;)
+    (
+        "function g(): void { const t = y || (c && m); } const m = (!y && xs[0]) && n;",
+        "y || (c && m)",
+        "true",
+    ),
+    // (an assertion, and one to the value's own type.)
+    (
+        "function g(): void { const t = y || (c && m); } const m = (xs[0] ?? null) as number | undefined;",
+        "y || (c && m)",
+        "boolean|number|undefined as true, a boolean",
+    ),
+    (
+        "function g(): void { const t = y || (c && m); } const m = (xs[0] ?? null) as number;",
+        "y || (c && m)",
+        "true",
+    ),
+    // (an assertion of a missing element at the element's own type, which is
+    // the element, and one at another's, which is a cast;)
+    (
+        "function g(): void { const t = y || (c && m); } const m = (xs[0] as number) ?? k;",
+        "y || (c && m)",
+        "true",
+    ),
+    (
+        "function g(): void { const t = y || (c && m); } const m = (ps[0] as { h: () => string }) ?? k;",
+        "y || (c && m)",
+        "boolean|{ h: () => string } as true, a boolean",
+    ),
+    (
+        "function g(): void { const t = y || (c && m); } const m = (ps[0] as { h: () => string } | null) || k;",
+        "y || (c && m)",
+        "\"a\"|\"b\"|boolean|{ h: () => string } as true, a boolean",
+    ),
+    // (a conditional cast to its type, one whose type has room for any
+    // boolean, and one of an element.)
+    (
+        "function g(): void { const t = y || (c && m); } const m = c ? !found : n;",
+        "y || (c && m)",
+        "boolean|number as true, a boolean",
+    ),
+    (
+        "const m = c ? !found : n; const t = y || (c && m);",
+        "y || (c && m)",
+        "boolean|number as true, a boolean",
+    ),
+    (
+        "function g(): void { const t = y || (c && m); } const m = c ? !found : xs[0];",
+        "y || (c && m)",
+        "true",
+    ),
+    (
+        "function g(): void { const t = y || (c && m); } const m = c ? !found : c;",
+        "y || (c && m)",
+        "true",
+    ),
+    (
+        "function g(): void { const t = y || (c && m); } const m = c ? xs[0] : k;",
+        "y || (c && m)",
+        "true",
+    ),
+    // One typed `true` or `false` that gives an element's missing value is
+    // of any boolean and `undefined`, where an operand is held to a boolean;
+    // so is a local's read of it, in turn.
+    (
+        "const m = (ps[0] as { h: () => string }) && !y; if (m) {}",
+        "(ps[0] as { h: () => string }) && !y",
+        "boolean|undefined",
+    ),
+    (
+        "const m = ps[0] && !y; if (m) {}",
+        "ps[0] && !y",
+        "boolean|undefined",
+    ),
+    (
+        "const m = (ps[0] as { h: () => string }) && !y; const w = c && m; if (w) {}",
+        "c && m",
+        "boolean|undefined",
+    ),
+    (
+        "const m = (ps[0] as { h: () => string }) && false; if (m) {}",
+        "(ps[0] as { h: () => string }) && false",
+        "false|undefined",
+    ),
+    // Nor does an assertion that is a cast; one to the value's own type is
+    // the value.
+    (
+        "const t = q.ok || c || (xs[0] as number | undefined);",
+        "q.ok || c || (xs[0] as number | undefined)",
+        "boolean|number|undefined as true, a boolean",
+    ),
+    (
+        "const t = q.ok || c || ((xs[0] ?? null) as number | undefined);",
+        "q.ok || c || ((xs[0] ?? null) as number | undefined)",
+        "boolean|number|undefined as true, a boolean",
+    ),
+    (
+        "const t = q.ok || c || (xs[0] as number);",
+        "q.ok || c || (xs[0] as number)",
+        "true|undefined",
+    ),
+];
+
+/// Statements as those of [`UNKNOWN_BOOLEANS`], an operand of an operator
+/// whose type holds a function, and what it is tested as by itself.
+const TESTED_APART: [(&str, &str, Option<&str>); 14] = [
+    ("const t = !found && h;", "!found", Some("true")),
+    ("const t = !found && p;", "!found", Some("true")),
+    ("const t = !found && ps;", "!found", Some("true")),
+    ("const t = c ? !found : h;", "!found", Some("true")),
+    ("const t = c ? p : !s;", "!s", None),
+    ("const t = !y || p;", "!y", Some("false")),
+    ("const t = y && p;", "y", Some("true")),
+    // One the operator's type has no room for is of no type it takes.
+    ("const t = p ?? !found;", "!found", Some("never")),
+    (
+        "const t = k || (c ? h : `u ${k}`);",
+        "`u ${k}`",
+        Some("never"),
+    ),
+    (
+        "const t = k || (c ? (c ? c : h) : `u ${k}`);",
+        "`u ${k}`",
+        Some("never"),
+    ),
+    // Where any boolean is of the operator's type, or only its truth is
+    // used, it is not tested; nor beside a type with no function, where the
+    // operator is.
+    ("const t = c ? !found : s ? n > 2 : h;", "!found", None),
+    ("if (!found && p) {}", "!found", None),
+    ("const t = !found && n;", "!found", None),
+    (
+        "const t = c ? n : `u ${k as never}`;",
+        "`u ${k as never}`",
+        None,
+    ),
+];
+
+/// A program with `statement`, of [`UNKNOWN_BOOLEANS`] or [`TESTED_APART`],
+/// in a function whose `found` a closure sets.
+fn unknown_booleans_source(statement: &str) -> String {
+    format!(
+        "type P = {{ h: () => string }};\nfunction pick(): P {{\n  return {{ h: () => \"\" }};\n}}\nfunction id<T>(x: T): T {{\n  return x;\n}}\nfunction f(xs: number[], n: number, c: boolean, s: string | null, u: unknown, h: () => string, p: P, ps: P[], o: {{ a?: number }}, q: {{ ok: true }}, y: true, ys: true[], rs: Record<string, true>, k: \"a\" | \"b\"): void {{\n  let found = false;\n  xs.forEach(() => {{ found = true; }});\n  {statement}\n}}\n"
+    )
+}
+
+/// A type as text, a union's members in order.
+fn shown(ty: &Type) -> String {
+    match ty {
+        Type::Union(members) => {
+            let mut shown: Vec<String> = members.iter().map(ToString::to_string).collect();
+            shown.sort();
+            shown.join("|")
+        }
+        ty => ty.to_string(),
+    }
+}
+
+/// The type of the operator `expression` of `source`, and the cast that
+/// tests it, if one does.
+fn operator_as_tested(typed_ast: &TypedAst, source: &str, expression: &str) -> String {
+    let whole = last_span(source, expression);
+    let operator = only(typed_ast, |expr| {
+        let operator = matches!(
+            expr.kind,
+            TypedExprKind::Ternary { .. }
+                | TypedExprKind::NullishCoalesce { .. }
+                | TypedExprKind::Binary {
+                    op: BinOp::And | BinOp::Or,
+                    ..
+                }
+        );
+        (expr.span == whole && operator).then_some(expr)
+    });
+    let cast = expressions(typed_ast)
+        .into_iter()
+        .find_map(|expr| match &expr.kind {
+            TypedExprKind::Cast {
+                value,
+                target_ty,
+                check,
+            } if std::ptr::eq(typed_ast.try_expr(*value).unwrap(), operator) => {
+                let tested = match check.as_deref() {
+                    None => ", untested".to_string(),
+                    Some(Type::Boolean) => ", a boolean".to_string(),
+                    Some(check) if check == target_ty => String::new(),
+                    Some(check) => format!(", a {}", shown(check)),
+                };
+                Some(format!(" as {}{tested}", shown(target_ty)))
+            }
+            _ => None,
+        });
+    format!("{}{}", shown(&operator.ty), cast.unwrap_or_default())
+}
+
+#[test]
+fn a_boolean_typescript_does_not_know_of_is_an_operators_value() {
+    // `let found = false`, which a closure sets: TypeScript types `!found`
+    // `true`. An operator that gives it is of a type with it: `unknown`,
+    // where only its truth is used, else a cast tested at TypeScript's type,
+    // but where that takes any boolean (`stale_reads`' `operator_value`).
+    let mut wrong = Vec::new();
+    for (statement, expression, held) in UNKNOWN_BOOLEANS {
+        let source = unknown_booleans_source(statement);
+        let typed_ast = lowered(&source);
+        let found = operator_as_tested(&typed_ast, &source, expression);
+        if found != held {
+            wrong.push(format!("{statement} {expression}: {found}, not {held}"));
+        }
+        // A function hoisted above the local it reads has the operator of a
+        // closure after that.
+        if let Some(rest) = statement.strip_prefix("function g(): void ")
+            && let Some((body, local)) = rest.split_once("} ")
+        {
+            let after = format!("{local} const g = () => {body}}};");
+            let source = unknown_booleans_source(&after);
+            let typed_ast = lowered(&source);
+            let after = operator_as_tested(&typed_ast, &source, expression);
+            if found != after {
+                wrong.push(format!(
+                    "{statement} {expression}: {found}, after it {after}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Uses of a `last` TypeScript types `false` past `if (last)`, as an
+/// assertion hides that `ps[1]` may be missing, and its values with them; an
+/// operator of each, its type, and what tests it.
+const RULED_OUT: [(&str, &str, &str); 26] = [
+    // Tested at the type its place takes, as nothing else tests a `never`.
+    (
+        "const t: number = last || n;",
+        "last || n",
+        "unknown as number",
+    ),
+    ("take(last ?? n);", "last ?? n", "unknown as number"),
+    (
+        "take(c ? last : last);",
+        "c ? last : last",
+        "unknown as number",
+    ),
+    ("take(last && last);", "last && last", "unknown as number"),
+    ("take(last && n);", "last && n", "unknown as number"),
+    ("hook(last || last);", "last || last", "unknown as never"),
+    // A place that takes any value, or none that gives a type.
+    ("any(last || last);", "last || last", "unknown"),
+    ("const t = last || last;", "last || last", "unknown"),
+    ("any(c ? last : n);", "c ? last : n", "unknown"),
+    ("any((c ? last : n) || 9);", "c ? last : n", "unknown"),
+    (
+        "any((c ? last : n) || 9);",
+        "(c ? last : n) || 9",
+        "unknown",
+    ),
+    (
+        "any((c ? last : p) ?? 9);",
+        "(c ? last : p) ?? 9",
+        "unknown",
+    ),
+    ("any((last || n)!);", "last || n", "unknown"),
+    ("const t = (last || last)!;", "last || last", "unknown"),
+    // At a place that takes no such value.
+    (
+        "let t; t = last || last;",
+        "last || last",
+        "unknown as never",
+    ),
+    ("xs[last || n] = 1;", "last || n", "unknown as never"),
+    ("throw last || n;", "last || n", "unknown as never"),
+    ("n += last || n;", "last || n", "unknown as never"),
+    // An operator around it is tested itself.
+    ("take((last || last) ?? last);", "last || last", "unknown"),
+    (
+        "take((last || last) ?? last);",
+        "(last || last) ?? last",
+        "unknown as number",
+    ),
+    ("take((last || last) ? n : 2);", "last || last", "unknown"),
+    // Only its truth is used.
+    ("if (last || last) {}", "last || last", "unknown"),
+    // An assertion of it is checked.
+    (
+        "any((last || last) as string);",
+        "last || last",
+        "unknown as string",
+    ),
+    // An arithmetic or a relational operator takes no such value.
+    (
+        "any((last || last) * 2);",
+        "last || last",
+        "unknown as never",
+    ),
+    (
+        "any((last || last) < 2);",
+        "last || last",
+        "unknown as never",
+    ),
+    (
+        "any(2 - (last && last));",
+        "last && last",
+        "unknown as never",
+    ),
+];
+
+/// Statements as those of [`RULED_OUT`], an operand or a value TypeScript rules
+/// out in each, and what it is tested as by itself.
+const RULED_OUT_APART: [(&str, &str, Option<&str>); 33] = [
+    // In an operator of another type, tested at none of its own, so that the
+    // other operand's missing value is followed.
+    ("take(c ? last : n);", "last", Some("never")),
+    ("const t = c ? last : n;", "last", Some("never")),
+    ("const t = c ? last : p;", "last", Some("never")),
+    ("const t = c ? last : () => 1;", "last", Some("never")),
+    ("const t = n && last;", "last", Some("never")),
+    (
+        "const t = c ? (last || n) : n;",
+        "(last || n)",
+        Some("never"),
+    ),
+    // As a boolean, where the operator's type has one.
+    ("const t = on || last;", "last", Some("boolean")),
+    (
+        "const t = c ? last : n > 2 ? on : n;",
+        "last",
+        Some("boolean"),
+    ),
+    // Where the place takes any value, or reads the value itself, it is not.
+    ("any(c ? last : n);", "last", None),
+    ("any(c ? last : () => 1);", "last", None),
+    ("any(`${c ? last : n}`);", "last", None),
+    ("any(typeof (c ? last : n));", "last", None),
+    ("any(\"a\" + (c ? last : p));", "last", None),
+    ("text += c ? last : p;", "last", None),
+    ("any((c ? last : n) === n);", "last", None),
+    // (An `undefined` is of one value to the back end.)
+    ("any((c ? last : undefined) === n);", "last", Some("never")),
+    ("if (c ? last : n) {}", "last", None),
+    // A local by itself: a `throw`'s, and an optional parameter's.
+    ("throw last;", "last", Some("never")),
+    // (A `throw` of any value typed so; no other test of this one.)
+    (
+        "if (plain) { throw plain || 9; }",
+        "plain || 9",
+        Some("never"),
+    ),
+    // Under an assertion, but to a type of its own; one no cast tests.
+    ("any(last as string);", "last as string", Some("string")),
+    (
+        "any(last as string | boolean);",
+        "last as string | boolean",
+        None,
+    ),
+    ("any(last as unknown);", "last as unknown", None),
+    ("any(last as () => number);", "last", Some("never")),
+    (
+        "any(last as (() => number) | undefined);",
+        "last",
+        Some("undefined"),
+    ),
+    // (A missing element past a test of it is no boolean.)
+    ("if (!first) { any(first as () => number); }", "first", None),
+    // (A `satisfies` gives no place.)
+    (
+        "const t = (c ? last : n) satisfies unknown;",
+        "last",
+        Some("never"),
+    ),
+    ("\"abc\".slice(last);", "last", Some("number|undefined")),
+    (
+        "\"abc\".slice(last as never);",
+        "last as never",
+        Some("number|undefined"),
+    ),
+    ("\"abc\".slice(last!);", "last!", Some("number|undefined")),
+    ("perhaps(last);", "last", Some("never")),
+    ("take(last);", "last", None),
+    ("any(last);", "last", None),
+    ("any(first ?? \"abc\".slice(n));", "n", None),
+];
+
+/// Operators beside those of [`RULED_OUT`], in the same function, that are
+/// TypeScript's: of a value that is no boolean, and of a local with no
+/// assertion, which the back end follows.
+const NOT_RULED_OUT: [(&str, &str, &str); 2] = [
+    ("if (!first) { any(first || 5); }", "first || 5", "never"),
+    ("if (plain) { any(plain && 5); }", "plain && 5", "never"),
+];
+
+#[test]
+fn a_boolean_typescript_rules_out_is_taken_by_its_value() {
+    let source = |statement: &str| {
+        format!(
+            "type P = {{ id: string }};\nfunction any(x: unknown): void {{}}\nfunction take(x: number): void {{}}\nfunction hook(x: () => string): void {{}}\nfunction perhaps(x?: () => string): void {{}}\nfunction f(ps: P[], p: P, n: number, c: boolean, on: boolean, xs: number[], text: string): void {{\n  const first = ps[0];\n  const plain = ps[0] && !ps[1];\n  const last = (ps[0] as {{ id: string }}) && !ps[1];\n  if (last) {{\n    {statement}\n  }}\n}}\n"
+        )
+    };
+    let mut wrong = Vec::new();
+    for (statement, expression, tested) in RULED_OUT.into_iter().chain(NOT_RULED_OUT) {
+        let source = source(statement);
+        let typed_ast = lowered(&source);
+        let found = operator_as_tested(&typed_ast, &source, expression);
+        if found != tested {
+            wrong.push(format!("{statement} {expression}: {found}, not {tested}"));
+        }
+    }
+    for (statement, operand, tested) in RULED_OUT_APART {
+        let source = source(statement);
+        let typed_ast = lowered(&source);
+        let whole = last_span(&source, operand);
+        let casts: Vec<String> = expressions(&typed_ast)
+            .into_iter()
+            .filter(|expr| expr.span == whole)
+            .filter_map(|expr| match &expr.kind {
+                TypedExprKind::Cast {
+                    check: Some(check), ..
+                } => Some(shown(check)),
+                _ => None,
+            })
+            .collect();
+        if casts != tested.into_iter().collect::<Vec<_>>() {
+            wrong.push(format!("{statement} {operand}: {casts:?}, not {tested:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_local_a_closure_reads_has_one_tree_wherever_the_closure_is_written() {
+    // A closure written before the local is lowered first, and asks what the
+    // local's value may be before its initializer is lowered: the operands
+    // tested by themselves are foreseen, and no answer from before them is kept.
+    let initializers = [
+        "(c ? \"yes\" : (ps[1] && last)) || 5",
+        "(c ? \"yes\" : (last && ps[0])) || 5",
+        "(c ? false : (ps[1] && last)) && 5",
+        "(c ? !ps[1] : (ps[1] && last)) || 5",
+        "(c ? !ps[1] : (ps[1] && last)) ?? 5",
+        "(c ? !ps[1] : (last && ps[1] && p)) && 5",
+        "(c ? on : (last || 5))",
+        "(c ? () => 1 : !found)",
+        "c || (ps[1] && last) || 5",
+        // With no assertion, and of a local of another local.
+        "c ? !found : ps[1]",
+        "ps[0] && !ps[1]",
+        "c && plain",
+        "plain ? plain : ps[1]",
+        "ps[1] ?? plain",
+    ];
+    let mut wrong = Vec::new();
+    for initializer in initializers {
+        for closure in [
+            "const g = () => typeof (v || 1);",
+            "function g(): string { return typeof (v || 1); }",
+            "const g = () => typeof (v ?? 1);",
+        ] {
+            let local = format!("const v = {initializer};");
+            let [before, after] = [[closure, &local], [&local, closure]].map(|statements| {
+                let source = format!(
+                    "type P = {{ id: string }};\nfunction f(ps: P[], p: P, c: boolean, on: boolean): string {{\n  let found = false;\n  ps.forEach(() => {{ found = true; }});\n  const last = (ps[0] as {{ id: string }}) && !ps[1];\n  const plain = ps[0] && !ps[1];\n  if (last) {{\n    {}\n    {}\n    return g();\n  }}\n  return \"\";\n}}\n",
+                    statements[0], statements[1]
+                );
+                let typed_ast = lowered(&source);
+                let starts = [last_span(&source, &local), last_span(&source, closure)];
+                let mut trees = [Vec::new(), Vec::new()];
+                for expr in expressions(&typed_ast) {
+                    for (tree, whole) in trees.iter_mut().zip(starts) {
+                        if whole.start <= expr.span.start && expr.span.end <= whole.end {
+                            let form = format!("{:?}", expr.kind);
+                            let form = form.split([' ', '(']).next().unwrap().to_string();
+                            let start = expr.span.start - whole.start;
+                            tree.push(format!("{start} {form} {}", shown(&expr.ty)));
+                        }
+                    }
+                }
+                for tree in &mut trees {
+                    tree.sort();
+                }
+                trees
+            });
+            if before != after {
+                wrong.push(format!(
+                    "{closure} {initializer}: {before:#?}, not {after:#?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_boolean_kept_in_place_of_a_function_is_tested_by_itself() {
+    // The back end tests no function type, so a cast of the operator to
+    // one would take a `false` for it, which is then always truthy.
+    for (statement, operand, tested) in TESTED_APART {
+        let source = unknown_booleans_source(statement);
+        let typed_ast = lowered(&source);
+        let whole = last_span(&source, operand);
+        let casts: Vec<String> = expressions(&typed_ast)
+            .into_iter()
+            .filter(|expr| expr.span == whole)
+            .filter_map(|expr| match &expr.kind {
+                TypedExprKind::Cast {
+                    target_ty,
+                    check: Some(check),
+                    ..
+                } => {
+                    assert_eq!(check.as_ref(), target_ty, "{statement}");
+                    Some(target_ty.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        let tested: Vec<&str> = tested.into_iter().collect();
+        assert_eq!(casts, tested, "{statement}");
+        // (The operator takes what is tested.)
+        let taken = expressions(&typed_ast)
+            .into_iter()
+            .filter_map(|expr| match &expr.kind {
+                TypedExprKind::Ternary {
+                    then_: a, else_: b, ..
+                }
+                | TypedExprKind::NullishCoalesce { lhs: a, rhs: b }
+                | TypedExprKind::Binary {
+                    op: BinOp::And | BinOp::Or,
+                    lhs: a,
+                    rhs: b,
+                } => Some([*a, *b]),
+                _ => None,
+            })
+            .flatten()
+            .map(|operand| typed_ast.try_expr(operand).unwrap())
+            .filter(|operand| operand.span == whole)
+            .any(|operand| matches!(operand.kind, TypedExprKind::Cast { check: Some(_), .. }));
+        assert_eq!(taken, !tested.is_empty(), "{statement}");
+    }
+}
+
+#[test]
+fn an_error_beside_a_boolean_typescript_does_not_know_of_is_reported_alone() {
+    // The placeholder of an operand with an error is of no type, so the
+    // operator that takes it is of none: no cast of it is written.
+    let diagnostics = typecheck_checked(
+        "function f(s: string, xs: number[]): void {\n  let found = false;\n  const on = true;\n  xs.forEach(() => { found = true; });\n  const m = !found && (s === on);\n}\n",
+        FileId(0),
+    )
+    .unwrap();
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
 }

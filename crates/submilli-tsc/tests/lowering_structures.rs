@@ -518,12 +518,13 @@ fn a_coalescing_of_an_element_that_may_be_missing_keeps_its_right_operand() {
             .iter()
             .any(|e| matches!(e.kind, TypedExprKind::NullishCoalesce { .. }))
     );
-    // A tuple's element at a literal index is always there: the `??` is
-    // its left operand, as for any value of a type that is never nullish.
+    // So does a tuple's element at a literal index, which is always there:
+    // the value stored in it may be a read whose narrowing no longer held
+    // (D-1021).
     let typed_ast =
         lowered("function main(): number { const t: [number] = [1]; return t[0] ?? 9; }");
     assert!(
-        !expressions(&typed_ast)
+        expressions(&typed_ast)
             .iter()
             .any(|e| matches!(e.kind, TypedExprKind::NullishCoalesce { .. }))
     );
@@ -854,13 +855,13 @@ fn a_field_of_the_script_interface_written_by_a_literal_key_alone() {
 }
 
 #[test]
-fn an_and_of_an_element_that_is_never_truthy_is_its_left_operand() {
-    // The kept `??` is the missing value's alone: an `&&` whose left
-    // element is never truthy is its left operand, as any (D-228).
+fn an_and_of_an_element_that_is_never_truthy_keeps_its_right_operand() {
+    // The type says the element is never truthy; the value may be a read
+    // whose narrowing no longer held (D-1021).
     let typed_ast = lowered(
         "function main(): number { const xs: null[] = [null]; const v = xs[0] && 1; return 0; }",
     );
-    assert!(!expressions(&typed_ast).iter().any(|e| matches!(
+    assert!(expressions(&typed_ast).iter().any(|e| matches!(
         e.kind,
         TypedExprKind::Binary {
             op: submilli_front_end::BinOp::And,
@@ -1183,17 +1184,24 @@ fn members_and_paths_of_large_inputs_lower_in_bounded_time() {
 }
 
 #[test]
-fn a_path_narrowed_across_a_call_has_the_declared_type() {
-    // Row `path-narrowing-across-calls` (O-136, PRF-025): `clear(b)`, which
-    // writes `b.v`, ends its narrowing, so the read after it is no narrowed
-    // path, the declared `number | null`, and the `??` on it is kept.
+fn a_path_narrowed_across_a_call_is_a_checked_read_of_the_path() {
+    // Row `path-narrowing-across-calls` (O-136, D-1021): `clear(b)`, which
+    // writes `b.v`, keeps its narrowing, so the read after it is a narrowed
+    // read of the path, and the `??` on it is kept.
     let typed_ast = lowered(
         "type Box = { v: number | null };\n\
          function clear(b: Box): void { b.v = null; }\n\
          function f(b: Box): number { if (b.v !== null) { clear(b); return (b.v ?? 9) + 0; } return 0; }\n\
          function main(): number { return f({ v: 5 }); }",
     );
-    assert_eq!(narrowed_paths(&typed_ast), []);
+    assert_eq!(
+        narrowed_paths(&typed_ast),
+        [(
+            "b.v".to_string(),
+            Type::Union(vec![Type::Number, Type::Null]),
+            Type::Number
+        )]
+    );
     assert!(
         expressions(&typed_ast)
             .iter()

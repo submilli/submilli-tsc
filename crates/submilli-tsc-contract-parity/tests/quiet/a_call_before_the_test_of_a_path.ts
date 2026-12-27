@@ -1,6 +1,5 @@
 // A call before the test of `b.v`, none between the test and the read:
-// the narrowing holds (the other side of row `path-narrowing-across-calls`,
-// which the checker builds since PRF-025).
+// the narrowing holds (the other side of row `path-narrowing-across-calls`).
 type Box = {
   v: number | null;
 };

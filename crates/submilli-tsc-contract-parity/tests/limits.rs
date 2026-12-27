@@ -337,15 +337,57 @@ fn nested_narrowed_callee(k: usize) -> String {
 }
 
 /// `x ?? y` whose right operand TypeScript leaves out, below `k`
-/// additions: the left operand's narrowed read in the operator's place,
-/// `k + 4` levels.
-fn nested_sole_left_operand(k: usize) -> String {
+/// additions: the operator, and the left operand's narrowed read and the
+/// binding's below it, `k + 5` levels.
+fn nested_left_out_operand(k: usize) -> String {
     nested_after(
         "function f(x: number | null, y: number): number",
         NOT_NULL,
         k,
         "(x ?? y)",
         "f(7, 1)",
+        "7",
+    )
+}
+
+/// [`nested_left_out_operand`] of a right operand of another type, a
+/// property's read: the operator, the cast of the right operand, the read
+/// and its receiver, `k + 6` levels.
+fn nested_cast_left_out_operand(k: usize) -> String {
+    nested_after(
+        "function f(x: number | null, y: { s: string }): number",
+        NOT_NULL,
+        k,
+        "(x ?? y.s)",
+        "f(7, { s: \"a\" })",
+        "7",
+    )
+}
+
+/// `(!found && n) as number` of a `found` a callback sets, below `k`
+/// additions: the cast of the operator, the operator, the boolean the
+/// negation is held to, the negation, the narrowed read and the binding's,
+/// `k + 7` levels (PRF-034).
+fn nested_stale_negation(k: usize) -> String {
+    nested_after(
+        "function f(n: number): number",
+        "let found = false;\n  [1].forEach(() => { found = n === 0; });",
+        k,
+        "((!found && n) as number)",
+        "f(7)",
+        "7",
+    )
+}
+
+/// `(u + "a").length` of an `Uppercase<T>` below `k` additions: the
+/// property, the addition, the conversion and the read (PRF-034).
+fn nested_deferred_string(k: usize) -> String {
+    nested_after(
+        "function f<T extends string>(u: Uppercase<T>): number",
+        "",
+        k,
+        "(u + \"a\").length",
+        "f(\"ABCDEF\")",
         "7",
     )
 }
@@ -1441,7 +1483,8 @@ fn nested_long_template(k: usize) -> String {
     )
 }
 
-/// `+` of a string and a converted number below `k` additions (INT-020).
+/// `+` of a string and a number, held to the primitives and converted, below
+/// `k` additions (INT-020, PRF-034).
 fn nested_concatenation(k: usize) -> String {
     nested_after(
         "function f(x: number): number",
@@ -1493,7 +1536,8 @@ fn nested_compound_value(k: usize) -> String {
 }
 
 /// A prefix update used as a value below `k` additions: the sequence,
-/// the held addition, its read and its one (INT-020).
+/// the held addition, its read's conversion, the read and the one (INT-020,
+/// PRF-034).
 fn nested_prefix_update(k: usize) -> String {
     nested_after(
         "function f(): number",
@@ -1605,7 +1649,7 @@ fn nested_element_compound(k: usize) -> String {
 }
 
 /// A postfix update of a field below `k` additions: the held read, the
-/// held step and its operands (INT-034).
+/// held step, its operand's conversion and that one's (INT-034, PRF-034).
 fn nested_field_postfix(k: usize) -> String {
     nested_after(
         "type O = { p: number };\nfunction f(o: O): number",
@@ -2762,7 +2806,7 @@ fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 142] = [
+    let limits: [Limit<'_>; 145] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -2869,8 +2913,26 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         ),
         (
             "typed height, an operand TypeScript leaves out",
-            nested_sole_left_operand,
-            1020,
+            nested_left_out_operand,
+            1019,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a cast operand TypeScript leaves out",
+            nested_cast_left_out_operand,
+            1018,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an operator that may give a boolean",
+            nested_stale_negation,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a string of a deferred type",
+            nested_deferred_string,
+            1018,
             TYPED_HEIGHT,
         ),
         (
@@ -3069,13 +3131,13 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         (
             "typed height, a template's balanced parts",
             nested_long_template,
-            1016,
+            1015,
             TYPED_HEIGHT,
         ),
         (
             "typed height, a concatenation's conversion",
             nested_concatenation,
-            1018,
+            1017,
             TYPED_HEIGHT,
         ),
         (
@@ -3099,7 +3161,7 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         (
             "typed height, a prefix update",
             nested_prefix_update,
-            1018,
+            1017,
             TYPED_HEIGHT,
         ),
         (
@@ -3143,13 +3205,13 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         (
             "typed height, a field's postfix update",
             nested_field_postfix,
-            1018,
+            1017,
             TYPED_HEIGHT,
         ),
         (
             "typed height, an element's prefix update",
             nested_element_prefix,
-            1017,
+            1016,
             TYPED_HEIGHT,
         ),
         (
@@ -4389,7 +4451,7 @@ fn int100_shape(form: &str, k: usize) -> String {
 /// run there.
 const INT100_HEIGHTS: [(&str, usize); 12] = [
     ("mapped", 1018),
-    ("primitive", 1018),
+    ("primitive", 1017),
     ("members", 1017),
     ("aliased-access", 1018),
     ("narrowed-getter", 1016),

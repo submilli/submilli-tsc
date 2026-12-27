@@ -688,13 +688,23 @@ fn an_assignment_or_an_update_reads_a_type_parameters_value_through_its_bound() 
     assert!(
         ids(&typed_ast)
             .into_iter()
-            .any(|id| render(&typed_ast, id) == "(x as T & number) Add 1: number")
+            .any(|id| render(&typed_ast, id) == "<Unary> Add 1: number")
     );
-    // A property's postfix update: the held read viewed in the step.
+    // (`+x`, `++`'s ToNumeric, takes the value as it is, PRF-034; `--x`,
+    // whose operator converts, reads it through its bound.)
+    let source = "function f<T extends number>(x: T): number {\n  --x;\n  return x;\n}\n";
+    let typed_ast = lowered(source);
+    assert!(
+        ids(&typed_ast)
+            .into_iter()
+            .any(|id| render(&typed_ast, id) == "(x as T & number) Sub 1: number")
+    );
+    // A property's postfix update holds that number too.
     let source = "function f<T extends number>(o: { n: T }): number {\n  return o.n++;\n}\n";
     let form = form_at(source, "o.n++");
     assert!(
-        form.contains("(#updated_1 as T & number) Add 1: number"),
+        form.contains("const #updated_1: number = <Unary>;")
+            && form.contains("#updated_1 Add 1: number"),
         "{form}"
     );
     // A bound of bigints: TypeScript types the update `number` (by the
@@ -851,10 +861,10 @@ fn each_view_of_a_call_by_type_is_a_level_of_the_tree() {
         "(x: (string & { m?(): number }) | { m(): number })",
         " const v = x.m!(); ",
     );
-    // An update's held read viewed through its bound in its step.
+    // An update holds its read converted, which no view is a level of.
     let postfix = height_threshold("(o: { n: number })", " const v = o.n++; ");
     let generic_postfix = height_threshold("<T extends number>(o: { n: T })", " const v = o.n++; ");
-    assert_eq!(generic_postfix, postfix - 1);
+    assert_eq!(generic_postfix, postfix);
     // A `new` of a union's value is `Object`'s construct signature on the
     // value, as one constructor's is its own (INT-043); through a bound,
     // the receiver's view a level more.

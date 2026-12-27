@@ -677,7 +677,7 @@ fn typed_catch_clauses_are_the_trys_catches_in_order() {
     assert_eq!(
         body_of(&typed_ast, "f"),
         "{ let r: string = \"\"; try { if ((k Gt 0)) { throw call(\"h\", undefined) } } \
-         catch (e: HttpError) { r = (r Add <IntrinsicCall>) } \
+         catch (e: HttpError) { r = ((r as string) Add <IntrinsicCall>) } \
          catch (#catch_0: TypeError) { let message: string = <Sequence>; { r = message } } \
          catch (e: Error) { r = <FieldAccess> } finally { r = (r Add \"!\") }; return r }"
     );

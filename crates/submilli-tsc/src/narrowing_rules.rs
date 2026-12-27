@@ -1,5 +1,5 @@
 //! The `strict` narrowing rows (PRF-028), rules of the layer after the
-//! check (D-231): the flow walk is the pin's (with rows O-127 to O-136's
+//! check (D-231): the flow walk is the pin's (with rows O-128 to O-135's
 //! hooks), and each read it narrowed is held to what this language profile
 //! narrows. STC0079, at a read whose use needs the narrowed type
 //! ([`uses`], D-989):
@@ -9,8 +9,7 @@
 //!   auto-accessor): each read runs the getter, whose value may differ.
 //! - **`stable-predicate-reference`** (O-37): a read of an element of an
 //!   array or a tuple; and a read of a property path that a call of a
-//!   user's predicate or assertion narrows, or an aliased condition with a
-//!   call or a write after it ([`predicates`]).
+//!   user's predicate or assertion narrows ([`predicates`]).
 //! - **`closure-assignment-extent`** (O-39): a read of a variable in a
 //!   function created within the value of an assignment of that variable,
 //!   in the declaration list that declares it (`let x: A | B = a, z = (x =
@@ -118,7 +117,6 @@ pub(crate) fn check(
         while let Some(node) = stack.pop() {
             match node.kind(ast) {
                 SyntaxKind::CallExpression => predicates.note(checker, ast, files, root, node),
-                SyntaxKind::Identifier => predicates.note_name(checker, ast, root, node),
                 _ => {}
             }
             node.for_each_child(ast, |child| {
@@ -511,7 +509,7 @@ impl Rules<'_, '_, '_> {
             Held::Predicate => (
                 "stable-predicate-reference",
                 format!(
-                    "'{text}' reads a property that the call which tested it, or code after the test, may have changed, so the test does not narrow it: {types}"
+                    "'{text}' reads a property that the call which tested it may have changed, so the test does not narrow it: {types}"
                 ),
                 bind,
             ),

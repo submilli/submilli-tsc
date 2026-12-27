@@ -1,43 +1,28 @@
-//! Rows `narrowing-across-calls` (the operator's O-127, D-232),
-//! `narrowing-across-own-calls` (O-132, D-239) and `captured-reassignment`
-//! (O-36, whose case O-127 covers): which variables hold a narrowing in
-//! which functions (PRF-005, D-954).
+//! Row `narrowing-across-own-calls` (the operator's O-132, D-239): which
+//! calls of a function end a narrowing it holds of a variable it assigns
+//! itself (PRF-005, D-955).
 //!
 //! TypeScript narrows a variable by the tests and assignments its reading
-//! function's flow walk sees, and the walk does not follow a call. A
-//! variable that a function other than the reading one assigns may change
-//! at any call, and a variable of the top level that only the reading
-//! function assigns may change at a call that runs that function again.
-//! The analysis finds, in one walk of each source file of the program
-//! (not of a declaration file, which runs nothing), kept for the
-//! program's check:
+//! function's flow walk sees, and the walk does not follow a call: a
+//! variable of the top level that only the reading function assigns may
+//! change at a call that runs that function again. (A variable another
+//! function assigns keeps TypeScript's narrowing, and the program checks
+//! the value at the read's use: row `narrowing-across-calls`, O-127 as
+//! amended, D-1021.) The analysis finds, in one walk of each source file of
+//! the program (not of a declaration file, which runs nothing), kept for
+//! the program's check:
 //!
-//! - **The writers of each variable** (O-127): the containers that assign
-//!   it (a write is an identifier the pin takes as an assignment's
-//!   target, `getAssignmentTargetKind`, through assertions and
-//!   parentheses), other than the one that declares it. A container is the pin's flow container
+//! - **The writers of each variable**: the containers that assign it (a
+//!   write is an identifier the pin takes as an assignment's target,
+//!   `getAssignmentTargetKind`, through assertions and parentheses), other
+//!   than the one that declares it. A container is the pin's flow container
 //!   (`getControlFlowContainer`): a function-like node that is not
 //!   immediately invoked, a property declaration, a module block or a
 //!   source file (a class's static block is its container's flow, whose
-//!   walk sees it). The declaring
-//!   container's writes are its own walk's: no other function's run can
-//!   interleave with them, a function's run of the declaring function
-//!   being another frame of its own variables, while neither the
-//!   declaring nor the reading container is an `async` function or a
-//!   generator (whose suspension lets other code run; refused by the
-//!   syntax gate, `async-await` and `generators`). A read in a container
-//!   that is not among the writers of a variable another container
-//!   assigns holds no narrowing (`Checker::hook_assigned_elsewhere`), nor
-//!   does a read of a mutable variable of an ambient declaration (a
-//!   package's or the prelude's `let`), which code the program does not
-//!   show may assign, or of a mutable export of a namespace that the
-//!   program may write through the namespace's object (`NamespaceWrites`,
-//!   I-836, D-992): it writes a member of the name, or by a key that may
-//!   be it, or lets the namespace, or one around it, out as a value, or
-//!   the file exports anything. The
-//!   analysis asks the checker for nothing that may check an expression
-//!   (an alias's target, a symbol's late-bound exports): such a check
-//!   would read a variable, whose hook asks for the analysis again.
+//!   walk sees it). The analysis asks the checker for nothing that may
+//!   check an expression (an alias's target, a symbol's late-bound
+//!   exports): such a check would read a variable, whose walk asks for the
+//!   analysis again.
 //! - **The calls that may run a function again** (O-132): of a variable of
 //!   a source file's or a namespace's top level whose one writer is the
 //!   reading function, the calls in that function that may run it (a
@@ -112,7 +97,6 @@
 use std::rc::Rc;
 
 use super::held_arrays::is_name;
-use super::parameter_defaults::DefaultWrites;
 use super::written_types::{TYPE_BUDGET, WrittenNames};
 use crate::prelude::*;
 
@@ -171,23 +155,10 @@ impl CallNodeSkips {
 /// `Checker::refused_narrowings`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefusedNarrowing {
-    /// Another container assigns the variable: `at` is one such write (an
-    /// identifier).
-    AssignedElsewhere { at: Node },
-    /// The variable is a mutable one of an ambient declaration.
-    Ambient,
-    /// The variable is a mutable export of a namespace, which code that
-    /// reaches the namespace's object may assign.
-    NamespaceExport,
     /// A call node between the narrowing and the read (`call`, the call or
     /// the expression whose calls ran there) may run the reading function
     /// again, which assigns the variable.
     UndoneByCall { call: Node },
-    /// A call or a write between the narrowing of a property path and its
-    /// read (`at`: the call, the expression whose calls ran there, or the
-    /// written target; `write`: a write) may write the path (row
-    /// `path-narrowing-across-calls`, O-136).
-    PathUndone { at: Node, write: bool },
     /// A `case`'s test that may have run assigns the variable, or an
     /// object of the path, at `at` (row `case-test-assignment`, O-187).
     CaseTestWrite { at: Node },
@@ -207,10 +178,6 @@ pub enum RefusedNarrowing {
     /// assignments, is one the flow walk cannot type at the read (row
     /// `evolving-variable-fallback`, O-186).
     Undetermined { declaration: Node },
-    /// The parameter has a default, and the assignment of it at `at` may
-    /// store `undefined` before the closure that reads it runs (row
-    /// `closure-parameter-default`, O-194).
-    DefaultUndone { at: Node },
     /// The read is of a member of a branded primitive that no value of the
     /// primitive has (row `brand-member`, O-135).
     BrandMember,
@@ -219,8 +186,7 @@ pub enum RefusedNarrowing {
 impl RefusedNarrowing {
     /// Whether a test of the read right before its use narrows it no more
     /// than the refused one: not where a `case`'s test, a condition or a later
-    /// turn of a loop undid that one alone, nor where an assignment undid a
-    /// parameter's default.
+    /// turn of a loop undid that one alone.
     pub fn refuses_every_test(self) -> bool {
         !matches!(
             self,
@@ -228,27 +194,16 @@ impl RefusedNarrowing {
                 | Self::CoalescingCondition { .. }
                 | Self::LeftOperandValue { .. }
                 | Self::LaterTurn { .. }
-                | Self::DefaultUndone { .. }
         )
     }
 }
 
-/// A write of a variable by a container other than its declaring one.
-#[derive(Clone, Copy)]
-struct Write {
-    container: Node,
-    at: Node,
-}
-
-/// What the walk found of the writes of one variable.
+/// The first two containers, other than the declaring one, that write a
+/// variable.
 #[derive(Clone, Copy, Default)]
-struct Writes {
-    /// The first two writes, by distinct containers other than the
-    /// declaring one.
-    first: Option<Write>,
-    second: Option<Write>,
-    /// A write by the declaring container.
-    declaring: Option<Write>,
+struct Writers {
+    first: Option<Node>,
+    second: Option<Node>,
 }
 
 /// What a call runs.
@@ -275,20 +230,14 @@ const PARTS: usize = ARGUMENT_BUDGET + 1;
 /// The analysis of a program (the module documentation).
 #[derive(Default)]
 pub(crate) struct Stability {
-    /// By variable (the merged symbol of its export, if any): its writes.
-    writes: FxHashMap<SymbolId, Writes>,
+    /// By variable (the merged symbol of its export, if any): its writers.
+    writers: FxHashMap<SymbolId, Writers>,
     /// By variable: its declaring container.
     declaring: FxHashMap<SymbolId, Node>,
     /// By container that is the one writer of a variable of a source
     /// file's or a namespace's top level: its calls that may run it again, sorted by
     /// start (none: no entry).
     own_calls: FxHashMap<Node, Rc<[Node]>>,
-    /// How the program may write a namespace's mutable export but by its
-    /// bare name.
-    namespaces: NamespaceWrites,
-    /// The writes of the parameters that have a default (row
-    /// `closure-parameter-default`).
-    pub(super) defaults: DefaultWrites,
 }
 
 /// What the walk keeps of each container.
@@ -335,8 +284,7 @@ struct Walked<'a> {
     exposed: FxHashSet<SymbolId>,
     library: Library<'a>,
     members: Members,
-    raw_writes: Vec<(SymbolId, Write)>,
-    namespaces: NamespaceWrites,
+    writes: Vec<(SymbolId, Node)>,
 }
 
 impl Walked<'_> {
@@ -378,13 +326,6 @@ fn is_callable(ast: &Ast, container: Node) -> bool {
         container.kind(ast),
         SyntaxKind::ModuleBlock | SyntaxKind::SourceFile
     )
-}
-
-/// Whether `container` is an `async` function or a generator.
-fn suspends(ast: &Ast, container: Node) -> bool {
-    is_function_like_kind(container.kind(ast))
-        && get_function_flags(ast, container)
-            .intersects(FunctionFlags::ASYNC | FunctionFlags::GENERATOR)
 }
 
 /// The callee of the call-like `node` (through parentheses): a call's
@@ -431,29 +372,6 @@ fn is_computed_member_name_container(ast: &Ast, node: Node) -> bool {
         SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
     ) && is_container(ast, node)
         && node.name(ast).kind(ast) == SyntaxKind::ComputedPropertyName
-}
-
-/// Whether the variable declaration `declaration`, or the binding element
-/// of one (`export let { a } = …`, through its patterns to the root
-/// declaration, as the modifier flags are found), is an export of a
-/// namespace (`namespace N { export let g = … }`): the namespace's object
-/// holds it, and code the analysis does not follow (a value of the
-/// namespace, a class's `this` the namespace merges with) may write it.
-pub(super) fn is_namespace_export(ast: &Ast, declaration: Node) -> bool {
-    let root = get_root_declaration(ast, declaration);
-    if root.kind(ast) != SyntaxKind::VariableDeclaration {
-        return false;
-    }
-    // (Its list's statement's block; a declaration may have no parent, as
-    // the runtime's built declarations have none.)
-    let list = root.parent(ast);
-    if list.is_nil() {
-        return false;
-    }
-    let statement = list.parent(ast);
-    statement.is_some()
-        && statement.parent(ast).kind(ast) == SyntaxKind::ModuleBlock
-        && get_combined_modifier_flags(ast, declaration).intersects(ModifierFlags::EXPORT)
 }
 
 /// Whether the identifier `node` is the callee of a call-like node, through
@@ -595,7 +513,6 @@ struct CallNames {
     /// the default library by.
     roots: FxHashSet<Name>,
     members: Members,
-    namespaces: NamespaceWrites,
 }
 
 /// The members the program writes: a call of one of the default library's
@@ -604,8 +521,6 @@ struct CallNames {
 #[derive(Default)]
 struct Members {
     named: FxHashSet<Name>,
-    /// Those of `named` that an access writes or deletes.
-    written: FxHashSet<Name>,
     /// The element accesses written by a key that is no literal.
     keyed: Vec<Node>,
     /// The members declared by a computed name that is no literal, which
@@ -731,15 +646,12 @@ impl Members {
                 if is_written(ast, node) || is_deleted(ast, node) =>
             {
                 self.name(ast, node.name(ast));
-                self.written.insert(node.name(ast).text_name(ast));
             }
             SyntaxKind::ElementAccessExpression
                 if is_written(ast, node) || is_deleted(ast, node) =>
             {
                 let key = node.argument_expression(ast);
-                if self.key(ast, key) {
-                    self.written.insert(key.text_name(ast));
-                } else {
+                if !self.key(ast, key) {
                     self.keyed.push(node);
                 }
             }
@@ -779,117 +691,9 @@ fn is_declared_name(ast: &Ast, name: Node) -> bool {
     ) && parent.name(ast) == name
 }
 
-/// How the program may write the mutable exports of its namespaces but by
-/// their bare names (`hook_assigned_elsewhere`; I-836): by the names of
-/// the namespaces and of the members alone, whichever they are of.
-#[derive(Default)]
-struct NamespaceWrites {
-    /// The names of the program's namespaces.
-    names: FxHashSet<Name>,
-    /// Those the program reads as a value (an argument, an alias's
-    /// target), not as the object of a member's read or write: code it
-    /// does not show may write the members.
-    exposed: FxHashSet<Name>,
-    /// The names of the members it writes or deletes.
-    written: FxHashSet<Name>,
-    /// Whether it may write a member of any name.
-    any: bool,
-    /// The source files that export anything: what imports them may reach
-    /// a namespace.
-    exporting: FxHashSet<Node>,
-}
-
-impl NamespaceWrites {
-    /// Adds what `node` tells of the namespaces: a name of one, and an
-    /// identifier that may read one (told by its name alone).
-    fn add(&mut self, ast: &Ast, node: Node) {
-        match node.kind(ast) {
-            SyntaxKind::ModuleDeclaration if node.name(ast).kind(ast) == SyntaxKind::Identifier => {
-                self.names.insert(node.name(ast).text_name(ast));
-            }
-            // (`N.f()` gives `f` the namespace as its `this`, which no name
-            // of it shows.)
-            SyntaxKind::ThisKeyword if !self.any => {
-                let container = get_this_container(ast, node, false, false);
-                // (A source file's has no parent.)
-                let around = container.parent(ast);
-                self.any = around.is_nil() || !is_class_like(ast, around);
-            }
-            SyntaxKind::Identifier => {
-                let parent = node.parent(ast);
-                if parent.kind(ast) == SyntaxKind::ModuleDeclaration && parent.name(ast) == node {
-                    return;
-                }
-                self.any |= node.text(ast) == "globalThis"
-                    || node.text(ast) == "this" && parent.kind(ast) == SyntaxKind::Parameter;
-                // (`N` of `N.g`, or `B` of `A.B.g`.)
-                let read = if parent.kind(ast) == SyntaxKind::PropertyAccessExpression
-                    && parent.name(ast) == node
-                {
-                    parent
-                } else {
-                    node
-                };
-                if !is_members_object(ast, read) {
-                    self.exposed.insert(node.text_name(ast));
-                }
-            }
-            SyntaxKind::SourceFile if is_external_module(ast, node) => {
-                let exports = node.statements(ast).iter().any(|statement| {
-                    matches!(
-                        statement.kind(ast),
-                        SyntaxKind::ExportDeclaration | SyntaxKind::ExportAssignment
-                    ) || has_syntactic_modifier(ast, statement, ModifierFlags::EXPORT)
-                });
-                if exports {
-                    self.exporting.insert(node);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Whether code but its namespace's own, by its bare name, may write
-    /// the export of `declaration` (a variable's, or a pattern's element).
-    fn may_write(&self, ast: &Ast, declaration: Node) -> bool {
-        if self.any
-            || self
-                .exporting
-                .contains(&get_source_file_of_node(ast, declaration))
-            || self.written.contains(&declaration.name(ast).text_name(ast))
-        {
-            return true;
-        }
-        let mut at = declaration.parent(ast);
-        while at.is_some() {
-            if at.kind(ast) == SyntaxKind::ModuleDeclaration
-                && self.exposed.contains(&at.name(ast).text_name(ast))
-            {
-                return true;
-            }
-            at = at.parent(ast);
-        }
-        false
-    }
-}
-
-/// Whether the value of `node` is only the object of a member a literal
-/// names (`node.g`, `node["g"]`), through parentheses, `!` and assertions.
-fn is_members_object(ast: &Ast, node: Node) -> bool {
-    let (top, parent) = past_assertions(ast, node);
-    match parent.kind(ast) {
-        SyntaxKind::PropertyAccessExpression => parent.expression(ast) == top,
-        SyntaxKind::ElementAccessExpression => {
-            parent.expression(ast) == top
-                && is_string_or_numeric_literal_like(ast, parent.argument_expression(ast))
-        }
-        _ => false,
-    }
-}
-
 /// The outermost expression of the value of `node` through parentheses,
 /// `!` and assertions, and its parent.
-pub(super) fn past_assertions(ast: &Ast, node: Node) -> (Node, Node) {
+fn past_assertions(ast: &Ast, node: Node) -> (Node, Node) {
     let mut top = node;
     let mut parent = node.parent(ast);
     while matches!(
@@ -926,14 +730,14 @@ fn is_well_known_symbol(ast: &Ast, node: Node) -> bool {
 
 /// Whether the access `node` is what a `delete` deletes, through
 /// parentheses and assertions.
-pub(super) fn is_deleted(ast: &Ast, node: Node) -> bool {
+fn is_deleted(ast: &Ast, node: Node) -> bool {
     past_assertions(ast, node).1.kind(ast) == SyntaxKind::DeleteExpression
 }
 
 /// The value the write of `access`, an access or a name, may leave there:
 /// that of an assignment's right side, none (a primitive) for an
 /// arithmetic one and an update; `None` for a write by a pattern or a loop.
-pub(super) fn written_value(ast: &Ast, access: Node) -> Option<Option<Node>> {
+fn written_value(ast: &Ast, access: Node) -> Option<Option<Node>> {
     let (top, parent) = past_assertions(ast, access);
     match parent.kind(ast) {
         SyntaxKind::BinaryExpression if parent.left(ast) == top => {
@@ -1438,8 +1242,7 @@ impl<'a> Checker<'a> {
             .collect();
         let found = Self::call_names(ast, &files);
         let mut walked = self.walk_containers(&files, found);
-        let mut stability = self.record_writes(&walked);
-        stability.namespaces = std::mem::take(&mut walked.namespaces);
+        let mut stability = self.record_writers(&walked);
         let sole_writers = Self::sole_writers(ast, &stability);
         if sole_writers.is_empty() {
             return stability;
@@ -1455,7 +1258,6 @@ impl<'a> Checker<'a> {
         let mut names: FxHashSet<Name> = FxHashSet::default();
         let mut roots: FxHashSet<Name> = FxHashSet::default();
         let mut members = Members::default();
-        let mut namespaces = NamespaceWrites::default();
         for &file in files {
             let mut stack = vec![file];
             while let Some(node) = stack.pop() {
@@ -1468,7 +1270,6 @@ impl<'a> Checker<'a> {
                     false
                 });
                 members.add(ast, node);
-                namespaces.add(ast, node);
                 let named = match node.kind(ast) {
                     SyntaxKind::FunctionDeclaration | SyntaxKind::FunctionExpression => {
                         Some(node.name(ast))
@@ -1502,46 +1303,11 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        namespaces.any |= members.any;
         CallNames {
             names,
             roots,
             members,
-            namespaces,
         }
-    }
-
-    /// How the program may write its namespaces' mutable exports
-    /// (`NamespaceWrites`), with the members it writes: by a key that is no
-    /// literal it may write any, but of an object whose written type is a
-    /// container of the default library, or by a number.
-    fn namespace_writes(
-        &mut self,
-        mut namespaces: NamespaceWrites,
-        members: &Members,
-        library: &mut Library<'_>,
-    ) -> NamespaceWrites {
-        if namespaces.names.is_empty() {
-            return NamespaceWrites::default();
-        }
-        let ast = self.ast;
-        namespaces.written = members.written.clone();
-        for &access in &members.keyed {
-            if namespaces.any {
-                break;
-            }
-            let mut types = TYPE_BUDGET;
-            namespaces.any = !self.is_written_number(
-                access.argument_expression(ast),
-                &mut library.names,
-                &mut types,
-            ) && !self.is_librarys_object(
-                access.expression(ast),
-                &mut library.names,
-                &mut types,
-            );
-        }
-        namespaces
     }
 
     /// The names of the members the program writes (`Members`), or `None`
@@ -1608,7 +1374,6 @@ impl<'a> Checker<'a> {
             names,
             roots,
             members,
-            namespaces,
         }: CallNames,
     ) -> Walked<'a> {
         let ast = self.ast;
@@ -1637,8 +1402,7 @@ impl<'a> Checker<'a> {
             converts: false,
             species: false,
         };
-        let namespaces = self.namespace_writes(namespaces, &members, &mut library);
-        let mut raw_writes: Vec<(SymbolId, Write)> = Vec::new();
+        let mut writes: Vec<(SymbolId, Node)> = Vec::new();
         // (The second walk: each node with its container, and the container
         // whose run evaluates it: a member's computed name runs where the
         // class or the object literal is evaluated, though its container
@@ -1733,13 +1497,7 @@ impl<'a> Checker<'a> {
                             if let Some(symbol) = self.stability_name(node, &library.names).symbol
                                 && self.sym(symbol).flags.intersects(SymbolFlags::VARIABLE)
                             {
-                                raw_writes.push((
-                                    symbol,
-                                    Write {
-                                        container,
-                                        at: node,
-                                    },
-                                ));
+                                writes.push((symbol, container));
                             }
                         }
                         if roots.contains(&node.text_name(ast))
@@ -1778,8 +1536,7 @@ impl<'a> Checker<'a> {
             exposed,
             library,
             members,
-            raw_writes,
-            namespaces,
+            writes,
         }
     }
 
@@ -1806,29 +1563,25 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Each variable's writes (`Writes`) and its declaring container.
-    fn record_writes(&self, walked: &Walked<'_>) -> Stability {
+    /// Each variable's writers (`Writers`) and its declaring container.
+    fn record_writers(&self, walked: &Walked<'_>) -> Stability {
         let mut stability = Stability::default();
-        for &(symbol, write) in &walked.raw_writes {
+        for &(symbol, container) in &walked.writes {
             let declaration = self.sym(symbol).value_declaration;
-            stability
-                .defaults
-                .add(self.ast, (symbol, declaration), write.at);
             let declaring = walked.declared_in.get(&declaration).copied();
             if let Some(declaring) = declaring {
                 stability.declaring.insert(symbol, declaring);
             }
-            let writes = stability.writes.entry(symbol).or_default();
-            if Some(write.container) == declaring {
-                writes.declaring.get_or_insert(write);
-            } else if writes.first.is_none() {
-                writes.first = Some(write);
-            } else if writes.second.is_none()
-                && writes
-                    .first
-                    .is_some_and(|first| first.container != write.container)
-            {
-                writes.second = Some(write);
+            if Some(container) == declaring {
+                continue;
+            }
+            let writers = stability.writers.entry(symbol).or_default();
+            match writers.first {
+                None => writers.first = Some(container),
+                Some(first) if first != container => {
+                    writers.second.get_or_insert(container);
+                }
+                Some(_) => {}
             }
         }
         stability
@@ -1838,16 +1591,16 @@ impl<'a> Checker<'a> {
     /// file's or a namespace's top level.
     fn sole_writers(ast: &Ast, stability: &Stability) -> FxHashSet<Node> {
         let mut sole_writers: FxHashSet<Node> = FxHashSet::default();
-        for (symbol, writes) in &stability.writes {
-            if let (Some(first), None) = (writes.first, writes.second)
+        for (symbol, writers) in &stability.writers {
+            if let (Some(writer), None) = (writers.first, writers.second)
                 && let Some(&declaring) = stability.declaring.get(symbol)
                 && matches!(
                     declaring.kind(ast),
                     SyntaxKind::SourceFile | SyntaxKind::ModuleBlock
                 )
-                && is_callable(ast, first.container)
+                && is_callable(ast, writer)
             {
-                sole_writers.insert(first.container);
+                sole_writers.insert(writer);
             }
         }
         sole_writers
@@ -1992,63 +1745,6 @@ impl Checker<'_> {
         written_target(self.ast, node)
     }
 
-    /// Rows `narrowing-across-calls` (O-127) and `captured-reassignment`
-    /// (O-36): in `submilli` mode, why the read `node` of the variable
-    /// `symbol` (the merged symbol of its export, if any) holds no
-    /// narrowing, where a container other than the reading one assigns it
-    /// (the module documentation), or it is a mutable variable of an
-    /// ambient declaration; `None` otherwise, and in `pin` mode.
-    pub(crate) fn hook_assigned_elsewhere(
-        &mut self,
-        node: Node,
-        symbol: SymbolId,
-    ) -> Option<RefusedNarrowing> {
-        self.compiler_options.submilli_scope()?;
-        let ast = self.ast;
-        // (An import's binding reads the variable it names, which a
-        // function of its module may assign: a package's `let` too.)
-        let symbol = if self.sym(symbol).flags.intersects(SymbolFlags::ALIAS) {
-            let target = self.resolve_alias(symbol);
-            if target.is_nil() || target == self.unknown_symbol {
-                return None;
-            }
-            self.get_export_symbol_of_value_symbol_if_exported(target)
-        } else {
-            symbol
-        };
-        let data = self.sym(symbol);
-        if !data.flags.intersects(SymbolFlags::VARIABLE) {
-            return None;
-        }
-        let declaration = data.value_declaration;
-        if declaration.is_some()
-            && declaration.flags(ast).intersects(NodeFlags::AMBIENT)
-            && !self.is_var_const_like(declaration)
-        {
-            return Some(RefusedNarrowing::Ambient);
-        }
-        if declaration.is_some()
-            && is_namespace_export(ast, declaration)
-            && !self.is_var_const_like(declaration)
-            && self.stability().namespaces.may_write(ast, declaration)
-        {
-            return Some(RefusedNarrowing::NamespaceExport);
-        }
-        let reader = self.get_control_flow_container(node);
-        let writes = *self.stability().writes.get(&symbol)?;
-        if let Some(other) = [writes.first, writes.second]
-            .into_iter()
-            .flatten()
-            .find(|write| write.container != reader)
-        {
-            return Some(RefusedNarrowing::AssignedElsewhere { at: other.at });
-        }
-        let declaring = writes.declaring?;
-        (declaring.container != reader
-            && (suspends(ast, declaring.container) || suspends(ast, reader)))
-        .then_some(RefusedNarrowing::AssignedElsewhere { at: declaring.at })
-    }
-
     /// Row `narrowing-across-own-calls` (O-132): in `submilli` mode, of a
     /// walk of the identifier `reference`, a read of a variable of a source
     /// file's or a namespace's top level whose one writer (but the top level) is the reading
@@ -2071,8 +1767,8 @@ impl Checker<'_> {
         }
         let reader = self.get_control_flow_container(reference);
         let stability = self.stability();
-        let writes = stability.writes.get(&symbol)?;
-        let (Some(first), None) = (writes.first, writes.second) else {
+        let writers = stability.writers.get(&symbol)?;
+        let (Some(writer), None) = (writers.first, writers.second) else {
             return None;
         };
         let top_level = stability.declaring.get(&symbol).is_some_and(|&declaring| {
@@ -2081,7 +1777,7 @@ impl Checker<'_> {
                 SyntaxKind::SourceFile | SyntaxKind::ModuleBlock
             )
         });
-        if first.container != reader || !top_level {
+        if writer != reader || !top_level {
             return None;
         }
         let ends = stability.own_calls.get(&reader).cloned()?;

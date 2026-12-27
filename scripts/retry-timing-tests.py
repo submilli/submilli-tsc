@@ -86,6 +86,7 @@ def crate_dir(root, path):
 
 
 ITEM_START = re.compile(r"^\s*(#\[|(pub(\([^)]*\))? )?(const |async |unsafe )*fn )", re.M)
+IMPORT = re.compile(r"^use crate::([a-z0-9_]+(?:::[a-z0-9_]+)*)::([a-z0-9_]+|\{[^{}]*\});", re.M)
 CALLED = re.compile(r"\b([a-z_][a-z0-9_]*)\s*\(")
 
 
@@ -99,12 +100,28 @@ def helper_body(text, name):
     return rest[: n.start()] if n else rest
 
 
-def measures_time(text, body):
-    """The body reads the clock, itself or through a function of the same file it calls (D-870)."""
+def imported_from(text, name, crate):
+    """The text of the file of the crate that `use crate::a::b::name;` (or `{.., name, ..}`) names, or None."""
+    for m in IMPORT.finditer(text):
+        names = [n.strip() for n in m.group(2).strip("{}").split(",")]
+        if name not in names:
+            continue
+        module = crate / "src" / Path(*m.group(1).split("::"))
+        for path in (module.with_suffix(".rs"), module / "mod.rs"):
+            if path.is_file():
+                return path.read_text(errors="replace")
+    return None
+
+
+def measures_time(text, body, crate):
+    """The body reads the clock, itself or through a function it calls of its file or one the file imports (D-870)."""
     if any(t in body for t in TIMING):
         return True
     for called in sorted(set(CALLED.findall(body))):
         helper = helper_body(text, called)
+        if helper is None:
+            imported = imported_from(text, called, crate)
+            helper = helper_body(imported, called) if imported is not None else None
         if helper is not None and any(t in helper for t in TIMING):
             return True
     return False
@@ -119,7 +136,7 @@ def is_timing(root, crate, target, name, panic_file):
             continue
         body = helper_body(text, short)
         if body is not None:
-            return measures_time(text, body)
+            return measures_time(text, body, crate)
     return False
 
 
@@ -196,6 +213,17 @@ def selftest():
             "#[test]\nfn through_helper() {\n    assert!(timed(8) < timed(2) * 5);\n}\n"
             "#[test]\nfn through_plain_helper() {\n    assert_eq!(work(1), 2);\n}\n"
         )
+        (crate / "src" / "clock").mkdir(parents=True)
+        (crate / "src" / "lib.rs").write_text("")
+        (crate / "src" / "clock" / "mod.rs").write_text(
+            "pub(crate) fn clocked(n: usize) -> Duration {\n    let s = Instant::now();\n    s.elapsed()\n}\n"
+            "pub(crate) fn counted(n: usize) -> usize {\n    n\n}\n"
+        )
+        (crate / "src" / "u.rs").write_text(
+            "use crate::clock::{counted, clocked};\nuse crate::gone::missing;\n"
+            "#[test]\nfn through_import() {\n    assert!(clocked(8) < LIMIT);\n}\n"
+            "#[test]\nfn through_plain_import() {\n    assert_eq!(counted(1), missing(2));\n}\n"
+        )
         deps = root / "target" / "release" / "deps"
         deps.mkdir(parents=True)
         calls = root / "calls"
@@ -231,7 +259,11 @@ def selftest():
         plain = ("plain", "crates/c/tests/t.rs:8:5")
         helper = ("through_helper", "crates/c/tests/t.rs:15:5")
         plain_helper = ("through_plain_helper", "crates/c/tests/t.rs:19:5")
+        imported = ("u::through_import", "crates/c/src/u.rs:5:5")
+        plain_import = ("u::through_plain_import", "crates/c/src/u.rs:9:5")
         cases = [
+            ("timing through an imported helper passes alone", output(imported), "0", 0, 1),
+            ("an imported helper that reads no clock", output(plain_import), "0", 101, 0),
             ("timing failure passes alone", output(linear), "0", 0, 1),
             ("timing through a helper passes alone", output(helper), "0", 0, 1),
             ("a helper that reads no clock", output(plain_helper), "0", 101, 0),
@@ -274,7 +306,7 @@ def selftest():
             if (got, n) != (want, want_calls):
                 print(f"selftest: {title}: exit {got} after {n} reruns, expected {want} after {want_calls}")
                 bad += 1
-        want_calls = {f"{crate.resolve()} --exact {n} --test-threads=1" for n in ("linear", "through_helper")}
+        want_calls = {f"{crate.resolve()} --exact {n} --test-threads=1" for n in ("linear", "through_helper", "u::through_import")}
         if not all_calls or any(c not in want_calls for c in all_calls):
             print(f"selftest: reruns {all_calls!r}, expected each one of {sorted(want_calls)!r}")
             bad += 1

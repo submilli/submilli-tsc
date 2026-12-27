@@ -217,20 +217,7 @@ impl<'a> Checker<'a> {
             initial_type =
                 self.hook_automatic_non_null_start(t, flow_container != declaration_container);
         } else if assume_initialized && is_parameter {
-            let defaulted = self.remove_optionality_from_declared_type(t, declaration);
-            // SUBMILLI INTERVENTION (O-194): in `submilli` mode a closure's
-            // read of a parameter with a default that an assignment may set
-            // to `undefined` starts at the declared type
-            // (`hook_parameter_default_undone`, row
-            // `closure-parameter-default`); Go: checker.go:checkIdentifier
-            initial_type = if defaulted != t
-                && flow_container != declaration_container
-                && self.hook_parameter_default_undone(node, local_or_export_symbol)
-            {
-                t
-            } else {
-                defaulted
-            };
+            initial_type = self.remove_optionality_from_declared_type(t, declaration);
         } else if assume_initialized {
             initial_type = t;
         } else if type_is_automatic {
@@ -273,34 +260,15 @@ impl<'a> Checker<'a> {
             self.is_evolving_array_element_assignment(root, root.parent(self.ast));
             false
         };
-        // SUBMILLI INTERVENTION (O-127): in `submilli` mode a read of a
-        // variable that a container other than the reading one assigns
-        // holds no narrowing (rows `narrowing-across-calls`,
-        // `captured-reassignment`, `hook_assigned_elsewhere`): a variable
-        // TypeScript types by its assignments is then one the walk cannot
-        // type here (its evolving marker), as a read the walk leaves
-        // undetermined; Go: checker.go:checkIdentifier
-        let refused = self.hook_assigned_elsewhere(node, local_or_export_symbol);
-        let walked_type = flow_type;
-        let flow_type = match refused {
-            Some(cause) if type_is_automatic && !is_evolving_array_operation_target => {
-                if walked_type != t {
-                    self.refused_narrowings.insert(node, cause);
-                }
-                t
-            }
-            _ => flow_type,
-        };
         // SUBMILLI INTERVENTION (O-186): in `submilli` mode a read of a `let`
         // TypeScript types by its assignments, one of which is after its
-        // declaration, that the walk cannot type (or whose type another
-        // function may change, `refused`) is `unknown`, with no TS7034 or
-        // TS7005, narrowed by the tests of its own function; at the receiver
+        // declaration, that the walk cannot type is `unknown`, with no TS7034
+        // or TS7005, narrowed by the tests of its own function; at the receiver
         // of `x.length`, `x.push(…)` and `x[k] = …` too, where the pin gives
         // an `any` with no error (`hook_undetermined_variable`, row
         // `evolving-variable-fallback`, D-986); Go: checker.go:checkIdentifier
         if let Some(read) =
-            self.hook_undetermined_variable(node, symbol, (t, walked_type), refused, flow_container)
+            self.hook_undetermined_variable(node, symbol, (t, flow_type), flow_container)
         {
             return read;
         }
@@ -348,22 +316,6 @@ impl<'a> Checker<'a> {
             // Return the declared type to reduce follow-on errors
             return t;
         }
-        // SUBMILLI INTERVENTION (O-127): such a read (above) of any other
-        // variable has the declared type (of a parameter, with the
-        // `undefined` its default removes at the walk's start where another
-        // container may assign it, `hook_declared_read`), after the pin's
-        // test of its definite assignment by the walk; Go:
-        // checker.go:checkIdentifier
-        let flow_type = match refused {
-            Some(cause) if !type_is_automatic => {
-                let held = self.hook_declared_read(t, declaration, local_or_export_symbol);
-                if held != walked_type {
-                    self.refused_narrowings.insert(node, cause);
-                }
-                held
-            }
-            _ => flow_type,
-        };
         if assignment_kind != AssignmentKind::NONE {
             // Identifier is target of a compound assignment
             return self.get_base_type_of_literal_type(flow_type);

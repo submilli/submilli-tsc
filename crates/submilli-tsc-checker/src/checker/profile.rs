@@ -90,20 +90,13 @@
 //!   `strict_check_call` and `strict_check_assertion` run the check and
 //!   report its errors, each naming its row.
 //!
-//! The narrowing rows of PRF-005 (D-954), from the analysis of which
+//! The narrowing row of PRF-005 (D-955), from the analysis of which
 //! containers assign a variable and which calls may run a function again
 //! (`stability`):
 //!
-//! - `hook_assigned_elsewhere` (rows `narrowing-across-calls`, O-127, and
-//!   `captured-reassignment`, O-36): a read of a variable another
-//!   container assigns, or a mutable one of an ambient declaration, has
-//!   the declared type, not the flow walk's;
 //! - `hook_call_endings` (row `narrowing-across-own-calls`, O-132): the
 //!   flow walk of a read of a variable of the top level that only the
-//!   reading function assigns ends at a call that may run that function;
-//! - `hook_parameter_default_undone` (row `closure-parameter-default`,
-//!   O-194): a closure's read of a parameter with a default that an
-//!   assignment may set to `undefined` starts at the declared type.
+//!   reading function assigns ends at a call that may run that function.
 //!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
@@ -137,7 +130,6 @@ pub(crate) use absorbed::JoinedWays;
 pub(crate) use brand_members::BrandReads;
 mod case_writes;
 mod context_places;
-mod defined_values;
 mod finished_loops;
 mod fresh_values;
 mod held_arrays;
@@ -146,14 +138,10 @@ mod left_ways;
 mod member_variance;
 mod named_types;
 mod overloads;
-mod parameter_defaults;
-mod path_ranges;
-mod paths;
 mod primitive_views;
 mod relations;
 mod shared_type_parameters;
 mod stability;
-mod stated_types;
 mod undetermined;
 mod walk_ends;
 mod written_aliases;
@@ -166,9 +154,6 @@ pub(crate) use fresh_values::FreshReturn;
 pub use left_out_calls::LeftOutCalls;
 pub(crate) use left_ways::LeftWays;
 pub(crate) use member_variance::ReadonlyHeld;
-pub(crate) use path_ranges::PathRanges;
-pub(crate) use paths::PathRuns;
-pub use paths::{PathEnd, PathReads};
 pub(crate) use primitive_views::Comparison;
 pub(crate) use relations::{
     CastValue, Generic, IndexConstrained, IndexConstraintSite, MeasuredVariances, PairPlace,

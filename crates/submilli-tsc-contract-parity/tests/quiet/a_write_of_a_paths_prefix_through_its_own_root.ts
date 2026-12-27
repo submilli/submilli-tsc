@@ -2,7 +2,7 @@
 // and its read, and a write of another property through another
 // reference: the flow walk ends the narrowing at the first (the `??`
 // stays), and the second cannot change the path (the other side of row
-// `path-narrowing-across-calls`, which the checker builds since PRF-025).
+// `path-narrowing-across-calls`).
 type Inner = {
   v: number | null;
   w: number;

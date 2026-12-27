@@ -11948,6 +11948,12 @@ said:
 - Proposed fix (upstream): `accessor_for_type` resolves an `AliasRef`
   through the declarations before it tests the receiver, as the
   analysis's other type walks do. Linear: SUB-2679 (filed 2026-12-08).
+- The same of an intersection (PRF-034, upstream's curated package `notion`,
+  its `richText`): `"plain_text" in item && typeof item.plain_text ===
+  "string"` of an `unknown` types `item` as `object & Record<"plain_text",
+  unknown>`, for which `is_structural_object()` is false too, where the
+  engine's own front end narrows to an object type. The curated comparison
+  lists the lines (cause `I-662`).
 - Listed on INT-009's adoption list (`docs/integration-proof.md`); owner
   upstream (SUB-2679). The parity test states the difference under the
   cause `ALIAS_REFERENCE` and fails once a re-pin brings the fix.
@@ -11983,10 +11989,8 @@ said:
 - Proposed fix (upstream): the analysis treats an element read of a
   structural object as it treats a property read. Linear: SUB-2679 (filed 2026-12-08).
 - Listed on INT-009's adoption list (`docs/integration-proof.md`); the
-  curated comparison records each line (cause `I-664`). Since PRF-025
-  (D-962) `fathom` and `google-slides` stop at row
-  `path-narrowing-across-calls`'s errors, so only the lines of the
-  packages that still compile on our tree are compared. Owner: upstream.
+  curated comparison records each line (cause `I-664`), of the packages
+  that compile on our tree. Owner: upstream.
 
 ## I-665 — The engine's authority analysis gives an interface read no accessor effect outside a chain
 
@@ -12107,9 +12111,9 @@ said:
   (`docs/integration-proof.md`); no upstream issue is needed for the
   switch to this compiler, which does not give the effect.
 - Owner: upstream, by INT-009's adoption list (`docs/integration-proof.md`
-  § "The engine's analyses"); the curated comparison listed the lines
-  (cause `I-670`) until PRF-025 (D-962), since which `fathom` stops at row
-  `path-narrowing-across-calls`'s errors and `salesforce` at I-801's; the
+  § "The engine's analyses"); the curated comparison lists the lines
+  (cause `I-670`) of `fathom`, `github` and `notion` (`salesforce` stops at
+  I-801's errors); the
   rules test `check_discipline` keeps the cause
   (`harness::BUILT_IN_CONSTRUCTED`).
 
@@ -13262,12 +13266,9 @@ said:
   gives `null`, a value the pin's type of the check leaves out, which
   the narrowed reads then carry.
 - Pin: accepts it; JavaScript returns 5.
-- Owner: INT-148: where a check's missing path gives a value the pin's
-  type of the check leaves out (`?? null`, `|| ""`), type the check's
-  value at the union in the tree and decide the reads of a place it is
-  stored into by the row's flow (as `missing-read-storage` decides a
-  stored read), or refuse the store as planned; with a parity script,
-  missing and present. Pick up after INT-147.
+- Closed by PRF-034 (D-1021 (3)): `k ?? 5` keeps its right operand whatever
+  TypeScript's type of `k`, so each of the programs returns 5, and the
+  element where there is one; parity `1112`.
 
 ## I-726 — A conditional of reads TypeScript narrows to `never` at a check throws
 
@@ -16588,6 +16589,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-881 — Row `closure-parameter-default` rejects some values that are never `undefined`
 
+- The rest closed by PRF-034 (D-1021): the row's analysis is removed.
 - Closed by PRF-031 (D-1009): each program is accepted but `Box2.of(1).get()`.
   Left, over-refusals
   with their repair in the note, as TypeScript itself would type the read by
@@ -16690,6 +16692,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-886 — Rows O-127 and O-136 follow a rule upstream no longer has
 
+- Closed by PRF-034 (D-1021).
 - Programs (upstream's fixtures, INT-156's behavior review, 2026-12-24):
   - `narrowing/call_rereads_field_path.ts` and `narrowing/global_field_paths.ts`:
     a property path tested, then a call that may write it, then a read at the
@@ -17137,8 +17140,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   test's own file only (`measures_time`, D-870).
 - Effect: the `test` stage fails where D-870 means to run the test again
   alone. Nothing passes that should not.
-- Fix: follow a helper the file imports by `use` to the file that declares it.
-- Owner: HRD-002, whose bounds these tests hold.
+- Closed by PRF-034, whose gate met it too: `measures_time` follows a helper
+  the file imports by `use crate::…` to the file of the crate that declares it;
+  one that reads no clock there is no timing test.
 
 ## I-911 — A guard to a narrower writable shape is rejected in `filter`, and the error names the wrong row
 
@@ -17221,3 +17225,267 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the same way (`narrowed_by_every`), for which the walk's left-out calls need
   only be told.
 - Owner: PRF-010 (row `every-narrowing-undone`, I-913).
+
+## I-915 — A read narrowed to a class takes an instance of another class of the same layout
+
+- Upstream note (D-190): SUB-2824.
+- Programs (PRF-034; parity `1091`, `1092`): `class C { a = "a"; } class D { b
+  = "d"; } type Box = { v: C | D }; function set(b: Box): void { b.v = new
+  D(); } function f(b: Box): string { if (b.v instanceof C) { set(b); return
+  b.v.a; } return "none"; }`; and the same of `Error | D`, reading
+  `b.v.message`.
+- JavaScript: `undefined`. The pinned back end (`f354577a`): `"d"`, the field
+  in the slot of `a`; of `Error | D`, the trap "out of bounds array access",
+  which the program cannot catch. Upstream's front end writes the same tree of
+  a path; of a variable (`1092`) it ends the narrowing at the call, with a type
+  error (D-1021 (7)).
+- Cause: `codegen/runtime_values/flow.rs`' `connect_live_narrow_read` casts the
+  value read again to the narrowed type's representation, which classes of one
+  layout share, with no test of the class.
+- Proposed fix: test the instance's class where the narrowed type is one (the
+  test `instanceof` makes), and throw the read's `TypeError` where it fails.
+- Ours: the tree is the program's; row `stale-class-read`.
+- Owner: upstream (SUB-2824); the ledger entries go with the re-pin that has it.
+
+## I-916 — A stale `!x` TypeScript types `true` or `false` traps
+
+- Upstream note (D-190): SUB-2825.
+- Program (PRF-034; parity `1109`): `let found = false; xs.forEach(() => { found
+  = true; }); let r: boolean | null | number[] = !found; r &&= xs; return r ?
+  "array" : "other";`, whose `r` holds a value TypeScript's type of it leaves out
+  and is then narrowed to an array.
+- JavaScript: `"other"`. The pinned back end (`f354577a`): the trap "cast
+  failure", which the program cannot catch.
+- The same defect where a boolean is cast to a type that holds a function, as
+  upstream's own front end has the tree of `const join = !bad && ((a: number):
+  string => "f" + a);`: the cast tests nothing, so the `false` traps, or, as an
+  object that holds a function (`!bad && plugin`), is taken as truthy in silence.
+  Ours tests such an operand by itself (D-1021 (6)), a `TypeError` (parity `1110`,
+  `1118`).
+- With TypeScript's own type of the operator, `!x && y` and `!x || y` trap at
+  the operator itself ("wasm `unreachable` instruction executed"):
+  `codegen/function_emitter/expr.rs`' `emit_logical` puts `Unreachable` for the
+  arm that keeps a left operand of the type `true`. Upstream's own front end
+  writes that tree of a path and traps. Ours types the operator with the
+  boolean it may give (D-1021 (6)), so `if (!found && strict)` is JavaScript's
+  (parity `1095`, `1096`, `1106`, `1113`, `1114`).
+- Cause: a read of a local no other function writes, and a value seen as a type
+  that holds a function, are cast with no test.
+- Proposed fix: throw the catchable `TypeError` where the value is of another
+  representation, and keep a boolean literal type's operand in `emit_logical`.
+- Ours: the trees are the program's; row `stale-negation`.
+- Owner: upstream (SUB-2825); the ledger entry goes with the re-pin that has it.
+
+## I-917 — A library call traps, or runs, on a stale narrowed value
+
+- Upstream note (D-190): SUB-2828.
+- Programs (PRF-034's behavior review, round 1; parity `1103` to `1105`):
+  `type Box = { n: number | string }; function change(b: Box): void { b.n =
+  "x"; }`, then `if (typeof b.n === "number") { change(b); return
+  "abc".slice(b.n); }`.
+- JavaScript: `"abc"`. The pinned back end (`f354577a`): the trap "cast
+  failure", which the program cannot catch; the same of `.substring`, an
+  array's `.slice`, `Number.parseInt("11", b.n)`, `(5).toString(b.n)` and `new
+  Error(b.v)`; `/5/.test(b.v)` ends the run with "internal host error". Where a
+  string was narrowed and a function is found, `.toUpperCase()`, `.slice(0, 2)`
+  and `.split(" ")` run on the text `[object Function]`, where JavaScript
+  throws, and `b.n.toFixed(1)` is `NaN`. `"a".concat(b.v)` and `[...b.v]` of a
+  number throw a plain `Error`, and a key that holds `"x"` (`"abc"[b.n]`,
+  `["p", "q"][b.n]`, `q[b.n] = 5`) a `RangeError`, "Array index must be a
+  canonical numeric key", where JavaScript reads `undefined`. `b.a.concat([3])`
+  of an array that is now a string ends the run with "internal host error".
+  Upstream's front end writes the same trees and runs the same.
+- Cause: the calls' arguments and receivers skip the test a live narrowed read
+  makes at a use (`b.v.toUpperCase()` of a number and `Math.max(b.n, 1)` make
+  it, and throw a `TypeError`).
+- Proposed fix: that test at every library call's receiver and arguments.
+- Ours: the tree is the program's; row `stale-library-values`.
+- Owner: upstream (SUB-2828); the ledger entries go with the re-pin that has it.
+
+## I-918 — A local that a `switch` over a stale value leaves unassigned traps
+
+- Upstream note (D-190): SUB-2829.
+- Program (the same review; parity `1102`): `if (b.v !== "c") { change(b); let
+  n: number; switch (b.v) { case "a": n = 1; break; case "b": n = 2; break; }
+  return n; }` of a `v: "a" | "b" | "c"` where `change` stores `"c"`.
+- JavaScript: `undefined`. The pinned back end (`f354577a`): the trap "cast
+  failure", which the program cannot catch. Upstream's front end the same.
+- Cause: TypeScript takes the `switch` as exhaustive, so `n` as assigned; the
+  local's slot holds nothing and is read as a number.
+- Proposed fix: throw a catchable `TypeError` at the read of a slot that holds
+  no value yet.
+- Ours: the tree is the program's; row `stale-switch-assignment`.
+- Owner: upstream (SUB-2829); the ledger entry goes with the re-pin that has it.
+
+## I-919 — Work that grows faster than the source around left-out operands and narrowed paths
+
+- Found by PRF-034's rust and performance reviews (round 1, 2026-12-26):
+  - an operator whose right operand is of a type the left one's does not take
+    asks whether the one is assignable to the other (`conditions`'
+    `is_left_out`), which of two unrelated unions of object types is the pin's
+    relation of each member to each: `a ?? b` of two unions of 2,000 object
+    types takes 0.38 s (0.06 s before PRF-034), bounded by the pin's own limit;
+  - a path narrowed at each of its N prefixes (`if (a.b) { if (a.b.c) { …`)
+    lowers each prefix's own path again, at the base too;
+  - nested `while (o.v !== null) { touch(o); … }` grows 1.6 times a level, at
+    the base too: the pin's flow walk asks each loop of the ones around it;
+  - a right operand left out is lowered, where it was folded away before
+    PRF-034: `h || [[…[id]…]]` of 400 levels takes 0.28 s (0.04 s), and of more
+    than 512 meets the type limit;
+  - one function of 2,000 times `r = s + n; r += n; n++; r = `${s}${r}`;` takes
+    22 s, of 500 times 0.3 s, at the base too;
+  - a value held to its type after it was asked about forgets each kept answer that
+    it may hold a missing element (`stale_reads`' `hold_value`): N locals `const l1 =
+    ready && l0; …` from `ps[0]`, then N times `const g = () => typeof (v || 1);
+    const v = (ready ? "yes" : (lN && last)) || 5;` take 2.0 s of 2,000 (1.0 s at
+    the base) and 7.7 s of 4,000 (2.7 s). Fix: forget the answers above the held
+    node alone.
+- Ours: the times above; they end.
+- Fix: with HRD-002's work budgets.
+- Owner: HRD-002 (D-204, D-984).
+
+## I-920 — A right operand of `??` that reads an element of a value narrowed to `never` is refused
+
+- Found by PRF-034's behavior review (round 2). `const xs = [1]; const y = xs
+  ?? xs[0]; return y.length;`: past the `??` TypeScript has `xs` as `never`, as
+  the array is never nullish, and `xs[0]` of it as `never`.
+- Pin: accepts it; JavaScript gives 1.
+- Ours: STC0025, "an `ElementAccessExpression`". Before PRF-034 the operand was
+  folded away and never lowered; now it is (D-1021 (3)), so a construct the
+  lowering does not reach is refused there as anywhere else (`xs ?? JSON`, a
+  literal with a getter, each by its own row). A property of a `never` lowers.
+- Owner: INT-148 (reads TypeScript narrows to `never` at a check): lower an
+  element of a `never` as its property is lowered; with a test.
+
+## I-921 — A missing element in a condition that TypeScript types `unknown` throws
+
+- Found by PRF-034's fuzz; the review base has it too. `function f(xs: number[],
+  c: boolean, u: unknown): number { return (c ? xs[5] : u) ? 1 : 2; }` with `[1]`
+  and `true`.
+- Pin: accepts it; JavaScript gives 2.
+- Ours: the `MissingValueError` of row `missing-value` at the read. In a
+  condition the row takes a missing read as `undefined`, but a conditional, a
+  `??` or a comma of the type `unknown` carries none (`missing_reads`'
+  `decided_type`), so the read is checked where it is. The operators PRF-034
+  types `unknown` itself mark their operands (`tested_parts`); TypeScript's own
+  `unknown` does not.
+- Owner: INT-148: take the parts of a tested `unknown` operator as `undefined`;
+  with a test of each operator.
+- The same area, a `TypeError` with nothing stale (PRF-034's review, round 3's
+  fix checks), and the commonest form of it is ordinary code:
+
+  ```ts
+  function status(users: Record<string, User>, id: string): string {
+    const isNew = id && !users[id];
+    return isNew ? "new" : "known";
+  }
+  ```
+
+  Of an `id` not in `users` JavaScript gives `"new"`. The pin types `!users[id]`
+  `false` and `isNew` `false | ""`, which has no room for the `true`: the test of
+  D-1021 (6) for the other boolean throws. The review base gave `"known"` in
+  silence. So with `c ? n : !item`, `c ? n : !!item`, `c ? n : !hit` of a `hit` that
+  is `items[id] ?? null` (the base is right at most uses of these, and traps at
+  `v || 5`), and `c && !seen[id] && name`. Used as a condition where it is written,
+  each is right. Upstream's own front end, through the same back end, gives
+  JavaScript's result for each.
+  Fix: where the operand of a `!` may be a missing value, a local, a field or a
+  result typed by it is lowered with a `boolean` for its `false` or `true`, at its
+  slot and its reads; a test of each form above, stored, passed and returned.
+- Two more of the same checks, each a `TypeError` or a `MissingValueError` with
+  nothing stale, where JavaScript and the review base give the value:
+  - `(m["q"] as number | string) ?? true` of a `Record<string, string>` without
+    `q`: `true`. An assertion to a type that is not the element's own is a cast
+    that tests nothing, past which nothing follows the missing value, so the right
+    operand, of no type of the operator's, is tested at it. So with `?? undefined`;
+    `?? 5` or `|| !p` of an `(xs[0] as { n: string })` where `xs` is an `Item[]`, an
+    `interface` of the same members, or the other way round; `Readonly<Item>`; a
+    union written in another order (`ks[9] as "b" | "a"` of an `("a" | "b")[]`); and
+    `const v = (ns[0] as number | string) ?? xs[1]; v ?? 9`. (An assertion to the
+    element's own type is no cast, and gives JavaScript's value.) So with `(xs[0] as Item) ?? s` where a test before found no `xs[0]`,
+    which TypeScript narrows to `never`.
+    Of a type that holds a function (`(plugins["q"] as Runner) ?? options.strict`),
+    which no cast tests, every right operand TypeScript leaves out throws; the base
+    gives JavaScript's value for some (`?? options.label`, a `null`), and for a
+    `false` took it for an object, always truthy, in silence at some uses.
+    Taken as it is, a falsy one is true to a later `||` in silence (`((ns[0] as
+    number | string) ?? !c) || "w"` gives `false` at the base, JavaScript `"w"`),
+    and a `null` beside a type with no function traps at the base.
+  - `const o = { q: (xs[0] && bx.off) ?? n }; const v = o.q; String(v || 5)` of an
+    empty `xs`, a `bx.off` that is `false` and an `n` of 3: `"3"`. The value
+    given in place of the missing one is of no type of the field's.
+  Fix: the operator's own slot takes what it may give (its type, the right
+  operand's and `undefined`), and each use of it tests that, as a missing read's
+  does; a test of each, with a falsy and a `null` right operand.
+
+## I-922 — A `Record<string, undefined>` does not compile
+
+- Upstream note (D-190): SUB-2830.
+- Found by PRF-034's behavior review, with nothing of its own; the review base
+  has it too. `function g(): undefined { return undefined; } function main(): void
+  { const q: Record<string, undefined> = { a: g() }; console.log(String(q["a"])); }`.
+- JavaScript: `undefined`. The pinned back end (`f354577a`): an internal codegen
+  failure, "error cannot occupy a value slot".
+- Proposed fix: give a dictionary whose values are `undefined` alone the slot a
+  `null` one has.
+- Ours: the tree is the program's; row `undefined-dictionary`.
+- Owner: upstream (SUB-2830); the ledger entry goes with the re-pin that has it.
+
+## I-923 — A boolean TypeScript rules out, in an operator of another type, throws
+
+- Found by PRF-034's fuzz and its behavior review.
+
+  ```ts
+  function f(items: { id: string; name: string }[], ready: boolean): string {
+    const only = (items[0] as { name: string }) && !items[1];
+    if (only) { const kept = ready ? only : 5; return String(kept); }
+    return "off";
+  }
+  ```
+
+  Of one item, JavaScript gives `"true"`.
+- Pin: accepts it. It types `!items[1]` `false`, so `only` is falsy and, past the
+  test, `never`; the conditional is a `5`.
+- Ours: a `TypeError`, the `true` being no `5`, where the operator goes into a slot
+  of such a type: a local's, annotated or not, a member's, an element's, a
+  parameter's, a result's. So with `spare || only` and `count && only`; and with
+  `only || 5`, `only ?? 5` and `only && 5`, typed `never`, at a place of another
+  type than the value's (`take(only || 5)` of a `number`, an unannotated `let v;`
+  stored later, an element's index), in arithmetic, in a `throw` and under an
+  assertion (`(only || 5) as string`). `only` itself throws as the argument
+  of an optional parameter whose type has no boolean, the library's
+  (`"abc".slice(only)`) or the program's (`function opt(x?: string)`), with an
+  assertion or none, where a required one takes it by its value; and in a `throw`.
+  An operator of `only` and of a missing element, inside another operator, throws
+  for the element: a `MissingValueError` (`(ready ? !items[1] : (only && items[1] &&
+  item)) || 5`, JavaScript's `5`).
+- The test needs no `if (only)`: `const text = only ? only : "no"; text ? "y" : "n"`
+  throws, where the review base gives `y`. It gives JavaScript's value for some of
+  these forms, `"off"` in silence for others, and traps for others.
+- A place that takes any value (an `unknown`), a template, a `typeof`, a comparison,
+  `+` and a condition give JavaScript's value, but for an operator TypeScript types
+  a string in a template (`` `a${only ? only : "no"}` ``, with an assertion or
+  none), and one it types `undefined` or `null` in a template or a `+`
+  (`"a" + (only ? only : null)`): a `TypeError`.
+- With no assertion, or one to the element's own type, the back end follows the
+  missing value itself, and the other forms give JavaScript's value; not where the
+  local is of a boolean alone (`ready && !items[1]`, `!items[1]`), through which no
+  missing value comes: `const label = ready ? only : "x"` then throws. An operator of
+  one as an optional parameter's argument of the library (`"abc".slice(only || 5)`)
+  traps, as at the base. A `switch` on an operator of either with an object literal
+  for a `case` takes that `case` in silence, as at the base.
+- An assertion of such a local to a type with a function and no `undefined`, where
+  the local may also be of a missing element, throws a `MissingValueError` for the
+  element: `const v = ready && plugins[0]; if (v === false) { return 0; } if (!v) {
+  const p = v as Plugin; return p ? 1 : 2; }`, JavaScript's and the base's `2`.
+  (`v as Plugin | undefined` gives it.)
+- `last!` as the left operand of a `??` inside another operator traps, as at the
+  base: `(last! ?? ready) || "z"` of `const last = !items[1] && (row && ready)`,
+  JavaScript's `true`. (The `??` is `last!` alone, which the outer operator does
+  not see.)
+- A closure's place still decides one form: a local whose whole initializer is an
+  operator TypeScript types `never` (`const v = only || items[0]`), read as the left
+  operand of an operator in the closure (`const show = () => String(v && ready)`),
+  throws where `show` is written before `v`, and gives JavaScript's `true` after it.
+- Owner: INT-148, with I-921: the local's own type (`boolean`) for its slot and its
+  reads settles both; a test of each use above.

@@ -21,6 +21,7 @@
 //! `keyed`'s chain over the held receiver; this module owns the members of
 //! a name, which nothing holds.
 
+use submilli_front_end::narrowing::{BindingId, ReferencePath};
 use submilli_front_end::typed_ast::{Intrinsic, TypedExprKind};
 use submilli_front_end::{ExprId, Ident, MemberKey, Span, Type, ValueKind, ValueSymbol};
 
@@ -175,13 +176,34 @@ impl<'l> Lowerer<'l, '_> {
         };
         let read = match self.access_narrowing(node)? {
             Some((declared, narrowed)) => {
-                self.narrow_held(node, declared, narrowed, |lowerer, ty| {
+                let path = self.named_key_path(node, &members);
+                self.narrow_held(node, declared, narrowed, path, |lowerer, ty| {
                     lowerer.named_key_read(node, &members, ty)
                 })?
             }
             None => self.named_key_read(node, &members, None)?,
         };
         Ok(Some(read))
+    }
+
+    /// The path of the read `node` of `members` where a value is one of
+    /// them, which other code may write: a name of the global scope has no
+    /// binding, so its root is that value's, then the key's step. `None`
+    /// where every member is a constant or a function.
+    fn named_key_path(
+        &mut self,
+        node: Node,
+        members: &[NamedKeyMember<'l>],
+    ) -> Option<ReferencePath> {
+        let value = members.iter().find_map(|member| match member.read {
+            NamedRead::Value(value) if matches!(value.kind, ValueKind::Let { .. }) => Some(value),
+            _ => None,
+        })?;
+        let step = self.key_element(node.argument_expression(self.ast))?;
+        Some(ReferencePath {
+            root: BindingId::Global(value.mangled_name.clone()),
+            chain: vec![step],
+        })
     }
 
     /// [`Self::lower_named_key_access`]'s read of `members`, of the type

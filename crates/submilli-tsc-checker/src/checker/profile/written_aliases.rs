@@ -1,7 +1,6 @@
 //! What an import, a re-export or a namespace's member names, as far as the
-//! program writes it (row `closure-parameter-default`, O-194, D-999), for a
-//! question of the written types ([`super::written_types`]) that is asked
-//! while the checker types a read.
+//! program writes it (D-999), for a question of the written types
+//! ([`super::written_types`]) that is asked while the checker types a read.
 //!
 //! The checker's own answer (`resolveAlias`) may type an expression: an
 //! `export default o.v` names what the type of `o` tells, and that type may

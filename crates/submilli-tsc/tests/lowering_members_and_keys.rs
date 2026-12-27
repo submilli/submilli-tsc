@@ -17,6 +17,7 @@
 mod common;
 
 use common::typecheck_to_typed_ast;
+use submilli_front_end::UnOp;
 use submilli_front_end::typed_ast::{TypedExpr, TypedExprKind, TypedStmt, TypedStmtKind};
 use submilli_front_end::{ExprId, FileId, StmtId, TypedAst};
 
@@ -390,6 +391,9 @@ fn a_write_by_a_type_parameters_key_of_one_name_is_its_members_write() {
         "xs[k]--;",
         "--xs[k];",
         "xs[k] &&= 1;",
+        // (A member TypeScript types as never nullish: the operator is
+        // JavaScript's, whatever the type says, D-1021.)
+        "xs[k] ??= 1;",
     ] {
         let source = format!(
             "function f<K extends \"length\">(xs: number[], k: K): number {{\n  {body}\n  return xs.length;\n}}\n"
@@ -411,20 +415,6 @@ fn a_write_by_a_type_parameters_key_of_one_name_is_its_members_write() {
             "{source}"
         );
     }
-    // `??=` of a member every array declares, which is never nullish
-    // (INT-140: the key names a declared member, no read that may miss):
-    // the target's read alone, as TypeScript's facts say it writes nothing.
-    let source = "function f<K extends \"length\">(xs: number[], k: K): number {\n  xs[k] ??= 1;\n  return xs.length;\n}\n";
-    let typed_ast = lowered(source);
-    assert!(
-        !stmts(&typed_ast).iter().any(|stmt| matches!(
-            &stmt.kind,
-            TypedStmtKind::If { .. }
-                | TypedStmtKind::AssignIndex { .. }
-                | TypedStmtKind::AssignField { .. }
-        )),
-        "{source}"
-    );
     // (Round 2.) Only where it writes a member the store writes
     // (`keyed`' `writes_at_constraint`): a read-only one (a `Uint8Array`'s
     // `length`, a getter) keeps the store's route and its refusal.
@@ -466,10 +456,9 @@ fn a_write_by_a_type_parameters_key_of_one_name_is_its_members_write() {
 }
 
 #[test]
-fn a_type_parameters_value_in_an_update_is_still_viewed_through_its_bound() {
-    // (`expressions`' `read_viewed_temporary`: only a held read the lowering
-    // typed as a type parameter's value is viewed.)
-    // (Round 1.) Its tree forms the validator counts as generic too:
+fn a_type_parameters_value_in_a_postfix_update_is_converted_to_a_number() {
+    // (`stale_reads`' `lower_updated`: `+x` takes the value as it is.) Its
+    // tree forms the validator counts as generic too:
     // `NonNullable<T>` and a refinement.
     for source in [
         "function f<T extends number>(o: { v: T }): number {\n  const r = o.v++;\n  return r;\n}\n",
@@ -482,7 +471,7 @@ fn a_type_parameters_value_in_an_update_is_still_viewed_through_its_bound() {
         assert!(
             exprs(&typed_ast)
                 .into_iter()
-                .any(|expr| matches!(&expr.kind, TypedExprKind::Cast { .. })),
+                .any(|expr| matches!(&expr.kind, TypedExprKind::Unary { op: UnOp::Pos, .. })),
             "{source}"
         );
     }

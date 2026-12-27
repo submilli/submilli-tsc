@@ -3,11 +3,11 @@
 //! it holds no function of the program, and whether it is a value of the
 //! default library's whose methods run none.
 //!
-//! Two analyses of the flow walk decide what a call may run and what a
-//! write may write by the types of a callee's receiver, of an argument and
-//! of a key (rows `narrowing-across-own-calls`, O-132, and
-//! `path-narrowing-across-calls`, O-136). Both run while the checker types
-//! an expression, and the type of another may be asked for by that very
+//! The analysis of which calls may run a function again decides by the types
+//! of a callee's receiver and of an argument (row
+//! `narrowing-across-own-calls`, O-132), and the rows of a condition's left
+//! operand by what an expression's written type tells (O-205, O-206). They
+//! run while the checker types an expression, and the type of another may be asked for by that very
 //! question, which the checker answers with an error of its own (a
 //! variable whose type refers to itself). So this module reads the
 //! declarations: a variable's, a parameter's, a field's or a function's
@@ -152,10 +152,6 @@ const CALLS_ITS_ARGUMENT: [&str; 7] = [
     "isDisjointFrom",
 ];
 
-/// The methods of a primitive that may find no value, and then give
-/// `undefined`.
-pub(super) const FINDS_NONE: [&str; 2] = ["at", "codePointAt"];
-
 /// Most nodes a question of the written types reads.
 pub(super) const TYPE_BUDGET: usize = 256;
 
@@ -253,6 +249,21 @@ impl<'a> Checker<'a> {
             types: FxHashMap::default(),
             through_aliases: false,
         }
+    }
+
+    /// The answer of `question`, one of the written types, with the
+    /// checker's lookup of written names.
+    pub(super) fn ask_written<T>(
+        &mut self,
+        question: impl FnOnce(&mut Self, &mut WrittenNames<'_>) -> T,
+    ) -> T {
+        let mut names = match self.written_names.take() {
+            Some(names) => names,
+            None => Box::new(self.written_names()),
+        };
+        let answer = question(self, &mut names);
+        self.written_names = Some(names);
+        answer
     }
 
     /// What the identifier `node` names as a value (`Named`), as
@@ -460,94 +471,6 @@ impl<'a> Checker<'a> {
             }
         }
         true
-    }
-
-    /// The name of the one property the value of `expression` is a key of:
-    /// a string's or a number's literal its written type states, or that of
-    /// a member of a `const` object literal asserted `as const`.
-    pub(super) fn written_name(
-        &mut self,
-        expression: Node,
-        names: &mut WrittenNames<'_>,
-    ) -> Option<Name> {
-        let ast = self.ast;
-        let mut budget = TYPE_BUDGET;
-        if let Some(member) = self.constant_member(expression, names, &mut budget) {
-            return literal_name(ast, member);
-        }
-        let Written::Type(stated) = self.written_type(expression, names, &mut budget)? else {
-            return None;
-        };
-        let mut at = stated;
-        loop {
-            charge(&mut budget)?;
-            match at.kind(ast) {
-                SyntaxKind::ParenthesizedType => at = at.type_(ast),
-                SyntaxKind::TypeReference => at = self.alias_of(at, names)?,
-                SyntaxKind::LiteralType => return literal_name(ast, at.literal(ast)),
-                _ => return None,
-            }
-        }
-    }
-
-    /// The value of the member that `expression` reads of a `const` object
-    /// literal asserted `as const` (`C.W` of `const C = { W: "w" } as
-    /// const`), whose members nothing writes: the initializer of the one
-    /// property of the name, in a literal of no other form of member.
-    fn constant_member(
-        &mut self,
-        expression: Node,
-        names: &mut WrittenNames<'_>,
-        budget: &mut usize,
-    ) -> Option<Node> {
-        let ast = self.ast;
-        if expression.kind(ast) != SyntaxKind::PropertyAccessExpression {
-            return None;
-        }
-        let object = expression.expression(ast);
-        if object.kind(ast) != SyntaxKind::Identifier {
-            return None;
-        }
-        let symbol = self.sure_value(object, names)?;
-        let declaration = self.sym(symbol).value_declaration;
-        if declaration.is_nil()
-            || declaration.kind(ast) != SyntaxKind::VariableDeclaration
-            || declaration.type_(ast).is_some()
-            || !self.is_constant_variable(symbol)
-        {
-            return None;
-        }
-        let mut value = declaration.initializer(ast);
-        while value.is_some()
-            && matches!(
-                value.kind(ast),
-                SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
-            )
-        {
-            value = value.expression(ast);
-        }
-        if value.is_nil() || !is_const_assertion(ast, value) {
-            return None;
-        }
-        let literal = skip_parentheses(ast, value.expression(ast));
-        if literal.kind(ast) != SyntaxKind::ObjectLiteralExpression {
-            return None;
-        }
-        let name = expression.name(ast).text(ast);
-        let mut found = None;
-        for property in literal.properties(ast).iter() {
-            charge(budget)?;
-            let own = (property.kind(ast) == SyntaxKind::PropertyAssignment)
-                .then(|| property.name(ast))
-                .filter(|own| {
-                    own.kind(ast) == SyntaxKind::Identifier
-                        || is_string_or_numeric_literal_like(ast, *own)
-                })?;
-            if own.text(ast) == name {
-                found = Some(property.initializer(ast));
-            }
-        }
-        found.map(|value| past_const_assertions(ast, value))
     }
 
     /// The type that the type reference `node` names, of an alias of the
@@ -1092,30 +1015,6 @@ impl<'a> Checker<'a> {
             .is_some_and(|stated| self.is_container(stated, names, budget))
     }
 
-    /// Whether the value of `expression` is of a type of the default
-    /// library's by its written type (`CONTAINERS`, `DATA`): no namespace,
-    /// but one assigned to the type, which is let out as a value.
-    pub(super) fn is_librarys_object(
-        &mut self,
-        expression: Node,
-        names: &mut WrittenNames<'_>,
-        budget: &mut usize,
-    ) -> bool {
-        let ast = self.ast;
-        let Some(stated) = self.written_type(expression, names, budget) else {
-            return false;
-        };
-        if let Written::Type(node) = stated
-            && node.kind(ast) == SyntaxKind::TypeReference
-            && self
-                .sure_type(node.type_name(ast), names)
-                .is_some_and(|symbol| self.is_one_of(symbol, &[&DATA], names))
-        {
-            return true;
-        }
-        self.is_container(stated, names, budget)
-    }
-
     /// Whether the value of `expression`, a name, an access or a call,
     /// holds no function of the program by its written type: a primitive,
     /// an array, a record or an object of such (`Self::states_data`). A
@@ -1292,65 +1191,6 @@ impl<'a> Checker<'a> {
         }
         true
     }
-}
-
-/// The value of the constant's initializer `initializer` past the forms
-/// that keep its literal type: parentheses, `!`, `satisfies` and `as const`.
-pub(super) fn past_const_assertions(ast: &Ast, initializer: Node) -> Node {
-    let mut at = initializer;
-    while at.is_some()
-        && (matches!(
-            at.kind(ast),
-            SyntaxKind::ParenthesizedExpression
-                | SyntaxKind::NonNullExpression
-                | SyntaxKind::SatisfiesExpression
-        ) || is_const_assertion(ast, at))
-    {
-        at = at.expression(ast);
-    }
-    at
-}
-
-/// The name of the property a string's or a number's literal `value` is a
-/// key of, a number's with its sign.
-pub(super) fn literal_name(ast: &Ast, value: Node) -> Option<Name> {
-    if value.is_nil() {
-        return None;
-    }
-    if is_string_or_numeric_literal_like(ast, value) {
-        return Some(value.text_name(ast));
-    }
-    if value.kind(ast) != SyntaxKind::PrefixUnaryExpression {
-        return None;
-    }
-    let operand = value.operand(ast);
-    if operand.kind(ast) != SyntaxKind::NumericLiteral {
-        return None;
-    }
-    match value.operator(ast) {
-        SyntaxKind::PlusToken => Some(operand.text_name(ast)),
-        // (`-0` is a key of `0`.)
-        SyntaxKind::MinusToken if operand.text(ast) == "0" => Some(operand.text_name(ast)),
-        SyntaxKind::MinusToken => Some(ast.names.intern(&format!("-{}", operand.text(ast)))),
-        _ => None,
-    }
-}
-
-/// Whether the type node `node`, or nil, is `unique symbol`.
-pub(super) fn is_unique_symbol_type_node(ast: &Ast, node: Node) -> bool {
-    node.is_some()
-        && node.kind(ast) == SyntaxKind::TypeOperator
-        && node.operator(ast) == SyntaxKind::UniqueKeyword
-}
-
-/// Whether `declaration` is a parameter's or a member's with a `?`.
-pub(super) fn is_optional(ast: &Ast, declaration: Node) -> bool {
-    declaration.is_some()
-        && matches!(
-            declaration.kind(ast),
-            SyntaxKind::Parameter | SyntaxKind::PropertyDeclaration | SyntaxKind::PropertySignature
-        )
-        && has_question_token(ast, declaration)
 }
 
 /// Whether the type node `node` is `null` or `undefined`.

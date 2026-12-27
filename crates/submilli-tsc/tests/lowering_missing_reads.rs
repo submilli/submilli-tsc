@@ -288,6 +288,174 @@ fn a_switch_widens_its_discriminant_unless_it_is_exhaustive() {
 }
 
 #[test]
+fn a_local_that_may_be_the_other_boolean_is_one_with_undefined() {
+    // `!on` is `true` or `false`, whatever TypeScript narrowed `on` to; a
+    // written `false` is itself. The `switch` states the local's own type.
+    let program = |operand: &str, cases: &str| {
+        format!(
+            "function f(ps: {{ id: string }}[], j: {{ on: boolean }}): number {{\n  if (!j.on) {{\n    return 0;\n  }}\n  const v = ps[0] && {operand};\n  switch (v) {{ {cases} }}\n  return 3;\n}}"
+        )
+    };
+    for (operand, cases, local, unmatched) in [
+        (
+            "!j.on",
+            "case false: return 1; default: ",
+            "boolean | undefined",
+            None,
+        ),
+        (
+            "false",
+            "case false: return 1; default: ",
+            "false | undefined",
+            None,
+        ),
+        (
+            "!j.on",
+            "case undefined: return 1;",
+            "boolean | undefined",
+            Some("boolean"),
+        ),
+        (
+            "false",
+            "case undefined: return 1;",
+            "false | undefined",
+            Some("false"),
+        ),
+    ] {
+        let source = program(operand, cases);
+        let typed_ast = lowered(&source);
+        assert_eq!(declared(&typed_ast, "v"), [local], "{source}");
+        let switches: Vec<(String, Option<String>)> = (0..typed_ast.stmts_len())
+            .map(|index| StmtId(u32::try_from(index).unwrap()))
+            .filter_map(|id| match &typed_ast.try_stmt(id).unwrap().kind {
+                TypedStmtKind::Switch {
+                    discriminant_ty,
+                    unmatched,
+                    ..
+                } => Some((
+                    discriminant_ty.to_string(),
+                    unmatched
+                        .as_ref()
+                        .map(|cases| cases.discriminant_ty.to_string()),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            switches,
+            [(local.to_string(), unmatched.map(str::to_string))],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn an_assignments_held_value_that_may_be_the_other_boolean_is_a_boolean() {
+    // The value held for the store and the result is one local of the type
+    // `boolean | undefined`, whose reads are each of `boolean`; as a check
+    // of its truth, with `undefined`. A written `false` stays `false`.
+    let program = |statement: &str| {
+        format!(
+            "function f(ps: {{ id: string }}[], j: {{ on: boolean }}, k: {{ idle: boolean }}): unknown {{\n  let last = false;\n  if (!j.on) {{\n    return last;\n  }}\n  {statement}\n}}"
+        )
+    };
+    let boolean = "boolean";
+    for (statement, reads) in [
+        ("return (k.idle = ps[0] && !j.on);", vec![boolean; 2]),
+        ("return (k.idle = ps[0] && !ps[1]);", vec![boolean; 2]),
+        ("return (k.idle = ps[0] && false);", vec!["false"; 2]),
+        (
+            "if ((last = ps[0] && !j.on)) { return 1; } return last;",
+            vec![boolean, "boolean | undefined"],
+        ),
+        (
+            "ps.forEach((_, i) => (k.idle = ps[i] && !j.on)); return last;",
+            vec![boolean; 2],
+        ),
+    ] {
+        let source = program(statement);
+        let typed_ast = lowered(&source);
+        let mut found: Vec<String> = (0..typed_ast.exprs_len())
+            .map(|index| ExprId(u32::try_from(index).unwrap()))
+            .filter_map(|id| {
+                let expr = typed_ast.try_expr(id).unwrap();
+                match &expr.kind {
+                    TypedExprKind::LocalRef { ident, .. }
+                        if ident.name.starts_with("#assigned") =>
+                    {
+                        Some(expr.ty.to_string())
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, reads, "{source}");
+    }
+}
+
+#[test]
+fn a_dispatched_calls_held_argument_that_may_be_the_other_boolean_is_a_boolean() {
+    // Held once for the call of each member, `row && !p` is a `false` to
+    // TypeScript, whose `row` may be missing: each member's argument reads a
+    // `boolean`, not the storage's `boolean | undefined`.
+    for (argument, ty) in [("rows[0] && !p", "boolean"), ("rows[0] && false", "false")] {
+        let source = format!(
+            "type N = {{ n: string }};\nclass A {{\n  k: \"a\" = \"a\";\n  m(x: boolean): string {{\n    return this.k + String(x);\n  }}\n}}\ninterface O {{\n  m(x: unknown): string;\n}}\nfunction f(c: boolean, p: N, rows: N[]): string {{\n  const o: O | A = c ? {{ m: (x: unknown): string => String(x) }} : new A();\n  return o.m({argument});\n}}"
+        );
+        let typed_ast = lowered(&source);
+        let mut found: Vec<String> = (0..typed_ast.exprs_len())
+            .map(|index| ExprId(u32::try_from(index).unwrap()))
+            .filter_map(|id| {
+                let expr = typed_ast.try_expr(id).unwrap();
+                match &expr.kind {
+                    TypedExprKind::LocalRef { ident, .. }
+                        if ident.name.starts_with("#argument") =>
+                    {
+                        Some(expr.ty.to_string())
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        found.dedup();
+        assert_eq!(found, [ty], "{source}");
+    }
+}
+
+#[test]
+fn a_tested_operator_that_may_be_the_other_boolean_is_tested_with_undefined() {
+    // `!on && (row && ready)` is of `false` to TypeScript, so its value is a
+    // cast tested at it: of any boolean, and of `undefined` where `row` may
+    // be missing, for the back end to test its truth.
+    for (initializer, ty) in [
+        ("!ps[1] && (row && ready)", "boolean | undefined"),
+        ("!ps[1] && row", "boolean | undefined"),
+    ] {
+        let source = format!(
+            "function f(ps: {{ id: string }}[], ready: string): number {{\n  const row = ps[0] as {{ id: string }} | null;\n  const last = {initializer};\n  return last ? 1 : 2;\n}}"
+        );
+        let typed_ast = lowered(&source);
+        assert_eq!(declared(&typed_ast, "last"), [ty], "{source}");
+        let casts: Vec<(String, Option<String>)> = (0..typed_ast.exprs_len())
+            .map(|index| ExprId(u32::try_from(index).unwrap()))
+            .filter_map(|id| {
+                let expr = typed_ast.try_expr(id).unwrap();
+                match &expr.kind {
+                    TypedExprKind::Cast {
+                        target_ty,
+                        check: Some(check),
+                        ..
+                    } => Some((target_ty.to_string(), Some(check.to_string()))),
+                    _ => None,
+                }
+            })
+            .collect();
+        assert_eq!(casts, [(ty.to_string(), Some(ty.to_string()))], "{source}");
+    }
+}
+
+#[test]
 fn an_unannotated_local_holds_a_read_and_an_annotated_or_captured_one_does_not() {
     let source = "function f(xs: number[]): number {\n  const v = xs[5];\n  return v ?? 3;\n}";
     let typed_ast = lowered(source);
@@ -560,20 +728,21 @@ fn a_unions_read_that_a_member_reads_by_index_keeps_its_check() {
         );
         assert!(!typed_ast.widened_missing_reads.is_empty(), "{source}");
     }
-    // A union whose every member declares the name drops the right operand,
-    // as TypeScript's facts say it is never taken.
+    // A union whose every member declares the name keeps the right operand
+    // too (D-1021), and no read of it may miss.
     let declared = "interface A { x: number }\ninterface B { x: number }\n\
         function f(u: A | B): number { return u.x ?? -1; }";
     let typed_ast = lowered(declared);
     assert!(
-        !kinds(&typed_ast, declared)
+        kinds(&typed_ast, declared)
             .iter()
             .any(|(_, kind)| kind == "NullishCoalesce")
     );
+    assert!(typed_ast.widened_missing_reads.is_empty());
 }
 
 #[test]
-fn a_local_typed_with_undefined_keeps_the_check_only_where_a_read_is_assigned_to_it() {
+fn a_local_typed_with_undefined_keeps_the_check() {
     let assigned = "function f(opts: { name?: string }, parts: string[]): string {\n\
         let name: string | undefined = opts.name;\n\
         if (name === undefined) name = parts[1];\n\
@@ -588,12 +757,14 @@ fn a_local_typed_with_undefined_keeps_the_check_only_where_a_read_is_assigned_to
         let name: string | undefined = opts.name;\n\
         if (name === undefined) name = \"x\";\n\
         return name ?? \"anon\";\n}";
+    // With no read that may miss assigned to it, too (D-1021).
     let typed_ast = lowered(plain);
     assert!(
-        !kinds(&typed_ast, plain)
+        kinds(&typed_ast, plain)
             .iter()
             .any(|(_, kind)| kind == "NullishCoalesce")
     );
+    assert!(typed_ast.maybe_missing_locals.is_empty());
 }
 
 #[test]
@@ -777,14 +948,17 @@ fn locals_that_are_each_others_values_take_one_answer() {
         .filter(|(_, kind)| kind == "NullishCoalesce")
         .count();
     assert_eq!(kept, 2);
-    // Without the read, neither keeps its fallback.
+    assert!(!typed_ast.maybe_missing_locals.is_empty());
+    // Without the read, neither may hold a missing value; each keeps its
+    // fallback (D-1021).
     let source = source.replace("c ? xs[5] : a", "a");
     let typed_ast = lowered(&source);
     let kept = kinds(&typed_ast, &source)
         .iter()
         .filter(|(_, kind)| kind == "NullishCoalesce")
         .count();
-    assert_eq!(kept, 0);
+    assert_eq!(kept, 2);
+    assert!(typed_ast.maybe_missing_locals.is_empty());
 }
 
 /// The types the pass writes keep to the contract's limits on a type's
@@ -1619,10 +1793,10 @@ fn a_check_keeps_its_right_operand_on_a_chain_whose_read_may_miss() {
     assert!(nullish(
         "const v = q.ys[i]; return v?.toFixed(0).length ?? 0;"
     ));
-    // No `?.` of it tests a read that may miss: TypeScript's facts drop it
-    // (an inner step of a declared member, or a call).
-    assert!(!nullish("return q?.inner?.w ?? 0;"));
-    assert!(!nullish("return q?.g(1)?.w ?? 0;"));
+    // So where no `?.` of it tests a read that may miss (an inner step of a
+    // declared member, or a call): `q` may be stale (D-1021).
+    assert!(nullish("return q?.inner?.w ?? 0;"));
+    assert!(nullish("return q?.g(1)?.w ?? 0;"));
 }
 
 #[test]
@@ -1910,12 +2084,12 @@ fn a_key_that_names_an_element_may_miss_though_a_member_is_declared() {
 }
 
 #[test]
-fn a_check_on_a_read_of_declared_members_is_decided_alike_in_each_form() {
-    // A read whose key names members every value declares finds a value:
-    // the `??`'s right operand is TypeScript's to drop, whether the read
-    // is the operand itself, cast, a conditional's branch or a local's
-    // value; by a `Record`'s key it may miss, and the `??` keeps it.
-    for (receiver, keeps) in [("A | B", false), ("Record<string, number>", true)] {
+fn a_check_on_a_read_of_declared_members_is_kept_in_each_form() {
+    // A read whose key names members every value declares finds a value,
+    // whether it is the operand itself, cast, a conditional's branch or a
+    // local's value; by a `Record`'s key it may miss. The `??` keeps its
+    // right operand by both (D-1021).
+    for receiver in ["A | B", "Record<string, number>"] {
         for body in [
             "return u[k] ?? -1;",
             "return (u[k] as number) ?? -1;",
@@ -1927,11 +2101,10 @@ fn a_check_on_a_read_of_declared_members_is_decided_alike_in_each_form() {
                  function f<K extends \"m\" | \"n\">(u: {receiver}, k: K, c: boolean): number {{ {body} }}"
             );
             let typed_ast = lowered(&source);
-            assert_eq!(
+            assert!(
                 kinds(&typed_ast, &source)
                     .iter()
                     .any(|(_, kind)| kind == "NullishCoalesce"),
-                keeps,
                 "{source}"
             );
         }
@@ -2301,32 +2474,28 @@ fn a_pattern_store_into_a_place_of_no_undefined_takes_no_undefined() {
 /// At the lowering, a function's own local the lowering declared is a
 /// source by its declaration, not by the stores that reach the read: one
 /// that held a read keeps it after a store of a value, and a pattern's
-/// element is one whatever its read; so the `??` of each stays, with its
-/// widened local. A local that holds no read has its `??` dropped.
+/// element is one whatever its read. The `??` of each stays, and that of a
+/// local that holds no such read (D-1021).
 #[test]
 fn a_lowered_local_is_a_source_by_its_declaration() {
-    for (source, check, widened_local) in [
+    for (source, widened_local) in [
         (
             "function f(xs: number[]): number { let v = xs[5]; v = 3; return v ?? 1; }",
-            true,
             true,
         ),
         (
             "function f(t: [number]): number { const [v] = t; return v ?? 1; }",
-            true,
             false,
         ),
         (
             "function f(n: number): number { const v = n; return v ?? 1; }",
             false,
-            false,
         ),
     ] {
         let typed_ast = lowered(source);
         let all = kinds(&typed_ast, source);
-        assert_eq!(
+        assert!(
             all.contains(&("v ?? 1".to_string(), "NullishCoalesce".to_string())),
-            check,
             "{source}: {all:?}"
         );
         assert_eq!(

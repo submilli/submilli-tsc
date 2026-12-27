@@ -1937,28 +1937,21 @@ fn a_read_through_super_narrowed_by_a_write_through_it_is_rejected() {
 }
 
 #[test]
-fn a_read_through_super_past_a_call_holds_no_narrowing() {
-    // Row `path-narrowing-across-calls` (O-136, PRF-025): a call between
-    // the write and the read ends the narrowing of `super.s`, so the read
-    // has the declared type, an error of the pin's, with the row's note,
-    // and no finding of the rule.
+fn a_read_through_super_past_a_call_is_narrowed_and_rejected() {
+    // A call between the write and the read keeps the narrowing of
+    // `super.s` (row `path-narrowing-across-calls`, D-1021), and the rule
+    // rejects the read as it does with no call between.
     for body in [
         "    if (c) {\n      super.s = 1;\n    } else {\n      super.s = 2;\n    }\n    Math.random();\n    return super.s;",
         "    try {\n      super.s = 5;\n    } finally {\n      Math.random();\n    }\n    const v: number = super.s;\n    return v;",
     ] {
         let source = super_body(body);
+        let (message, help) = super_narrowed("super.s", "B");
         let found = found(&source);
-        assert_eq!(found.len(), 1, "{source}\n{found:?}");
-        let (_, message, helps) = &found[0];
-        assert!(
-            message.contains("Type 'string | number' is not assignable to type 'number'."),
-            "{found:?}"
-        );
-        assert!(
-            helps.iter().any(|help| help.starts_with(
-                "`super.s` holds no narrowing past a call: a call may write any object it reaches"
-            )),
-            "{found:?}"
+        assert_eq!(
+            found,
+            [("super.s".to_string(), message, vec![help])],
+            "{source}"
         );
     }
 }

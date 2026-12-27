@@ -321,9 +321,12 @@ whose reference no binding of the tree roots, a callable of the global
 scope, held in a `#narrowed_<n>` temporary and the held value narrowed;
 INT-054, D-357),
 `conditions` (`? :`, `??`, `typeof` beside a tag and as a value, `x!`,
-and a `&&`, `||` or `??` (or a logical assignment) whose right operand
-TypeScript leaves out of its type, which is its left operand, but a `??`
-on a read that may find no value),
+and a `&&`, `||` or `??` whose right operand TypeScript leaves out of its
+type, which is its left operand alone only where that makes its own value),
+`stale_reads` (which values may be of another type than TypeScript's, an
+operand held to its type or to the primitives, or converted, where the
+lowering converts by the static type, and the boolean an operator may give
+that TypeScript's type of it leaves out; PRF-034, D-1021),
 `literals` (object, array and tuple literals: an object's members in
 source order and its fields' origins in canonical order, a spread's
 properties as sources of their own, a computed key's literal built by
@@ -393,8 +396,8 @@ held receiver; a key whose values may name a member tested by its name,
 each member and the element read on the held receiver; INT-031, INT-033,
 D-262, D-270), `strings` (a template and `+` that TypeScript types
 `string`: a concatenation, each substitution and each primitive operand
-that is no string converted by the runtime's `ToString`, an operand that
-may hold an object left to the addition; INT-020, D-274, D-275), `assignments` (the writes of a
+that is no string converted by the runtime's `ToString`, the string beside
+it held to its type, an operand that may hold an object left to the addition; INT-020, D-274, D-275), `assignments` (the writes of a
 name: `=`, the compound and logical assignments, `++` and `--`, as a
 statement the assignment, as a value a `Sequence` that holds the value,
 `x++` a `PostfixUnary`; INT-020, D-274; an update of a `number | bigint`
@@ -438,9 +441,13 @@ before its declaration, a global or a local of a block around it, used by
 its name (CD-014, INT-040, D-312); the walk's state in `ClosureState`;
 INT-021, D-281), the types (below), `runtime_tests` (the table of
 runtime type tests), and `validate`, which every produced tree passes.
-Every read has the type the checker gives it: where TypeScript's
-narrowing does not hold at run time, the case is a row for the operator
-(`narrowing-across-calls`, `coalesce-condition-narrowing`,
+Every read has the type the checker gives it. A narrowed read of a global,
+of a captured local or of a property names its place (`narrowing`), so the
+back end reads and checks the value again where a use needs the type, and an
+operator keeps the right operand the narrowed type rules out (rows
+`narrowing-across-calls` and `path-narrowing-across-calls`, D-1021). Where
+TypeScript's narrowing is wrong in itself, the case is a row for the operator
+(`narrowing-across-own-calls`, `coalesce-condition-narrowing`,
 `coalesce-assignment-narrowing`, `optional-chain-condition-narrowing`,
 `loop-incomplete-narrowing`, `case-test-assignment`, each decided and
 built in the checker's flow walk in `submilli` mode by PRF-005,
@@ -470,9 +477,7 @@ holds it to that failure, so the re-pin that brings the fix removes the
 entry. Where a type TypeScript gives does not hold at run time, the
 facade's `causes` (`test-support` only, INT-027, D-238) says whether a
 program reaches one of the causes `docs/divergences.md` §7 names, each
-detector from the recorded facts, the syntax and checker queries (the loop
-cause's from the checker's walk record, `TypedFacts::walk_of`, which asks
-the flow walk again as a read's own walk did); the parity crate holds each
+detector from the recorded facts, the syntax and checker queries; the parity crate holds each
 to its row's programs (`tests/causes.rs`) and runs a seeded differential
 fuzz against node (`tests/fuzz.rs`), where a run that differs with no
 detector firing is an unexplained cause.

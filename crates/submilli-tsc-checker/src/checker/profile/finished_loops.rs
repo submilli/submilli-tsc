@@ -182,7 +182,7 @@ pub struct FlowDependency {
 /// (`floor`), the numbers of the stack below its own frames (`prefix`, of
 /// its contents, and `lineage`, of the analysis that pushed the frame below
 /// them, at `top`, which runs within the frames below it), the ends its
-/// walk met (O-136), and whether the pin would have cached it (the type
+/// walk met, and whether the pin would have cached it (the type
 /// before the loop was complete): the type a later analysis gives where
 /// the stack below its frames is the same, and the union a later analysis
 /// starts from where the analyses below are the same ones, whose unions

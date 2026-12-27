@@ -174,9 +174,6 @@ pub(super) struct FreshValues {
     /// Whether a member's write by a key that is no literal may store a
     /// function, once asked.
     keys_a_function: Option<bool>,
-    /// The classes an `instanceof` tests, once asked
-    /// ([`Checker::tested_classes`]).
-    tested: Option<Option<Rc<Vec<SymbolId>>>>,
     /// The last site's values and the type of its place, with the functions
     /// those surely are or hold.
     site: Option<((Vec<Node>, TypeId), Option<Sure>)>,
@@ -312,12 +309,6 @@ struct Places {
     /// Whether a constructor returns a value, which `new` then gives in place
     /// of the class's own instance.
     constructs_another: bool,
-    /// The names of the classes an `instanceof` tests a value to be of.
-    tested: Vec<Node>,
-    /// Whether another test may tell a value to be of a type its own does
-    /// not have: a function whose result is a type predicate, an
-    /// `instanceof` of a class with no name.
-    tests_another: bool,
 }
 
 /// What a method's receiver surely is.
@@ -713,17 +704,6 @@ impl Places {
                     }
                 }
                 SyntaxKind::CallExpression => places.assigns(ast, node),
-                SyntaxKind::BinaryExpression
-                    if node.operator_token(ast).kind(ast) == SyntaxKind::InstanceOfKeyword =>
-                {
-                    let class = skip_parentheses(ast, node.right(ast));
-                    if class.kind(ast) == SyntaxKind::Identifier {
-                        places.tested.push(class);
-                    } else {
-                        places.tests_another = true;
-                    }
-                }
-                SyntaxKind::TypePredicate => places.tests_another = true,
                 SyntaxKind::BindingElement => {
                     let property = if node.property_name(ast).is_some() {
                         node.property_name(ast)
@@ -912,41 +892,6 @@ impl Checker<'_> {
         let ty = self.get_type_of_symbol(property);
         let symbol = self.ty(ty).symbol;
         (symbol.is_some() && self.sym(symbol).value_declaration == function).then_some(ty)
-    }
-
-    /// Whether the program may write a member of the name `name`, but as an
-    /// object literal's own.
-    pub(super) fn writes_a_member(&mut self, name: &Name) -> bool {
-        let places = self.places();
-        !places.keyed.is_empty()
-            || places.any
-            || places.written.contains(name)
-            || places.overridden.contains(name)
-    }
-
-    /// The classes an `instanceof` of the program tests a value to be of;
-    /// none where another test may tell more of a value than its type.
-    pub(super) fn tested_classes(
-        &mut self,
-        names: &mut WrittenNames<'_>,
-    ) -> Option<Rc<Vec<SymbolId>>> {
-        if let Some(known) = &self.strict_check.fresh.tested {
-            return known.clone();
-        }
-        let places = self.places();
-        let mut classes = (!places.tests_another).then(Vec::new);
-        let mut seen = FxHashSet::default();
-        for &class in &places.tested {
-            let named = self.sure_value(class, names);
-            match (named, &mut classes) {
-                (Some(symbol), Some(classes)) if seen.insert(symbol) => classes.push(symbol),
-                (Some(_), _) => {}
-                (None, _) => classes = None,
-            }
-        }
-        let classes = classes.map(Rc::new);
-        self.strict_check.fresh.tested = Some(classes.clone());
-        classes
     }
 
     /// Whether a write by a key that is no literal may store a function, by

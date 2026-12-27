@@ -28,7 +28,8 @@ use submilli_front_end::{BinOp, ExprId, Type};
 
 use super::expressions::skip_parentheses;
 use super::script::{Lowerer, Step};
-use crate::prelude::{Node, TypeFlags};
+use super::stale_reads::held_type;
+use crate::prelude::{Node, TypeFlags, TypeId};
 use crate::sources::literal_text;
 
 /// A part of a template: its text (the head, a middle or the tail) or a
@@ -50,8 +51,9 @@ impl Lowerer<'_, '_> {
     /// each converted where it is a primitive that is no string.
     pub(super) fn lower_concatenation(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        let lhs = self.lower_plus_operand(node.left(ast))?;
-        let rhs = self.lower_plus_operand(node.right(ast))?;
+        let (left, right) = (node.left(ast), node.right(ast));
+        let lhs = self.lower_plus_operand(left, right)?;
+        let rhs = self.lower_plus_operand(right, left)?;
         let ty = self.recorded_type(node)?;
         Ok((
             TypedExprKind::Binary {
@@ -67,8 +69,18 @@ impl Lowerer<'_, '_> {
     /// a level below the current one: as it is (a generic value viewed
     /// through its bound) where TypeScript reads it as a string, as it is
     /// where it may hold an object (JavaScript's ToPrimitive is the
-    /// addition's own), else converted by ToString.
-    pub(super) fn lower_plus_operand(&mut self, node: Node) -> Step<ExprId> {
+    /// addition's own), else converted by ToString. A string beside an
+    /// operand so converted, `other`, is held to its type
+    /// (`stale_reads`' `lower_held_to_type`) where it may be none: the
+    /// conversion is of `+` of a string alone (JavaScript's `x + 1` is a
+    /// sum where `x` holds a number).
+    pub(super) fn lower_plus_operand(&mut self, node: Node, other: Node) -> Step<ExprId> {
+        if self.is_string_like(node)
+            && self.is_converted_beside_string(other)
+            && !self.is_surely_string(node)
+        {
+            return self.lower_string(node, true);
+        }
         // A value TypeScript reads as a string is one, whatever object
         // type it is intersected with (`T & { b?: 1 }` of a `T extends
         // string`, I-217): no ToPrimitive of it runs code.
@@ -76,6 +88,12 @@ impl Lowerer<'_, '_> {
             return Ok(self.lower_expression(node)?.0);
         }
         self.lower_string_operand(node)
+    }
+
+    /// Whether `+` of a string and the value of `node` has the value
+    /// converted by the lowering ([`Self::lower_plus_operand`]).
+    pub(super) fn is_converted_beside_string(&mut self, node: Node) -> bool {
+        !self.is_string_like(node) && !self.may_hold_object(node)
     }
 
     /// The operand `node` of a concatenation, a level below the current
@@ -86,46 +104,72 @@ impl Lowerer<'_, '_> {
         // A type parameter's value through its bound, as the operator reads
         // it (`t + u` of a `T extends string`, I-193, INT-042).
         if self.is_string_like(node) {
-            return Ok(self.lower_viewed_operand(node)?.0);
+            return self.lower_string(node, false);
         }
-        self.lower_converted_to_string(node)
+        self.lower_converted_operand(node)
+    }
+
+    /// The operand `node`, which TypeScript reads as a string, a level below
+    /// the current one; held to its type where `is_held`. One whose lowered
+    /// type is no string's (a deferred `Uppercase<T>`, a key of a type
+    /// parameter's object) is converted by ToString, which gives a string
+    /// itself, since the contract's `+` is of strings.
+    fn lower_string(&mut self, node: Node, is_held: bool) -> Step<ExprId> {
+        let ((value, _), reached) = self.reach(|lowerer| lowerer.lower_viewed_operand(node))?;
+        let ty = self.typed_ast.try_expr(value).ok().map(|value| &value.ty);
+        // (An error's placeholder is of no type.)
+        let is_string = ty.is_none_or(|ty| held_type(ty).is_some() || *ty == Type::Error);
+        if is_string && !is_held {
+            return Ok(value);
+        }
+        self.sink(node, reached, 1)?;
+        if is_string {
+            self.held_value(node, value, held_type)
+        } else {
+            self.convert_to_string(node, value)
+        }
     }
 
     /// The substitution `node` of a template, a level below the current
-    /// one: as [`Self::lower_string_operand`] has it, but for a value
-    /// TypeScript types `never`, which it reads as a string (`never` is
-    /// assignable to every kind) and which may hold any value at run time
-    /// (a `never[]` that a `number[]` parameter filled): converted by
-    /// ToString, as the template converts it, since the halves of a
-    /// template's concatenation may otherwise add two such values as
-    /// numbers (`` `${a}${b}` ``, D-665).
+    /// one: converted by ToString, as the template converts it. One
+    /// TypeScript reads as a string is that already, held to its type
+    /// (`stale_reads`): JavaScript's `+` of the tree would convert another
+    /// value, an object, otherwise, or add two numbers. (A read that may be
+    /// stale is converted all the same, and one typed `never`, which is
+    /// assignable to every kind and may hold any value at run time: a
+    /// `never[]` that a `number[]` parameter filled, D-665.)
     fn lower_substitution(&mut self, node: Node) -> Step<ExprId> {
         let never = self
             .expression_facts(skip_parentheses(self.ast, node))
             .is_some_and(|facts| self.checker.ty(facts.ty).flags.intersects(TypeFlags::NEVER));
-        if never {
+        if never || !self.is_string_like(node) || self.may_be_stale(node) {
             return self.lower_converted_to_string(node);
         }
-        self.lower_string_operand(node)
+        let is_held = !self.is_surely_string(node);
+        self.lower_string(node, is_held)
     }
 
     /// `node` converted by JavaScript's ToString, a level above it, a
     /// level below the current one.
-    fn lower_converted_to_string(&mut self, node: Node) -> Step<ExprId> {
-        let span = self.span(node)?;
+    pub(super) fn lower_converted_to_string(&mut self, node: Node) -> Step<ExprId> {
         self.enter(node)?;
-        let converted = self.lower_expression(node).and_then(|(id, _)| {
-            self.push_expr(
-                TypedExprKind::IntrinsicCall {
-                    kind: Intrinsic::ToString,
-                    args: vec![id],
-                },
-                span,
-                Type::String,
-            )
-        });
+        let value = self.lower_expression(node);
         self.leave();
-        converted
+        self.convert_to_string(node, value?.0)
+    }
+
+    /// `value`, of the expression `node`, converted by ToString, a level
+    /// above it.
+    pub(super) fn convert_to_string(&mut self, node: Node, value: ExprId) -> Step<ExprId> {
+        let span = self.span(node)?;
+        self.push_expr(
+            TypedExprKind::IntrinsicCall {
+                kind: Intrinsic::ToString,
+                args: vec![value],
+            },
+            span,
+            Type::String,
+        )
     }
 
     /// Whether a value of `node` (in parentheses or not) may be an object,
@@ -158,7 +202,7 @@ impl Lowerer<'_, '_> {
     /// Whether TypeScript reads the value of `node` (in parentheses or
     /// not) as a string: its type is assignable to the kind `StringLike`,
     /// strictly (a nullable, `unknown` or `any` value is none).
-    fn is_string_like(&mut self, node: Node) -> bool {
+    pub(super) fn is_string_like(&mut self, node: Node) -> bool {
         let node = skip_parentheses(self.ast, node);
         let Some(facts) = self.expression_facts(node) else {
             return false;
@@ -172,7 +216,9 @@ impl Lowerer<'_, '_> {
     /// left out, the head kept so the value is a string whatever its
     /// substitutions), of the type the checker gave the template (`string`,
     /// or a template literal or a string literal type in a constant
-    /// context).
+    /// context). One it types `never`, by a substitution narrowed to that
+    /// (`` s ?? `unknown ${s}` `` of an `s` of literals), is a string where it
+    /// is reached.
     pub(super) fn lower_template(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let mut parts = vec![Part::Text(node.head(ast))];
@@ -183,7 +229,10 @@ impl Lowerer<'_, '_> {
                 parts.push(Part::Text(literal));
             }
         }
-        let ty = self.recorded_type(node)?;
+        let ty = match self.recorded_type(node)? {
+            Type::Never => Type::String,
+            ty => ty,
+        };
         let (lhs, rhs) = self.concatenate_halves(node, &parts)?;
         Ok((
             TypedExprKind::Binary {

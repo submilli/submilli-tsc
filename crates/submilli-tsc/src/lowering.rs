@@ -161,6 +161,7 @@ mod runtime_entries;
 mod runtime_tests;
 mod script;
 mod spreads;
+mod stale_reads;
 mod statements;
 mod static_copies;
 mod static_names;

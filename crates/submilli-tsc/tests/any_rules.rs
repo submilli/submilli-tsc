@@ -603,21 +603,11 @@ fn a_non_null_read_of_a_variable_typed_by_its_assignments_is_rejected() {
     // (Round 2's behavior review.) Under `!` TypeScript reads such a
     // variable with `undefined` as its initial type and, where the flow
     // walk does not type it (a closure assigns it), as `any` with no error
-    // (`isAutomaticTypeInNonNull`, the pin's `callbackAssignedNonNull`).
-    // In `submilli` mode a read of a variable a closure assigns has the
-    // declared type (row `narrowing-across-calls`, O-127, D-954), which for
-    // a variable typed by its assignments is `unknown` (row
-    // `evolving-variable-fallback`, O-186), and `!` takes `null` and
-    // `undefined` from it.
+    // (`isAutomaticTypeInNonNull`, the pin's `callbackAssignedNonNull`):
+    // the rule's error, at the read.
     let source = "function initialize(cb: (s: string) => void): void { cb(\"s\"); }\nfunction main(): number { let got; initialize(v => { got = v; }); const n: number = got!; return n; }\nconsole.log(main());\n";
-    assert_eq!(
-        others(source),
-        [(
-            "n".to_string(),
-            "Type '{}' is not assignable to type 'number'.".to_string()
-        )]
-    );
-    assert!(!found(source).iter().any(|(_, message, _)| message.contains("'any' is excluded from this language profile")));
+    assert_eq!(others(source), []);
+    assert_eq!(rule(source).len(), 1, "{:?}", found(source));
     // Where the walk types it, the read is of its type.
     let source = "function main(): number { let got; got = 1; const n: number = got!; return n; }\nconsole.log(main());\n";
     assert_eq!(found(source), []);

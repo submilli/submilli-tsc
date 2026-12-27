@@ -241,36 +241,6 @@ impl<'a> Binder<'a> {
         }
     }
 
-    // SUBMILLI INTERVENTION (O-136): in `submilli` mode a write of a
-    // property that the pin makes no flow node for, where it runs: the
-    // target of an assignment that is no narrowable reference but writes
-    // a property (`(p as T).v = …`, `q[k + 1] = …`, `f().v = …`, as an
-    // operand of an assertion too: `(p.v as T) = …`), or the operand of a
-    // `delete` that is no property access as written (`delete q["v"]`,
-    // `delete (q.v)`), is a call
-    // node (`note_call`) marked `SUBMILLI_WRITE`, with `target` as its node,
-    // so the checker's walk of a property path can end there the narrowing
-    // that the write may undo (row `path-narrowing-across-calls`). Nothing
-    // for any other target (a name through an assertion is an assignment's
-    // node, `asserted_name`), and nothing in `pin` mode (`call_sites` off);
-    // Go: binder/binder.go:bindAssignmentTargetFlow
-    pub fn note_write(&mut self, target: Node) {
-        if !self.call_sites {
-            return;
-        }
-        if !matches!(
-            past_wrappers(self.ast, target).kind(self.ast),
-            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-        ) {
-            return;
-        }
-        let before = self.current_flow;
-        self.note_call(target);
-        if self.current_flow != before {
-            self.flow_mut(self.current_flow).flags |= FlowFlags::SUBMILLI_WRITE;
-        }
-    }
-
     // SUBMILLI INTERVENTION (O-132): one antecedent for two, `listed` (on a
     // label's list) and `antecedent` (being added), whose chains of call
     // nodes end at one node, where the pin's label has that one node
@@ -304,21 +274,19 @@ impl<'a> Binder<'a> {
         // (The distinct calls passed, one by one, up to one past
         // `PRECISE_CALLS`.)
         let mut named: FxHashSet<Node> = FxHashSet::default();
-        // (With each, whether it is a write, `note_write`'s, O-136.)
-        let mut ran: Vec<(Node, bool)> = Vec::new();
+        let mut ran: Vec<Node> = Vec::new();
         'walks: for start in [listed, antecedent] {
             let mut at = start;
             while let Some(step) = self.call_steps.get(&at) {
                 if at == common {
                     break;
                 }
-                let flow = self.flow(at);
-                let call = flow.node;
+                let call = self.flow(at).node;
                 if named.insert(call) {
                     if named.len() > PRECISE_CALLS {
                         break 'walks;
                     }
-                    ran.push((call, flow.flags.intersects(FlowFlags::SUBMILLI_WRITE)));
+                    ran.push(call);
                 }
                 at = step.below;
             }
@@ -332,21 +300,12 @@ impl<'a> Binder<'a> {
             let calls = self
                 .calls_down_to(listed, common)?
                 .joined(self.calls_down_to(antecedent, common)?);
-            vec![(self.node_holding_calls(calls)?, false)]
+            vec![self.node_holding_calls(calls)?]
         };
         let flow = self.current_flow;
         self.current_flow = common;
-        for (node, write) in ran {
-            let before = self.current_flow;
+        for node in ran {
             self.note_call(node);
-            // SUBMILLI INTERVENTION (O-136): a write node's copy stays a
-            // write node (`SUBMILLI_WRITE`, its target its node), judged as
-            // the write by a path's walk (row
-            // `path-narrowing-across-calls`); Go:
-            // binder/binder.go:addAntecedent
-            if write && self.current_flow != before {
-                self.flow_mut(self.current_flow).flags |= FlowFlags::SUBMILLI_WRITE;
-            }
         }
         Some(std::mem::replace(&mut self.current_flow, flow))
     }
@@ -741,12 +700,6 @@ impl<'a> Binder<'a> {
                     self.current_flow =
                         self.create_flow_mutation(FlowFlags::ASSIGNMENT, self.current_flow, name);
                     self.note_case_test_write(self.current_flow, name);
-                } else {
-                    // SUBMILLI INTERVENTION (O-136): a write of a property
-                    // the pin makes no flow node for is a write node in
-                    // `submilli` mode (`note_write`); Go:
-                    // binder/binder.go:bindAssignmentTargetFlow
-                    self.note_write(node);
                 }
             }
         }
@@ -1085,9 +1038,7 @@ impl<'a> Binder<'a> {
             // the reduce label of an outer exception target (below). The
             // way of the try and catch blocks' normal end and of a
             // `return` passes no such node: their calls are on their own
-            // flow (row `path-narrowing-across-calls`, O-136, a path
-            // tested after a call of the try block and read past the
-            // finally block); Go: binder/binder.go:bindTryStatement
+            // flow; Go: binder/binder.go:bindTryStatement
             if !thrown.is_empty() && !exception_antecedents.is_empty() {
                 let thrown_label = self.create_branch_label();
                 self.set_flow_antecedents(thrown_label, exception_antecedents);
@@ -1881,12 +1832,6 @@ impl<'a> Binder<'a> {
         self.bind_each_child(node);
         if node.expression(self.ast).kind(self.ast) == SyntaxKind::PropertyAccessExpression {
             self.bind_assignment_target_flow(node.expression(self.ast));
-        } else {
-            // SUBMILLI INTERVENTION (O-136): a `delete` of an operand that is
-            // no property access as written (`delete q["v"]`, `delete
-            // (q.v)`) is a write node in `submilli` mode (`note_write`); Go:
-            // binder/binder.go:bindDeleteExpressionFlow
-            self.note_write(node.expression(self.ast));
         }
     }
 
@@ -2840,24 +2785,7 @@ pub fn is_narrowing_type_of_operands(ast: &Ast, expr1: Node, expr2: Node) -> boo
         && is_string_literal_like(ast, expr2)
 }
 
-/// SUBMILLI INTERVENTION (O-136): the property access that a write of
-/// `target` (an assignment's target, a `delete`'s operand, an update's
-/// operand) writes, through parentheses, `!` and type assertions
-/// (`(p as T).v`, `(p.v as T)`), or `None` where the target is no property
-/// or element access: the one criterion of the binder's write nodes
-/// (`Binder::note_write`) and of the checker's walk of a property path
-/// (row `path-narrowing-across-calls`); Go:
-/// binder/binder.go:bindAssignmentTargetFlow
-pub fn written_access(ast: &Ast, target: Node) -> Option<Node> {
-    let written = past_wrappers(ast, target);
-    matches!(
-        written.kind(ast),
-        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-    )
-    .then_some(written)
-}
-
-/// SUBMILLI INTERVENTION (O-136): what the target `target` of a write is
+/// SUBMILLI INTERVENTION (O-203): what the target `target` of a write is
 /// through parentheses, `!` and type assertions; Go:
 /// binder/binder.go:bindAssignmentTargetFlow
 pub fn past_wrappers(ast: &Ast, target: Node) -> Node {

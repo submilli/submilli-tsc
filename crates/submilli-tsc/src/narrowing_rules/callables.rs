@@ -183,8 +183,6 @@ impl Rules<'_, '_, '_> {
             return;
         }
         for invoked in scopes.invoked.iter_mut().rev() {
-            // (Of a variable another function assigns, no function's read
-            // is narrowed, O-127.)
             if invoked.functions != scopes.functions.len() || invoked.holds(ast, declaration) {
                 break;
             }
@@ -274,9 +272,6 @@ impl Rules<'_, '_, '_> {
         if declaration.is_some() && invoked.holds(ast, declaration) {
             return false;
         }
-        let Some(reads) = self.checker.hook_path_reads(read, declared) else {
-            return false;
-        };
         let checker = &mut *self.checker;
         let key = path_key(checker, ast, read, declared).map(|key| (key, invoked.function));
         self.never
@@ -287,7 +282,6 @@ impl Rules<'_, '_, '_> {
                     && data.node.is_some()
                     && (checker.is_matching_reference(read, data.node)
                         || checker.contains_matching_reference(read, data.node))
-                    || checker.path_narrowing_ends_at(read, &reads, data).is_some()
                 {
                     return Visit::Stop;
                 }

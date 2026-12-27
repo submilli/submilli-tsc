@@ -458,9 +458,7 @@ impl Lowerer<'_, '_> {
                 };
                 self.push_stmt(statement, span)
             }
-            // A compound or a logical assignment (`member_writes`; one whose
-            // right operand TypeScript leaves out of its type is the
-            // target's read, `lower_expression`).
+            // A compound or a logical assignment (`member_writes`).
             TargetForm::Member => {
                 let (value, _) = self.lower_expression(expression)?;
                 self.push_stmt(TypedStmtKind::Expr(value), span)
@@ -677,11 +675,6 @@ impl Lowerer<'_, '_> {
             .then(|| expression.operator_token(ast).kind(ast))
             .filter(|token| super::assignments::is_assignment(*token));
         if token.is_none() {
-            return self.report_unlowered_under(expression);
-        }
-        // A logical assignment whose right operand TypeScript leaves out is
-        // the target's read, of a name or a member, as the walk lowers it.
-        if self.sole_left_operand(expression).is_some() {
             return self.report_unlowered_under(expression);
         }
         let target = expression.left(ast);

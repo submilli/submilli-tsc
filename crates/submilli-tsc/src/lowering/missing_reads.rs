@@ -99,6 +99,14 @@ pub(super) struct MissingFacts {
     /// The name spans of the `let`s with no written type and no
     /// initializer, whose slot holds what is assigned to them (I-693).
     pub(super) auto_typed: FxHashSet<Span>,
+    /// The operators the lowering typed wider than TypeScript does
+    /// (`stale_reads`' `operator_value`), each the value of a cast to
+    /// TypeScript's type: the cast carries a missing value as the operator.
+    pub(super) wider_operators: FxHashSet<ExprId>,
+    /// The operands of the operators the lowering typed `unknown`, since no
+    /// more than their truth is used (the same): each takes a missing value
+    /// as `undefined`.
+    pub(super) tested_parts: FxHashSet<ExprId>,
     /// The right operands of the logical assignments (`??=`, `||=`,
     /// `&&=`) of a name: the operator of a local's is its stored value.
     pub(super) logical_rights: FxHashSet<ExprId>,
@@ -130,7 +138,10 @@ pub(super) struct MissingFacts {
     /// The answers of none `holds` and `values` were given, in order: a
     /// local walk of `stored_reads` that fails or runs again forgets those
     /// given since it began ([`Self::forget_absent_values_since`]).
-    absent: Vec<AbsentAnswer>,
+    absent: Vec<Answer>,
+    /// The answers of one `holds` and `values` were given, for
+    /// [`Self::forget_missing_values`].
+    missing: Vec<Answer>,
     /// The reads of places a store of a missing value reaches that are
     /// checked or go into a place whose type names `undefined` (row
     /// `missing-read-storage`, `stored_reads`): decided as reads that may
@@ -154,12 +165,23 @@ pub(super) struct MissingFacts {
     /// type (`stored_reads`' `taken`): each takes a missing value as
     /// `undefined` (I-693).
     pub(super) taken: FxHashSet<ExprId>,
+    /// The expressions whose value nothing follows past a cast the lowering
+    /// wrote: an assertion to another type, an operator whose value is tested
+    /// at its type (`stale_reads`' `operator_value`), and one whose right
+    /// operand is cast (`conditions`' `left_out_operand`) beside a left one
+    /// the back end does not follow. What they give is of their type.
+    pub(super) held_values: FxHashSet<Node>,
+    /// The expressions of which `held_values` says so or not: those lowered,
+    /// and those of an initializer asked about before (`stale_reads`'
+    /// `foresee_casts`).
+    pub(super) decided_casts: FxHashSet<Node>,
 }
 
-/// An answer of none of [`MissingFacts`]' memos, logged for
-/// [`MissingFacts::forget_absent_values_since`].
+/// An answer of [`MissingFacts`]' memos, logged by what it says for
+/// [`MissingFacts::forget_absent_values_since`] and
+/// [`MissingFacts::forget_missing_values`].
 #[derive(Clone, Copy)]
-enum AbsentAnswer {
+enum Answer {
     /// `values`' answer of an expression.
     Value(Node),
     /// `holds`' answer of a local, by its declaration.
@@ -174,6 +196,26 @@ impl MissingFacts {
         self.values.clear();
         self.holds.clear();
         self.absent.clear();
+        self.missing.clear();
+    }
+
+    /// Whether `node` was answered to be a value that may be a read that may
+    /// find no value.
+    pub(super) fn is_known_missing(&self, node: Node) -> bool {
+        self.values.get(&node) == Some(&true)
+    }
+
+    /// Forgets the answers that an expression or a local may hold a read that
+    /// may find no value, in the work of those answers alone: given before an
+    /// expression it may take that value from was held to its type
+    /// (`held_values`).
+    pub(super) fn forget_missing_values(&mut self) {
+        for answer in std::mem::take(&mut self.missing) {
+            match answer {
+                Answer::Value(node) => self.values.remove(&node),
+                Answer::Holds(node) => self.holds.remove(&node),
+            };
+        }
     }
 
     /// Forgets the answers that an expression or a local holds no read that
@@ -201,8 +243,8 @@ impl MissingFacts {
                 break;
             };
             let (memo, node) = match answer {
-                AbsentAnswer::Value(node) => (&mut self.values, node),
-                AbsentAnswer::Holds(node) => (&mut self.holds, node),
+                Answer::Value(node) => (&mut self.values, node),
+                Answer::Holds(node) => (&mut self.holds, node),
             };
             memo.remove(&node);
         }
@@ -1001,7 +1043,7 @@ impl Pass<'_, '_> {
                     self.retyped.insert(id);
                     self.plain_places.insert(id);
                     self.dissolve_identity_cast(id, value)?;
-                } else if !checked {
+                } else if !checked || self.facts.wider_operators.contains(&value) {
                     // A widening cast (`xs[3] as P` of a `Q[]`): its value
                     // is its operand's, a missing one included, which
                     // reaches a check where the cast does (I-690).
@@ -1174,6 +1216,14 @@ impl Pass<'_, '_> {
             return Ok(());
         }
         self.uses.insert(id, index);
+        // (A temporary is read at its own type, which `local` may have made
+        // a boolean: `holds_other_boolean`.)
+        if is_held_value(name) && self.holds_other_boolean(id)? {
+            let expr = self.ast.try_expr_mut(id).map_err(arena)?;
+            expr.ty = Type::Boolean;
+            self.written.push((Type::Boolean, expr.span));
+            self.retyped.insert(id);
+        }
         if use_names_undefined(&self.ast.try_expr(id).map_err(arena)?.ty) {
             self.widen(id)?;
         }
@@ -1201,6 +1251,46 @@ impl Pass<'_, '_> {
             self.widen(id)?;
         }
         Ok(())
+    }
+
+    /// Whether the value `id`, typed `true`, `false` or `never`, may be the
+    /// other boolean: an operator with an operand held to `boolean`
+    /// (`stale_reads`' `value_operand`), itself or in the cast that tests
+    /// it, or a local that holds one, narrowed or not. Typed with
+    /// `undefined`, it is `boolean | undefined`: the back end takes what is
+    /// typed `false | undefined` for a falsy value, and traps on a boolean
+    /// read as an `undefined`.
+    fn holds_other_boolean(&self, id: ExprId) -> Result<bool, CompilerFailure> {
+        let is_literal = |ty: &Type| matches!(ty.peel(), Type::BooleanLiteral(_));
+        let mut pending = vec![id];
+        while let Some(id) = pending.pop() {
+            let expr = self.ast.try_expr(id).map_err(arena)?;
+            if !is_literal(&expr.ty) && !matches!(expr.ty.peel(), Type::Never) {
+                continue;
+            }
+            if let Some(local) = self
+                .uses
+                .get(&id)
+                .and_then(|index| self.bindings.get(*index))
+                && local
+                    .ty
+                    .as_ref()
+                    .is_some_and(|ty| super::stale_reads::has_member(ty, &Type::Boolean))
+            {
+                return Ok(true);
+            }
+            let mut parts = carried_parts(&expr.kind);
+            // (An operator tested by a cast at the type `false` or `true`.)
+            parts.extend(self.carried_cast(&expr.kind).map(|(value, _)| value));
+            for part in parts {
+                let part_ty = &self.ast.try_expr(part).map_err(arena)?.ty;
+                if super::stale_reads::has_member(part_ty, &Type::Boolean) {
+                    return Ok(true);
+                }
+                pending.push(part);
+            }
+        }
+        Ok(false)
     }
 
     fn may_be_missing(&self, id: ExprId) -> bool {
@@ -1308,11 +1398,15 @@ impl Pass<'_, '_> {
     /// `missing-read-storage` that `part` carries is taken as `undefined`
     /// there too: the rule (`value_use`) climbs every carrier to where
     /// its value goes, and a check there cannot decide a carrier of no
-    /// type the row decides (`decided_type`).
+    /// type the row decides (`decided_type`). So is any of an operator of
+    /// which no more than the truth is used (`tested_parts`).
     fn forward(&mut self, id: ExprId, part: ExprId) -> Result<(), CompilerFailure> {
         let ty = &self.ast.try_expr(id).map_err(arena)?.ty;
         let (names, holds) = (ty.names_undefined(), ty.holds_undefined());
-        if names || (holds && self.carries_stored_read(part)?) {
+        if names
+            || self.facts.tested_parts.contains(&part)
+            || (holds && self.carries_stored_read(part)?)
+        {
             self.absorb(part)?;
         }
         Ok(())
@@ -1361,21 +1455,14 @@ impl Pass<'_, '_> {
         let kind = &self.ast.try_expr(id).map_err(arena)?.kind;
         // A widening cast's operand is discarded with it, its target typed
         // with `undefined` where the operand is (as `widen_parts` types it).
-        if let TypedExprKind::Cast {
-            value,
-            target_ty,
-            check: None,
-        } = kind
+        if let Some((value, target_ty)) = self.carried_cast(kind)
             && !target_ty.holds_undefined()
         {
-            let value = *value;
             if !self.discard(value)? {
                 return Ok(false);
             }
             let expr = self.ast.try_expr_mut(id).map_err(arena)?;
-            if let TypedExprKind::Cast { target_ty, .. } = &mut expr.kind {
-                *target_ty = Type::union(vec![target_ty.clone(), Type::Undefined]);
-            }
+            widen_cast(&mut expr.kind);
             expr.ty = Type::union(vec![expr.ty.clone(), Type::Undefined]);
             self.written.push((expr.ty.clone(), expr.span));
             self.retyped.insert(id);
@@ -1438,11 +1525,9 @@ impl Pass<'_, '_> {
                 continue;
             }
             let kind = &self.ast.try_expr(at).map_err(arena)?.kind;
-            match kind {
-                TypedExprKind::Cast {
-                    value, check: None, ..
-                } => pending.push(*value),
-                _ => pending.extend(carried_parts(kind)),
+            match self.carried_cast(kind) {
+                Some((value, _)) => pending.push(value),
+                None => pending.extend(carried_parts(kind)),
             }
         }
         self.carries_stored.insert(id, carries);
@@ -1460,10 +1545,25 @@ impl Pass<'_, '_> {
         self.leave();
         widened?;
         self.unnarrow(id)?;
+        let held = if self.holds_other_boolean(id)? {
+            Some(Type::Boolean)
+        } else {
+            None
+        };
         let expr = self.ast.try_expr_mut(id).map_err(arena)?;
-        let written = expr.ty.clone();
+        let written = held.unwrap_or_else(|| expr.ty.clone());
         if !written.holds_undefined() {
             expr.ty = Type::union(vec![written.clone(), Type::Undefined]);
+            if written == Type::Boolean
+                && let TypedExprKind::Cast {
+                    target_ty, check, ..
+                } = &mut expr.kind
+            {
+                *target_ty = expr.ty.clone();
+                if let Some(check) = check {
+                    **check = expr.ty.clone();
+                }
+            }
             self.written.push((expr.ty.clone(), expr.span));
             self.retyped.insert(id);
         }
@@ -1482,27 +1582,34 @@ impl Pass<'_, '_> {
         Ok(())
     }
 
+    /// The value and the target of `kind` where it is a cast that gives its
+    /// value, a missing one included: one with no check, or of an operator
+    /// typed wider than TypeScript's type of it, which the cast is of.
+    fn carried_cast<'k>(&self, kind: &'k TypedExprKind) -> Option<(ExprId, &'k Type)> {
+        match kind {
+            TypedExprKind::Cast {
+                value,
+                target_ty,
+                check,
+            } if check.is_none() || self.facts.wider_operators.contains(value) => {
+                Some((*value, target_ty))
+            }
+            _ => None,
+        }
+    }
+
     fn widen_parts(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
         // A widening cast carrying its operand's missing value: the
         // operand typed with `undefined`, the cast to the target with it.
-        if let TypedExprKind::Cast {
-            value,
-            target_ty,
-            check: None,
-        } = &self.ast.try_expr(id).map_err(arena)?.kind
+        let kind = &self.ast.try_expr(id).map_err(arena)?.kind;
+        if let Some((value, target_ty)) = self.carried_cast(kind)
             && !target_ty.holds_undefined()
         {
-            let (value, target) = (*value, target_ty.clone());
             if !self.may_be_missing(value) {
                 return Ok(());
             }
             self.widen(value)?;
-            let widened = Type::union(vec![target, Type::Undefined]);
-            if let TypedExprKind::Cast { target_ty, .. } =
-                &mut self.ast.try_expr_mut(id).map_err(arena)?.kind
-            {
-                *target_ty = widened;
-            }
+            widen_cast(&mut self.ast.try_expr_mut(id).map_err(arena)?.kind);
             return Ok(());
         }
         let parts = carried_parts(&self.ast.try_expr(id).map_err(arena)?.kind);
@@ -1863,11 +1970,20 @@ impl Pass<'_, '_> {
         // now (I-669, `unnarrow`): the switch states its type.
         let plain = self.ast.try_expr(discriminant).map_err(arena)?.ty.clone();
         if let TypedStmtKind::Switch {
-            discriminant_ty, ..
+            discriminant_ty,
+            unmatched,
+            ..
         } = &mut self.ast.try_stmt_mut(id).map_err(arena)?.kind
             && !discriminant_ty.holds_undefined()
         {
-            let stated = if matches!(discriminant_ty.peel(), Type::Never) {
+            // (So does one that may be the other boolean than its type's,
+            // `holds_other_boolean`, whose unmatched cases state a boolean.)
+            let is_boolean = matches!(discriminant_ty.peel(), Type::BooleanLiteral(_))
+                && super::stale_reads::has_member(&plain, &Type::Boolean);
+            if is_boolean && let Some(unmatched) = unmatched {
+                unmatched.discriminant_ty = Type::Boolean;
+            }
+            let stated = if is_boolean || matches!(discriminant_ty.peel(), Type::Never) {
                 plain
             } else {
                 discriminant_ty.clone()
@@ -1917,6 +2033,11 @@ impl Pass<'_, '_> {
         }
         // `typeof`'s operand held in a temporary (`conditions`): a check.
         if is_role(&name, super::conditions::TYPEOF_TEMPORARY) {
+            let ty = if self.holds_other_boolean(value)? {
+                Type::Boolean
+            } else {
+                ty
+            };
             if self.absorb(value)? && !ty.holds_undefined() {
                 let retyped = Type::union(vec![ty, Type::Undefined]);
                 if let TypedStmtKind::Let { ty, .. } | TypedStmtKind::Const { ty, .. } =
@@ -2028,6 +2149,11 @@ impl Pass<'_, '_> {
             return Ok(());
         };
         let message = self.message_for(&name, span, read);
+        let ty = if self.holds_other_boolean(value)? {
+            Type::Boolean
+        } else {
+            ty
+        };
         self.widen(value)?;
         let storage = if ty.holds_undefined() {
             ty
@@ -2331,6 +2457,19 @@ impl<'t> CallerText<'t> {
         self.text
             .is_char_boundary(at)
             .then(|| self.line_starts.partition_point(|start| *start <= at))
+    }
+}
+
+/// Types a carrying cast (`Pass::carried_cast`) with room for `undefined`.
+fn widen_cast(kind: &mut TypedExprKind) {
+    if let TypedExprKind::Cast {
+        target_ty, check, ..
+    } = kind
+    {
+        *target_ty = Type::union(vec![target_ty.clone(), Type::Undefined]);
+        if let Some(check) = check {
+            **check = Type::union(vec![(**check).clone(), Type::Undefined]);
+        }
     }
 }
 
@@ -3447,6 +3586,7 @@ impl Lowerer<'_, '_> {
                 // Up the way to the root (within the walk: each step once).
                 loop {
                     self.missing_facts.values.insert(at, true);
+                    self.missing_facts.missing.push(Answer::Value(at));
                     match sources.from.get(&at) {
                         Some(Some(previous)) => at = *previous,
                         _ => break,
@@ -3457,7 +3597,7 @@ impl Lowerer<'_, '_> {
             None => {
                 for node in sources.from.keys() {
                     self.missing_facts.values.insert(*node, false);
-                    self.missing_facts.absent.push(AbsentAnswer::Value(*node));
+                    self.missing_facts.absent.push(Answer::Value(*node));
                 }
                 false
             }
@@ -3498,6 +3638,9 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             sources.from.insert(node, previous);
+            if self.missing_facts.held_values.contains(&node) {
+                continue;
+            }
             // A read row `missing-read-storage` decides at a check is one
             // (`stored_reads`).
             if self.stored_reads.checked.contains(&node) {
@@ -3558,6 +3701,11 @@ impl Lowerer<'_, '_> {
                     continue;
                 }
                 SyntaxKind::BinaryExpression => {
+                    // (An operand folded away is in no tree.)
+                    if let Some(left) = self.sole_left_operand(node) {
+                        pending.push((left, from));
+                        continue;
+                    }
                     match node.operator_token(ast).kind(ast) {
                         // (A `??`'s value is its right operand's where it
                         // is not its left's, which `??` takes as absent.)
@@ -3606,6 +3754,13 @@ impl Lowerer<'_, '_> {
             let lowered = match self.binding(symbol) {
                 Some(super::script::Binding::Local(..)) => true,
                 Some(_) => continue,
+                // (One not lowered yet, which a function hoisted above it or a
+                // closure before it reads: its answer is that of after it.)
+                None if self.stored_reads.is_decided
+                    && super::stored_reads::is_function_local(ast, declaration) =>
+                {
+                    true
+                }
                 // (A local a closure reads holds none: `is_captured`.)
                 None if super::stored_reads::is_function_local(ast, declaration)
                     && !self.is_captured(symbol) =>
@@ -3756,9 +3911,11 @@ impl Lowerer<'_, '_> {
             if done.low == done.index {
                 while let Some(member) = walk.stack.pop() {
                     self.missing_facts.holds.insert(member, done.holds);
-                    if !done.holds {
-                        self.missing_facts.absent.push(AbsentAnswer::Holds(member));
-                    }
+                    let log = match done.holds {
+                        true => &mut self.missing_facts.missing,
+                        false => &mut self.missing_facts.absent,
+                    };
+                    log.push(Answer::Holds(member));
                     if member == done.declaration {
                         break;
                     }

@@ -118,11 +118,9 @@ typescript/expressions/binaryOperators/comparisonOperator/comparisonOperatorWith
 typescript/expressions/binaryOperators/comparisonOperator/comparisonOperatorWithSubtypeObjectOnCallSignature.ts	110	770
 typescript/expressions/binaryOperators/comparisonOperator/comparisonOperatorWithSubtypeObjectOnOptionalProperty.ts	62	70
 typescript/expressions/binaryOperators/comparisonOperator/comparisonOperatorWithTypeParameter.ts	158	198
-typescript/expressions/binaryOperators/logicalAndOperator/logicalAndOperatorStrictMode.ts	146	256
-typescript/expressions/binaryOperators/logicalAndOperator/logicalAndOperatorWithEveryType.ts	197	242
+typescript/expressions/binaryOperators/logicalAndOperator/logicalAndOperatorWithEveryType.ts	227	242
 typescript/expressions/binaryOperators/logicalOrOperator/logicalOrExpressionIsContextuallyTyped.ts	1	4
-typescript/expressions/binaryOperators/logicalOrOperator/logicalOrOperatorWithEveryType.ts	210	242
-typescript/expressions/binaryOperators/logicalOrOperator/logicalOrOperatorWithTypeParameters.ts	49	59
+typescript/expressions/binaryOperators/logicalOrOperator/logicalOrOperatorWithTypeParameters.ts	57	59
 typescript/expressions/conditonalOperator/conditionalOperatorConditionIsNumberType.ts	126	130
 typescript/expressions/conditonalOperator/conditionalOperatorConditionIsObjectType.ts	61	76
 typescript/expressions/conditonalOperator/conditionalOperatorConditoinIsStringType.ts	128	134
@@ -140,13 +138,12 @@ typescript/expressions/functionCalls/typeArgumentInferenceErrors.ts	6	15
 typescript/expressions/functions/arrowFunctionExpressions.ts	78	79
 typescript/expressions/functions/contextuallyTypedFunctionExpressionsAndReturnAnnotations.ts	12	14
 typescript/expressions/literals/literals.ts	0	29
-typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator1.ts	109	117
+typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator1.ts	111	117
 typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator10.ts	5	6
 typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator11.ts	3	5
 typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator2.ts	47	48
 typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator4.ts	3	7
 typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator5.ts	65	68
-typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator6.ts	1	2
 typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator8.ts	2	27
 typescript/expressions/objectLiterals/objectLiteralNormalization.ts	97	101
 typescript/expressions/optionalChaining/callChain/callChain.2.ts	3	15
@@ -162,7 +159,7 @@ typescript/expressions/typeGuards/typeGuardOfFormTypeOfIsOrderIndependent.ts	38	
 typescript/expressions/typeGuards/typeGuardOfFormTypeOfPrimitiveSubtype.ts	16	30
 typescript/expressions/typeGuards/typeGuardOfFromPropNameInUnionType.ts	66	68
 typescript/expressions/typeGuards/typeGuardRedundancy.ts	17	33
-typescript/expressions/typeGuards/typeGuardsDefeat.ts	25	28
+typescript/expressions/typeGuards/typeGuardsDefeat.ts	27	28
 typescript/expressions/typeGuards/typeGuardsInClassMethods.ts	98	113
 typescript/expressions/typeGuards/typeGuardsInConditionalExpression.ts	155	172
 typescript/expressions/typeGuards/typeGuardsInDoStatement.ts	26	29
@@ -170,8 +167,8 @@ typescript/expressions/typeGuards/typeGuardsInForStatement.ts	26	38
 typescript/expressions/typeGuards/typeGuardsInFunction.ts	140	161
 typescript/expressions/typeGuards/typeGuardsInIfStatement.ts	110	112
 typescript/expressions/typeGuards/typeGuardsInProperties.ts	34	38
-typescript/expressions/typeGuards/typeGuardsInRightOperandOfAndAndOperator.ts	82	93
-typescript/expressions/typeGuards/typeGuardsInRightOperandOfOrOrOperator.ts	72	90
+typescript/expressions/typeGuards/typeGuardsInRightOperandOfAndAndOperator.ts	83	93
+typescript/expressions/typeGuards/typeGuardsInRightOperandOfOrOrOperator.ts	75	90
 typescript/expressions/typeGuards/typeGuardsInWhileStatement.ts	23	26
 typescript/expressions/typeGuards/typeGuardsOnClassProperty.ts	29	31
 typescript/expressions/unaryOperators/decrementOperator/decrementOperatorWithNumberTypeInvalidOperations.ts	18	23
@@ -233,10 +230,10 @@ typescript/types/contextualTypes/logicalAnd/contextuallyTypeLogicalAnd03.ts	2	7
 typescript/types/contextualTypes/partiallyAnnotatedFunction/partiallyAnnotatedFunctionWitoutTypeParameter.ts	7	9
 typescript/types/keyof/keyofAndIndexedAccess.ts	208	211
 typescript/types/keyof/keyofAndIndexedAccessErrors.ts	63	66
-typescript/types/literal/booleanLiteralTypes1.ts	83	91
+typescript/types/literal/booleanLiteralTypes1.ts	87	91
 typescript/types/literal/literalTypeWidening.ts	114	118
 typescript/types/literal/literalTypesAndTypeAssertions.ts	9	15
-typescript/types/literal/numericLiteralTypes1.ts	157	167
+typescript/types/literal/numericLiteralTypes1.ts	161	167
 typescript/types/literal/numericLiteralTypes3.ts	149	158
 typescript/types/literal/stringLiteralsAssignedToStringMappings.ts	0	10
 typescript/types/literal/stringLiteralsWithEqualityChecks01.ts	53	59
@@ -284,7 +281,6 @@ typescript/types/spread/spreadUnion4.ts	2	10
 typescript/types/stringLiteral/stringLiteralCheckedInIf01.ts	9	10
 typescript/types/stringLiteral/stringLiteralCheckedInIf02.ts	11	12
 typescript/types/stringLiteral/stringLiteralMatchedInSwitch01.ts	7	8
-typescript/types/stringLiteral/stringLiteralTypesAndLogicalOrExpressions01.ts	11	13
 typescript/types/stringLiteral/stringLiteralTypesAndParenthesizedExpressions01.ts	8	10
 typescript/types/stringLiteral/stringLiteralTypesAndTuples01.ts	17	19
 typescript/types/stringLiteral/stringLiteralTypesAsTags01.ts	16	22
@@ -292,8 +288,6 @@ typescript/types/stringLiteral/stringLiteralTypesAsTags02.ts	15	21
 typescript/types/stringLiteral/stringLiteralTypesAsTags03.ts	15	21
 typescript/types/stringLiteral/stringLiteralTypesInUnionTypes02.ts	24	26
 typescript/types/stringLiteral/stringLiteralTypesInUnionTypes04.ts	36	38
-typescript/types/stringLiteral/stringLiteralTypesOverloads01.ts	18	26
-typescript/types/stringLiteral/stringLiteralTypesOverloads02.ts	18	26
 typescript/types/stringLiteral/stringLiteralTypesOverloads04.ts	7	8
 typescript/types/stringLiteral/stringLiteralTypesWithVariousOperators01.ts	84	85
 typescript/types/stringLiteral/stringLiteralTypesWithVariousOperators02.ts	31	33
@@ -340,7 +334,7 @@ typescript/types/typeRelationships/typeInference/genericCallWithObjectTypeArgsAn
 typescript/types/typeRelationships/typeInference/genericCallWithTupleType.ts	44	47
 typescript/types/typeRelationships/typeInference/noInfer.ts	37	51
 typescript/types/typeRelationships/widenedTypes/initializersWidened.ts	33	37
-typescript/types/union/contextualTypeWithUnionTypeObjectLiteral.ts	44	53
+typescript/types/union/contextualTypeWithUnionTypeObjectLiteral.ts	47	53
 typescript/types/union/discriminatedUnionTypes1.ts	141	145
 typescript/types/union/discriminatedUnionTypes2.ts	66	69
 typescript/types/union/discriminatedUnionTypes4.ts	51	53
@@ -358,4 +352,4 @@ typescript/written/numericSeparators.ts	0	13
 typescript/written/typeofBigint.ts	60	68
 typescript/written/undefinedExactOptionalProperties.ts	10	13
 typescript/written/undefinedSemantics.ts	69	85
-all	24988	28241
+all	25214	28241

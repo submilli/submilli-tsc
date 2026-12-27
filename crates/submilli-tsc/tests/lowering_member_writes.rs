@@ -483,10 +483,11 @@ fn a_write_whose_value_reads_its_own_target_holds_each_receiver_once() {
 #[test]
 fn an_update_of_a_type_parameters_value_reads_it_through_its_bound() {
     // Arithmetic on a type parameter's value reads it through its bound
-    // (INT-042, I-193), as `+=` of one does: prefix and postfix of a
-    // member, prefix of a name (a name's postfix update is the contract's
-    // `PostfixUnary`, INT-020).
-    for update in ["o.n++", "--o.n", "++x"] {
+    // (INT-042, I-193), as `+=` of one does: the prefix `--` of a member and
+    // of a name (a name's postfix update is the contract's `PostfixUnary`,
+    // INT-020). (`++x` adds to `+x`, which takes the value as it is, and a
+    // member's postfix update holds that number, PRF-034.)
+    for update in ["--o.n", "--x"] {
         let typed_ast = lowered(&format!(
             "function f<T extends number>(o: {{ n: T }}, x: T): void {{ {update}; }}"
         ));
@@ -503,6 +504,12 @@ fn an_update_of_a_type_parameters_value_reads_it_through_its_bound() {
         );
     }
     lowered("function f<T extends number>(x: T): number { x++; return x; }");
+    lowered("function f<T extends number>(x: T): number { ++x; return x; }");
+    // A string beside a converted operand, held to its type over the view.
+    lowered("function f<T extends string>(x: T, n: number): string { return x + n; }");
+    lowered(
+        "function f<T extends string>(x: T & { readonly b: 1 }, n: number): string { return n + x; }",
+    );
     // A value of a `bigint`, a `number` and a type parameter: its numbers'
     // view reads the type parameter's value through its bound, `number`
     // (I-193).

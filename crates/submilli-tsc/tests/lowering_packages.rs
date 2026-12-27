@@ -4173,24 +4173,18 @@ fn the_narrowing_analysis_resolves_no_imports_target() {
 }
 
 #[test]
-fn an_imported_let_another_function_assigns_holds_no_narrowing() {
-    // Row `narrowing-across-calls` (O-127, PRF-005): the import reads the
-    // module's `let`, which its `set` assigns.
+fn an_imported_let_another_function_assigns_keeps_the_narrowing() {
+    // Row `narrowing-across-calls` (O-127, D-1021): the import reads the
+    // module's `let`, which its `set` assigns, and a `let` only its module's
+    // top level assigns.
     let main = "import { g, set } from \"./a\";\nexport function main(): number {\n  if (typeof g === \"string\") {\n    set();\n    return g.length;\n  }\n  return 0;\n}\n";
-    assert_eq!(
-        messages_of(
-            "@acme/p",
-            &[
-                ("lib", main),
-                (
-                    "a",
-                    "export let g: string | number = \"a\";\nexport function set(): void {\n  g = 5;\n}\n"
-                ),
-            ]
+    lowered(&[
+        ("lib", main),
+        (
+            "a",
+            "export let g: string | number = \"a\";\nexport function set(): void {\n  g = 5;\n}\n",
         ),
-        ["Property 'length' does not exist on type 'string | number'."]
-    );
-    // A `let` only its module's top level assigns keeps the narrowing.
+    ]);
     lowered(&[
         ("lib", main),
         (

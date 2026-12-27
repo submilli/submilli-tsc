@@ -21,8 +21,9 @@
 //! Each relation asked is the profile's (`is_type_assignable_in_profile`):
 //! the strict check ran on the narrowed type alone. And a use TypeScript
 //! proves by the narrowed type is no acceptance: a cast to a type the wider
-//! one is not proven of, an operator it decides ([`decided`]), one on a
-//! read of `never`, a write through the narrowed receiver.
+//! one is not proven of, one on a read of `never`, a write through the
+//! narrowed receiver. (An operator whose right operand the narrowed type
+//! rules out keeps it, `sole_left_operand`: its value may be either's.)
 
 #![deny(
     clippy::unwrap_used,
@@ -131,7 +132,7 @@ pub(super) fn accepts(
                 if parent.operator(ast) == SyntaxKind::ExclamationToken =>
             {
                 // (Of a value no longer always truthy, a `boolean`.)
-                let tested = is_tested(rules, ast, read, parent);
+                let tested = is_tested(ast, parent);
                 if in_literal || tested {
                     return tested;
                 }
@@ -471,10 +472,7 @@ fn binary(
         | SyntaxKind::QuestionQuestionToken
             if !in_literal =>
         {
-            if left && decided(rules, ast, read, node) {
-                return Flow::Accepts(false);
-            }
-            if is_tested(rules, ast, read, node) {
+            if is_tested(ast, node) {
                 return Flow::Accepts(true);
             }
             let mut ty = ty;
@@ -511,37 +509,6 @@ fn binary(
     }
 }
 
-/// Whether the type of the left operand of the `&&`, `||` or `??` `node`
-/// alone decides that its right operand is never taken: the lowering leaves
-/// it out then, as TypeScript's type of the operator does
-/// (`sole_left_operand`). But of an operand that may be missing, or of the
-/// type `never`, it keeps both; and an element that no code changed since
-/// its test (O-136 ends its narrowing where one may) is of the type.
-fn decided(rules: &mut Rules<'_, '_, '_>, ast: &Ast, read: Read, node: Node) -> bool {
-    let takes_right = match node.operator_token(ast).kind(ast) {
-        SyntaxKind::AmpersandAmpersandToken => TypeFacts::TRUTHY,
-        SyntaxKind::BarBarToken => TypeFacts::FALSY,
-        _ => TypeFacts::EQ_UNDEFINED_OR_NULL,
-    };
-    let left = skip_parentheses(ast, node.left(ast));
-    let Some(facts) = rules.checker.typed_facts().expression(left).copied() else {
-        return true;
-    };
-    let may_miss =
-        takes_right != TypeFacts::TRUTHY && super::is_access(ast, left) && facts.symbol.is_none();
-    if may_miss
-        || rules
-            .checker
-            .ty(facts.ty)
-            .flags
-            .intersects(TypeFlags::NEVER)
-        || rules.checker.has_type_facts(facts.ty, takes_right)
-    {
-        return false;
-    }
-    !is_unchanged(rules, ast, read) && !is_read_anew(rules, ast, read, left)
-}
-
 /// Whether the lowering takes `node`, the read of a getter or an operator
 /// on it, at its type by the getter's before the test (`getter_reads`).
 fn is_read_anew(rules: &mut Rules<'_, '_, '_>, ast: &Ast, read: Read, node: Node) -> bool {
@@ -561,9 +528,9 @@ fn is_read_anew(rules: &mut Rules<'_, '_, '_>, ast: &Ast, read: Read, node: Node
     anew
 }
 
-/// Whether the read is of an element that no code changed since its test
-/// (O-136 ends its narrowing where one may): its value is of the narrowed
-/// type.
+/// Whether the read is of an element that no predicate narrowed: its value
+/// is of the narrowed type, or the back end's check of the read throws,
+/// where code changed it since its test (O-136 as amended).
 fn is_unchanged(rules: &mut Rules<'_, '_, '_>, ast: &Ast, read: Read) -> bool {
     rules.is_element(read.node)
         && rules.getter(read.node).is_none()
@@ -580,9 +547,8 @@ fn is_unchanged(rules: &mut Rules<'_, '_, '_>, ast: &Ast, read: Read) -> bool {
 }
 
 /// Whether the value of the operator `node` is only tested: a condition,
-/// or an operand of a logical operator that is and that the types leave to
-/// decide ([`decided`]).
-fn is_tested(rules: &mut Rules<'_, '_, '_>, ast: &Ast, read: Read, node: Node) -> bool {
+/// or an operand of a logical operator that is.
+fn is_tested(ast: &Ast, node: Node) -> bool {
     let mut at = node;
     for _ in 0..STEPS {
         let parent = at.parent(ast);
@@ -592,12 +558,7 @@ fn is_tested(rules: &mut Rules<'_, '_, '_>, ast: &Ast, read: Read, node: Node) -
                 if matches!(
                     parent.operator_token(ast).kind(ast),
                     SyntaxKind::AmpersandAmpersandToken | SyntaxKind::BarBarToken
-                ) =>
-            {
-                if parent.left(ast) == at && decided(rules, ast, read, parent) {
-                    return false;
-                }
-            }
+                ) => {}
             // (Its value is `true` or `false` by the operand's type.)
             SyntaxKind::PrefixUnaryExpression
                 if parent.operator(ast) == SyntaxKind::ExclamationToken => {}

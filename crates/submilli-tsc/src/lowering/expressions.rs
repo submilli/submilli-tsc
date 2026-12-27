@@ -57,8 +57,7 @@ impl Lowerer<'_, '_> {
         }
         // A use of a `this` in a branch no value reaches that the walk
         // lowers whole as its checked view (`receivers`, I-449): before any
-        // step below, which would read into it (a logical assignment's
-        // left operand, `sole_left_operand`).
+        // step below, which would read into it.
         if super::receivers::UnreachedThis::is_checked(self.unreached_this.get(&node))
             && node.kind(self.ast) != SyntaxKind::ThisKeyword
         {
@@ -97,8 +96,8 @@ impl Lowerer<'_, '_> {
         if let Some(read) = self.chain_hole_read(node) {
             return read;
         }
-        // An `&&`, `||` or `??` whose right operand TypeScript leaves out
-        // of its type is its left operand (`conditions`): that operand is
+        // An `&&`, `||` or `??` whose left operand makes a value that no
+        // right one follows is that operand (`conditions`): it is
         // the node, with its own span and type, so that what is kept by a
         // node's span (a call's authored arguments) names the node there
         // is. The tree has no level for such an operator, and the walk
@@ -776,8 +775,8 @@ impl Lowerer<'_, '_> {
 
     /// The operands of the binary expression `node` that the walk would
     /// lower ([`Self::lower_expression`], [`Self::lower_binary`]), pushed
-    /// on `pending`: the left one alone of an `&&`, `||` or `??` (or a
-    /// logical assignment) whose right one TypeScript leaves out, the
+    /// on `pending`: the left one alone of an `&&`, `||` or `??` whose
+    /// value it surely is (`sole_left_operand`), the
     /// operand of a `typeof` compared with a tag, an assignment's target
     /// that is a name (read by a compound one) and its value; or the
     /// phrase of an operator it does not take (the refusal of a pattern
@@ -1775,6 +1774,9 @@ impl Lowerer<'_, '_> {
     pub(super) fn read_type(&mut self, node: Node, ty: Type) -> Step<Type> {
         let ty = match ty {
             Type::AliasRef { .. } => self.recorded_type(node)?,
+            // (An operator typed `never` that may give a value, seen as an
+            // `unknown`: `stale_reads`' `value_operand`.)
+            Type::Unknown if self.is_typed_never(node) => Type::Never,
             // A placeholder (INT-026): the type the checker gave the
             // expression, through its error recovery where it has one (a
             // failed call's candidate), which is what the pin's operator
@@ -1808,13 +1810,12 @@ impl Lowerer<'_, '_> {
     /// The operators of the subset: arithmetic and bitwise ones on
     /// numbers and on bigints, comparisons on numbers, bigints and
     /// strings, the comma, an assignment of a name used as a value
-    /// (`assignments`), and, on values of
-    /// any type, `===`, `!==`, `&&`, `||` and `??` (`conditions`; one of
-    /// the last three whose right operand TypeScript leaves out of its
-    /// type is its left operand, and never reaches here:
-    /// [`Self::lower_expression`]). `+` that TypeScript types `string` is
-    /// a concatenation (`strings`); `==` and `!=` are `===` and `!==`
-    /// (row `loose-eq-as-strict`, PRF-003). `%` is the runtime's remainder,
+    /// (`assignments`), and, on values of any type, `===`, `!==`, `&&`,
+    /// `||` and `??` (`conditions`; one of the last three whose left operand
+    /// is surely its value is that operand, and never reaches here:
+    /// [`Self::lower_expression`]). `+` that TypeScript types `string` is a
+    /// concatenation (`strings`); `==` and `!=` are `===` and `!==` (row
+    /// `loose-eq-as-strict`, PRF-003). `%` is the runtime's remainder,
     /// which differs from JavaScript's at edge values (row
     /// `remainder-operator`, a §12 `runtime` row, D-172).
     fn lower_binary(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
@@ -1851,21 +1852,32 @@ impl Lowerer<'_, '_> {
         // A relational comparison reads a type parameter's value through
         // its bound too (`t < 2` of a `T extends number`, I-193).
         let relational = matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge);
+        // (How deep each operand of a `||` or `&&` was lowered.)
+        let mut left_reached = 0;
+        let mut reached = 0;
         let ((lhs, left_ty), (rhs, right_ty)) = match operands {
             Operands::Any if relational => (
-                self.lower_viewed_operand(left)?,
-                self.lower_viewed_operand(right)?,
+                self.lower_made_operand(left)?,
+                self.lower_made_operand(right)?,
             ),
             Operands::Numbers => (
-                self.lower_viewed_operand(left)?,
-                self.lower_viewed_operand(right)?,
+                self.lower_made_operand(left)?,
+                self.lower_made_operand(right)?,
             ),
             Operands::Any => {
-                let left = self.lower_expression(left)?;
-                let left_ty = self.read_type(node.left(ast), left.1)?;
-                let right = self.lower_expression(right)?;
+                let (lowered, levels) = self.reach(|lowerer| {
+                    if op == BinOp::Or {
+                        lowerer.lower_fallback_left(node)
+                    } else {
+                        lowerer.lower_expression(left)
+                    }
+                })?;
+                left_reached = levels;
+                let left_ty = self.read_type(left, lowered.1)?;
+                let (right, levels) = self.reach(|lowerer| lowerer.lower_expression(right))?;
+                reached = levels;
                 let right_ty = self.read_type(node.right(ast), right.1)?;
-                ((left.0, left_ty), (right.0, right_ty))
+                ((lowered.0, left_ty), (right.0, right_ty))
             }
         };
         let both = |base: &Type| is_operand_of(&left_ty, base) && is_operand_of(&right_ty, base);
@@ -1923,16 +1935,17 @@ impl Lowerer<'_, '_> {
         // A `||` or `&&` of a generic and a plain function, which the
         // checker's union reduces, holds its operands as `?:` and `??` do
         // (INT-050's review, round 8).
-        let ty = match op {
-            BinOp::Or => {
-                self.held_parts_type((node, node), ty, &[lhs, rhs], "the operator `||`")?
-            }
-            BinOp::And => {
-                self.held_parts_type((node, node), ty, &[lhs, rhs], "the operator `&&`")?
-            }
-            _ => ty,
+        let construct = match op {
+            BinOp::Or => "the operator `||`",
+            BinOp::And => "the operator `&&`",
+            _ => return Ok((TypedExprKind::Binary { op, lhs, rhs }, ty)),
         };
-        Ok((TypedExprKind::Binary { op, lhs, rhs }, ty))
+        let left = (left, (lhs, left_ty), left_reached);
+        let right = (right, (rhs, right_ty), reached);
+        let (left, right, ty) = self.value_operands(node, left, right, ty, construct)?;
+        let (lhs, rhs) = (left.value, right.value);
+        let kind = TypedExprKind::Binary { op, lhs, rhs };
+        self.operator_value(node, kind, ty, [&left, &right])
     }
 
     /// The STC0025 error at `node`, the arithmetic operator `construct`
@@ -1981,46 +1994,30 @@ impl Lowerer<'_, '_> {
         Ok((value, self.read_type(node, ty)?))
     }
 
-    /// The read of `temporary`, which holds the value of `node`, as an
-    /// operand of an arithmetic operator ([`Self::lower_viewed_operand`]):
-    /// viewed through its bound where `node` is a type parameter's value
-    /// (the view a level above the read), with the type the operator reads
-    /// it as.
-    pub(super) fn read_viewed_temporary(
-        &mut self,
-        node: Node,
-        temporary: &super::dispatch::Temporary,
-        span: submilli_front_end::Span,
-    ) -> Step<(ExprId, Type)> {
-        let operand = skip_parentheses(self.ast, node);
-        // (A read the lowering typed as no type parameter's value holds
-        // what the operator reads already: a type parameter's key of one
-        // name read at the access's base constraint, `xs[k]--` of a `K
-        // extends "length"`, I-442, I-470. A generic value's tree forms are
-        // the validator's, `NonNullable<T>` and a refinement among them,
-        // and a union or a form over one: `is_generic`.)
-        let generic = self.generic_operand(operand).filter(|_| {
-            super::validate::is_generic_value(&temporary.ty)
-                || super::pattern_reads::is_generic(&temporary.ty)
-        });
-        let Some(parameter) = generic else {
-            let read = self.read_temporary(span, temporary)?;
-            return Ok((read, self.read_type(operand, temporary.ty.clone())?));
-        };
-        self.enter(operand)?;
-        let read = self.read_temporary(span, temporary);
-        self.leave();
-        let refined = self.refined_by_bound(operand, parameter, temporary.ty.clone())?;
-        let cast = self.push_expr(
+    /// [`Self::lower_viewed_operand`] of an operand of an arithmetic or a
+    /// relational operator, which the back end takes by its type: an operator
+    /// TypeScript types `never` that may give a value all the same
+    /// (`stale_reads`' `is_ruled_out`, an `unknown`) throws a `TypeError`.
+    pub(super) fn lower_made_operand(&mut self, node: Node) -> Step<(ExprId, Type)> {
+        let ((value, ty), reached) = self.reach(|lowerer| lowerer.lower_viewed_operand(node))?;
+        let is_ruled_out = ty == Type::Never
+            && matches!(self.typed_ast.try_expr(value), Ok(value) if value.ty == Type::Unknown);
+        if !is_ruled_out {
+            return Ok((value, ty));
+        }
+        self.sink(node, reached, 1)?;
+        let span = self.span(node)?;
+        let tested = self.push_expr(
             TypedExprKind::Cast {
-                value: read?,
-                target_ty: refined.clone(),
-                check: None,
+                value,
+                check: Some(Box::new(Type::Never)),
+                target_ty: Type::Never,
             },
             span,
-            refined.clone(),
+            Type::Never,
         )?;
-        Ok((cast, self.read_type(operand, refined)?))
+        self.externals.casts.insert(tested);
+        Ok((tested, ty))
     }
 
     /// The checker's type of `operand` where it is a type parameter's
@@ -2029,7 +2026,7 @@ impl Lowerer<'_, '_> {
     /// through its bound. (A value of no bound has nothing to read: the
     /// pin rejects the operator on it, TS2362, and the lowering refuses it
     /// by the operator.)
-    fn generic_operand(&mut self, operand: Node) -> Option<crate::prelude::TypeId> {
+    pub(super) fn generic_operand(&mut self, operand: Node) -> Option<crate::prelude::TypeId> {
         let operand = skip_parentheses(self.ast, operand);
         let recorded = self.expression_facts(operand).map(|facts| facts.ty)?;
         // A union that holds such a value (`number | T`, `5 | P[K]`, `T |
@@ -2658,6 +2655,14 @@ impl Lowerer<'_, '_> {
         self.lower_type_at(facts.ty, node)
     }
 
+    /// Whether the checker types the expression `node` `never`. (Asked of its
+    /// type, not of the lowered one: a class of the global scope read as a
+    /// value is an `unknown` of a type the contract does not have.)
+    pub(super) fn is_typed_never(&self, node: Node) -> bool {
+        self.expression_facts(node)
+            .is_some_and(|facts| self.checker.ty(facts.ty).flags.intersects(TypeFlags::NEVER))
+    }
+
     /// The value of the numeric literal `node`, from the literal type the
     /// checker gave it.
     fn number_value(&mut self, node: Node) -> Step<f64> {
@@ -2690,6 +2695,12 @@ enum Operands {
     /// `<`, `>`, `<=`, `>=`, `&&`, `||`, `===`, `!==`: two values of any
     /// type TypeScript takes.
     Any,
+}
+
+/// Whether the operator `token` makes a primitive of any operands: an
+/// arithmetic, a bitwise or a comparison operator.
+pub(super) fn makes_a_primitive(token: SyntaxKind) -> bool {
+    binary_op(token).is_some_and(|(op, _)| !matches!(op, BinOp::And | BinOp::Or))
 }
 
 fn binary_op(token: SyntaxKind) -> Option<(BinOp, Operands)> {

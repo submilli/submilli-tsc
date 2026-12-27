@@ -19,6 +19,7 @@ use common::typecheck_to_typed_ast;
 use submilli_front_end::typed_ast::{
     Intrinsic, PostfixTarget, TypedExpr, TypedExprKind, TypedStmtKind, TypeofTagKind,
 };
+use submilli_front_end::types::LiteralF64;
 use submilli_front_end::{BinOp, ExprId, FileId, PostfixOp, StmtId, Type, TypedAst, UnOp};
 
 const FILE: FileId = FileId(4);
@@ -67,6 +68,18 @@ fn converted(typed_ast: &TypedAst) -> Vec<Type> {
             _ => None,
         })
         .collect()
+}
+
+/// The union of the primitives.
+fn primitives() -> Type {
+    Type::union(vec![
+        Type::String,
+        Type::Number,
+        Type::Boolean,
+        Type::BigInt,
+        Type::Null,
+        Type::Undefined,
+    ])
 }
 
 /// The binaries of `op` in the tree, with their types.
@@ -124,13 +137,29 @@ fn plus_with_a_string_converts_the_other_operand() {
     let typed_ast = lowered(
         "function f(n: number, s: string, u: string | undefined): string { return n + s + u; }",
     );
+    // (Each held to the primitives first: JavaScript's `+` converts an
+    // object by its `valueOf`, `stale_reads`.)
+    assert_eq!(converted(&typed_ast), vec![primitives(), primitives()]);
+    // An operand that is a primitive whatever its operands hold is not.
+    let typed_ast = lowered(
+        "function f(n: number, s: string): string { return s + 1 + -n + n * 2 + (n < 1) + null; }",
+    );
     assert_eq!(
         converted(&typed_ast),
         vec![
+            Type::NumberLiteral(LiteralF64(1.0)),
             Type::Number,
-            Type::Union(vec![Type::String, Type::Undefined])
+            Type::Number,
+            Type::Boolean,
+            Type::Null
         ]
     );
+    // One that may find no value is held to its own type (row
+    // `missing-value`), and what a template joins is a string already.
+    let typed_ast = lowered("function f(xs: number[]): string { return \"a\" + xs[0]; }");
+    assert_eq!(converted(&typed_ast), vec![Type::Number]);
+    let typed_ast = lowered("function f(n: number, s: string): string { return `${n + s}`; }");
+    assert_eq!(converted(&typed_ast), vec![primitives()]);
     assert_eq!(
         binaries(&typed_ast, BinOp::Add),
         vec![Type::String, Type::String]
@@ -157,7 +186,7 @@ fn plus_leaves_an_operand_that_may_hold_an_object_to_the_addition() {
     );
     // A type parameter whose constraint is a primitive is converted.
     let typed_ast = lowered("function f<T extends number>(t: T): string { return \"a\" + t; }");
-    assert_eq!(converted(&typed_ast), [Type::TypeVar("T".to_string())]);
+    assert_eq!(converted(&typed_ast), [primitives()]);
 }
 
 #[test]
@@ -171,22 +200,20 @@ fn plus_leaves_a_void_operand_to_the_addition() {
 }
 
 #[test]
-fn a_members_logical_assignment_whose_value_typescript_leaves_out_is_its_read() {
-    // `o.a &&= …` of an `o.a` never truthy, `o.b ??= …` of one never
-    // nullish: the member's read, as a statement and as a value.
+fn a_members_logical_assignment_whose_value_typescript_leaves_out_is_kept() {
+    // `o.a &&= …` of an `o.a` never truthy by its type, `o.b ??= …` of one
+    // never nullish: JavaScript's test and write, as a statement and as a
+    // value, for a value whose narrowing no longer holds (D-1021).
     let typed_ast = lowered(
         "function f(): number { const o: { a: false; b: number } = { a: false, b: 1 }; o.a &&= false; o.b ??= 2; const v = (o.a &&= false); const w = (o.b ??= 3); return w + (v ? 1 : 0); }",
     );
-    assert!(statements(&typed_ast).iter().all(|s| !matches!(
-        s,
-        TypedStmtKind::AssignField { .. } | TypedStmtKind::AssignIndex { .. }
-    )));
-    assert!(binaries(&typed_ast, BinOp::And).is_empty());
-    assert!(
-        !expressions(&typed_ast)
+    let written = |field: &str| {
+        statements(&typed_ast)
             .iter()
-            .any(|e| matches!(e.kind, TypedExprKind::NullishCoalesce { .. }))
-    );
+            .filter(|s| matches!(s, TypedStmtKind::AssignField { name, .. } if name.name == field))
+            .count()
+    };
+    assert_eq!((written("a"), written("b")), (2, 2));
 }
 
 #[test]
@@ -214,7 +241,7 @@ fn a_compound_assignment_of_a_local_reads_and_writes_it() {
 #[test]
 fn a_compound_assignment_of_a_global_string_converts_its_value() {
     let typed_ast = lowered("let s = \"a\"; function f(n: number): void { s += n; }");
-    assert_eq!(converted(&typed_ast), vec![Type::Number]);
+    assert_eq!(converted(&typed_ast), vec![primitives()]);
     assert!(
         statements(&typed_ast)
             .iter()
@@ -429,18 +456,19 @@ fn unary_plus_converts_a_number_or_a_string() {
 // INT-034: `lowering_member_writes.rs`.)
 
 #[test]
-fn a_logical_assignment_whose_value_typescript_leaves_out_is_the_targets_read() {
-    // An object is never falsy to TypeScript: `o ||= …` is `o`, nothing
-    // written, as JavaScript writes nothing.
+fn a_logical_assignment_whose_value_typescript_leaves_out_is_kept() {
+    // An object is never falsy to TypeScript; the variable's value may be
+    // one whose narrowing no longer held (D-1021): `o ||= …` is
+    // JavaScript's.
     let typed_ast = lowered(
         "function f(): number { let o = { k: 1 }; o ||= { k: 2 }; const p = (o ||= { k: 3 }); return o.k + p.k; }",
     );
-    assert!(
-        !statements(&typed_ast)
-            .iter()
-            .any(|s| matches!(s, TypedStmtKind::AssignLocal { .. }))
-    );
-    assert!(binaries(&typed_ast, BinOp::Or).is_empty());
+    let written = statements(&typed_ast)
+        .iter()
+        .filter(|s| matches!(s, TypedStmtKind::AssignLocal { .. }))
+        .count();
+    assert_eq!(written, 2);
+    assert_eq!(binaries(&typed_ast, BinOp::Or).len(), 2);
 }
 
 #[test]

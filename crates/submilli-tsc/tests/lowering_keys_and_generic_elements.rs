@@ -289,7 +289,7 @@ fn a_union_bound_the_checker_substituted_keeps_its_narrowed_read() {
 fn an_operand_of_an_element_by_a_key_of_a_type_parameter_is_read_as_its_constraint() {
     // Arithmetic, a comparison, a negation and a compound assignment of a
     // `this[K]` and an `I[K]`: each operand viewed as the constraint.
-    let source = "class S {\n  x = 1;\n  n = 2n;\n  add<K extends \"x\">(k: K): number {\n    return this[k] + 10;\n  }\n  big<K extends \"n\">(k: K): bigint {\n    return this[k] * 3n;\n  }\n  cmp<K extends \"x\">(k: K): boolean {\n    return this[k] < 100;\n  }\n  inc<K extends \"x\">(k: K): number {\n    this[k] += 5;\n    return this.x;\n  }\n  pre<K extends \"x\">(k: K): number {\n    return ++this[k];\n  }\n}\ninterface I { x: number }\nfunction f<K extends \"x\">(i: I, k: K): number {\n  return i[k] * 2;\n}\n";
+    let source = "class S {\n  x = 1;\n  n = 2n;\n  add<K extends \"x\">(k: K): number {\n    return this[k] + 10;\n  }\n  big<K extends \"n\">(k: K): bigint {\n    return this[k] * 3n;\n  }\n  cmp<K extends \"x\">(k: K): boolean {\n    return this[k] < 100;\n  }\n  inc<K extends \"x\">(k: K): number {\n    this[k] += 5;\n    return this.x;\n  }\n  pre<K extends \"x\">(k: K): number {\n    return --this[k];\n  }\n}\ninterface I { x: number }\nfunction f<K extends \"x\">(i: I, k: K): number {\n  return i[k] * 2;\n}\n";
     let typed_ast = lowered(source);
     assert_eq!(returned(&typed_ast, "add"), "(view this[str(k)] Add 10)");
     assert_eq!(

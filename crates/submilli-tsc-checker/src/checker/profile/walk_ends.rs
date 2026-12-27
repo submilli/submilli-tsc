@@ -20,8 +20,7 @@
 //! (`Checker::narrow_walk_ends`), only the members the test keeps. The
 //! first end whose members TypeScript's type lacks is noted.
 //!
-//! The kinds: a call that may run the reading function again (O-132), a
-//! call or a write that may write a property path (O-136), a `case`'s test
+//! The kinds: a call that may run the reading function again (O-132), a `case`'s test
 //! that assigns the variable (O-187), a `??` condition that narrows nothing
 //! (O-128), a condition whose value may be its left operand's (O-205,
 //! O-206, `left_ways`), and a loop whose finished analysis gives a type that
@@ -80,12 +79,8 @@ pub enum WalkKind {
     /// The one that types the reference, in `pin` mode the only one.
     #[default]
     Reference,
-    /// The one of a property path, which ends its narrowing at calls and
-    /// writes (O-136).
-    Path,
     /// A second one, which no row ends, made during the check for the pin's
-    /// `undefined` of a property not yet assigned and its error of a walk
-    /// past its limit (`Checker::note_walk_ends`).
+    /// error of a walk past its limit (`Checker::note_walk_ends`).
     Unended,
     /// One made for a note after the check (`Checker::settle_walk_notes`),
     /// which no row ends and whose loops are typed as the pin's analysis
@@ -112,7 +107,6 @@ pub(crate) struct WalkNote {
     /// Whether an end was a loop (`EndKind::Loop`).
     grown: bool,
     call_ends: Option<(Node, Rc<[Node]>)>,
-    path: Option<Rc<PathReads>>,
 }
 
 /// What ended a narrowing.
@@ -120,10 +114,6 @@ pub(crate) struct WalkNote {
 pub enum EndKind {
     /// A call that may run the reading function again (O-132).
     OwnCall,
-    /// A call, or an expression that runs one, that may write a path (O-136).
-    PathCall,
-    /// A write that may write a path (O-136).
-    PathWrite,
     /// A write of the variable in a `case`'s test (O-187).
     CaseTest,
     /// A `??` in a condition, which narrows nothing (O-128).
@@ -153,9 +143,6 @@ pub struct WalkEnd {
 /// Go: checker/flow.go:FlowState
 #[derive(Clone, Debug, Default)]
 pub struct WalkEnds {
-    /// Whether one was a call or a write that may write the path
-    /// (`EndKind::PathCall`, `EndKind::PathWrite`).
-    path: bool,
     own_call: bool,
     grown: bool,
     other: bool,
@@ -174,7 +161,7 @@ impl WalkEnds {
 
     /// Whether the walk met none.
     pub(crate) fn is_empty(&self) -> bool {
-        !(self.path || self.own_call || self.grown || self.other)
+        !(self.own_call || self.grown || self.other)
     }
 
     /// How many are kept.
@@ -185,7 +172,6 @@ impl WalkEnds {
     /// Counts an end of `kind`.
     fn count(&mut self, kind: EndKind) {
         match kind {
-            EndKind::PathCall | EndKind::PathWrite => self.path = true,
             EndKind::OwnCall => self.own_call = true,
             EndKind::Loop => self.grown = true,
             EndKind::CaseTest | EndKind::Coalescing | EndKind::LeftOperand => self.other = true,
@@ -208,7 +194,6 @@ impl WalkEnds {
 
     /// Adds the ends `met` after its own.
     pub(crate) fn join(&mut self, met: &WalkEnds) {
-        self.path |= met.path;
         self.own_call |= met.own_call;
         self.grown |= met.grown;
         self.other |= met.other;
@@ -240,7 +225,7 @@ impl<'a> FlowState<'a> {
     #[inline(never)]
     pub(crate) fn meet_end_at(&mut self, at: Node, kind: EndKind, reach: TypeId) {
         match self.walk {
-            WalkKind::Reference | WalkKind::Path => self.ends.count(kind),
+            WalkKind::Reference => self.ends.count(kind),
             // (Only a loop's end of the check's walk has no node.)
             WalkKind::Noted if at.is_some() => self.ends.keep(WalkEnd { at, kind, reach }),
             WalkKind::Noted => {}
@@ -281,43 +266,6 @@ impl<'a> Checker<'a> {
         };
         f.meet_end_at(at, EndKind::CaseTest, f.declared_type);
         true
-    }
-
-    /// Whether the node `data`, which the walk `f` does not match, ends the
-    /// narrowing of the property path it is of (`path_narrowing_ends_at`,
-    /// row `path-narrowing-across-calls`), with the property's declared
-    /// type, as an assignment of a prefix of the path does: an end of the
-    /// walk.
-    #[inline(never)]
-    pub(crate) fn meet_path_end(&mut self, f: &mut FlowState<'a>, data: &FlowNode) -> bool {
-        let Some(reads) = f.path.clone() else {
-            return false;
-        };
-        let Some(end) = self.path_narrowing_ends_at(f.reference, &reads, data) else {
-            return false;
-        };
-        let kind = if end.write {
-            EndKind::PathWrite
-        } else {
-            EndKind::PathCall
-        };
-        f.meet_end_at(end.at, kind, f.declared_type);
-        true
-    }
-
-    /// The next node the path's walk `f` asks past the call node `at` of
-    /// the binder, which does not end it (`past_path_writes`).
-    #[inline(never)]
-    pub(crate) fn past_path_nodes(
-        &mut self,
-        f: &FlowState<'a>,
-        at: FlowNodeId,
-        next: FlowNodeId,
-    ) -> FlowNodeId {
-        match f.path.clone() {
-            Some(reads) => self.past_path_writes(f.reference, &reads, at, next),
-            None => next,
-        }
     }
 
     /// `entry` takes the place of the shared node's entry at `stale`, which
@@ -362,7 +310,7 @@ impl<'a> Checker<'a> {
         result: TypeId,
     ) -> TypeId {
         match f.walk {
-            WalkKind::Reference | WalkKind::Path => {
+            WalkKind::Reference => {
                 if self.outgrows_the_pin(analysis, types) {
                     f.meet_end_at(at, EndKind::Loop, result);
                 }
@@ -371,11 +319,7 @@ impl<'a> Checker<'a> {
             WalkKind::Unended | WalkKind::Pinned | WalkKind::Kept => result,
             WalkKind::Noted => {
                 let key = FlowLoopKey {
-                    walk: if f.path.is_some() {
-                        WalkKind::Path
-                    } else {
-                        WalkKind::Reference
-                    },
+                    walk: WalkKind::Reference,
                     ..analysis.key()
                 };
                 let Some(finished) = self.flow_loop_cache.get(&key).copied() else {
@@ -561,12 +505,9 @@ impl<'a> Checker<'a> {
     }
 
     /// Keeps the read whose walk `f` from `flow_node` met an end, which
-    /// typed it `evolved`, for its note (`settle_walk_notes`), and gives its
-    /// type: `evolved`, with the pin's `undefined` of a property not yet
-    /// assigned (an initial type that adds it, which the declared type at
-    /// a path's end lacks). That is a second walk's, which no row ends, made
-    /// where a call or a write ended the first, as the pin's error of a
-    /// walk past its limit is its too. A question asked within a loop's
+    /// typed it `evolved`, for its note (`settle_walk_notes`). Where a call
+    /// ended the walk, a second one, which no row ends, reports the pin's
+    /// error of a walk past its limit. A question asked within a loop's
     /// analysis is noted where its own statement asks it, and none within
     /// an analysis charged against `Counter::FlowLoopWork`.
     #[inline(never)]
@@ -575,8 +516,8 @@ impl<'a> Checker<'a> {
         f: &FlowState<'a>,
         flow_node: FlowNodeId,
         evolved: TypeId,
-    ) -> TypeId {
-        let mut note = WalkNote {
+    ) {
+        let note = WalkNote {
             declared_type: f.declared_type,
             initial_type: f.initial_type,
             flow_container: f.flow_container,
@@ -584,24 +525,13 @@ impl<'a> Checker<'a> {
             evolved,
             grown: f.ends.grown,
             call_ends: f.call_ends.clone(),
-            path: f.path.clone(),
         };
-        if f.ends.path || f.ends.own_call {
-            let (pinned, _) = self.walk_again(f.reference, &note, WalkKind::Unended);
-            if f.initial_type != f.declared_type
-                && f.ends.path
-                && self.contains_undefined_type(pinned)
-                && !self.contains_undefined_type(evolved)
-            {
-                let undefined_type = self.undefined_type;
-                note.evolved = self.get_union_type(&[evolved, undefined_type]);
-            }
+        if f.ends.own_call {
+            self.walk_again(f.reference, &note, WalkKind::Unended);
         }
-        let evolved = note.evolved;
         if self.flow_loop_stack.is_empty() && !self.within_charged_analysis() {
             self.walk_notes.insert(f.reference, note);
         }
-        evolved
     }
 
     /// The type of the read `reference` of `note` by the walk `walk`, one
@@ -626,7 +556,6 @@ impl<'a> Checker<'a> {
         };
         if walk == WalkKind::Noted {
             f.call_ends = note.call_ends.clone();
-            f.path = note.path.clone();
         }
         let around = self.walk_as_the_pin(f.is_for_a_note());
         let pinned = self.take_pinned_loops(walk == WalkKind::Kept);
@@ -884,8 +813,6 @@ impl WalkEnd {
         let at = self.at;
         match self.kind {
             EndKind::OwnCall => RefusedNarrowing::UndoneByCall { call: at },
-            EndKind::PathCall => RefusedNarrowing::PathUndone { at, write: false },
-            EndKind::PathWrite => RefusedNarrowing::PathUndone { at, write: true },
             EndKind::CaseTest => RefusedNarrowing::CaseTestWrite { at },
             EndKind::Coalescing => RefusedNarrowing::CoalescingCondition { at },
             EndKind::LeftOperand => RefusedNarrowing::LeftOperandValue { at },

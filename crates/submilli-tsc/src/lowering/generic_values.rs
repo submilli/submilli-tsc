@@ -413,6 +413,11 @@ impl Lowerer<'_, '_> {
                 node,
             ),
         };
+        // An operand TypeScript leaves out of its operator's type, or a part
+        // of it, flows to no slot of that type.
+        if !matches!(root, RootConversion::None) && self.is_part_of_left_out(node) {
+            return Ok(Conversion::None);
+        }
         match root {
             // Passed as it is, or nowhere, only at a flow the lowering
             // recognizes (D-339): at any other, refused.
@@ -490,6 +495,11 @@ impl Lowerer<'_, '_> {
         // A value of plain data (no function type, nothing named or built
         // from a type parameter) holds no function to call wrongly.
         if is_plain_data(ty) {
+            return Ok(());
+        }
+        // An operand TypeScript leaves out of its operator's type flows to no
+        // slot of that type, nor does a part of it.
+        if self.is_part_of_left_out(node) {
             return Ok(());
         }
         // (As a generic value at a member of a union, above.)

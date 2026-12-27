@@ -128,7 +128,7 @@ impl Lowerer<'_, '_> {
     /// The argument `argument` lowered, a level below the current one.
     pub(super) fn lower_argument(&mut self, argument: Argument) -> Step<(ExprId, Type)> {
         match argument {
-            Argument::Written(node) => self.lower_expression(node),
+            Argument::Written(node) => self.lower_argument_value(node),
             Argument::TemplateObject(template) => self.lower_template_object(template),
         }
     }

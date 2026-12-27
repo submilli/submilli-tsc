@@ -599,8 +599,7 @@ impl<'a> Checker<'a> {
     /// held at `joined` before the tests on them: it is the reference's
     /// declared type, or the reference is a name, and each way passes a
     /// point where the walk found that very type, with no assignment after
-    /// it. Not where that is not known. (What another function assigns has
-    /// its declared type, row `narrowing-across-calls`.)
+    /// it. Not where that is not known.
     fn was_held_before(
         &mut self,
         f: &mut FlowState<'a>,
