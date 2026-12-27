@@ -3,8 +3,14 @@
 //! add their errors in `submilli` mode.
 //!
 //! - `flat` (row `flat-static-type`, O-140, STC0089): [`super::flat`];
-//! - `push`, `pop`, `shift`, `unshift` and `splice` of a tuple (row
-//!   `tuple-mutators`, O-123, STC0092): [`super::tuple_mutators`];
+//! - `push`, `pop`, `shift`, `unshift` and `splice` of a tuple (rows
+//!   `tuple-mutators`, O-123, and `tuple-rest-mutators`, O-295, STC0092):
+//!   [`super::tuple_mutators`];
+//! - `reverse`, `sort`, `copyWithin` and `fill` of a tuple (row
+//!   `tuple-element-order`, O-252, STC0156; PRF-052):
+//!   [`super::tuple_order`];
+//! - `concat` of an array meant as one element (row
+//!   `concat-array-element`, O-251, STC0155; PRF-052): [`super::concat`];
 //! - `Array.from` of an array-like (row `array-from-array-like`, O-124,
 //!   STC0128; PRF-009): [`super::from`].
 //!
@@ -38,7 +44,7 @@ use rustc_hash::FxHashMap;
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use super::flat::FlatTypes;
-use super::{from, tuple_mutators};
+use super::{concat, from, tuple_mutators, tuple_order};
 use crate::ast::{Ast, skip_parentheses};
 use crate::diagnostic::Diagnostic;
 use crate::prelude::{Checker, IterationUse, Node, SymbolId, SyntaxKind, TypeId};
@@ -56,18 +62,28 @@ pub(super) enum Method {
     Shift,
     Unshift,
     Splice,
+    Reverse,
+    Sort,
+    CopyWithin,
+    Fill,
+    Concat,
     From,
 }
 
 impl Method {
     /// The methods of an array's own.
-    const ALL: [Method; 6] = [
+    const ALL: [Method; 11] = [
         Method::Flat,
         Method::Push,
         Method::Pop,
         Method::Shift,
         Method::Unshift,
         Method::Splice,
+        Method::Reverse,
+        Method::Sort,
+        Method::CopyWithin,
+        Method::Fill,
+        Method::Concat,
     ];
 
     /// The method's name.
@@ -79,12 +95,17 @@ impl Method {
             Method::Shift => "shift",
             Method::Unshift => "unshift",
             Method::Splice => "splice",
+            Method::Reverse => "reverse",
+            Method::Sort => "sort",
+            Method::CopyWithin => "copyWithin",
+            Method::Fill => "fill",
+            Method::Concat => "concat",
             Method::From => "from",
         }
     }
 }
 
-/// The STC0089, STC0092 and STC0128 errors of the caller's sources, in the caller's
+/// The errors of the methods' calls in the caller's sources, in the caller's
 /// order and by position in each; none in a call the pin reports an error
 /// within (`pin_errors`).
 ///
@@ -120,12 +141,22 @@ pub(super) fn check(
             if pin_errors.any_within(span) {
                 continue;
             }
-            let error = match call.method {
-                Method::Flat => flats.error(checker, ast, &call, span),
-                Method::From => from::error(checker, ast, &call, span),
-                _ => tuple_mutators::error(checker, ast, root, &call, span),
-            };
-            found.extend(error);
+            match call.method {
+                Method::Flat => found.extend(flats.error(checker, ast, &call, span)),
+                Method::From => found.extend(from::error(checker, ast, &call, span)),
+                Method::Push | Method::Pop | Method::Shift | Method::Unshift | Method::Splice => {
+                    found.extend(tuple_mutators::error(checker, ast, root, &call, span));
+                }
+                Method::Reverse | Method::Sort | Method::CopyWithin | Method::Fill => {
+                    found.extend(tuple_order::error(checker, ast, root, &call, span));
+                }
+                Method::Concat => {
+                    for (argument, error) in concat::errors(checker, ast, root, &call) {
+                        let start = get_token_pos_of_node(ast, argument, root, false);
+                        found.push(error.at(files.span(root, start, argument.end(ast))?));
+                    }
+                }
+            }
         }
         found.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
         diagnostics.extend(found);
@@ -222,7 +253,7 @@ fn unwrapped(ast: &Ast, node: Node) -> Node {
 /// The element type a spread of a value of `ty` gives, as the checker reads
 /// a spread (`checkSpreadExpression`, `getIteratedTypeOrElementType`);
 /// `None` for a value it cannot iterate, the pin's TS2488.
-pub(super) fn iterated_type(checker: &mut Checker<'_>, ty: TypeId) -> Option<TypeId> {
+pub(crate) fn iterated_type(checker: &mut Checker<'_>, ty: TypeId) -> Option<TypeId> {
     let undefined = checker.undefined_type;
     checker.begin_query();
     let element = checker.get_iterated_type_or_element_type(

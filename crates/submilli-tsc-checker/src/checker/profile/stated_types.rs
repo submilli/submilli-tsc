@@ -47,6 +47,10 @@ const STEPS: usize = 16;
 /// Most variables whose first value is followed to tell the type of one.
 const FIRST_VALUES: usize = 4;
 
+/// Most types read of what a type is made of, to tell whether a relation of
+/// it asks for an expression's type.
+const RELATED: usize = 64;
+
 /// The answers of [`Checker::type_stated_of`], once told.
 #[derive(Debug, Default)]
 pub(super) struct StatedTypes {
@@ -404,6 +408,94 @@ impl Checker<'_> {
         // asked with the first.)
         is_function_like(ast, declaration)
             || self.ask_written(|checker, names| checker.asks_no_expression(declaration, names))
+    }
+
+    /// Whether a relation of `ty` to another type may be asked here
+    /// ([`Self::is_told`]): whether each member it may read, down the
+    /// members' own, has its type written.
+    pub(super) fn is_told_throughout(&mut self, ty: TypeId) -> bool {
+        if self.type_resolutions.is_empty() {
+            return true;
+        }
+        let mut seen = FxHashSet::default();
+        let mut pending = vec![ty];
+        while let Some(part) = pending.pop() {
+            if !seen.insert(part) {
+                continue;
+            }
+            if seen.len() > RELATED {
+                return false;
+            }
+            let data = self.ty(part);
+            let flags = data.flags;
+            if flags.intersects(TypeFlags::UNION_OR_INTERSECTION) {
+                pending.extend(data.types());
+            } else if flags.intersects(TypeFlags::TYPE_PARAMETER) {
+                let constraint = self.get_base_constraint_of_type(part);
+                if constraint.is_some() {
+                    pending.push(constraint);
+                }
+            } else if flags.intersects(TypeFlags::INSTANTIABLE) {
+                return false;
+            } else if flags.intersects(TypeFlags::OBJECT) {
+                if !self.object_is_told_throughout(part) {
+                    return false;
+                }
+                if self
+                    .ty(part)
+                    .object_flags
+                    .intersects(ObjectFlags::REFERENCE)
+                {
+                    pending.extend(self.type_arguments_of(part).iter());
+                }
+            }
+        }
+        true
+    }
+
+    /// [`Self::is_told_throughout`] of the object type `part`, but for its
+    /// type arguments, which may be asked for where it is.
+    fn object_is_told_throughout(&mut self, part: TypeId) -> bool {
+        let ast = self.ast;
+        let data = self.ty(part);
+        // (Made of another type's members.)
+        if data
+            .object_flags
+            .intersects(ObjectFlags::INSTANTIATED | ObjectFlags::MAPPED)
+        {
+            return false;
+        }
+        let symbol = data.symbol;
+        if data.object_flags.intersects(ObjectFlags::REFERENCE) {
+            let reference = data.as_type_reference();
+            let node = reference.node;
+            if reference.resolved_type_arguments.is_empty()
+                && node.is_some()
+                && !self.ask_written(|checker, names| checker.writes_members(node, names))
+            {
+                return false;
+            }
+            if self.is_tuple_type(part) {
+                return true;
+            }
+        }
+        if symbol.is_nil() {
+            return false;
+        }
+        let Some(&declaration) = self.sym(symbol).declarations.first() else {
+            return false;
+        };
+        self.ask_written(|checker, names| {
+            checker.is_librarys(symbol, names)
+                || (is_class_like(ast, declaration)
+                    || matches!(
+                        declaration.kind(ast),
+                        SyntaxKind::InterfaceDeclaration
+                            | SyntaxKind::TypeLiteral
+                            | SyntaxKind::FunctionType
+                    ))
+                    && checker.writes_members(declaration, names)
+        })
     }
 
     /// [`Self::property_is_told`] of `part`, no union and no intersection.

@@ -30,13 +30,21 @@
 //!   value, or as a member or an element of a value it makes), but one a
 //!   variable or an evolving array holds as written: the object may have
 //!   the member by then;
+//! - `folded-literal-member` (O-297): such a member off the read's own
+//!   literal, where an operand beside it has a type that does not list the
+//!   member (`(o ?? {}).a` of an `o: { a: number } | {}`, an interface, an
+//!   unbounded `T`): TypeScript folds that type into the literal's;
 //! - of a pattern's defaulted element, which TypeScript types as the
 //!   default where the literal lacks the property (`AllowMissing`):
 //!   `literal-spread-member` (O-149), a property the literal's spread may
 //!   hold (`const { b = 2 } = { ...x }`); `literal-inherited-member`
 //!   (O-148), a name every object inherits (`const { valueOf: v = 2 } =
 //!   {}`); `literal-computed-key` (O-147), a key of a type with a member
-//!   that is no literal and that no index signature reads (`const { [n]: v = 9 } = { 1: 5 }`).
+//!   that is no literal and that no index signature reads (`const { [n]: v = 9 } = { 1: 5 }`);
+//!   `held-literal-default` (O-296), a property of a literal that a variable
+//!   or an evolving array holds (`const { b = 2 } = e[1]`), or of the
+//!   pattern's own literal into whose type TypeScript folds another value
+//!   that may hold it (`= c ? { a: 1 } : { ...x }`).
 //!
 //! A read is a property access, an element access by a key of literal
 //! types, or an element of an object pattern: a declaration's, a
@@ -65,6 +73,8 @@
     clippy::cast_precision_loss
 )]
 
+mod operands;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 use submilli_front_end::Span;
@@ -82,6 +92,7 @@ use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::{Files, port_text};
 use crate::span_sets::Inners;
 use crate::type_parts::{recorded_type, union_members};
+use operands::{Operand, Step};
 
 /// The names every JavaScript object inherits from `Object.prototype`
 /// (ECMA-262 §20.1.3 and Annex B.2.2), which a value read by name may hold
@@ -154,6 +165,8 @@ enum Rule {
     InheritedMember,
     SpreadMember,
     NormalizedMember,
+    FoldedMember,
+    HeldDefault,
     OptionalInherited,
     SetterOnly,
 }
@@ -174,6 +187,8 @@ impl Rule {
             Rule::InheritedMember => "literal-inherited-member",
             Rule::SpreadMember => "literal-spread-member",
             Rule::NormalizedMember => "literal-normalized-member",
+            Rule::FoldedMember => "folded-literal-member",
+            Rule::HeldDefault => "held-literal-default",
             Rule::OptionalInherited => "optional-inherited-member-type",
             Rule::SetterOnly => "setter-only-read",
         }
@@ -193,6 +208,9 @@ impl Rule {
             }
             Rule::NormalizedMember => {
                 "declare the variable that holds the literal with a type that has the property as optional (`let x: { k: number; j?: string }`)"
+            }
+            Rule::FoldedMember | Rule::HeldDefault => {
+                "give the value a type that declares the property as optional (`let x: { k: number; j?: string }`), and read it off that"
             }
             Rule::OptionalInherited => "rename the property",
         }
@@ -395,6 +413,13 @@ fn literal_of(checker: &Checker<'_>, ast: &Ast, member: TypeId) -> Option<Node> 
         .filter(|declaration| declaration.kind(ast) == SyntaxKind::ObjectLiteralExpression)
 }
 
+/// The values the reads of one expression are of, asked when first needed.
+enum Values {
+    /// Those `expression` gives.
+    Of(Node),
+    Read(Rc<Vec<Operand>>),
+}
+
 /// The types of the value a pattern takes apart: the checker's, first, and
 /// of a parameter's pattern also those of the defaults as written.
 type Receivers = Vec<TypeId>;
@@ -446,7 +471,8 @@ impl Rules<'_, '_, '_> {
                 if is_assignment_pattern(ast, pattern)
                     && let Some(value) = recorded_type(self.checker, node.right(ast))
                 {
-                    self.assignment(root, pattern, value, Made::by(node.right(ast)));
+                    let values = Values::Of(node.right(ast));
+                    self.assignment(root, pattern, value, (Made::by(node.right(ast)), values));
                 }
             }
             SyntaxKind::ForOfStatement => {
@@ -454,7 +480,13 @@ impl Rules<'_, '_, '_> {
                 if is_assignment_pattern(ast, pattern)
                     && let Some(value) = self.iterated(node.expression(ast))
                 {
-                    self.assignment(root, pattern, value, Made::by(node.expression(ast)));
+                    let values = self.iterated_values(node.expression(ast));
+                    self.assignment(
+                        root,
+                        pattern,
+                        value,
+                        (Made::by(node.expression(ast)), values),
+                    );
                 }
             }
             _ => {}
@@ -474,6 +506,29 @@ impl Rules<'_, '_, '_> {
             false,
         );
         (!iterated.is_nil()).then_some(iterated)
+    }
+
+    /// The values a `for…of` over `expression` gives.
+    fn iterated_values(&mut self, expression: Node) -> Values {
+        let mut iterated = Values::Of(expression);
+        self.values_read(&mut iterated, &[Step::Iterated], None)
+    }
+
+    /// The values that `steps` each read of `values`, with those of `default`.
+    fn values_read(
+        &mut self,
+        values: &mut Values,
+        steps: &[Step],
+        default: Option<Node>,
+    ) -> Values {
+        let values = self.values(values);
+        Values::Read(Rc::new(operands::read_of(
+            self.checker,
+            self.ast,
+            &values,
+            steps,
+            default,
+        )))
     }
 
     /// The names the members of the key type `key` that are literals name
@@ -513,10 +568,16 @@ impl Rules<'_, '_, '_> {
             return;
         };
         let mut made = Made::by(receiver);
+        let mut values = Values::Of(receiver);
         for name in names {
             let verdict = self.verdict(ty, name);
             let literal = made.first_not_made(self.checker, ast, &verdict);
-            if !verdict.setter_only && !verdict.inherited && literal.is_none() {
+            let folded = if literal.is_none() {
+                self.folded(&verdict, &mut values, name)
+            } else {
+                None
+            };
+            if !verdict.setter_only && !verdict.inherited && literal.is_none() && folded.is_none() {
                 continue;
             }
             if is_written_only(ast, node) {
@@ -531,6 +592,9 @@ impl Rules<'_, '_, '_> {
                     self.optional_inherited(node, name);
                     return;
                 }
+            } else if let Some(beside) = folded {
+                self.folded_member(node, name, beside);
+                return;
             } else {
                 let text = quoted_source(ast, root, receiver);
                 self.normalized(node, name, &format!("`{text}`"), literal);
@@ -597,6 +661,68 @@ impl Rules<'_, '_, '_> {
             ),
             literal,
         });
+    }
+
+    fn folded_member(&mut self, at: Node, name: &str, beside: TypeId) {
+        let name = shortened(name);
+        let beside = shortened(&self.checker.type_to_string(beside));
+        self.found.push(Found {
+            at,
+            rule: Rule::FoldedMember,
+            message: format!(
+                "TypeScript types `{name}` by the object literal written here, which lacks it, but the value may be one of the type `{beside}` instead, which does not list `{name}` and may hold any"
+            ),
+            literal: None,
+        });
+    }
+
+    /// The type of a value beside the literals of `verdict`, all made by the
+    /// read's own expression of the values `values`, which does not list
+    /// `name` and is no object literal's (row `folded-literal-member`).
+    fn folded(&mut self, verdict: &Verdict, values: &mut Values, name: &str) -> Option<TypeId> {
+        if verdict.literals.is_empty() || verdict.setter_only || verdict.inherited {
+            return None;
+        }
+        let values = self.values(values);
+        let name = port_text(name);
+        values.iter().find_map(|value| {
+            let Operand::Typed { ty, read } = *value else {
+                return None;
+            };
+            let lists = read.is_some_and(|read| {
+                self.checker
+                    .ty(read)
+                    .object_flags
+                    .intersects(ObjectFlags::OBJECT_LITERAL)
+                    || self.lists(read, &name)
+            });
+            (!lists).then_some(ty)
+        })
+    }
+
+    /// The operands of `values`, read once.
+    fn values(&mut self, values: &mut Values) -> Rc<Vec<Operand>> {
+        let read = match values {
+            Values::Read(read) => return Rc::clone(read),
+            Values::Of(expression) => {
+                Rc::new(operands::of_expression(self.checker, self.ast, *expression))
+            }
+        };
+        *values = Values::Read(Rc::clone(&read));
+        read
+    }
+
+    /// Whether the type `ty` says what its property `name` (as the checker
+    /// names it) holds.
+    fn lists(&mut self, ty: TypeId, name: &str) -> bool {
+        !self
+            .checker
+            .get_property_of_type_exported(ty, name)
+            .is_nil()
+            || !self
+                .checker
+                .get_applicable_index_info_for_name(ty, name)
+                .is_nil()
     }
 
     /// What the members of the receiver's type `receiver` say of `name`
@@ -776,6 +902,7 @@ impl Rules<'_, '_, '_> {
             return;
         }
         let mut made = Made::default();
+        let mut values = Values::Read(Rc::default());
         let initializer = Some(declaration.initializer(ast)).filter(|node| node.is_some());
         // (Where an annotation or a context types the parameter, the defaults
         // are values of that type.)
@@ -789,6 +916,7 @@ impl Rules<'_, '_, '_> {
         let mut receivers = Receivers::new();
         if let Some(initializer) = initializer {
             made.pending.push(initializer);
+            values = Values::Of(initializer);
             // (No type: a file the checker does not check.)
             let Some(written) = recorded_type(self.checker, initializer) else {
                 return;
@@ -798,6 +926,7 @@ impl Rules<'_, '_, '_> {
             }
         } else if let Some(iterated) = iterated_by(ast, declaration) {
             made.pending.push(iterated);
+            values = self.iterated_values(iterated);
         }
         self.checker.begin_query();
         let ty = self
@@ -806,12 +935,12 @@ impl Rules<'_, '_, '_> {
         if !ty.is_nil() {
             receivers.push(ty);
         }
-        let mut stack = vec![(pattern, receivers)];
-        while let Some((pattern, receivers)) = stack.pop() {
+        let mut stack = vec![(pattern, receivers, values)];
+        while let Some((pattern, receivers, mut values)) = stack.pop() {
             for (index, element) in binding_elements(ast, pattern).into_iter().enumerate() {
                 let Some(element) = element else { continue };
                 if element.name.is_some() {
-                    self.element(root, &element, &receivers, &mut made);
+                    self.element(root, &element, &receivers, (&mut made, &mut values));
                 }
                 if !is_binding_pattern(ast, element.target) {
                     continue;
@@ -833,22 +962,41 @@ impl Rules<'_, '_, '_> {
                 if !ty.is_nil() {
                     inner.push(ty);
                 }
-                stack.push((element.target, inner));
+                let steps = self.steps(&element, index);
+                let values = self.values_read(&mut values, &steps, element.default);
+                stack.push((element.target, inner, values));
             }
         }
     }
 
+    /// What the element `element`, the `index`th of its pattern, may read.
+    fn steps(&mut self, element: &Element, index: usize) -> Vec<Step> {
+        let Some(name) = element.name else {
+            return vec![Step::Element(index)];
+        };
+        let key = self.checker.get_literal_type_from_property_name(name);
+        let names = self.literal_names(key);
+        names.into_iter().map(Step::Property).collect()
+    }
+
     /// Adds the errors of the assignment pattern `pattern` of a value of
-    /// the type `value`, in an expression that makes the literals `made`.
-    fn assignment(&mut self, root: Node, pattern: Node, value: TypeId, mut made: Made) {
+    /// the type `value`, in an expression that makes the literals `made` and
+    /// gives the values `values`.
+    fn assignment(
+        &mut self,
+        root: Node,
+        pattern: Node,
+        value: TypeId,
+        (mut made, values): (Made, Values),
+    ) {
         let ast = self.ast;
         self.checker.begin_query();
-        let mut stack = vec![(pattern, vec![value])];
-        while let Some((pattern, receivers)) = stack.pop() {
+        let mut stack = vec![(pattern, vec![value], values)];
+        while let Some((pattern, receivers, mut values)) = stack.pop() {
             for (index, element) in assignment_elements(ast, pattern).into_iter().enumerate() {
                 let Some(element) = element else { continue };
                 if element.name.is_some() {
-                    self.element(root, &element, &receivers, &mut made);
+                    self.element(root, &element, &receivers, (&mut made, &mut values));
                 }
                 if !is_assignment_pattern(ast, element.target) {
                     continue;
@@ -863,7 +1011,9 @@ impl Rules<'_, '_, '_> {
                     inner.extend(recorded_type(self.checker, default));
                     made.pending.push(default);
                 }
-                stack.push((element.target, inner));
+                let steps = self.steps(&element, index);
+                let values = self.values_read(&mut values, &steps, element.default);
+                stack.push((element.target, inner, values));
             }
         }
     }
@@ -892,8 +1042,15 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Adds the error of the element `element` of an object pattern of a
-    /// value of the types `receivers`.
-    fn element(&mut self, root: Node, element: &Element, receivers: &[TypeId], made: &mut Made) {
+    /// value of the types `receivers`, whose expression makes the literals
+    /// `made` and gives the values `values`.
+    fn element(
+        &mut self,
+        root: Node,
+        element: &Element,
+        receivers: &[TypeId],
+        (made, values): (&mut Made, &mut Values),
+    ) {
         let Some(name) = element.name else { return };
         self.checker.begin_query();
         let key = self.checker.get_literal_type_from_property_name(name);
@@ -925,9 +1082,81 @@ impl Rules<'_, '_, '_> {
                 {
                     self.normalized(name, text, "this value", Some(literal));
                     return;
+                } else if let Some(beside) = self.folded(&verdict, values, text) {
+                    self.folded_member(name, text, beside);
+                    return;
+                }
+            }
+            if element.default.is_some() {
+                for text in &names {
+                    if self.held_default(name, receiver, text, (made, values)) {
+                        return;
+                    }
                 }
             }
         }
+    }
+
+    /// Adds the error of the defaulted element at `at`, which reads the
+    /// property `name` of a value of `receiver`, where that is an object
+    /// literal's type that lacks it and the value may have it by then (row
+    /// `held-literal-default`): the literal is held, or another value of the
+    /// expression may stand for it.
+    fn held_default(
+        &mut self,
+        at: Node,
+        receiver: TypeId,
+        name: &str,
+        (made, values): (&mut Made, &mut Values),
+    ) -> bool {
+        if literal_miss(self.checker, receiver, name) != LiteralMiss::Missing {
+            return false;
+        }
+        let held = union_members(self.checker, receiver)
+            .into_iter()
+            .filter_map(|member| literal_of(self.checker, self.ast, member))
+            .find(|literal| !made.has(self.checker, self.ast, *literal));
+        let shown = shortened(name);
+        let message = if held.is_some() {
+            format!(
+                "TypeScript types `{shown}` by its default alone, as this object literal's type does not list it, but the object may have been given a `{shown}` since"
+            )
+        } else {
+            let Some(other) = self.may_hold(values, name) else {
+                return false;
+            };
+            let other = shortened(&self.checker.type_to_string(other));
+            format!(
+                "TypeScript types `{shown}` by its default alone, as an object literal written here does not list it, but the value may be one of the type `{other}` instead, which may hold a `{shown}`"
+            )
+        };
+        self.found.push(Found {
+            at,
+            rule: Rule::HeldDefault,
+            message,
+            literal: held,
+        });
+        true
+    }
+
+    /// The type of one of `values` that may hold a property `name`: any but
+    /// an object literal written with neither the property nor a spread.
+    fn may_hold(&mut self, values: &mut Values, name: &str) -> Option<TypeId> {
+        let ast = self.ast;
+        let values = self.values(values);
+        let name = port_text(name);
+        values.iter().find_map(|value| match *value {
+            Operand::Typed { ty, .. } => Some(ty),
+            Operand::Literal(literal) => {
+                let ty = recorded_type(self.checker, literal)?;
+                let spreads = literal.kind(ast) == SyntaxKind::ObjectLiteralExpression
+                    && literal
+                        .properties(ast)
+                        .iter()
+                        .any(|property| property.kind(ast) == SyntaxKind::SpreadAssignment);
+                (spreads || self.lists(ty, &name)).then_some(ty)
+            }
+        })
     }
 
     /// Whether TypeScript narrows the property `element` reads of a value

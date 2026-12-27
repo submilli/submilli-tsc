@@ -667,43 +667,19 @@ fn a_long_chain_is_walked_once_and_meets_the_typed_height() {
 }
 
 #[test]
-fn a_value_nullish_by_void_or_a_type_parameter_is_tested() {
-    // TypeScript's criterion: `getNonNullableType` changes the type (a
-    // `void`, a type parameter of no bound), not `isNullableType`. (A
-    // union with `void` outside a return type is the profile's STC0064,
-    // PRF-022, beside which the program lowers, INT-026.)
-    let void_type = [(
-        "void".to_string(),
-        "A union with 'void' outside a return type is excluded from this language profile."
-            .to_string(),
-    )];
-    for (source, errors, tests) in [
-        // (Each parameter assigned, so that a temporary holds it.)
-        (
-            "function f(o: { p: number } | void): number | undefined {\n  o = o;\n  return o?.p;\n}\n",
-            &void_type[..],
-            1,
-        ),
-        (
-            "function f<T>(x: T): string | undefined {\n  x = x;\n  return x?.toString();\n}\n",
-            &[],
-            1,
-        ),
-        (
-            "function f(g: (() => number) | void): number | undefined {\n  g = g;\n  return g?.();\n}\n",
-            &void_type[..],
-            1,
-        ),
+fn a_value_nullish_by_a_type_parameter_is_tested() {
+    // TypeScript's criterion: `getNonNullableType` changes the type (a type
+    // parameter of no bound), not `isNullableType`. (A `void` is no
+    // `undefined`: `a_test_for_undefined_or_by_truth_leaves_void`.)
+    for source in [
+        // (Assigned, so that a temporary holds it.)
+        "function f<T>(x: T): string | undefined {\n  x = x;\n  return x?.toString();\n}\n",
         // `T[K]`: tested by the checker's facts of it, as `T`'s value.
-        (
-            "function f<T, K extends keyof T>(o: T, k: K): string | undefined {\n  return o[k]?.toString();\n}\n",
-            &[],
-            1,
-        ),
+        "function f<T, K extends keyof T>(o: T, k: K): string | undefined {\n  return o[k]?.toString();\n}\n",
     ] {
         let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
-        assert_eq!(at_texts(source, &diagnostics), errors, "{source}");
-        assert_eq!(held(&typed_ast).len(), tests, "{source}");
+        assert_eq!(at_texts(source, &diagnostics), [], "{source}");
+        assert_eq!(held(&typed_ast).len(), 1, "{source}");
     }
     // A type parameter's value may be `undefined` or `null`: both tested.
     let typed_ast = lowered(

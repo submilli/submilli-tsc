@@ -4,7 +4,8 @@
 // union written with `void` is row `void-position`'s error, PRF-022), or
 // of a type parameter's value whose bound is a generic function type, read
 // as a value (INT-089, I-414): the value itself where it is absent, as
-// JavaScript gives it, and the instance otherwise.
+// JavaScript gives it, and the instance otherwise. (A test by truth leaves
+// `void` in a type, row `void-member-narrowing`: `ofVoid` tests `typeof`.)
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -24,7 +25,7 @@ function ofNull(o: { h: typeof id | null }): number {
 type OrId<T> = typeof id | T;
 function ofVoid(h: OrId<void>): number {
   const g = h<number>;
-  return g ? g(5) : -2;
+  return typeof g === "function" ? g(5) : -2;
 }
 function ofBoth(h: typeof id | null | undefined): number {
   const g = h<number>;

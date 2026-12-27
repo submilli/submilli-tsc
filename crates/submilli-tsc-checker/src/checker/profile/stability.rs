@@ -180,6 +180,10 @@ pub enum RefusedNarrowing {
     /// The value of `at`, the test of a `case` of a `switch (true)`, may be
     /// truthy and not `true` (row `switch-true-truthy-case`, O-212).
     CaseValue { at: Node },
+    /// The value the test `at`, an `===`, compares the variable with may be
+    /// an object of a type that TypeScript leaves out (row
+    /// `narrowing-equality-overlap`, O-253).
+    EqualObjects { at: Node },
     /// A later turn of the loop `at` gives the variable a type that
     /// TypeScript's analysis leaves out (row `loop-incomplete-narrowing`,
     /// O-130).
@@ -205,6 +209,7 @@ impl RefusedNarrowing {
                 | Self::LeftOperandValue { .. }
                 | Self::OldValue { .. }
                 | Self::CaseValue { .. }
+                | Self::EqualObjects { .. }
                 | Self::LaterTurn { .. }
         )
     }

@@ -1,7 +1,9 @@
-//! The rule of row `spread-position-shift` (O-145, D-381; STC0091), of the
-//! layer after the check (D-231), which only adds its errors in `submilli`
+//! The rules of rows `spread-position-shift` (O-145, D-381) and
+//! `spread-over-optionals` (O-294, D-1097; PRF-052), STC0091, of the
+//! layer after the check (D-231), which only add their errors in `submilli`
 //! mode: a spread argument whose run-time length the checker does not
-//! know, before arguments it types by their written places.
+//! know, before arguments it types by their written places, or over
+//! parameters it does not check it against.
 //!
 //! TypeScript checks each argument against the parameter at its static
 //! position, where a tuple's spread takes a place for each element (its
@@ -19,14 +21,15 @@
 //!   array's rest parameter each has the one type (`Math.max(...xs, 0)`);
 //! - where it is of no greatest length and the function's rest parameter
 //!   is a tuple of no rest element (`(...args: [number, string?])`), which
-//!   then holds more elements than its type has.
+//!   then holds more elements than its type has;
+//! - where it is of no greatest length and runs on, past the parameter
+//!   TypeScript checks its elements against, to another that does not take
+//!   them (row `spread-over-optionals`): `f(1, ...xs)` of an `xs: string[]`
+//!   and an `f(a: number, b?: string, c?: boolean)`, or `...c: boolean[]`.
 //!
 //! At the spread, with the operator's repair. None where the pin reports
-//! an error within the call. An array spread over several optional
-//! parameters of their own types (`f(1, ...xs)`), which no argument
-//! follows, is row `spread-over-optionals`' (`Proposed`), and a rest
-//! parameter of a type parameter's tuple is row
-//! `optional-spread-generic-rest`'s (O-170, PRF-061).
+//! an error within the call. A rest parameter of a type parameter's tuple is
+//! row `optional-spread-generic-rest`'s (O-170, PRF-061).
 
 #![deny(
     clippy::unwrap_used,
@@ -46,10 +49,11 @@
     clippy::cast_precision_loss
 )]
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::Span;
 use submilli_front_end::compiler_error::CompilerFailure;
 
+use crate::array_rules::iterated_type;
 use crate::ast::Ast;
 use crate::diagnostic::{Diagnostic, Stc};
 use crate::pattern_rules::{Places, circular_read_of, tuple_element_flags};
@@ -61,7 +65,7 @@ use crate::sources::{Files, text_of};
 use crate::span_sets::Inners;
 use crate::type_parts::{recorded_type, union_members};
 
-/// The rule's help, the operator's repair (D-381).
+/// The rules' help, the operator's repair (D-381).
 const REPAIR: &str = "pass the elements explicitly, or spread a tuple of fixed length";
 
 /// The STC0091 errors of the caller's sources, in the caller's order and by
@@ -88,7 +92,7 @@ pub(crate) fn check(
     };
     let mut diagnostics = Vec::new();
     for root in files.roots() {
-        let mut found: Vec<(Span, String)> = Vec::new();
+        let mut found: Vec<(Span, String, &'static str)> = Vec::new();
         // An explicit stack: a source nests as deep as the parser allows.
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
@@ -104,17 +108,36 @@ pub(crate) fn check(
             if pin_errors.any_within(files.span(root, start, node.end(ast))?) {
                 continue;
             }
-            for (spread, message) in spreads {
+            for Found {
+                spread,
+                message,
+                row,
+            } in spreads
+            {
                 let start = get_token_pos_of_node(ast, spread, root, false);
-                found.push((files.span(root, start, spread.end(ast))?, message));
+                found.push((files.span(root, start, spread.end(ast))?, message, row));
             }
         }
         found.sort_unstable();
-        diagnostics.extend(found.into_iter().map(|(span, message)| {
-            Diagnostic::stc(Stc::SpreadPositionShift, span, message).with_note(REPAIR)
+        diagnostics.extend(found.into_iter().map(|(span, message, row)| {
+            Diagnostic::stc(Stc::SpreadPositionShift, span, message)
+                .with_rule(row)
+                .with_note(REPAIR)
         }));
     }
     Ok(diagnostics)
+}
+
+/// Row `spread-position-shift` (O-145).
+const SHIFT: &str = "spread-position-shift";
+/// Row `spread-over-optionals` (O-294).
+const OVER_OPTIONALS: &str = "spread-over-optionals";
+
+/// An error found: the spread it is at, its message and its row.
+struct Found {
+    spread: Node,
+    message: String,
+    row: &'static str,
 }
 
 /// How many values an argument may give, and how many places the checker
@@ -199,8 +222,8 @@ struct Rules<'r, 'c, 'a> {
 impl Rules<'_, '_, '_> {
     /// The spreads of unknown length of the call `node`, of the source
     /// `root`, that shift a value from the parameter TypeScript checks it
-    /// against, each with its message.
-    fn shifting_spreads(&mut self, root: Node, node: Node) -> Vec<(Node, String)> {
+    /// against, or that run on to one that does not take their elements.
+    fn shifting_spreads(&mut self, root: Node, node: Node) -> Vec<Found> {
         let ast = self.ast;
         if !matches!(
             node.kind(ast),
@@ -229,10 +252,11 @@ impl Rules<'_, '_, '_> {
             closed_tuple_rest,
         } = self.parameters(signature);
         let mut position = Position::FIRST;
-        // The spreads of unknown length with no error yet, and those with
-        // one: a value that shifts is each such spread's before it.
-        let mut unknown: Vec<Node> = Vec::new();
-        let mut found: Vec<(Node, String)> = Vec::new();
+        // The spreads of unknown length with no error yet, a value that shifts
+        // being each such spread's before it, each with the message of an
+        // element of its own that no parameter it is checked against takes.
+        let mut unknown: Vec<(Node, Option<String>)> = Vec::new();
+        let mut found: Vec<Found> = Vec::new();
         for argument in arguments {
             let spread = argument.kind(ast) == SyntaxKind::SpreadElement;
             let width = if spread {
@@ -244,42 +268,121 @@ impl Rules<'_, '_, '_> {
             if width.most != Some(0) && position.shifts(fixed) {
                 let value = quoted_source(ast, root, argument);
                 let parameter = self.parameter_name(signature, position.place);
-                for spread in std::mem::take(&mut unknown) {
+                for (spread, _) in std::mem::take(&mut unknown) {
                     let source = quoted_source(ast, root, spread.expression(ast));
                     let message = format!(
                         "TypeScript checks `{value}` against {parameter}, but the length of `{source}`, known only at run time, decides which parameter takes it"
                     );
-                    found.push((spread, message));
+                    found.push(Found {
+                        spread,
+                        message,
+                        row: SHIFT,
+                    });
                 }
             }
             if spread && !width.is_known() {
                 let source = quoted_source(ast, root, argument.expression(ast));
                 if closed_tuple_rest && width.most.is_none() {
-                    found.push((
-                        argument,
-                        format!(
+                    found.push(Found {
+                        spread: argument,
+                        message: format!(
                             "the length of `{source}`, known only at run time, may give the rest parameter more elements than its tuple type has"
                         ),
-                    ));
+                        row: SHIFT,
+                    });
                 } else if width.after_rest.is_some_and(|place| {
                     // (The elements before it are the tuple's own, of which
                     // its rest element may be none or many.)
                     let first = position.place.saturating_add(place);
                     first < fixed || position.fewest.saturating_add(place) <= fixed
                 }) {
-                    found.push((
-                        argument,
-                        format!(
+                    found.push(Found {
+                        spread: argument,
+                        message: format!(
                             "TypeScript checks the elements after the rest element of `{source}` by their places in its type, but its length, known only at run time, decides which parameters take them"
                         ),
-                    ));
+                        row: SHIFT,
+                    });
                 } else {
-                    unknown.push(argument);
+                    let untaken = if width.most.is_none() {
+                        self.many_at(argument, position.place)
+                            .and_then(|many| self.untaken(signature, &source, many))
+                    } else {
+                        None
+                    };
+                    unknown.push((argument, untaken));
                 }
             }
             position = position.after(width);
         }
+        found.extend(unknown.into_iter().filter_map(|(spread, message)| {
+            Some(Found {
+                spread,
+                message: message?,
+                row: OVER_OPTIONALS,
+            })
+        }));
         found
+    }
+
+    /// The values the spread argument `spread`, at the checker's place
+    /// `place`, gives any number of: of a tuple, those of its first rest
+    /// element.
+    fn many_at(&mut self, spread: Node, place: usize) -> Option<Many> {
+        let value = spread.expression(self.ast);
+        let mut ty = recorded_type(self.checker, value)?;
+        if self.checker.ty(ty).flags.intersects(TypeFlags::ANY) {
+            ty = self.circular_type(value)?;
+        }
+        if !self.checker.is_tuple_type(ty) {
+            return Some(Many {
+                ty: iterated_type(self.checker, ty)?,
+                place,
+            });
+        }
+        let flags = tuple_element_flags(self.checker, ty)?;
+        let index = flags
+            .iter()
+            .position(|flags| flags.intersects(ElementFlags::VARIABLE))?;
+        let element = self.checker.get_element_types(ty).get(index).copied()?;
+        let is_variadic = flags
+            .get(index)
+            .is_some_and(|flags| flags.intersects(ElementFlags::VARIADIC));
+        Some(Many {
+            ty: if is_variadic {
+                iterated_type(self.checker, element)?
+            } else {
+                element
+            },
+            place: place.saturating_add(index),
+        })
+    }
+
+    /// The error of the values `many`, of the spread `source`, where a
+    /// parameter of `signature` past the one TypeScript checks them against
+    /// does not take them.
+    fn untaken(&mut self, signature: SignatureId, source: &str, many: Many) -> Option<String> {
+        let count = usize::try_from(self.checker.get_parameter_count(signature)).unwrap_or(0);
+        let mut taken: FxHashSet<TypeId> = FxHashSet::default();
+        for place in many.place.saturating_add(1)..count {
+            let at = i32::try_from(place).ok()?;
+            let parameter = self.checker.get_type_at_position(signature, at);
+            if !taken.insert(parameter) {
+                continue;
+            }
+            self.checker.begin_query();
+            if self.checker.is_type_assignable_to(many.ty, parameter) {
+                continue;
+            }
+            let element = shortened(&self.checker.type_to_string(many.ty));
+            let ty = shortened(&self.checker.type_to_string(parameter));
+            let checked = self.parameter_name(signature, many.place);
+            let reached = self.parameter_name(signature, place);
+            return Some(format!(
+                "TypeScript checks the elements of `{source}`, of type `{element}`, against {checked} alone, but its length, known only at run time, may give one to {reached}, which takes a `{ty}`"
+            ));
+        }
+        None
     }
 
     /// What `signature` gives each position.
@@ -506,6 +609,14 @@ const UNKNOWN: Width = Width {
     most: None,
     after_rest: None,
 };
+
+/// The values a spread gives any number of: their type, and the checker's
+/// place of the first.
+#[derive(Clone, Copy)]
+struct Many {
+    ty: TypeId,
+    place: usize,
+}
 
 /// What a signature's parameters are to the rule.
 struct Parameters {

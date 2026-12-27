@@ -1,7 +1,9 @@
 //! The rules of arrays: the calls of the array methods whose types
 //! JavaScript does not keep (`methods`: `flat`, O-140, STC0089, and a
-//! tuple's length-changing methods, O-123, STC0092; PRF-007; `Array.from`
-//! of an array-like, O-124, STC0128; PRF-009), and the
+//! tuple's length-changing methods, O-123 and O-295, STC0092; PRF-007;
+//! `Array.from` of an array-like, O-124, STC0128; PRF-009; those that move
+//! or replace a tuple's elements, O-252, STC0156, and `concat` of an array
+//! meant as one element, O-251, STC0155; PRF-052), and the
 //! length form of the `Array` constructor (the operator's O-180,
 //! D-676; INT-122): a rule of the layer after the check (D-231), which
 //! only adds its errors (STC0040) in `submilli` mode, each with the
@@ -60,10 +62,15 @@
     clippy::cast_precision_loss
 )]
 
+mod array_values;
+mod concat;
 mod flat;
 mod from;
 mod methods;
 mod tuple_mutators;
+mod tuple_order;
+
+pub(crate) use methods::iterated_type;
 
 use crate::diagnostic::{Diagnostic, Stc};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -84,7 +91,7 @@ const MESSAGE: &str = "`new Array(n)` makes an array of `n` holes, which Submill
 const REPAIR: &str = "`Array.from({ length: n }, (_, i) => …)` builds it with a value at each index; for one element, write `[x]`";
 
 /// The errors of the array rules: the length form's (STC0040), then the
-/// calls' of the array methods (`methods`: STC0089, STC0092, STC0128), each in the
+/// calls' of the array methods (`methods`: STC0089, STC0092, STC0128, STC0155, STC0156), each in the
 /// caller's order and by position in each source.
 ///
 /// # Errors

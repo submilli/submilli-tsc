@@ -1,0 +1,1 @@
+line 4 type: row void-member-narrowing a test for `undefined` or by truth leaves `void` in the type, as its value may be any (O-254, PRF-052)

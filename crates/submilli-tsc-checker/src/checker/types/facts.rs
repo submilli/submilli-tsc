@@ -190,8 +190,12 @@ impl<'a> Checker<'a> {
             // If the caller doesn't care about any of the facts that we could possibly produce,
             // return zero so we can skip resolving members.
             TypeFacts::NONE
+        // SUBMILLI INTERVENTION (O-254): in `submilli` mode a value typed
+        // `void` may be any, so it passes a test for not `undefined` and for
+        // truthy too (`hook_void_facts`, row `void-member-narrowing`); Go:
+        // checker/checker.go:getTypeFactsWorker
         } else if flags.intersects(TypeFlags::VOID) {
-            TypeFacts::VOID_FACTS
+            self.hook_void_facts()
         } else if flags.intersects(TypeFlags::UNDEFINED) {
             TypeFacts::UNDEFINED_FACTS
         } else if flags.intersects(TypeFlags::NULL) {
@@ -481,6 +485,12 @@ impl<'a> Checker<'a> {
     // unknown with the union {} | null | undefined (and reduces that accordingly), and it intersects remaining
     // instantiable types with {}, {} | null, or {} | undefined in order to remove null and/or undefined.
     pub fn get_adjusted_type_with_facts(&mut self, t: TypeId, facts: TypeFacts) -> TypeId {
+        // SUBMILLI INTERVENTION (O-254): in `submilli` mode the member `void`
+        // stays itself, not `void & {}` (`hook_void_kept`, row
+        // `void-member-narrowing`); Go: checker/checker.go:getAdjustedTypeWithFacts
+        if let Some(kept) = self.hook_void_kept(t, facts) {
+            return kept;
+        }
         let source = if self.strict_null_checks && self.ty(t).flags.intersects(TypeFlags::UNKNOWN) {
             self.unknown_union_type
         } else {

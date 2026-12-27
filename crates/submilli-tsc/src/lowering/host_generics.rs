@@ -148,10 +148,6 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         let written = node.type_arguments(ast).iter().next();
         let at = written.unwrap_or_else(|| node.expression(ast));
-        // (A written `never` has row `generic-limits`' error, STC0077.)
-        if written.is_some() && self.checker.ty(argument).flags.intersects(TypeFlags::NEVER) {
-            return Ok(());
-        }
         let HostCall {
             callee,
             example,

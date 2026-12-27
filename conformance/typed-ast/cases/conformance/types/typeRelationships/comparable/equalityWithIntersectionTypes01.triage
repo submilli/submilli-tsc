@@ -1,0 +1,1 @@
+line 21, 23 extra: row narrowing-equality-overlap TypeScript reports the same comparison above (TS2367) and then types both sides `never`; the equal branch keeps them, as one object is of both, so each comparison is reported (O-253, PRF-052)

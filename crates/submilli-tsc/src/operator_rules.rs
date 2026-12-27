@@ -491,7 +491,11 @@ fn unary_operand(
     } else {
         format!("Unary '+' takes a number or a string in this language profile, not '{ty}'.")
     };
+    // (A test leaves `void` in a type, row `void-member-narrowing`.)
+    let holds_void = checker.ty(operand).flags.intersects(TypeFlags::UNION)
+        && checker.maybe_type_of_kind(operand, TypeFlags::VOID);
     let repair = match (convertible, negation) {
+        _ if holds_void => "declare the function's result with `undefined` in place of `void`: a value typed `void` may be any value, and no test takes `void` out of a type (row `void-member-narrowing`)".to_string(),
         (true, true) => format!("convert the value to a number first: `-Number({x})`"),
         (true, false) => format!("convert the value with `Number({x})`"),
         (false, true) => {

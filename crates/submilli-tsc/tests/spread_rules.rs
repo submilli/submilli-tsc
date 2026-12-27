@@ -1,6 +1,8 @@
 //! The rule after the check of a spread argument whose length decides
 //! which parameter takes a value (PRF-007, `spread_rules`; row
-//! `spread-position-shift`, O-145, STC0091), through the API. TypeScript
+//! `spread-position-shift`, O-145, STC0091) or whose elements TypeScript
+//! checks against one of several (row `spread-over-optionals`, O-294, of the
+//! same code), through the API. TypeScript
 //! accepts each rejected program.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
@@ -282,4 +284,110 @@ fn a_tuple_that_spreads_a_long_chain_of_bounds_is_read_without_recursion() {
         assert_eq!(errors.len(), 1, "{first}: {errors:?}");
         assert_eq!(errors[0].0, "...y", "{first}");
     }
+}
+
+/// The message of a spread of `spread`, of elements of the type `ty`, which
+/// TypeScript checks against `checked` alone and `untaken`, of the type
+/// `holds`, may take.
+fn over(spread: &str, ty: &str, checked: &str, untaken: &str, holds: &str) -> String {
+    format!(
+        "TypeScript checks the elements of `{spread}`, of type `{ty}`, against the parameter `{checked}` alone, but its length, known only at run time, may give one to the parameter `{untaken}`, which takes a `{holds}`"
+    )
+}
+
+#[test]
+fn a_spread_over_optional_parameters_of_other_types_is_rejected() {
+    let to_number = |spread: &str| over(spread, "string", "b", "c", "number | undefined");
+    for (parameters, call, at, message) in [
+        ("s: string[]", "f(1, ...s)", "...s", to_number("s")),
+        ("s: Set<string>", "f(1, ...s)", "...s", to_number("s")),
+        ("s: readonly string[]", "f(1, ...s)", "...s", to_number("s")),
+        // The rest parameter takes what is past the optional one.
+        (
+            "s: number[]",
+            "g(...s)",
+            "...s",
+            over("s", "number", "a", "r", "string"),
+        ),
+    ] {
+        rejected(
+            &format!(
+                "{F}function g(a?: number, ...r: string[]): void {{}}\nfunction h({parameters}): void {{\n  {call};\n}}\n"
+            ),
+            &[(at, &message)],
+        );
+    }
+}
+
+/// A tuple gives any number of its rest element's values alone, from that
+/// element's place on. (Its type is not lowered: `tuple-rest`.)
+#[test]
+fn a_tuples_rest_element_over_optional_parameters_is_rejected() {
+    let declared = "function t(a: number, b?: string, c?: string, d?: boolean): void {}\nfunction u(a: number, b?: string, d?: boolean): void {}\nfunction all(a: number, b?: string, c?: string): void {}\n";
+    let errors = |head: &str, call: &str| -> Vec<(String, String)> {
+        found(&format!(
+            "{declared}function h{head}: void {{\n  {call};\n}}\n"
+        ))
+        .into_iter()
+        .filter(|(_, message, _)| !message.starts_with("this compiler cannot lower "))
+        .map(|(at, message, _)| (at, message))
+        .collect()
+    };
+    for (head, call, checked) in [
+        ("(s: [string, ...string[]])", "t(1, ...s)", "c"),
+        ("<T extends string[]>(s: [string, ...T])", "t(1, ...s)", "c"),
+        ("(s: string[] | [string])", "u(1, ...s)", "b"),
+    ] {
+        assert_eq!(
+            errors(head, call),
+            [(
+                "...s".to_string(),
+                over("s", "string", checked, "d", "boolean | undefined")
+            )],
+            "{head}: {call}"
+        );
+    }
+    assert_eq!(errors("(s: [string, ...string[]])", "all(1, ...s)"), []);
+}
+
+#[test]
+fn a_spread_whose_every_parameter_takes_its_elements_is_accepted() {
+    let declared = "function f(a: number, b?: string, c?: number): void {}\nfunction same(a: number, b?: string, c?: string): void {}\nfunction wide(a: number, b?: string, c?: string | number): void {}\nfunction last(a: number, b?: string): void {}\nfunction rest(a: number, ...r: string[]): void {}\nfunction mixed(a?: string, ...r: string[]): void {}\n";
+    for (parameters, call) in [
+        ("s: string[]", "same(1, ...s)"),
+        ("s: string[]", "wide(1, ...s)"),
+        // Past the last parameter JavaScript drops an element.
+        ("s: string[]", "last(1, ...s)"),
+        ("s: string[]", "rest(1, ...s)"),
+        ("s: string[]", "mixed(...s)"),
+        // The repairs: the elements, or a tuple of a length.
+        ("s: string[]", "f(1, s[0], 2)"),
+        ("s: [string, number]", "f(1, ...s)"),
+        ("s: [string]", "f(1, ...s)"),
+    ] {
+        accepted(&format!(
+            "{declared}function h({parameters}): void {{\n  {call};\n}}\n"
+        ));
+    }
+}
+
+#[test]
+fn many_spreads_over_many_optional_parameters_are_checked_within_a_time_bound() {
+    let parameters: Vec<String> = (0..1_000).map(|at| format!("p{at}?: string")).collect();
+    let mut source = format!(
+        "function f({}, z?: number): void {{}}\n",
+        parameters.join(", ")
+    );
+    writeln!(source, "function g(s: string[]): void {{").unwrap();
+    for _ in 0..1_000 {
+        writeln!(source, "  f(...s);").unwrap();
+    }
+    writeln!(source, "}}").unwrap();
+    let started = Instant::now();
+    assert_eq!(found(&source).len(), 1_000);
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
 }

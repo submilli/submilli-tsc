@@ -1,9 +1,10 @@
 //! Row `generic-limits` (the operator's O-34, "adopt the runtime's
-//! limits"; PRF-021, D-935, `generic_rules::limits`, STC0077): a type
-//! argument of the type `never`, a type query of a binding inside its own
-//! type or of a parameter inside its own signature, and a tuple's element
-//! read by a key that is no numeric literal. TypeScript accepts each
-//! rejected program (`tsc --strict`); `pin` mode is unchanged.
+//! limits"; PRF-021, D-935, `generic_rules::limits`, STC0077): a type query
+//! of a binding inside its own type or of a parameter inside its own
+//! signature, and a tuple's element read by a key that is no numeric literal.
+//! TypeScript accepts each rejected program (`tsc --strict`); `pin` mode is
+//! unchanged. A type argument of the type `never` is TypeScript's (row
+//! `never-type-argument`, O-255).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -16,8 +17,6 @@ use submilli_front_end::{PackageDeclaration, ScriptRequest};
 use submilli_tsc::diagnostic::{Diagnostic, Help};
 
 const ROW: &str = "generic-limits";
-
-const NEVER: &str = "The type argument 'never' is excluded from this language profile.";
 
 /// The product's structured diagnostics of `source` and the pin's, with
 /// the product's time.
@@ -88,14 +87,6 @@ fn errors(source: &str) -> Vec<Found> {
     found(source, &ours)
 }
 
-fn never(at: &str) -> Found {
-    (
-        at.to_string(),
-        NEVER.to_string(),
-        vec!["write the type of the values the argument stands for: `undefined` where there is none (`Promise<undefined>`), `unknown` where any value may come, or a type of its own; `never` holds no value".to_string()],
-    )
-}
-
 fn binding(name: &str) -> Found {
     (
         format!("typeof {name}"),
@@ -126,51 +117,36 @@ fn tuple(at: &str, ty: &str) -> Found {
 }
 
 // ---------------------------------------------------------------------
-// `never` as a type argument
+// `never` as a type argument (row `never-type-argument`, O-255)
 // ---------------------------------------------------------------------
 
 #[test]
-fn a_type_argument_of_never_is_rejected() {
-    for (source, at) in [
-        ("export const xs: Array<never> = [];\n", "never"),
-        (
-            "export function id<T>(x: T): T {\n  return x;\n}\nexport const c = id<never>;\n",
-            "never",
-        ),
-        (
-            "export function mk<T>(): T[] {\n  return [];\n}\nexport const xs = mk<never>();\n",
-            "never",
-        ),
-        (
-            "class Box<T> {\n  constructor(public v: T[]) {}\n}\nexport const b = new Box<never>([]);\n",
-            "never",
-        ),
-        (
-            "class Box<T> {\n  v: T[] = [];\n}\nexport class Empty extends Box<never> {}\n",
-            "never",
-        ),
-        // By an alias, and nested.
-        (
-            "type N = never;\nexport let r: Record<string, N> = {};\n",
-            "N",
-        ),
-        ("export let r: Array<Array<never>> = [];\n", "never"),
-        // A type query's, inside a declaration's type and a signature.
-        (
-            "export function id<T>(x: T): T {\n  return x;\n}\nexport const c: typeof id<never> = id;\n",
-            "never",
-        ),
-        (
-            "export function id<T>(x: T): T {\n  return x;\n}\nexport function g(h: typeof id<never>): number {\n  return 1;\n}\n",
-            "never",
-        ),
-        // A type the checker resolves to `never`.
-        (
-            "export let r: Array<Exclude<\"a\", \"a\">> = [];\n",
-            "Exclude<\"a\", \"a\">",
-        ),
+fn a_type_argument_of_never_is_accepted() {
+    for source in [
+        "export const xs: Array<never> = [];\n",
+        "export let r: Record<string, never> = {};\n",
+        "export const m = new Map<string, never>();\n",
+        "type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };\nexport function f(): Result<number, never> {\n  return { ok: true, value: 1 };\n}\nexport function g(): Result<never, string> {\n  return { ok: false, error: \"e\" };\n}\n",
+        "export function id<T>(x: T): T {\n  return x;\n}\nexport const c = id<never>;\n",
+        "export function mk<T>(): T[] {\n  return [];\n}\nexport const xs = mk<never>();\n",
+        "class Box<T> {\n  constructor(public v: T[]) {}\n}\nexport const b = new Box<never>([]);\n",
+        "class Box<T> {\n  v: T[] = [];\n}\nexport class Empty extends Box<never> {}\n",
+        // By an alias, nested, and of a type the checker resolves to it.
+        "type N = never;\nexport let r: Record<string, N> = {};\n",
+        "export let r: Array<Array<never>> = [];\n",
+        "export let r: Array<Exclude<\"a\", \"a\">> = [];\n",
+        // A type query's.
+        "export function id<T>(x: T): T {\n  return x;\n}\nexport function g(h: typeof id<never>): number {\n  return 1;\n}\n",
     ] {
-        assert_eq!(errors(source), [never(at)], "{source}");
+        assert_eq!(errors(source), [], "{source}");
+    }
+    // It holds no value: TypeScript's errors stay.
+    for source in [
+        "export const xs: Array<never> = [1];\n",
+        "export const r: Record<string, never> = { a: 1 };\n",
+    ] {
+        let (ours, _, pin) = timed(source);
+        assert_eq!((ours.len(), pin.len()), (1, 1), "{source}");
     }
 }
 
@@ -399,7 +375,7 @@ fn many_queries_and_type_arguments_are_checked_in_linear_time() {
         let (ours, elapsed, _) = timed(&source);
         assert_eq!(
             ours.iter().filter(|d| d.rule == Some(ROW)).count(),
-            3 * n,
+            2 * n,
             "{:#?}",
             ours.first()
         );

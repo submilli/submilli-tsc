@@ -42,6 +42,9 @@
 # assignable to (an empty interface) has `{}`'s facts, so a truthiness test
 # of it narrows nothing away: the member it removed at the pin stays, and its
 # errors come (TS2722 of a member that may be `undefined`).
+# narrowing-equality-overlap (O-253): the equal branch keeps an object type, so
+# a comparison the pin reports once (TS2367) and then makes of two `never`s
+# is reported each time.
 compiler/catchClauseRestProperties.ts	missing	TS2700	3	catch-binding-error
 compiler/catchClauseWithInitializer1.ts	extra	TS2322	3	catch-binding-error
 compiler/controlFlowArrayErrors.ts	missing	TS2345	48	no-evolving-any
@@ -142,6 +145,11 @@ conformance/controlFlow/controlFlowOptionalChain.ts	missing	TS18048	241	loose-eq
 conformance/controlFlow/controlFlowOptionalChain.ts	missing	TS18048	244	loose-eq-as-strict
 conformance/types/spread/objectSpread.ts	extra	TS2698	53	and-falsy-operand
 conformance/types/spread/objectSpread.ts	extra	TS2698	55	and-falsy-operand
+conformance/types/typeRelationships/comparable/equalityWithIntersectionTypes01.ts	extra	TS2367	19	narrowing-equality-overlap
+conformance/types/typeRelationships/comparable/equalityWithIntersectionTypes01.ts	extra	TS2367	21	narrowing-equality-overlap
+conformance/types/typeRelationships/comparable/equalityWithIntersectionTypes01.ts	extra	TS2367	21	narrowing-equality-overlap
+conformance/types/typeRelationships/comparable/equalityWithIntersectionTypes01.ts	extra	TS2367	23	narrowing-equality-overlap
+conformance/types/typeRelationships/comparable/equalityWithIntersectionTypes01.ts	extra	TS2367	23	narrowing-equality-overlap
 conformance/types/unknown/unknownType2.ts	extra	TS2344	41	loose-eq-as-strict
 conformance/types/unknown/unknownType2.ts	extra	TS2344	45	loose-eq-as-strict
 conformance/types/unknown/unknownType2.ts	extra	TS2344	49	loose-eq-as-strict

@@ -110,6 +110,16 @@
 //!   flow walk of a read of a variable of the top level that only the
 //!   reading function assigns ends at a call that may run that function.
 //!
+//! The narrowing rows of PRF-052:
+//!
+//! - `hook_void_facts` and `hook_void_kept` (row `void-member-narrowing`,
+//!   O-254; `void_members`): a test for `undefined` or by truth leaves
+//!   `void` in a type, as its value may be any;
+//! - `hook_equal_objects` (row `narrowing-equality-overlap`, O-253;
+//!   `equal_objects`): the equal branch of `===` keeps an object member that
+//!   TypeScript leaves out where the other side's object may be of both, and
+//!   an `unknown` that equals a value a primitive may be.
+//!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
 //! pin's.
@@ -143,6 +153,7 @@ pub(crate) use brand_members::BrandReads;
 mod case_truth;
 mod case_writes;
 mod context_places;
+mod equal_objects;
 mod finished_loops;
 mod fresh_values;
 mod held_arrays;
@@ -159,11 +170,13 @@ mod shared_type_parameters;
 mod stability;
 mod stated_types;
 mod undetermined;
+mod void_members;
 mod walk_ends;
 mod written_aliases;
 mod written_types;
 
 pub(crate) use case_writes::CaseWrites;
+pub(crate) use equal_objects::{EqualObjects, Equality};
 pub use finished_loops::FlowDependency;
 pub(crate) use finished_loops::{FinishedLoops, KeptLoop, LoopEntry, RunningWalk};
 pub(crate) use fresh_values::FreshReturn;

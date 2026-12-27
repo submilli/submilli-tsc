@@ -956,7 +956,7 @@ impl Lowerer<'_, '_> {
         // (Of a value that may be `undefined`, the instance it holds where
         // it holds a function, I-395.)
         let instantiated = self.expression_facts(node).map(|facts| facts.ty);
-        let instance = instantiated.map(|ty| self.checker.get_non_nullable_type(ty));
+        let instance = instantiated.map(|ty| self.present_type(ty));
         let type_arguments = instance.and_then(|ty| {
             let signatures = self.checker.get_signatures_of_type(ty, SignatureKind::CALL);
             let constructs = self
@@ -1445,7 +1445,7 @@ impl Lowerer<'_, '_> {
         if self.non_nullable_generic_constraint(ty).is_some() {
             return ty;
         }
-        self.checker.get_non_nullable_type(ty)
+        self.present_type(ty)
     }
 
     /// Whether the checker's type `t` is an object type of one call

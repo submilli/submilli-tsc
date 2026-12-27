@@ -886,6 +886,11 @@ pub struct Checker<'a> {
     /// runs, its structural step and the type-resolution stack's height),
     /// empty in `pin` mode; Go: checker.go:Checker.
     pub(crate) primitive_object_types: FxHashMap<TypeId, super::profile::PrimitiveFit>,
+    /// SUBMILLI INTERVENTION (O-253): by the type of a reference and that of
+    /// the value it is equal to, the type the equal branch gives it
+    /// (`hook_equal_objects`, row `narrowing-equality-overlap`), empty in
+    /// `pin` mode; Go: checker/checker.go:Checker
+    pub(crate) equal_objects: FxHashMap<(TypeId, TypeId), super::profile::EqualObjects>,
     /// SUBMILLI INTERVENTION (O-131): the types whose member resolution
     /// (`resolve_structured_type_members`) is in progress in `submilli`
     /// mode, with the type-resolution stack's height when it began: their
@@ -1463,6 +1468,8 @@ impl<'a> Checker<'a> {
             case_writes: Default::default(),
             // SUBMILLI INTERVENTION (O-131): none asked yet; Go: checker.go:NewChecker.
             primitive_object_types: FxHashMap::default(),
+            // SUBMILLI INTERVENTION (O-253): none asked yet; Go: checker.go:NewChecker.
+            equal_objects: FxHashMap::default(),
             // SUBMILLI INTERVENTION (O-131): none in progress; Go: checker.go:NewChecker.
             members_resolving: FxHashMap::default(),
             // SUBMILLI INTERVENTION (O-131): no walk yet; Go: checker.go:NewChecker.

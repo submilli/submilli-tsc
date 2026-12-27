@@ -281,13 +281,19 @@ impl<'a> Checker<'a> {
                 if !check_mode.intersects(SignatureCheckMode::CALLBACK)
                     && !self.is_instantiated_generic_parameter(source, i)
                 {
-                    let non_nullable = self.get_non_nullable_type(source_type);
+                    // SUBMILLI INTERVENTION (O-254): a callback's type is
+                    // without `void` as at the pin, here and below
+                    // (`hook_void_left_out`, row `void-member-narrowing`); Go:
+                    // checker/relater.go:compareSignaturesRelated
+                    let present = self.hook_void_left_out(source_type);
+                    let non_nullable = self.get_non_nullable_type(present);
                     source_sig = self.get_single_call_signature(non_nullable);
                 }
                 if !check_mode.intersects(SignatureCheckMode::CALLBACK)
                     && !self.is_instantiated_generic_parameter(target, i)
                 {
-                    let non_nullable = self.get_non_nullable_type(target_type);
+                    let present = self.hook_void_left_out(target_type);
+                    let non_nullable = self.get_non_nullable_type(present);
                     target_sig = self.get_single_call_signature(non_nullable);
                 }
                 let callbacks = source_sig.is_some()

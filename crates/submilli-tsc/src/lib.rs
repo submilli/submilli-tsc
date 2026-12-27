@@ -111,6 +111,8 @@ mod narrowing_rules;
 mod operator_rules;
 #[cfg(any(test, feature = "test-support"))]
 pub mod oracle;
+#[cfg(test)]
+mod overlap_hook_tests;
 mod override_rules;
 mod package_config;
 #[cfg(test)]

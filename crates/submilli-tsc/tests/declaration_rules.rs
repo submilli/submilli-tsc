@@ -646,11 +646,11 @@ fn nested_unions_with_void_are_decided_in_linear_time() {
 fn a_union_with_void_that_instantiation_makes_is_typescripts() {
     // `void` as a type argument of a generic alias of a union, or of a
     // generic function's parameter of one: the union is no union written
-    // outside a return type, and `void` a type argument (D-920, D-921).
-    // TypeScript types `v ?? "d"` as `string` while it holds `42` (row
-    // `void-union-instantiation`, `Proposed`): TypeScript's until the
-    // operator decides.
-    let source = "type Maybe<T> = T | string;\nconst g: () => void = () => 42;\nconst v: Maybe<void> = g();\nconst s: string = v ?? \"d\";\nfunction pick<T>(x: T | string): string {\n  return typeof x === \"string\" ? x : \"other\";\n}\nconsole.log(s, pick<void>(g()));\n";
+    // outside a return type, and `void` a type argument (D-920, D-921; row
+    // `void-union-instantiation`, `Proposed`: TypeScript's until the operator
+    // decides). A test for `undefined` leaves the `void` in it (row
+    // `void-member-narrowing`): `v ?? "d"` is no `string`.
+    let source = "type Maybe<T> = T | string;\nconst g: () => void = () => 42;\nconst v: Maybe<void> = g();\nconst s: unknown = v ?? \"d\";\nfunction pick<T>(x: T | string): string {\n  return typeof x === \"string\" ? x : \"other\";\n}\nconsole.log(s, pick<void>(g()));\n";
     assert_eq!(found(source), []);
     // A type parameter constrained to `void` is a member typed `T`, and
     // an indexed access of one a member typed `T["v"]`.

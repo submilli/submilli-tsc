@@ -18163,3 +18163,102 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   top level meets the same limit.
 - Fix: CD-091 (`Proposed`), whose form needs no such calls.
 - Owner: INT-202.
+
+## I-1254 — A `case` leaves out an object type that its value's object may be of
+
+- Found by PRF-052 (2026-12-27), row `switch-equality-overlap` (`Proposed`),
+  with its program: `switch (x) { case y: … }` of an `x: P | null` and a
+  `y: Q | null` types `x` as `null`.
+- TypeScript: no error; JavaScript, and the lowered program, hold the object.
+- Fix: `hook_equal_objects` at `narrowTypeBySwitchOnDiscriminant`, once the
+  operator approves the row.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1255 — A test for an object takes `void` out of a type
+
+- Found by PRF-052 (2026-12-27), row `void-object-test` (`Proposed`), with its
+  programs: `typeof o === "object"`, `typeof o === "function"` and `"a" in o` of
+  an `o: P | void`.
+- TypeScript: no error; JavaScript, and the lowered program, read a member of
+  another object than a `P`.
+- Fix: the facts of `void` for those tests, once the operator approves the row.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1256 — An accepted `push` or `unshift` moves an element of a tuple with a rest element
+
+- Found by PRF-052 (2026-12-27), row `tuple-rest-moved-elements` (`Proposed`),
+  with its programs.
+- TypeScript: no error; JavaScript reads the moved element at another's type.
+  The type of such a tuple is a planned refusal of the lowering, so no program
+  runs so yet.
+- Fix: STC0092 there too, once the operator approves the row.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1257 — A property a literal's spread may hold is `undefined` in a union that lists it
+
+- Found by PRF-052 (2026-12-27), row `spread-normalized-member` (`Proposed`),
+  with its programs: `(o || { ...x }).b` and `const { b = 7 } = o || { ...x }` of
+  an `o: { a: number; b?: number } | undefined` and an `x: { a: number }` that
+  holds a `b: "s"`.
+- TypeScript: no error; JavaScript, and the lowered program, give the string.
+- Fix: STC0093 there too, once the operator approves the row.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1258 — A pattern's variables, told apart by one of them, get no note of a refused narrowing
+
+- Found by PRF-052 (2026-12-27): `type U = { p: { a: number }; other: string }
+  | { p: null; other: number }; function f(u: U, q: { b: number } | null):
+  number { const { p, other } = u; if (p === q) { return other; } return 0; }`.
+- TypeScript: no error. Here TS2322 on `other`, as row
+  `narrowing-equality-overlap` says, with no note that names the row, where
+  `u.p === q` with `return u.other` has one. The variables' types come from a
+  walk of the pattern (`getNarrowedTypeOfSymbol`), of which no read is noted
+  for any row of a narrowing (`Checker::note_walk_ends`).
+- Fix: note the read of the variable at the end that walk met.
+- Owner: DIA-004.
+
+## I-1259 — An equality in a function whose result is inferred may leave out a type its object is of
+
+- Found by PRF-052 (2026-12-27), row `narrowing-equality-overlap` (D-1140).
+  While a type is being inferred, the row asks only of members whose types are
+  written, as to ask for an inferred one could be a circularity TypeScript has
+  not, and leaves TypeScript's type where that does not tell:
+
+  ```ts
+  type K = { a: number; k: string }; type L = { b: number; k: string };
+  const f = (x: Readonly<K> | undefined, y: Readonly<L> | undefined) =>
+    x === y ? ((n: undefined): string => "q")(x) : "s";
+  ```
+
+  A mapped type's properties are not told there, so `x` is `undefined` in the
+  branch, though one object may be of both types. With the result of `f`
+  written (`): string =>`) the argument is an error, as the row says. A type
+  that names `f`'s own result (`k: ReturnType<typeof f>`) and a class with a
+  method of no written result, whose name what stays has too, do the same.
+- TypeScript: no error in either form; here the inferred one is accepted, as
+  before the row.
+- Fix: tell the members of a mapped or an instantiated type by those it is
+  made of, where these are written, and settle the others after the inference.
+- Owner: PRF-010.
+
+## I-1260 — A spread of a value that keeps `void` past a test gives an error with no note
+
+- Found by PRF-052's review (2026-12-27), row `void-member-narrowing`:
+  `function f(g: () => P | void): number { const r = g(); if (r) { const o =
+  { ...r }; return o.x; } return 0; }` of a `P` of `x`.
+- TypeScript: no error. Here TS2339 on the type `{}`, as the row says (`r` may
+  be another value than a `P`), with no note that names the row and the
+  result to declare: the read is of the literal's type, not of `r`'s.
+- Fix: follow a `const`'s object literal to its spreads in `void_note`.
+- Owner: DIA-004.
+
+## I-1261 — Many spreads of one value in the literal of a keyed pattern are read for each name again
+
+- Found by PRF-052's review (2026-12-27): `const { [k]: { x: b0 }, … } =
+  { ...o, ...o, … }` of N elements, N names in the type of `k` and N spreads
+  of one `o` takes 0.7 s at N = 100 and 5.4 s at N = 200 (0.5 s and 3.6 s
+  before PRF-052): `read_properties` (`absent_member_rules/operands.rs`)
+  follows each spread for each name still sought. It ends, and the diagnostics
+  are TypeScript's and the row's.
+- Fix: follow a pair of a spread's value and a name once.
+- Owner: HRD-002.

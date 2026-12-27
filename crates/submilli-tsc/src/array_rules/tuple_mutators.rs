@@ -1,15 +1,24 @@
-//! The rule of row `tuple-mutators` (O-123, D-176; STC0092): a call that
-//! changes the length of a tuple, whose type TypeScript keeps: `const p:
-//! [number, string] = [1, "a"]; p.pop();` checks, and a later `p[1]` is a
-//! `string` where the tuple holds none.
+//! The rules of a call that changes the length of a tuple, whose type
+//! TypeScript keeps (STC0092): `const p: [number, string] = [1, "a"];
+//! p.pop();` checks, and a later `p[1]` is a `string` where the tuple holds
+//! none.
 //!
 //! The call is of `push`, `pop`, `shift`, `unshift` or `splice` of the
 //! prelude's `Array` (`super::methods`; a readonly tuple has none, the
 //! pin's TS2339), and its receiver may be a tuple: by its type, a union's
 //! or an intersection's member, a type parameter's bound, or an interface
-//! that extends one. A tuple of a rest element (feature `tuple-rest`) has
-//! no fixed length and is none of the row's (`tuple-rest-mutators`,
-//! `Proposed`).
+//! that extends one.
+//!
+//! - Of a tuple of a fixed length, each (row `tuple-mutators`, O-123,
+//!   D-176).
+//! - Of a tuple with a rest element (feature `tuple-rest`; row
+//!   `tuple-rest-mutators`, O-295, D-1097), `pop`, `shift` and `splice`; a
+//!   `push` of a value that its last, rest element does not take, or where
+//!   its last element is none; and an `unshift` of a value that the element
+//!   it is put at does not take (its first elements, then its rest
+//!   element's). That the elements after the new ones move, or that an
+//!   optional element is missing where a value is pushed, is row
+//!   `tuple-rest-moved-elements`' (`Proposed`, D-1139).
 
 #![deny(
     clippy::unwrap_used,
@@ -32,15 +41,21 @@
 use rustc_hash::FxHashSet;
 use submilli_front_end::Span;
 
-use super::methods::MethodCall;
+use super::array_values::{Element, Given, arrays_of, elements, given_by};
+use super::methods::{Method, MethodCall};
 use crate::ast::Ast;
 use crate::diagnostic::{Diagnostic, Stc};
-use crate::prelude::{Checker, ElementFlags, Node, ObjectFlags, TypeFlags, TypeId};
+use crate::prelude::{Checker, Node, TypeId};
 use crate::quoting::{quoted_source, shortened};
 use crate::type_parts::recorded_type;
 
-/// The rule's help, the repair.
+/// The rules' help, the repair.
 const REPAIR: &str = "write an element by its index, build a new tuple of the elements, or type the value as an array";
+
+/// Row `tuple-mutators` (O-123).
+const FIXED: &str = "tuple-mutators";
+/// Row `tuple-rest-mutators` (O-295).
+const REST: &str = "tuple-rest-mutators";
 
 /// The STC0092 error of the call `call`, at `span`, where its receiver may
 /// be a tuple whose type it breaks.
@@ -52,77 +67,102 @@ pub(super) fn error(
     span: Span,
 ) -> Option<Diagnostic> {
     let receiver = recorded_type(checker, call.receiver)?;
-    let tuple = fixed_tuple(checker, receiver)?;
     let name = call.method.name();
-    let text = quoted_source(ast, root, call.receiver);
-    let ty = shortened(&checker.type_to_string(tuple));
-    Some(
-        Diagnostic::stc(
-            Stc::TupleMutators,
-            span,
-            format!(
+    for tuple in arrays_of(checker, receiver) {
+        if !checker.is_mutable_tuple_type(tuple) {
+            continue;
+        }
+        let elements = elements(checker, tuple);
+        let has_rest = elements.iter().any(|element| element.is_rest());
+        let breaks = if has_rest {
+            rest_call_breaks(checker, ast, call, &elements)
+        } else {
+            Some(Broken::Length)
+        };
+        let Some(broken) = breaks else {
+            continue;
+        };
+        let text = quoted_source(ast, root, call.receiver);
+        let ty = shortened(&checker.type_to_string(tuple));
+        let message = match broken {
+            Broken::Length => format!(
                 "`{name}` changes the length of the tuple `{text}`, whose type `{ty}` says which element is at each index"
             ),
-        )
-        .with_note(REPAIR),
-    )
-}
-
-/// The first mutable tuple type of a fixed length that a value of `ty` may
-/// be: over a union's and an intersection's members, a type variable's base
-/// constraint and an interface's bases (of a generic one, as it declares
-/// them), each visited once.
-fn fixed_tuple(checker: &mut Checker<'_>, ty: TypeId) -> Option<TypeId> {
-    let mut seen: FxHashSet<TypeId> = FxHashSet::default();
-    let mut pending = vec![ty];
-    while let Some(at) = pending.pop() {
-        if !seen.insert(at) {
-            continue;
-        }
-        if checker.is_tuple_type(at) {
-            if checker.is_mutable_tuple_type(at) && is_fixed(checker, at) {
-                return Some(at);
+            Broken::Element(value) => {
+                let value = shortened(&checker.type_to_string(value));
+                format!(
+                    "`{name}` puts a value of type `{value}` in the tuple `{text}`, where its type `{ty}` says another element is"
+                )
             }
-            continue;
-        }
-        let flags = checker.ty(at).flags;
-        if flags.intersects(TypeFlags::UNION_OR_INTERSECTION) {
-            pending.extend(checker.ty(at).types().iter().rev());
-        } else if flags.intersects(TypeFlags::INSTANTIABLE) {
-            checker.begin_query();
-            let constraint = checker.get_base_constraint_of_type_exported(at);
-            if !constraint.is_nil() {
-                pending.push(constraint);
-            }
-        } else if let Some(declared) = declared_interface(checker, at) {
-            checker.begin_query();
-            pending.extend(checker.get_base_types(declared));
-        }
+        };
+        return Some(
+            Diagnostic::stc(Stc::TupleMutators, span, message)
+                .with_rule(if has_rest { REST } else { FIXED })
+                .with_note(REPAIR),
+        );
     }
     None
 }
 
-/// Whether the tuple type `tuple` has no rest element.
-fn is_fixed(checker: &Checker<'_>, tuple: TypeId) -> bool {
-    crate::pattern_rules::tuple_element_flags(checker, tuple).is_some_and(|flags| {
-        flags
-            .iter()
-            .all(|flags| !flags.intersects(ElementFlags::VARIABLE))
-    })
+/// What a call breaks of a tuple's type.
+#[derive(Clone, Copy)]
+enum Broken {
+    /// Which element is at each index.
+    Length,
+    /// The element where it puts a value of the type.
+    Element(TypeId),
 }
 
-/// The interface or class that `t` is, or is an instance of.
-fn declared_interface(checker: &Checker<'_>, t: TypeId) -> Option<TypeId> {
-    let ty = checker.ty(t);
-    let declared = if ty.object_flags.intersects(ObjectFlags::REFERENCE) {
-        ty.target()
-    } else {
-        t
+/// What the call `call` breaks of a tuple of `elements`, one of them a rest
+/// element.
+fn rest_call_breaks(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    call: &MethodCall,
+    elements: &[Element],
+) -> Option<Broken> {
+    if !matches!(call.method, Method::Push | Method::Unshift) {
+        return Some(Broken::Length);
+    }
+    let given: Vec<Given> = call
+        .call
+        .arguments(ast)
+        .iter()
+        .flat_map(|argument| given_by(checker, ast, argument))
+        .collect();
+    let mut takes = |element: &Element, value: &Given| {
+        checker.begin_query();
+        checker.is_type_assignable_to(value.ty, element.ty)
     };
-    (!declared.is_nil()
-        && checker
-            .ty(declared)
-            .object_flags
-            .intersects(ObjectFlags::CLASS_OR_INTERFACE))
-    .then_some(declared)
+    let refused = if call.method == Method::Push {
+        let last = elements.last().filter(|element| element.is_rest());
+        given
+            .iter()
+            .find(|value| !last.is_some_and(|last| takes(last, value)))
+    } else {
+        // The elements at the place of the next value: from the first it
+        // may be put at to the rest element.
+        let rest = elements.iter().position(|element| element.is_rest())?;
+        let fronts = elements.get(..=rest)?;
+        let mut place = 0_usize;
+        // Whether a value before it is one of any number.
+        let mut past_many = false;
+        // The types of the values after it, all put at the same places.
+        let mut asked: FxHashSet<TypeId> = FxHashSet::default();
+        given.iter().find(|value| {
+            past_many |= !value.one;
+            if past_many && !asked.insert(value.ty) {
+                return false;
+            }
+            let reached = fronts.get(place.min(rest)..).unwrap_or_default();
+            let reached = if past_many {
+                reached
+            } else {
+                place = place.saturating_add(1);
+                reached.get(..1).unwrap_or(reached)
+            };
+            !reached.iter().all(|element| takes(element, value))
+        })
+    };
+    refused.map(|value| Broken::Element(value.ty))
 }

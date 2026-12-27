@@ -1,1 +1,57 @@
-types: 263 of 276 tsc entries compared, 0 differ
+types: 263 of 276 tsc entries compared, 14 differ
+
+line 46: v1
+  tsc:  void
+  ours: void | number[]
+
+line 46: v && a
+  tsc:  void
+  ours: void | number[]
+
+line 47: v2
+  tsc:  void
+  ours: "" | void
+
+line 47: v && s
+  tsc:  void
+  ours: "" | void
+
+line 48: v3
+  tsc:  void
+  ours: 0 | void
+
+line 48: v && x
+  tsc:  void
+  ours: 0 | void
+
+line 49: v4
+  tsc:  void
+  ours: false | void
+
+line 49: v && b
+  tsc:  void
+  ours: false | void
+
+line 51: v6
+  tsc:  void
+  ours: void | undefined
+
+line 51: v && u
+  tsc:  void
+  ours: void | undefined
+
+line 52: v7
+  tsc:  void
+  ours: void | null
+
+line 52: v && n
+  tsc:  void
+  ours: void | null
+
+line 53: v8
+  tsc:  void
+  ours: void | undefined
+
+line 53: v && z
+  tsc:  void
+  ours: void | undefined

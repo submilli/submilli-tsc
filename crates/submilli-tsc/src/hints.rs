@@ -43,6 +43,9 @@
 //!   expression named, with the runtime-checked `!`, a `??` fallback and a
 //!   guard.
 //!
+//! - **Values typed `void`** (`void_values`, PRF-052): why a test leaves
+//!   `void` in a type, with the declared result that repairs it.
+//!
 //! All the hints of one program share one budget of work ([`WORK`],
 //! `rank::Work`, D-830): a program that spends it gets no more hints.
 
@@ -123,6 +126,7 @@ mod tests_modules;
     clippy::arithmetic_side_effects
 )]
 mod tests_narrowing;
+mod void_values;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -346,7 +350,10 @@ pub(crate) fn attach(
         let renders = projected
             .get(index)
             .is_some_and(|diagnostic| names_rendered(diagnostic, &[]));
-        if (Family::of(diagnostic.code).is_some() || renders || refused.holds(diagnostic.file))
+        if (Family::of(diagnostic.code).is_some()
+            || void_values::may_be_of_void(diagnostic.code)
+            || renders
+            || refused.holds(diagnostic.file))
             && files.is_source(diagnostic.file)
         {
             by_file.entry(diagnostic.file).or_default().push(index);
@@ -464,6 +471,7 @@ pub(crate) fn attach(
             };
             if let Some(&node) = nodes.get(&index).or_else(|| enclosing.get(&index)) {
                 helps.extend(hinter.refused_narrowings(&refused, node, &mut related)?);
+                helps.extend(hinter.void_note(diagnostic, node));
             }
             if let Some(target) = projected.get(index)
                 && names_rendered(target, &helps)

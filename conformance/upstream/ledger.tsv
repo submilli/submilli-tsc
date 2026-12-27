@@ -5,7 +5,7 @@
 # `UPSTREAM_UPDATE=1 cargo test --release --test upstream` in that crate rewrites
 # the outcomes and leaves `?` where a reason is to be written.
 fixtures/array_flat_depth_budget.ts	rejected STC0089[flat-static-type]@8	row flat-static-type
-fixtures/array_flat_types.ts	rejected STC0077[generic-limits]@18 STC0089[flat-static-type]@23 STC0089[flat-static-type]@44 STC0089[flat-static-type]@45	row generic-limits; row flat-static-type
+fixtures/array_flat_types.ts	rejected STC0089[flat-static-type]@23 STC0089[flat-static-type]@44 STC0089[flat-static-type]@45	row flat-static-type
 fixtures/array_literal_mixed_element_reads_before_growth.ts	accepted upstream @7 @8	row no-evolving-any
 fixtures/array_literal_mixed_elements.ts	rejected TS2322[array-invariance]@88 TS2322[array-invariance]@90 TS2322[array-invariance]@103 TS2322@110 TS2322@115 TS2322@120	row array-invariance; row no-evolving-any	`xs = []` held in another array before its later writes is `unknown[]` (O-177)
 fixtures/array_literal_normalized_to_optional.ts	rejected TS2322[writable-member-invariance]@15 TS2345[writable-member-invariance]@16 TS2322[writable-member-invariance]@21 TS2345[writable-member-invariance]@23	row writable-member-invariance
@@ -157,7 +157,6 @@ fixtures/expect_error_class_chain_limit.ts	accepted upstream @65	dropped front-e
 fixtures/expect_error_closure_union_returns_context.ts	differs ours TS2322@4 upstream @6	typescript TS2322; typescript none
 fixtures/expect_error_comparison_never_true.ts	differs ours TS2367@15 TS2367@16 TS2367@17 TS2367@18 TS2367@19 TS2367@20 TS2367@21 TS2367@22 TS2367@23 TS2367@24 TS2367@25 TS2367@26 @27 TS2678@28 TS2678@32 TS2678@38 TS2678@44 TS2678@50 upstream @15 @16 @17 @18 @19 @20 @21 @22 @23 @24 @25 @26 @28 @32 @38 @44 @50	row exhaustive-switch
 fixtures/expect_error_compound_write_reads_base_type.ts	differs ours STC0069[update-write-soundness]@8 TS2322@9 TS2322@12 upstream @9 @12	row update-write-soundness
-fixtures/expect_error_concat_array_as_element.ts	accepted upstream @10	row concat-array-element
 fixtures/expect_error_condition_tests_follow_tsc_operands.ts	differs ours TS2774@21 TS2774@22 TS2774@25 TS2869@26 TS2783@28 upstream @21 @22 ?@24 @25 ?@26 @28	typescript TS2869; typescript none
 fixtures/expect_error_conflicting_inherited_call_signatures.ts	refused STC0025[not-lowered]@12 STC0025[not-lowered]@13	owner EXT-001
 fixtures/expect_error_date_constructor.subm	differs ours STC0027[absent-globals]@4 TS2351@4 upstream @4	row absent-globals; typescript TS2351	the pin's error that follows from the name is listed after it (D-821)
@@ -173,7 +172,7 @@ fixtures/expect_error_evolving_nested_loop_read_before_growth.ts	accepted upstre
 fixtures/expect_error_for_in_destructuring.ts	differs ours TS2491@3 TS2339@4 TS2339@4 TS2491@4 TS2491@5 TS2339@6 TS2339@6 TS2491@6 upstream @3 @4 @5 @6	typescript TS2491; typescript TS2339
 fixtures/expect_error_for_in_destructuring_nested.ts	differs ours TS2491@4 TS2491@6 TS2339@10 TS2491@10 TS2491@11 TS2491@12 TS2491@13 upstream @4 @6 @10 @11 @12 @13	typescript TS2491; typescript TS2339
 fixtures/expect_error_for_in_missing_paren.ts	differs ours TS1005@4 upstream @4 @7	typescript none
-fixtures/expect_error_fresh_literal_union_read.ts	differs ours TS2339@12 TS2339@17 TS2339@26 TS2339@30 STC0094[optional-inherited-member-type]@71 TS2339@77 upstream @8 @12 @17 @21 @26 @30 @39 @48 @57 @66 @71 @77 @82	row optional-inherited-member-type; row folded-literal-member; typescript none
+fixtures/expect_error_fresh_literal_union_read.ts	differs ours STC0093[folded-literal-member]@8 TS2339@12 TS2339@17 STC0093[folded-literal-member]@21 TS2339@26 TS2339@30 STC0094[optional-inherited-member-type]@71 TS2339@77 upstream @8 @12 @17 @21 @26 @30 @39 @48 @57 @66 @71 @77 @82	row optional-inherited-member-type; row folded-literal-member; typescript none
 fixtures/expect_error_fresh_reference_comparison.ts	differs ours TS2839@9 TS2839@10 TS2839@12 TS2839@14 TS2839@20 upstream @9 @10 @12 @14	typescript TS2839
 fixtures/expect_error_getter_without_return_type.ts	differs ours TS2322@12 upstream @6	typescript TS2322; typescript none
 fixtures/expect_error_immediately_invoked_void_context.ts	differs ours TS2322@8 TS7030@8 TS2322@16 upstream @8 @16	typescript TS2322; row missing-return; typescript TS7030
@@ -254,6 +253,7 @@ fixtures/generics/class_instanceof_subclass.ts	refused STC0025[not-lowered]@22 S
 fixtures/generics/constraints_edges.ts	rejected TS2430[writable-member-invariance]@34 TS2420[writable-member-invariance]@35 TS2345[rest-and-overrides]@42 TS2322[writable-member-invariance]@63	row writable-member-invariance; row rest-and-overrides
 fixtures/generics/expect_error_class_implements_wrong_arg.ts	differs ours TS2416@13 upstream @8	typescript TS2416; typescript none
 fixtures/generics/expect_error_class_instanceof_impossible.ts	accepted upstream @13 @14	dropped instanceof-unrelated
+fixtures/generics/expect_error_class_never_type_arg.ts	accepted upstream @7	row never-type-argument
 fixtures/generics/expect_error_class_static_type_param.ts	differs ours TS2302@4 TS2302@4 upstream @4	typescript TS2302
 fixtures/generics/expect_error_constraint_cycle.ts	differs ours TS2313@2 TS2313@2 upstream @2	typescript TS2313
 fixtures/generics/expect_error_constraint_defaults.ts	accepted upstream @2	dropped generic-defaults
@@ -263,7 +263,6 @@ fixtures/generics/expect_error_generic_contextual_closure.ts	accepted upstream @
 fixtures/generics/expect_error_generic_implements_reordered.ts	differs ours STC0036[generic-value-conversions]@9 upstream @8	row generic-value-conversions; typescript none
 fixtures/generics/expect_error_generic_values_in_array.ts	differs ours STC0036[generic-value-conversions]@9 TS2322[array-invariance]@9 upstream @9	row array-invariance; row generic-value-conversions
 fixtures/generics/expect_error_generic_variance_chain_back_to_root.ts	differs ours TS2345[writable-member-invariance]@171 TS2345@175 TS2345@195 TS2345@201 TS2345[writable-member-invariance]@331 TS2345@335 TS2322@347 TS2322[writable-member-invariance]@370 TS2322[callback-return-variance]@374 TS2322@378 TS2322@382 upstream @175 @195 @201 @335 @347 @370 @374 @378 @382	row writable-member-invariance
-fixtures/generics/expect_error_method_never_type_arg.ts	differs ours STC0077[generic-limits]@8 TS2345@8 upstream @8	typescript TS2345; row generic-limits
 fixtures/generics/expect_error_uninferred_type_param_is_unknown.ts	differs ours TS18048@12 TS2362@12 upstream @12	typescript TS2362; typescript TS18048
 fixtures/generics/generic_instantiation.ts	refused STC0025[not-lowered]@137	owner INT-098
 fixtures/generics/generic_literal_then_non_literal_candidate.ts	rejected TS2345[array-invariance]@65 TS2345[writable-member-invariance]@67 TS2345[writable-member-invariance]@72 TS2345[writable-member-invariance]@81	row array-invariance; row writable-member-invariance
@@ -356,7 +355,6 @@ fixtures/narrowing/class_private_field_same_module.ts	rejected TS2341@14 TS2341@
 fixtures/narrowing/dropped_index_path_hint.ts	accepted upstream @9	dropped narrowed-key-path
 fixtures/narrowing/exhaustive_switch_after_stale_narrowing_throws.ts	accepted upstream @9 @14 @23 @28	row narrowing-across-calls
 fixtures/narrowing/expect_error_captured_mutating_let.subm	accepted upstream @13	row narrowing-across-calls
-fixtures/narrowing/expect_error_equality_keeps_overlapping_objects.ts	accepted upstream @10	row narrowing-equality-overlap
 fixtures/narrowing/expect_error_field_with_every_member_ruled_out_is_not_never.ts	accepted upstream @9	row path-narrowing-across-calls
 fixtures/narrowing/expect_error_flow_finally_break.ts	accepted upstream @7	dropped finally-jump-narrowing
 fixtures/narrowing/expect_error_flow_zero_reachable_for.ts	differs ours TS7027@4 TS18047@6 upstream @6	row unreachable-code
@@ -372,7 +370,7 @@ fixtures/narrowing/expect_error_nominal_union_reads.ts	differs ours STC0075[unio
 fixtures/narrowing/expect_error_nullable_rw_target.ts	differs ours TS18048@64 TS18047@66 TS18047@67 TS18047@69 TS2365@69 STC0069[update-write-soundness]@70 TS18047@71 upstream @50 @55 @60 @64 @66 @67 @69 @70 @71 @71	typescript TS18047; typescript TS2365; typescript none
 fixtures/narrowing/expect_error_operator_narrowing_hint.ts	differs ours TS18047@17 TS18047@25 TS18047@25 TS18047@32 TS18047@39 upstream @17 @25 @32 @39	typescript TS18047
 fixtures/narrowing/expect_error_rejected_write_keeps_declared_type.ts	differs ours TS2322@19 TS2322@20 TS2322@21 TS2322@22 TS2356@23 TS2322@25 TS2322@26 TS2322@30 TS2322@31 upstream @19 @20 @21 @22 @23 @23 @25 @26 @30 @31	typescript TS2356; typescript none
-fixtures/narrowing/expect_error_unknown_equal_to_primitive_holding_interface.ts	differs ours TS2345[readonly-member-view]@19 upstream @11 @14	row readonly-member-view; row narrowing-equality-overlap
+fixtures/narrowing/expect_error_unknown_equal_to_primitive_holding_interface.ts	differs ours TS2322@11 TS2322@14 TS2345[readonly-member-view]@19 upstream @11 @14	row readonly-member-view
 fixtures/narrowing/expect_error_user_guard_in_alias.subm	accepted upstream @3	dropped front-end-grammar-gaps
 fixtures/narrowing/function_union_checked_cast.ts	rejected STC0086[cast-targets]@6 STC0086[cast-targets]@9	row cast-targets
 fixtures/narrowing/global_guard_mutation.ts	accepted upstream @12 @16	row narrowing-across-calls
@@ -447,7 +445,6 @@ fixtures/property_regressions/postfix_package	rejected TS18046@lib:6	typescript 
 fixtures/readonly/assignment_narrows_to_value_type.ts	rejected TS2322[readonly-member-view]@160 TS2322[readonly-member-view]@164 TS2322[readonly-member-view]@169 STC0075[union-member-write]@175 STC0075[union-member-write]@202 TS2322[readonly-member-view]@206 TS2322[readonly-member-view]@211	row readonly-member-view; row union-member-write
 fixtures/readonly/expect_error_readonly_survives_value_shape.ts	differs ours TS2415[readonly-member-view]@45 TS2415[readonly-member-view]@68 TS2322[writable-member-invariance]@104 TS2339@105 TS2322[readonly-member-view]@109 TS2540@110 TS2339@114 TS2339@119 TS2339@125 TS2540@130 TS2339@134 TS2540@138 TS2540@142 TS2540@147 TS2540@151 TS2322[readonly-member-view]@158 TS2540@159 TS2322[readonly-member-view]@162 TS2540@163 TS2339@167 TS2339@171 TS2339@179 TS2339@184 upstream @105 @110 @114 @119 @125 @130 @134 @138 @142 @147 @151 @159 @163 @167 @171 @179 @184	row readonly-member-view; row writable-member-invariance
 fixtures/readonly/readonly_array_reads.ts	rejected TS2322@43	typescript TS2322; row array-api	`Array.isArray` narrows to `unknown[]`, TypeScript's to `any[]`
-fixtures/records/checked_read_never_and_intersection.ts	rejected STC0077[generic-limits]@28	row generic-limits
 fixtures/records/cross_package	rejected TS2322[index-variance]@main:10	row index-variance
 fixtures/records/record_accessors.ts	rejected TS2322@10 TS2352@16	typescript TS2322; typescript TS2352
 fixtures/records/record_checked_reads.ts	rejected TS2322[index-variance]@9	row index-variance
@@ -512,7 +509,6 @@ fixtures/undefined_class_method_alias.ts	rejected STC0078[method-slot-write]@4 S
 fixtures/undefined_class_to_json_alias.ts	rejected STC0078[method-slot-write]@11 STC0113[this-outside-class]@11 STC0078[method-slot-write]@13 STC0078[method-slot-write]@15 STC0086[cast-targets]@15 STC0078[method-slot-write]@50 STC0086[cast-targets]@50	row method-slot-write; row this-outside-class; row cast-targets
 fixtures/undefined_closure_returns.ts	rejected TS7030@12 TS7030@22	row missing-return
 fixtures/undefined_narrowing/expect_error_effectful_undefined_guard.ts	accepted upstream @4	dropped compared-operand-write
-fixtures/undefined_narrowing/expect_error_void_member_is_not_narrowed_away.ts	accepted upstream @14 @16	row void-member-narrowing
 fixtures/undefined_narrowing/typeof_void.ts	rejected STC0064[void-position]@5	row void-position
 fixtures/undefined_optional_method_implements.ts	rejected STC0078[method-slot-write]@16	row method-slot-write
 fixtures/undefined_parameter_default_source_types.ts	refused STC0025[not-lowered]@9 STC0025[not-lowered]@10 STC0025[not-lowered]@11 STC0025[not-lowered]@12 STC0025[not-lowered]@13 STC0025[not-lowered]@17 STC0025[not-lowered]@17 STC0025[not-lowered]@18 STC0025[not-lowered]@18 STC0025[not-lowered]@19 STC0025[not-lowered]@24 STC0025[not-lowered]@25 STC0025[not-lowered]@27	owner INT-098
@@ -542,7 +538,6 @@ fixtures/utility-types/expect_error_self_referencing_interface.ts	accepted upstr
 fixtures/utility-types/generic_aliases.ts	refused STC0025[not-lowered]@5	owner INT-098
 fixtures/utility-types/generic_cross_package	rejected TS2345[rest-and-overrides]@main:7	row rest-and-overrides
 fixtures/utility-types/generic_utilities.ts	rejected TS2345[rest-and-overrides]@37	row rest-and-overrides
-fixtures/utility-types/mapped_unions_arrays.ts	rejected STC0077[generic-limits]@27	row generic-limits
 fixtures/utility-types/nested_string_mappings.ts	refused STC0025[not-lowered]@2	owner INT-098
 fixtures/void_context_closure_mixed_returns.ts	rejected TS7030@20	row missing-return
 fixtures/void_function_cast_to_unknown_return.ts	rejected STC0086[cast-targets]@16 STC0086[cast-targets]@19	row cast-targets
@@ -591,7 +586,10 @@ typescript/expressions/asOperator/asOperator3.ts	diverges type@4(123 + 456 as nu
 typescript/expressions/binaryOperators/comparisonOperator/comparisonOperatorWithOneOperandIsNull.ts	diverges STC0066[eq-null]@123 STC0066[eq-null]@124 STC0066[eq-null]@126 STC0066[eq-null]@127 STC0066[eq-null]@128 STC0066[eq-null]@129 STC0066[eq-null]@131 STC0066[eq-null]@132	row eq-null
 typescript/expressions/binaryOperators/comparisonOperator/comparisonOperatorWithOneOperandIsUndefined.ts	diverges STC0066[eq-null]@11 STC0066[eq-null]@12 STC0066[eq-null]@20 STC0066[eq-null]@21 STC0066[eq-null]@103 STC0066[eq-null]@104 STC0066[eq-null]@105 STC0066[eq-null]@106 STC0066[eq-null]@107 STC0066[eq-null]@108 STC0066[eq-null]@109 STC0066[eq-null]@111 STC0066[eq-null]@112 STC0066[eq-null]@113 STC0066[eq-null]@114 STC0066[eq-null]@115 STC0066[eq-null]@116 STC0066[eq-null]@117 STC0066[eq-null]@120 STC0066[eq-null]@121 STC0066[eq-null]@122 STC0066[eq-null]@123 STC0066[eq-null]@124 STC0066[eq-null]@125 STC0066[eq-null]@126 STC0066[eq-null]@128 STC0066[eq-null]@129 STC0066[eq-null]@130 STC0066[eq-null]@131 STC0066[eq-null]@132 STC0066[eq-null]@133 STC0066[eq-null]@134	row eq-null
 typescript/expressions/binaryOperators/comparisonOperator/comparisonOperatorWithSubtypeObjectOnCallSignature.ts	diverges STC0086[cast-targets]@10 STC0086[cast-targets]@11 STC0086[cast-targets]@13 STC0086[cast-targets]@14 STC0086[cast-targets]@16 STC0086[cast-targets]@17 STC0086[cast-targets]@19 STC0086[cast-targets]@20 STC0086[cast-targets]@22 STC0086[cast-targets]@23 STC0086[cast-targets]@25 STC0086[cast-targets]@26 STC0086[cast-targets]@28 STC0086[cast-targets]@29 STC0086[cast-targets]@31 STC0086[cast-targets]@32 STC0086[cast-targets]@34 STC0086[cast-targets]@35 STC0086[cast-targets]@37 STC0086[cast-targets]@38 STC0086[cast-targets]@40 STC0086[cast-targets]@41	row cast-targets
+typescript/expressions/binaryOperators/logicalAndOperator/logicalAndOperatorStrictMode.ts	diverges type@49(v && a: void | number[]) type@49(v1: void | number[]) type@50(v && s: "" | void) type@50(v2: "" | void) type@51(v && x: 0 | void) type@51(v3: 0 | void) type@52(v && b: false | void) type@52(v4: false | void) type@54(v && u: void | undefined) type@54(v6: void | undefined) type@55(v && n: void | null) type@55(v7: void | null) type@56(v && z: void | undefined) type@56(v8: void | undefined)	row void-member-narrowing
+typescript/expressions/binaryOperators/logicalAndOperator/logicalAndOperatorWithEveryType.ts	diverges type@32(a5 && a2: boolean | void) type@32(rb5: boolean | void) type@43(a5 && a3: number | void) type@43(rc5: number | void) type@54(a5 && a4: string | void) type@54(rd5: string | void) type@87(a5 && a7: void | {}) type@87(rg5: void | {}) type@98(a5 && a8: void | string[]) type@98(rh5: void | string[]) type@109(a5 && null: void | null) type@109(ri5: void | null) type@120(a5 && undefined: void | undefined) type@120(rj5: void | undefined)	row void-member-narrowing
 typescript/expressions/binaryOperators/logicalAndOperator/logicalAndOperatorWithTypeParameters.ts	diverges type@6(r1: T | NonNullable<T>) type@6(t && t: T | NonNullable<T>) type@11(r5: U | NonNullable<U>) type@11(u && u: U | NonNullable<U>) type@16(r9: V | NonNullable<V>) type@16(v && v: V | NonNullable<V>)	row and-falsy-operand
+typescript/expressions/binaryOperators/logicalOrOperator/logicalOrOperatorWithEveryType.ts	diverges type@34(a5 || a2: boolean | void) type@34(rb5: boolean | void) type@45(a5 || a3: number | void) type@45(rc5: number | void) type@56(a5 || a4: string | void) type@56(rd5: string | void) type@89(a5 || a7: void | { a: string }) type@89(rh5: void | { a: string }) type@100(a5 || a8: void | string[]) type@100(ri5: void | string[]) type@111(a5 || null: void | null) type@111(rj5: void | null) type@122(a5 || undefined: void) type@122(rf5: void)	row void-member-narrowing
 typescript/expressions/contextualTyping/functionExpressionContextualTyping1.ts	diverges STC0086[cast-targets]@30 STC0086[cast-targets]@32 type@33(b2 = (foo, bar) => { return foo + 1; }: <error>) type@34(b2 = (foo, bar) => { return "hello"; }: <error>) STC0086[cast-targets]@35 STC0086[cast-targets]@43 STC0086[cast-targets]@44	row cast-targets; class error-line
 typescript/expressions/contextualTyping/functionExpressionContextualTyping2.ts	diverges STC0086[cast-targets]@10 STC0086[cast-targets]@11	row cast-targets
 typescript/expressions/functionCalls/callWithMissingVoid.ts	diverges STC0064[void-position]@37 STC0064[void-position]@62	row void-position
@@ -611,7 +609,7 @@ typescript/expressions/typeGuards/typeGuardOfFormTypeOfFunction.ts	diverges STC0
 typescript/expressions/typeGuards/typeGuardOfFormTypeOfIsOrderIndependent.ts	diverges STC0086[cast-targets]@4 STC0086[cast-targets]@9	row cast-targets
 typescript/expressions/typeGuards/typeGuardOfFormTypeOfPrimitiveSubtype.ts	diverges STC0086[cast-targets]@3	row cast-targets
 typescript/expressions/typeGuards/typeGuardRedundancy.ts	diverges STC0025[not-lowered]@4 STC0025[not-lowered]@6 STC0025[not-lowered]@8 STC0025[not-lowered]@10	owner INT-098
-typescript/expressions/typeGuards/typeGuardTypeOfUndefined.ts	diverges STC0064[void-position]@49 STC0064[void-position]@63 STC0064[void-position]@77 STC0064[void-position]@86 STC0064[void-position]@141 STC0064[void-position]@155 STC0064[void-position]@169 STC0064[void-position]@178	row void-position
+typescript/expressions/typeGuards/typeGuardTypeOfUndefined.ts	diverges STC0064[void-position]@49 STC0064[void-position]@63 STC0064[void-position]@77 STC0064[void-position]@86 type@91(a: void) STC0064[void-position]@141 STC0064[void-position]@155 STC0064[void-position]@169 STC0064[void-position]@178 type@183(a: number | void)	row void-position; row void-member-narrowing
 typescript/expressions/typeGuards/typeGuardsDefeat.ts	diverges TS7030@16 TS7030@28	row missing-return
 typescript/expressions/typeGuards/typeGuardsInRightOperandOfAndAndOperator.ts	diverges type@44((y = x): boolean)	row narrowing-across-calls	the operand, held for the run where the lowering converts it or the operator may give it (D-1021 (6), (9)), at its span
 typescript/expressions/typeGuards/typeGuardsInRightOperandOfOrOrOperator.ts	diverges type@45(((y = x) && x.toString()): boolean) type@45((y = x): boolean)	row narrowing-across-calls	the operand, held for the run where the lowering converts it or the operator may give it (D-1021 (6), (9)), at its span
@@ -698,7 +696,6 @@ typescript/types/tuple/arityAndOrderCompatibility01.ts	diverges STC0086[cast-tar
 typescript/types/tuple/optionalTupleElements1.ts	diverges TS2322[array-invariance]@22 TS2322[array-invariance]@26 TS2322[array-invariance]@27 TS2322[array-invariance]@30 TS2322[array-invariance]@31 TS2322[array-invariance]@32	row array-invariance
 typescript/types/typeAliases/genericTypeAliases.ts	diverges STC0086[cast-targets]@17	row cast-targets
 typescript/types/typeAliases/interfaceDoesNotDependOnBaseTypes.ts	diverges STC0086[cast-targets]@2	row cast-targets
-typescript/types/typeAliases/intrinsicTypes.ts	diverges STC0077[generic-limits]@9 STC0077[generic-limits]@16 STC0077[generic-limits]@23 STC0077[generic-limits]@30	row generic-limits
 typescript/types/typeParameters/typeArgumentLists/typeParameterAsTypeParameterConstraint.ts	diverges TS2345[writable-member-invariance]@16	row writable-member-invariance
 typescript/types/typeRelationships/assignmentCompatibility/assignmentCompatBetweenTupleAndArray.ts	diverges TS2322[array-invariance]@13 TS2322[array-invariance]@14	row array-invariance
 typescript/types/typeRelationships/assignmentCompatibility/assignmentCompatWithCallSignatures2.ts	diverges STC0086[cast-targets]@8 STC0086[cast-targets]@17 STC0086[cast-targets]@41	row cast-targets

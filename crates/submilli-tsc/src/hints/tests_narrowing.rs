@@ -1278,3 +1278,117 @@ fn a_read_a_test_or_an_assignment_gave_a_value_gets_no_brand_note() {
     let (helps, _) = helps(&format!("{id}{function}\n"), "TS2339");
     assert_eq!(helps, [brand_note("x.tag")]);
 }
+
+/// The notes naming `row` of the diagnostics of `source`, with their codes.
+fn notes_of_row(source: &str, row: &str) -> Vec<(String, String)> {
+    structured(source)
+        .iter()
+        .flat_map(|diagnostic: &Diagnostic| {
+            diagnostic.help.iter().filter_map(|help| match help {
+                Help::Note { text } if text.contains(row) => {
+                    Some((diagnostic.code.to_string(), text.clone()))
+                }
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_value_equal_to_one_of_another_type_names_the_row_and_a_test_of_its_own() {
+    for (source, code) in [
+        (
+            "type A = { a: number };\nfunction f(x: A | string, y: { b: number } | string): string {\n  if (x === y) {\n    return x.toUpperCase();\n  }\n  return \"\";\n}\n",
+            "TS2339",
+        ),
+        (
+            "type A = { a: number };\nfunction f(x: A | string, y: { b: number } | string): string {\n  if (x === y) {\n    const s: string = x;\n    return s;\n  }\n  return \"\";\n}\n",
+            "TS2322",
+        ),
+    ] {
+        let notes = notes_of_row(source, "narrowing-equality-overlap");
+        assert_eq!(notes.len(), 1, "{source}");
+        assert_eq!(notes[0].0, code);
+        assert!(
+            notes[0]
+                .1
+                .contains("test `x` itself (`typeof x === \"string\"`"),
+            "{notes:?}"
+        );
+        // The repair the note writes is one the compiler takes.
+        let repaired = source.replace("x === y", "typeof x === \"string\"");
+        assert!(structured(&repaired).is_empty(), "{repaired}");
+    }
+    // An equality with a property, whose union the property tells apart.
+    let types = "type U = { p: { a: number }; other: string } | { p: null; other: number };\n";
+    // (A pattern's variables, which its declaration tells apart, get no note
+    // of any row: I-1258.)
+    let source = format!(
+        "{types}function f(u: U, q: {{ b: number }} | null): number {{ if (u.p === q) {{ return u.other; }} return 0; }}\n"
+    );
+    let notes = notes_of_row(&source, "narrowing-equality-overlap");
+    assert_eq!(notes.len(), 1, "{source}: {:?}", structured(&source));
+    assert_eq!(notes[0].0, "TS2322");
+    let repaired = source.replace("=== q)", "=== null)");
+    assert!(structured(&repaired).is_empty(), "{repaired}");
+    // A test that tells the types leaves no note to give.
+    let source = "type A = { a: number };\nfunction f(x: A | string, y: string): string {\n  if (x === y) {\n    const n: number = x;\n    return x;\n  }\n  return \"\";\n}\n";
+    assert_eq!(structured(source).len(), 1);
+    assert!(notes_of_row(source, "narrowing-equality-overlap").is_empty());
+}
+
+#[test]
+fn a_value_that_keeps_void_names_the_row_and_the_result_to_declare() {
+    let call = "function f(g: () => { x: number } | void): number {\n  const o = g();\n  ";
+    for (source, code, repair) in [
+        (
+            format!("{call}if (o !== undefined) {{\n    return o.x;\n  }}\n  return 0;\n}}\n"),
+            "TS2339",
+            "as `{ x: number; } | undefined`",
+        ),
+        (
+            "function f(g: () => string | void): string {\n  return g() ?? \"none\";\n}\n".to_string(),
+            "TS2322",
+            "as `string | undefined`",
+        ),
+        (
+            "function h(s: string): void {}\nfunction f(g: () => string | void): void {\n  h(g() ?? \"none\");\n}\n"
+                .to_string(),
+            "TS2345",
+            "as `string | undefined`",
+        ),
+    ] {
+        let notes = notes_of_row(&source, "void-member-narrowing");
+        assert_eq!(notes.len(), 1, "{source}: {:?}", structured(&source));
+        assert_eq!(notes[0].0, code);
+        assert!(notes[0].1.contains(repair), "{notes:?}");
+        let repaired = source.replace("| void): ", "| undefined): ");
+        assert!(structured(&repaired).is_empty(), "{repaired}");
+    }
+    // At the other uses that need the value.
+    for (body, code) in [
+        ("if (!o) { return; }\n  const { x } = o;", "TS2339"),
+        ("if (n !== undefined) { n++; }", "TS2356"),
+        ("if (n !== undefined) { const s = xs[n]; }", "TS2538"),
+        ("if (o) { for (const k in o) { } }", "TS2407"),
+    ] {
+        let source = format!(
+            "function f(g: () => {{ x: number }} | void, h: () => number | void, xs: string[]): void {{\n  const o = g();\n  let n = h();\n  {body}\n}}\n"
+        );
+        let notes = notes_of_row(&source, "void-member-narrowing");
+        assert_eq!(notes.len(), 1, "{source}: {:?}", structured(&source));
+        assert_eq!(notes[0].0, code);
+    }
+    // The rule of a unary operator says it by its own repair.
+    let source = "function f(h: () => number | void): number {\n  const n = h();\n  return n === undefined ? 0 : -n;\n}\n";
+    assert_eq!(notes_of_row(source, "void-member-narrowing").len(), 1);
+    // A call's own result `void`, whose declaration says it, and an error of
+    // another value of the statement get none.
+    for source in [
+        "function f(g: () => void): string {\n  return g();\n}\n",
+        "function f(g: () => string | void, n: number): string {\n  g();\n  return n;\n}\n",
+    ] {
+        assert_eq!(structured(source).len(), 1, "{source}");
+        assert!(notes_of_row(source, "void-member-narrowing").is_empty());
+    }
+}

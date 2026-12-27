@@ -25,7 +25,9 @@
 //! (O-128), a condition whose value may be its left operand's (O-205,
 //! O-206, O-210, `left_ways`), a test of the value a variable had before the
 //! condition assigned it (O-211), a `case` of a `switch (true)` whose value
-//! may be truthy and not `true` (O-212, `case_truth`), and a loop whose finished analysis gives a type that
+//! may be truthy and not `true` (O-212, `case_truth`), an `===` with a value
+//! whose object may be of a type TypeScript leaves out (O-253,
+//! `equal_objects`), and a loop whose finished analysis gives a type that
 //! TypeScript's lacks (O-130). TypeScript's type past a loop is what its
 //! analysis's order left in its caches: the walk for a note, whose loops
 //! the pin's analysis types with caches of their own, gives TypeScript's
@@ -130,6 +132,9 @@ pub enum EndKind {
     /// A `case` of a `switch (true)` that did not run, whose value may be
     /// truthy and not `true` (O-212).
     CaseValue,
+    /// An `===` with a value whose object may be of a type that TypeScript
+    /// leaves out (O-253).
+    EqualObjects,
     /// A loop whose later turn gives the variable a type that TypeScript's
     /// analysis leaves out (O-130).
     Loop,
@@ -186,7 +191,8 @@ impl WalkEnds {
             | EndKind::Coalescing
             | EndKind::LeftOperand
             | EndKind::OldValue
-            | EndKind::CaseValue => self.other = true,
+            | EndKind::CaseValue
+            | EndKind::EqualObjects => self.other = true,
         }
     }
 
@@ -837,6 +843,7 @@ impl WalkEnd {
             EndKind::LeftOperand => RefusedNarrowing::LeftOperandValue { at },
             EndKind::OldValue => RefusedNarrowing::OldValue { at },
             EndKind::CaseValue => RefusedNarrowing::CaseValue { at },
+            EndKind::EqualObjects => RefusedNarrowing::EqualObjects { at },
             EndKind::Loop => RefusedNarrowing::LaterTurn { at },
         }
     }

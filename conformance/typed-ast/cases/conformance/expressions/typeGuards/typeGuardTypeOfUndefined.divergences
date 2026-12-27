@@ -1,4 +1,60 @@
-types: 96 of 208 tsc entries compared, 0 differ
+types: 96 of 208 tsc entries compared, 14 differ
+
+line 50: a
+  tsc:  boolean
+  ours: boolean | void
+
+line 54: a
+  tsc:  never
+  ours: void
+
+line 72: a
+  tsc:  boolean
+  ours: boolean | void
+
+line 77: a
+  tsc:  boolean
+  ours: boolean | void
+
+line 81: a
+  tsc:  never
+  ours: void
+
+line 86: a
+  tsc:  boolean
+  ours: boolean | void
+
+line 90: a
+  tsc:  undefined
+  ours: void
+
+line 142: a
+  tsc:  number | boolean
+  ours: number | boolean | void
+
+line 146: a
+  tsc:  number
+  ours: number | void
+
+line 164: a
+  tsc:  number | boolean
+  ours: number | boolean | void
+
+line 169: a
+  tsc:  number | boolean
+  ours: number | boolean | void
+
+line 173: a
+  tsc:  number
+  ours: number | void
+
+line 178: a
+  tsc:  number | boolean
+  ours: number | boolean | void
+
+line 182: a
+  tsc:  number | undefined
+  ours: number | void
 
 errors:
 line 2: ours: The type 'any' is excluded from this language profile. (tsc accepts)

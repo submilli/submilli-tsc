@@ -411,6 +411,11 @@ impl<'a> Checker<'a> {
                         grand_parent.expression(self.ast),
                         check_mode, /*checkMode*/
                     );
+                    // SUBMILLI INTERVENTION (O-254): as the object of the
+                    // statement's check (`hook_for_in_object`, row
+                    // `void-member-narrowing`); Go:
+                    // checker/checker.go:getTypeForVariableLikeDeclaration
+                    let t = self.hook_for_in_object(t);
                     let t = self.get_non_nullable_type_if_needed(t);
                     let index_type = self.get_index_type(t);
                     if self

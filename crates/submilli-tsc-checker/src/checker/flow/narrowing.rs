@@ -1,6 +1,7 @@
 //! Narrowing by conditions, predicates, `typeof`, `instanceof`, `in`, equality,
 //! discriminants and switches.
 
+use crate::checker::profile::Equality;
 use crate::prelude::*;
 use std::sync::LazyLock;
 
@@ -558,11 +559,26 @@ impl<'a> Checker<'a> {
                     return self.narrow_type_by_typeof(f, t, right, operator, left, assume_true);
                 }
                 if self.is_matching_reference_kinds(reference, f.reference_kind, left, left_kind) {
-                    return self.narrow_type_by_equality(t, operator, right, assume_true);
+                    // SUBMILLI INTERVENTION (O-253): in `submilli` mode with
+                    // the members that the one object of both sides may be of
+                    // (`narrow_type_by_equality_in`, row
+                    // `narrowing-equality-overlap`), here and below; Go:
+                    // checker/flow.go:narrowTypeByBinaryExpression
+                    let test = Equality {
+                        at: expr,
+                        operator,
+                        value: right,
+                    };
+                    return self.narrow_type_by_equality_in(f, t, test, assume_true);
                 }
                 if self.is_matching_reference_kinds(reference, f.reference_kind, right, right_kind)
                 {
-                    return self.narrow_type_by_equality(t, operator, left, assume_true);
+                    let test = Equality {
+                        at: expr,
+                        operator,
+                        value: left,
+                    };
+                    return self.narrow_type_by_equality_in(f, t, test, assume_true);
                 }
                 if self.strict_null_checks {
                     if self.optional_chain_contains_reference(left, reference) {
@@ -585,21 +601,31 @@ impl<'a> Checker<'a> {
                 }
                 let left_access = self.get_discriminant_property_access(f, left, t);
                 if left_access.is_some() {
+                    let test = Equality {
+                        at: expr,
+                        operator,
+                        value: right,
+                    };
                     return self.narrow_type_by_discriminant_property(
+                        f,
                         t,
                         left_access,
-                        operator,
-                        right,
+                        test,
                         assume_true,
                     );
                 }
                 let right_access = self.get_discriminant_property_access(f, right, t);
                 if right_access.is_some() {
+                    let test = Equality {
+                        at: expr,
+                        operator,
+                        value: left,
+                    };
                     return self.narrow_type_by_discriminant_property(
+                        f,
                         t,
                         right_access,
-                        operator,
-                        left,
+                        test,
                         assume_true,
                     );
                 }
@@ -960,14 +986,17 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/flow.go:702 narrowTypeByDiscriminantProperty
-    pub fn narrow_type_by_discriminant_property(
+    pub(crate) fn narrow_type_by_discriminant_property(
         &mut self,
+        f: &mut FlowState<'a>,
         t: TypeId,
         access: Node,
-        operator: SyntaxKind,
-        value: Node,
+        test: Equality,
         assume_true: bool,
     ) -> TypeId {
+        let Equality {
+            operator, value, ..
+        } = test;
         if (operator == SyntaxKind::EqualsEqualsEqualsToken
             || operator == SyntaxKind::ExclamationEqualsEqualsToken)
             && self.ty(t).flags.intersects(TypeFlags::UNION)
@@ -1001,9 +1030,12 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        self.narrow_type_by_discriminant(t, access, &mut |c, t| {
-            c.narrow_type_by_equality(t, operator, value, assume_true)
-        })
+        // SUBMILLI INTERVENTION (O-253): a property's type too keeps, in
+        // `submilli` mode, the members that the one object of both sides may
+        // be of (`narrow_type_by_property_equality_in`, row
+        // `narrowing-equality-overlap`); Go:
+        // checker/flow.go:narrowTypeByDiscriminantProperty
+        self.narrow_type_by_property_equality_in(f, t, access, test, assume_true)
     }
 
     // Go: checker/flow.go:725 narrowTypeByDiscriminant

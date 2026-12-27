@@ -1302,6 +1302,16 @@ impl Lowerer<'_, '_> {
         built
     }
 
+    /// The checker's type of a value of the type `ty` where it is present:
+    /// less `null`, `undefined` and `void`, which the checker keeps past a
+    /// test for `undefined` (row `void-member-narrowing`) and whose value the
+    /// held form tests as `undefined`.
+    pub(super) fn present_type(&mut self, ty: TypeId) -> TypeId {
+        let present = self.checker.get_non_nullable_type(ty);
+        let void = self.checker.void_type;
+        self.checker.remove_type(present, void)
+    }
+
     /// What a held form of the value of `tested` (lowered at the tree
     /// type `value_ty`) holds and tests: its span, the checker's type it
     /// is read at past the test (without `null` and `undefined`) and its
@@ -1315,7 +1325,7 @@ impl Lowerer<'_, '_> {
         }
         let span = self.span(tested)?;
         let recorded = self.tested_type(tested)?;
-        let read = self.checker.get_non_nullable_type(recorded);
+        let read = self.present_type(recorded);
         let view = self.lower_type_at(read, tested)?;
         // A read that may find no value (`ChainState::missing`) is held
         // with room for the `undefined` it is where it finds none (row

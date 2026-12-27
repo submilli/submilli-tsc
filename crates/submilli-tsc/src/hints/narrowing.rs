@@ -19,7 +19,9 @@
 //! So are those whose condition's value may be another than TypeScript
 //! narrows by: a left operand's (O-205, O-206, O-210), one of the variable
 //! before the condition assigned it (O-211), and a truthy one of a `case`
-//! that is not `true` (O-212).
+//! that is not `true` (O-212). And so is one that an `===` compares with a
+//! value whose object may be of a type TypeScript leaves out (O-253,
+//! PRF-052).
 //!
 //! Two rows of PRF-027 give a read another type than TypeScript's and are
 //! noted the same way: `evolving-variable-fallback` (O-186), a read of a
@@ -714,6 +716,15 @@ impl Hinter<'_, '_, '_, '_> {
                         "`{name}` holds no narrowing past a `case` of a `switch (true)` whose test may be a truthy value other than `true`: its clause runs for `true` alone (row `switch-true-truthy-case`); make the test a `boolean` (`case !!(…):`), or test `{name}` itself"
                     ),
                     Some((at, "this may be truthy and not `true`".to_owned())),
+                ),
+                RefusedNarrowing::EqualObjects { at } => (
+                    format!(
+                        "`{name}` keeps each type it may have where both sides of the comparison hold one object, though TypeScript leaves out those that are not comparable to the other side's type (row `narrowing-equality-overlap`); test `{name}` itself (`typeof {name} === \"string\"`, `{name} === null`), or the value of a member that tells its types apart"
+                    ),
+                    Some((
+                        at,
+                        format!("this comparison does not tell which type `{name}` is of"),
+                    )),
                 ),
                 RefusedNarrowing::LaterTurn { at } => (
                     format!(

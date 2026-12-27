@@ -1,7 +1,10 @@
 //! The rules after the check of the calls of the array methods whose types
 //! JavaScript does not keep (PRF-007, `array_rules/methods`), through the
 //! API: `flat` (row `flat-static-type`, O-140, STC0089) and the methods
-//! that change a tuple's length (row `tuple-mutators`, O-123, STC0092).
+//! that change a tuple's length (rows `tuple-mutators`, O-123, and
+//! `tuple-rest-mutators`, O-295, STC0092) or move its elements (row
+//! `tuple-element-order`, O-252, STC0156), and `concat` of an array whose
+//! elements are arrays (row `concat-array-element`, O-251, STC0155).
 //! TypeScript accepts each rejected program.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
@@ -468,7 +471,7 @@ fn a_tuple_is_found_by_every_way_a_type_holds_one() {
         // (An interface that extends a tuple's type, as its alias names it.)
         ("", "p: Pair", "Alias"),
         // (Of a generic one, as it declares them.)
-        ("", "p: Two<number>", "Of<T>"),
+        ("", "p: Two<number>", "Of<number>"),
     ] {
         let source = format!(
             "interface Pair extends Alias {{}}\ninterface Two<T> extends Of<T> {{}}\ntype Of<T> = [T, string];\ntype Alias = [number, string];\nfunction f{parameters}({parameter}): void {{\n  p.pop();\n}}\n"
@@ -486,24 +489,356 @@ fn a_tuple_is_found_by_every_way_a_type_holds_one() {
     );
 }
 
+/// That the function `f` of `parameter` whose body is `call` has one error
+/// of the rules, at the call, of `message` and `repair`. (A tuple of a rest
+/// element is lowered by none yet: `tuple-rest`, off by default, is on in
+/// the tests' front end.)
+fn rejected_call(parameter: &str, call: &str, message: &str, repair: &str) {
+    assert_eq!(
+        found_in_call(parameter, call),
+        [(
+            call.to_string(),
+            message.to_string(),
+            vec![repair.to_string()]
+        )],
+        "{parameter}: {call}"
+    );
+}
+
+fn found_in_call(parameter: &str, call: &str) -> Vec<(String, String, Vec<String>)> {
+    found(&format!(
+        "function f({parameter}): void {{\n  {call};\n}}\n"
+    ))
+    .into_iter()
+    .filter(|(_, message, _)| !message.starts_with("this compiler cannot lower "))
+    .collect()
+}
+
 #[test]
-fn a_tuple_of_a_rest_element_is_none_of_the_rules() {
-    // It has no fixed length (row `tuple-rest-mutators`, `Proposed`).
-    // (`tuple-rest`, off by default, is on in the tests' front end.)
+fn a_call_that_removes_an_element_of_a_tuple_of_a_rest_element_is_rejected() {
     for (parameter, call) in [
-        ("p: [number, ...number[]]", "p.push(1)"),
-        ("p: [number, ...number[]]", "p.pop()"),
-        ("p: [string, ...number[]]", "p.unshift(\"a\")"),
-        ("p: [string?, ...number[]]", "p.shift()"),
+        ("p: [number, ...string[]]", "p.pop()"),
+        ("p: [number, ...string[]]", "p.shift()"),
+        ("p: [number, ...string[]]", "p.splice(0, 1)"),
         ("p: [...number[], string]", "p.splice(0)"),
+        ("p: [number?, ...string[]]", "p.shift()"),
+        // Of one element type too: `pop` may take the required one.
+        ("p: [number, ...number[]]", "p.pop()"),
     ] {
-        let source = format!("function f({parameter}): void {{\n  {call};\n}}\n");
-        let rules: Vec<_> = found(&source)
-            .into_iter()
-            .filter(|(_, message, _)| message.contains("changes the length"))
-            .collect();
-        assert_eq!(rules, [], "{source}");
+        let (_, ty) = parameter.split_once(": ").unwrap();
+        let method = call.split(['.', '(']).nth(1).unwrap();
+        let ty = ty.replace("number?", "(number | undefined)?");
+        rejected_call(
+            parameter,
+            call,
+            &format!(
+                "`{method}` changes the length of the tuple `p`, whose type `{ty}` says which element is at each index"
+            ),
+            TUPLE_REPAIR,
+        );
     }
+}
+
+#[test]
+fn a_value_added_to_a_tuple_of_a_rest_element_must_be_one_of_its_place() {
+    // `push` adds to the rest, `unshift` at the first place.
+    for (parameter, call) in [
+        ("p: [number, ...string[]]", "p.push(\"a\")"),
+        ("p: [number, ...string[]]", "p.push(\"a\", \"b\")"),
+        ("p: [number, ...string[]], s: string[]", "p.push(...s)"),
+        ("p: [number, ...number[]]", "p.push(1)"),
+        ("p: [number, ...number[]]", "p.unshift(1)"),
+        ("p: [number | string, ...string[]]", "p.unshift(\"a\")"),
+        // Each value of `unshift` at its own place.
+        ("p: [number, ...string[]]", "p.unshift(1, \"a\")"),
+        (
+            "p: [number, ...string[]], v: [number, string]",
+            "p.unshift(...v)",
+        ),
+    ] {
+        assert_eq!(found_in_call(parameter, call), [], "{parameter}: {call}");
+    }
+    let message = |method: &str, value: &str, ty: &str| {
+        format!(
+            "`{method}` puts a value of type `{value}` in the tuple `p`, where its type `{ty}` says another element is"
+        )
+    };
+    for (parameter, call, method, value, ty) in [
+        (
+            "p: [number, ...string[]]",
+            "p.push(1)",
+            "push",
+            "1",
+            "[number, ...string[]]",
+        ),
+        (
+            "p: [number, ...string[]], n: number[]",
+            "p.push(...n)",
+            "push",
+            "number",
+            "[number, ...string[]]",
+        ),
+        // The last element is no rest: any value moves it.
+        (
+            "p: [...number[], string]",
+            "p.push(\"a\")",
+            "push",
+            "\"a\"",
+            "[...number[], string]",
+        ),
+        (
+            "p: [number, ...string[]]",
+            "p.unshift(\"a\")",
+            "unshift",
+            "\"a\"",
+            "[number, ...string[]]",
+        ),
+        // The second value is put at the second place, and each that a spread
+        // of any number gives, or that comes after one, at any from its own.
+        (
+            "p: [number, ...string[]]",
+            "p.unshift(1, 2)",
+            "unshift",
+            "2",
+            "[number, ...string[]]",
+        ),
+        (
+            "p: [number, ...string[]], n: number[]",
+            "p.unshift(...n)",
+            "unshift",
+            "number",
+            "[number, ...string[]]",
+        ),
+        (
+            "p: [number, ...(string | number)[]], n: number[]",
+            "p.unshift(...n, \"a\")",
+            "unshift",
+            "\"a\"",
+            "[number, ...(string | number)[]]",
+        ),
+        (
+            "p: [number, ...string[]], v: [string, number]",
+            "p.unshift(...v)",
+            "unshift",
+            "string",
+            "[number, ...string[]]",
+        ),
+    ] {
+        rejected_call(parameter, call, &message(method, value, ty), TUPLE_REPAIR);
+    }
+}
+
+/// The error of row `concat-array-element` at `at`.
+fn spread_whole(at: &str, array: &str, element: &str, result: &str, repair: &str) -> [Found; 1] {
+    [(
+        at.to_string(),
+        format!(
+            "`concat` spreads an array of type `{array}` into its elements, of type `{element}`, but the elements of the result are of type `{result}`"
+        ),
+        vec![repair.to_string()],
+    )]
+}
+
+type Found = (String, String, Vec<String>);
+
+#[test]
+fn a_concat_of_an_array_that_is_one_element_is_rejected() {
+    let whole = "to append it as one element, write `[...rows, row]` or `rows.concat([row])`";
+    for (parameters, call, expected) in [
+        (
+            "rows: number[][], row: number[]",
+            "rows.concat(row)",
+            spread_whole("row", "number[]", "number", "number[]", whole),
+        ),
+        // A tuple, also as written there; the second argument.
+        (
+            "rows: [string, number][], row: [string, number]",
+            "rows.concat(row)",
+            spread_whole(
+                "row",
+                "[string, number]",
+                "string | number",
+                "[string, number]",
+                whole,
+            ),
+        ),
+        (
+            "rows: number[][], row: number[]",
+            "rows.concat([[1]], row)",
+            spread_whole("row", "number[]", "number", "number[]", whole),
+        ),
+        // Each value of a spread.
+        (
+            "rows: number[][], more: number[][]",
+            "rows.concat(...more)",
+            spread_whole(
+                "...more",
+                "number[]",
+                "number",
+                "number[]",
+                "to append each value whole, write `[...rows, ...more]`",
+            ),
+        ),
+        // By a type parameter's bound, a readonly array, a union's member.
+        (
+            "rows: (readonly number[])[], row: readonly number[]",
+            "rows.concat(row)",
+            spread_whole(
+                "row",
+                "readonly number[]",
+                "number",
+                "readonly number[]",
+                whole,
+            ),
+        ),
+        (
+            "rows: (number[] | null)[], row: number[] | null",
+            "rows.concat(row)",
+            spread_whole("row", "number[]", "number", "number[] | null", whole),
+        ),
+    ] {
+        let source = format!("function f({parameters}): void {{\n  {call};\n}}\n");
+        assert_eq!(found(&source), expected, "{source}");
+    }
+    let source =
+        "function f<T extends number[]>(rows: T[], row: T): void {\n  rows.concat(row);\n}\n";
+    assert_eq!(
+        found(source),
+        spread_whole("row", "number[]", "number", "T", whole)
+    );
+}
+
+#[test]
+fn a_concat_that_spreads_elements_of_its_own_type_is_accepted() {
+    for (parameters, call) in [
+        // The repairs.
+        ("rows: number[][], row: number[]", "[...rows, row]"),
+        ("rows: number[][], row: number[]", "rows.concat([row])"),
+        (
+            "rows: number[][], more: number[][]",
+            "rows.concat(more, [[1]])",
+        ),
+        ("xs: number[], ys: number[]", "xs.concat(1, ys, [2], ...ys)"),
+        ("xs: (number | string)[], ys: string[]", "xs.concat(ys, 1)"),
+        // An element type that takes both the array and its elements.
+        (
+            "xs: (number | number[])[], y: number | number[]",
+            "xs.concat(y)",
+        ),
+        ("xs: { a: number }[], y: { a: number }", "xs.concat(y)"),
+        // (An array of no element adds none.)
+        ("rows: number[][]", "rows.concat([])"),
+    ] {
+        accepted(&format!(
+            "function f({parameters}): void {{\n  console.log({call});\n}}\n"
+        ));
+    }
+    // A type parameter of no bound that tells is TypeScript's; a method of
+    // the program's own is none of the array's.
+    accepted("function f<T>(xs: T[], x: T): T[] {\n  return xs.concat(x);\n}\n");
+    accepted(
+        "class Rows {\n  concat(row: number[]): number[][] { return [row]; }\n}\nconsole.log(new Rows().concat([1]).length);\n",
+    );
+}
+
+#[test]
+fn a_call_that_moves_a_tuples_elements_of_two_types_is_rejected() {
+    let moves = |method: &str, ty: &str| {
+        format!(
+            "`{method}` moves the elements of the tuple `p`, whose type `{ty}` says which is at each index"
+        )
+    };
+    let errors = |parameter: &str, call: &str| {
+        let found = found_in_call(parameter, call);
+        assert_eq!(found.len(), 1, "{parameter}: {call}: {found:?}");
+        assert_eq!(found[0].0, call);
+        (found[0].1.clone(), found[0].2[0].clone())
+    };
+    let (message, repair) = errors("p: [number, string]", "p.reverse()");
+    assert_eq!(message, moves("reverse", "[number, string]"));
+    assert!(
+        repair.starts_with("write `p.toReversed()`, which gives a new array"),
+        "{repair}"
+    );
+    let (message, repair) = errors("p: [number, string]", "p.sort()");
+    assert_eq!(message, moves("sort", "[number, string]"));
+    assert!(repair.contains("`p.toSorted("), "{repair}");
+    let (message, repair) = errors("p: [number, string]", "p.copyWithin(0, 1)");
+    assert_eq!(message, moves("copyWithin", "[number, string]"));
+    assert!(repair.contains("new tuple"), "{repair}");
+    let (message, _) = errors("p: [number, string]", "p.fill(1)");
+    assert_eq!(
+        message,
+        "`fill` writes a value of type `1` to every index of the tuple `p`, whose type `[number, string]` says which element is at each"
+    );
+    // A union's member, a type parameter's bound, a rest element's.
+    for (parameter, call) in [
+        ("p: [number, number] | [number, string]", "p.reverse()"),
+        ("p: [number, ...string[]]", "p.reverse()"),
+        ("p: [number, boolean, number]", "p.sort((a, b) => 0)"),
+    ] {
+        errors(parameter, call);
+    }
+}
+
+#[test]
+fn a_call_that_moves_elements_of_one_type_or_of_a_copy_is_accepted() {
+    for (parameter, call) in [
+        ("p: [number, number]", "p.reverse()"),
+        ("p: [number, number]", "p.sort((a, b) => a - b)"),
+        ("p: [number, number]", "p.copyWithin(0, 1)"),
+        ("p: [number, number]", "p.fill(0)"),
+        ("p: [number | string, number]", "p.fill(0)"),
+        ("p: (number | string)[]", "p.reverse()"),
+        // The repairs.
+        ("p: [number, string]", "p.toReversed()"),
+        ("p: [number, string]", "p.toSorted()"),
+        ("p: [number, string]", "[...p].reverse()"),
+        ("p: [number]", "p.reverse()"),
+        ("p: []", "p.reverse()"),
+    ] {
+        assert_eq!(found_in_call(parameter, call), [], "{parameter}: {call}");
+    }
+}
+
+#[test]
+fn many_concats_and_moves_of_wide_types_are_checked_within_a_time_bound() {
+    // A union of many tuple types, given to and moved by many calls: each
+    // type is read once.
+    let mut source = String::new();
+    let mut tuples = Vec::new();
+    for index in 0..400 {
+        writeln!(source, "interface P{index} {{ x{index}: number }}").unwrap();
+        tuples.push(format!("[P{index}, number]"));
+    }
+    writeln!(source, "type Pair = {};", tuples.join(" | ")).unwrap();
+    writeln!(source, "function f(rows: Pair[], p: Pair): void {{").unwrap();
+    for _ in 0..200 {
+        writeln!(source, "  rows.concat(p);\n  p.reverse();\n  p.fill(1);").unwrap();
+    }
+    // One call of many arguments.
+    writeln!(source, "  rows.concat({}p);", "[p], ".repeat(1_000)).unwrap();
+    writeln!(source, "}}").unwrap();
+    // One `unshift` of many spreads of a wide tuple past a spread of any
+    // number.
+    let numbers = "number, ".repeat(400);
+    writeln!(
+        source,
+        "function g(t: [{numbers}...number[]], u: [{numbers}], s: number[]): void {{ t.unshift(...s, {}); }}",
+        "...u, ".repeat(400)
+    )
+    .unwrap();
+    let started = Instant::now();
+    let errors: Vec<_> = found(&source)
+        .into_iter()
+        .filter(|(_, message, _)| !message.starts_with("this compiler cannot lower "))
+        .collect();
+    assert_eq!(errors.len(), 601, "{:?}", errors.first());
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]

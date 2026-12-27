@@ -1251,7 +1251,12 @@ impl<'a> Checker<'a> {
                 {
                     t = prop_type;
                 } else {
-                    t = self.get_type_with_facts(prop_type, TypeFacts::NE_UNDEFINED);
+                    // SUBMILLI INTERVENTION (O-254): the value an optional
+                    // property holds is without `void` as at the pin
+                    // (`hook_void_left_out`, row `void-member-narrowing`); Go:
+                    // checker/relater.go:membersRelatedToIndexInfo
+                    let present = self.hook_void_left_out(prop_type);
+                    t = self.get_type_with_facts(present, TypeFacts::NE_UNDEFINED);
                 }
                 let related = self.is_related_to_ex(
                     r,

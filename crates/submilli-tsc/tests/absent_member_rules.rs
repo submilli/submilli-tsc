@@ -1,8 +1,9 @@
 //! The rules after the check of a read of a member that a value may lack
 //! by its type and JavaScript may find (PRF-007, `absent_member_rules`),
 //! through the API: rows `literal-computed-key` (O-147),
-//! `literal-inherited-member` (O-148), `literal-spread-member` (O-149) and
-//! `literal-normalized-member` (O-178), STC0093, and
+//! `literal-inherited-member` (O-148), `literal-spread-member` (O-149),
+//! `literal-normalized-member` (O-178), `held-literal-default` (O-296) and
+//! `folded-literal-member` (O-297), STC0093, and
 //! `optional-inherited-member-type` (O-176), STC0094. TypeScript accepts
 //! each rejected program.
 
@@ -263,15 +264,232 @@ fn a_member_of_a_literal_the_read_makes_is_accepted() {
             "o?: { j: string }",
             "const x = { j: \"s\" }; console.log((o || x).j);",
         ),
-        // A declared `{}` folds into the read's own literal (row
-        // `folded-literal-member`, `Proposed`: TypeScript's behavior).
+    ] {
+        accepted(&program(parameters, body));
+    }
+}
+
+const DECLARED: &str = "give the value a type that declares the property as optional (`let x: { k: number; j?: string }`), and read it off that";
+
+#[test]
+fn a_member_of_a_value_folded_into_the_reads_literal_is_rejected() {
+    // Row `folded-literal-member` (O-297): an operand beside the literal has
+    // a type that does not list the member.
+    let message = |ty: &str| {
+        format!(
+            "TypeScript types `j` by the object literal written here, which lacks it, but the value may be one of the type `{ty}` instead, which does not list `j` and may hold any"
+        )
+    };
+    let o = "o: { j: string } | {} | undefined";
+    for (parameters, body, at) in [
+        (o, "console.log((o ?? {}).j);", "(o ?? {}).j"),
+        (o, "console.log((o || {}).j);", "(o || {}).j"),
+        (o, "console.log((o ?? {})[\"j\"]);", "(o ?? {})[\"j\"]"),
+        (
+            "o: { j: string } | {}, b: boolean",
+            "console.log((b ? o : {}).j);",
+            "(b ? o : {}).j",
+        ),
+        // In a value the expression makes, and by a pattern: a
+        // declaration's, a nested one's, an assignment's, a loop's.
+        (o, "console.log({ p: o ?? {} }.p.j);", "{ p: o ?? {} }.p.j"),
+        (o, "const { j } = o ?? {}; console.log(j);", "j"),
+        (o, "const { j = \"d\" } = o ?? {}; console.log(j);", "j"),
+        (
+            o,
+            "const { p: { j } } = { p: o ?? {} }; console.log(j);",
+            "j",
+        ),
+        (
+            o,
+            "let j: string | undefined; ({ j } = o ?? {}); console.log(j);",
+            "j",
+        ),
+        (
+            "o: { j: string } | {}",
+            "for (const { j } of [o, {}]) { console.log(j); }",
+            "j",
+        ),
+    ] {
+        rejected(parameters, body, at, &message("{}"), DECLARED);
+    }
+    // A type parameter of no bound; one whose bound does not say.
+    for (parameters, ty) in [("<T>", "T"), ("<T extends {}>", "T")] {
+        let source = format!(
+            "function f{parameters}(t: T | undefined, o: {{ j: string }} | undefined): void {{\n  console.log((t ?? o ?? {{}}).j);\n}}\n"
+        );
+        assert_eq!(
+            found(&source),
+            [(
+                "(t ?? o ?? {}).j".to_string(),
+                message(ty),
+                vec![DECLARED.to_string()]
+            )],
+            "{source}"
+        );
+    }
+    // Its repair, a value whose type says what the member is, and a cast,
+    // which states it.
+    for (parameters, body) in [
+        (
+            "o: { j: string } | { j?: undefined } | undefined",
+            "console.log((o ?? {}).j);",
+        ),
+        (
+            "o?: { j: string }, p?: { j: string }",
+            "console.log((o ?? p ?? {}).j);",
+        ),
         (
             "o: { j: string } | {} | undefined",
-            "console.log((o ?? {}).j);",
+            "console.log(((o ?? {}) as { j?: string }).j);",
+        ),
+        (
+            "o?: { j: string }, n?: Record<string, string>",
+            "console.log((o ?? n ?? {}).j);",
+        ),
+        (
+            "o: { j: string } | undefined, e: {} | undefined",
+            "console.log((e && (o ?? {}).j));",
         ),
     ] {
         accepted(&program(parameters, body));
     }
+    accepted(
+        "function f<T extends { j: string }>(t: T | undefined): void {\n  console.log((t ?? {}).j);\n}\n",
+    );
+}
+
+#[test]
+fn a_defaulted_property_a_held_literal_lacks_is_rejected() {
+    // Row `held-literal-default` (O-296): a variable or an evolving array
+    // holds the literal as written.
+    let held = "TypeScript types `b` by its default alone, as this object literal's type does not list it, but the object may have been given a `b` since";
+    for (parameters, body) in [
+        (
+            "",
+            "const e = []; e.push({ a: 1 }); const { b = 2 } = e[0]; console.log(b);",
+        ),
+        (
+            "",
+            "const e = []; e.push({ a: 1 }); let b: number; ({ b = 2 } = e[0]); console.log(b);",
+        ),
+        (
+            "",
+            "const e = []; e.push({ a: 1 }); for (const { b = 2 } of e) { console.log(b); }",
+        ),
+        (
+            "",
+            "const e = []; e.push({ a: 1 }); const { p: { b = 2 } } = { p: e[0] }; console.log(b);",
+        ),
+    ] {
+        rejected(parameters, body, "b", held, DECLARED);
+    }
+    // Another value of the initializer may stand for its literal.
+    let folded = |ty: &str| {
+        format!(
+            "TypeScript types `b` by its default alone, as an object literal written here does not list it, but the value may be one of the type `{ty}` instead, which may hold a `b`"
+        )
+    };
+    rejected(
+        "c: boolean, x: { a: number }",
+        "const { a, b = 2 } = c ? { a: 1 } : { ...x }; console.log(a, b);",
+        "b",
+        &folded("{ a: number; }"),
+        DECLARED,
+    );
+}
+
+#[test]
+fn a_defaulted_property_of_a_literal_the_pattern_is_given_is_accepted() {
+    for (parameters, body) in [
+        (
+            "c: boolean",
+            "const { a, b = 2 } = c ? { a: 1 } : { a: 2 }; console.log(a, b);",
+        ),
+        ("", "const { b = 2 } = {}; console.log(b);"),
+        ("{ a, b = 2 } = { a: 1 }", "console.log(a, b);"),
+        ("", "const { p: { b = 2 } = {} } = {}; console.log(b);"),
+        ("", "for (const { b = 2 } of [{}, {}]) { console.log(b); }"),
+        // The repair.
+        (
+            "",
+            "const x: { a: number; b?: number } = { a: 1 }; const { b = 2 } = x; console.log(b);",
+        ),
+        (
+            "",
+            "const e: { a: number; b?: number }[] = [{ a: 1 }]; const { b = 2 } = e[0]; console.log(b);",
+        ),
+    ] {
+        accepted(&program(parameters, body));
+    }
+}
+
+#[test]
+fn long_expressions_and_deep_patterns_are_read_within_a_time_bound() {
+    // Many operands, read by many names; a pattern nested in patterns whose
+    // every level has a default.
+    let mut source = String::new();
+    let names: Vec<String> = (0..200).map(|at| format!("p{at}")).collect();
+    let listed: Vec<String> = names
+        .iter()
+        .map(|name| format!("{name}?: number"))
+        .collect();
+    writeln!(source, "interface L {{ {} }}", listed.join("; ")).unwrap();
+    writeln!(
+        source,
+        "function f(o: L | undefined, e: {{}} | undefined, c: boolean, k: {}): void {{",
+        (0..300)
+            .map(|at| format!("'a{at}'"))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    )
+    .unwrap();
+    writeln!(
+        source,
+        "  const {{ {} }} = o ?? {}{{}};",
+        names.join(", "),
+        "(c ? {} : undefined) ?? ".repeat(60)
+    )
+    .unwrap();
+    // Many nested patterns by a key of many names, of a literal with them.
+    let keys: Vec<String> = (0..300).map(|at| format!("a{at}")).collect();
+    writeln!(
+        source,
+        "  const {{ {} }} = {{ {} }};",
+        (0..300)
+            .map(|at| format!("[k]: {{ x: b{at} }}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        keys.iter()
+            .map(|key| format!("{key}: {{ x: 1 }}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+    .unwrap();
+    let depth = 95;
+    writeln!(
+        source,
+        "  const {}{{ b = 2 }}{} = {}{{}}{};",
+        "{ p: ".repeat(depth),
+        " = {} }".repeat(depth),
+        "{ p: ".repeat(depth),
+        " }".repeat(depth)
+    )
+    .unwrap();
+    writeln!(source, "}}").unwrap();
+    let started = Instant::now();
+    // (The lowering has a limit of nesting of its own, and the strict
+    // relation one of 100 levels.)
+    let errors: Vec<_> = found(&source)
+        .into_iter()
+        .filter(|(_, message, _)| !message.starts_with("this compiler cannot lower "))
+        .collect();
+    assert_eq!(errors, []);
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]

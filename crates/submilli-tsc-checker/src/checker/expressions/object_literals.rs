@@ -643,6 +643,10 @@ impl<'a> Checker<'a> {
         let mapped = self.map_type(t, &mut |c: &mut Checker, t: TypeId| {
             c.get_base_constraint_or_type(t)
         });
+        // SUBMILLI INTERVENTION (O-254): nothing tests a spread value, so
+        // `void` leaves its type as at the pin (`hook_void_left_out`, row
+        // `void-member-narrowing`); Go: checker/checker.go:isValidSpreadType
+        let mapped = self.hook_void_left_out(mapped);
         let s = self.remove_definitely_falsy_types(mapped);
         let s_flags = self.ty(s).flags;
         if s_flags.intersects(

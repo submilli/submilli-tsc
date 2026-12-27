@@ -2,11 +2,11 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3158
-fixtures	pass	2614
+fixtures	pass	2619
 fixtures	refused	40
-fixtures	rejected	204
-fixtures	accepted	113
-fixtures	differs	182
+fixtures	rejected	202
+fixtures	accepted	111
+fixtures	differs	181
 fixtures	fails	5
 snapshots	cases	45
 snapshots	pass	39
@@ -18,8 +18,8 @@ test262	refused	1
 test262	rejected	6
 test262	differs	1
 typescript	cases	995
-typescript	pass	830
-typescript	diverges	165
+typescript	pass	828
+typescript	diverges	167
 reason	class error-line	10
 reason	class global-scope	4
 reason	class runner-held-chain	7
@@ -72,7 +72,6 @@ reason	row cast-erased	1
 reason	row cast-targets	61
 reason	row catch-binding-error	1
 reason	row class-forms	1
-reason	row concat-array-element	1
 reason	row curated-prelude	1
 reason	row empty-object-type	7
 reason	row eq-null	2
@@ -81,7 +80,7 @@ reason	row flat-static-type	2
 reason	row folded-literal-member	1
 reason	row function-expando	13
 reason	row generic-function-expressions	1
-reason	row generic-limits	7
+reason	row generic-limits	2
 reason	row generic-value-conversions	2
 reason	row guard-false-branch	8
 reason	row import-cycles	1
@@ -92,8 +91,7 @@ reason	row method-slot-write	10
 reason	row missing-return	17
 reason	row named-iterator-protocol	1
 reason	row narrowing-across-calls	46
-reason	row narrowing-equality-overlap	2
-reason	row never-type-argument	1
+reason	row never-type-argument	2
 reason	row no-evolving-any	21
 reason	row no-function-type	3
 reason	row nominal-classes	1
@@ -123,7 +121,7 @@ reason	row union-member-write	2
 reason	row unreachable-code	17
 reason	row update-write-soundness	4
 reason	row user-predicates	4
-reason	row void-member-narrowing	1
+reason	row void-member-narrowing	4
 reason	row void-position	7
 reason	row writable-member-invariance	53
-reason	typescript	226
+reason	typescript	225

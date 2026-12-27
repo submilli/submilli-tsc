@@ -360,6 +360,10 @@ impl<'a> Checker<'a> {
         self.check_grammar_for_in_or_for_of_statement(node);
         let expression = node.expression(self.ast);
         let checked = self.check_expression(expression);
+        // SUBMILLI INTERVENTION (O-254): nothing tests the object, so `void`
+        // leaves its type as at the pin (`hook_for_in_object`, row
+        // `void-member-narrowing`); Go: checker/checker.go:checkForInStatement
+        let checked = self.hook_for_in_object(checked);
         let right_type = self.get_non_nullable_type_if_needed(checked);
         // TypeScript 1.0 spec (April 2014): 5.4
         // In a 'for-in' statement of the form

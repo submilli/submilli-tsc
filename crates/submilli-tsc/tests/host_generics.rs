@@ -421,13 +421,14 @@ fn the_functions_are_told_by_what_they_are_not_by_their_names() {
 }
 
 #[test]
-fn a_written_never_is_the_error_of_its_own_row_alone() {
+fn a_written_never_is_a_type_the_host_cannot_be_asked_for() {
+    // (`never` is a type argument like another, row `never-type-argument`.)
     let messages: Vec<String> = found("llm.call<never>(\"m\", \"p\");\n")
         .into_iter()
         .map(|(_, message, _)| message)
         .collect();
     assert_eq!(
         messages,
-        ["The type argument 'never' is excluded from this language profile."]
+        ["`llm.call` cannot ask for the type `never`: it is a `never`, which has no value"]
     );
 }

@@ -527,6 +527,11 @@ impl<'a> Checker<'a> {
         if contextual_type.is_nil() {
             return t;
         }
+        // SUBMILLI INTERVENTION (O-254): nothing tests a contextual type, so
+        // `void` leaves it as at the pin (`hook_void_left_out`, row
+        // `void-member-narrowing`); Go:
+        // checker/checker.go:instantiateTypeWithSingleGenericCallSignature
+        let contextual_type = self.hook_void_left_out(contextual_type);
         let non_nullable_contextual_type = self.get_non_nullable_type(contextual_type);
         let contextual_signature = self.get_single_signature(
             non_nullable_contextual_type,

@@ -13277,11 +13277,9 @@ fn each_clause_of_an_optional_chains_held_form_is_held() {
         }),
         "an optional chain's test is not of its held value"
     );
-    // A `void` value is tested as `undefined`; a type parameter's value,
-    // which may be either, for both, and viewed as its non-nullable form
-    // (`T & {}`).
+    // A type parameter's value, which may be `undefined` or `null`, is
+    // tested for both, and viewed as its non-nullable form (`T & {}`).
     for source in [
-        "function f(o: { p: number } | void): number | undefined { o = o; return o?.p; }",
         "function f<T>(x: T): string | undefined { x = x; return x?.toString(); }",
         "function f<T>(x: T | undefined): string | undefined { x = x; return x?.toString(); }",
         "function f<T, K extends keyof T>(o: T, k: K): string | undefined { return o[k]?.toString(); }",

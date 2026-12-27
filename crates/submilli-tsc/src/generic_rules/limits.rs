@@ -4,10 +4,6 @@
 //! repair. TypeScript accepts each form; the runtime's spec has none of
 //! them:
 //!
-//! - a type argument of the type `never` (`Box<never>`, `f<never>()`, an
-//!   alias of it, a conditional type the checker resolves to it; at the
-//!   argument): `never` holds no value, and the runtime's type arguments
-//!   are types of values ("`void`/`never` are not valid type arguments");
 //! - a type query that names a binding inside its own type (`let g: { x:
 //!   typeof g }`, a name of a destructuring pattern inside its
 //!   declaration's type) or a parameter inside its own signature (`(q:
@@ -66,9 +62,6 @@ use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
 use crate::span_sets::Inners;
 
-/// The repair of a `never` type argument.
-const NEVER_REPAIR: &str = "write the type of the values the argument stands for: `undefined` where there is none (`Promise<undefined>`), `unknown` where any value may come, or a type of its own; `never` holds no value";
-
 /// The repair of a type query of a binding in its own type.
 const BINDING_REPAIR: &str = "name the type with an `interface` or a `type` alias, which may refer to itself, and declare the binding with it";
 
@@ -105,7 +98,6 @@ struct Assigned {
 
 /// What a finding is.
 enum Finding {
-    Never,
     /// A query naming a binding inside its own type, of its declaration.
     Binding(String, Node),
     /// A query naming a parameter inside its own signature, of its
@@ -180,10 +172,6 @@ pub(crate) fn check(
         found.sort_unstable_by_key(|(start, end, ..)| (*start, *end));
         for (start, end, at, finding) in found {
             let (message, repair) = match finding {
-                Finding::Never => (
-                    "The type argument 'never' is excluded from this language profile.".to_string(),
-                    NEVER_REPAIR,
-                ),
                 Finding::Binding(name, _) => (
                     format!(
                         "'{}' names '{name}' inside its own type; this is excluded from this language profile.",
@@ -310,14 +298,12 @@ fn finding(
     assigned: &mut Assigned,
 ) -> Option<(Node, Finding)> {
     match node.kind(ast) {
-        SyntaxKind::TypeQuery if !closed.is_empty() => {
-            self_query(ast, checker, node, closed).or_else(|| never_argument(ast, checker, node))
-        }
+        SyntaxKind::TypeQuery if !closed.is_empty() => self_query(ast, checker, node, closed),
         SyntaxKind::ElementAccessExpression => tuple_key(ast, checker, node),
         SyntaxKind::BindingElement | SyntaxKind::PropertyAssignment => {
             pattern_tuple_key(ast, checker, node, assigned)
         }
-        _ => never_argument(ast, checker, node),
+        _ => None,
     }
 }
 
@@ -615,34 +601,4 @@ fn is_fixed_tuple(checker: &Checker<'_>, t: TypeId) -> bool {
         TypeData::Tuple(tuple) => !tuple.combined_flags.intersects(ElementFlags::VARIABLE),
         _ => false,
     }
-}
-
-/// The finding of `node` where it holds a type argument of the type
-/// `never`.
-fn never_argument(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> Option<(Node, Finding)> {
-    let arguments = node.type_arguments(ast);
-    if arguments.is_empty() || !is_type_argument_holder(node.kind(ast)) {
-        return None;
-    }
-    let never = arguments.iter().find(|&argument| {
-        let ty = checker.get_type_from_type_node(argument);
-        checker.ty(ty).flags.intersects(TypeFlags::NEVER)
-    })?;
-    Some((never, Finding::Never))
-}
-
-/// Whether a node of the kind `kind` holds type arguments: a type
-/// reference, an expression with type arguments (`extends B<T>`), a call,
-/// a `new`, a tagged template, a type query or an import type.
-fn is_type_argument_holder(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        SyntaxKind::TypeReference
-            | SyntaxKind::ExpressionWithTypeArguments
-            | SyntaxKind::CallExpression
-            | SyntaxKind::NewExpression
-            | SyntaxKind::TaggedTemplateExpression
-            | SyntaxKind::TypeQuery
-            | SyntaxKind::ImportType
-    )
 }

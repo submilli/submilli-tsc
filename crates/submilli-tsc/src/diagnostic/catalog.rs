@@ -105,11 +105,13 @@ pub enum Stc {
     PrototypeMutation,
     HostGeneric,
     ArrayFromArrayLike,
+    ConcatArrayElement,
+    TupleElementOrder,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 94] = [
+    pub const ALL: [Stc; 96] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -204,6 +206,8 @@ impl Stc {
         Stc::PrototypeMutation,
         Stc::HostGeneric,
         Stc::ArrayFromArrayLike,
+        Stc::ConcatArrayElement,
+        Stc::TupleElementOrder,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -304,6 +308,8 @@ impl Stc {
             Stc::PrototypeMutation => 126,
             Stc::HostGeneric => 127,
             Stc::ArrayFromArrayLike => 128,
+            Stc::ConcatArrayElement => 155,
+            Stc::TupleElementOrder => 156,
         }
     }
 
@@ -411,6 +417,8 @@ impl Stc {
             Stc::PrototypeMutation => "a prototype set or read",
             Stc::HostGeneric => "a type argument no JSON answer has",
             Stc::ArrayFromArrayLike => "an `Array.from` whose elements are missing",
+            Stc::ConcatArrayElement => "a `concat` that spreads an array meant as an element",
+            Stc::TupleElementOrder => "a call that moves or replaces a tuple's elements",
         }
     }
 
@@ -518,13 +526,15 @@ impl Stc {
             Stc::InferredGuard => &["inferred-guard-default"],
             Stc::FlatStaticType => &["flat-static-type"],
             Stc::RecordKeys => &["feature:record-keys"],
-            Stc::SpreadPositionShift => &["spread-position-shift"],
-            Stc::TupleMutators => &["tuple-mutators"],
+            Stc::SpreadPositionShift => &["spread-position-shift", "spread-over-optionals"],
+            Stc::TupleMutators => &["tuple-mutators", "tuple-rest-mutators"],
             Stc::LiteralAbsentMember => &[
                 "literal-computed-key",
                 "literal-inherited-member",
                 "literal-spread-member",
                 "literal-normalized-member",
+                "held-literal-default",
+                "folded-literal-member",
             ],
             Stc::OptionalInheritedMember => &["optional-inherited-member-type"],
             Stc::ThisOutsideClass => &["this-outside-class"],
@@ -537,6 +547,8 @@ impl Stc {
             Stc::PrototypeMutation => &["prototype-mutation"],
             Stc::HostGeneric => &["host-generics"],
             Stc::ArrayFromArrayLike => &["array-from-array-like"],
+            Stc::ConcatArrayElement => &["concat-array-element"],
+            Stc::TupleElementOrder => &["tuple-element-order"],
         }
     }
 
