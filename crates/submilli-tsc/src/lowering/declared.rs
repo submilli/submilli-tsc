@@ -972,14 +972,11 @@ impl<'l> Lowerer<'l, '_> {
         self.library.file_of(self.ast, declaration)
     }
 
-    /// `symbol` without the import that names it.
+    /// The value `symbol` names, without the import that names it: itself
+    /// where it is a value beside an alias of a type of the name.
     fn imported(&mut self, symbol: SymbolId) -> SymbolId {
-        if self
-            .checker
-            .sym(symbol)
-            .flags
-            .intersects(SymbolFlags::ALIAS)
-        {
+        let flags = self.checker.sym(symbol).flags;
+        if flags.intersects(SymbolFlags::ALIAS) && !flags.intersects(SymbolFlags::VALUE) {
             self.checker.resolve_alias(symbol)
         } else {
             symbol

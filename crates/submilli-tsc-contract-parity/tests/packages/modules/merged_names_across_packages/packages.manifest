@@ -1,0 +1,8 @@
+# A name that is a type and a value, re-exported under texts that are no
+# identifiers, again by a name and by a star; and a type import beside a
+# package's own value of the name (INT-136).
+# name      dir    deps              root
+@t/base     base   -
+@t/mid      mid    @t/base
+@t/top      top    @t/mid,@t/base
+main        app    @t/top            root

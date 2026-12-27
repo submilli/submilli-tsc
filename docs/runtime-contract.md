@@ -3953,7 +3953,7 @@ Method as in §17.
   INT-137 (D-998), each one segment of its names.
 - A declaration may hold another package's class, function or variable
   under that package's mangled name, with no `ExportEntry` (SUB-2675, #517;
-  CD-041's form, which INT-136 builds).
+  CD-041's form, which this compiler writes since INT-136).
 - `TypedAst::spread_mask_fields` is kept for front ends and read by no
   codegen (SUB-2695, #528): a spread copies every own property of the value,
   as JavaScript does. This compiler still writes it.
@@ -4026,7 +4026,7 @@ written before it reads as before.
   binding of `maybe_missing_locals` (CD-047, SUB-2690): INT-143's.
 - `CompiledPackage::test_surface`'s documentation: a value a module re-exports from
   another package keeps that package's name, and a test imports it from there
-  (SUB-2673): INT-136's.
+  (SUB-2673). Written so since INT-136.
 - `PackageDeclaration::check_type_limits` measures an index signature's key
   (SUB-2678): `well_formed::check_measured` is deleted (I-651).
 - `FileId::CSV`; `FileId::FIRST_RESERVED` is `u32::MAX - 30`.

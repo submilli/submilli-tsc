@@ -9,7 +9,9 @@
 //! module exports (`exports`' [`Exported`]) under its public name, marked
 //! exported. A value the root module exports is the package's under
 //! `<package>#<public>`, which is the wasm export its entry gives; any
-//! other keeps its declaration's mangled name. A type is never rebranded.
+//! other keeps its declaration's mangled name. A type is never rebranded,
+//! and neither is another package's value, which has no entry: a consumer
+//! imports either from the package its mangled name names (CD-041).
 //!
 //! The declaration holds the root module's exported values and types, the
 //! types of every module by mangled name with a class's statics cleared
@@ -255,16 +257,21 @@ impl Lowerer<'_, '_> {
         for name in exported {
             match name.namespace {
                 Namespace::Value => {
-                    // (Another package's value was refused where it was
-                    // exported, CD-041.)
-                    let Some(mut value) = self.value_of(name.symbol, values) else {
+                    let mut value = if let Some(mut own) = self.value_of(name.symbol, values) {
+                        if is_root {
+                            own.mangled_name =
+                                mangle::package_symbol(self.package_name(), &name.public);
+                        }
+                        own
+                    } else if let Some(mut global) = self.global_value(name.symbol) {
+                        // Another package's value keeps its own name (CD-041):
+                        // a consumer reads that package's binding.
+                        global.declaration_span = name.at;
+                        global
+                    } else {
                         continue;
                     };
                     value.name.clone_from(&name.public);
-                    if is_root {
-                        value.mangled_name =
-                            mangle::package_symbol(self.package_name(), &name.public);
-                    }
                     surface.values.insert(name.public.clone(), (true, value));
                 }
                 Namespace::Type => {
@@ -442,8 +449,17 @@ impl Lowerer<'_, '_> {
             .iter()
             .map(|entry| entry.public_name.clone())
             .collect();
+        // (Another package's type stays as that package declares it,
+        // CD-041.)
+        let package = self.package_name().to_string();
+        let is_own = |symbol: &TypeSymbol| {
+            mangle::package_of(&symbol.mangled_name).as_deref() == Some(package.as_str())
+        };
         for surface in &mut surfaces {
             for (_, symbol) in surface.types.values_mut() {
+                if !is_own(symbol) {
+                    continue;
+                }
                 self.document(symbol, &documented);
                 widen_optional_parameters(symbol);
                 self.list_inherited_statics(symbol, &owners, &exported);

@@ -1,0 +1,7 @@
+# A package's test constructs a class a module of the package re-exports,
+# under another name and by a star, and reads a name that is a type and a
+# value, beside the names' own package (CD-041; INT-136).
+# name     dir    deps            root
+@t/base    base   -
+@t/geo     geo    @t/base
+main       test   @t/geo,@t/base  root test=@t/geo

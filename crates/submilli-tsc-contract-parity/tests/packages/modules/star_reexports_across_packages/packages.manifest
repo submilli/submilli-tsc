@@ -1,0 +1,10 @@
+# Stars of another package (INT-136): two of one package's names by two
+# ways are one binding, not an ambiguity; a name that is a type and a value;
+# a class that a `type` star gives as a type alone, whose value another star
+# gives; and a value of any text.
+# name      dir    deps               root
+@t/base     base   -
+@t/mid      mid    @t/base
+@t/types    types  @t/base
+@t/top      top    @t/base,@t/mid,@t/types
+main        app    @t/top             root

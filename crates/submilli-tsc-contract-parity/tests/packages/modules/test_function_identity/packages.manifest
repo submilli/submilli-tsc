@@ -1,0 +1,5 @@
+# A package's test compares a function read from its module and from the
+# package's root (I-1317).
+# name     dir    deps     root
+@t/geo     geo    -
+main       test   @t/geo   root test=@t/geo

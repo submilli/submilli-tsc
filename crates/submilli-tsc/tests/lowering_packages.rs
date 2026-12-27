@@ -751,7 +751,7 @@ fn an_exported_type_parameters_default_is_in_the_declaration_and_a_consumers() {
 }
 
 #[test]
-fn re_exports_a_package_cannot_express_yet_are_planned_refusals() {
+fn a_re_export_of_a_modules_namespace_from_a_package_is_a_planned_refusal() {
     assert_eq!(
         messages_of(
             "@acme/p",
@@ -762,17 +762,6 @@ fn re_exports_a_package_cannot_express_yet_are_planned_refusals() {
         ),
         [not_lowered(
             "a re-export of a module's namespace (`export * as ns from …`) from a package"
-        )]
-    );
-    // Another package's function: its re-export would name a symbol
-    // outside the tree (CD-041; `lowering_package_modules.rs`).
-    assert_eq!(
-        messages_of(
-            "@acme/p",
-            &[("lib", "export { readText } from \"submilli:fs\";\n")]
-        ),
-        [not_lowered(
-            "the export of `readText`, a function of another package, from a package"
         )]
     );
 }
@@ -2924,30 +2913,6 @@ fn a_deep_chain_of_interfaces_inherits_its_docs_in_bounded_time() {
         "{:?}",
         started.elapsed()
     );
-}
-
-#[test]
-fn an_export_of_another_packages_function_is_a_planned_refusal_each_its_own() {
-    // (CD-041, owner INT-136; `lowering_package_modules.rs` has the rest
-    // of the forms.)
-    let note = |name: &str| {
-        not_lowered(&format!(
-            "the export of `{name}`, a function of another package, from a package"
-        ))
-    };
-    let messages = messages_of(
-        "@acme/p",
-        &[(
-            "lib",
-            "import { readText, writeText } from \"submilli:fs\";\nexport { readText };\nexport { writeText as write };\n",
-        )],
-    );
-    assert_eq!(messages, [note("readText"), note("write")]);
-    // A name of its own module, imported and exported, lowers.
-    lowered(&[
-        ("lib", "import { a } from \"./m\";\nexport { a };\n"),
-        ("m", "export const a: number = 1;\n"),
-    ]);
 }
 
 #[test]

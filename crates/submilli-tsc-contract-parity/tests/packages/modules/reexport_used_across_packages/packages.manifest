@@ -1,0 +1,6 @@
+# A package calls the function it re-exports (I-652's second cause;
+# INT-136).
+# name      dir    deps      root
+@t/base     base   -
+@t/mid      mid    @t/base
+main        app    @t/mid    root

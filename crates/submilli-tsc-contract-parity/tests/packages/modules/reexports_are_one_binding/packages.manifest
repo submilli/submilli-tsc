@@ -1,0 +1,10 @@
+# What two packages export of a third is one binding (CD-041; INT-136): a
+# dependent package and the script construct the class through one, test and
+# take it through the other, compare the function read through both, and read
+# the variable live through each; with other names, through a chain of two
+# re-exports, and a subclass of the class through a re-export of it.
+# name      dir    deps                   root
+@t/base     base   -
+@t/mid      mid    @t/base
+@t/top      top    @t/mid,@t/base
+main        app    @t/base,@t/mid,@t/top  root

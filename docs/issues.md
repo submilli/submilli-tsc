@@ -708,6 +708,14 @@ fixes an entry removes it in the same change. IDs are never reused.
   `tests/lowering_packages.rs`
   (`an_export_of_another_packages_function_is_a_planned_refusal_each_its_own`);
   parity `packages/modules/reexported_types_across_packages`.
+- **Closed by INT-136 (2026-12-27, D-1158 to D-1161):** another package's
+  class, function or variable is held as that package declares it, under
+  its mangled name, with no export entry (CD-041, `Implemented`). Tests:
+  `tests/lowering_package_modules.rs`
+  (`a_packages_re_export_of_another_packages_values_holds_them_as_it_declares_them`
+  and those after it); parity `packages/modules/reexports_across_packages`,
+  `reexports_are_one_binding`, `star_reexports_across_packages`. What is
+  left: I-1314, I-1315.
 
 ## I-050 — Triple-slash directives are resolved as files
 
@@ -11773,6 +11781,9 @@ said:
 - Since `e319ffe7` (INT-150's re-pin, D-996; SUB-2675) codegen imports a symbol
   from the package its mangled name names, CD-041's form. INT-136 builds
   it once a re-pin brings SUB-2673 (I-653).
+- **Closed by INT-136 (2026-12-27):** both programs run as stated; parity
+  `packages/modules/reexports_across_packages` and
+  `reexport_used_across_packages`.
 
 ## I-653 — Upstream note: a package test's surface drops the values a module re-exports from another package
 
@@ -11805,6 +11816,9 @@ said:
   `package_test_reexports`, `8 3 1 4`).
 - At `e319ffe7` (INT-150's re-pin, D-996) `own_test_surface` is unchanged:
   INT-136 waits for this alone.
+- **Closed by INT-136 (2026-12-27):** parity
+  `packages/modules/package_test_reexports` (`8 3 1 4`) and
+  `package_test_reexported_class`.
 
 ## I-654 — `imported_packages` holds what JavaScript evaluates, not every package whose code the Wasm imports
 
@@ -18276,3 +18290,116 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   are TypeScript's and the row's.
 - Fix: follow a pair of a spread's value and a name once.
 - Owner: HRD-002.
+
+## I-1314 — A function or a variable a package exports as a type alone is not in its declaration
+
+- Program (INT-136, 2026-12-27): `@t/base` is `export function f(): number {
+  return 1; }`; `@t/mid` is `export type { f } from "@t/base";` (or, of its
+  own `f`, `export type { f };`); a script `import type { f } from "@t/mid";
+  const g: typeof f = () => 7;`.
+- TypeScript: accepted; a use of `f` as a value is TS1362.
+- Ours: the declaration of `@t/mid` has no `f`, so the script is TS2305
+  "Module '"@t/mid"' has no exported member 'f'.", for the package's own `f`
+  since INT-007 (D-1160). A class or an enum is right (`TypeSymbol::type_only`).
+- The name left out also loosens what a consumer's stars mean (INT-136's
+  behavior review): `@t/m1` is `export type { f } from "@t/base";`, `@t/m2` is
+  `export * from "@t/m1"; export * from "@t/base";`. TypeScript takes the
+  first star's `f`, a type alone, so a call of `f` from `@t/m2` is TS1362; ours
+  runs `@t/base`'s. Where the second star is of another package's own `f`,
+  TypeScript reports TS2308; ours takes that `f`. Neither is unsound: the
+  function called is the one the types are of. Of a class both are
+  TypeScript's errors.
+- For the same reason a declaration holds one form of a plain interface `T0` and
+  of a type-only export of a name that is a type and a value
+  (`export type { T as T0 }`). Where a package exports the merged `T` and the
+  plain interface as `T0`, and another re-exports `T0` as `T`, two stars of the
+  two are TS2308 in TypeScript and one name here, and a value use of the second
+  is TS1362 here for TS2693 (INT-136's second fix check).
+- Fix: CD-103 (`Proposed`), the same flag on `ValueSymbol`.
+- Owner: INT-214.
+
+## I-1315 — Another package's function exported as the package's `finalizer` or `run` is refused
+
+- Program (INT-136, 2026-12-27): `@acme/p` is `export { cleanup as finalizer }
+  from "@acme/hooks";`; `@functions/hello` is `export { greet as run } from
+  "@acme/hooks";`.
+- TypeScript: accepted; the package's `finalizer` is `cleanup`.
+- Ours: STC0025 "the export of another package's value as the package's
+  `finalizer`" (D-1161): the runtime calls the package's own Wasm export
+  `@acme/p#finalizer`, which CD-041's form does not give a re-export.
+- A dependency's own `finalizer` (the base too): the scope hides it from its
+  consumers, so `export * from "@t/base"` leaves it out with no word, and
+  `export { finalizer } from "@t/base"` is TS2305 "has no exported member",
+  where TypeScript exports it, and the runtime would call it.
+- Fix: a function of the package that calls the other's, written by the
+  lowering, or a form of the contract that names it.
+- Owner: INT-214.
+
+## I-1316 — Upstream note: a package's test cannot link a `const` whose name is an interface's the root exports
+
+- Program (INT-136's generated programs, 2026-12-27): `@t/geo`'s root is
+  `export * from "./more";`, `more` is `export interface Own { y: number }
+  export const Own: Own = { y: 2 };`; a test of `@t/geo` reads `Own.y` through
+  `import { Own } from "../src/more"`.
+- JavaScript: `2`.
+- The pinned back end: "unknown import: `@t/geo::mod:@t/geo#more#Own`". The
+  review base gives the same. `test_exports` (`compile.rs`) seeds the names
+  already exported with every entry of `ta.exports`, those of kind `Type`
+  too, which give no Wasm export.
+- Proposed fix: seed it with the entries of kind `Function` and `Global`.
+- Linear: SUB-2853. Row `test-merged-const`; parity
+  `packages/modules/test_merged_type_and_const`, in the ledger.
+- Owner: none to build here; the re-pin that brings the fix.
+
+## I-1317 — Upstream note: a function read from a package's module and from its root is two closures to a test
+
+- Program (INT-136's generated programs, 2026-12-27): `@t/geo`'s root is
+  `export * from "./more";`, `more` is `export function own(): number { return
+  2; }`; a test of `@t/geo` with `import { own } from "../src/more"; import {
+  own as root } from "@t/geo";` gives `own === root`.
+- JavaScript: `true`.
+- The pinned back end: `false`. The review base gives the same.
+  `exported_closure_caches` (`codegen/function_adapters.rs`) reads
+  `ta.exports` and not `ta.test_exports`, so the module's name has no shared
+  cache.
+- Proposed fix: chain `ta.test_exports`.
+- Linear: SUB-2854. Row `test-function-identity`; parity
+  `packages/modules/test_function_identity`, in the ledger.
+- Owner: none to build here; the re-pin that brings the fix.
+
+## I-1318 — A value a package exports under two names is two bindings to a consumer's stars
+
+- Program (INT-136's behavior review, 2026-12-27): `@t/base` is `export
+  function f(): number { return 1; } export { f as g };`; `@t/mid` is `export {
+  g as f } from "@t/base";`; `@t/top` is `export * from "@t/base"; export * from
+  "@t/mid";`; a script calls `f` of `@t/top`.
+- TypeScript and JavaScript: `1`, as both stars give the one `f`.
+- Ours: TS2308 on `@t/top`: the declaration of `@t/base` gives `f` and `g` two
+  mangled names, `@t/base#f` and `@t/base#g` (the contract's: a value is
+  exported as `<package>#<public>`), so a consumer cannot know them for one.
+  Loud, and rare: the names must cross. The base refused `@t/mid`.
+- Of the same root, the base too: a package's own generic function of two names
+  (`export function G<X>(g: X): X { return g; } export { G as H };`) is two
+  values to a consumer, `G === H` `false` where JavaScript gives `true`. A
+  function of no type parameter is one closure (the engine shares it).
+- Fix: a second name of a value holds the mangled name of the first, as CD-041
+  holds another package's, with no entry of its own (a contract row if
+  upstream's consumers need one).
+- Owner: INT-214.
+
+## I-1319 — TypeScript lets two type-only stars give a value, by their order
+
+- Program (INT-136's generated programs at its landing, 2026-12-28): `@t/zb0`
+  exports a class `A`; `@t/ar0` is `export type { A } from "@t/zb0";`; `@t/ar1`
+  is `export * from "./more"; export * from "@t/ar0";`, where `more` is
+  `export type * from "@t/zb0";`. A script reads `A.mk` of `@t/ar1`.
+- TypeScript at the pin: accepted, though each star gives `A` as a type alone;
+  with the two stars in the other order, or the first alone, TS1362.
+  `getExportsOfModuleWorker` (`checker/checker.go:16556`) takes a name out of
+  the type-only map when a star that is not type-only gives it, here `ar0`'s,
+  and keeps the first star's symbol, here `more`'s, the class itself.
+- JavaScript: the module does not link, as `@t/ar1` exports no `A`.
+- Ours: the pin's answer in both orders, in one package's modules and across
+  packages alike. Across packages the accepted script runs and reads the class.
+- A defect of TypeScript itself; recorded here only (no report to microsoft).
+  The pin is the target (D-173): nothing to change here.

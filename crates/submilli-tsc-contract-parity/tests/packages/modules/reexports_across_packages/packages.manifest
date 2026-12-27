@@ -1,0 +1,8 @@
+# A package re-exports another package's class, function and variable
+# (I-055, I-652, CD-041; INT-136): the script imports them from the
+# re-exporting package alone, reads the variable before and after a write of
+# it, and constructs the class, reads and calls its statics.
+# name      dir    deps      root
+@t/base     base   -
+@t/mid      mid    @t/base
+main        app    @t/mid    root

@@ -56,7 +56,7 @@ use submilli_tsc_contract_parity::up;
 const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/packages");
 
 /// How many cases there are at least: one that goes missing is noticed.
-const CASES_AT_LEAST: usize = 120;
+const CASES_AT_LEAST: usize = 129;
 
 /// The outcomes of upstream's fixtures that do not run to the end.
 const OUTCOMES: &str = concat!(
@@ -621,6 +621,7 @@ fn declaration_differences(
     let mut ours = ours;
     without_listed_statics(&mut ours);
     without_evaluations(&mut ours);
+    without_dropped_re_exports(&mut ours, &upstream, name);
     let mut differences = Vec::new();
     let mut compare = |part: &str, ours: String, theirs: String| {
         if ours != theirs {
@@ -775,6 +776,35 @@ fn without_evaluations(checked: &mut CheckedPackage) {
         module
             .values
             .retain(|_, value| !value.mangled_name.as_str().ends_with("#<evaluate>"));
+    }
+}
+
+/// Our check `ours` of the package `package` without each name it re-exports
+/// from another package (CD-041) that `upstream`'s declaration, or its
+/// module's surface, lacks: upstream's front end drops such a re-export
+/// (I-055). Ours is tested on its own (`submilli-tsc`'s
+/// `tests/lowering_package_modules.rs`, the cases under
+/// `packages/modules/`).
+fn without_dropped_re_exports(ours: &mut CheckedPackage, upstream: &CheckedPackage, package: &str) {
+    let is_own = |mangled: &submilli_front_end::MangledName| {
+        submilli_front_end::mangle::package_of(mangled).as_deref() == Some(package)
+    };
+    let declaration = &upstream.declaration;
+    ours.declaration
+        .values
+        .retain(|name, value| is_own(&value.mangled_name) || declaration.values.contains_key(name));
+    ours.declaration
+        .types
+        .retain(|name, ty| is_own(&ty.mangled_name) || declaration.types.contains_key(name));
+    for (path, module) in &mut ours.typed_ast.internal_modules {
+        let theirs = upstream.typed_ast.internal_modules.get(path);
+        module.values.retain(|name, value| {
+            is_own(&value.mangled_name)
+                || theirs.is_some_and(|theirs| theirs.values.contains_key(name))
+        });
+        module.types.retain(|name, ty| {
+            is_own(&ty.mangled_name) || theirs.is_some_and(|theirs| theirs.types.contains_key(name))
+        });
     }
 }
 

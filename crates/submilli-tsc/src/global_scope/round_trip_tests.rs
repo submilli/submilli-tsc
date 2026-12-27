@@ -5160,3 +5160,92 @@ fn many_enums_many_packages_re_export_are_rendered_in_linear_time() {
     assert_eq!(declared, [0, 0, 0, 0, 0, 4_000, 0, 0]);
     assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
 }
+
+/// The package `name` that exports each of `keys` as the class
+/// `<owner>#<own>` and as the function `<owner>#f-<own>` under the key
+/// `f_<key>`.
+fn class_package(name: &str, owner: &str, keys: &[(String, String)]) -> PackageDeclaration {
+    let mut package = chain_package(vec![("C".to_string(), None, Vec::new())]);
+    package.package_name = name.to_string().into();
+    let class = package.types.remove("C").unwrap();
+    for (key, own) in keys {
+        let mut symbol = class.clone();
+        symbol.name = key.clone();
+        symbol.mangled_name = submilli_front_end::mangle::package_symbol(owner, own);
+        package.types.insert(key.clone(), symbol);
+        let public = format!("f_{key}");
+        package.values.insert(
+            public.clone(),
+            submilli_front_end::ValueSymbol {
+                name: public.clone(),
+                mangled_name: submilli_front_end::mangle::package_symbol(
+                    owner,
+                    &format!("f-{own}"),
+                ),
+                kind: submilli_front_end::ValueKind::Let {
+                    ty: submilli_front_end::Type::Number,
+                    doc: None,
+                },
+                declaration_span: class.declaration_span,
+            },
+        );
+    }
+    package
+}
+
+#[test]
+fn a_class_and_a_value_several_packages_export_are_declared_by_their_own() {
+    let one = |key: &str| vec![(key.to_string(), "Box".to_string())];
+    let lib = class_package("@acme/lib", "@acme/lib", &one("Box"));
+    // Before their package in the order of the files, and after it.
+    let a = class_package("@acme/a", "@acme/lib", &one("Crate"));
+    let z = class_package("@acme/z", "@acme/lib", &one("x-y"));
+    let declares = |text: &str| (text.contains("class "), text.contains("let "));
+    let (texts, internal) = package_texts(&[&a, &lib, &z], &[]);
+    let found: Vec<_> = texts.iter().map(|text| declares(text)).collect();
+    assert_eq!(found, [(false, false), (true, true), (false, false)]);
+    assert!(!internal.contains("__submilli_hidden_2"), "{internal}");
+    for (text, exports) in [
+        (&texts[0], [" as Crate };", " as f_Crate };"]),
+        (&texts[2], [" as \"x-y\" };", " as \"f_x-y\" };"]),
+    ] {
+        assert!(text.contains(" } from \"@acme/lib\";"), "{text}");
+        for export in exports {
+            assert!(text.contains(export), "{text}");
+        }
+    }
+    // Their package is a type-only one: the class is the hidden one, which
+    // has no value, so the first package that exports the variable has it.
+    let (texts, _) = package_texts(&[&a, &z], &[&lib]);
+    assert!(texts[0].contains("let "), "{}", texts[0]);
+    assert!(!texts[1].contains("let "), "{}", texts[1]);
+    // No declaration of their package: the first of an identifier.
+    let first = class_package("@acme/a", "@acme/lib", &one("x-y"));
+    let b = class_package("@acme/b", "@acme/lib", &one("Tier"));
+    let (texts, _) = package_texts(&[&first, &b], &[]);
+    assert_eq!(declares(&texts[0]).0, false, "{}", texts[0]);
+    assert!(texts[1].contains("class Box"), "{}", texts[1]);
+    assert!(texts[1].contains("as Tier };"), "{}", texts[1]);
+}
+
+#[test]
+fn many_classes_and_values_many_packages_re_export_are_rendered_in_linear_time() {
+    let keys: Vec<(String, String)> = (0..4_000)
+        .map(|index| (format!("k{index}"), format!("E{index}")))
+        .collect();
+    let packages: Vec<PackageDeclaration> = (0..8)
+        .map(|index| class_package(&format!("@acme/p{index}"), "@acme/p5", &keys))
+        .collect();
+    let packages: Vec<&PackageDeclaration> = packages.iter().collect();
+    let started = std::time::Instant::now();
+    let (texts, _) = package_texts(&packages, &[]);
+    let elapsed = started.elapsed();
+    for word in ["class ", "let "] {
+        let declared: Vec<usize> = texts
+            .iter()
+            .map(|text| text.matches(word).count())
+            .collect();
+        assert_eq!(declared, [0, 0, 0, 0, 0, 4_000, 0, 0], "{word}");
+    }
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+}

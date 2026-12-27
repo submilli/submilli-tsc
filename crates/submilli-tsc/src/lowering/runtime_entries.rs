@@ -17,7 +17,8 @@
 //! Only a function of the tree is either: a `finalizer` or a `run` of
 //! another form (a `const` of a function type, a generic function, another
 //! signature) gets no record, as upstream's, and upstream's back end runs
-//! its `finalizers` rule on the tree (row `finalizers`, D-125).
+//! its `finalizers` rule on the tree (row `finalizers`, D-125). Another
+//! package's value under either name is a planned refusal (I-1315).
 //!
 //! A script's generic `main` is an entry too: the runtime's entry call
 //! passes it a type argument for each type parameter, its bound, or
@@ -54,7 +55,7 @@ use submilli_front_end::{
 
 use super::casts::untested_texts;
 use super::exports::{Exported, Namespace};
-use super::script::{Lowerer, Step, present};
+use super::script::{Lowerer, Step, Stop, present};
 
 /// The name of a package's export the runtime calls with a stored value.
 const FINALIZER: &str = "finalizer";
@@ -118,9 +119,10 @@ impl Lowerer<'_, '_> {
             if name.namespace != Namespace::Value || !(finalizer || run) {
                 continue;
             }
-            // (Another package's function was refused where it was
-            // exported, CD-041.)
             let Some(value) = self.value_of(name.symbol, values) else {
+                if self.global_value(name.symbol).is_some() {
+                    self.refuse_foreign_entry(name)?;
+                }
                 continue;
             };
             if finalizer {
@@ -130,6 +132,24 @@ impl Lowerer<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// The refusal of the export `name`, which the runtime calls itself, of
+    /// another package's value: the runtime finds the entry among the
+    /// package's own exports, and a re-export is none (CD-041). The walk
+    /// goes on.
+    fn refuse_foreign_entry(&mut self, name: &Exported) -> Step<()> {
+        let public = &name.public;
+        let stop = self.refuse_with_note(
+            name.node,
+            &format!("the export of another package's value as the package's `{public}`"),
+            format!(
+                "the runtime calls the package's own `{public}`, and a re-export is the other \
+                 package's (I-1315, owner INT-214): declare `export function {public}(…)` here \
+                 and call the other package's function in it"
+            ),
+        );
+        super::exports::go_on(stop)
     }
 
     /// The tree's `finalizer_argument` of the exported `finalizer` `value`

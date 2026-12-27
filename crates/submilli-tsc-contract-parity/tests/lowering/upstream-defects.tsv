@@ -98,3 +98,5 @@ packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/f
 1153_the_elements_of_an_array_like.ts	SUB-2850	result	,|	(nothing)
 1172_date_utc_held_with_arguments_left_out.ts	SUB-2115	result	1	1\n2\n3\n
 packages/modules/test_module_early_read	SUB-2852	result	0	(nothing)
+packages/modules/test_merged_type_and_const	SUB-2853	throws	unknown import: `@t/geo::mod:@t/geo#more#Own`	(nothing)
+packages/modules/test_function_identity	SUB-2854	result	2 false	(nothing)
