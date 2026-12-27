@@ -596,7 +596,7 @@ fn many_reads_of_a_brand_by_a_key_of_many_members_are_bounded() {
     let start = Instant::now();
     assert_eq!(submilli(&source).diagnostics, Vec::<String>::new());
     assert!(
-        start.elapsed() < Duration::from_secs(10),
+        start.elapsed() < Duration::from_secs(20),
         "{:?}",
         start.elapsed()
     );

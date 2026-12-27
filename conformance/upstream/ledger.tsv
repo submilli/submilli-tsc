@@ -173,7 +173,7 @@ fixtures/expect_error_evolving_nested_loop_read_before_growth.ts	accepted upstre
 fixtures/expect_error_for_in_destructuring.ts	differs ours TS2491@3 TS2339@4 TS2339@4 TS2491@4 TS2491@5 TS2339@6 TS2339@6 TS2491@6 upstream @3 @4 @5 @6	typescript TS2491; typescript TS2339
 fixtures/expect_error_for_in_destructuring_nested.ts	differs ours TS2491@4 TS2491@6 TS2339@10 TS2491@10 TS2491@11 TS2491@12 TS2491@13 upstream @4 @6 @10 @11 @12 @13	typescript TS2491; typescript TS2339
 fixtures/expect_error_for_in_missing_paren.ts	differs ours TS1005@4 upstream @4 @7	typescript none
-fixtures/expect_error_fresh_literal_union_read.ts	differs ours TS2339@12 TS2339@17 TS2339@26 TS2339@30 STC0094[optional-inherited-member-type]@71 TS2339@77 upstream @8 @12 @17 @21 @26 @30 @39 @48 @57 @66 @71 @77 @82	row optional-inherited-member-type; proposed folded-literal-member; typescript none
+fixtures/expect_error_fresh_literal_union_read.ts	differs ours TS2339@12 TS2339@17 TS2339@26 TS2339@30 STC0094[optional-inherited-member-type]@71 TS2339@77 upstream @8 @12 @17 @21 @26 @30 @39 @48 @57 @66 @71 @77 @82	row optional-inherited-member-type; row folded-literal-member; typescript none
 fixtures/expect_error_fresh_reference_comparison.ts	differs ours TS2839@9 TS2839@10 TS2839@12 TS2839@14 TS2839@20 upstream @9 @10 @12 @14	typescript TS2839
 fixtures/expect_error_getter_without_return_type.ts	differs ours TS2322@12 upstream @6	typescript TS2322; typescript none
 fixtures/expect_error_immediately_invoked_void_context.ts	differs ours TS2322@8 TS7030@8 TS2322@16 upstream @8 @16	typescript TS2322; row missing-return; typescript TS7030

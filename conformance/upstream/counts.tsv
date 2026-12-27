@@ -59,7 +59,6 @@ reason	owner INT-116	1
 reason	owner INT-127	2
 reason	owner INT-143	2
 reason	owner PRF-009	5
-reason	proposed folded-literal-member	1
 reason	row accessor-half-redefinition	4
 reason	row and-falsy-operand	4
 reason	row any-ban	5
@@ -79,6 +78,7 @@ reason	row empty-object-type	7
 reason	row eq-null	2
 reason	row exhaustive-switch	4
 reason	row flat-static-type	2
+reason	row folded-literal-member	1
 reason	row function-expando	13
 reason	row generic-function-expressions	1
 reason	row generic-limits	7
