@@ -367,6 +367,54 @@ def test_secrets_and_approvals_are_never_pushed(w):
 test_secrets_and_approvals_are_never_pushed.world = dict(rows=ready("PRF-001", "PRF-002"))
 
 
+def test_status_tells_work_from_review_and_its_round(w):
+    logs = w.state / "logs"
+    logs.mkdir(parents=True)
+    log = logs / "A-PRF-001-20261227-090000.jsonl"
+    state = {"phase": "working", "row": "PRF-001", "pid": os.getpid(), "started": time.time(), "provider": "subscription", "cost": 0, "log": str(log)}
+    (w.state / "lane-A.json").write_text(json.dumps(state))
+    now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 300))
+    known = {"b": "Behavior review of PRF-001", "r": "PRF-001 rust review, round 1", "x": "Find the callers"}
+
+    def says(*events, to=log):
+        with open(to, "a") as out:
+            for event in events:
+                out.write(json.dumps({"type": "system", "written_at": now, **event}) + "\n")
+        lane = w.status()["lanes"]["A"]
+        return lane["review"] and [lane["review"][k] for k in ("round", "full_rounds", "fix_checks", "reading", "reviewers")]
+
+    running = lambda *ids: {"subtype": "background_tasks_changed", "tasks": [{"task_id": i, "task_type": "local_agent"} for i in ids]}
+    start = lambda i, text=None: {"subtype": "task_started", "task_type": "local_agent", "task_id": i, "description": text or known[i]}
+    ended = lambda i: {"subtype": "task_notification", "task_id": i, "status": "completed"}
+    # A helper is no reviewer.
+    assert says(running("x"), start("x"), running()) is None
+    assert "A  in progress " in w.lane("status")
+    assert says(running("b"), start("b"), running("b", "r"), start("r")) == [1, 1, 0, 2, 2]
+    text = w.lane("status")
+    assert "A  review " in text and "review round 1 (full): 2 of 2 reviewers at work, 5 min" in text, text
+    # A message to a reviewer at work is no new round; one report is not all.
+    assert says(start("b"), ended("r")) == [1, 1, 0, 1, 2]
+    assert says(running()) == [1, 1, 0, 0, 2]
+    assert "review round 1 (full): all reported" in w.lane("status")
+    # The reviewers asked again: the first fix check, then a second of one.
+    assert says(running("b"), start("b"), running("b", "r"), start("r"), running("r")) == [2, 1, 1, 1, 2]
+    assert says(running(), running("r"), start("r")) == [3, 1, 2, 1, 1]
+    assert "review round 3 (fix check 2): 1 of 1 reviewers at work" in w.lane("status")
+    # A resumed session has a new log and none of the old reviewers; a fresh one may do the check.
+    later = logs / "B-PRF-001-20261227-100000.jsonl"
+    assert says(running(), to=later) == [3, 1, 2, 0, 1]
+    assert says(running("n"), start("n", "PRF-001 rust fix check"), to=later) == [4, 1, 3, 1, 1]
+    # A second full round, which the rules do not allow, is told as one.
+    assert says(running(), start("m", "PRF-001 rust review again"), to=later) == [2, 2, 0, 1, 1]
+    # Another row's log is not read, and the landing keeps its own word.
+    (w.state / "lane-A.json").write_text(json.dumps({**state, "phase": "gate"}))
+    assert "A  gate " in w.lane("status") and "review round" not in w.lane("status")
+    (w.state / "lane-A.json").write_text(json.dumps({**state, "phase": "stopped"}))
+
+
+test_status_tells_work_from_review_and_its_round.world = dict(rows=ready("PRF-001"), lanes=1)
+
+
 def run(name, test):
     directory, world = tempfile.mkdtemp(prefix="lanes-selftest-"), None
     try:

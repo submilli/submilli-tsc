@@ -31,6 +31,7 @@ host last), every command runs on that host instead.
 
 import argparse
 import contextlib
+import datetime
 import fcntl
 import json
 import os
@@ -758,6 +759,72 @@ def readable(line):
     return ""
 
 
+def review_of(store, row):
+    """Where a row's review is, from the events of its sessions; None before
+    the first reviewer starts. The full round is the reviewers' first run, a
+    fix check each later run of one that has reported (D-1023)."""
+    reviewers, full, since = {}, 0, None
+    logs = (store.dir / "logs").glob(f"*-{row}-*.jsonl")
+    for log in sorted(logs, key=lambda path: path.name.split(f"-{row}-")[1]):
+        for reviewer in reviewers.values():  # a session that ended took its reviewers with it
+            reviewer["running"] = False
+        with open(log, errors="replace") as lines:
+            for line in lines:
+                if not any(word in line for word in ('"local_agent"', '"background_tasks_changed"', '"task_notification"')):
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                kind, task, at = event.get("subtype"), event.get("task_id"), event.get("written_at")
+                if event.get("type") != "system":
+                    continue
+                if kind == "background_tasks_changed":
+                    running = {t.get("task_id") for t in event.get("tasks", [])}
+                    ended = [r for i, r in reviewers.items() if r["running"] and i not in running]
+                elif kind == "task_notification":
+                    ended = [r for i, r in reviewers.items() if r["running"] and i == task]
+                else:
+                    ended = []
+                for reviewer in ended:
+                    reviewer["running"], since = False, at
+                if kind != "task_started" or event.get("task_type") != "local_agent":
+                    continue
+                said = (event.get("description") or "").lower()
+                if task in reviewers:
+                    if not reviewers[task]["running"]:
+                        reviewers[task].update(running=True, checks=reviewers[task]["checks"] + 1)
+                        since = at
+                elif "fix check" in said:
+                    checks = max([r["checks"] for r in reviewers.values() if not r["running"]] or [0]) + 1
+                    reviewers[task] = {"running": True, "checks": checks}
+                    since = at
+                elif "review" in said:
+                    if not any(r["running"] for r in reviewers.values()):
+                        reviewers, full = {}, full + 1
+                    reviewers[task] = {"running": True, "checks": 0}
+                    since = at
+    if not reviewers:
+        return None
+    checks = max(r["checks"] for r in reviewers.values())
+    asked = [r for r in reviewers.values() if r["checks"] == checks]
+    minutes = None
+    if since:
+        with contextlib.suppress(ValueError):
+            minutes = round((time.time() - datetime.datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp()) / 60)
+    return {"round": full + checks, "full_rounds": full, "fix_checks": checks, "reviewers": len(asked),
+            "reading": sum(r["running"] for r in asked), "minutes": minutes}
+
+
+def review_text(review):
+    kind = f"fix check {review['fix_checks']}" if review["fix_checks"] else "full"
+    if review["reading"]:
+        now = f"{review['reading']} of {review['reviewers']} reviewers at work"
+    else:
+        now = "all reported, the session goes on with the findings"
+    return f"review round {review['round']} ({kind}): {now}" + (f", {review['minutes']} min" if review["minutes"] is not None else "")
+
+
 def snapshot(store):
     lanes = {}
     for name, state in store.lanes().items():
@@ -769,7 +836,8 @@ def snapshot(store):
         lanes[name] = {"phase": phase, "row": state.get("row"), "provider": state.get("provider"),
                        "hours": round((time.time() - state["started"]) / 3600, 1) if state.get("row") else None,
                        "cost": state.get("cost"), "detail": state.get("detail", ""), "idle_minutes": round(age) if age is not None else None,
-                       "last": action, "stopping": store.signal(name)}
+                       "last": action, "stopping": store.signal(name),
+                       "review": review_of(store, state["row"]) if state.get("row") else None}
     summary = store.dir / "summary.tsv"
     until = store.read("subscription", {}).get("until", 0)
     return {"lanes": lanes, "parked": store.read("parked", {}), "landed": summary.read_text().splitlines()[-10:] if summary.exists() else [],
@@ -784,10 +852,13 @@ def command_status(store, args):
         return 0
     for name, lane in seen["lanes"].items():
         row = f"{lane['row']} {lane['hours']} h ${lane['cost']} {lane['provider'] or ''}" if lane["row"] else "-"
-        print(f"{name}  {lane['phase']:<16} {row}{'  [stops after this row]' if lane['stopping'] and lane['row'] else ''}")
+        phase = ("review" if lane["review"] else "in progress") if lane["phase"] == "working" else lane["phase"]
+        print(f"{name}  {phase:<16} {row}{'  [stops after this row]' if lane['stopping'] and lane['row'] else ''}")
         if lane["phase"] in ("failed", "stopped", "waiting") and lane["detail"]:
             print(f"     {lane['detail']}")
-        elif lane["row"] and lane["last"]:
+        if lane["phase"] == "working" and lane["review"]:
+            print(f"     {review_text(lane['review'])}")
+        if lane["phase"] not in ("failed", "stopped", "waiting") and lane["row"] and lane["last"]:
             print(f"     {lane['idle_minutes']} min ago  {lane['last']}")
     for row, parked in seen["parked"].items():
         print(f"parked: {row} (lane {parked['lane']}); `unpark {row}` once its blocker is gone")
