@@ -295,7 +295,7 @@ class Lane:
         while log.exists():
             log = log.with_name(log.stem + "x.jsonl")
         self.save(log=str(log))
-        words, failed, limit, finished, spent, cost = "", False, False, threading.Event(), self.state.get("cost", 0), 0
+        words, failed, limit, finished = "", False, False, threading.Event()
         with open(log, "w") as raw, open(f"{log}.stderr", "w") as errors:
             process = subprocess.Popen(command + [prompt], cwd=self.tree, env=env, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=errors, text=True, start_new_session=True)
@@ -332,9 +332,7 @@ class Lane:
                 elif event.get("type") == "result":
                     words = str(event.get("result") or "")
                     failed = bool(event.get("is_error"))
-                    # A run reports its total again at the end of each turn.
-                    cost = max(cost, event.get("total_cost_usd") or 0)
-                    self.save(cost=round(spent + cost, 2))
+                    self.save(cost=cost_of(self.store, self.state["row"]))
                     if failed and event.get("api_error_status") == 429 and not bedrock:
                         limit = True
                 elif event.get("type") == "rate_limit_event" and not bedrock:
@@ -761,6 +759,36 @@ def readable(line):
     return ""
 
 
+def cost_of(store, row):
+    """What a row's sessions cost, from their logs. A run reports its session's
+    total so far at the end of each turn, a resumed run with what the runs
+    before it cost: the greatest total of each session counts, once."""
+    totals = {}
+    for log in (store.dir / "logs").glob(f"*-{row}-*.jsonl"):
+        session = log.name
+        with open(log, errors="replace") as lines:
+            for line in lines:
+                if '"total_cost_usd"' not in line and '"init"' not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict) or event.get("type") not in ("system", "result"):
+                    continue
+                session = event.get("session_id") or session
+                if event["type"] == "result":
+                    totals[session] = max(totals.get(session, 0), event.get("total_cost_usd") or 0)
+    return round(sum(totals.values()), 2)
+
+
+def with_cost(store, line):
+    """A line of the summary with its row's cost by the logs, where they are kept."""
+    cells = line.split("\t")
+    cells[4] = str(cost_of(store, cells[2]) or cells[4])
+    return "\t".join(cells)
+
+
 def review_of(store, row):
     """Where a row's review is, from the events of its sessions; None before
     the first reviewer starts. The full round is the reviewers' first run, a
@@ -843,12 +871,12 @@ def snapshot(store):
             phase = "DEAD"
         lanes[name] = {"phase": phase, "row": state.get("row"), "provider": state.get("provider"),
                        "minutes": round((time.time() - state["started"]) / 60) if state.get("row") else None,
-                       "cost": state.get("cost"), "detail": state.get("detail", ""), "idle_minutes": round(age) if age is not None else None,
+                       "cost": (cost_of(store, state["row"]) if state.get("row") else 0) or state.get("cost"), "detail": state.get("detail", ""), "idle_minutes": round(age) if age is not None else None,
                        "last": action, "stopping": store.signal(name),
                        "review": review_of(store, state["row"]) if state.get("row") else None}
     summary = store.dir / "summary.tsv"
     until = store.read("subscription", {}).get("until", 0)
-    return {"lanes": lanes, "parked": store.read("parked", {}), "landed": summary.read_text().splitlines()[-10:] if summary.exists() else [],
+    return {"lanes": lanes, "parked": store.read("parked", {}), "landed": [with_cost(store, line) for line in summary.read_text().splitlines()[-10:]] if summary.exists() else [],
             "bedrock_until": until if until > time.time() else None, "free_gb": shutil.disk_usage(store.root).free // 2**30,
             "load": round(os.getloadavg()[0], 1)}
 

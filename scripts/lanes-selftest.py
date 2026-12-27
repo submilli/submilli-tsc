@@ -424,6 +424,33 @@ def test_status_tells_work_from_review_and_its_round(w):
 test_status_tells_work_from_review_and_its_round.world = dict(rows=ready("PRF-001"), lanes=1)
 
 
+def test_a_resumed_session_is_paid_once(w):
+    # Its total holds what the runs before it cost; another session's adds up.
+    logs = w.state / "logs"
+    logs.mkdir(parents=True)
+
+    def ran(name, session, *totals):
+        events = [{"type": "system", "subtype": "init", "session_id": session}]
+        events += [{"type": "result", "session_id": session, "total_cost_usd": total} for total in totals]
+        (logs / name).write_text("".join(json.dumps(event) + "\n" for event in events))
+
+    ran("A-PRF-001-20261227-090000.jsonl", "one", 40.0, 42.46, 42.46)
+    ran("A-PRF-001-20261227-110000.jsonl", "one", 44.0)
+    ran("B-PRF-001-20261227-120000.jsonl", "two", 1.5)
+    ran("A-PRF-0010-20261227-120000.jsonl", "three", 100.0)
+    state = {"phase": "working", "row": "PRF-001", "pid": os.getpid(), "started": time.time(), "provider": "subscription", "cost": 87.96}
+    (w.state / "lane-A.json").write_text(json.dumps(state))
+    # PRF-001 as a lane of the old sum wrote it, and a row whose logs are gone.
+    (w.state / "summary.tsv").write_text("".join(f"2026-12-27 12:06\tA\t{row}\t183\t87.96\tsubscription\tabc\n" for row in ("PRF-001", "PRF-002")))
+    seen = w.status()
+    assert seen["lanes"]["A"]["cost"] == 45.5, seen["lanes"]["A"]
+    assert [line.split("\t")[4] for line in seen["landed"]] == ["45.5", "87.96"], seen["landed"]
+    (w.state / "lane-A.json").write_text(json.dumps({**state, "phase": "stopped"}))
+
+
+test_a_resumed_session_is_paid_once.world = dict(rows=ready("PRF-001"), lanes=1)
+
+
 def run(name, test):
     directory, world = tempfile.mkdtemp(prefix="lanes-selftest-"), None
     try:
