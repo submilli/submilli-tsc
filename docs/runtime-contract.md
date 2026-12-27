@@ -4037,7 +4037,8 @@ written before it reads as before.
   predicate's type at run time (SUB-2694).
 - `new Array(n).fill(v)` runs by `ArrayConstructor#withLength` (SUB-2806), and
   `new Array(a, b)` by `ArrayConstructor#<new>` (SUB-2628): INT-154 lowers the
-  first.
+  first (`lower_filled_length` of `lowering/calls.rs`), and the second is the
+  construct signature's call.
 - The check-discipline rule keeps a new value the body's own after `fill` or
   `sort` (SUB-2815).
 - `fs.lines()` is buffered, and host calls no longer contend for one lock

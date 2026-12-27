@@ -17157,9 +17157,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `<T>(...items: T[]): T[]`, run by the same host functions.
 - Upstream issue: SUB-2823 (filed 2026-12-25, the Submilli team's
   `interpreter` project). Row `array-constructor-signature`.
-- Owner: the re-pin that brings it. INT-154's acceptance names
-  `Array(n).fill("x")`, which waits for it; its `new Array(n).fill(v)` does
-  not.
+- Owner: the re-pin that brings it. INT-154 accepts and lowers
+  `Array(n).fill("x")` as its `new` (D-1098; a test gives the prelude the call
+  signatures), so the re-pin adds a parity script of it and nothing else.
 
 ## I-909 — The value of an overloaded function of the prelude is refused
 
@@ -17795,3 +17795,48 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: the optional call's callee reads a dependency's static as the read
   outside a call does.
 - Owner: INT-098.
+
+## I-1134 — `new Array(n).fill(v)` with no type argument is `unknown[]`
+
+- Programs (INT-154, 2026-12-27): `const xs: number[] = new Array(3).fill(0);`,
+  `const dp = new Array(n).fill(0); dp[1] = dp[0] + 1;`, a return or an argument of
+  a `number[]`.
+- TypeScript (its `lib.d.ts`) accepts them: `new Array(n)` is an `any[]`.
+- Ours: TS2322 or TS2345 ("Type 'unknown[]' is not assignable to type
+  'number[]'"), and TS2571 ("Object is of type 'unknown'") at `dp[0]`: the prelude at `f354577a` declares `new
+  <T>(arrayLength: number): T[]` and no `any[]` signature (SUB-2628), whose `T`
+  TypeScript infers from nothing. `new Array<number>(n).fill(0)`, `(new Array(n)
+  as number[]).fill(0)` and `new Array(n).fill(0) as number[]` type check and run.
+- Fix: row `filled-array-element` (`Proposed`), the element type taken from `v`;
+  without it, the three errors get the repair `new Array<number>(n).fill(0)`.
+- Owner: PRF-065.
+
+## I-1135 — An array made by `fill` or `new Array` is not one that O-20 knows no other place holds
+
+- Programs (INT-154, 2026-12-27; the first two at its base too): `const a: (number |
+  string)[] = [1, 2].fill(0);`, `const a: (number | string)[] = new Array(1, 2);`,
+  `const a: (number | string)[] = new Array<number>(2).fill(0);`, and each
+  returned at `(number | null)[]`.
+- TypeScript accepts them, and each array is made there. `[2, 1].sort()` and
+  `Array.from({ length: 2 }, () => 0)` in the same places are accepted.
+- Ours: TS2322 of row `array-invariance` (O-20): `MAKES_ARRAYS`
+  (`checker/profile/fresh_values.rs`) lists no `Array#fill`, and a `new Array`
+  is none of the forms `Places` reads.
+- Fix: a `new` of the prelude's `Array` makes an array of the elements it is
+  given, and `fill` returns its receiver, with the value it is given among the
+  elements: `[{ v: 1 }].fill(o)` at a wider member stays rejected, as `o` is
+  held elsewhere.
+- Owner: PRF-065.
+
+## I-1136 — `new (Array<string>)(n)` passes the rule of the length form and throws at run time
+
+- Programs (INT-154's fix check, 2026-12-27; its base too): `new
+  (Array<string>)(2).length`, `(new (Array<string>)(2)).fill("a").join()`.
+- TypeScript accepts both; JavaScript gives `2` and `a,a`.
+- Ours: no STC0040, and each throws at run time "TypeError: `new Array(2)` makes
+  an array of holes, which arrays cannot have". The callee is an instantiation
+  expression, which `array_rules` does not take for the global `Array`.
+- Fix: the rule and `filled_length` read the constructor through its
+  instantiation expression: the first is STC0040, the second runs as `new
+  Array<string>(2).fill("a")` does.
+- Owner: PRF-065.

@@ -4,7 +4,8 @@
 //! are rejected (STC0040) in `submilli` mode with the repair, at the call,
 //! and the lowering reports nothing of its own there (INT-026); the
 //! element form (two or more arguments, or one that cannot be a number)
-//! adds no error of the rule's. TypeScript accepts each rejected program
+//! adds no error of the rule's, and neither does the length form of a
+//! number that `.fill(v)` fills at once (D-1003, INT-154). TypeScript accepts each rejected program
 //! with its `lib.d.ts` (`tsc --strict`), and under the runtime's prelude,
 //! whose `ArrayConstructor` declares the construct signatures since 0.8.0
 //! (SUB-2628), a `new` has the rule's error alone; the call `Array(…)`,
@@ -129,8 +130,7 @@ fn accepted(source: &str) {
 
 #[test]
 fn the_length_form_is_rejected_with_its_repair_at_the_call() {
-    // The row's forms: a `new` and a call, with type arguments, and the
-    // `new` under a `.fill(v)` (at the `new`, not the chain).
+    // The row's forms: a `new` and a call, with type arguments.
     let n = "const n: number = 3;\n";
     rejected(&format!("{n}const a = new Array(n);\n"), &["new Array(n)"]);
     rejected(&format!("{n}const a = Array(n);\n"), &["Array(n)"]);
@@ -141,10 +141,6 @@ fn the_length_form_is_rejected_with_its_repair_at_the_call() {
     rejected(
         &format!("{n}const a = Array<number>(n);\n"),
         &["Array<number>(n)"],
-    );
-    rejected(
-        &format!("{n}const a = new Array(n).fill(0);\n"),
-        &["new Array(n)"],
     );
     // A literal, `0` (no hole, but the length form all the same: `[]`
     // is the repair) and an invalid length (JavaScript's `RangeError`).
@@ -169,6 +165,171 @@ fn the_length_form_is_rejected_with_its_repair_at_the_call() {
             &format!("function f({parameter}) {{\n  return new Array({argument});\n}}\n"),
             &[&format!("new Array({argument})")],
         );
+    }
+}
+
+/// The `new` forms of a number that `.fill(v)` fills at once (D-1003):
+/// each accepted, with no error of any kind.
+#[test]
+fn a_length_form_that_fill_fills_at_once_is_accepted() {
+    for filled in [
+        "new Array(n).fill(0)",
+        "new Array(3).fill(0)",
+        // An invalid length is JavaScript's `RangeError`, at run time.
+        "new Array(-1).fill(0)",
+        "new Array<number>(n).fill(0)",
+        "new Array<string>(n).fill(\"x\")",
+        // What reads no element between them.
+        "(new Array(n)).fill(0)",
+        "new Array(n)!.fill(0)",
+        "(new Array<number>(n) satisfies number[]).fill(0)",
+        "(new Array(n) as number[]).fill(0)",
+        "(<number[]>new Array(n)).fill(0)",
+        "((new Array(n)) as number[])!.fill(0)",
+        "(new Array(n) as unknown as number[]).fill(0)",
+        "((new Array(n) as [number, number]) as unknown[]).fill(0)",
+        "(new Array<number | string>(n)! as number[]).fill(0)",
+        // The names and the call as JavaScript reads them.
+        "new (Array)(n).fill(0)",
+        "new Array(n)[\"fill\"](0)",
+        "new Array(n)[`fill`](0)",
+        "(new Array(n).fill)(0)",
+        "new Array(n).fill!(0)",
+        "new Array(n)?.fill(0)",
+        // What reads the filled array.
+        "new Array(n).fill(0).map((_, i) => i)",
+        "new Array(n).fill(0).fill(1, 2)",
+    ] {
+        let source = format!("const n: number = 3;\nconst a = {filled};\n");
+        assert_eq!(found(&source), [], "{filled}");
+    }
+    for (parameters, parameter) in [
+        ("", "x: 1 | 2"),
+        ("", "x: number & { readonly brand: \"id\" }"),
+        ("<T extends number>", "x: T"),
+    ] {
+        let source = format!(
+            "function f{parameters}({parameter}): number {{\n  return new Array(x).fill(0).length;\n}}\n"
+        );
+        assert_eq!(found(&source), [], "{parameter}");
+    }
+    assert_eq!(
+        found(
+            "enum E {\n  A,\n  B,\n}\nfunction f<T>(x: E, v: T): T[] {\n  return new Array<T>(x).fill(v);\n}\n"
+        ),
+        []
+    );
+}
+
+/// The call form has the pin's TS2348 alone, until the prelude declares it
+/// (I-908).
+#[test]
+fn a_call_that_fill_fills_at_once_has_no_error_of_the_rules() {
+    let n = "const n: number = 3;\n";
+    for filled in ["Array(n).fill(\"x\")", "Array<string>(n).fill(\"x\")"] {
+        let (rule, others) = split(&format!("{n}const a = {filled};\n"));
+        assert!(rule.is_empty(), "{filled}");
+        assert_eq!(others.len(), 1, "{filled}: {others:?}");
+        assert_eq!(others[0].2, NOT_CALLABLE, "{filled}");
+    }
+    rejected(&format!("{n}const a = Array(n).join();\n"), &["Array(n)"]);
+}
+
+/// A type or a name the pin does not know, in the argument or a cast, is
+/// that error's alone.
+#[test]
+fn a_filled_length_form_of_an_error_is_the_pins_alone() {
+    for source in [
+        "const a = new Array(missing).fill(0);\n",
+        "const a = (new Array(3) as Missing[]).fill(0);\n",
+        "const a = (new Array(3) as Missing).fill(0);\n",
+        "const a = ((new Array(3) as Missing) as number[]).fill(0);\n",
+        "function f(n: Missing) {\n  return new Array<number>(n).fill(0);\n}\n",
+        "function f(n: Missing) {\n  return new Array<number>(n);\n}\n",
+    ] {
+        let diagnostics = found(source);
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
+        assert!(
+            diagnostics[0].1.starts_with("Cannot find name"),
+            "{diagnostics:?}"
+        );
+    }
+}
+
+/// Each condition of D-1098, not met: the array is read or left with holes,
+/// or its argument may be its element.
+#[test]
+fn a_length_form_that_fill_does_not_fill_at_once_is_rejected() {
+    let n = "const n: number = 3;\n";
+    for (source, at) in [
+        // Read, held or copied before the `fill`.
+        ("const a = new Array(n);\na.fill(0);\n", "new Array(n)"),
+        ("const a = new Array(n).slice().fill(0);\n", "new Array(n)"),
+        ("const a = [new Array(n)].fill([]);\n", "new Array(n)"),
+        (
+            "const a = (n > 1 ? new Array<number>(n) : [1]).fill(0);\n",
+            "new Array<number>(n)",
+        ),
+        // A `fill` of a part leaves holes.
+        ("const a = new Array(n).fill(0, 1);\n", "new Array(n)"),
+        ("const a = new Array(n).fill(0, 0, 2);\n", "new Array(n)"),
+        (
+            "const v: [number, number] = [0, 1];\nconst a = new Array(n).fill(...v);\n",
+            "new Array(n)",
+        ),
+        // Of no value, the pin's TS2554 beside it.
+        ("const a = new Array(n).fill();\n", "new Array(n)"),
+        // Another method, a `fill` that is no call of it, a call that is no
+        // `fill`'s receiver.
+        ("const a = new Array(n).join();\n", "new Array(n)"),
+        ("const a = new Array(n).fill;\n", "new Array(n)"),
+        ("const a = [0].fill(new Array(n));\n", "new Array(n)"),
+        (
+            "const o = { fill: (x: unknown) => x };\nconst a = o.fill(new Array(n));\n",
+            "new Array(n)",
+        ),
+        // A key the program reads.
+        (
+            "const k = \"fill\";\nconst a = new Array(n)[k](0);\n",
+            "new Array(n)",
+        ),
+        // A receiver of a tuple's type, whose length nothing proves.
+        (
+            "const a = (new Array(n) as [number, number]).fill(0);\n",
+            "new Array(n)",
+        ),
+        // An interface's that extends `Array`, whose `fill` may be its own.
+        (
+            "interface L extends Array<number> { z?: number }\nconst a = (new Array(n) as L).fill(0);\n",
+            "new Array(n)",
+        ),
+        // Another name of the constructor, and a spread that may give one
+        // number.
+        (
+            "const A = Array;\nconst a = new A(n).fill(0);\n",
+            "new A(n)",
+        ),
+        (
+            "const xs: [number] = [3];\nconst a = new Array(...xs).fill(0);\n",
+            "new Array(...xs)",
+        ),
+    ] {
+        let (rule, _) = split(&format!("{n}{source}"));
+        assert_eq!(rule, [at], "{source}");
+    }
+    // An argument that may be the array's one element.
+    for (parameters, parameter) in [
+        ("", "x: number | string"),
+        ("", "x: number | undefined"),
+        ("", "x: unknown"),
+        ("", "x: any"),
+        ("<T>", "x: T"),
+        ("<T extends number | string>", "x: T"),
+    ] {
+        let source =
+            format!("function f{parameters}({parameter}) {{\n  return new Array(x).fill(x);\n}}\n");
+        let (rule, _) = split(&source);
+        assert_eq!(rule, ["new Array(x)"], "{parameter}");
     }
 }
 
@@ -579,6 +740,32 @@ fn many_calls_and_deep_arguments_are_checked_in_linear_time() {
     let started = Instant::now();
     let (rule, _) = split(&source);
     assert!(rule.is_empty());
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
+    // Many filled forms, some under many parentheses.
+    let mut source = String::from("const n: number = 3;\n");
+    for index in 0..2_000 {
+        writeln!(
+            source,
+            "const a{index} = new Array<number>(n).fill({index});"
+        )
+        .unwrap();
+    }
+    let depth = 200;
+    for index in 0..100 {
+        writeln!(
+            source,
+            "const b{index} = {}new Array<number>(n){}.fill(0);",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        )
+        .unwrap();
+    }
+    let started = Instant::now();
+    assert_eq!(found(&source), []);
     assert!(
         started.elapsed() < Duration::from_secs(60),
         "{:?}",

@@ -154,6 +154,140 @@ fn a_generic_method_of_the_global_scope_boxes_what_its_declaration_types_by_a_ty
     );
 }
 
+/// Upstream's form of the `new Array(n)` of a `new Array(n).fill(v)`
+/// (SUB-2806, INT-154): a `Call` of the hidden `withLength`, of the type of
+/// `fill`'s receiver, with no test of its slots for a cast between the two.
+#[test]
+fn a_length_form_that_fill_fills_is_the_preludes_with_length() {
+    let typed_ast = lowered(
+        "function f<T, N extends number>(n: number, m: N, v: T): number {\n  const a = new Array(n).fill(0);\n  const b = new Array<T>(m).fill(v);\n  const c = (new Array(n) as string[]).fill(\"x\");\n  const d = new Array(1, 2).fill(0);\n  return a.length + b.length + c.length + d.length;\n}\n",
+    );
+    assert_eq!(
+        described_calls(&typed_ast),
+        [
+            "submilli:prelude#ArrayConstructor#withLength(1): unknown[]",
+            "submilli:prelude#Array.fill<>(boxed, plain, plain): unknown[]",
+            "submilli:prelude#ArrayConstructor#withLength(1): T[]",
+            "submilli:prelude#Array.fill<>(boxed, plain, plain): T[]",
+            "submilli:prelude#ArrayConstructor#withLength(1): string[]",
+            "submilli:prelude#Array.fill<>(boxed, plain, plain): string[]",
+            "submilli:prelude#ArrayConstructor.(new)(1): number[]",
+            "submilli:prelude#Array.fill<>(boxed, plain, plain): number[]",
+        ]
+    );
+    assert!(
+        expressions(&typed_ast)
+            .iter()
+            .all(|e| !matches!(e.kind, TypedExprKind::Cast { .. }))
+    );
+}
+
+/// No assertion or cast between the two is a node of the tree: each keeps a
+/// type of its own, whose test would read the slots before `fill`.
+#[test]
+fn what_is_between_a_length_form_and_its_fill_is_no_node() {
+    for receiver in [
+        "(new Array<string | number>(n)! as string[])",
+        "((new Array(n)! satisfies unknown[]) as string[])",
+        "((new Array(n) satisfies unknown[])! as string[])!",
+        "(<string[]>new Array<unknown>(n)!)",
+        "(new Array(n) as unknown as string[])",
+        "((new Array<unknown>(n) as [number]) as unknown as string[])",
+    ] {
+        let typed_ast = lowered(&format!(
+            "function f(n: number): string[] {{\n  return {receiver}.fill(\"x\");\n}}\n"
+        ));
+        assert_eq!(
+            described_calls(&typed_ast),
+            [
+                "submilli:prelude#ArrayConstructor#withLength(1): string[]",
+                "submilli:prelude#Array.fill<>(boxed, plain, plain): string[]",
+            ],
+            "{receiver}"
+        );
+        assert!(
+            expressions(&typed_ast).iter().all(|e| !matches!(
+                e.kind,
+                TypedExprKind::Cast { .. } | TypedExprKind::NonNullAssert { .. }
+            )),
+            "{receiver}"
+        );
+    }
+    // Of a type parameter's elements too.
+    let typed_ast = lowered(
+        "function f<T>(v: T): T[] {\n  return (new Array<unknown>(2) as T[]).fill(v);\n}\n",
+    );
+    assert_eq!(
+        described_calls(&typed_ast)[0],
+        "submilli:prelude#ArrayConstructor#withLength(1): T[]"
+    );
+    // The empty array is no flow of the generic functions it is filled with.
+    let typed_ast = lowered(
+        "function id<T>(x: T): T { return x; }\nfunction f(): (<T>(x: T) => T)[] {\n  return (new Array<unknown>(2) as (<T>(x: T) => T)[]).fill(id);\n}\n",
+    );
+    assert!(
+        described_calls(&typed_ast)[0]
+            .starts_with("submilli:prelude#ArrayConstructor#withLength(1): "),
+    );
+}
+
+/// The one argument that is no number is the array's element, whatever
+/// `fill` does with it.
+#[test]
+fn an_element_form_that_fill_fills_keeps_its_construct_signature() {
+    let typed_ast = lowered(
+        "function f(x: never): number {\n  return new Array(\"s\").fill(\"t\").length + new Array<number>(x).fill(0).length;\n}\n",
+    );
+    let made: Vec<String> = described_calls(&typed_ast)
+        .into_iter()
+        .filter(|call| call.contains("ArrayConstructor"))
+        .collect();
+    assert_eq!(
+        made,
+        [
+            "submilli:prelude#ArrayConstructor.(new)(1): string[]",
+            "submilli:prelude#ArrayConstructor.(new)(1): number[]",
+        ]
+    );
+}
+
+/// `Array(n).fill(v)` lowers as its `new` does once the prelude declares
+/// `Array`'s call signatures (I-908, SUB-2823): here the construct ones.
+#[test]
+fn a_call_of_array_that_fill_fills_is_the_preludes_with_length() {
+    let mut prelude = runtime().remove(0);
+    let mut patched = 0;
+    for symbol in prelude.types.values_mut() {
+        if symbol.mangled_name == submilli_front_end::mangle::prelude("ArrayConstructor")
+            && let TypeKind::Interface {
+                call, construct, ..
+            } = &mut symbol.kind
+        {
+            call.clone_from(construct);
+            patched += 1;
+        }
+    }
+    assert_eq!(patched, 1);
+    let source = "const n: number = 3;\nconst a = Array(n).fill(\"x\");\nconst b = Array<string>(n).fill(\"x\");\n";
+    let (typed_ast, diagnostics) = inferred_with(source, &[prelude.clone()], &[]);
+    assert_eq!(diagnostics, []);
+    let lengths: Vec<String> = described_calls(&typed_ast)
+        .into_iter()
+        .filter(|call| call.contains("ArrayConstructor"))
+        .collect();
+    assert_eq!(
+        lengths,
+        [
+            "submilli:prelude#ArrayConstructor#withLength(1): unknown[]",
+            "submilli:prelude#ArrayConstructor#withLength(1): string[]",
+        ]
+    );
+    // The bare form stays the rule's.
+    let (_, diagnostics) = inferred_with("const a = Array(3);\n", &[prelude], &[]);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(diagnostics[0].message.contains("holes"));
+}
+
 #[test]
 fn a_new_of_a_generic_built_in_class_is_its_constructors_call() {
     // `new Map<K, V>()`: `Map` and `Set` are classes since SUB-489

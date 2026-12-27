@@ -2897,6 +2897,31 @@ fn a_value_made_only_from_primitives_is_the_bodys_own() {
     );
 }
 
+/// `new Array(n).fill(v)` is such a value too (INT-154), but for what it is
+/// filled with. No test of upstream's file: its front end takes no `new
+/// Array(n)`, and it tests the form through a relay
+/// (`crates/interpreter/tests/front_end_trait.rs`,
+/// `filling_a_new_array_before_a_check_is_no_change_to_the_callers_values`).
+#[test]
+fn an_array_made_and_filled_at_once_is_the_bodys_own() {
+    let because = |body: &str| {
+        crate::harness::expect_difference(crate::harness::FILLED_LENGTH_FORM);
+        examined_because(&format!("{body}\ncheck(\"x/run\", {{ id: input.id }});"))
+    };
+    assert_eq!(
+        because("const flags = new Array<number>(input.items.length).fill(0);\nflags[0] = 1;"),
+        None
+    );
+    assert_eq!(
+        because("const held = new Array<Ctx>(2).fill(input.settings);\nheld[0].id = \"x\";"),
+        Some(
+            "`run` changes a value the body does not own before `check()`, \
+             so every caller-supplied value in `run` is examined"
+                .to_string()
+        )
+    );
+}
+
 /// A new value stays the body's own when a method changes it and returns it,
 /// but an object the method put inside it is still the caller's or a global's.
 #[test]

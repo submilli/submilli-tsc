@@ -1550,6 +1550,12 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         let signature = self.resolved_signature(node);
         let method = &self.called_method(node, method, signature)?;
+        if matches!(method.key, MemberKey::Call | MemberKey::Construct)
+            && let Some(filled) =
+                crate::filled_length::filled_receiver(self.checker, self.ast, node)
+        {
+            return self.lower_filled_length(node, filled, method);
+        }
         if method.generics().is_empty() {
             self.refuse_type_arguments(node)?;
         }
@@ -1566,6 +1572,39 @@ impl<'l> Lowerer<'l, '_> {
         let ty = self.recorded_type(node)?;
         let typed = (type_args, ty.clone());
         let call = self.method_call(node, method, signature, receiver, args, &facts, typed)?;
+        Ok((call, ty))
+    }
+
+    /// The `new Array(n)` (or `Array(n)`) `node` that the `.fill(v)` of the
+    /// receiver `filled` fills at once (`filled_length`, INT-154), resolved
+    /// to the length signature `length`: `Call` of the prelude's hidden
+    /// `ArrayConstructor#withLength`, upstream's form (SUB-2806), which
+    /// throws JavaScript's `RangeError` for an invalid length before the
+    /// fill value runs. It gives `n` slots of `undefined` that the
+    /// elements' type need not admit, so nothing else calls it. Its type is
+    /// the receiver's, whose assertions and casts the walk steps through
+    /// (`step_to_value`).
+    fn lower_filled_length(
+        &mut self,
+        node: Node,
+        filled: Node,
+        length: &Method<'l>,
+    ) -> Step<(TypedExprKind, Type)> {
+        let params = length.params();
+        let facts = self.parameter_facts(params);
+        let args = self.bind_arguments(node, params, &facts, None, GenericDefaults::Refused)?;
+        let ty = self.recorded_type(filled)?;
+        let mangled = mangle::extend(&length.owner.mangled_name, "withLength");
+        self.externals
+            .functions
+            .entry(mangled.clone())
+            .or_default()
+            .insert(facts.arity(params, 0, false));
+        let call = TypedExprKind::Call {
+            mangled,
+            args,
+            type_predicate: None,
+        };
         Ok((call, ty))
     }
 

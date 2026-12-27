@@ -143,6 +143,14 @@ pub const TYPESCRIPT_REJECTS: Cause = Cause {
     parts: &[Part::Rules, Part::Compiles],
 };
 
+/// `new Array(n).fill(v)`, which the engine's front end rejects: it knows
+/// no construct signature of `Array`, and its back end runs the tree of
+/// another front end (SUB-2806, INT-154).
+pub const FILLED_LENGTH_FORM: Cause = Cause {
+    text: "`new Array(n).fill(v)`, which the engine's front end rejects",
+    parts: &[Part::Rules, Part::Compiles],
+};
+
 /// An optional chain is our tree's held parts (D-403), where the engine's
 /// front end writes an `OptionalChain`: the engine's rules name what a
 /// held part reads, an optional call is a call of a held value, and the

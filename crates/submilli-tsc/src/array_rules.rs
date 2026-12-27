@@ -27,7 +27,10 @@
 //!   branded number, `{}`, `Object`, a union with one of these), or of a
 //!   type variable whose base constraint is one, or that has none.
 //!
-//! At the call, with the operator's message and repair.
+//! At the call, with the operator's message and repair; but for a `new
+//! Array(n)` or an `Array(n)` of a number that `.fill(v)` fills at once,
+//! which leaves no hole (D-1003; `filled_length`, which the lowering
+//! reads too).
 //!
 //! What it does not own: the element form, two or more arguments or one
 //! that cannot be a number (`new Array("s")`, `new Array(a, b)`), which
@@ -133,7 +136,9 @@ fn length_forms(
                 stack.push(child);
                 false
             });
-            if rules.is_length_form(node) {
+            if rules.is_length_form(node)
+                && crate::filled_length::filled_receiver(rules.checker, ast, node).is_none()
+            {
                 found.push((get_token_pos_of_node(ast, node, root, false), node.end(ast)));
             }
         }
@@ -390,12 +395,11 @@ impl Rules<'_, '_, '_> {
             return known;
         }
         let number = self.checker.number_type;
-        let error = self.checker.error_type;
         let mut seen: FxHashSet<TypeId> = FxHashSet::default();
         let mut pending = vec![ty];
         let mut found = false;
         while let Some(at) = pending.pop() {
-            if at == error || !seen.insert(at) {
+            if self.checker.is_error_type(at) || !seen.insert(at) {
                 continue;
             }
             if let Some(&known) = self.numbers.get(&at) {

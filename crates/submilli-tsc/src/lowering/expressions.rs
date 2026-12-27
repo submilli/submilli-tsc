@@ -193,7 +193,11 @@ impl Lowerer<'_, '_> {
             // operand flows to the operator's slot as well: asked too.)
             Ok((lowered, _)) => {
                 self.check_nested_generic_flow(converted, &lowered.1)?;
-                if node != converted {
+                // (Not a filled `new Array(n)`'s, which holds no value yet.)
+                if node != converted
+                    && crate::filled_length::length_form_in(self.checker, self.ast, converted)
+                        != Some(node)
+                {
                     self.check_nested_generic_flow(node, &lowered.1)?;
                 }
                 Ok(lowered)
@@ -211,14 +215,23 @@ impl Lowerer<'_, '_> {
     /// inside one), which makes what is inside a placeholder.
     fn step_to_value(&mut self, mut node: Node) -> Step<(Node, bool)> {
         let mut reported = false;
+        // What stands between a `new Array(n)` and the `.fill(v)` that fills
+        // it at once is no node of the tree: a cast's test would read the
+        // slots before the `fill` (`filled_length`, INT-154).
+        let filled = crate::filled_length::length_form_in(self.checker, self.ast, node);
         // (Not a cast whose written type a refused alias decides beside a
         // part of its own: it is lowered as a cast, and refused, I-536.)
         while let Some(inner) = self
             .sole_left_operand(node)
             .or_else(|| {
-                let operand = self.transparent_operand(node)?;
-                let decided = node.kind(self.ast) != SyntaxKind::SatisfiesExpression
-                    && self.is_decided_by_refused_alias(node.type_(self.ast));
+                let operand = match filled {
+                    Some(form) if form != node => node.expression(self.ast),
+                    _ => self.transparent_operand(node)?,
+                };
+                let decided = matches!(
+                    node.kind(self.ast),
+                    SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+                ) && self.is_decided_by_refused_alias(node.type_(self.ast));
                 (!decided).then_some(operand)
             })
             .or_else(|| self.instantiated_call(node))
