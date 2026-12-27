@@ -154,15 +154,18 @@ pub(super) fn package_test(
         .internal_modules
         .iter()
         .map(|(path, exports)| {
+            let mut exports = exports.clone();
+            let evaluation = crate::lowering::take_evaluation(owner, path, &mut exports);
             let mut module = PackageDeclaration::with_package(owner);
-            module.values = exports.values.clone();
-            module.types = exports.types.clone();
+            module.values = exports.values;
+            module.types = exports.types;
             module.refresh_shapes();
             (
                 path.clone(),
                 crate::typechecker::infer::TestModule {
                     declaration: module,
-                    unexported: exports.unexported.clone(),
+                    unexported: exports.unexported,
+                    evaluation,
                 },
             )
         })

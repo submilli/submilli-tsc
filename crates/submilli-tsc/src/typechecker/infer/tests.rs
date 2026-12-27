@@ -192,6 +192,7 @@ fn test_modules() -> BTreeMap<ModulePath, TestModule> {
             TestModule {
                 declaration,
                 unexported,
+                evaluation: None,
             },
         )
     })
@@ -401,6 +402,7 @@ fn a_test_modules_type_of_a_global_place_is_the_global() {
         TestModule {
             declaration: e,
             unexported: BTreeSet::new(),
+            evaluation: None,
         },
     )]
     .into_iter()

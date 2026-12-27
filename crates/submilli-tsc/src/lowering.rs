@@ -118,6 +118,7 @@ mod dependency_statics;
 mod dispatch;
 mod docs;
 mod elements;
+mod evaluations;
 mod exceptions;
 mod exports;
 mod expressions;
@@ -192,6 +193,7 @@ use crate::program::CheckerPool;
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
 pub(crate) use auto_accessors::is_auto_accessor_storage;
+pub(crate) use evaluations::take_evaluation;
 use rustc_hash::FxHashMap;
 pub(crate) use script::LoweringFailure;
 

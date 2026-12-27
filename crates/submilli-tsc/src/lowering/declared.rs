@@ -213,6 +213,15 @@ impl<'l> Library<'l> {
         self.scope.test_module_owner(&rendered.name)
     }
 
+    /// The function that evaluates the module whose rendered file is
+    /// `file`, one of the package under test's that its load does not
+    /// evaluate (`evaluations`); `None` for any other file.
+    pub(super) fn test_module_evaluation(&self, file: Node) -> Option<&'l MangledName> {
+        let index = *self.files.get(&file)?;
+        let rendered = self.scope.files().get(index)?;
+        self.scope.test_module_evaluation(&rendered.name)
+    }
+
     /// Whether `name` is a package of the compile.
     pub(super) fn is_package(&self, name: &str) -> bool {
         self.scope.submilli_scope().packages.contains(name)

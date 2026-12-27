@@ -17,7 +17,9 @@
 //! generic functions of the tree and the root's exports of one
 //! (`runtime_generics`) and the shapes of its types. Every other module's
 //! surface is the tree's `internal_modules` entry: its exported values and
-//! types and the names it declares without exporting. The declaration
+//! types and the names it declares without exporting, and, of a build for
+//! the package's tests, the function that evaluates a module the package's
+//! load does not (`evaluations`). The declaration
 //! passes the contract's type limits, as a declaration a consumer reads
 //! must (`check_type_limits`).
 //!
@@ -459,9 +461,11 @@ impl Lowerer<'_, '_> {
                 declaration.values = surface.exported_values();
                 declaration.types = surface.exported_types();
             } else {
-                self.typed_ast
-                    .internal_modules
-                    .insert(path, surface.internal_exports());
+                let mut exports = surface.internal_exports();
+                if let Some(evaluation) = self.evaluations.get(&surface.root) {
+                    super::evaluations::add_evaluation(evaluation.clone(), &mut exports);
+                }
+                self.typed_ast.internal_modules.insert(path, exports);
             }
         }
         if let Some(script) = self.library.script() {

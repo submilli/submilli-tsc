@@ -27,8 +27,8 @@
 //! do, in the order of the paths, and is not evaluated (D-716): JavaScript
 //! does not evaluate it when the package is loaded, so the lowering checks
 //! and lowers its declarations and leaves its top-level statements out of
-//! the tree's body (`Module::evaluated`; a test of the package that imports
-//! it is INT-134's).
+//! the tree's body (`Module::evaluated`). A test of the package that imports
+//! it evaluates it (`evaluations`, INT-151).
 
 #![deny(
     clippy::unwrap_used,
@@ -98,6 +98,9 @@ pub(crate) struct Module {
     /// Whether the package's load evaluates it: the root module and each
     /// module its evaluated imports reach (a script's one module is).
     pub(crate) evaluated: bool,
+    /// Of a module the load does not evaluate, the indexes in the set of the
+    /// others its imports evaluate, each once, in the order of the imports.
+    unevaluated_imports: Vec<usize>,
 }
 
 impl Module {
@@ -123,6 +126,7 @@ impl ModuleSet {
                 path: None,
                 exported: FxHashSet::default(),
                 evaluated: true,
+                unevaluated_imports: Vec::new(),
             }],
             by_root,
             by_file,
@@ -203,6 +207,13 @@ impl ModuleSet {
             .and_then(|index| found.get(*index))
             .map(|(root, _, _)| exported_declaration_names(ast, *root))
             .unwrap_or_default();
+        // Where each file's module is in the evaluation order.
+        let mut positions = vec![0usize; found.len()];
+        for (position, index) in order.iter().enumerate() {
+            if let Some(slot) = positions.get_mut(*index) {
+                *slot = position;
+            }
+        }
         let mut modules = Vec::with_capacity(order.len());
         for (position, index) in order.into_iter().enumerate() {
             let Some((root, file, path)) = found.get(index) else {
@@ -219,6 +230,11 @@ impl ModuleSet {
                     FxHashSet::default()
                 },
                 evaluated: position < evaluated,
+                unevaluated_imports: if position < evaluated {
+                    Vec::new()
+                } else {
+                    unevaluated_imports(edges.get(index), &positions, evaluated)
+                },
             });
         }
         let by_root = modules
@@ -361,6 +377,18 @@ impl ModuleSet {
         self.root_module.as_ref()
     }
 
+    /// The source files of the modules `module`, one the package's load
+    /// does not evaluate, evaluates before itself that the load does not
+    /// either, in the order of its imports.
+    pub(crate) fn unevaluated_imports(&self, module: &Module) -> Vec<Node> {
+        module
+            .unevaluated_imports
+            .iter()
+            .filter_map(|index| self.modules.get(*index))
+            .map(|module| module.root)
+            .collect()
+    }
+
     /// The modules, in their evaluation order.
     pub(crate) fn modules(&self) -> &[Module] {
         &self.modules
@@ -460,6 +488,23 @@ impl ModuleSet {
         let own = |rest: &str| rest.starts_with(self.prefix.as_str());
         own(mangled) || mangled.strip_prefix("mod:").is_some_and(own)
     }
+}
+
+/// The places in the evaluation order (`positions`, by file) of the modules
+/// `imports` (by file) evaluates that are at `evaluated` or after, those the
+/// package's load does not evaluate: each once, in order.
+fn unevaluated_imports(
+    imports: Option<&Vec<usize>>,
+    positions: &[usize],
+    evaluated: usize,
+) -> Vec<usize> {
+    let mut seen = FxHashSet::default();
+    imports
+        .into_iter()
+        .flatten()
+        .filter_map(|index| positions.get(*index).copied())
+        .filter(|position| *position >= evaluated && seen.insert(*position))
+        .collect()
 }
 
 /// The module specifiers of `root`'s top-level imports and re-exports that

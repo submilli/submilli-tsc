@@ -1,0 +1,10 @@
+# A test's imports evaluate the modules the package's load does not
+# (INT-151), as JavaScript's do: in the order of the imports, wherever they
+# stand among the test's statements, each after what it imports, each once
+# (one two imports name, one two modules import, one the root reaches), a
+# re-export's too; one imported for its types alone, or by an import
+# TypeScript's emit drops, and one nothing imports are not evaluated.
+# name     dir    deps     root
+@t/log     log    -
+@t/geo     geo    @t/log
+main       test   @t/geo,@t/log   root test=@t/geo

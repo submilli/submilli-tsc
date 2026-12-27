@@ -42,7 +42,9 @@ unfit to compile; `Err` only for a syntax error, a limit or an internal
 failure. Submilli's rules and the classification of imports are the
 engine's (D-225). A package is lowered as
 a script is, its modules into one tree under upstream's mangled names, in
-JavaScript's evaluation order (`lowering::module_set`, INT-007, D-716),
+JavaScript's evaluation order (`lowering::module_set`, INT-007, D-716; a
+module the root does not reach is evaluated by a test's import of it,
+`lowering::evaluations`, INT-151, D-1128),
 and its `PackageDeclaration` and module surfaces built from the tree
 (`lowering::package_declaration`, D-718); `check_package` returns them as a
 `CheckedPackage` with every diagnostic. Each step runs on a compile

@@ -16482,7 +16482,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   that never runs (D-716 (2), which left a test's import to INT-128, and that
   part went to INT-134, D-754 (2)), and the test's import loads the package
   alone.
-- Owner: INT-151.
+- **Closed by INT-151 (2026-12-27, D-1128):** the build for tests gives the
+  module a function that evaluates it, and the test calls it first. Tests:
+  parity `packages/modules/test_unreached_module` and `test_evaluation_order`,
+  `tests/lowering_package_modules.rs`.
 
 ## I-875 — A class of a long name exported under many names writes the name at each
 
@@ -18065,3 +18068,87 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   key, a parameter and a literal take the base's time.
 - Fix: do not ask the list again while the same type is being resolved.
 - Owner: HRD-002 (D-204, D-984).
+
+## I-1224 — Upstream note: a variable a function initializes is not guarded before that
+
+- Program (INT-151, 2026-12-27): the package `@t/geo`, whose root does not import
+  `src/m.ts`, `export const a: number = f(); function f(): number { return b; }
+  const b: number = 3;`; its test imports `a` from it.
+- JavaScript: "ReferenceError: Cannot access 'b' before initialization".
+- The back end (`f354577a`): `0`; with `b` a string and `return b + "!"`, a
+  null-reference trap; with `return new K().v` of a class `K` declared after,
+  the instance; of a private static `#s` read before its initializer, its slot's
+  default, where JavaScript throws a `TypeError`. The same module imported by
+  the root throws.
+- Before INT-151 nothing of the module ran, so the first gave `0` and the class's
+  `null`. One program was right then and traps now: a module that catches its
+  own early read, whose test calls a function that does not need the result:
+  `export function area(w: number): number { return w * 7; } let ready: boolean =
+  false; try { ready = name().length > 0; } catch (e) { ready = false; } function
+  name(): string { return label + "!"; } const label: string = "geo";`. No
+  `catch` sees the trap.
+- Cause: `codegen/init_guard.rs` `guarded_globals` guards a global only where a
+  top-level statement assigns it first, and a module a test evaluates is the body
+  of a function (D-1128). `class_declaration_points` holds an index of a top-level
+  statement, so it cannot say where in a function a class is declared.
+- Proposed fix (a runtime change): guard a global no top-level statement assigns,
+  its flag set by its first assignment. The class's half needs CD-091's form.
+- Upstream issue: SUB-2852. Records: row `test-module-early-read` (§12); parity
+  `packages/modules/test_module_early_read`, in the ledger.
+
+## I-1225 — What a test's package loads is evaluated before the test's imports, imported or not
+
+- Programs (INT-151, 2026-12-27; its base too): the package `@t/geo` of a root of
+  `console.log("lib");` and a module `src/m.ts` of `export const a: number = 1;
+  console.log("m");` that the root does not import. (1) A test of `import { a }
+  from "../src/m";` alone. (2) One of that import, then `import "@t/geo";`.
+- JavaScript: (1) `m`; (2) `m`, `lib`.
+- Ours: `lib`, `m` in both. The load evaluates the root, every module it reaches,
+  the packages the tree imports and every package the test imports, before the
+  test's own statements, of which the module's evaluation is the first.
+- What shows it: effects at the top level of two of them (`console.log`), and a
+  value read from state they share: with `log` of `@t/log` counting its calls, a
+  root of `log("lib")` and `export const n: number = log("m");` in the module, the
+  test reads `2` for JavaScript's `1`; a package the test imports after the module
+  is evaluated before it. And a root that throws fails every test of the package,
+  one that imports only `../src/m` too, which JavaScript runs.
+- Not repaired by another function as D-1128's: other packages load the same build
+  (`submilli build` links the packages under test in their builds for tests), and
+  their programs do not call it.
+- Fix: CD-091 (`Proposed`), a form of the contract for a module evaluated on demand.
+- Owner: INT-202.
+
+## I-1226 — A build for tests words a warning of an unreached module's `check()` differently
+
+- Program (INT-151's behavior review, round 1, 2026-12-27): a module the root does
+  not reach with `check("fs.read", { path: "a" });` at its top level.
+- The engine's warning of the public build: "`check()` is called outside a
+  function"; of the build for tests: "`check()` is called in a function value that
+  no exported function or exported constant names", as the statements are the body
+  of one (D-1128). The place and the advice are the same: call it in the body of an
+  exported function. Its note, "the function value starts here", points at the module's
+  first statement, also for a `check()` in an arrow function of the module, where
+  the base's points at the arrow function. Before INT-151 both builds gave the first.
+- The tests' `AuthorityMap` has the module's effects under a callable of that
+  function, not under the module; nothing reads the map of a build for tests. The
+  backtrace of an error the module throws names that frame `<anonymous>`, where a
+  module the load evaluates has `<top level>`.
+- Fix: CD-091 (`Proposed`), whose form says the statements are the module's.
+- Owner: INT-202.
+
+## I-1227 — A file that imports thousands of modules its package's root does not reach passes the engine's limit of locals
+
+- Programs (INT-151's rust review, second fix check, 2026-12-27), each a package of
+  modules `src/m<i>` the root does not reach: (1) an unreached module of 3,500
+  lines `import "./m<i>";`, each `m<i>` of one call at its top level, and a test that
+  imports only a module the root reaches; (2) a test of 4,000 lines `import
+  "../src/m<i>";`, each `m<i>` of an `export const`. 3,000 in a module and 3,500 in a
+  test compile.
+- JavaScript, and INT-151's base: `1` for each.
+- Ours: the build for tests (1), or the test (2), is a `Limit` of the engine's
+  codegen, "the function this code compiles into needs more than the 50000 locals a
+  function may have": each import is a call of the module's evaluation (D-1128), and
+  the engine gives each call several locals. A public build of as many calls at one
+  top level meets the same limit.
+- Fix: CD-091 (`Proposed`), whose form needs no such calls.
+- Owner: INT-202.

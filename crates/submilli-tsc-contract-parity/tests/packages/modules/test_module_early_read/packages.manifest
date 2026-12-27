@@ -1,0 +1,6 @@
+# A module that a test's import evaluates reads its own variable before the
+# variable's declaration has run: JavaScript throws (I-1224, row
+# `test-module-early-read`, upstream's defect SUB-2852, in the ledger).
+# name     dir    deps     root
+@t/geo     geo    -
+main       test   @t/geo   root test=@t/geo

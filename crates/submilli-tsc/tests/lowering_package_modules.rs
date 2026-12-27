@@ -2100,6 +2100,231 @@ fn a_test_reads_the_statics_of_its_owners_modules_classes() {
     );
 }
 
+/// The package of a root that reaches `reached` alone, and four modules it
+/// does not: `m` imports `n`, `listed` re-exports `m`, `types` holds
+/// nothing that runs.
+const UNREACHED: [(&str, &str); 6] = [
+    (
+        "lib",
+        "import { r } from \"./reached\";\nexport function start(): number { return r; }\n",
+    ),
+    ("reached", "export const r: number = 1;\n"),
+    (
+        "m",
+        "import { n } from \"./n\";\nimport { r } from \"./reached\";\nexport class C { static s: number = n + r; }\nexport let q: number = 7;\n",
+    ),
+    ("n", "export const n: number = 1;\nconsole.log(\"n\");\n"),
+    ("listed", "export { q as p } from \"./m\";\n"),
+    (
+        "types",
+        "export interface Shape { w: number; }\nexport function f(): number { return 1; }\n",
+    ),
+];
+
+/// The function that evaluates the module `module` of `@acme/p`.
+fn evaluation(module: &str) -> String {
+    format!("mod:@acme/p#{module}#<evaluate>")
+}
+
+/// The functions the top-level statements of `typed_ast` call before the
+/// first that is no call, in order.
+fn leading_calls(typed_ast: &submilli_front_end::TypedAst) -> Vec<String> {
+    use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
+    typed_ast
+        .top_level_statements
+        .iter()
+        .map_while(|statement| {
+            let TypedStmtKind::Expr(call) = typed_ast.try_stmt(*statement).unwrap().kind else {
+                return None;
+            };
+            match &typed_ast.try_expr(call).unwrap().kind {
+                TypedExprKind::CallClosure { callee, args, .. } if args.is_empty() => {
+                    match &typed_ast.try_expr(*callee).unwrap().kind {
+                        TypedExprKind::GlobalRef { mangled, .. } => {
+                            Some(mangled.as_str().to_string())
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_build_for_tests_gives_a_function_to_each_module_its_load_does_not_evaluate() {
+    // INT-151 (I-874): in the module's surface, for the tests alone. One
+    // the load evaluates, and one of nothing that runs, have none.
+    let evaluations = |surface: PackageSurface| -> Vec<String> {
+        let checked = check_package_for("@acme/p", &UNREACHED, &[], None, surface).unwrap();
+        assert_eq!(checked.diagnostics, []);
+        let declared: Vec<&str> = checked
+            .typed_ast
+            .globals
+            .iter()
+            .map(|global| global.mangled_name.as_str())
+            .filter(|name| name.contains("<evaluate>"))
+            .collect();
+        let mut listed: Vec<String> = checked
+            .typed_ast
+            .internal_modules
+            .values()
+            .flat_map(|module| module.values.values())
+            .map(|value| value.mangled_name.as_str().to_string())
+            .filter(|name| name.contains("<evaluate>"))
+            .collect();
+        listed.sort();
+        assert_eq!(declared.len(), listed.len());
+        // Of each module's two globals, the function is not written after the
+        // load.
+        let rebindable: Vec<&str> = checked
+            .typed_ast
+            .rebindable_globals
+            .keys()
+            .map(submilli_front_end::MangledName::as_str)
+            .filter(|name| name.contains("<evaluate"))
+            .collect();
+        assert_eq!(rebindable.len(), listed.len());
+        assert!(rebindable.iter().all(|name| name.ends_with("<evaluated>")));
+        assert!(
+            checked
+                .declaration
+                .values
+                .values()
+                .all(|value| !value.mangled_name.as_str().contains("<evaluate"))
+        );
+        listed
+    };
+    assert_eq!(evaluations(PackageSurface::Public), [""; 0]);
+    assert_eq!(
+        evaluations(PackageSurface::WithTestModules),
+        [evaluation("listed"), evaluation("m"), evaluation("n")]
+    );
+}
+
+#[test]
+fn a_tests_imports_evaluate_the_modules_its_package_does_not_before_its_own_statements() {
+    let calls = |source: &str| -> Vec<String> {
+        let checked = check_test_of(&UNREACHED, PackageSurface::WithTestModules, source).unwrap();
+        assert_eq!(checked.diagnostics, [], "{source}");
+        leading_calls(&checked.typed_ast)
+    };
+    // In the order of the imports, wherever they stand, each module once;
+    // the class of the test is declared after them.
+    assert_eq!(
+        calls(
+            "class Own { static a: number = 1; }\nimport { p } from \"../src/listed\";\nimport { n } from \"../src/n\";\nimport { C } from \"../src/m\";\nimport * as again from \"../src/n\";\nconsole.log(Own.a, p, n, C.s, again.n);\n"
+        ),
+        [evaluation("listed"), evaluation("n"), evaluation("m")]
+    );
+    // An import of no name, and a re-export.
+    assert_eq!(
+        calls(
+            "import \"../src/n\";\nexport { q } from \"../src/m\";\nexport * from \"../src/listed\";\n"
+        ),
+        [evaluation("n"), evaluation("m"), evaluation("listed")]
+    );
+    // None: of types alone, one TypeScript's emit drops, a module the load
+    // evaluates, one of nothing that runs.
+    assert_eq!(
+        calls(
+            "import type { C } from \"../src/m\";\nimport { type q } from \"../src/m\";\nimport { n } from \"../src/n\";\nimport { r } from \"../src/reached\";\nimport { f } from \"../src/types\";\nconst c: C | null = null;\nconst w: typeof n = 1;\nconsole.log(r, f(), c === null, w);\n"
+        ),
+        [""; 0]
+    );
+}
+
+#[test]
+fn the_class_points_of_a_test_follow_its_imports_evaluations() {
+    let checked = check_test_of(
+        &UNREACHED,
+        PackageSurface::WithTestModules,
+        "import { q } from \"../src/m\";\nimport { n } from \"../src/n\";\nconsole.log(q + n);\nclass Own { static a: number = 1; }\nconsole.log(Own.a);\n",
+    )
+    .unwrap();
+    assert_eq!(checked.diagnostics, []);
+    // Two evaluations and the first statement are before the class.
+    assert_eq!(
+        checked
+            .typed_ast
+            .class_declaration_points
+            .values()
+            .copied()
+            .collect::<Vec<_>>(),
+        [3]
+    );
+}
+
+#[test]
+fn no_program_names_a_modules_evaluation() {
+    // The module's own export of the key's text is its export, and a test
+    // that names the function by it has the pin's error.
+    let owner = [
+        ("lib", "export const a: number = 1;\n"),
+        (
+            "m",
+            "function f(): number { return 3; }\nexport { f as \"<evaluate>\" };\nexport const q: number = f();\n",
+        ),
+        ("k", "export const k: number = 2;\n"),
+    ];
+    let checked = check_test_of(
+        &owner,
+        PackageSurface::WithTestModules,
+        "import { \"<evaluate>\" as f, q } from \"../src/m\";\nconst n: number = f() + q;\nconsole.log(n);\n",
+    )
+    .unwrap();
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(leading_calls(&checked.typed_ast), [evaluation("m")]);
+    for name in ["<evaluate>", "<evaluate>>"] {
+        let source = format!("import {{ \"{name}\" as f }} from \"../src/k\";\nf();\n");
+        let found = test_helps(&owner, &source);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0.contains("has no exported member"), "{found:?}");
+        assert!(
+            found[0].1.iter().all(|help| !help.contains("<evaluate")),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn many_modules_a_test_evaluates_are_lowered_in_linear_time() {
+    // Each module imports the 20 before it, and the test imports each one
+    // twice: the evaluations are one function a module and one call an
+    // import, however many modules an import reaches.
+    const MODULES: usize = 1_000;
+    let import = |path: &str, index: usize| format!("import \"{path}/m{index}\";\n");
+    let modules: Vec<(String, String)> = (0..MODULES)
+        .map(|index| {
+            let imports: Vec<String> = (index.saturating_sub(20)..index)
+                .map(|before| import(".", before))
+                .collect();
+            let source = format!("{}export const v: number = {index};\n", imports.concat());
+            (format!("m{index}"), source)
+        })
+        .chain([(
+            "lib".to_string(),
+            "export const a: number = 1;\n".to_string(),
+        )])
+        .collect();
+    let modules: Vec<(&str, &str)> = modules
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
+    let test: Vec<String> = (0..MODULES * 2)
+        .map(|index| import("../src", index % MODULES))
+        .collect();
+    let test = test.concat();
+    let started = std::time::Instant::now();
+    let checked = check_test_of(&modules, PackageSurface::WithTestModules, &test).unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(checked.diagnostics, []);
+    assert_eq!(leading_calls(&checked.typed_ast).len(), MODULES);
+    // (0.26 s in the `quick` profile.)
+    assert!(elapsed.as_secs() < 30, "{elapsed:?}");
+}
+
 #[test]
 fn a_tests_unknown_name_is_imported_from_its_owner_only_by_what_the_package_exports() {
     // DIA-002's import suggestions: `start` is the package's (its entry

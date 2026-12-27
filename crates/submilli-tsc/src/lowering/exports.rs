@@ -247,9 +247,15 @@ impl Lowerer<'_, '_> {
             // through their declarations, as a package's are, and the
             // package under test is loaded with the test (upstream's
             // `populate_test_module_import`) where the import loads it.
-            if let Some(owner) = self.test_module_owner_of(specifier) {
+            if let Some((file, owner)) = self.test_module_of(specifier) {
                 if load == Load::Loads {
                     self.typed_ast.imported_packages.insert(owner);
+                    // One the package's load does not evaluate, the import
+                    // does.
+                    if let Some(evaluation) = self.library.test_module_evaluation(file) {
+                        let span = self.span(statement)?;
+                        self.note_import_evaluation(evaluation, span);
+                    }
                 }
                 return Ok(());
             }
@@ -293,11 +299,11 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
-    /// The package under test whose module the module specifier
-    /// `specifier` of a package test names (the module the checker
-    /// resolved it to: one of the owner's modules the global scope
+    /// The rendered file of the module the module specifier `specifier` of
+    /// a package test names, with the package under test (the module the
+    /// checker resolved it to: one of the owner's modules the global scope
     /// rendered); `None` for any other.
-    fn test_module_owner_of(&mut self, specifier: Node) -> Option<String> {
+    fn test_module_of(&mut self, specifier: Node) -> Option<(Node, String)> {
         let module = self.checker.get_symbol_at_location(specifier, true);
         if module.is_nil() {
             return None;
@@ -306,7 +312,8 @@ impl Lowerer<'_, '_> {
         if file.is_nil() || file.kind(self.ast) != SyntaxKind::SourceFile {
             return None;
         }
-        self.library.test_module_owner(file).map(str::to_string)
+        let owner = self.library.test_module_owner(file)?;
+        Some((file, owner.to_string()))
     }
 
     /// The tree's `exports`: the entries of the names the script, or a

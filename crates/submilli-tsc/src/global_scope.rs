@@ -146,11 +146,15 @@ pub(crate) struct GlobalScope<'d> {
     /// A package test's modules, by path under `src/`, with their files'
     /// program paths (in the port form).
     test_module_files: BTreeMap<ModulePath, String>,
-    /// The names of the files of a package test's modules
-    /// ([`Self::test_module_files`]), with the package under test, whose
-    /// declarations they are.
-    test_module_names: BTreeSet<String>,
+    /// The path of each of a package test's modules
+    /// ([`Self::test_module_files`]), by the name of its file.
+    test_module_names: BTreeMap<String, ModulePath>,
+    /// The package under test, whose declarations those modules are.
     test_owner: Option<&'d str>,
+    /// The function that evaluates each module of a package test's that
+    /// the load of the package under test does not (the lowering's
+    /// `evaluations`), by path under `src/`.
+    test_evaluations: BTreeMap<&'d ModulePath, &'d MangledName>,
     /// The placeholders of the types no supplied package declares, each
     /// with the mangled name of the type it stands for.
     unsupplied: BTreeMap<String, String>,
@@ -278,7 +282,7 @@ impl<'d> GlobalScope<'d> {
             module_files.push(DeclarationFile { name, text });
         }
         let mut test_module_files = BTreeMap::new();
-        let mut test_module_names = BTreeSet::new();
+        let mut test_module_names = BTreeMap::new();
         for (index, (path, plan)) in test_plans.iter().enumerate() {
             let text = renderer.render_test_module(plan)?;
             renderer.charge_file(&text)?;
@@ -289,7 +293,7 @@ impl<'d> GlobalScope<'d> {
                     "{LIBRARY_DIRECTORY}/{name}"
                 )),
             );
-            test_module_names.insert(name.clone());
+            test_module_names.insert(name.clone(), (*path).clone());
             module_files.push(DeclarationFile { name, text });
         }
         let mut internal = internal::render(&mut renderer, INTERNAL_INDEX, prelude)?;
@@ -346,6 +350,7 @@ impl<'d> GlobalScope<'d> {
             test_owner: test_modules
                 .first()
                 .map(|(_, declaration)| declaration.package_name.as_str()),
+            test_evaluations: BTreeMap::new(),
             unsupplied,
             circular,
             hidden,
@@ -417,7 +422,29 @@ impl<'d> GlobalScope<'d> {
     /// other file.
     pub(crate) fn test_module_owner(&self, name: &str) -> Option<&'d str> {
         self.test_owner
-            .filter(|_| self.test_module_names.contains(name))
+            .filter(|_| self.test_module_names.contains_key(name))
+    }
+
+    /// The scope with the functions that evaluate the modules of a package
+    /// test's that the load of the package under test does not, by path
+    /// under `src/`.
+    pub(crate) fn with_test_evaluations(
+        self,
+        test_evaluations: BTreeMap<&'d ModulePath, &'d MangledName>,
+    ) -> Self {
+        Self {
+            test_evaluations,
+            ..self
+        }
+    }
+
+    /// The function that evaluates the module whose rendered file is
+    /// `name`, of a package test's modules
+    /// ([`Self::with_test_evaluations`]); `None` for one the package's load
+    /// evaluates, and for any other file.
+    pub(crate) fn test_module_evaluation(&self, name: &str) -> Option<&'d MangledName> {
+        let path = self.test_module_names.get(name)?;
+        self.test_evaluations.get(path).copied()
     }
 
     /// What the checker's profile hooks know of the scope: every package

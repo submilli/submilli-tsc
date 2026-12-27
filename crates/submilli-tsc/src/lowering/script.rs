@@ -54,8 +54,11 @@ pub(super) const MAX_TYPED_HEIGHT: u32 = 1024;
 pub(super) const TUPLE_REST_NOTE: &str = "row `tuple-rest`, the operator's O-65: its contract form is EXT-001's, and the Cargo feature `tuple-rest` lifts only this compiler's rejection of a written one (a tuple type, or a reference an instantiation makes one)";
 
 /// The levels of the tree above an unevaluated module's top-level
-/// statement: the `if (false)` and its block (`leave_out_unevaluated`).
+/// statement (`evaluations`): the `if (false)` and its block, and in a build
+/// for the package's tests the assignment of the evaluation function, the
+/// function and its block.
 const UNEVALUATED_LEVELS: u32 = 2;
+const EVALUATION_LEVELS: u32 = 3;
 
 /// The most parts of a type [`Lowerer::names_only_rooted_declarations`]
 /// takes in.
@@ -191,6 +194,11 @@ pub(super) struct Lowerer<'l, 'a> {
     /// Of a package, each module's surface, in the evaluation order
     /// (`exports`, `package_declaration`).
     pub(super) surfaces: Vec<super::package_declaration::ModuleSurface>,
+    /// Of a package built for its tests, the function that evaluates each
+    /// module its load does not, by the module's source file, and of a test,
+    /// the evaluations its imports run (`evaluations`).
+    pub(super) evaluations: FxHashMap<Node, submilli_front_end::ValueSymbol>,
+    pub(super) import_evaluations: super::evaluations::ImportEvaluations,
     /// The interfaces the package exports read for a class's non-public
     /// member (`package_declaration`'s `refuse_exported_class_bases`),
     /// each once for the whole package however many modules export it.
@@ -822,30 +830,37 @@ impl Lowerer<'_, '_> {
         // global wherever it is declared (the script's scope is one).
         // A module the package's load does not evaluate comes after those
         // it does (`module_set`): its statements are lowered, then left out
-        // of the tree's body, which JavaScript never runs.
-        let (functions, others): (Vec<(bool, Node)>, Vec<(bool, Node)>) = roots
+        // of the tree's body (`evaluations`).
+        let (functions, others): (Vec<(Node, Node)>, Vec<(Node, Node)>) = roots
             .iter()
             .flat_map(|root| {
-                let evaluated = self
-                    .modules
-                    .of_root(*root)
-                    .is_none_or(|module| module.evaluated);
                 root.statements(ast)
                     .iter()
-                    .map(move |statement| (evaluated, statement))
+                    .map(move |statement| (*root, statement))
             })
             .partition(|(_, statement)| statement.kind(ast) == SyntaxKind::FunctionDeclaration);
-        let mut unevaluated_from: Option<(usize, Node)> = None;
-        for (evaluated, statement) in others {
-            if !evaluated && unevaluated_from.is_none() {
-                unevaluated_from = Some((self.typed_ast.top_level_statements.len(), statement));
+        let mut unevaluated: Vec<super::evaluations::Unevaluated> = Vec::new();
+        for (root, statement) in others {
+            let evaluated = self
+                .modules
+                .of_root(root)
+                .is_none_or(|module| module.evaluated);
+            if !evaluated && unevaluated.last().is_none_or(|module| module.root != root) {
+                unevaluated.push(super::evaluations::Unevaluated {
+                    root,
+                    first: statement,
+                    from: self.typed_ast.top_level_statements.len(),
+                });
             }
             let mark = self.kept_mark();
             let uses = self.rooted_search.uses_mark();
             // An unevaluated module's statement is lowered at the height it
-            // has in the tree, below the block that never runs
-            // (`leave_out_unevaluated`: an `if` and its block).
-            let around = if evaluated { 0 } else { UNEVALUATED_LEVELS };
+            // has in the tree (`leave_out_unevaluated`).
+            let around = match evaluated {
+                true => 0,
+                false if self.modules.is_test_build() => EVALUATION_LEVELS,
+                false => UNEVALUATED_LEVELS,
+            };
             self.depth = self.depth.saturating_add(around);
             let lowered = self.lower_top_level(statement);
             self.depth = self.depth.saturating_sub(around);
@@ -873,9 +888,8 @@ impl Lowerer<'_, '_> {
                 Err(Stop::Failed(failure)) => return Err(failure),
             }
         }
-        if let Some((from, first)) = unevaluated_from {
-            self.go_on(|lowerer| lowerer.leave_out_unevaluated(from, first))?;
-        }
+        self.go_on(|lowerer| lowerer.leave_out_unevaluated(&unevaluated))?;
+        self.go_on(Lowerer::evaluate_imports)?;
         for (_, function) in functions {
             let mark = self.kept_mark();
             match self.lower_function(function) {
@@ -1124,6 +1138,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             covering,
             typed_ast: TypedAst::with_package(package),
             surfaces: Vec::new(),
+            evaluations: FxHashMap::default(),
+            import_evaluations: super::evaluations::ImportEvaluations::default(),
             surface_interfaces: FxHashSet::default(),
             inherited_statics: super::inherited_statics::Listings::default(),
             listing_plan: super::inherited_statics::ListingPlan::default(),
@@ -1720,44 +1736,6 @@ impl Lowerer<'_, '_> {
             Ok(()) | Err(Stop::Refused | Stop::Covered) => Ok(()),
             Err(Stop::Failed(failure)) => Err(failure),
         }
-    }
-
-    /// The top-level statements from `from` on, of the modules the
-    /// package's load does not evaluate (`first` the first of them), put in
-    /// a block that never runs (`if (false) { … }`, at `first`): the tree
-    /// keeps what they lower to, which the other tables name, and the
-    /// package's load runs none of it, as JavaScript's. A class declared
-    /// at a point past `from` is declared after the block, one at `from`
-    /// before it: nothing of the block runs either way.
-    fn leave_out_unevaluated(&mut self, from: usize, first: Node) -> Step<()> {
-        let statements = &mut self.typed_ast.top_level_statements;
-        let body: Vec<StmtId> = statements
-            .get(from..)
-            .map(<[StmtId]>::to_vec)
-            .unwrap_or_default();
-        if body.is_empty() {
-            return Ok(());
-        }
-        statements.truncate(from);
-        let span = self.span(first)?;
-        let condition = self.push_expr(TypedExprKind::Boolean(false), span, Type::Boolean)?;
-        let then_block = self.push_stmt(TypedStmtKind::Block(body), span)?;
-        let never = self.push_stmt(
-            TypedStmtKind::If {
-                condition,
-                then_block,
-                else_block: None,
-            },
-            span,
-        )?;
-        self.typed_ast.top_level_statements.push(never);
-        let after = from.saturating_add(1);
-        for point in self.typed_ast.class_declaration_points.values_mut() {
-            if *point > from {
-                *point = after;
-            }
-        }
-        Ok(())
     }
 
     /// One statement of the script's top level, but a function.

@@ -1715,7 +1715,11 @@ still resolves:
   - `runtime_types` from all modules, statics stripped;
   - `runtime_generics`; refreshed `shapes`; `exports`;
   - `internal_modules` for non-entry modules, `finalizer_argument` for a
-    valid `finalizer` export;
+    valid `finalizer` export (since INT-151 a build for tests adds to the
+    entry of a module the load does not evaluate the `let` of
+    the function that evaluates it, `mod:<package>#<module>#<evaluate>`, which
+    the test's tree calls;
+    upstream's front end writes none, D-1128);
   - `runtime_functions`/`runtime_globals`/`closure_caches` left for codegen.
 - The package path is drivable through public API since 7fb0831e: the
   rules over a supplied `TypedAst` (`check_package`,

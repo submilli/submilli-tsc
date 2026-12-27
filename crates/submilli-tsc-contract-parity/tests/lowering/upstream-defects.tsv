@@ -98,3 +98,4 @@ packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/f
 1152_a_regular_expression_of_a_large_count.ts	SUB-2849	throws	SyntaxError	(nothing)
 1153_the_elements_of_an_array_like.ts	SUB-2850	result	,|	(nothing)
 1172_date_utc_held_with_arguments_left_out.ts	SUB-2115	result	1	1\n2\n3\n
+packages/modules/test_module_early_read	SUB-2852	result	0	(nothing)

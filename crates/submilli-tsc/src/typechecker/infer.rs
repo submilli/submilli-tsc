@@ -45,8 +45,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
 use submilli_front_end::type_size::TypeTooLarge;
 use submilli_front_end::{
-    Diagnostic, FileId, ModulePath, PackageDeclaration, PackageSurface, Severity, Sources, Span,
-    TypedAst,
+    Diagnostic, FileId, MangledName, ModulePath, PackageDeclaration, PackageSurface, Severity,
+    Sources, Span, TypedAst,
 };
 
 use crate::features::Features;
@@ -178,6 +178,9 @@ pub(crate) struct TestModule {
     /// message of an import of one names (here the pin's TS2305; the hint
     /// is DIA-002's).
     pub(crate) unexported: BTreeSet<String>,
+    /// The function the test's import of the module calls, where the
+    /// package's load does not evaluate it (the lowering's `evaluations`).
+    pub(crate) evaluation: Option<MangledName>,
 }
 
 /// `infer_with_transitive_for_owner_checked` on the calling thread: the
@@ -236,7 +239,13 @@ pub(crate) fn infer_script_structured(
     check_declaration_types(rendered.iter().map(|(_, declaration)| *declaration))?;
     check_declaration_types(packages.iter().chain(transitive).copied())?;
     check_well_formed(package_name, packages, transitive, &rendered)?;
-    let scope = GlobalScope::for_owner(packages, transitive, owning_package, &rendered)?;
+    let evaluations = test_modules
+        .iter()
+        .flat_map(|test| test.modules.iter())
+        .filter_map(|(path, module)| Some((path, module.evaluation.as_ref()?)))
+        .collect();
+    let scope = GlobalScope::for_owner(packages, transitive, owning_package, &rendered)?
+        .with_test_evaluations(evaluations);
     let (path, importable) = match test_modules {
         None => (SCRIPT_PATH.to_string(), Modules::Script),
         Some(test) => {

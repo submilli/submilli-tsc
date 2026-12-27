@@ -1,0 +1,6 @@
+# A package's test imports a module the package's root does not reach
+# (I-874, INT-151): the import evaluates it, its statics and its top-level
+# statements, before the test's own.
+# name     dir    deps     root
+@t/geo     geo    -
+main       test   @t/geo   root test=@t/geo

@@ -620,6 +620,7 @@ fn declaration_differences(
     // the cases under `packages/modules/`).
     let mut ours = ours;
     without_listed_statics(&mut ours);
+    without_evaluations(&mut ours);
     let mut differences = Vec::new();
     let mut compare = |part: &str, ours: String, theirs: String| {
         if ours != theirs {
@@ -762,6 +763,18 @@ fn without_listed_statics(checked: &mut CheckedPackage) {
         for symbol in module.types.values_mut() {
             strip(symbol);
         }
+    }
+}
+
+/// Our check `checked` without the function in the surface of each module
+/// the package's load does not evaluate, which a test's import of the module
+/// calls (INT-151, D-1128). Upstream's front end evaluates every module when
+/// the package is loaded, and has none.
+fn without_evaluations(checked: &mut CheckedPackage) {
+    for module in checked.typed_ast.internal_modules.values_mut() {
+        module
+            .values
+            .retain(|_, value| !value.mangled_name.as_str().ends_with("#<evaluate>"));
     }
 }
 
@@ -987,4 +1000,84 @@ fn normalized(value: &impl serde::Serialize, package: &str, ours: bool) -> Strin
     template_aliases(&json, &mut aliases);
     unlabel(&mut json, package, ours, &aliases);
     serde_json::to_string_pretty(&json).unwrap_or_default()
+}
+
+/// The engine's compile for its tests of the package `name` of `modules`.
+fn compiled_for_tests(name: &str, modules: &[(&str, &str)]) -> up::CompiledPackage {
+    let modules: Vec<(ModulePath, &str)> = modules
+        .iter()
+        .map(|(path, text)| (ModulePath::from(*path), *text))
+        .collect();
+    compile_package_ours_with(
+        &TscFrontEnd,
+        name,
+        &modules,
+        &stdlib(),
+        (&[], &[]),
+        &PackageOptions {
+            for_tests: true,
+            ..PackageOptions::default()
+        },
+    )
+    .unwrap_or_else(|run| panic!("{name}: {run:?}"))
+}
+
+#[test]
+fn the_engines_warnings_of_a_module_a_test_evaluates_do_not_name_its_evaluation() {
+    // INT-151 (D-1128, I-1226): the module's statements are the body of a
+    // function the author did not write.
+    let compiled = compiled_for_tests(
+        "@t/checks",
+        &[
+            ("lib", "/** One. */\nexport const x: number = 1;\n"),
+            (
+                "m",
+                "import { check } from \"submilli:security\";\nexport const q: number = 7;\ncheck(\"fs.read\", { path: \"a\" });\n",
+            ),
+        ],
+    );
+    let warnings: Vec<(&str, Vec<&str>)> = compiled
+        .warnings
+        .iter()
+        .map(|warning| {
+            let help = warning.help.iter().map(String::as_str).collect();
+            (warning.message.as_str(), help)
+        })
+        .collect();
+    assert_eq!(
+        warnings,
+        [(
+            "`check()` is called in a function value that no exported function or exported constant names",
+            vec!["Call `check()` directly in the body of an exported function"]
+        )]
+    );
+}
+
+#[test]
+fn many_modules_a_test_evaluates_are_within_the_engines_limits() {
+    // INT-151: the engine's authority analysis holds 262,144 effects, and
+    // copies those of a function to each that calls it by name. Each module
+    // here has ones of its own at its top level, and the evaluations call
+    // each other through a local.
+    let modules: Vec<(String, String)> = (0..1_500_usize)
+        .map(|index| {
+            let imports: String = (index.saturating_sub(5)..index)
+                .map(|before| format!("import \"./m{before}\";\n"))
+                .collect::<Vec<_>>()
+                .concat();
+            let source = format!(
+                "{imports}console.log(\"a\");\nconsole.log(\"b\");\nexport const v: number = {index};\n"
+            );
+            (format!("m{index}"), source)
+        })
+        .chain([(
+            "lib".to_string(),
+            "/** One. */\nexport const x: number = 1;\n".to_string(),
+        )])
+        .collect();
+    let modules: Vec<(&str, &str)> = modules
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
+    assert_eq!(compiled_for_tests("@t/chain", &modules).warnings, []);
 }

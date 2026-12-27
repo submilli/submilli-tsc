@@ -4810,14 +4810,25 @@ fn package_chain(k: usize, evaluated: bool) -> Vec<(contract::ModulePath, String
 
 /// Ours of the package [`package_chain`] at `k` (its messages, or `Ok`
 /// with the contract's measure of the tree, `tree_height::check_typed`).
-fn package_height(k: usize, evaluated: bool) -> String {
+fn package_height(k: usize, evaluated: bool, for_tests: bool) -> String {
     let modules = package_chain(k, evaluated);
     let modules: Vec<(contract::ModulePath, &str)> = modules
         .iter()
         .map(|(path, text)| (path.clone(), text.as_str()))
         .collect();
     let stdlib = stdlib();
-    match common::back_end::check_package_with(&FRONT_END, "@t/h", &modules, &stdlib, &[], &[]) {
+    let checked = common::back_end::check_package_with_options(
+        &FRONT_END,
+        "@t/h",
+        &modules,
+        &stdlib,
+        (&[], &[]),
+        &common::back_end::PackageOptions {
+            for_tests,
+            ..Default::default()
+        },
+    );
+    match checked {
         Ok(checked) if checked.diagnostics.is_empty() => {
             match up::tree_height::check_typed(&checked.typed_ast, up::CompilerStage::Infer) {
                 Ok(()) => "Ok".to_string(),
@@ -4832,19 +4843,30 @@ fn package_height(k: usize, evaluated: bool) -> String {
 #[test]
 fn an_unevaluated_modules_statement_is_within_the_contracts_height() {
     // The block that never runs (D-716 (2)) holds an unevaluated module's
-    // statements two levels deeper than an evaluated one's.
+    // statements two levels deeper than an evaluated one's. In a
+    // build for the package's tests the function that evaluates the module
+    // holds them three levels deeper (INT-151).
     let failures = on_big_stack(move || {
         let mut failures = Vec::new();
-        for (evaluated, ours) in [(true, 1023), (false, 1021)] {
-            let at = package_height(ours, evaluated);
+        for (evaluated, for_tests, ours) in [
+            (true, false, 1023),
+            (false, false, 1021),
+            (false, true, 1020),
+        ] {
+            let at = package_height(ours, evaluated, for_tests);
             if at != "Ok" {
-                failures.push(format!("evaluated {evaluated} at {ours}: {at}"));
+                failures.push(format!(
+                    "evaluated {evaluated}, for tests {for_tests}, at {ours}: {at}"
+                ));
             }
-            let past = package_height(ours + 1, evaluated);
+            let past = package_height(ours + 1, evaluated, for_tests);
             if !past
                 .contains("lowered expression nesting exceeds the compiler limit of 1024 levels")
             {
-                failures.push(format!("evaluated {evaluated} at {}: {past}", ours + 1));
+                failures.push(format!(
+                    "evaluated {evaluated}, for tests {for_tests}, at {}: {past}",
+                    ours + 1
+                ));
             }
         }
         failures

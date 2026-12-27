@@ -187,7 +187,7 @@ fn check_script(
             test.surface
                 .modules
                 .iter()
-                .map(|(path, exports)| Ok((path.clone(), test_module(test.owner, exports)?)))
+                .map(|(path, exports)| Ok((path.clone(), test_module(test.owner, path, exports)?)))
                 .collect::<Result<_, CompilerFailure>>()
         })
         .transpose()
@@ -259,19 +259,25 @@ pub(crate) fn script_importable<'a>(request: &ScriptRequest<'a>) -> Vec<&'a Pack
 /// A non-entry module's exports as a declaration named after its package,
 /// so a test binds them as it binds a package's (upstream's `test_module`),
 /// checked against the type limits before its shapes are derived: a type
-/// past them would make `refresh_shapes` walk it whole.
+/// past them would make `refresh_shapes` walk it whole. The function that
+/// evaluates the module is no export of it: the test calls it, and names
+/// none.
 fn test_module(
     owner: &PackageDeclaration,
+    path: &ModulePath,
     exports: &InternalModuleExports,
 ) -> Result<TestModule, CompilerFailure> {
+    let mut exports = exports.clone();
+    let evaluation = crate::lowering::take_evaluation(&owner.package_name, path, &mut exports);
     let mut declaration = PackageDeclaration::with_package(owner.package_name.clone());
-    declaration.values = exports.values.clone();
-    declaration.types = exports.types.clone();
+    declaration.values = exports.values;
+    declaration.types = exports.types;
     check_declaration_types([&declaration])?;
     declaration.refresh_shapes();
     Ok(TestModule {
         declaration,
-        unexported: exports.unexported.clone(),
+        unexported: exports.unexported,
+        evaluation,
     })
 }
 
