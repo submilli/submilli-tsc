@@ -34,6 +34,12 @@ redundant_clone = "warn"
 # Debug builds (and tests, which inherit them) keep file and line tables
 # only (D-639): no gate stage runs a debug build, panics and backtraces keep
 # their files and lines, and full debug info filled the disk.
+# For a row in work (D-1022): release code, rebuilt incrementally. The gate and the
+# tests that measure time use `release`.
+[profile.quick]
+inherits = "release"
+incremental = true
+
 [profile.dev]
 debug = "line-tables-only"
 

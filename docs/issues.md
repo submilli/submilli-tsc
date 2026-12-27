@@ -15766,7 +15766,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-842 — O-132's walk does not end at a static field's initializer
 
-- Still open: `implicit-calls` is not decided (D-1011).
+- Closed by D-1024: the operator dropped `implicit-calls`. TypeScript's narrowing
+  stays, and a read of a variable another function may assign is checked at the
+  run (PRF-034).
 - Program (PRF-025 review round 4, 2026-12-21): `let g: string | number
   = "a"; function f(n: number): number { if (n === 0) { g = 5; return 0;
   } if (typeof g === "string") { class K { static x = f(0); } return
@@ -15784,8 +15786,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `implicit-calls` is approved, O-132 can end there by listing the
   initializer's calls as the range's.
 - Not built by PRF-030: `implicit-calls` is still `Proposed`.
-- Owner: PRF-010 (D-1011; was PRF-031, D-1002), once the operator decides
-  `implicit-calls`.
 
 ## I-843 — No note names the cause of a read the flow rows of PRF-026 widen
 
@@ -17392,6 +17392,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   Fix: where the operand of a `!` may be a missing value, a local, a field or a
   result typed by it is lowered with a `boolean` for its `false` or `true`, at its
   slot and its reads; a test of each form above, stored, passed and returned.
+  Owner of this part: INT-161 (D-1024).
 - Two more of the same checks, each a `TypeError` or a `MissingValueError` with
   nothing stale, where JavaScript and the review base give the value:
   - `(m["q"] as number | string) ?? true` of a `Record<string, string>` without
@@ -17487,5 +17488,5 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   operator TypeScript types `never` (`const v = only || items[0]`), read as the left
   operand of an operator in the closure (`const show = () => String(v && ready)`),
   throws where `show` is written before `v`, and gives JavaScript's `true` after it.
-- Owner: INT-148, with I-921: the local's own type (`boolean`) for its slot and its
+- Owner: INT-161 (D-1024; was INT-148), with I-921's `isNew`: the local's own type (`boolean`) for its slot and its
   reads settles both; a test of each use above.

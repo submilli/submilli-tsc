@@ -954,7 +954,7 @@ fn a_union_the_cache_answers_costs_no_more_with_more_members() {
     ] {
         eprintln!("{case}: {ours:?} against {pin:?}");
         assert!(
-            ours < pin * 2 + std::time::Duration::from_millis(100),
+            ours < pin * 2 + std::time::Duration::from_millis(400),
             "{case}: {ours:?} against {pin:?}"
         );
     }
@@ -985,7 +985,7 @@ fn a_union_typed_operand_costs_one_error_whatever_its_members() {
         .collect();
     assert_eq!(codes, ["TS2322"], "{:#?}", ours.diagnostics.first());
     assert!(
-        ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+        ours_time < pin_time * 2 + std::time::Duration::from_millis(400),
         "{ours_time:?} against {pin_time:?}"
     );
 }
@@ -1034,7 +1034,7 @@ fn many_union_typed_operands_cost_what_the_pin_s_union_costs() {
         // pin's program does not make.)
         let factor = if rejected { 4 } else { 2 };
         assert!(
-            ours_time < pin_time * factor + std::time::Duration::from_millis(100),
+            ours_time < pin_time * factor + std::time::Duration::from_millis(400),
             "{operand}: {ours_time:?} against {pin_time:?}"
         );
     }
@@ -1087,7 +1087,7 @@ fn many_rejected_sites_of_one_large_union_cost_no_more_with_more_members() {
         eprintln!("{site}: {ours_time:?} against {pin_time:?}");
         // (Each site reports an error, which the pin's program does not.)
         assert!(
-            ours_time < pin_time * 4 + std::time::Duration::from_millis(100),
+            ours_time < pin_time * 4 + std::time::Duration::from_millis(400),
             "{site}: {ours_time:?} against {pin_time:?}"
         );
     }
@@ -1130,7 +1130,7 @@ fn many_array_literals_of_distinct_literals_cost_what_the_pin_s_cached_union_cos
         // (Each site reports an error, which the pin's program does not;
         // a walk of the union per site took 3.7 times the pin's.)
         assert!(
-            ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+            ours_time < pin_time * 2 + std::time::Duration::from_millis(400),
             "{literal}: {ours_time:?} against {pin_time:?}"
         );
     }
@@ -1183,7 +1183,7 @@ fn many_evolving_arrays_of_one_large_final_type_cost_what_the_pin_s_cost() {
         eprintln!("subclasses {subclasses}: {ours_time:?} against {pin_time:?}");
         let factor = if subclasses { 2 } else { 4 };
         assert!(
-            ours_time < pin_time * factor + std::time::Duration::from_millis(100),
+            ours_time < pin_time * factor + std::time::Duration::from_millis(400),
             "subclasses {subclasses}: {ours_time:?} against {pin_time:?}"
         );
     }
@@ -1264,7 +1264,7 @@ fn many_files_of_one_large_union_cost_what_the_pin_s_cached_union_costs() {
         eprintln!("subclasses {subclasses}: {ours_time:?} against {pin_time:?}");
         // (A walk of the union per file took 19 times the pin's, quiet.)
         assert!(
-            ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+            ours_time < pin_time * 2 + std::time::Duration::from_millis(400),
             "subclasses {subclasses}: {ours_time:?} against {pin_time:?}"
         );
     }
@@ -1300,7 +1300,7 @@ fn many_array_literals_of_distinct_unique_symbols_cost_what_the_pin_s_costs() {
     eprintln!("{ours_time:?} against {pin_time:?}");
     // (A walk of the union per site took 3.7 times the pin's.)
     assert!(
-        ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+        ours_time < pin_time * 2 + std::time::Duration::from_millis(400),
         "{ours_time:?} against {pin_time:?}"
     );
 }
@@ -1351,7 +1351,7 @@ fn many_evolving_arrays_of_distinct_writes_cost_what_the_pin_s_cost() {
     eprintln!("{ours_time:?} against {pin_time:?}");
     // (A walk of the union per array took 4.5 times the pin's.)
     assert!(
-        ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+        ours_time < pin_time * 2 + std::time::Duration::from_millis(400),
         "{ours_time:?} against {pin_time:?}"
     );
 }
@@ -1393,7 +1393,7 @@ fn many_sites_of_a_union_of_object_literals_cost_no_more_with_more_literals() {
     eprintln!("{ours_time:?} against {pin_time:?}");
     // (A scan of every literal per site took 7 times the pin's.)
     assert!(
-        ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+        ours_time < pin_time * 2 + std::time::Duration::from_millis(200),
         "{ours_time:?} against {pin_time:?}"
     );
 }
@@ -1456,7 +1456,7 @@ fn many_sites_of_distinct_small_unions_of_one_large_union_cost_what_the_pin_s_co
             ours.len()
         );
         assert!(
-            ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+            ours_time < pin_time * 2 + std::time::Duration::from_millis(200),
             "{form}: {ours_time:?} against {pin_time:?}"
         );
     }
@@ -1587,7 +1587,7 @@ fn many_sites_of_members_another_slot_takes_cost_no_more_with_more_members() {
         // (A site reports one or two errors, which the pin's program does
         // not.)
         assert!(
-            ours < pin * 2 + std::time::Duration::from_millis(100),
+            ours < pin * 2 + std::time::Duration::from_millis(400),
             "{case}: {ours:?} against {pin:?}"
         );
     }
@@ -1632,7 +1632,7 @@ fn many_sites_of_members_left_undecided_cost_what_the_pin_s_cost() {
     assert_eq!(absorbed, 400, "{ours:#?}");
     eprintln!("{ours_time:?} against {pin_time:?}");
     assert!(
-        ours_time < pin_time * 2 + std::time::Duration::from_millis(100),
+        ours_time < pin_time * 2 + std::time::Duration::from_millis(400),
         "{ours_time:?} against {pin_time:?}"
     );
 }

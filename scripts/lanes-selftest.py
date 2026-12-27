@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""Tests of scripts/lanes.py: the lanes run against a temporary repository
+with a fake agent and a fake gate. No network, no build.
+
+    scripts/lanes-selftest.py [test name ...]
+"""
+
+import concurrent.futures
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+# The agent: `behavior/<ROW>` holds one word per run, taken in turn (the last
+# one repeats); every prompt and setting is appended to `calls`.
+AGENT = r'''#!/usr/bin/env python3
+import json, os, re, subprocess, sys, time, uuid
+from pathlib import Path
+base = Path(os.environ["FAKE"]); args = sys.argv[1:]; prompt = args[-1]
+branch = subprocess.run(["git", "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
+row = re.search(r"PLAN-ISSUE-STATUS: done (\S+)", prompt)[1]
+bedrock = os.environ.get("CLAUDE_CODE_USE_BEDROCK") == "1"
+resume = args[args.index("--resume") + 1] if "--resume" in args else None
+with open(base / "calls", "a") as f:
+    f.write(json.dumps({"row": row, "bedrock": bedrock, "resume": resume, "branch": branch, "model": args[args.index("--model") + 1], "prompt": prompt, "at": time.time()}) + "\n")
+b = base / "behavior" / row
+words = b.read_text().split() if b.exists() else ["done"]
+if len(words) > 1: b.write_text(" ".join(words[1:]))
+word = words[0]
+say = lambda e: print(json.dumps(e), flush=True)
+say({"type": "system", "subtype": "init", "session_id": resume or str(uuid.uuid4())})
+def git(*a): subprocess.run(["git", *a], check=True, capture_output=True)
+def finish(text, **more): say({"type": "result", "subtype": "success", "is_error": False, "result": text, "total_cost_usd": 1.5, **more}); sys.exit(0)
+def implement():
+    plan = Path("docs/plan.md"); t = plan.read_text()
+    t = re.sub(rf"\| {row} \| [^|]+ \|", f"| {row} | Done |", t)
+    done = set(re.findall(r"\| (\S+) \| Done \|", t))
+    out = []
+    for l in t.splitlines():
+        c = [x.strip() for x in l.split("|")[1:-1]]
+        if len(c) == 5 and c[1] == "Planned" and all(d in done for d in re.findall(r"[A-Z]+-\d+", c[3])): l = l.replace("| Planned |", "| Ready |")
+        out.append(l)
+    plan.write_text("\n".join(out) + "\n")
+    Path(f"docs/work-items/{row}.md").write_text("x\n")
+    if Path("shared").exists(): Path("shared").write_text(f"{row}\n")
+    git("add", "-A"); git("commit", "-q", "-m", f"{row}: work")
+if word == "limit":
+    say({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": time.time() + 3600}}); time.sleep(60)
+if word == "overage":
+    say({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "isUsingOverage": True, "resetsAt": time.time() + 3600}}); time.sleep(60)
+if word == "429": finish("You've hit your limit", is_error=True, api_error_status=429)
+if word == "crash": sys.exit(1)
+if word == "lost": finish("No conversation found with session ID", is_error=True)
+if word == "silent": finish("I am still working")
+if word == "slow": time.sleep(60)
+if word == "wait":
+    while not (base / "go").exists(): time.sleep(0.05)
+if word == "blocked":
+    Path("wip").write_text("half\n"); finish(f"No access.\nPLAN-ISSUE-STATUS: blocked {row}")
+if word == "secret": Path("leak").write_text("lin_" + "api_" + "a" * 30 + "\n")
+if word == "badgate": Path("broken").write_text("x\n")
+if word == "approve": Path("docs/approved").write_text("x\n")
+rebasing = Path(subprocess.run(["git", "rev-parse", "--git-path", "rebase-merge"], capture_output=True, text=True).stdout.strip()).exists()
+if rebasing:
+    Path("shared").write_text("both\n")
+    for f in ("docs/plan.md",):
+        t = Path(f).read_text()
+        if "<<<<" in t:
+            both = set(re.findall(r"\| (\S+) \| Done \|", t)); keep = []; ours = True
+            for l in t.splitlines():
+                if l.startswith("<<<<"): ours = True; continue
+                if l.startswith("===="): ours = False; continue
+                if l.startswith(">>>>"): ours = True; continue
+                if ours: keep.append(l)
+            Path(f).write_text("\n".join(re.sub(rf"\| ({'|'.join(both)}) \| [^|]+ \|", r"| \1 | Done |", l) for l in keep) + "\n")
+    git("add", "-A"); git("-c", "core.editor=true", "rebase", "--continue"); finish(f"PLAN-ISSUE-STATUS: done {row}")
+if "The lane's script is landing" in prompt:
+    Path("broken").unlink(missing_ok=True); git("add", "-A"); git("commit", "-q", "--amend", "--no-edit"); finish(f"PLAN-ISSUE-STATUS: done {row}")
+implement()
+say({"type": "result", "subtype": "success", "is_error": False, "result": "A turn ended.", "total_cost_usd": 1.0})
+finish(f"All done.\nPLAN-ISSUE-STATUS: done {row}")
+'''
+
+GATE = r'''#!/usr/bin/env python3
+import os, sys, time
+from pathlib import Path
+base = Path(os.environ["FAKE"])
+running = base / "gate-running"
+try: running.mkdir()
+except FileExistsError: (base / "two-gates").touch()
+time.sleep(0.15)
+running.rmdir()
+with open(base / "gates", "a") as f: f.write(Path.cwd().name + "\n")
+sys.exit(1 if Path("broken").exists() else 0)
+'''
+
+CHECK_PLAN = '''import sys
+from pathlib import Path
+if Path("docs/approved").exists(): print("CD-001 became Approved; only the operator approves or rejects"); sys.exit(1)
+'''
+
+
+class World:
+    def __init__(self, directory, rows, lanes=2, preferences="", shared=False):
+        self.base = Path(directory).resolve()
+        self.env = {**os.environ, "FAKE": str(self.base), "LANES_CLAUDE": str(self.base / "claude"), "LANES_REMOTE": "github",
+                    "LANES_POLL": "0.2", "LANES_GRACE": "1", "HOME": str(self.base / "home"),
+                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        self.lanes = lanes
+        (self.base / "behavior").mkdir()
+        (self.base / "home").mkdir()
+        for name, text in (("claude", AGENT), ("gate", GATE)):
+            (self.base / name).write_text(text)
+            (self.base / name).chmod(0o755)
+        self.git("init", "-q", "--bare", "-b", "main", "remote.git", cwd=self.base)
+        self.root = self.base / "repo"
+        self.git("clone", "-q", "-o", "github", str(self.base / "remote.git"), str(self.root), cwd=self.base)
+        (self.root / "docs/work-items").mkdir(parents=True)
+        (self.root / "scripts").mkdir()
+        (self.root / "docs/work-items/README.md").write_text("x\n")
+        plan = "| ID | Status | T | D | A |\n|---|---|---|---|---|\n" + "".join(f"| {i} | {s} | t | {d or '—'} | a |\n\n" for i, s, d in rows)
+        (self.root / "docs/plan.md").write_text(plan)
+        (self.root / "docs/decisions.md").write_text("| D-1021 | x |\n")
+        (self.root / "docs/lanes.tsv").write_text(preferences)
+        if shared:
+            (self.root / "shared").write_text("base\n")
+        (self.root / "scripts/lanes.py").write_text((HERE / "lanes.py").read_text())
+        (self.root / "scripts/check-plan.py").write_text(CHECK_PLAN)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.git("push", "-q", "github", "HEAD:main")
+        self.state = self.root / ".git/lanes"
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.root, env=self.env, check=True, capture_output=True, text=True).stdout
+
+    def behave(self, row, *words):
+        (self.base / "behavior" / row).write_text(" ".join(words))
+
+    def lane(self, *args):
+        done = subprocess.run([sys.executable, "scripts/lanes.py", "--local", *args], cwd=self.root, env=self.env, capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, done.stderr + done.stdout
+        return done.stdout
+
+    def start(self, *args):
+        self.lane("start", "--plain", "--lanes", str(self.lanes), "--gate", str(self.base / "gate"), "--dir", str(self.base / "lanes"),
+                  "--min-free-gb", "0", *args)
+
+    def status(self):
+        return json.loads(self.lane("status", "--json"))
+
+    def until(self, what, seconds=25):
+        end = time.time() + seconds
+        while time.time() < end:
+            if what():
+                return
+            time.sleep(0.1)
+        raise AssertionError("timed out\n" + self.events())
+
+    def finished(self):
+        states = [json.loads(p.read_text()) for p in self.state.glob("lane-*.json")]
+        return len(states) >= self.lanes and all(s.get("phase") in ("stopped", "failed") for s in states)
+
+    def events(self):
+        return (self.state / "events.log").read_text()
+
+    def calls(self, row=None):
+        path = self.base / "calls"
+        calls = [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+        return [c for c in calls if row in (None, c["row"])]
+
+    def landed(self):
+        return [l.split(":")[0] for l in self.git("--git-dir", str(self.base / "remote.git"), "log", "--reverse", "--format=%s", "main").splitlines()[1:]]
+
+
+def ready(*names):
+    return [(n, "Ready", "") for n in names]
+
+
+def test_rows_land_in_parallel(w):
+    """Two lanes work at once, one gate per row, never two gates at a time."""
+    w.start()
+    w.until(w.finished)
+    assert sorted(w.landed()) == ["INT-001", "INT-002", "PRF-001", "PRF-002", "PRF-003"], w.events()
+    assert not (w.base / "two-gates").exists()
+    assert len((w.base / "gates").read_text().splitlines()) == 5
+    assert {c["branch"] for c in w.calls("PRF-001")} == {"row/PRF-001"}
+    firsts = [c["row"] for c in w.calls()][:2]
+    assert sorted(firsts) == ["INT-001", "PRF-001"], firsts
+    ids = [c["prompt"].split("own ranges: ")[1].split(";")[0] for c in w.calls()]
+    assert len(set(ids)) == 5 and "D-1022 to D-1031" in ids, ids
+    assert not w.git("branch", "--list", "row/*").strip()
+    assert all(line.split("\t")[4] == "1.5" for line in (w.state / "summary.tsv").read_text().splitlines())
+
+
+test_rows_land_in_parallel.world = dict(rows=ready("PRF-001", "PRF-002") + [("PRF-003", "Planned", "PRF-002, INT-001")] + ready("INT-001", "INT-002"),
+                                        preferences="INT-001\tB\nINT-002\tB\nPRF-001\tA\nPRF-002\tA\n")
+
+
+def test_stop_lets_each_lane_land_its_row(w):
+    w.behave("PRF-001", "wait")
+    w.behave("PRF-002", "wait")
+    w.start()
+    w.until(lambda: len(w.calls()) == 2)
+    w.lane("stop")
+    assert all(l["stopping"] for l in w.status()["lanes"].values())
+    (w.base / "go").touch()
+    w.until(w.finished)
+    assert sorted(w.landed()) == ["PRF-001", "PRF-002"], w.events()
+    w.start()
+    w.until(w.finished)
+    assert sorted(w.landed()) == ["PRF-001", "PRF-002", "PRF-003"], w.events()
+
+
+test_stop_lets_each_lane_land_its_row.world = dict(rows=ready("PRF-001", "PRF-002", "PRF-003"))
+
+
+def test_stop_of_one_lane(w):
+    w.behave("PRF-001", "wait")
+    w.behave("INT-001", "wait")
+    w.start()
+    w.until(lambda: len(w.calls()) == 2)
+    w.lane("stop", "A")
+    (w.base / "go").touch()
+    w.until(w.finished)
+    assert len(w.landed()) == 3 and {c["row"] for c in w.calls()} == {"PRF-001", "INT-001", "PRF-002"}
+    assert "A stopped: the stop signal" in w.events() and "B stopped: no Ready row" in w.events(), w.events()
+
+
+test_stop_of_one_lane.world = dict(rows=ready("PRF-001", "INT-001", "PRF-002"), preferences="PRF-001\tA\nINT-001\tB\n")
+
+
+def test_stop_now_interrupts_and_start_resumes(w):
+    w.behave("PRF-001", "slow", "done")
+    w.start()
+    w.until(lambda: w.calls() and w.status()["lanes"]["A"]["phase"] == "working")
+    w.until(lambda: json.loads((w.state / "lane-A.json").read_text()).get("session"))
+    began = time.time()
+    w.lane("stop", "--now")
+    w.until(w.finished)
+    assert time.time() - began < 10 and w.landed() == []
+    w.start()
+    w.until(w.finished)
+    first, second = w.calls("PRF-001")
+    assert second["resume"] and w.landed() == ["PRF-001"], w.events()
+
+
+test_stop_now_interrupts_and_start_resumes.world = dict(rows=ready("PRF-001"), lanes=1)
+
+
+def test_used_up_subscription_goes_on_with_bedrock(w):
+    w.behave("PRF-001", "limit", "done")
+    w.start()
+    w.until(w.finished)
+    first, second = w.calls("PRF-001")
+    assert not first["bedrock"] and second["bedrock"] and second["resume"]
+    assert second["model"] == "global.anthropic.claude-opus-5-6"
+    assert w.calls("PRF-002")[0]["bedrock"] and w.status()["bedrock_until"]
+    (w.state / "subscription.json").write_text(json.dumps({"until": time.time() - 1}))
+    assert w.landed() == ["PRF-001", "PRF-002"]
+
+
+test_used_up_subscription_goes_on_with_bedrock.world = dict(rows=ready("PRF-001", "PRF-002"), lanes=1)
+
+
+def test_paid_extra_usage_and_refused_requests_switch_too(w):
+    w.behave("PRF-001", "overage", "done")
+    w.start()
+    w.until(w.finished)
+    (w.state / "subscription.json").write_text(json.dumps({"until": 0}))
+    assert [c["bedrock"] for c in w.calls("PRF-001")] == [False, True]
+    w.git("fetch", "-q", "github")
+    w.git("reset", "-q", "--hard", "github/main")
+    (w.root / "docs/plan.md").write_text((w.root / "docs/plan.md").read_text() + "| PRF-009 | Ready | t | — | a |\n")
+    w.git("commit", "-qam", "OP-1: row")
+    w.git("push", "-q", "github", "HEAD:main")
+    w.behave("PRF-009", "429", "done")
+    w.start()
+    w.until(w.finished)
+    assert [c["bedrock"] for c in w.calls("PRF-009")] == [False, True], w.events()
+
+
+test_paid_extra_usage_and_refused_requests_switch_too.world = dict(rows=ready("PRF-001"), lanes=1)
+
+
+def test_errors_resume_and_a_lost_conversation_starts_again(w):
+    w.behave("PRF-001", "crash", "silent", "lost", "done")
+    w.start()
+    w.until(w.finished)
+    calls = w.calls("PRF-001")
+    assert [bool(c["resume"]) for c in calls] == [False, True, True, False], calls
+    assert "Resume PRF-001" in calls[3]["prompt"] and w.landed() == ["PRF-001"]
+
+
+test_errors_resume_and_a_lost_conversation_starts_again.world = dict(rows=ready("PRF-001"), lanes=1)
+
+
+def test_a_row_that_never_ends_fails_its_lane_only(w):
+    w.behave("PRF-001", "silent")
+    w.start()
+    w.until(w.finished)
+    lanes = w.status()["lanes"]
+    assert lanes["A"]["phase"] == "failed" and "did not finish" in lanes["A"]["detail"]
+    assert w.landed() == ["INT-001"], w.events()
+
+
+test_a_row_that_never_ends_fails_its_lane_only.world = dict(rows=ready("PRF-001", "INT-001"), preferences="PRF-001\tA\nINT-001\tB\n")
+
+
+def test_conflicts_go_back_to_the_session(w):
+    w.behave("PRF-001", "wait")
+    w.behave("PRF-002", "wait")
+    w.start()
+    w.until(lambda: len(w.calls()) == 2)
+    (w.base / "go").touch()
+    w.until(w.finished)
+    assert sorted(w.landed()) == ["PRF-001", "PRF-002"], w.events()
+    assert "repair 1: the rebase is not finished" in w.events()
+    assert w.git("--git-dir", str(w.base / "remote.git"), "show", "main:shared") == "both\n"
+
+
+test_conflicts_go_back_to_the_session.world = dict(rows=ready("PRF-001", "PRF-002"), shared=True)
+
+
+def test_a_failing_gate_goes_back_to_the_session(w):
+    w.behave("PRF-001", "badgate", "done")
+    w.start()
+    w.until(w.finished)
+    assert w.landed() == ["PRF-001"] and "repair 1: the full gate failed" in w.events(), w.events()
+
+
+test_a_failing_gate_goes_back_to_the_session.world = dict(rows=ready("PRF-001"), lanes=1)
+
+
+def test_a_blocked_row_is_parked_and_comes_back(w):
+    w.behave("PRF-001", "blocked", "done")
+    w.start()
+    w.until(w.finished)
+    assert w.landed() == ["PRF-002"] and "PRF-001" in w.status()["parked"], w.events()
+    w.lane("unpark", "PRF-001")
+    w.start()
+    w.until(w.finished)
+    assert w.landed() == ["PRF-002", "PRF-001"], w.events()
+    assert "half" in w.git("--git-dir", str(w.base / "remote.git"), "show", "main:wip")
+
+
+test_a_blocked_row_is_parked_and_comes_back.world = dict(rows=ready("PRF-001", "PRF-002"), lanes=1)
+
+
+def test_secrets_and_approvals_are_never_pushed(w):
+    w.behave("PRF-001", "secret")
+    w.behave("PRF-002", "approve")
+    w.start()
+    w.until(w.finished)
+    details = [l["detail"] for l in w.status()["lanes"].values()]
+    assert w.landed() == [] and any("secret" in d for d in details) and any("approval" in d for d in details), details
+    assert "lin_api" not in w.events()
+
+
+test_secrets_and_approvals_are_never_pushed.world = dict(rows=ready("PRF-001", "PRF-002"))
+
+
+def run(name, test):
+    directory, world = tempfile.mkdtemp(prefix="lanes-selftest-"), None
+    try:
+        world = World(directory, **test.world)
+        test(world)
+        return name, None
+    except Exception:
+        return name, traceback.format_exc() + (world.events() if world and (world.state / "events.log").exists() else "")
+    finally:
+        if world and world.state.exists():
+            (world.state / "stop-now").touch()
+            end = time.time() + 8
+            while time.time() < end and not world.finished():
+                time.sleep(0.1)
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def main():
+    tests = {n: t for n, t in globals().items() if n.startswith("test_") and (not sys.argv[1:] or n in sys.argv[1:])}
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda item: run(*item), tests.items()))
+    failed = [r for r in results if r[1]]
+    for name, why in failed:
+        print(f"FAILED {name}\n{why}")
+    print(f"lanes: {len(results) - len(failed)} of {len(results)} tests pass")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

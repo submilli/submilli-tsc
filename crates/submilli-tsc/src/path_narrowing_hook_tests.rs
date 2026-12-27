@@ -258,7 +258,7 @@ fn a_delete_through_another_reference_keeps_the_narrowing() {
 
 #[test]
 fn a_delete_of_the_path_by_a_key_keeps_typescripts_narrowing() {
-    // Row `delete-element-narrowing` (`Proposed`): TypeScript's behavior,
+    // Row `delete-element-narrowing` (`Dropped`): TypeScript's behavior,
     // the value checked at its use.
     for delete in ["delete o[\"v\"];", "delete (o.v);"] {
         kept(
@@ -312,7 +312,7 @@ fn a_write_of_another_property_keeps_the_narrowing() {
 
 #[test]
 fn a_delete_of_any_prefix_keeps_typescripts_narrowing() {
-    // Row `delete-element-narrowing` (`Proposed`): of each prefix, through
+    // Row `delete-element-narrowing` (`Dropped`): of each prefix, through
     // `!` too (I-841).
     let source = |path: &str| {
         format!(

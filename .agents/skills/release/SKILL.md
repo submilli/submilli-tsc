@@ -23,8 +23,9 @@ behavior changes.
 
 ## 1. Candidate and version
 
-- The tree is clean, on `main`, and no loop runs
-  (`pgrep -f implement-plan-issue-loop.sh`).
+- The tree is clean, on `main` at `github/main`, no loop runs
+  (`pgrep -f implement-plan-issue-loop.sh`), and the lanes are stopped
+  (`scripts/lanes.py stop`, then `status`), as they push to `main`.
 - The last commit passed the full gate (`scripts/check.sh --conformance`):
   every plan row commits only after it. A commit with no row (docs, plan)
   needs `scripts/check.sh` before release.

@@ -124,7 +124,7 @@ stage_plan() { python3 scripts/check-plan.py; }
 
 stage_selftest() {
   python3 scripts/conformance-compare-test.py && scripts/conformance-selftest.sh &&
-    python3 scripts/retry-timing-tests.py selftest
+    python3 scripts/retry-timing-tests.py selftest && python3 scripts/lanes-selftest.py
 }
 
 stage_refs() {

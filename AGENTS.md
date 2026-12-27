@@ -27,12 +27,16 @@ Priorities, in order: no panic, no unsafe, no leak; TypeScript's semantics, exac
 in `pin` mode and with only the operator-approved exceptions in `submilli`
 mode; deterministic output; maintainable Rust; speed last.
 
-Work only on `main`: never create a branch or a worktree, and commit
-directly to `main` (the operator's rule; it overrides any default to branch
-first). The fork's `origin` remote is the upstream project: never push to
-it. The public repository is the `github` remote (`submilli/submilli-tsc`):
-only a release pushes there, `main` and its `vX.Y.Z` tag, through the
-`release` skill on the operator's request (D-997). A plan issue never pushes.
+Plan rows run in parallel lanes (`scripts/lanes.py`, the operator, D-1022): a
+session works in its lane's worktree, on the branch `row/<ID>`, and commits
+there. The script lands the row: rebase onto the published `main`, the full
+gate, push. A session never creates or switches a branch or a worktree, never
+rebases except where the script asks it to finish a landing, and never pushes.
+Outside a lane, work on `main` and commit there: no branches, no worktrees.
+The fork's `origin` remote is the upstream project: never push to it. The
+public repository is the `github` remote (`submilli/submilli-tsc`): only the
+lane script pushes there (`main`), and a release (`main` and its `vX.Y.Z`
+tag, through the `release` skill on the operator's request, D-997).
 
 ## Required reading
 
@@ -126,13 +130,14 @@ One plan issue at a time, with the `implement-plan-issue` skill
    map against the diff; an item without its evidence is unfinished work.
    Then set `Review`.
 6. Run the independent review (one or two reviewers by issue kind, D-015). Fix
-   every valid finding. The full gates (whose `test` stage is the
-   workspace-wide `cargo test`, in release) run only before review and
-   after the final round (a failure then gets its fix reviewed); in
-   between, only the affected stages and crates (D-241).
+   every valid finding. The full gate (whose `test` stage is the
+   workspace-wide `cargo test`, in release) runs once per row (D-1022,
+   superseding D-241): in a lane the script runs it at the landing, after the
+   rebase; elsewhere the session runs it before the commit. A failure gets
+   its fix reviewed. All other work runs only the affected stages and crates.
 7. Set `Done`, promote newly ready dependents, complete the work item, commit
-   as `<ID>: <title>`. Do not push. Do not start the next issue in the same
-   session.
+   as `<ID>: <title>`, on the lane's branch in a lane. Do not push. Do not
+   start the next issue in the same session.
 
 ### Completion and stopping rule
 
@@ -321,41 +326,35 @@ analysis does unpriced) is minor: fixed if small, otherwise recorded in
 `docs/issues.md` with its program under HRD-002. A hang, a stack
 overflow, a panic, work no input bounds, or a cache or limit of the pin
 dropped stays major. A missing test (a side of a guard, a case the row
-names) is minor: it is added before the issue is done, the fix check
-confirms it, and it starts no round (D-984). A `not-lowered` refusal (STC0025) whose
+names) is minor: it is added before the issue is done, and the fix
+check confirms it (D-984). A `not-lowered` refusal (STC0025) whose
 owner is missing or wrong is minor: it gets its owner before the issue is
 done (D-259). Everything else is minor.
 
-Rounds: one full round; fix every valid finding; after a major finding, one
-more full round with fresh reviewers, otherwise the same reviewers run the
-light fix check (`fix-check.md`) on the fix diff.
+Rounds (the operator, D-1023, superseding D-259's and D-984's caps): each
+perspective has **one full round and at most two fix checks**.
 
-The behavior perspective has at most two full rounds per issue until INT-028
-(TypeScript conformance on the `TypedAst`) lands (the operator, D-259). After
-its second full round, a behavior finding starts no new full round:
-- it is fixed, and the behavior fix check confirms the fix, if it is an
-  unrecorded divergence, decision or exclusion, an unsound `submilli`
-  acceptance, a lowering that does not mean what the program means in
-  TypeScript (a wrong result, order or type), or a test that states the back
-  end's wrong result;
-- any other behavior finding (a construct refused that TypeScript accepts, a
-  missing case) is fixed if small, otherwise recorded in `docs/issues.md`
-  with its program, TypeScript's result and an owner row (a later row whose
-  area it is, or a new one in `docs/plan.md`). This is the operator's
-  exception to "do not shrink acceptance" for such findings.
+1. The full round, all perspectives in parallel. Every valid finding is fixed,
+   or recorded where the severity rules above allow it.
+2. The first fix check (`fix-check.md`), by the same reviewers: their own
+   findings and the code of the fixes, no new sweep of the change. A new
+   finding is fixed only if the change makes something worse than the review
+   base; any other goes to `docs/issues.md` with its program, TypeScript's
+   result and an owner row. The operator excepts these from "do not shrink
+   acceptance".
+3. The second fix check, only where the first led to a code change, on that
+   change alone. What is still worse than the review base after it is taken
+   back to the base's behavior, or refused (STC0025 with an owner row), and
+   recorded; the affected tests and the generated programs already at hand
+   check that, and no reviewer runs again.
 
-The rust and performance perspectives have at most three full rounds each
-per issue (the operator, D-984): after a major, one more full round with a
-fresh reviewer of that perspective, up to its third. After its third full
-round, a finding of that perspective starts no new full round:
-- it is fixed, and that reviewer's fix check confirms the fix, if it is a
-  panic, unsafe, a leak, a hang or a stack overflow, work no input bounds,
-  an internal failure, a `pin` result changed outside a listed exclusion,
-  an unsound `submilli` acceptance, a change outside the refactor boundary
-  or a change to ported code that is not a marked and listed
-  intervention, or an unrecorded divergence, decision or exclusion;
-- any other finding is fixed if small, otherwise recorded in
-  `docs/issues.md` with its program and an owner row.
+- **Worse than the review base** means, of a program or a rule the change
+  touches: a right result now wrong, refused, an error or a trap; a refusal or
+  an error now a wrong result in silence or an unsound acceptance; a new panic,
+  unsafe, leak, hang, stack overflow, internal failure or work no input bounds;
+  a `pin` result changed outside a listed exclusion; a change outside the
+  refactor boundary or an unlisted intervention; an unrecorded divergence,
+  decision or exclusion.
 
 Where a behavior reviewer runs beside the rust reviewer (FND,
 PRF, INT, DIA), the rust review's scope is the code (the operator, D-346):
@@ -371,10 +370,8 @@ behavior preservation stays its own and a changed result stays major. There is n
 implementer or a reviewer (the operator, D-307, superseding D-286): tests
 are positive and negative tests of behavior, and reviewers find missing
 tests and defects by reading the code and by writing adversarial programs
-that probe its edges. If findings
-recur, re-audit the cause before another round. Where the must-fix
-findings past the caps keep breaking one design, decide again (split,
-redesign) and record it; that is a decision, not a stop. A disputed finding goes back to its reviewer with
+that probe its edges. Where the fixes keep breaking one design, that
+design is a row of its own: record it and finish this one. A disputed finding goes back to its reviewer with
 evidence and closes only when withdrawn or fixed.
 
 The work item records rounds, counts and one line per major finding. No
@@ -395,7 +392,10 @@ from current output.
 
 ## Scope discipline
 
-- One issue `In progress` or `Review` at a time. `Blocked` issues are parked.
+- One issue `In progress` or `Review` at a time in a tree: each lane has its
+  own (D-1022). `Blocked` issues are parked.
+- New ids (decisions, issues, O-rows, contract rows, codes, plan rows) come
+  from the ranges the lane script reserved for the row; gaps are fine.
 - No new feature work in a DEL, ARC, SAF or CLN issue; no refactoring sweep in
   a PRF, INT or DIA issue beyond what it needs.
 - Defects outside the issue go to `docs/issues.md` with a repro and the pin's
@@ -404,8 +404,9 @@ from current output.
   microsoft/typescript-go (the operator, 2026-11-15). A defect of TypeScript
   itself is recorded in this repository only: its `docs/divergences.md` row and
   `docs/issues.md`.
-- Preserve unrelated user changes; never rewrite history; never push (a
-  release alone pushes, D-997); no branches or worktrees, only `main`.
+- Preserve unrelated user changes; never rewrite published history; never
+  push (the lane script and a release alone push, D-1022, D-997); no branches or
+  worktrees but the lane's own.
 
 ## Definition of done
 

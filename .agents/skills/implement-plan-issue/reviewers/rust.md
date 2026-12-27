@@ -9,7 +9,7 @@ Rules:
   one test target or a name filter, a single `scripts/check.sh --only`
   stage), the built CLI, and probe programs you write in the scratch
   directory. Never run the workspace-wide `cargo test` or the full
-  `scripts/check.sh`: the implementer runs those (D-241).
+  `scripts/check.sh`: the implementer or the lane script runs those (D-1022).
 - Report only what you verified. Do not read other reviewers' scratch
   directories.
 

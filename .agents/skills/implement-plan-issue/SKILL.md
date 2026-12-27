@@ -94,8 +94,8 @@ verified external blocker.
 
 ## 3. Evidence before the change
 
-- Run `scripts/check.sh --conformance` on the base (or reuse a run of the
-  same commit) and record the floor counts per kind and mode.
+- Record the floor counts per kind and mode from the committed count files:
+  the base passed the full gate when it landed, so do not run it again (D-1022).
 - New behavior (PRF, INT, DIA, product code): write the tests first, run
   them, record the command and the failure. Expected output comes from the
   pin plus a `docs/divergences.md` row, or from the runtime's behavior, never
@@ -131,18 +131,20 @@ verified external blocker.
 
 ## 5. Gates and the change-map audit
 
-Gate cadence (the operator, D-241): the full gates run at two points only,
-here before `Review` and in §7 after the final review round. Their `test`
-stage is the workspace-wide `cargo test` (release); do not run it again
+Gate cadence (the operator, D-1022, superseding D-241): the full gate
+(`scripts/check.sh --conformance`) runs once per row, at its end: in a lane
+the script runs it at the landing (§7), and the session never does. Its `test`
+stage is the workspace-wide `cargo test` (release); do not run that
 separately, and not in a debug build, whose stack overflows and time bounds
-are I-166's. During the work and between review rounds, run
-only what the change affects: single stages (`scripts/check.sh --only
-<stages>`), `cargo test -p <crate>`, one test target or a name filter.
-
-```text
-scripts/check.sh
-scripts/check.sh --conformance
-```
+are I-166's. Before review and between rounds, run only what the change
+affects, once per candidate: single stages (`scripts/check.sh --only
+<stages>`), `cargo test --profile quick -p <crate>` with a test target or a
+name filter, and the corpus (`--only conformance`) when the change can move
+the floor. The profile `quick` is `release` built incrementally: a rebuild
+takes seconds instead of minutes, and the tests run about half as fast, so a
+test that measures time runs with `--release`, and a stage keeps its own
+settings. Do not hold the reviewers back for a run: launch them on the frozen
+candidate while it goes on, and add its failures to their findings.
 
 Fix failures; never weaken lints, tests, exclusions or expectations. Record
 the results and counts in the work item.
@@ -161,6 +163,12 @@ recur:
 3. Run the crash-corpus sweep and a long fuzz seed.
 4. Lowering rows: INT-027's differential fuzz, the order-permutation test
    and the typed-facts audit.
+5. The wide search comes here, before the review, not in the fix checks (D-1023):
+   where the change alters what programs mean or accept, generate programs
+   over its forms, their neighbors, the places a value goes to and the order
+   of declarations, and compare the review base, the candidate and Node. Fix
+   or record what is worse than the base, and keep the programs and the
+   script in the scratch directory for the fix checks.
 
 Audit before `Review`: walk every change-map row against the diff and confirm
 its evidence exists; walk the diff and confirm every hunk has a row; check
@@ -191,46 +199,29 @@ reviewer as an independent read-only subagent with its own scratch directory.
 Do not pass one reviewer's findings to another. Wait for all of them.
 
 Consolidate, set the row back to `In progress`, fix every valid finding, and
-run the stages and tests the fixes affect (not the full gates, D-241). A
+run the stages and tests the fixes affect (not the full gate, D-1022). A
 finding you believe invalid goes back to its reviewer with evidence; it
 closes only when withdrawn or fixed.
 
-Each perspective counts its own rounds:
-- After a round with a major finding of a perspective: one more full round
-  with a fresh reviewer of that perspective over the whole updated diff,
-  within its cap below.
-- After a round with only minor findings or none: that perspective's
-  reviewer runs `reviewers/fix-check.md` over the fix diff; a major it
-  finds there starts a full round of that perspective, within its cap.
+Rounds (the operator, D-1023, superseding D-259's and D-984's caps): each
+perspective has one full round and at most two fix checks.
+
+1. The full round. Fix or record every valid finding.
+2. First fix check: the same reviewers, `reviewers/fix-check.md`, over the fix
+   diff. A new finding is fixed only if the change makes something worse than
+   the review base (AGENTS.md defines it); record any other in
+   `docs/issues.md` with its program, TypeScript's result and an owner row. A
+   finding of the full round that is not fixed yet counts as worse.
+3. Second fix check: only where the first led to a code change, over that
+   change. What is still worse than the base after it is taken back to the
+   base's behavior or refused (STC0025 with an owner row), and recorded. The
+   affected tests and the programs of §5 check that; ask no reviewer again.
 
 Severity (the operator, D-984): work or memory that grows faster than the
 source but ends is minor anywhere (fixed if small, else recorded in
 `docs/issues.md` under HRD-002); a hang, a stack overflow, a panic, work no
 input bounds, or a dropped cache or limit of the pin stays major. A missing
-test is minor: added before the issue is done and confirmed by the fix
-check, it starts no round.
-
-Rust and performance cap (the operator, D-984): at most three full rounds
-each per issue. After a perspective's third, its findings start no new full
-round: a panic, unsafe, a leak, a hang or stack overflow, work no input
-bounds, an internal failure, a changed `pin` result, an unsound `submilli`
-acceptance, a change outside the refactor boundary or an unlisted
-intervention, or an unrecorded divergence, decision or exclusion is fixed
-and confirmed by that reviewer's fix check; any other finding is fixed if
-small, otherwise recorded in `docs/issues.md` with its program and an owner
-row.
-
-Behavior cap (the operator, D-259; until INT-028 lands): `behavior.md` runs
-at most two full rounds per issue. From then on:
-- A behavior finding that must be fixed is fixed, and the behavior
-  reviewer's fix check confirms it. These are: an unrecorded divergence,
-  decision or exclusion; an unsound `submilli` acceptance; a lowering that
-  does not mean what the program means in TypeScript; a test that states the
-  back end's wrong result.
-- Any other behavior finding is fixed if small, or recorded in
-  `docs/issues.md` with its program, TypeScript's result and an owner row.
-- A later full round, after a rust or performance major within its cap,
-  runs that perspective alone with a fresh reviewer.
+test is minor: added before the issue is done and confirmed by the fix check.
 
 A `not-lowered` refusal whose owner is missing or wrong is minor (D-259).
 
@@ -246,9 +237,9 @@ own guards). A lowering's meaning (a wrong tree or result, a form left out)
 is the behavior review's: a rust reviewer that meets one reports it as
 minor, fixed if small or recorded with an owner, and it starts no round.
 
-Recurring findings mean the cause was not found: re-audit before the next
-round. Where must-fix findings past the caps keep breaking one design,
-decide again (split, redesign) and record the decision; then continue. Keep the
+Two findings of one cause mean the cause was not found: fix the cause, not
+the forms. Where the fixes keep breaking one design, propose the redesign as a
+row of its own and finish this one by step 3; do not go on fixing forms. Keep the
 work item current: per round, counts and one line per finding with its fix.
 
 ## 7. Finish
@@ -258,12 +249,17 @@ work remains and there is no verified external blocker, go back to it.
 
 Set the row `Done`; promote every `Planned` row whose dependencies are now all
 `Done` to `Ready`; mark the `docs/divergences.md` rows the issue completed;
-complete the work item; run the full gates (`scripts/check.sh`, with
-`--conformance` when the change can move the floor) once more; their `test`
-stage is the workspace-wide `cargo test`. If they fail, fix the failure and review the fix
-before committing: the same reviewers' fix check, or a full round with fresh
-reviewers if the failure is major (D-241). Then commit everything as
-`<ID>: <title>`. Do not push.
+complete the work item. Outside a lane, run the full gate
+(`scripts/check.sh --conformance`) now; in a lane the script runs it after it
+rebases the row, and gives a failure or a conflict back to the session. Fix
+such a failure; one fix check of the same reviewers covers a fix that changes
+behavior (D-1023). Commit everything as
+`<ID>: <title>`, on the lane's branch in a lane. Do not push. A landing's
+repair amends the row's commit.
+
+In a rebase both rows' work stays. Count files, ledgers and `.divergences` are
+never merged by hand: take `main`'s and write them again with their update
+command. Keep both rows' appended lines in the documents.
 
 Report: the issue, what changed (lines deleted, moved, added), the floor
 before and after with the exclusions added, the ratchet delta, the review
