@@ -2,7 +2,7 @@
 """Plan rows in parallel lanes, each landed on the published `main`.
 
     scripts/lanes.py start [--lanes 3] [--effort high] [--model M] ...
-    scripts/lanes.py status [--json]        what each lane does now
+    scripts/lanes.py status [-v] [--json]   what each lane does now; -v: its last step too
     scripts/lanes.py stop [LANE ...]        each lane finishes and lands its row, then stops
     scripts/lanes.py stop --now [LANE ...]  interrupt at once; `start` resumes the rows
     scripts/lanes.py events [-f] [-n N]     one line per step of every lane
@@ -74,6 +74,8 @@ ID_KINDS = {
     "INT": (4, "docs/plan.md", r"\bINT-(\d{3})\b", "INT-{:03}"),
     "PRF": (4, "docs/plan.md", r"\bPRF-(\d{3})\b", "PRF-{:03}"),
 }
+# A working session that says nothing for so long is worth a look.
+QUIET_MINUTES = 20
 # `main` is public: what must never be in a pushed line.
 SECRETS = re.compile(
     r"AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|ABSK[A-Za-z0-9+/=]{20,}|lin_api_[A-Za-z0-9]{10,}|gh[pousr]_[A-Za-z0-9]{20,}"
@@ -818,11 +820,17 @@ def review_of(store, row):
 
 def review_text(review):
     kind = f"fix check {review['fix_checks']}" if review["fix_checks"] else "full"
-    if review["reading"]:
-        now = f"{review['reading']} of {review['reviewers']} reviewers at work"
-    else:
-        now = "all reported, the session goes on with the findings"
-    return f"review round {review['round']} ({kind}): {now}" + (f", {review['minutes']} min" if review["minutes"] is not None else "")
+    now = f"{review['reading']} of {review['reviewers']} reviewing" if review["reading"] else "fixing"
+    return f"round {review['round']}, {kind}: {now}" + (f" {review['minutes']}m" if review["minutes"] is not None else "")
+
+
+def table(head, rows):
+    widths = [max(len(str(row[i])) for row in [head, *rows]) for i in range(len(head))]
+    return "\n".join("  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip() for row in [head, *rows])
+
+
+def spent_time(minutes):
+    return f"{int(minutes) // 60}h {int(minutes) % 60:02}m"
 
 
 def snapshot(store):
@@ -834,7 +842,7 @@ def snapshot(store):
         if phase not in ("stopped", "failed") and not launching and not alive(state):
             phase = "DEAD"
         lanes[name] = {"phase": phase, "row": state.get("row"), "provider": state.get("provider"),
-                       "hours": round((time.time() - state["started"]) / 3600, 1) if state.get("row") else None,
+                       "minutes": round((time.time() - state["started"]) / 60) if state.get("row") else None,
                        "cost": state.get("cost"), "detail": state.get("detail", ""), "idle_minutes": round(age) if age is not None else None,
                        "last": action, "stopping": store.signal(name),
                        "review": review_of(store, state["row"]) if state.get("row") else None}
@@ -850,24 +858,35 @@ def command_status(store, args):
     if args.json:
         print(json.dumps(seen, indent=1))
         return 0
+    rows, notes = [], []
     for name, lane in seen["lanes"].items():
-        row = f"{lane['row']} {lane['hours']} h ${lane['cost']} {lane['provider'] or ''}" if lane["row"] else "-"
-        phase = ("review" if lane["review"] else "in progress") if lane["phase"] == "working" else lane["phase"]
-        print(f"{name}  {phase:<16} {row}{'  [stops after this row]' if lane['stopping'] and lane['row'] else ''}")
-        if lane["phase"] in ("failed", "stopped", "waiting") and lane["detail"]:
-            print(f"     {lane['detail']}")
-        if lane["phase"] == "working" and lane["review"]:
-            print(f"     {review_text(lane['review'])}")
-        if lane["phase"] not in ("failed", "stopped", "waiting") and lane["row"] and lane["last"]:
-            print(f"     {lane['idle_minutes']} min ago  {lane['last']}")
+        working = lane["phase"] == "working"
+        phase = ("review" if lane["review"] else "in progress") if working else lane["phase"]
+        # The cost of a session is known when it ends.
+        rows.append((name, lane["row"] or "-", phase, review_text(lane["review"]) if working and lane["review"] else "-",
+                     spent_time(lane["minutes"]) if lane["row"] else "-", f"${lane['cost']:.2f}" if lane["row"] and lane["cost"] else "-",
+                     lane["provider"] if lane["row"] and lane["provider"] else "-"))
+        if lane["stopping"] and lane["row"]:
+            notes.append(f"{name}: stops after this row")
+        if lane["phase"] in ("failed", "stopped", "waiting"):
+            if lane["detail"]:
+                notes.append(f"{name}: {lane['detail']}")
+        elif lane["row"] and args.verbose and lane["last"]:
+            notes.append(f"{name}: {lane['idle_minutes']} min ago  {lane['last']}")
+        elif working and (lane["idle_minutes"] or 0) >= QUIET_MINUTES:
+            notes.append(f"{name}: nothing new in its session for {lane['idle_minutes']} min")
+    print(table(("LANE", "ROW", "STATUS", "REVIEW", "RUNNING", "COST", "PROVIDER"), rows))
+    if notes:
+        print("\n" + "\n".join(notes))
     for row, parked in seen["parked"].items():
         print(f"parked: {row} (lane {parked['lane']}); `unpark {row}` once its blocker is gone")
     if seen["bedrock_until"]:
         print(f"new rows start on Bedrock until {time.strftime('%Y-%m-%d %H:%M', time.localtime(seen['bedrock_until']))}")
-    print(f"disk {seen['free_gb']} GB free, load {seen['load']}")
     if seen["landed"]:
-        print("landed (when, lane, row, minutes, $, provider, commit):")
-        print("\n".join("  " + line.replace("\t", "  ") for line in seen["landed"]))
+        landed = [line.split("\t") for line in seen["landed"]]
+        print("\n" + table((f"LANDED ({time.strftime('%Z')})", "LANE", "ROW", "TOOK", "COST", "PROVIDER", "COMMIT"),
+                           [(at, lane, row, spent_time(float(minutes)), f"${float(cost):.2f}", on, commit) for at, lane, row, minutes, cost, on, commit in landed]))
+    print(f"\ndisk {seen['free_gb']} GB free, load {seen['load']}")
     return 0
 
 
@@ -922,6 +941,7 @@ def main():
     stop.add_argument("lane", nargs="*")
     status = commands.add_parser("status")
     status.add_argument("--json", action="store_true")
+    status.add_argument("-v", "--verbose", action="store_true")
     events = commands.add_parser("events")
     events.add_argument("-f", action="store_true")
     events.add_argument("-n", type=int, default=30)
