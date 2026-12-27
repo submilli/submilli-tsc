@@ -1384,7 +1384,7 @@ impl<'l> Lowerer<'l, '_> {
         let flags = self.checker.ty(apparent).object_flags;
         flags.intersects(ObjectFlags::OBJECT_LITERAL)
             && !flags.intersects(ObjectFlags::CONTAINS_SPREAD)
-            && !super::pattern_reads::OBJECT_PROTOTYPE_NAMES.contains(&name)
+            && !crate::absent_member_rules::OBJECT_PROTOTYPE_NAMES.contains(&name)
     }
 
     /// The read `node` (`x.m`) of a member that is not one interface's

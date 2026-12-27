@@ -23,8 +23,8 @@ function main(): number {
   const q = (...args: [number, number?]): number => args.length;
   check(q(1) === 1 && q(1, 2) === 2, 1);
   const t: [number] = [1];
-  const xs = [1, 2, 3];
-  check(q(...t) * 100 + q(...[1, 2]) * 10 + q(1, ...xs) === 124, 2);
+  const o: [number, number?] = [1];
+  check(q(...t) * 100 + q(...[1, 2]) * 10 + q(...o) === 121, 2);
   const g = k;
   check(g(...t) * 10 + g(1) === 11, 3);
   check(run(q, t) === 211, 4);

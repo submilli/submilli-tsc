@@ -1493,7 +1493,7 @@ impl Checker<'_> {
     }
 
     /// The generic type the reference `t` instantiates.
-    fn reference_target(&self, t: TypeId) -> Option<TypeId> {
+    pub(super) fn reference_target(&self, t: TypeId) -> Option<TypeId> {
         self.ty(t)
             .data
             .as_type_reference()
@@ -1552,7 +1552,7 @@ impl Checker<'_> {
     }
 
     /// Whether every declaration of `symbol` is the prelude's.
-    fn declared_by_the_prelude(&mut self, symbol: SymbolId) -> bool {
+    pub(super) fn declared_by_the_prelude(&mut self, symbol: SymbolId) -> bool {
         let count = self.sym(symbol).declarations.len();
         count > 0
             && (0..count).all(|index| {
@@ -1841,6 +1841,15 @@ impl Checker<'_> {
             return related;
         }
         let view = self.index_info(target_info).value_type;
+        // (A match array's `string` index signature is how a read by an index
+        // is typed: an array of its elements is a view of it as its base
+        // is, row `match-array-elements`, O-122.)
+        if self.match_array_base(source).is_some_and(|base| {
+            !self.is_readonly_array_type(base)
+                && self.get_type_arguments(base).first() == Some(&view)
+        }) {
+            return related;
+        }
         // (A tuple's elements are O-20's, the number index signature they
         // make too: `[number]` at `[number, string?]`.)
         let row = if self.is_tuple_type(source) {

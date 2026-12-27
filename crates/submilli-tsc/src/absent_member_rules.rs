@@ -1,0 +1,1087 @@
+//! The reads of a member a value may not have by its type, where
+//! JavaScript may find one (PRF-007; D-271: no tree is both TypeScript's
+//! type and JavaScript's value): rules of the layer after the check
+//! (D-231), which only add their errors in `submilli` mode.
+//!
+//! **An optional property every object inherits** (row
+//! `optional-inherited-member-type`, O-176, STC0094): `h.valueOf` of an
+//! `h: { valueOf?: () => number }`, a name of `Object.prototype` that the
+//! checker's `Object` does not declare, so that `{}` is a value of the type
+//! whose read TypeScript types `undefined` and JavaScript answers with the
+//! inherited function. So is the read of such a name off a union with an
+//! object literal that lacks it (`(o || {}).hasOwnProperty`). Accepted: a
+//! read TypeScript narrows to no `undefined` (after a write of such a
+//! value; a test of the member is itself such a read), and a class's own declared field, which
+//! every instance has.
+//!
+//! **An object literal's type** (STC0093), which TypeScript takes to list
+//! every property its value has:
+//!
+//! - `literal-normalized-member` (O-178): a member read off a union with a
+//!   literal's type that lacks it (`(o || x).j`), typed `undefined` there,
+//!   where the literal is not one the read's own expression makes (as its
+//!   value, or as a member or an element of a value it makes), but one a
+//!   variable or an evolving array holds as written: the object may have
+//!   the member by then;
+//! - of a pattern's defaulted element, which TypeScript types as the
+//!   default where the literal lacks the property (`AllowMissing`):
+//!   `literal-spread-member` (O-149), a property the literal's spread may
+//!   hold (`const { b = 2 } = { ...x }`); `literal-inherited-member`
+//!   (O-148), a name every object inherits (`const { valueOf: v = 2 } =
+//!   {}`); `literal-computed-key` (O-147), a key of a type with a member
+//!   that is no literal and that no index signature reads (`const { [n]: v = 9 } = { 1: 5 }`).
+//!
+//! A read is a property access, an element access by a key of literal
+//! types, or an element of an object pattern: a declaration's, a
+//! parameter's, an assignment's or a `for…of` head's, at any depth (not in
+//! an assignment pattern's rest element). A pattern's parameter that its
+//! default alone types is read by that type and by the default as written,
+//! whose type TypeScript pads with the pattern's defaulted names. None where the pin reports an error
+//! within the read. The lowering refuses the pattern forms too (STC0025,
+//! `lowering/pattern_reads`), a defence the rule's error covers.
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::rc::Rc;
+use submilli_front_end::Span;
+use submilli_front_end::compiler_error::CompilerFailure;
+
+use crate::ast::Ast;
+use crate::diagnostic::{Diagnostic, Stc};
+use crate::prelude::{
+    CheckMode, Checker, IterationUse, Node, ObjectFlags, SymbolFlags, SymbolId, SyntaxKind,
+    TypeFlags, TypeId,
+};
+use crate::program::{CheckerPool, Program};
+use crate::quoting::{quoted_source, shortened};
+use crate::scanner_util::get_token_pos_of_node;
+use crate::sources::{Files, port_text};
+use crate::span_sets::Inners;
+use crate::type_parts::{recorded_type, union_members};
+
+/// The names every JavaScript object inherits from `Object.prototype`
+/// (ECMA-262 §20.1.3 and Annex B.2.2), which a value read by name may hold
+/// whatever its type declares.
+pub(crate) const OBJECT_PROTOTYPE_NAMES: [&str; 12] = [
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+    "__proto__",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+];
+
+/// How TypeScript reads a defaulted property of an object literal's value
+/// ([`literal_miss`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiteralMiss {
+    /// By its type: a value that is no object literal's, or has it.
+    Present,
+    /// As `undefined`, which the value has too.
+    Missing,
+    /// As `undefined`, a name every object inherits.
+    Inherited,
+    /// As `undefined`, of a literal with a spread, whose value may hold it.
+    Spread,
+}
+
+/// How TypeScript reads the property `name` of a value of the checker's
+/// type `value` where an element with a default asks it: as `undefined`
+/// where every member of the type is an object literal's of no such
+/// property and no index signature for it (`getPropertyTypeForIndexType`
+/// with `AllowMissing`), and what JavaScript may find there. Shared with
+/// the lowering (`lowering/pattern_reads`).
+pub(crate) fn literal_miss(checker: &mut Checker<'_>, value: TypeId, name: &str) -> LiteralMiss {
+    let name_text = port_text(name);
+    let mut spread = false;
+    for part in union_members(checker, value) {
+        let flags = checker.ty(part).object_flags;
+        if !flags.intersects(ObjectFlags::OBJECT_LITERAL)
+            || !checker
+                .get_property_of_type_exported(part, &name_text)
+                .is_nil()
+            || !checker
+                .get_applicable_index_info_for_name(part, &name_text)
+                .is_nil()
+        {
+            return LiteralMiss::Present;
+        }
+        spread |= flags.intersects(ObjectFlags::CONTAINS_SPREAD);
+    }
+    if spread {
+        LiteralMiss::Spread
+    } else if OBJECT_PROTOTYPE_NAMES.contains(&name) {
+        LiteralMiss::Inherited
+    } else {
+        LiteralMiss::Missing
+    }
+}
+
+/// A rule of the module at a read.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rule {
+    ComputedKey,
+    InheritedMember,
+    SpreadMember,
+    NormalizedMember,
+    OptionalInherited,
+}
+
+impl Rule {
+    const fn code(self) -> Stc {
+        match self {
+            Rule::OptionalInherited => Stc::OptionalInheritedMember,
+            _ => Stc::LiteralAbsentMember,
+        }
+    }
+
+    /// Its row of `docs/divergences.md`.
+    const fn row(self) -> &'static str {
+        match self {
+            Rule::ComputedKey => "literal-computed-key",
+            Rule::InheritedMember => "literal-inherited-member",
+            Rule::SpreadMember => "literal-spread-member",
+            Rule::NormalizedMember => "literal-normalized-member",
+            Rule::OptionalInherited => "optional-inherited-member-type",
+        }
+    }
+
+    const fn repair(self) -> &'static str {
+        match self {
+            Rule::ComputedKey => {
+                "give the literal a type with an index signature (`const r: Record<number, number> = …`), or use a key of a literal type"
+            }
+            Rule::InheritedMember => "use another name, or write the property in the literal",
+            Rule::SpreadMember => {
+                "give the spread value a type that declares the property, or read the property off that value"
+            }
+            Rule::NormalizedMember => {
+                "declare the variable that holds the literal with a type that has the property as optional (`let x: { k: number; j?: string }`)"
+            }
+            Rule::OptionalInherited => "rename the property",
+        }
+    }
+}
+
+/// An error found: the read it is at, its rule and message, and the object
+/// literal it is of, if one is named.
+struct Found {
+    at: Node,
+    rule: Rule,
+    message: String,
+    literal: Option<Node>,
+}
+
+/// The STC0093 and STC0094 errors of the caller's sources, in the caller's
+/// order and by position in each, one for each read; none at a read the pin
+/// reports an error within (`pin_errors`).
+///
+/// # Errors
+///
+/// An internal failure when a finding's range is outside its file.
+pub(crate) fn check(
+    program: &Program,
+    pool: &mut CheckerPool<'_>,
+    files: &Files<'_>,
+    pin_errors: &Inners,
+) -> Result<Vec<Diagnostic>, CompilerFailure> {
+    let ast = program.ast();
+    let checker = pool.checker();
+    checker.begin_query();
+    let mut rules = Rules {
+        checker,
+        ast,
+        verdicts: FxHashMap::default(),
+        found: Vec::new(),
+    };
+    let mut diagnostics = Vec::new();
+    for root in files.roots() {
+        // An explicit stack: a source nests as deep as the parser allows.
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+            rules.read(root, node);
+        }
+        let mut placed: Vec<(Span, Found)> = Vec::new();
+        for found in std::mem::take(&mut rules.found) {
+            let start = get_token_pos_of_node(ast, found.at, root, false);
+            let span = files.span(root, start, found.at.end(ast))?;
+            if !pin_errors.any_within(span) {
+                placed.push((span, found));
+            }
+        }
+        placed.sort_by_key(|(span, found)| (*span, found.rule));
+        // (A parameter's element is read by its type and by its default.)
+        placed.dedup_by_key(|(span, _)| *span);
+        for (span, found) in placed {
+            let mut diagnostic = Diagnostic::stc(found.rule.code(), span, found.message)
+                .with_rule(found.rule.row())
+                .with_note(found.rule.repair());
+            if let Some(literal) = found.literal {
+                let file = crate::ast::get_source_file_of_node(ast, literal);
+                if files.is_source(file) {
+                    let start = get_token_pos_of_node(ast, literal, file, false);
+                    diagnostic = diagnostic.with_related(
+                        files.span(file, start, literal.end(ast))?,
+                        "the object literal, whose type does not list the property",
+                    );
+                }
+            }
+            diagnostics.push(diagnostic);
+        }
+    }
+    Ok(diagnostics)
+}
+
+/// What the members of a receiver's type say of a name.
+#[derive(Default)]
+struct Verdict {
+    /// One declares it as optional, or is an object literal's type without
+    /// it in a union, where every object inherits it.
+    inherited: bool,
+    /// The object literals, of a union's members, whose types lack it.
+    literals: Vec<Node>,
+}
+
+/// The object literals that an expression makes where its own value, or a
+/// value in it, may be one: read when first asked.
+#[derive(Default)]
+struct Made {
+    pending: Vec<Node>,
+    literals: FxHashSet<Node>,
+    /// The literals that are also a type of a value the expression reads
+    /// (a variable's, a call's): held, whoever made them.
+    held: FxHashSet<Node>,
+    /// The types of those values, each read once.
+    read: FxHashSet<TypeId>,
+}
+
+impl Made {
+    /// The literals `expression` makes.
+    fn by(expression: Node) -> Self {
+        Self {
+            pending: vec![expression],
+            ..Self::default()
+        }
+    }
+
+    fn has(&mut self, checker: &Checker<'_>, ast: &Ast, literal: Node) -> bool {
+        while let Some(at) = self.pending.pop() {
+            match at.kind(ast) {
+                SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::NonNullExpression
+                | SyntaxKind::SatisfiesExpression
+                | SyntaxKind::AsExpression
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::SpreadElement
+                | SyntaxKind::SpreadAssignment => self.pending.push(at.expression(ast)),
+                // (A member or an element of a value: of one the
+                // expression makes, or read off another.)
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                    let of = crate::prelude::skip_parentheses(ast, at.expression(ast));
+                    if matches!(
+                        of.kind(ast),
+                        SyntaxKind::Identifier
+                            | SyntaxKind::ThisKeyword
+                            | SyntaxKind::CallExpression
+                            | SyntaxKind::NewExpression
+                    ) {
+                        self.reads(checker, ast, at);
+                    } else {
+                        self.pending.push(of);
+                    }
+                }
+                SyntaxKind::ConditionalExpression => {
+                    self.pending.push(at.when_true(ast));
+                    self.pending.push(at.when_false(ast));
+                }
+                SyntaxKind::BinaryExpression => match at.operator_token(ast).kind(ast) {
+                    SyntaxKind::BarBarToken
+                    | SyntaxKind::QuestionQuestionToken
+                    | SyntaxKind::BarBarEqualsToken
+                    | SyntaxKind::QuestionQuestionEqualsToken => {
+                        self.pending.push(at.left(ast));
+                        self.pending.push(at.right(ast));
+                    }
+                    SyntaxKind::AmpersandAmpersandToken
+                    | SyntaxKind::CommaToken
+                    | SyntaxKind::EqualsToken
+                    | SyntaxKind::AmpersandAmpersandEqualsToken => {
+                        self.pending.push(at.right(ast));
+                    }
+                    _ => {}
+                },
+                SyntaxKind::ObjectLiteralExpression => {
+                    if self.literals.insert(at) {
+                        self.pending.extend(at.properties(ast).iter());
+                    }
+                }
+                SyntaxKind::PropertyAssignment => self.pending.push(at.initializer(ast)),
+                SyntaxKind::ArrayLiteralExpression => {
+                    self.pending.extend(at.elements(ast).iter());
+                }
+                _ => self.reads(checker, ast, at),
+            }
+        }
+        self.literals.contains(&literal) && !self.held.contains(&literal)
+    }
+
+    /// Adds the literals that the value of `at`, which the expression
+    /// reads, may be.
+    fn reads(&mut self, checker: &Checker<'_>, ast: &Ast, at: Node) {
+        let Some(ty) = recorded_type(checker, at).filter(|ty| self.read.insert(*ty)) else {
+            return;
+        };
+        self.held.extend(
+            union_members(checker, ty)
+                .into_iter()
+                .filter_map(|member| literal_of(checker, ast, member)),
+        );
+    }
+}
+
+/// The object literal whose type `member` is.
+fn literal_of(checker: &Checker<'_>, ast: &Ast, member: TypeId) -> Option<Node> {
+    let symbol = checker.ty(member).symbol;
+    if symbol.is_nil() {
+        return None;
+    }
+    checker
+        .sym(symbol)
+        .declarations
+        .first()
+        .copied()
+        .filter(|declaration| declaration.kind(ast) == SyntaxKind::ObjectLiteralExpression)
+}
+
+/// The types of the value a pattern takes apart: the checker's, first, and
+/// of a parameter's pattern also those of the defaults as written.
+type Receivers = Vec<TypeId>;
+
+/// The element of a pattern: its name, what it binds and its default.
+struct Element {
+    node: Node,
+    /// The name node of the property it reads; none of an array's.
+    name: Option<Node>,
+    target: Node,
+    default: Option<Node>,
+}
+
+/// The rules' state over one program.
+struct Rules<'r, 'c, 'a> {
+    checker: &'r mut Checker<'c>,
+    ast: &'a Ast,
+    /// What each receiver's type says of each name, asked once.
+    verdicts: FxHashMap<(TypeId, String), Rc<Verdict>>,
+    found: Vec<Found>,
+}
+
+impl Rules<'_, '_, '_> {
+    /// Adds the errors of the reads that `node`, of the source `root`, is.
+    fn read(&mut self, root: Node, node: Node) {
+        let ast = self.ast;
+        match node.kind(ast) {
+            SyntaxKind::PropertyAccessExpression => {
+                let name = node.name(ast);
+                if name.kind(ast) == SyntaxKind::Identifier {
+                    let name = crate::sources::text_of(name.text(ast));
+                    self.access(root, node, &[name]);
+                }
+            }
+            SyntaxKind::ElementAccessExpression => {
+                let key = node.argument_expression(ast);
+                if let Some(key) = recorded_type(self.checker, key) {
+                    let names = self.literal_names(key);
+                    self.access(root, node, &names);
+                }
+            }
+            SyntaxKind::VariableDeclaration | SyntaxKind::Parameter => {
+                self.binding(root, node);
+            }
+            SyntaxKind::BinaryExpression
+                if node.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken =>
+            {
+                let pattern = crate::prelude::skip_parentheses(ast, node.left(ast));
+                if is_assignment_pattern(ast, pattern)
+                    && let Some(value) = recorded_type(self.checker, node.right(ast))
+                {
+                    self.assignment(root, pattern, value, Made::by(node.right(ast)));
+                }
+            }
+            SyntaxKind::ForOfStatement => {
+                let pattern = crate::prelude::skip_parentheses(ast, node.initializer(ast));
+                if is_assignment_pattern(ast, pattern)
+                    && let Some(value) = self.iterated(node.expression(ast))
+                {
+                    self.assignment(root, pattern, value, Made::by(node.expression(ast)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The type of the values a `for…of` over `expression` gives.
+    fn iterated(&mut self, expression: Node) -> Option<TypeId> {
+        let ty = recorded_type(self.checker, expression)?;
+        let ty = self.checker.get_non_nullable_type(ty);
+        let undefined = self.checker.undefined_type;
+        let iterated = self.checker.get_iterated_type_or_element_type(
+            IterationUse::FOR_OF,
+            ty,
+            undefined,
+            Node::NIL,
+            false,
+        );
+        (!iterated.is_nil()).then_some(iterated)
+    }
+
+    /// The names the members of the key type `key` that are literals name
+    /// (of a type parameter, its bound's).
+    fn literal_names(&mut self, key: TypeId) -> Vec<String> {
+        let mut key = key;
+        if self
+            .checker
+            .ty(key)
+            .flags
+            .intersects(TypeFlags::INSTANTIABLE)
+        {
+            let constraint = self.checker.get_base_constraint_of_type_exported(key);
+            if !constraint.is_nil() {
+                key = constraint;
+            }
+        }
+        let literal = TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL;
+        union_members(self.checker, key)
+            .into_iter()
+            .filter(|member| self.checker.ty(*member).flags.intersects(literal))
+            .map(|member| {
+                crate::sources::literal_text(&self.checker.get_property_name_from_type(member))
+            })
+            .collect()
+    }
+
+    /// Adds the error of the access `node` that reads a member of one of
+    /// the names `names`.
+    fn access(&mut self, root: Node, node: Node, names: &[String]) {
+        let ast = self.ast;
+        let receiver = node.expression(ast);
+        let (Some(ty), Some(facts)) = (
+            recorded_type(self.checker, receiver),
+            self.checker.typed_facts().expression(node).copied(),
+        ) else {
+            return;
+        };
+        let mut made = Made::by(receiver);
+        for name in names {
+            let verdict = self.verdict(ty, name);
+            let literal = made.first_not_made(self.checker, ast, &verdict);
+            if !verdict.inherited && literal.is_none() {
+                continue;
+            }
+            if is_written_only(ast, node) {
+                return;
+            }
+            if verdict.inherited {
+                if !self.is_narrowed_to_present(facts.ty) {
+                    self.optional_inherited(node, name);
+                    return;
+                }
+            } else {
+                let text = quoted_source(ast, root, receiver);
+                self.normalized(node, name, &format!("`{text}`"), literal);
+                return;
+            }
+        }
+    }
+
+    /// Whether the type `ty` of a read holds no `undefined`, though the
+    /// property is optional: TypeScript narrowed it. (An indexed access,
+    /// `H[K]`, is read by its constraint, the types of the properties `K`
+    /// may name.)
+    fn is_narrowed_to_present(&mut self, ty: TypeId) -> bool {
+        let absent = TypeFlags::UNDEFINED | TypeFlags::ANY_OR_UNKNOWN;
+        for member in union_members(self.checker, ty) {
+            let flags = self.checker.ty(member).flags;
+            if flags.intersects(absent) {
+                return false;
+            }
+            if flags.intersects(TypeFlags::INDEXED_ACCESS) {
+                self.checker.begin_query();
+                let read = self.checker.get_base_constraint_of_type_exported(member);
+                if read.is_nil()
+                    || union_members(self.checker, read)
+                        .into_iter()
+                        .any(|part| self.checker.ty(part).flags.intersects(absent))
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn optional_inherited(&mut self, at: Node, name: &str) {
+        let name = shortened(name);
+        self.found.push(Found {
+            at,
+            rule: Rule::OptionalInherited,
+            message: format!(
+                "`{name}` of a value that may have no own property of the name, which JavaScript reads from `Object.prototype`"
+            ),
+            literal: None,
+        });
+    }
+
+    fn normalized(&mut self, at: Node, name: &str, of: &str, literal: Option<Node>) {
+        let name = shortened(name);
+        self.found.push(Found {
+            at,
+            rule: Rule::NormalizedMember,
+            message: format!(
+                "TypeScript types `{name}` of {of} as `undefined` where it is an object literal written without the property, but the object may have been given a `{name}` since"
+            ),
+            literal,
+        });
+    }
+
+    /// What the members of the receiver's type `receiver` say of `name`
+    /// (see the module), asked once.
+    fn verdict(&mut self, receiver: TypeId, name: &str) -> Rc<Verdict> {
+        let key = (receiver, name.to_string());
+        if let Some(known) = self.verdicts.get(&key) {
+            return Rc::clone(known);
+        }
+        let verdict = Rc::new(self.read_verdict(receiver, name));
+        self.verdicts.insert(key, Rc::clone(&verdict));
+        verdict
+    }
+
+    /// [`Self::verdict`], not asked before.
+    fn read_verdict(&mut self, receiver: TypeId, name: &str) -> Verdict {
+        self.checker.begin_query();
+        let mut verdict = Verdict::default();
+        let inherited_name = self.is_undeclared_inherited(name);
+        let members = self.object_members(receiver);
+        let in_union = members.len() > 1;
+        if !inherited_name && !in_union {
+            return verdict;
+        }
+        let name_text = port_text(name);
+        for member in members {
+            let flags = self.checker.ty(member).object_flags;
+            if !inherited_name && !flags.intersects(ObjectFlags::OBJECT_LITERAL) {
+                continue;
+            }
+            let property = self
+                .checker
+                .get_property_of_type_exported(member, &name_text);
+            if !property.is_nil() {
+                verdict.inherited |= inherited_name
+                    && self
+                        .checker
+                        .sym(property)
+                        .flags
+                        .intersects(SymbolFlags::OPTIONAL)
+                    && !self.is_own_field(member, property);
+                continue;
+            }
+            // (A literal of a spread that lacks the property makes the
+            // union's read the pin's TS2339.)
+            if !in_union
+                || !flags.intersects(ObjectFlags::OBJECT_LITERAL)
+                || flags.intersects(ObjectFlags::CONTAINS_SPREAD)
+                || !self
+                    .checker
+                    .get_applicable_index_info_for_name(member, &name_text)
+                    .is_nil()
+            {
+                continue;
+            }
+            if inherited_name {
+                verdict.inherited = true;
+            } else if let Some(literal) = literal_of(self.checker, self.ast, member) {
+                verdict.literals.push(literal);
+            }
+        }
+        verdict
+    }
+
+    /// Whether every object inherits `name` from `Object.prototype` and the
+    /// checker's `Object` does not declare it.
+    fn is_undeclared_inherited(&mut self, name: &str) -> bool {
+        let object = self.checker.global_object_type;
+        OBJECT_PROTOTYPE_NAMES.contains(&name)
+            && self
+                .checker
+                .get_property_of_type_exported(object, name)
+                .is_nil()
+    }
+
+    /// The object types a value of `receiver` may be: a union's members and
+    /// those of a type variable's base constraint, each once and as the
+    /// checker reads a member off it, without `null` and `undefined`.
+    fn object_members(&mut self, receiver: TypeId) -> Vec<TypeId> {
+        let mut seen: FxHashSet<TypeId> = FxHashSet::default();
+        let mut members = Vec::new();
+        let mut pending = vec![receiver];
+        while let Some(at) = pending.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            let flags = self.checker.ty(at).flags;
+            if flags.intersects(TypeFlags::UNION) {
+                pending.extend(self.checker.ty(at).types().iter().rev());
+            } else if flags.intersects(TypeFlags::INSTANTIABLE) {
+                let constraint = self.checker.get_base_constraint_of_type_exported(at);
+                if !constraint.is_nil() {
+                    pending.push(constraint);
+                }
+            } else if !flags.intersects(TypeFlags::NULLABLE) {
+                members.push(at);
+            }
+        }
+        members
+    }
+
+    /// Whether `property`, a member of the type `member`, is a field that a
+    /// class of `member` declares: every instance has it, `undefined` where
+    /// nothing was assigned.
+    fn is_own_field(&self, member: TypeId, property: SymbolId) -> bool {
+        let ast = self.ast;
+        let ty = self.checker.ty(member);
+        let class = ty.object_flags.intersects(ObjectFlags::CLASS)
+            || (ty.object_flags.intersects(ObjectFlags::REFERENCE)
+                && self
+                    .checker
+                    .ty(ty.target())
+                    .object_flags
+                    .intersects(ObjectFlags::CLASS));
+        class
+            && self
+                .checker
+                .sym(property)
+                .declarations
+                .iter()
+                .any(|declaration| {
+                    matches!(
+                        declaration.kind(ast),
+                        SyntaxKind::PropertyDeclaration | SyntaxKind::Parameter
+                    )
+                })
+    }
+
+    /// Adds the errors of the binding pattern of `declaration`, a
+    /// variable's or a parameter's.
+    fn binding(&mut self, root: Node, declaration: Node) {
+        let ast = self.ast;
+        let pattern = declaration.name(ast);
+        if !is_binding_pattern(ast, pattern) {
+            return;
+        }
+        let parameter = declaration.kind(ast) == SyntaxKind::Parameter;
+        // (A signature of no body, an interface's or an overload's, reads
+        // nothing.)
+        if parameter && declaration.parent(ast).body(ast).is_nil() {
+            return;
+        }
+        let mut made = Made::default();
+        let initializer = Some(declaration.initializer(ast)).filter(|node| node.is_some());
+        // (Where an annotation or a context types the parameter, the defaults
+        // are values of that type.)
+        self.checker.begin_query();
+        let typed_by_default = parameter
+            && declaration.type_(ast).is_nil()
+            && self
+                .checker
+                .get_contextually_typed_parameter_type(declaration)
+                .is_nil();
+        let mut receivers = Receivers::new();
+        if let Some(initializer) = initializer {
+            made.pending.push(initializer);
+            // (No type: a file the checker does not check.)
+            let Some(written) = recorded_type(self.checker, initializer) else {
+                return;
+            };
+            if typed_by_default {
+                receivers.push(written);
+            }
+        } else if let Some(iterated) = iterated_by(ast, declaration) {
+            made.pending.push(iterated);
+        }
+        self.checker.begin_query();
+        let ty = self
+            .checker
+            .get_type_for_binding_element_parent(declaration, CheckMode::NORMAL);
+        if !ty.is_nil() {
+            receivers.push(ty);
+        }
+        let mut stack = vec![(pattern, receivers)];
+        while let Some((pattern, receivers)) = stack.pop() {
+            for (index, element) in binding_elements(ast, pattern).into_iter().enumerate() {
+                let Some(element) = element else { continue };
+                if element.name.is_some() {
+                    self.element(root, &element, &receivers, &mut made);
+                }
+                if !is_binding_pattern(ast, element.target) {
+                    continue;
+                }
+                let mut inner = Receivers::new();
+                if typed_by_default {
+                    // (What the defaults as written give, unpadded.)
+                    for &receiver in receivers.iter().rev().skip(1) {
+                        inner.extend(self.element_type(&element, index, receiver));
+                    }
+                    if let Some(default) = element.default {
+                        inner.extend(recorded_type(self.checker, default));
+                    }
+                }
+                made.pending.extend(element.default);
+                let ty = self
+                    .checker
+                    .get_type_for_binding_element_parent(element.node, CheckMode::NORMAL);
+                if !ty.is_nil() {
+                    inner.push(ty);
+                }
+                stack.push((element.target, inner));
+            }
+        }
+    }
+
+    /// Adds the errors of the assignment pattern `pattern` of a value of
+    /// the type `value`, in an expression that makes the literals `made`.
+    fn assignment(&mut self, root: Node, pattern: Node, value: TypeId, mut made: Made) {
+        let ast = self.ast;
+        self.checker.begin_query();
+        let mut stack = vec![(pattern, vec![value])];
+        while let Some((pattern, receivers)) = stack.pop() {
+            for (index, element) in assignment_elements(ast, pattern).into_iter().enumerate() {
+                let Some(element) = element else { continue };
+                if element.name.is_some() {
+                    self.element(root, &element, &receivers, &mut made);
+                }
+                if !is_assignment_pattern(ast, element.target) {
+                    continue;
+                }
+                // The checker takes a nested pattern's default apart by
+                // itself, then the element's value.
+                let mut inner = Receivers::new();
+                for &receiver in &receivers {
+                    inner.extend(self.element_type(&element, index, receiver));
+                }
+                if let Some(default) = element.default {
+                    inner.extend(recorded_type(self.checker, default));
+                    made.pending.push(default);
+                }
+                stack.push((element.target, inner));
+            }
+        }
+    }
+
+    /// The type of the value that the element `element`, the `index`th of
+    /// its pattern, takes of a value of `receiver`, without the `undefined`
+    /// its default replaces.
+    fn element_type(
+        &mut self,
+        element: &Element,
+        index: usize,
+        receiver: TypeId,
+    ) -> Option<TypeId> {
+        let ty = match element.name {
+            Some(name) => self
+                .checker
+                .get_type_of_destructured_property(receiver, name),
+            None => self
+                .checker
+                .get_type_of_destructured_array_element(receiver, i32::try_from(index).ok()?),
+        };
+        if ty.is_nil() || self.checker.is_error_type(ty) {
+            return None;
+        }
+        Some(self.checker.get_non_undefined_type(ty))
+    }
+
+    /// Adds the error of the element `element` of an object pattern of a
+    /// value of the types `receivers`.
+    fn element(&mut self, root: Node, element: &Element, receivers: &[TypeId], made: &mut Made) {
+        let Some(name) = element.name else { return };
+        self.checker.begin_query();
+        let key = self.checker.get_literal_type_from_property_name(name);
+        let names = self.literal_names(key);
+        for &receiver in receivers {
+            if element.default.is_some()
+                && let Some((rule, message)) = self.defaulted(root, name, receiver, key, &names)
+            {
+                self.found.push(Found {
+                    at: name,
+                    rule,
+                    message,
+                    literal: None,
+                });
+                return;
+            }
+            for text in &names {
+                let verdict = self.verdict(receiver, text);
+                if verdict.inherited {
+                    if !self.is_element_narrowed(element, receiver) {
+                        self.optional_inherited(name, text);
+                        return;
+                    }
+                } else if let Some(literal) = made.first_not_made(self.checker, self.ast, &verdict)
+                {
+                    self.normalized(name, text, "this value", Some(literal));
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Whether TypeScript narrows the property `element` reads of a value
+    /// of `receiver` to no `undefined`, after a write of it.
+    fn is_element_narrowed(&mut self, element: &Element, receiver: TypeId) -> bool {
+        let Some(name) = element.name else {
+            return false;
+        };
+        let declared = self
+            .checker
+            .get_type_of_destructured_property(receiver, name);
+        if declared.is_nil() || self.checker.is_error_type(declared) {
+            return false;
+        }
+        let narrowed = self
+            .checker
+            .get_flow_type_of_destructuring(element.node, declared);
+        self.is_narrowed_to_present(narrowed)
+    }
+
+    /// The rule and message of a defaulted element by the key `name` (of
+    /// the type `key`, whose literals are `names`) of a value of
+    /// `receiver`, an object literal's type, which TypeScript types by the
+    /// default alone where JavaScript may find a property.
+    fn defaulted(
+        &mut self,
+        root: Node,
+        name: Node,
+        receiver: TypeId,
+        key: TypeId,
+        names: &[String],
+    ) -> Option<(Rule, String)> {
+        for text in names {
+            let name = shortened(text);
+            match literal_miss(self.checker, receiver, text) {
+                LiteralMiss::Spread => {
+                    return Some((
+                        Rule::SpreadMember,
+                        format!(
+                            "TypeScript types `{name}` by its default alone, as this object literal's type does not list it, but the value the literal spreads may hold a `{name}`"
+                        ),
+                    ));
+                }
+                LiteralMiss::Inherited => {
+                    return Some((
+                        Rule::InheritedMember,
+                        format!(
+                            "TypeScript types `{name}` by its default alone, as this object literal's type does not list it, but JavaScript reads the `{name}` every object inherits from `Object.prototype`"
+                        ),
+                    ));
+                }
+                LiteralMiss::Present | LiteralMiss::Missing => {}
+            }
+        }
+        if self.checker.is_generic_index_type(key)
+            || self.checker.is_error_type(key)
+            || !self
+                .checker
+                .ty(receiver)
+                .object_flags
+                .intersects(ObjectFlags::OBJECT_LITERAL)
+        {
+            return None;
+        }
+        let literal = TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL;
+        let unread = union_members(self.checker, key)
+            .into_iter()
+            .filter(|member| !self.checker.ty(*member).flags.intersects(literal))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .find(|member| {
+                self.checker
+                    .get_applicable_index_info(receiver, *member)
+                    .is_nil()
+            })?;
+        let text = quoted_source(self.ast, root, name);
+        let ty = shortened(&self.checker.type_to_string(unread));
+        Some((
+            Rule::ComputedKey,
+            format!(
+                "TypeScript types `{text}` by its default alone, as no index signature of this object literal reads a key of the type `{ty}`, but the literal may have the property the key names"
+            ),
+        ))
+    }
+}
+
+impl Made {
+    /// The first of the literals of `verdict` that is none of these.
+    fn first_not_made(
+        &mut self,
+        checker: &Checker<'_>,
+        ast: &Ast,
+        verdict: &Verdict,
+    ) -> Option<Node> {
+        verdict
+            .literals
+            .iter()
+            .copied()
+            .find(|literal| !self.has(checker, ast, *literal))
+    }
+}
+
+/// Whether the access `node` is written and not read, or removed: the
+/// target of `=`, of a destructuring or of a loop's head, or the operand of
+/// `delete`, through parentheses, `!` and casts.
+fn is_written_only(ast: &Ast, node: Node) -> bool {
+    let mut at = node;
+    let mut parent = node.parent(ast);
+    while matches!(
+        parent.kind(ast),
+        SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::NonNullExpression
+            | SyntaxKind::AsExpression
+            | SyntaxKind::TypeAssertionExpression
+            | SyntaxKind::SatisfiesExpression
+    ) {
+        at = parent;
+        parent = parent.parent(ast);
+    }
+    parent.kind(ast) == SyntaxKind::DeleteExpression || crate::ast::is_write_only_access(ast, at)
+}
+
+/// The expression whose values the loop declares `declaration` of.
+fn iterated_by(ast: &Ast, declaration: Node) -> Option<Node> {
+    let statement = declaration.parent(ast).parent(ast);
+    (statement.is_some() && statement.kind(ast) == SyntaxKind::ForOfStatement)
+        .then(|| statement.expression(ast))
+}
+
+fn is_binding_pattern(ast: &Ast, node: Node) -> bool {
+    node.is_some()
+        && matches!(
+            node.kind(ast),
+            SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern
+        )
+}
+
+fn is_assignment_pattern(ast: &Ast, node: Node) -> bool {
+    node.is_some()
+        && matches!(
+            node.kind(ast),
+            SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression
+        )
+}
+
+/// The elements of the binding pattern `pattern` by their places, `None`
+/// of an omitted one; a rest element reads no property by a name.
+fn binding_elements(ast: &Ast, pattern: Node) -> Vec<Option<Element>> {
+    let object = pattern.kind(ast) == SyntaxKind::ObjectBindingPattern;
+    pattern
+        .elements(ast)
+        .iter()
+        .map(|node| {
+            let target = node.name(ast);
+            if target.is_nil() {
+                return None;
+            }
+            let rest = node.dot_dot_dot_token(ast).is_some();
+            Some(Element {
+                node,
+                name: (object && !rest).then(|| node.property_name_or_name(ast)),
+                target,
+                default: Some(node.initializer(ast)).filter(|node| node.is_some()),
+            })
+        })
+        .collect()
+}
+
+/// The elements of the assignment pattern `pattern` by their places,
+/// `None` of an omitted or a rest one.
+fn assignment_elements(ast: &Ast, pattern: Node) -> Vec<Option<Element>> {
+    // A target and its default, `target = default`.
+    let split = |value: Node| {
+        if value.kind(ast) == SyntaxKind::BinaryExpression
+            && value.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+        {
+            (value.left(ast), Some(value.right(ast)))
+        } else {
+            (value, None)
+        }
+    };
+    if pattern.kind(ast) == SyntaxKind::ArrayLiteralExpression {
+        return pattern
+            .elements(ast)
+            .iter()
+            .map(|node| {
+                if matches!(
+                    node.kind(ast),
+                    SyntaxKind::OmittedExpression | SyntaxKind::SpreadElement
+                ) {
+                    return None;
+                }
+                let (target, default) = split(node);
+                Some(Element {
+                    node,
+                    name: None,
+                    target: crate::prelude::skip_parentheses(ast, target),
+                    default,
+                })
+            })
+            .collect();
+    }
+    pattern
+        .properties(ast)
+        .iter()
+        .map(|node| match node.kind(ast) {
+            SyntaxKind::PropertyAssignment => {
+                let (target, default) = split(node.initializer(ast));
+                Some(Element {
+                    node,
+                    name: Some(node.name(ast)),
+                    target: crate::prelude::skip_parentheses(ast, target),
+                    default,
+                })
+            }
+            SyntaxKind::ShorthandPropertyAssignment => Some(Element {
+                node,
+                name: Some(node.name(ast)),
+                target: node.name(ast),
+                default: Some(node.object_assignment_initializer(ast))
+                    .filter(|node| node.is_some()),
+            }),
+            _ => None,
+        })
+        .collect()
+}

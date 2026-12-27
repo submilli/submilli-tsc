@@ -109,15 +109,36 @@ fn an_optional_field_named_after_an_objects_member_is_read_by_name() {
     // (I-397.) The field's read by name, which JavaScript gives the
     // inherited member where the object has no own property (the pinned
     // back end gives `undefined`: SUB-2526, row
-    // `optional-inherited-member-read`, parity 782 in the ledger).
-    for body in ["return h.toString?.() ?? \"\";", "return typeof h.valueOf;"] {
-        let typed_ast = lowered(&format!(
-            "function t(h: {{ toString?: () => string; valueOf?: () => unknown }}): string {{\n  {body}\n}}\n"
-        ));
+    // `optional-inherited-member-read`, parity 782 in the ledger). A name
+    // the checker's `Object` does not declare is the error of row
+    // `optional-inherited-member-type` (O-176, PRF-007).
+    for (body, rejected) in [
+        ("return h.toString?.() ?? \"\";", false),
+        ("return typeof h.valueOf;", true),
+    ] {
+        let (typed_ast, diagnostics) = typecheck_to_typed_ast(
+            &format!(
+                "function t(h: {{ toString?: () => string; valueOf?: () => unknown }}): string {{\n  {body}\n}}\n"
+            ),
+            FILE,
+        );
+        let messages: Vec<&str> = diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        let expected: &[&str] = if rejected {
+            &[
+                "`valueOf` of a value that may have no own property of the name, which JavaScript reads from `Object.prototype`",
+            ]
+        } else {
+            &[]
+        };
+        assert_eq!(messages, expected, "{body}");
         assert!(
-            expressions(&typed_ast)
-                .iter()
-                .any(|expression| matches!(expression.kind, TypedExprKind::FieldAccess { .. })),
+            rejected
+                || expressions(&typed_ast)
+                    .iter()
+                    .any(|expression| matches!(expression.kind, TypedExprKind::FieldAccess { .. })),
             "{body}"
         );
     }

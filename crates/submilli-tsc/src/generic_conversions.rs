@@ -101,6 +101,7 @@ use crate::prelude::{
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::{get_text_of_node, get_token_pos_of_node};
 use crate::sources::{Files, text_of};
+use crate::type_parts::union_members;
 use higher_order::BranchInstances;
 
 /// How deep a walk goes in a type, at most.
@@ -2826,14 +2827,6 @@ fn generic_member(checker: &mut Checker<'_>, t: TypeId) -> Option<TypeId> {
     union_members(checker, apparent).into_iter().find(|member| {
         is_generic_function_type(checker, *member) || has_generic_call_signature(checker, *member)
     })
-}
-
-/// The members of the union type `t`, in its order.
-fn union_members(checker: &Checker<'_>, t: TypeId) -> Vec<TypeId> {
-    match &checker.ty(t).data {
-        TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
-        _ => vec![t],
-    }
 }
 
 /// The generic type that the reference type `t` instantiates.

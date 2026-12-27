@@ -300,7 +300,8 @@ pub type Checked = (
 /// the exceptions, a thrown value of no `Error` class and a catch clause no
 /// error reaches (`exception_rules`), in that order, with the others of
 /// the layer: the writes through a union or a brand and of a method (`member_rules`,
-/// after a `delete`'s, `delete_rules`), those through a cast (`cast_rules`), and of a module-level `let`'s initializer, a variable's definite
+/// after a `delete`'s, `delete_rules`), the reads of a member a value may
+/// not have by its type (`absent_member_rules`), the writes through a cast (`cast_rules`), and of a module-level `let`'s initializer, a variable's definite
 /// assignment assertion and a union with `void` outside a return type
 /// among them (`declaration_rules`); then a read narrowed to the type
 /// `Function` (`function_type_rules`), the narrowings the profile does not
@@ -353,7 +354,18 @@ pub(crate) fn submilli_checks(
     reported.extend(crate::override_rules::check(program, pool, files)?);
     reported.extend(crate::namespace_rules::check(program, pool, files)?);
     reported.extend(crate::pattern_rules::check(program, pool, files)?);
-    reported.extend(crate::array_rules::check(program, pool, files)?);
+    reported.extend(crate::array_rules::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
+    reported.extend(crate::spread_rules::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
     reported.extend(crate::exception_rules::check(program, pool, files)?);
     reported.extend(crate::delete_rules::check(
         program,
@@ -362,6 +374,12 @@ pub(crate) fn submilli_checks(
         &pin_errors,
     )?);
     reported.extend(crate::member_rules::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
+    reported.extend(crate::absent_member_rules::check(
         program,
         pool,
         files,
@@ -430,9 +448,11 @@ pub(crate) fn submilli_checks(
 /// lowers as TypeScript means it (a write through a union or a brand, the
 /// runtime's limits of the generic forms, a write to a method, D-949, a
 /// read the profile does not narrow and a call whose flow it does not
-/// take, D-989, a type predicate its function does not keep, D-1012), so that the lowering runs as without them, as it runs without the gate's
+/// take, D-989, a type predicate its function does not keep, D-1012, a `flat`,
+/// a spread argument and a tuple's method whose types the run does not
+/// keep, PRF-007), so that the lowering runs as without them, as it runs without the gate's
 /// errors (D-859).
-const UNCOVERING: [crate::diagnostic::Stc; 10] = [
+const UNCOVERING: [crate::diagnostic::Stc; 13] = [
     crate::diagnostic::Stc::UnionMemberWrite,
     crate::diagnostic::Stc::BrandedMemberWrite,
     crate::diagnostic::Stc::GenericLimits,
@@ -443,6 +463,9 @@ const UNCOVERING: [crate::diagnostic::Stc; 10] = [
     crate::diagnostic::Stc::GuardFalseBranch,
     crate::diagnostic::Stc::AssertionPredicate,
     crate::diagnostic::Stc::InferredGuard,
+    crate::diagnostic::Stc::FlatStaticType,
+    crate::diagnostic::Stc::SpreadPositionShift,
+    crate::diagnostic::Stc::TupleMutators,
 ];
 
 /// `covering` without the errors of [`UNCOVERING`]'s codes.
@@ -506,6 +529,10 @@ pub(crate) fn submilli_options() -> CompilerOptions {
         allow_unreachable_code: Tristate::False,
         no_fallthrough_cases_in_switch: Tristate::True,
         strict_property_initialization: Tristate::True,
+        // An array's, a string's, a `Record`'s and a match's group's read by
+        // an index is `T`, as the pin's default has it (D-098, PRF-007); the
+        // element that is not there is the run's (row `missing-value`).
+        no_unchecked_indexed_access: Tristate::False,
         module_detection: ModuleDetectionKind::FORCE,
         skip_default_lib_check: Tristate::True,
         profile: Profile::Submilli(SubmilliScope::default()),

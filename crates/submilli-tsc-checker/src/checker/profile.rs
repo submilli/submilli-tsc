@@ -65,6 +65,12 @@
 //!   type facts, so `!`, `||`, `&&`, a condition and `typeof` take its
 //!   value as the primitive it may be.
 //!
+//! The type row of PRF-007 (`match_arrays`):
+//!
+//! - `hook_match_array_spread` (row `match-array-elements`, O-122): an
+//!   array literal's spread of a regex match gives the match's elements,
+//!   `string | undefined`, not the `string` of its index signature.
+//!
 //! The type rows of PRF-027:
 //!
 //! - `hook_nan_literal` (row `nan-literal-truthiness`, O-191): a number
@@ -135,6 +141,7 @@ mod fresh_values;
 mod held_arrays;
 mod left_out_calls;
 mod left_ways;
+mod match_arrays;
 mod member_variance;
 mod named_types;
 mod overloads;

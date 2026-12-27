@@ -2875,8 +2875,8 @@ fn the_internal_file_adds_only_the_members_a_prelude_lacks() {
     // SUB-2202 declares in the prelude what upstream's checker gave its
     // interfaces before: a string's, a byte array's and a match array's
     // number index and `BigInt.fromString`. The internal file writes each
-    // where a prelude lacks it, and a match array's base as TypeScript's
-    // `Array<string>` in place of the prelude's (`INTERNAL_BASES`).
+    // where a prelude lacks it; a match array's base is the prelude's, of
+    // `string | undefined` (row `match-array-elements`, PRF-007).
     let runtime = RuntimeDeclarations::read().unwrap();
     let internal = |packages: &[&PackageDeclaration]| {
         let scope = GlobalScope::new(packages, &[]).unwrap();
@@ -2893,7 +2893,7 @@ fn the_internal_file_adds_only_the_members_a_prelude_lacks() {
     for line in added {
         assert!(!text.contains(line), "`{line}` in\n{text}");
     }
-    assert!(text.contains("interface RegExpMatchArray extends Array<string> {}"));
+    assert!(!text.contains("RegExpMatchArray"), "{text}");
     let mut prelude = runtime
         .packages()
         .into_iter()
@@ -2929,72 +2929,23 @@ fn the_internal_file_adds_only_the_members_a_prelude_lacks() {
     for line in added {
         assert!(text.contains(line), "no `{line}` in\n{text}");
     }
-    // Either way the files are TypeScript, and the prelude's match array
-    // base is left out of the globals file.
+    // Either way the files are TypeScript, and the globals file has the
+    // prelude's match array bases.
     assert_eq!(
         library_diagnostics(&packages, &[]),
         library_diagnostics(&runtime.packages(), &[])
     );
     let scope = GlobalScope::new(&runtime.packages(), &[]).unwrap();
     let globals = &scope.files()[super::GLOBALS_INDEX].text;
+    for name in ["RegExpMatchArray", "RegExpExecArray"] {
+        let line =
+            format!("interface {name} extends globalThis.__submilli_base_0<string | undefined> {{");
+        assert!(globals.contains(&line), "no `{line}` in\n{globals}");
+    }
+    let base = "type __submilli_base_0<T> = Array<T>;";
     assert!(
-        globals.contains("interface RegExpMatchArray {"),
-        "{globals}"
-    );
-    assert!(
-        !globals.contains("interface RegExpMatchArray extends"),
-        "{globals}"
-    );
-}
-
-#[test]
-fn a_callers_match_array_keeps_its_bases() {
-    // `INTERNAL_BASES` leaves out the prelude's own match-array bases in
-    // the globals file only: a caller's interface of that name keeps them.
-    let runtime = RuntimeDeclarations::read().unwrap();
-    let mut forms = signature_forms();
-    let fn_ref = Type::interface_ref(
-        Package("@acme/signatures".to_string()),
-        "Fn",
-        submilli_front_end::mangle::package_symbol("@acme/signatures", "Fn"),
-        Vec::new(),
-    );
-    forms.types.insert(
-        "RegExpMatchArray".to_string(),
-        submilli_front_end::TypeSymbol {
-            name: "RegExpMatchArray".to_string(),
-            mangled_name: submilli_front_end::mangle::package_symbol(
-                "@acme/signatures",
-                "RegExpMatchArray",
-            ),
-            declaration_span: submilli_front_end::Span::at(submilli_front_end::FileId(0)),
-            kind: TypeKind::Interface {
-                call: None,
-                construct: None,
-                extends: vec![fn_ref],
-                more_indexes: Vec::new(),
-                generics: GenericParameters::default(),
-                methods: BTreeMap::new(),
-                properties: BTreeMap::new(),
-                index: None,
-                dispatch: submilli_front_end::Dispatch::VTable,
-                doc: None,
-            },
-            type_only: false,
-        },
-    );
-    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
-    packages.push(&forms);
-    let scope = GlobalScope::new(&packages, &[]).unwrap();
-    let text: String = scope
-        .files()
-        .iter()
-        .map(|file| file.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        text.contains("export interface RegExpMatchArray extends "),
-        "{text}"
+        scope.files().iter().any(|file| file.text.contains(base)),
+        "no `{base}`"
     );
 }
 
@@ -3678,9 +3629,9 @@ fn the_forms_of_the_new_pin_render_as_typescript_writes_them() {
     for expected in [
         // Each base by a global alias of a reserved name, which an
         // `extends` clause takes (an `import()` type it does not).
-        "interface Labelled<U> extends globalThis.__submilli_base_0<U[]>, globalThis.__submilli_base_1 {",
-        "type __submilli_base_0<T> = import(\"@acme/forms\").Box<T>;",
-        "type __submilli_base_1 = import(\"@acme/bases\").Named;",
+        "interface Labelled<U> extends globalThis.__submilli_base_1<U[]>, globalThis.__submilli_base_2 {",
+        "type __submilli_base_1<T> = import(\"@acme/forms\").Box<T>;",
+        "type __submilli_base_2 = import(\"@acme/bases\").Named;",
         "= import(\"@acme/forms\").Bounded<T>;",
         "<T extends string> = import(\"@acme/forms\").Bounded<T>;",
         // A method's overloads, in their order.

@@ -1624,9 +1624,10 @@ fn flat_takes_typescripts_depths() {
     // Row `array-api`: TypeScript's `flat<A, D extends number = 1>` (D-174):
     // a literal depth un-nests that many levels, and any `number` is a
     // depth too, as in TypeScript (the bound of 0 to 20 upstream's checker
-    // asks for is reverted).
+    // asks for is reverted). (Row `flat-static-type`, O-140, rejects a depth
+    // whose levels TypeScript does not know: `tests/array_method_rules.rs`.)
     checks("const d = 1;\nconst f: number[] = [[1], [2]].flat(d);\n");
-    checks("let n = 1;\nconst f = [[1]].flat(n);\nconst g = [[1]].flat(21);\nconsole.log(f, g);\n");
+    checks("let n = 1;\nconst f = [1].flat(n);\nconsole.log(f);\n");
 }
 
 #[test]
@@ -4378,15 +4379,70 @@ fn the_preludes_members_are_typed_as_it_declares_them() {
     );
 }
 
-// D-173 (PRF-011): a regex match is an array of `string` with a writable
-// index, as TypeScript's library types it (row `match-array-write`
-// dropped; a group that did not take part is `undefined` at run time, row
-// `match-array-elements`, `Proposed`).
+// Row `match-array-elements` (O-122, D-292, PRF-007): a match is an array
+// of `string | undefined`, as a group that did not take part is `undefined`
+// at run time; its index is `string`, as TypeScript's library declares it
+// (row `match-array-write` dropped: the index is writable).
 #[test]
-fn a_match_array_is_typescripts_array_of_strings() {
+fn a_match_arrays_groups_may_be_undefined_and_its_index_gives_strings() {
     checks(
-        "const m = \"ab\".match(/a/);\nif (m) {\n  m[1] = \"x\";\n  for (const g of m) {\n    const s: string = g;\n    console.log(s);\n  }\n  const t: string = m[0] + m[1];\n  console.log(t, [...m].length);\n}\n",
+        "const m = \"ab\".match(/a/);\nif (m) {\n  m[1] = \"x\";\n  for (const g of m) {\n    const s: string | undefined = g;\n    console.log(s);\n  }\n  const t: string = m[0] + m[1];\n  const all: (string | undefined)[] = [...m];\n  const held: (string | undefined)[] = m;\n  console.log(t, all.length, held.length, m.map((g) => g ?? \"\"));\n}\n",
     );
+    for (line, expected) in [
+        (
+            "for (const g of m) { const s: string = g; console.log(s); }",
+            "Type 'string | undefined' is not assignable to type 'string'.",
+        ),
+        (
+            "const all: string[] = [...m]; console.log(all);",
+            "Type '(string | undefined)[]' is not assignable to type 'string[]'.",
+        ),
+        (
+            "const all: readonly string[] = [\"\", ...m]; console.log(all);",
+            "Type 'string | undefined' is not assignable to type 'string'.",
+        ),
+        (
+            "const all: readonly string[] = [...m] as const; console.log(all);",
+            "is not assignable to type 'readonly string[]'.",
+        ),
+        (
+            "const [, ...all] = m; const one: string[] = all; console.log(one);",
+            "Type '(string | undefined)[]' is not assignable to type 'string[]'.",
+        ),
+        (
+            "m.forEach((g) => console.log(g.length));",
+            "'g' is possibly 'undefined'.",
+        ),
+    ] {
+        let found = errors(&format!(
+            "function f(m: RegExpMatchArray): void {{\n  {line}\n}}\n"
+        ));
+        assert!(
+            found.iter().any(|(message, _)| message.contains(expected)),
+            "{line}: {found:?}"
+        );
+    }
+    // An interface over a match array, at any depth, is one.
+    let over = "interface Match extends RegExpMatchArray {}\ninterface Named extends Match { tag?: string }\n";
+    for (function, held) in [
+        ("f(m: Match): string[] { return [...m]; }", "string[]"),
+        ("f(m: Named): string[] { return [\"z\", ...m]; }", "string"),
+        (
+            "f<T extends Match>(m: T): string[] { return [...m]; }",
+            "string[]",
+        ),
+    ] {
+        let found = errors(&format!("{over}function {function}\n"));
+        assert!(
+            found.iter().any(
+                |(message, _)| message.contains(&format!("is not assignable to type '{held}'"))
+            ),
+            "{function}: {found:?}"
+        );
+    }
+    checks(&format!(
+        "{over}interface Words extends Array<string> {{ tag?: string }}\nfunction f(m: Named, w: Words): number {{\n  const all: (string | undefined)[] = [...m];\n  const held: (string | undefined)[] = m;\n  const words: string[] = [...w];\n  return all.length + held.length + words.length;\n}}\n"
+    ));
 }
 
 #[test]

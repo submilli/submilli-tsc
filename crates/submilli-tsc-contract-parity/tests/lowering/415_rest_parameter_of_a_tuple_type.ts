@@ -2,9 +2,9 @@
 // A rest parameter of a tuple's type (INT-044, D-315): it holds the tuple
 // of the arguments a call writes, as JavaScript passes them, so its
 // length is the written count even where the tuple has optional elements
-// (and past its length where an array is spread at an optional element,
-// which TypeScript takes); a call spreads into it; of a function, a
-// closure and a nested function.
+// (an array spread at an optional element, which would give it more, is
+// row `spread-position-shift`'s error, PRF-007); a call spreads into it; of
+// a function, a closure and a nested function.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -43,13 +43,8 @@ function main(): number {
     return args.length;
   }
   check(inner("a") === 1 && inner("a", "b") === 2, 10);
-  // An array spread at the tuple's optional element, which TypeScript
-  // takes: the tuple holds what JavaScript passes, more than its type says.
-  const xs: string[] = ["a", "b"];
-  const none: string[] = [];
-  check(k(1, ...xs) === 31 && k(1, ...none) === 11, 11);
   // A tuple of no required element after a defaulted parameter: a call
   // may leave both out.
-  check(after(1) === "190" && after(1, 2, "x") === "121", 12);
+  check(after(1) === "190" && after(1, 2, "x") === "121", 11);
   return failed;
 }

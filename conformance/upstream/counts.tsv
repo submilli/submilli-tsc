@@ -2,11 +2,11 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3158
-fixtures	pass	2573
-fixtures	refused	60
-fixtures	rejected	196
-fixtures	accepted	132
-fixtures	differs	178
+fixtures	pass	2572
+fixtures	refused	59
+fixtures	rejected	198
+fixtures	accepted	130
+fixtures	differs	180
 fixtures	fails	19
 snapshots	cases	45
 snapshots	pass	39
@@ -47,12 +47,12 @@ reason	dropped type-query-order	2
 reason	dropped unknown-condition	2
 reason	owner EXT-001	29
 reason	owner INT-047	1
-reason	owner INT-098	34
+reason	owner INT-098	33
 reason	owner INT-101	1
 reason	owner INT-116	2
 reason	owner INT-127	2
 reason	owner INT-138	5
-reason	owner INT-157	253
+reason	owner INT-157	254
 reason	owner PRF-008	23
 reason	owner PRF-009	5
 reason	row accessor-half-redefinition	4
@@ -69,6 +69,7 @@ reason	row class-forms	1
 reason	row concat-array-element	1
 reason	row empty-object-type	7
 reason	row eq-null	2
+reason	row flat-static-type	2
 reason	row function-expando	13
 reason	row generic-function-expressions	1
 reason	row generic-limits	7
@@ -90,6 +91,7 @@ reason	row nominal-classes	1
 reason	row nominal-enums	3
 reason	row nominal-method-interfaces	1
 reason	row object-assign-member-type	1
+reason	row optional-inherited-member-type	1
 reason	row optional-member-width	31
 reason	row path-narrowing-across-calls	1
 reason	row product-intrinsics	2
@@ -100,6 +102,7 @@ reason	row rest-and-overrides	3
 reason	row setter-only-read	7
 reason	row setter-over-getter	1
 reason	row spread-built-in	3
+reason	row spread-position-shift	1
 reason	row stable-predicate-reference	13
 reason	row static-field-init	1
 reason	row suppression-directives	4

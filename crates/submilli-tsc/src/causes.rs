@@ -14,7 +14,8 @@
 //! and nothing of the product, and is not compiled into it.
 //!
 //! What it does not own: the causes' rules and their diagnostics, which
-//! the rows' issues build after the check, and anything of the lowering. A cause whose row is built leaves with its detector: rows
+//! the rows' issues build after the check, and anything of the lowering. A
+//! cause whose row is built leaves with its detector: rows
 //! `and-falsy-operand` and `object-type-truthiness` are types in `submilli`
 //! mode since PRF-016 (D-888), and their programs run as JavaScript;
 //! `nominal-enums` is the checker's strict check since PRF-004 (D-906),
@@ -27,7 +28,9 @@
 //! have a finished analysis's type and narrow nothing by a `??` in a
 //! condition; and since PRF-006 (D-1012) `assertion-predicates` and
 //! `guard-false-branch` are rules of the layer (`predicate_rules`) and the
-//! checker's relation (`hook_predicates`), which reject their programs.
+//! checker's relation (`hook_predicates`), and since PRF-007
+//! `flat-static-type` is one (`array_rules/flat`), which reject their
+//! programs.
 
 #![deny(
     clippy::unwrap_used,
@@ -47,7 +50,6 @@
     clippy::cast_precision_loss
 )]
 
-mod flat;
 mod narrowing;
 
 use submilli_front_end::compiler_error::{CompileError, CompilerFailure, CompilerStage};
@@ -78,22 +80,17 @@ pub enum Cause {
     /// D-955, one of the script's top level the checker ends at such a
     /// call: a `let` a closure captures).
     NarrowingAcrossOwnCalls,
-    /// `flat-static-type` (`Proposed`): a call of `Array#flat` whose
-    /// type, `FlatArray`, decides from the depth's and the elements'
-    /// types what JavaScript decides from the values (INT-036).
-    FlatStaticType,
 }
 
 impl Cause {
     /// Every cause, in the order of `docs/divergences.md` §7.
-    pub const ALL: [Cause; 2] = [Cause::NarrowingAcrossOwnCalls, Cause::FlatStaticType];
+    pub const ALL: [Cause; 1] = [Cause::NarrowingAcrossOwnCalls];
 
     /// The cause's row in `docs/divergences.md`.
     #[must_use]
     pub fn row(self) -> &'static str {
         match self {
             Cause::NarrowingAcrossOwnCalls => "narrowing-across-own-calls",
-            Cause::FlatStaticType => "flat-static-type",
         }
     }
 
@@ -235,7 +232,6 @@ impl<'s, 'a> Scan<'s, 'a> {
     /// Every detector over the script, its sites in source order.
     fn detect(mut self) -> Result<Vec<Detection>, CompilerFailure> {
         self.narrowing_across_own_calls()?;
-        self.flat_static_type()?;
         let mut found = self.found;
         found.sort_by_key(|detection| {
             (

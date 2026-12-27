@@ -281,7 +281,14 @@ fn a_for_of_iterates_by_the_kind_its_values_type_decides() {
             "number | string",
             ForOfKind::Array,
         ),
-        ("xs: RegExpMatchArray", "xs", "string", ForOfKind::Array),
+        // (A match's groups may be `undefined`: row `match-array-elements`,
+        // O-122, PRF-007.)
+        (
+            "xs: RegExpMatchArray",
+            "xs",
+            "string | undefined",
+            ForOfKind::Array,
+        ),
         ("xs: string", "xs", "string", ForOfKind::Iterable),
         ("xs: \"ab\" | \"cd\"", "xs", "string", ForOfKind::Iterable),
         (

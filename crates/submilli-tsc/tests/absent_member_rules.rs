@@ -1,0 +1,586 @@
+//! The rules after the check of a read of a member that a value may lack
+//! by its type and JavaScript may find (PRF-007, `absent_member_rules`),
+//! through the API: rows `literal-computed-key` (O-147),
+//! `literal-inherited-member` (O-148), `literal-spread-member` (O-149) and
+//! `literal-normalized-member` (O-178), STC0093, and
+//! `optional-inherited-member-type` (O-176), STC0094. TypeScript accepts
+//! each rejected program.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use common::typecheck_to_typed_ast;
+use submilli_front_end::FileId;
+
+const FILE: FileId = FileId(4);
+
+/// Each diagnostic of `source`: the text it is at, its message and help.
+fn found(source: &str) -> Vec<(String, String, Vec<String>)> {
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            (
+                source[start..end].to_string(),
+                diagnostic.message.clone(),
+                diagnostic.help.clone(),
+            )
+        })
+        .collect()
+}
+
+fn accepted(source: &str) {
+    assert_eq!(found(source), [], "{source}");
+}
+
+/// That the function `f` of `parameters` and `body` has one error alone, at
+/// `at`, of `message` and `repair`.
+fn rejected(parameters: &str, body: &str, at: &str, message: &str, repair: &str) {
+    let source = program(parameters, body);
+    assert_eq!(
+        found(&source),
+        [(
+            at.to_string(),
+            message.to_string(),
+            vec![repair.to_string()]
+        )],
+        "{source}"
+    );
+}
+
+fn program(parameters: &str, body: &str) -> String {
+    format!("function f({parameters}): void {{\n  {body}\n}}\n")
+}
+
+fn inherited(name: &str) -> String {
+    format!(
+        "`{name}` of a value that may have no own property of the name, which JavaScript reads from `Object.prototype`"
+    )
+}
+
+const RENAME: &str = "rename the property";
+
+#[test]
+fn an_optional_property_every_object_inherits_is_rejected_at_its_read() {
+    for (parameters, body, at, name) in [
+        (
+            "h: { valueOf?: () => number }",
+            "console.log(typeof h.valueOf);",
+            "h.valueOf",
+            "valueOf",
+        ),
+        (
+            "h: { valueOf?: () => number }",
+            "h.valueOf?.();",
+            "h.valueOf",
+            "valueOf",
+        ),
+        (
+            "h?: { valueOf?: number }",
+            "console.log(h?.valueOf);",
+            "h?.valueOf",
+            "valueOf",
+        ),
+        (
+            "h: { valueOf?: number }",
+            "console.log(h[\"valueOf\"]);",
+            "h[\"valueOf\"]",
+            "valueOf",
+        ),
+        (
+            "h: { valueOf?: number }, k: \"valueOf\"",
+            "console.log(h[k]);",
+            "h[k]",
+            "valueOf",
+        ),
+        (
+            "h: { isPrototypeOf?: number }",
+            "const { isPrototypeOf } = h; console.log(isPrototypeOf);",
+            "isPrototypeOf",
+            "isPrototypeOf",
+        ),
+        (
+            "h: { valueOf?: number }",
+            "const { valueOf: v = 1 } = h; console.log(v);",
+            "valueOf",
+            "valueOf",
+        ),
+        (
+            "h: { a: { valueOf?: number } }",
+            "const { a: { valueOf: v } } = h; console.log(v);",
+            "valueOf",
+            "valueOf",
+        ),
+        (
+            "h: { valueOf?: number }",
+            "let v: number | undefined; ({ valueOf: v } = h); console.log(v);",
+            "valueOf",
+            "valueOf",
+        ),
+        (
+            "hs: { valueOf?: number }[]",
+            "for (const { valueOf: v } of hs) { console.log(v); }",
+            "valueOf",
+            "valueOf",
+        ),
+        (
+            "hs: { valueOf?: number }[]",
+            "let v: number | undefined; for ({ valueOf: v } of hs) { console.log(v); }",
+            "valueOf",
+            "valueOf",
+        ),
+        (
+            "{ valueOf: v }: { valueOf?: number }",
+            "console.log(v);",
+            "valueOf",
+            "valueOf",
+        ),
+        // Of a union with an object literal without it.
+        (
+            "o?: { valueOf: number }",
+            "console.log((o || {}).valueOf);",
+            "(o || {}).valueOf",
+            "valueOf",
+        ),
+    ] {
+        rejected(parameters, body, at, &inherited(name), RENAME);
+    }
+    // Through a type parameter's bound.
+    let source =
+        "function f<T extends { valueOf?: number }>(h: T): void {\n  console.log(h.valueOf);\n}\n";
+    let errors = found(source);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].1, inherited("valueOf"));
+}
+
+#[test]
+fn a_property_a_value_has_or_whose_name_none_inherits_is_accepted() {
+    for (parameters, body) in [
+        // Another name, a required property, one the prelude's `Object`
+        // declares, whose type the pin checks.
+        ("h: { value?: number }", "console.log(h.value);"),
+        ("h: { valueOf: () => number }", "console.log(h.valueOf());"),
+        (
+            "h: { toString?: () => string }",
+            "console.log(h.toString?.());",
+        ),
+        // A write alone, and a read it narrows.
+        ("h: { valueOf?: number }", "h.valueOf = 1;"),
+        (
+            "h: { valueOf?: number }",
+            "h.valueOf = 1; const n: number = h.valueOf; console.log(n);",
+        ),
+        (
+            "h: { valueOf?: number }",
+            "h.valueOf = 1; const { valueOf: n } = h; console.log(n);",
+        ),
+        // A class's own field, which every instance has.
+        ("h: Held", "console.log(h.valueOf);"),
+    ] {
+        accepted(&format!(
+            "class Held {{\n  valueOf?: any_number;\n}}\ntype any_number = () => number;\n{}",
+            program(parameters, body)
+        ));
+    }
+}
+
+fn normalized(name: &str, of: &str) -> String {
+    format!(
+        "TypeScript types `{name}` of {of} as `undefined` where it is an object literal written without the property, but the object may have been given a `{name}` since"
+    )
+}
+
+const DECLARE: &str = "declare the variable that holds the literal with a type that has the property as optional (`let x: { k: number; j?: string }`)";
+
+#[test]
+fn a_member_a_held_literal_lacks_is_rejected_at_its_read() {
+    for (parameters, body, at, of) in [
+        // A variable typed by its assignments, an evolving array's element.
+        (
+            "o?: { j: string }",
+            "let x; x = { k: 1 }; console.log((o || x).j);",
+            "(o || x).j",
+            "`(o || x)`",
+        ),
+        (
+            "o?: { j: string }",
+            "const e = []; e.push({ k: 1 }); console.log((o ?? e[0]).j);",
+            "(o ?? e[0]).j",
+            "`(o ?? e[0])`",
+        ),
+        (
+            "o?: { j: string }",
+            "const e = []; e.push({ k: 1 }); console.log((o || e[0])[\"j\"]);",
+            "(o || e[0])[\"j\"]",
+            "`(o || e[0])`",
+        ),
+        // By a pattern.
+        (
+            "o?: { j: string }",
+            "let x; x = { k: 1 }; const { j } = o || x; console.log(j);",
+            "j",
+            "this value",
+        ),
+        (
+            "o?: { j: string }",
+            "let x; x = { k: 1 }; let j: string | undefined; ({ j } = o || x); console.log(j);",
+            "j",
+            "this value",
+        ),
+    ] {
+        rejected(parameters, body, at, &normalized("j", of), DECLARE);
+    }
+}
+
+#[test]
+fn a_member_of_a_literal_the_read_makes_is_accepted() {
+    for (parameters, body) in [
+        (
+            "o?: { j: string }",
+            "console.log((o || {}).j, (o ?? { k: 1 }).j);",
+        ),
+        (
+            "o: { j: string }, b: boolean",
+            "console.log((b ? o : { k: 1 }).j);",
+        ),
+        (
+            "o?: { j: string }",
+            "const { j } = o || {}; const { j: i = \"d\" } = o ?? {}; console.log(i, j);",
+        ),
+        // A variable declared with the property, and one of a literal's
+        // widened type that has it.
+        (
+            "o?: { j?: string }",
+            "const x: { k: number; j?: string } = { k: 1 }; console.log((o || x).j);",
+        ),
+        (
+            "o?: { j: string }",
+            "const x = { j: \"s\" }; console.log((o || x).j);",
+        ),
+    ] {
+        accepted(&program(parameters, body));
+    }
+}
+
+#[test]
+fn a_defaulted_property_a_literals_spread_may_hold_is_rejected() {
+    let message = "TypeScript types `b` by its default alone, as this object literal's type does not list it, but the value the literal spreads may hold a `b`";
+    let repair = "give the spread value a type that declares the property, or read the property off that value";
+    for (parameters, body) in [
+        (
+            "x: { a: number }",
+            "const { b = 2 } = { ...x }; console.log(b);",
+        ),
+        (
+            "x: { a: number }",
+            "let b: number; ({ b = 2 } = { ...x }); console.log(b);",
+        ),
+        (
+            "x: { a: number }",
+            "const { a, ...r } = { a: 1, r: 2 }; const g = ({ b = 2 } = { ...x }): void => console.log(b); g(); console.log(a, r);",
+        ),
+        ("x: { a: number }, { b = 2 } = { ...x }", "console.log(b);"),
+        // (A literal's type does not say which literal a value is of: that
+        // of the literals written there may stand for `{ ...x }`, I-930.)
+        (
+            "x: { a: number }, d: boolean",
+            "const { a, b = 2 } = d ? { ...{ a: 1 } } : { ...x }; console.log(a, b);",
+        ),
+        (
+            "d: boolean",
+            "const { a = 0, b = 2 } = { ...(d ? { a: 1 } : {}) }; console.log(a, b);",
+        ),
+        (
+            "x: { a: number }",
+            "for (const { b = 2 } of [{ ...x }]) { console.log(b); }",
+        ),
+    ] {
+        rejected(parameters, body, "b", message, repair);
+    }
+    for (parameters, body) in [
+        // No default and a listed property.
+        (
+            "x: { a: number; b?: number }",
+            "const { b = 2 } = { ...x }; console.log(b);",
+        ),
+        (
+            "x: { a: number }",
+            "const { a = 2 } = { ...x }; console.log(a);",
+        ),
+        (
+            "x: { a: number }",
+            "const { b = 2 } = {}; console.log(b, x);",
+        ),
+        // The spread's value itself has its own property read off it.
+        (
+            "x: { a: number }",
+            "const { b = 2 } = { ...x, b: 3 }; console.log(b);",
+        ),
+    ] {
+        accepted(&program(parameters, body));
+    }
+}
+
+#[test]
+fn a_defaulted_property_every_object_inherits_is_rejected_of_a_literal() {
+    let message = |name: &str| {
+        format!(
+            "TypeScript types `{name}` by its default alone, as this object literal's type does not list it, but JavaScript reads the `{name}` every object inherits from `Object.prototype`"
+        )
+    };
+    let repair = "use another name, or write the property in the literal";
+    for (parameters, body, at, name) in [
+        (
+            "",
+            "const { valueOf: v = 2 } = {}; console.log(v);",
+            "valueOf",
+            "valueOf",
+        ),
+        (
+            "",
+            "const { hasOwnProperty: v = 2 } = {}; console.log(v);",
+            "hasOwnProperty",
+            "hasOwnProperty",
+        ),
+        (
+            "{ valueOf: v = 2 } = {}",
+            "console.log(v);",
+            "valueOf",
+            "valueOf",
+        ),
+        (
+            "",
+            "const { a: { valueOf: v = 2 } = {} } = {}; console.log(v);",
+            "valueOf",
+            "valueOf",
+        ),
+    ] {
+        rejected(parameters, body, at, &message(name), repair);
+    }
+    accepted(&program(
+        "",
+        "const { valueOf: v = 2 } = { valueOf: 3 }; const { a = 1 } = {}; console.log(v, a);",
+    ));
+}
+
+#[test]
+fn a_defaulted_key_of_no_literal_type_is_rejected_of_a_literal() {
+    let message = |ty: &str| {
+        format!(
+            "TypeScript types `[n]` by its default alone, as no index signature of this object literal reads a key of the type `{ty}`, but the literal may have the property the key names"
+        )
+    };
+    let repair = "give the literal a type with an index signature (`const r: Record<number, number> = …`), or use a key of a literal type";
+    for (parameters, body, ty) in [
+        (
+            "n: number",
+            "const { [n]: v = 9 } = { 1: 5 }; console.log(v);",
+            "number",
+        ),
+        (
+            "n: string",
+            "let v: number; ({ [n]: v = 9 } = { a: 5 }); console.log(v);",
+            "string",
+        ),
+        (
+            "n: string, { [n]: v = 9 } = { a: 1 }",
+            "console.log(v);",
+            "string",
+        ),
+        // A key type with a literal beside.
+        (
+            "n: number | \"a\"",
+            "const { [n]: v = 9 } = { 1: 5 }; console.log(v);",
+            "number",
+        ),
+        (
+            "n: \"a\" | \"b\" | number",
+            "const { [n]: v = 9 } = { a: 5 }; console.log(v);",
+            "number",
+        ),
+    ] {
+        rejected(parameters, body, "[n]", &message(ty), repair);
+    }
+    for (parameters, body) in [
+        (
+            "k: \"a\"",
+            "const { [k]: v = 9 } = { a: 5 }; console.log(v);",
+        ),
+        (
+            "n: number",
+            "const r: Record<number, number> = { 1: 5 }; const { [n]: v = 9 } = r; console.log(v);",
+        ),
+        (
+            "n: string, m: string",
+            "const { [n]: v = 9 } = { [m]: 5 }; console.log(v);",
+        ),
+    ] {
+        accepted(&program(parameters, body));
+    }
+}
+
+#[test]
+fn a_read_within_an_error_of_typescripts_has_that_error_alone() {
+    let errors = found(&program(
+        "pick: (s: string) => { valueOf?: number }",
+        "console.log(pick(1).valueOf);",
+    ));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_ne!(errors[0].1, inherited("valueOf"), "{errors:?}");
+}
+
+#[test]
+fn a_literal_that_a_made_value_holds_is_made() {
+    // The receiver is a member or an element of what the expression makes.
+    for (parameters, body) in [
+        (
+            "c?: { db: { url: string } }",
+            "console.log((c ?? { db: {} }).db.url ?? \"none\");",
+        ),
+        (
+            "k: \"a\" | \"b\"",
+            "console.log({ a: { label: \"A\", hint: \"h\" }, b: { label: \"B\" } }[k].hint ?? \"none\");",
+        ),
+        (
+            "i: number",
+            "console.log([{ id: 1, note: \"a\" }, { id: 2 }][i].note ?? \"none\");",
+        ),
+        (
+            "o?: { j: string }",
+            "console.log(({ x: o ?? { k: 1 } }).x.j, { x: { y: o ?? { k: 1 } } }.x.y.j);",
+        ),
+    ] {
+        accepted(&program(parameters, body));
+    }
+    // One a variable holds is not, though this read may make it.
+    for (value, of) in [
+        (
+            "o || (c ? (x = { k: 1 }) : x!)",
+            "(o || (c ? (x = { k: 1 }) : x!))",
+        ),
+        ("{ y: x ?? o! }.y", "({ y: x ?? o! }.y)"),
+    ] {
+        let errors = found(&program(
+            "c: boolean, o?: { j: string }",
+            &format!("let x; if (c) {{ x = {{ k: 1 }}; }} console.log(({value}).j);"),
+        ));
+        assert!(
+            errors
+                .iter()
+                .any(|(_, message, _)| *message == normalized("j", &format!("`{of}`"))),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_read_by_a_type_parameters_key_is_one_of_each_property_it_names() {
+    let h = "interface H { valueOf?: number; a?: number }\n";
+    for (parameters, body) in [
+        (
+            "<K extends keyof H>(r: H, k: K): boolean",
+            "return r[k] === undefined;",
+        ),
+        ("<K extends keyof H>(r: H, k: K): H[K]", "return r[k];"),
+        (
+            "<K extends keyof H>(r: H, k: K): string",
+            "return typeof (r[k] ?? 1);",
+        ),
+    ] {
+        let source = format!("{h}function f{parameters} {{ {body} }}\n");
+        let errors = found(&source);
+        assert_eq!(errors.len(), 1, "{source}{errors:?}");
+        assert_eq!(errors[0].0, "r[k]", "{source}");
+        assert_eq!(errors[0].1, inherited("valueOf"), "{source}");
+    }
+    for source in [
+        "interface R { valueOf: number; a?: number }\nfunction f<K extends keyof R>(r: R, k: K): R[K] { return r[k]; }\n",
+        "function f<K extends \"a\" | \"b\">(r: { a?: number; b?: number }, k: K): boolean { return r[k] === undefined; }\n",
+    ] {
+        accepted(source);
+    }
+}
+
+#[test]
+fn a_parameters_default_is_a_value_of_the_type_the_parameter_is_given() {
+    // By an annotation or a context, as a variable's of an annotation is.
+    let o = "interface O { a?: number; b?: number }\nconst defaults = { a: 1 };\n";
+    for source in [
+        "function f({ a = 0, b = 2 }: O = { ...defaults }): number { return a + b; }\n",
+        "class C { constructor({ a = 0, b = 2 }: O = { ...defaults }) { console.log(a, b); } }\n",
+        "const f: (o?: O) => number = ({ a = 0, b = 2 } = { ...defaults }) => a + b;\n",
+        "function f({ o: { a = 0, b = 2 } = { ...defaults } }: { o?: O } = {}): number { return a + b; }\n",
+        "function f(n: number, { [n]: v = 9 }: Record<number, number> = { 1: 5 }): number { return v; }\n",
+    ] {
+        accepted(&format!("{o}{source}"));
+    }
+    for source in [
+        "const f = ({ a = 0, b = 2 } = { ...defaults }): number => a + b;\n",
+        "function f({ o: { a = 0, b = 2 } = { ...defaults } }): number { return a + b; }\n",
+    ] {
+        let source = format!("{o}{source}");
+        let errors = found(&source);
+        assert!(
+            errors
+                .iter()
+                .any(|(at, message, _)| at == "b" && message.contains("spreads may hold a `b`")),
+            "{source}{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pattern_of_a_signature_of_no_body_reads_nothing() {
+    for source in [
+        "interface I { m({ valueOf }: { valueOf?: number }): number }\n",
+        "type F = ({ valueOf }: { valueOf?: number }) => number;\n",
+        "abstract class C { abstract m({ valueOf }: { valueOf?: number }): number; }\n",
+    ] {
+        accepted(source);
+    }
+    for source in [
+        "class C { m({ valueOf: v }: { valueOf?: number }): void { console.log(typeof v); } }\n",
+        "const f = ({ valueOf: v }: { valueOf?: number }): string => typeof v;\n",
+    ] {
+        let errors = found(source);
+        assert_eq!(errors.len(), 1, "{source}{errors:?}");
+        assert_eq!(errors[0].1, inherited("valueOf"));
+    }
+}
+
+#[test]
+fn many_reads_of_a_union_of_many_literals_are_checked_within_a_time_bound() {
+    // A union of many literals' types read by many names, each once by its
+    // type, and a pattern nested deep.
+    let mut source = String::from("function f(o?: { j: string }): void {\n  const e = [];\n");
+    for index in 0..300 {
+        writeln!(source, "  e.push({{ k{index}: {index} }});").unwrap();
+    }
+    for _ in 0..1_000 {
+        writeln!(source, "  (o || e[0]).j;").unwrap();
+    }
+    writeln!(source, "}}").unwrap();
+    writeln!(
+        source,
+        "const {}v = 1{} = {}1{};",
+        "{ a: ".repeat(60),
+        " }".repeat(60),
+        "{ a: ".repeat(60),
+        " }".repeat(60)
+    )
+    .unwrap();
+    let started = Instant::now();
+    let errors = found(&source);
+    assert_eq!(errors.len(), 1_000, "{:?}", errors.last());
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
+}

@@ -52,6 +52,7 @@ use super::elements::Indexing;
 use super::keyed::{is_number_key, is_string_key};
 use super::patterns::{Declared, Held, PatternElement, Read};
 use super::script::{Lowerer, Step};
+use crate::absent_member_rules::LiteralMiss;
 use crate::prelude::{AccessFlags, Node, ObjectFlags, SyntaxKind, TypeData, TypeFlags, TypeId};
 
 /// A key a pattern reads an element by, which `o[k]`'s route reads.
@@ -61,20 +62,6 @@ enum PatternKey<'k> {
     Held(&'k Held, Node),
     /// A numeric name written as the key (`{ "1": c }`), and its number.
     Numeric(&'k str, f64),
-}
-
-/// How TypeScript reads a defaulted property of an object literal's value
-/// (`literal_miss`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LiteralMiss {
-    /// By its type: a value that is no object literal's, or has it.
-    Present,
-    /// As `undefined`, which the value has too.
-    Missing,
-    /// As `undefined`, a name every object inherits.
-    Inherited,
-    /// As `undefined`, of a literal with a spread, whose value may hold it.
-    Spread,
 }
 
 /// What a computed key gives its element.
@@ -1214,34 +1201,7 @@ impl<'l> Lowerer<'l, '_> {
     /// name is one every object inherits ([`LiteralMiss::Spread`],
     /// [`LiteralMiss::Inherited`]).
     fn literal_miss(&mut self, held: &Held, name: &str) -> LiteralMiss {
-        let parts: Vec<TypeId> = match &self.checker.ty(held.checked).data {
-            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
-            _ => vec![held.checked],
-        };
-        let mut spread = false;
-        for part in parts {
-            let flags = self.checker.ty(part).object_flags;
-            if !flags.intersects(ObjectFlags::OBJECT_LITERAL)
-                || !self
-                    .checker
-                    .get_property_of_type_exported(part, &crate::sources::port_text(name))
-                    .is_nil()
-                || !self
-                    .checker
-                    .get_applicable_index_info_for_name(part, &crate::sources::port_text(name))
-                    .is_nil()
-            {
-                return LiteralMiss::Present;
-            }
-            spread |= flags.intersects(ObjectFlags::CONTAINS_SPREAD);
-        }
-        if spread {
-            LiteralMiss::Spread
-        } else if OBJECT_PROTOTYPE_NAMES.contains(&name) {
-            LiteralMiss::Inherited
-        } else {
-            LiteralMiss::Missing
-        }
+        crate::absent_member_rules::literal_miss(self.checker, held.checked, name)
     }
 
     /// The STC0025 error of a defaulted property `name` of the object
@@ -1330,24 +1290,6 @@ impl<'l> Lowerer<'l, '_> {
         self.refuse_with_note(at, &construct, note)
     }
 }
-
-/// The names every JavaScript object inherits from `Object.prototype`
-/// (ECMA-262 §20.1.3 and Annex B.2.2), which a value read by name may hold
-/// whatever its type declares.
-pub(super) const OBJECT_PROTOTYPE_NAMES: [&str; 12] = [
-    "constructor",
-    "hasOwnProperty",
-    "isPrototypeOf",
-    "propertyIsEnumerable",
-    "toLocaleString",
-    "toString",
-    "valueOf",
-    "__proto__",
-    "__defineGetter__",
-    "__defineSetter__",
-    "__lookupGetter__",
-    "__lookupSetter__",
-];
 
 /// Whether `ty` is a class's instance, or a union of them.
 fn is_class_instance(ty: &Type) -> bool {

@@ -32,8 +32,8 @@ function cut(v: string | number[], t: [number, number?]): number {
   log += "c";
   return v.slice(...t).length;
 }
-function pushed(v: string | number[], t: number[]): number {
-  return v.slice(...t, t.push(5)).length;
+function written(v: string | number[], t: [number]): number {
+  return v.slice(...t, (t[0] = 3)).length;
 }
 type C = { concat(...xs: string[]): string };
 function cat(v: string | C, xs: string[]): string {
@@ -59,7 +59,7 @@ function main(): number {
   check(trim(" a ", [1]) === "a|a" && trim(o, [2]) === "2undefined|1undefined", 5);
   // The spread's elements are the array's where the spread is: an
   // argument after it that writes the array writes none of them.
-  check(pushed("abcdef", [1]) === 1 && pushed([1, 2, 3, 4, 5, 6], [1]) === 1, 6);
+  check(written("abcdef", [1]) === 2 && written([1, 2, 3, 4, 5, 6], [1]) === 2, 6);
   const c: C = { concat: (...xs) => xs.join("+") };
   check(cat("a", ["b"]) === "ab2" && cat(c, ["c"]) === "c+2", 7);
   // A group's rest parameter of a tuple's type takes every argument the

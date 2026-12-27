@@ -33,6 +33,25 @@ fn lowered_writing(source: &str, writes: &[&str]) -> TypedAst {
     typed_ast
 }
 
+/// The typed AST of `source`, whose spread arguments `spreads` shift the
+/// arguments of their call (row `spread-position-shift`'s error, STC0091,
+/// O-145, PRF-007) and which must lower with no other diagnostic (D-235).
+fn lowered_shifting(source: &str, spreads: &[&str]) -> TypedAst {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.message.contains("known only at run time")),
+        "{source}\n{diagnostics:#?}"
+    );
+    let at: Vec<String> = at_texts(source, &diagnostics)
+        .into_iter()
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(at, spreads, "{source}");
+    typed_ast
+}
+
 /// The diagnostics of `source`, each with the source text it is at.
 fn located(source: &str) -> Vec<(String, String)> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
@@ -281,24 +300,27 @@ fn an_iterable_spread_is_collected_into_an_array_where_it_is() {
 
 #[test]
 fn a_spread_at_a_fixed_parameter_binds_by_position() {
-    for (source, prefix, expected) in [
+    for (source, prefix, expected, shifting) in [
         // A tuple into fixed parameters.
         (
             "function two(a: number, b: string): string {\n  return b;\n}\nfunction main(t: [number, string]): string {\n  return two(...t);\n}\n",
             "two",
             "two(#[...t][0], #[...t][1])",
+            &[] as &[&str],
         ),
         // An array into optional parameters, a written argument after it.
         (
             "function opt(a?: number, b?: number, c?: number): number {\n  return 1;\n}\nfunction main(xs: number[]): number {\n  return opt(1, ...xs, 2);\n}\n",
             "opt",
             "opt(#[1, ...xs, 2][0], #[1, ...xs, 2][1], #[1, ...xs, 2][2])",
+            &["...xs"],
         ),
         // Into the fixed parameters and the rest's tail.
         (
             "function tail(a: number, ...r: number[]): number {\n  return a;\n}\nfunction main(t: [number, number]): number {\n  return tail(...t, 3);\n}\n",
             "tail",
             "tail(#[...t, 3][0], #[...t, 3].Named(Ident { name: \"slice\"",
+            &[],
         ),
         // A callee of no rest parameter: the written ones past the
         // parameters are evaluated, as JavaScript evaluates them.
@@ -306,9 +328,10 @@ fn a_spread_at_a_fixed_parameter_binds_by_position() {
             "function one(a?: number): number {\n  return 1;\n}\nfunction main(xs: number[]): number {\n  return one(...xs);\n}\n",
             "one",
             "one(#[...xs][0])",
+            &[],
         ),
     ] {
-        let t = lowered(source);
+        let t = lowered_shifting(source, shifting);
         let found = calls(&t, prefix);
         assert_eq!(found.len(), 1, "{source}\n{found:?}");
         assert!(found[0].starts_with(expected), "{source}\n{found:?}");
@@ -791,21 +814,24 @@ fn a_dispatched_call_holds_a_copy_of_a_spread_array() {
     // The spread's elements where it is: an array held as a copy, an
     // argument after it that writes the array writes none of them (review
     // round 2); a `Set` is collected, a fresh array, held as it is.
-    for (source, copied) in [
+    for (source, copied, shifting) in [
         (
             "function main(v: string | number[], t: number[]): number {\n  return v.slice(...t, t.push(5)).length;\n}\n",
             true,
+            &["...t"] as &[&str],
         ),
         (
-            "function main(v: string | number[], t: [number]): number {\n  return v.slice(...t, t.push(5)).length;\n}\n",
+            "function main(v: string | number[], t: [number]): number {\n  return v.slice(...t, t.fill(5).length).length;\n}\n",
             true,
+            &[],
         ),
         (
             "function main(v: string | number[], s: Set<number>): number {\n  return v.slice(...s).length;\n}\n",
             false,
+            &[],
         ),
     ] {
-        let t = lowered(source);
+        let t = lowered_shifting(source, shifting);
         let held: Vec<String> = ids(&t, |kind| matches!(kind, TypedExprKind::Sequence { .. }))
             .into_iter()
             .map(|id| render(&t, id))
@@ -1478,11 +1504,13 @@ fn rest_unions_left_are_refused_with_their_owners() {
         )
     );
     // A spread of a tuple of optional elements before a generic rest's,
-    // whose arguments fit the fixed parameters: TypeScript's behavior
-    // (row `optional-spread-generic-rest`, `Proposed`), the positions the
-    // run time's; with the pin's error under a directive, that error.
-    lowered(
+    // whose arguments fit the fixed parameters (row
+    // `optional-spread-generic-rest`): row `spread-position-shift`'s error
+    // where they shift the rest's, the positions the run time's; with the
+    // pin's error under a directive, that error.
+    lowered_shifting(
         "function h<T extends number[]>(f: (a: number, b?: number, ...ys: T) => number, xs: T, pair: [number, number?]): number {\n  return f(...pair, ...xs);\n}\n",
+        &["...pair"],
     );
     assert_eq!(
         located(

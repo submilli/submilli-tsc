@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0088` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0094` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
 /// STC0034, STC0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -88,11 +88,17 @@ pub enum Stc {
     UntestedCast,
     CastWriteTarget,
     InferredGuard,
+    FlatStaticType,
+    RecordKeys,
+    SpreadPositionShift,
+    TupleMutators,
+    LiteralAbsentMember,
+    OptionalInheritedMember,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 78] = [
+    pub const ALL: [Stc; 84] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -171,6 +177,12 @@ impl Stc {
         Stc::UntestedCast,
         Stc::CastWriteTarget,
         Stc::InferredGuard,
+        Stc::FlatStaticType,
+        Stc::RecordKeys,
+        Stc::SpreadPositionShift,
+        Stc::TupleMutators,
+        Stc::LiteralAbsentMember,
+        Stc::OptionalInheritedMember,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -255,6 +267,12 @@ impl Stc {
             Stc::UntestedCast => 86,
             Stc::CastWriteTarget => 87,
             Stc::InferredGuard => 88,
+            Stc::FlatStaticType => 89,
+            Stc::RecordKeys => 90,
+            Stc::SpreadPositionShift => 91,
+            Stc::TupleMutators => 92,
+            Stc::LiteralAbsentMember => 93,
+            Stc::OptionalInheritedMember => 94,
         }
     }
 
@@ -346,6 +364,12 @@ impl Stc {
             Stc::UntestedCast => "a cast to a type with no run-time test",
             Stc::CastWriteTarget => "a write through a cast",
             Stc::InferredGuard => "an inferred type guard its body does not show",
+            Stc::FlatStaticType => "a `flat` whose type may not be its run's",
+            Stc::RecordKeys => "generic keys of a `Record`",
+            Stc::SpreadPositionShift => "arguments a spread of unknown length shifts",
+            Stc::TupleMutators => "a call that changes a tuple's length",
+            Stc::LiteralAbsentMember => "a read of a member an object literal's type lacks",
+            Stc::OptionalInheritedMember => "a read of an optional property every object inherits",
         }
     }
 
@@ -451,6 +475,17 @@ impl Stc {
             Stc::UntestedCast => &["cast-targets"],
             Stc::CastWriteTarget => &["cast-write-target"],
             Stc::InferredGuard => &["inferred-guard-default"],
+            Stc::FlatStaticType => &["flat-static-type"],
+            Stc::RecordKeys => &["feature:record-keys"],
+            Stc::SpreadPositionShift => &["spread-position-shift"],
+            Stc::TupleMutators => &["tuple-mutators"],
+            Stc::LiteralAbsentMember => &[
+                "literal-computed-key",
+                "literal-inherited-member",
+                "literal-spread-member",
+                "literal-normalized-member",
+            ],
+            Stc::OptionalInheritedMember => &["optional-inherited-member-type"],
         }
     }
 

@@ -15,7 +15,7 @@ function pi(x: number[] | Uint8Array, i: number): number { return x instanceof U
 function av(x: number[] | Uint8Array, i: number): number { return x instanceof Uint8Array ? (x[i] = 4) : (x[i] = 4); }
 function dw(x: string[] | { [k: number]: string }, i: number): void { if (Array.isArray(x)) { x[i] = "a"; } else { x[i] = "a"; } }
 function dc(x: string[] | { [k: number]: string }, i: number): void { if (Array.isArray(x)) { x[i] += "b"; } else { x[i] += "b"; } }
-function mw(x: string[] | RegExpMatchArray, i: number): void { const v: string[] = x; v[i] = "w"; }
+function mw(x: string[] | RegExpMatchArray, i: number): void { const v = x as string[]; v[i] = "w"; }
 function bw(x: Uint8Array | { [k: number]: number }, i: number): void { if (x instanceof Uint8Array) { x[i] = 3; } else { x[i] = 3; } }
 function rn(x: number[] | Uint8Array, i: number): number { return x[i]; }
 function rs(x: string[] | { [k: number]: string }, i: number): string { return x[i]; }

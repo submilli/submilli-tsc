@@ -4,7 +4,8 @@
 # crates/submilli-tsc-contract-parity/tests/upstream/ledger.rs's. After a change,
 # `UPSTREAM_UPDATE=1 cargo test --release --test upstream` in that crate rewrites
 # the outcomes and leaves `?` where a reason is to be written.
-fixtures/array_flat_types.ts	rejected STC0077[generic-limits]@18	row generic-limits
+fixtures/array_flat_depth_budget.ts	rejected STC0089[flat-static-type]@8	row flat-static-type
+fixtures/array_flat_types.ts	rejected STC0077[generic-limits]@18 STC0089[flat-static-type]@23 STC0089[flat-static-type]@44 STC0089[flat-static-type]@45	row generic-limits; row flat-static-type
 fixtures/array_literal_mixed_element_reads_before_growth.ts	accepted upstream @7 @8	row no-evolving-any
 fixtures/array_literal_mixed_elements.ts	rejected TS2322[array-invariance]@88 TS2322[array-invariance]@90 TS2322[array-invariance]@103 TS2322@110 TS2322@115 TS2322@120	row array-invariance; owner INT-157
 fixtures/array_literal_normalized_to_optional.ts	rejected TS2322[writable-member-invariance]@15 TS2345[writable-member-invariance]@16 TS2322[writable-member-invariance]@21 TS2345[writable-member-invariance]@23	row writable-member-invariance
@@ -122,7 +123,7 @@ fixtures/contextual-keywords/type_only_import_inline.ts	rejected TS1361@4	typesc
 fixtures/contextual-keywords/type_only_import_statement.ts	rejected TS1361@6 TS1361@6	typescript TS1361
 fixtures/conversion_field_rest_and_this.ts	refused STC0025[not-lowered]@27	owner PRF-008
 fixtures/definite_assignment_errors.ts	differs ours TS2454@10 TS2454@13 TS2454@16 TS2454@18 TS2454@20 TS2454@22 TS2454@24 upstream @10 @13 @16 @18 @20 @20 @22 @22 @24	typescript TS2454; owner INT-157
-fixtures/destructuring/array_literal_as_tuple.subm	rejected STC0077[generic-limits]@23 TS2367@25	typescript TS2367; row generic-limits; owner INT-157
+fixtures/destructuring/array_literal_as_tuple.subm	rejected STC0077[generic-limits]@23 STC0092[tuple-mutators]@24 TS2367@25	typescript TS2367; row generic-limits; row tuple-mutators; owner INT-157
 fixtures/destructuring/defaults_shape_object_literal.ts	refused STC0025[not-lowered]@10 STC0025[not-lowered]@12	owner INT-157
 fixtures/destructuring/expect_error_array_literal_arity.subm	differs ours TS2493@6 TS18048@7 upstream @6	typescript TS18048; owner INT-157
 fixtures/destructuring/expect_error_declarator_after_pattern_parse.ts	differs ours TS1005@10 upstream @9 @10 @11	owner INT-157
@@ -184,7 +185,7 @@ fixtures/expect_error_evolving_nested_loop_read_before_growth.ts	accepted upstre
 fixtures/expect_error_for_in_destructuring.ts	differs ours TS2491@3 TS2339@4 TS2339@4 TS2491@4 TS2491@5 TS2339@6 TS2339@6 TS2491@6 upstream @3 @4 @5 @6	typescript TS2491; typescript TS2339; owner INT-157
 fixtures/expect_error_for_in_destructuring_nested.ts	differs ours TS2491@4 TS2491@6 TS2339@10 TS2491@10 TS2491@11 TS2491@12 TS2491@13 upstream @4 @6 @10 @11 @12 @13	typescript TS2491; typescript TS2339; owner INT-157
 fixtures/expect_error_for_in_missing_paren.ts	differs ours TS1005@4 upstream @4 @7	owner INT-157
-fixtures/expect_error_fresh_literal_union_read.ts	refused TS2339@12 TS2339@17 TS2339@26 TS2339@30 STC0025[not-lowered]@71 TS2339@77	owner INT-098
+fixtures/expect_error_fresh_literal_union_read.ts	differs ours TS2339@12 TS2339@17 TS2339@26 TS2339@30 STC0094[optional-inherited-member-type]@71 TS2339@77 upstream @8 @12 @17 @21 @26 @30 @39 @48 @57 @66 @71 @77 @82	row optional-inherited-member-type; owner INT-157
 fixtures/expect_error_fresh_reference_comparison.ts	differs ours TS2839@9 TS2839@10 TS2839@12 TS2839@14 TS2839@20 upstream @9 @10 @12 @14	typescript TS2839; owner INT-157
 fixtures/expect_error_getter_without_return_type.ts	differs ours TS2322@12 upstream @6	typescript TS2322; owner INT-157
 fixtures/expect_error_immediately_invoked_void_context.ts	differs ours TS2322@8 TS7030@8 TS2322@16 upstream @8 @16	typescript TS2322; row missing-return; owner INT-157
@@ -244,8 +245,7 @@ fixtures/expect_error_template_nesting_limit.ts	accepted upstream @5	dropped fro
 fixtures/expect_error_this_in_unbound_function_expression.ts	refused TS2683@9 STC0025[not-lowered]@15	owner PRF-008
 fixtures/expect_error_tostring_wrong_signature.subm	accepted upstream @4 @4 @4	row to-string-shape
 fixtures/expect_error_tostring_wrong_type.subm	accepted upstream @4 @4 @4	row to-string-shape
-fixtures/expect_error_tuple_mutators.ts	accepted upstream @13 @14 @15 @16 @17 @18 @19	row tuple-mutators; row tuple-element-order
-fixtures/expect_error_tuple_push.subm	accepted upstream @4	row tuple-mutators
+fixtures/expect_error_tuple_mutators.ts	differs ours STC0092[tuple-mutators]@13 STC0092[tuple-mutators]@14 STC0092[tuple-mutators]@15 STC0092[tuple-mutators]@18 upstream @13 @14 @15 @16 @17 @18 @19	row tuple-mutators; row tuple-element-order
 fixtures/expect_error_tuple_sort.subm	accepted upstream @4	row tuple-element-order
 fixtures/expect_error_type_nesting_limit.ts	accepted upstream @134	dropped front-end-limits
 fixtures/expect_error_type_size_limit.ts	differs ours @18 upstream @19	owner INT-157
@@ -515,6 +515,7 @@ fixtures/session_get_unknown.ts	accepted upstream @11	row host-generics
 fixtures/session_object_shapes.ts	rejected TS2352@5 TS2367@6 TS2352@11	typescript TS2352; typescript TS2367; owner INT-157
 fixtures/spread/array_iterable_parenthesized.ts	rejected TS7006@2 TS7006@3	typescript TS7006; owner INT-157
 fixtures/spread/err_object_spread_non_object.subm	refused STC0025[not-lowered]@4	owner INT-098
+fixtures/spread_call_tuple.ts	rejected STC0091[spread-position-shift]@55 STC0091[spread-position-shift]@56 STC0091[spread-position-shift]@57 STC0091[spread-position-shift]@67	row spread-position-shift
 fixtures/spread_of_conditional_or_union.ts	refused TS2339@27 STC0025[not-lowered]@34 TS2339@44	typescript TS2339; owner PRF-009; owner INT-157
 fixtures/spread_regexp_match_array.ts	refused STC0025[not-lowered]@5 STC0025[not-lowered]@15	owner INT-098
 fixtures/static_binding_as_value.ts	rejected STC0086[cast-targets]@42	row cast-targets

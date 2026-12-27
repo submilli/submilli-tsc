@@ -46,6 +46,13 @@
 //!   element to an array) stays the lowering's refusal of the row, with
 //!   its note (D-866).
 //!
+//! - **`record-keys`** (O-46, STC0090): a written reference of the prelude's
+//!   `Record` type, itself, through an alias or as a homomorphic mapped
+//!   type of it (`Partial<Record<K, V>>` by an alias), whose key rests on a
+//!   type parameter (`Record<K, number>`, `Record<keyof T, V>`), at the
+//!   outermost of nested ones; not in an alias's or an interface's
+//!   declaration by its own type parameter, which each use resolves.
+//!
 //! Each skips a form the pin reports an error within (that error is the
 //! form's), and each walk asks the checker once per node; a type's parts
 //! are walked within [`crate::type_parts::holds_part`]'s bound, and a type
@@ -129,16 +136,18 @@ enum Rule {
     ClassValue,
     ConstructorType,
     TupleRest,
+    RecordKey,
 }
 
 impl Rule {
-    const ALL: [Rule; 6] = [
+    const ALL: [Rule; 7] = [
         Rule::Intersection,
         Rule::MixedEnum,
         Rule::ReverseMapping,
         Rule::ClassValue,
         Rule::ConstructorType,
         Rule::TupleRest,
+        Rule::RecordKey,
     ];
 
     const fn feature(self) -> Feature {
@@ -147,6 +156,7 @@ impl Rule {
             Rule::MixedEnum | Rule::ReverseMapping => Feature::EnumForms,
             Rule::ClassValue | Rule::ConstructorType => Feature::ClassValues,
             Rule::TupleRest => Feature::TupleRest,
+            Rule::RecordKey => Feature::RecordKeys,
         }
     }
 
@@ -156,6 +166,7 @@ impl Rule {
             Rule::MixedEnum | Rule::ReverseMapping => Stc::EnumForms,
             Rule::ClassValue | Rule::ConstructorType => Stc::ClassValues,
             Rule::TupleRest => Stc::InstantiatedTupleRest,
+            Rule::RecordKey => Stc::RecordKeys,
         }
     }
 
@@ -177,6 +188,9 @@ impl Rule {
             Rule::TupleRest => {
                 "Rest elements in tuple types are deferred in this language profile."
             }
+            Rule::RecordKey => {
+                "`Record` keys that rest on a type parameter are deferred in this language profile."
+            }
         }
     }
 
@@ -194,6 +208,9 @@ impl Rule {
             }
             Rule::ConstructorType => "pass a factory function",
             Rule::TupleRest => "use an object with an array field",
+            Rule::RecordKey => {
+                "write a key type the declaration knows (`string`, `number`, a union of literals), or use a `Map<K, V>`"
+            }
         }
     }
 }
@@ -356,6 +373,12 @@ impl Rules<'_, '_, '_> {
     fn found(&mut self, node: Node) -> Option<Found> {
         let ast = self.ast;
         let rule = match node.kind(ast) {
+            // (Two rules ask of a type reference, neither of the other's.)
+            SyntaxKind::TypeReference
+                if self.active.contains(&Rule::RecordKey) && self.is_record_key(node) =>
+            {
+                Rule::RecordKey
+            }
             SyntaxKind::IntersectionType => Rule::Intersection,
             SyntaxKind::EnumDeclaration => Rule::MixedEnum,
             SyntaxKind::ElementAccessExpression => Rule::ReverseMapping,
@@ -374,6 +397,7 @@ impl Rules<'_, '_, '_> {
             Rule::ClassValue => self.is_class_value(node).then_some(node),
             Rule::ConstructorType => self.is_constructor_type(node).then_some(node),
             Rule::TupleRest => self.is_tuple_rest(node).then_some(node),
+            Rule::RecordKey => Some(node),
         }?;
         // (A reverse mapping's refusal is at the enum's name, its receiver.)
         let token = match rule {
@@ -605,6 +629,114 @@ impl Rules<'_, '_, '_> {
             .is_ok_and(|span| self.gate_errors.any_within(span))
     }
 
+    /// Whether the type reference `node` is of the prelude's `Record` of a
+    /// key that rests on a type parameter, and no reference around it is.
+    fn is_record_key(&mut self, node: Node) -> bool {
+        if !self.is_generic_record(node) {
+            return false;
+        }
+        let ast = self.ast;
+        let mut outer = node.parent(ast);
+        while !outer.is_nil() && crate::ast::is_type_node(ast, outer) {
+            if outer.kind(ast) == SyntaxKind::TypeReference && self.is_generic_record(outer) {
+                return false;
+            }
+            outer = outer.parent(ast);
+        }
+        true
+    }
+
+    /// [`Self::is_record_key`] of `node` alone, whatever encloses it.
+    fn is_generic_record(&mut self, node: Node) -> bool {
+        let mut ty = self.checker.get_type_from_type_node(node);
+        let mut seen: FxHashSet<TypeId> = FxHashSet::default();
+        while self
+            .checker
+            .ty(ty)
+            .object_flags
+            .intersects(ObjectFlags::MAPPED)
+            && seen.insert(ty)
+        {
+            if self.is_record(ty) {
+                let key = self.checker.get_constraint_type_from_mapped_type(ty);
+                return self.rests_on_a_type_parameter(key);
+            }
+            // (`Partial<Record<K, V>>`: the type its keys are of.)
+            let modifiers = self.checker.get_modifiers_type_from_mapped_type(ty);
+            if modifiers.is_nil() {
+                return false;
+            }
+            ty = modifiers;
+        }
+        false
+    }
+
+    /// Whether the mapped type `ty` is one of the prelude's `Record`: its
+    /// declaration is that alias's.
+    fn is_record(&mut self, ty: TypeId) -> bool {
+        let ast = self.ast;
+        let symbol = self.checker.ty(ty).symbol;
+        if symbol.is_nil() {
+            return false;
+        }
+        self.checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .any(|declaration| {
+                let alias = declaration.parent(ast);
+                alias.is_some()
+                    && alias.kind(ast) == SyntaxKind::TypeAliasDeclaration
+                    && crate::sources::text_of(alias.name(ast).text(ast)) == "Record"
+                    && self
+                        .prelude
+                        .contains(&crate::ast::get_source_file_of_node(ast, alias))
+            })
+    }
+
+    /// Whether the key type `key` is generic by a type parameter that no
+    /// alias or interface declares: through a union's or an intersection's
+    /// members, `keyof` and a template literal's types.
+    fn rests_on_a_type_parameter(&mut self, key: TypeId) -> bool {
+        let ast = self.ast;
+        let mut seen: FxHashSet<TypeId> = FxHashSet::default();
+        let mut pending = vec![key];
+        while let Some(at) = pending.pop() {
+            if !seen.insert(at) || !self.checker.is_generic_index_type(at) {
+                continue;
+            }
+            let ty = self.checker.ty(at);
+            match &ty.data {
+                TypeData::Index(index) => pending.push(index.target),
+                TypeData::TemplateLiteral(template) => pending.extend(template.types.iter()),
+                TypeData::TypeParameter(_) => {
+                    let symbol = ty.symbol;
+                    let of_a_type = !symbol.is_nil()
+                        && self
+                            .checker
+                            .sym(symbol)
+                            .declarations
+                            .iter()
+                            .any(|parameter| {
+                                matches!(
+                                    parameter.parent(ast).kind(ast),
+                                    SyntaxKind::TypeAliasDeclaration
+                                        | SyntaxKind::InterfaceDeclaration
+                                )
+                            });
+                    if !of_a_type {
+                        return true;
+                    }
+                }
+                _ if ty.flags.intersects(TypeFlags::UNION_OR_INTERSECTION) => {
+                    pending.extend_from_slice(ty.types());
+                }
+                _ => return true,
+            }
+        }
+        false
+    }
+
     /// Whether the checker's type of the type node `node` holds a part of
     /// `rule`'s: a class's constructor type, or a tuple of a rest element.
     /// A type past the walk's bound holds none.
@@ -653,7 +785,7 @@ impl Rules<'_, '_, '_> {
                 made.rest_tuples
                     .insert(self.checker.get_type_from_type_node(at));
             }
-            Rule::Intersection | Rule::MixedEnum | Rule::ReverseMapping => {}
+            Rule::Intersection | Rule::MixedEnum | Rule::ReverseMapping | Rule::RecordKey => {}
         }
     }
 

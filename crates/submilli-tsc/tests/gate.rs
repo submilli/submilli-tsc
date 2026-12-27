@@ -472,6 +472,7 @@ fn phrase(feature: Feature) -> &'static str {
         Feature::NestedClasses => "class expressions and nested classes",
         Feature::Intersections => "intersections of no object types",
         Feature::EnumForms => "enums of number and string members and reverse mappings",
+        Feature::RecordKeys => "`Record` keys of a type parameter",
     }
 }
 

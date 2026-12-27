@@ -4,8 +4,8 @@
 //! for the forms only the checker tells (PRF-013), and the checker is the
 //! pin's whether it is on or off. The features whose forms the lowering
 //! lowers and upstream's back end runs are on by default
-//! (`tagged-templates`, `labels`, `generic-closures`, `intersections`; the
-//! operator's D-862), the others off. The API
+//! (`tagged-templates`, `labels`, `generic-closures`, `intersections`,
+//! `record-keys`; the operator's D-862), the others off. The API
 //! stays upstream's (O-48): the product reads the features the crate was
 //! built with ([`Features::BUILT`]); only the tests check with another set
 //! (`compile::FeaturedFrontEnd`, `test-support`, D-857).
@@ -29,7 +29,7 @@
 )]
 
 /// A Cargo feature of the compiler, each a form of `docs/divergences.md`
-/// §3 that PRF-001's gate or PRF-013's rules after the check reject while
+/// §3 that PRF-001's gate or the rules after the check (PRF-013) reject while
 /// it is off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Feature {
@@ -65,11 +65,13 @@ pub enum Feature {
     EnumForms,
     /// Class expressions and classes below the top level.
     NestedClasses,
+    /// Keys of a `Record` that rest on a type parameter.
+    RecordKeys,
 }
 
 impl Feature {
     /// Every feature, in the order of `docs/divergences.md` §3.
-    pub const ALL: [Feature; 15] = [
+    pub const ALL: [Feature; 16] = [
         Feature::Async,
         Feature::Namespaces,
         Feature::Intersections,
@@ -85,6 +87,7 @@ impl Feature {
         Feature::TupleRest,
         Feature::EnumForms,
         Feature::NestedClasses,
+        Feature::RecordKeys,
     ];
 
     /// The feature's Cargo name (`tagged-templates`).
@@ -106,6 +109,7 @@ impl Feature {
             Feature::TupleRest => "tuple-rest",
             Feature::EnumForms => "enum-forms",
             Feature::NestedClasses => "nested-classes",
+            Feature::RecordKeys => "record-keys",
         }
     }
 
@@ -129,6 +133,7 @@ impl Feature {
             Feature::TupleRest => "feature:tuple-rest",
             Feature::EnumForms => "feature:enum-forms",
             Feature::NestedClasses => "feature:nested-classes",
+            Feature::RecordKeys => "feature:record-keys",
         }
     }
 
@@ -150,6 +155,7 @@ impl Feature {
             Feature::NestedClasses => 1 << 12,
             Feature::Intersections => 1 << 13,
             Feature::EnumForms => 1 << 14,
+            Feature::RecordKeys => 1 << 15,
         }
     }
 
@@ -171,6 +177,7 @@ impl Feature {
             Feature::NestedClasses => cfg!(feature = "nested-classes"),
             Feature::Intersections => cfg!(feature = "intersections"),
             Feature::EnumForms => cfg!(feature = "enum-forms"),
+            Feature::RecordKeys => cfg!(feature = "record-keys"),
         }
     }
 }
@@ -259,6 +266,7 @@ mod tests {
                 Feature::NestedClasses => cfg!(feature = "nested-classes"),
                 Feature::Intersections => cfg!(feature = "intersections"),
                 Feature::EnumForms => cfg!(feature = "enum-forms"),
+                Feature::RecordKeys => cfg!(feature = "record-keys"),
             };
             assert_eq!(Features::BUILT.has(feature), built, "{}", feature.name());
         }

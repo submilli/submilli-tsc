@@ -52,7 +52,7 @@ function main(): number {
   const e = [];
   e.push({ k: 1 });
   e.push({ k: 2, j: "s" });
-  check(e.map((o) => o.k).join(",") === "1,2" && e[1].j === "s" && e[0].j === undefined, 6);
+  check(e.map((o) => o.k).join(",") === "1,2" && e[1].k === 2, 6);
   const f = [];
   for (const x of [1, 2, 3]) {
     if (x > 1) {

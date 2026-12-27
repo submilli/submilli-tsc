@@ -3317,6 +3317,50 @@ fn a_union_written_by_its_origin_is_priced_by_it() {
     );
 }
 
+#[test]
+fn a_regex_match_at_an_array_of_strings_says_how_to_make_one() {
+    // Row `match-array-elements` (O-122, PRF-007).
+    let note = "[note] an element of a regex match is `string | undefined`, as a group that took no part in the match is `undefined`: `[...match].filter((part) => part !== undefined)` gives a `string[]`, `Array.from(match, (part) => part ?? \"\")` one with a value for each group";
+    for source in [
+        "const words: string[] = \"a b\".match(/\\w+/g) ?? [];\n",
+        "function f(m: RegExpMatchArray): readonly string[] { return m; }\n",
+        "const words: string[] | null = \"a b\".match(/\\w+/g);\n",
+        "function f(s: string): string[] | null { return s.match(/\\w+/g); }\n",
+    ] {
+        assert_eq!(one(source, "TS2322"), [note], "{source}");
+    }
+    assert_eq!(
+        one(
+            "function f(xs: string[]): void {}\nfunction g(m: RegExpExecArray): void { f(m); }\n",
+            "TS2345"
+        )
+        .iter()
+        .filter(|help| *help == note)
+        .count(),
+        1
+    );
+    assert!(
+        one(
+            "function f(xs?: string[]): void {}\nfunction g(m: RegExpExecArray): void { f(m); }\n",
+            "TS2345"
+        )
+        .contains(&note.to_string())
+    );
+    // The note's repairs, and a target the note does not serve.
+    assert_eq!(
+        hints(
+            "function f(match: RegExpMatchArray): string[] {\n  const parts: string[] = [...match].filter((part) => part !== undefined);\n  return parts.length > 0 ? parts : Array.from(match, (part) => part ?? \"\");\n}\n",
+            "TS2322"
+        ),
+        Vec::<Vec<String>>::new()
+    );
+    let other = one(
+        "function f(m: RegExpMatchArray): number[] { return m; }\n",
+        "TS2322",
+    );
+    assert!(!other.iter().any(|help| help == note), "{other:?}");
+}
+
 /// A probe for a session: the hints of the program in `HINT_PROBE`,
 /// printed (`cargo test -p submilli-tsc --lib hints::tests::zz_probe --
 /// --nocapture`); nothing without it.

@@ -599,6 +599,9 @@ impl Hinter<'_, '_, '_, '_> {
         let Some(checked) = self.checked_against(argument) else {
             return Ok(None);
         };
+        if let Some(note) = self.match_array_note(&checked) {
+            return Ok(Some(note));
+        }
         let diff = self.field_diff(checked.source, checked.target);
         if diff.is_some() {
             related.extend(self.expected_declaration(checked.target)?);

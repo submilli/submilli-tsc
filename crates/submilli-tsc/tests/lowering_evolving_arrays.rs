@@ -43,10 +43,6 @@ fn messages(source: &str) -> Vec<String> {
         .collect()
 }
 
-fn not_lowered(construct: &str) -> String {
-    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
-}
-
 fn expressions(typed_ast: &TypedAst) -> Vec<&TypedExpr> {
     (0..typed_ast.exprs_len())
         .map(|index| {
@@ -235,10 +231,19 @@ fn an_array_a_closure_writes_or_an_alias_holds_is_declared_unknown() {
 fn a_literal_an_evolving_array_holds_is_normalized_as_typescript_normalizes_it() {
     // An evolving array's element is the literal as written, which
     // TypeScript normalizes in a union though a callee pushed a wider
-    // object: `j` is `string | undefined`, TypeScript's type (row
-    // `literal-normalized-member`, `Proposed`, PRF-007).
+    // object: `j` is `string | undefined`, TypeScript's type, and the error
+    // of row `literal-normalized-member` (O-178, PRF-007).
     let source = "function add(list: { k: number }[], x: { k: number }): void {\n  list.push(x);\n}\nfunction f(o?: { j: string }): string | undefined {\n  const e = [];\n  e.push({ k: 1 });\n  add(e, { k: 2 });\n  const j = (o || e[1]).j;\n  return j;\n}\n";
-    let typed_ast = lowered(source);
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "TypeScript types `j` of `(o || e[1])` as `undefined` where it is an object literal written without the property, but the object may have been given a `j` since"
+        ]
+    );
     assert_eq!(
         local_types(&typed_ast, "j"),
         [Type::union(vec![Type::String, Type::Undefined])]
@@ -343,17 +348,18 @@ fn a_literal_typescript_does_not_normalize_is_not_read_as_undefined() {
     );
     // A name every object inherits from `Object.prototype` that the
     // prelude's `Object` does not declare: JavaScript reads the inherited
-    // member, not `undefined` (row `optional-inherited-member-type`,
-    // O-176, PRF-007's rule): refused as before.
+    // member, not `undefined`: the error of row
+    // `optional-inherited-member-type` (O-176, PRF-007), which covers the
+    // lowering's refusal.
     for name in ["hasOwnProperty", "__proto__", "valueOf"] {
         let source = format!(
             "function f(o?: {{ {name}: number }}): number | undefined {{\n  return (o || {{}}).{name};\n}}\n"
         );
         assert_eq!(
             messages(&source),
-            [not_lowered(&format!(
-                "the member `(o || {{}}).{name}` of a union of types"
-            ))],
+            [format!(
+                "`{name}` of a value that may have no own property of the name, which JavaScript reads from `Object.prototype`"
+            )],
             "{source}"
         );
     }

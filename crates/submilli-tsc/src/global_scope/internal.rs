@@ -80,15 +80,6 @@ interface IArguments {}
 interface Symbol {}
 interface SymbolConstructor { readonly iterator: unique symbol; }
 declare var Symbol: SymbolConstructor;
-// A regex match is an array (types.rs `is_regexp_match_array`): of
-// `string`, as TypeScript's library types it, where the prelude says
-// `Array<string | undefined>` since SUB-2202 (the renderer leaves its
-// base out, `INTERNAL_BASES`). A group that did not take part is
-// `undefined` at run time, which iteration and the array methods see: row
-// `match-array-elements` (O-122, approved; PRF-007 builds it, until then
-// TypeScript's typing).
-interface RegExpMatchArray extends Array<string> {}
-interface RegExpExecArray extends Array<string> {}
 // The intrinsics (typed_ast.rs `Intrinsic::params` and `ret`; the replacer
 // and space of `infer_json_stringify_call`).
 declare const JSON: {
@@ -113,7 +104,9 @@ interface ImportAttributes { [key: string]: string; }
 /// number (stmt.rs `classify_for_of_source`, the `Array` arm); a string's
 /// elements are strings, a byte array's numbers, a match array's strings
 /// (an index read `string`, D-098; a group that did not take part is a
-/// missing value, row `missing-value`; an index write TypeScript's, D-174);
+/// missing value, row `missing-value`; an index write TypeScript's, D-174),
+/// where the elements it iterates and its methods take are its base's,
+/// `Array<string | undefined>` (row `match-array-elements`, O-122);
 /// `BigInt.fromString` is an intrinsic of upstream's checker.
 const PRELUDE_MEMBERS: [(&str, Member, &str); 5] = [
     (

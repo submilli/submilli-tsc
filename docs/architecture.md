@@ -111,7 +111,16 @@ the lowering shares; since INT-088, D-523, the reading decides the place the
 read's value reaches by TypeScript's criterion there, and the lowering reads
 a sound read and the nodes on its way at the resolved type) and the length
 form of the `Array` constructor (`array_rules`, INT-122, D-680: STC0040 for
-row `array-length-constructor`, O-180) and the reads and calls this
+row `array-length-constructor`, O-180) and the array methods whose types a run
+does not keep (`array_rules/methods`, PRF-007, D-1026, D-1029: STC0089 for row
+`flat-static-type`, O-140, and STC0092 for row `tuple-mutators`, O-123) and a
+spread argument whose length decides which parameter takes a value
+(`spread_rules`, PRF-007, D-1030: STC0091 for row `spread-position-shift`,
+O-145) and the reads of a member a value may lack by its type and JavaScript
+may find (`absent_member_rules`, PRF-007, D-1031: STC0093 and STC0094 for rows
+`literal-computed-key`, `literal-inherited-member`, `literal-spread-member`,
+`literal-normalized-member` and `optional-inherited-member-type`, with the
+reading of a literal's missing property the lowering shares) and the reads and calls this
 profile's flow analysis takes otherwise (`narrowing_rules`, PRF-028, D-989:
 STC0079 to STC0081 for rows `stable-predicate-reference`,
 `getter-narrowing`, `closure-assignment-extent`, `declared-never-calls`,
@@ -604,7 +613,7 @@ D-853), and `scripts/check-hook-table.py` keeps it complete. A `strict`
 row's diagnostics come from the profile layer after the check,
 `front_end::submilli_checks` (`gate`, `unavailable`, `modules`, `bindings`,
 `generic_conversions`, `class_rules`, `namespace_rules`, `pattern_rules`,
-`array_rules`, `exception_rules`, `delete_rules`, `function_rules`,
+`array_rules`, `spread_rules`, `absent_member_rules`, `exception_rules`, `delete_rules`, `function_rules`,
 `early_error_rules`, `feature_rules`, `declaration_rules`,
 `directive_rules`, `narrowing_rules`, `predicate_rules`, `cast_rules`), and two from the lowering (`lowering/stored_reads`,
 D-779; `lowering/casts`, D-1013): the layer reads the syntax, the recorded facts and checker

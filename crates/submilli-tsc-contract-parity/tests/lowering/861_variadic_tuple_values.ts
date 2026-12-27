@@ -1,8 +1,8 @@
-// result: 3|6|0,4,5,9|7x|3|1|x|y|4|false|false|x+y+false|number,string,string,boolean|true|3|1xyfalse|b,1,2,1,2|5|7|012|001324|true|4|4|4|q|2|2|2|3|0|a|1|2|mn|m|n|w|1|m#k|1|5
+// result: 3|6|0,4,5,9|7x|3|1|x|y|4|false|false|x+y+false|number,string,string,boolean|true|3|1xyfalse|b,1,2|3|7|012|001324|true|4|4|4|q|2|2|2|3|0|a|1|2|mn|m|n|w|1|m#k|1|5
 // Values of a variadic tuple's type (`[number, ...U]`, `[...U, number]`,
 // `[number, ...U, boolean]`; CD-032, INT-091; I-393's `[...U]`): built
 // by an array literal with a spread, read by index past the fixed prefix,
-// `length`, `at`, `slice`, `map`, `includes`, written and pushed, iterated
+// `length`, `at`, `slice`, `map`, `includes`, written, iterated
 // (`for…of`, `for…in`, `forEach`), passed to a generic and a wider slot,
 // cast, held in a generic class's field, and taken apart by an array
 // pattern. (The bounds are readonly arrays: a tuple at a mutable array
@@ -20,7 +20,6 @@ function r<U extends readonly string[]>(u: U): string {
 function w<U extends readonly number[]>(u: U): string {
   const t: [string, ...U] = ["a", ...u];
   t[0] = "b";
-  t.push(...u);
   const n = t.length;
   return t.join(",") + "|" + n;
 }

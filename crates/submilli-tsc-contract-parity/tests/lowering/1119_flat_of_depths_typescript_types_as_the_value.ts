@@ -1,12 +1,13 @@
-// Calls of `flat` with no depth, with `0`, with a depth of type `number`
-// that is `-1` (typed by every level, the copy's among them), with a
-// type parameter's depth that no caller can give `-1`, with the default
-// depth written as a type argument, with a depth that may be `undefined`
-// and is `1` otherwise, and of a method named `flat` that the script
-// declares, called with `-1`; of arrays whose elements are arrays,
-// primitives, a union of both, a tuple's, and objects with a required
-// member that no array has (beside a `length`): the other side of each
-// test of `flat-static-type`'s detector.
+// result: 3,2,6,5,2,3,3,3,3,3,3,2,3,7
+// Calls of `flat` whose type is the value's (row `flat-static-type`'s
+// other side, PRF-007): with no depth, with `0`, with a type parameter's
+// depth that no caller can give `-1`, with the default depth written as a
+// type argument, with a depth that may be `undefined` and is `1`
+// otherwise, of elements no level flattens at a depth of type `number`,
+// and of a method named `flat` that the script declares, called with `-1`;
+// of arrays whose elements are arrays, primitives, a union of both, a
+// tuple's, and objects with a required member that no array has (beside a
+// `length`).
 interface Own {
   flat(depth: -1): number;
 }
@@ -27,8 +28,7 @@ function main(): string {
   const xs: number[][] = [[1, 2], [3]];
   let d = -1;
   d = d * 1;
-  const copy = xs.flat(d);
-  const first = copy[0];
+  const copy = [4, 5].flat(d);
   const own: Own = { flat: (depth: -1) => depth + 6 };
   const mixed: (number | number[])[] = [1, [2, 3]];
   const pair: [number[], string[]] = [[1], ["a", "b"]];
@@ -38,7 +38,7 @@ function main(): string {
   const parts = [
     xs.flat().length,
     xs.flat(0).length,
-    typeof first === "number" ? first : first.length,
+    copy[0] + copy.length,
     own.flat(-1),
     oneOrNone(xs, 0),
     oneOrNone(xs, 1),

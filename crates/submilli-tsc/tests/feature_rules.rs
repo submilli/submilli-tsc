@@ -4,8 +4,8 @@
 //! repair, and the lowering's refusal of it is that error's; with it on,
 //! the check is the pin's, and the lowering's refusal, where it has one,
 //! notes that the construct is not run yet. `intersections` (O-50,
-//! STC0056), `enum-forms` (O-66, STC0057), `class-values` (O-64, STC0058)
-//! and `tuple-rest` (O-65, STC0059). TypeScript accepts each program.
+//! STC0056), `enum-forms` (O-66, STC0057), `class-values` (O-64, STC0058),
+//! `tuple-rest` (O-65, STC0059) and `record-keys` (O-46, STC0090, PRF-007). TypeScript accepts each program.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -33,6 +33,10 @@ const CLASS_VALUE_REPAIR: &str = "pass a factory function (`() => new C()`), or 
 const CONSTRUCTOR_TYPE: &str =
     "Construct signatures and constructor types are deferred in this language profile.";
 const TUPLE_REST: &str = "Rest elements in tuple types are deferred in this language profile.";
+
+const RECORD_KEY: &str =
+    "`Record` keys that rest on a type parameter are deferred in this language profile.";
+const RECORD_KEY_REPAIR: &str = "write a key type the declaration knows (`string`, `number`, a union of literals), or use a `Map<K, V>`";
 
 const REFUSAL: &str = "this compiler cannot lower ";
 
@@ -740,6 +744,81 @@ fn a_reference_of_no_rest_tuple_where_it_is_written_is_accepted() {
     );
 }
 
+/// The errors of `source` with `record-keys` alone off: each one's text.
+fn record_keys(source: &str) -> Vec<String> {
+    let all = found(without(Feature::RecordKeys), source);
+    for one in &all {
+        assert_eq!(
+            *one,
+            error(&one.0, RECORD_KEY, Feature::RecordKeys, RECORD_KEY_REPAIR),
+            "{source}"
+        );
+    }
+    all.into_iter().map(|(at, ..)| at).collect()
+}
+
+#[test]
+fn a_records_key_that_rests_on_a_type_parameter_is_rejected_with_the_feature_off() {
+    for (source, at) in [
+        (
+            "function f<K extends string, V>(r: Record<K, V>, k: K): V { return r[k]; }",
+            "Record<K, V>",
+        ),
+        (
+            "function f<K extends number>(r: Record<K, string>, k: K): string { return r[k]; }",
+            "Record<K, string>",
+        ),
+        // One error for a reference around it.
+        (
+            "function f<K extends string>(r: Partial<Record<K, number>>): void {}",
+            "Partial<Record<K, number>>",
+        ),
+        (
+            "function f<K extends string>(r: Record<string, Record<K, number>>): void {}",
+            "Record<K, number>",
+        ),
+        // A union's member, `keyof`, a template's.
+        (
+            "function f<K extends string>(r: Record<K | \"a\", number>): void {}",
+            "Record<K | \"a\", number>",
+        ),
+        (
+            "function f<T extends object>(r: Record<keyof T, number>): void {}",
+            "Record<keyof T, number>",
+        ),
+        (
+            "function f<K extends string>(r: Record<`x${K}`, number>): void {}",
+            "Record<`x${K}`, number>",
+        ),
+        // Of a class, a method and an arrow function.
+        (
+            "class C<K extends string> {\n  r?: Record<K, number>;\n}",
+            "Record<K, number>",
+        ),
+        (
+            "class C {\n  m<K extends string>(r: Record<K, number>): void {}\n}",
+            "Record<K, number>",
+        ),
+        // An alias's own type parameter, given one where it is used.
+        (
+            "type M<K extends string> = Record<K, number>;\nfunction f<K extends string>(r: M<K>): void {}",
+            "M<K>",
+        ),
+    ] {
+        let source = format!("{source}\n");
+        assert_eq!(record_keys(&source), [at], "{source}");
+        assert_eq!(found(Features::ALL, &source), [], "{source}");
+    }
+}
+
+#[test]
+fn a_records_key_the_declaration_knows_is_accepted_with_the_feature_off() {
+    // (Row `record-key-normalization`: `string`, `number`, unions of
+    // literals, enums and template patterns, D-082.)
+    let source = "enum E { A = \"a\", B = \"b\" }\nenum N { A, B }\nconst r: Record<string, number> = { a: 1 };\nconst n: Record<number, string> = { 1: \"a\" };\nconst l: Record<\"a\" | \"b\", number> = { a: 1, b: 2 };\nconst d: Record<1 | 2, number> = { 1: 1, 2: 2 };\nconst e: Record<E, number> = { [E.A]: 1, [E.B]: 2 };\nconst c: Record<N, number> = { [N.A]: 1, [N.B]: 2 };\nconst t: Record<`x-${string}`, number> = { \"x-a\": 1 };\nfunction f<T>(r: Record<string, T>, k: string): T { return r[k]; }\nfunction o<T>(r: Record<keyof { a: 1 }, T>): T { return r.a; }\nfunction own<K extends string>(r: { [P in K]: number }, k: K): number { return r[k]; }\ntype M<K extends string> = Record<K, number>;\ninterface I<K extends string> { r: Record<K, number>; }\nconst m: M<\"a\"> = { a: 1 };\nconst i: I<\"a\"> = { r: m };\nfunction main(): number { return i.r.a + r.a + f(r, \"a\"); }\n";
+    assert_eq!(record_keys(source), [] as [&str; 0]);
+}
+
 #[test]
 fn many_forms_are_checked_within_a_time_bound() {
     let mut source = String::from(
@@ -748,13 +827,13 @@ fn many_forms_are_checked_within_a_time_bound() {
     for index in 0..1_000 {
         writeln!(
             source,
-            "type I{index} = string & {{ b{index}: 1 }};\nconst k{index} = C;\nconsole.log(E[{index}]);\nlet p{index}: Parameters<typeof f> | undefined;"
+            "type I{index} = string & {{ b{index}: 1 }};\nconst k{index} = C;\nconsole.log(E[{index}]);\nlet p{index}: Parameters<typeof f> | undefined;\nfunction r{index}<K extends string>(r: Record<K, number>): void {{}}"
         )
         .unwrap();
     }
     let started = Instant::now();
     let all = found(Features::NONE, &source);
-    assert_eq!(all.len(), 4_000, "{:?}", all.first());
+    assert_eq!(all.len(), 5_000, "{:?}", all.first());
     assert!(
         started.elapsed() < Duration::from_secs(60),
         "{:?}",

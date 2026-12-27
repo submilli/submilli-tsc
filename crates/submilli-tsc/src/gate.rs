@@ -361,7 +361,8 @@ enum Gap {
     /// lower it yet (construct signatures since `3f7ba121`, owner EXT-001).
     Lowering,
     /// Nothing: the lowering lowers it (labels since INT-058, tagged
-    /// templates since INT-045, generic closures since INT-038), so a
+    /// templates since INT-045, generic closures since INT-038, a
+    /// `Record` of generic keys as any generic mapped type), so a
     /// refusal around one is of another cause and gets no note; such a
     /// feature is on by default (D-862, `Cargo.toml`).
     None,
@@ -373,7 +374,8 @@ const fn gap(feature: Feature) -> Gap {
         Feature::Labels
         | Feature::TaggedTemplates
         | Feature::GenericClosures
-        | Feature::Intersections => Gap::None,
+        | Feature::Intersections
+        | Feature::RecordKeys => Gap::None,
         Feature::ClassValues => Gap::Lowering,
         Feature::Async
         | Feature::Namespaces
@@ -406,6 +408,7 @@ const fn feature_phrase(feature: Feature) -> &'static str {
         Feature::NestedClasses => "class expressions and nested classes",
         Feature::Intersections => "intersections of no object types",
         Feature::EnumForms => "enums of number and string members and reverse mappings",
+        Feature::RecordKeys => "`Record` keys of a type parameter",
     }
 }
 
@@ -1554,9 +1557,13 @@ mod tests {
 
     #[test]
     fn every_feature_has_its_rule_and_its_phrase() {
-        // (`intersections` and `enum-forms` are only the checker's to tell:
-        // their rules are `feature_rules`', PRF-013.)
-        let checkers = [Feature::Intersections, Feature::EnumForms];
+        // (`intersections`, `enum-forms` and `record-keys` are only the
+        // checker's to tell: their rules are `feature_rules`', PRF-013.)
+        let checkers = [
+            Feature::Intersections,
+            Feature::EnumForms,
+            Feature::RecordKeys,
+        ];
         for feature in Feature::ALL {
             assert_eq!(
                 RULES.iter().any(|rule| rule.feature() == Some(feature)),

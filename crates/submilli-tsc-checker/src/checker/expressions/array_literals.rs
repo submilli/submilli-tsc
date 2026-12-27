@@ -30,7 +30,17 @@ impl<'a> Checker<'a> {
             if is_spread_element(self.ast, e) {
                 let spread_type = self.check_expression_ex(e.expression(self.ast), check_mode);
                 if self.is_array_like_type(spread_type) {
-                    element_types[i] = spread_type;
+                    // SUBMILLI INTERVENTION (O-122): in `submilli` mode a
+                    // regex match is spread as the array of its elements,
+                    // `string | undefined`, not of the `string` its index
+                    // signature gives a read by an index
+                    // (`hook_match_array_spread`); Go:
+                    // checker/checker.go:checkArrayLiteral.
+                    element_types[i] = if in_destructuring_pattern {
+                        spread_type
+                    } else {
+                        self.hook_match_array_spread(spread_type)
+                    };
                     element_infos[i] = TupleElementInfo {
                         flags: ElementFlags::VARIADIC,
                         ..Default::default()

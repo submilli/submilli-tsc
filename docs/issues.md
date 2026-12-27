@@ -3130,9 +3130,9 @@ INT-030.
   `undefined` one, which the depth's type leaves out) while its depth's
   type argument is not `1`'s (`xs.flat<number[][], 0>()`, `xs.flat(d)` of
   a `d: 0 | undefined`, both flattened once).
-- Records: row `flat-static-type` (§7, `Proposed`, D-293, D-294), its
-  detector and programs.
-- Owner: PRF-007, once the operator decides the row.
+- Records: row `flat-static-type` (§7, O-140, D-298).
+- Done by PRF-007 (D-1026): each such call is STC0089's error in `submilli`
+  mode; TypeScript's type is unchanged.
 
 ## I-211 — A method under `!` whose values read it as a method and as an optional field is refused
 
@@ -6534,6 +6534,10 @@ INT-030.
   `undefined` and ours `MissingValueError: index 1 is out of range`.
 - Owner: PRF-009 (row `optional-spread-generic-rest`), once the operator
   decides.
+- Since PRF-007 (D-1030) each of these forms with an argument after the
+  spread is STC0091's error (row `spread-position-shift`, O-145); a spread
+  alone over a fixed parameter and a union's rest (`opt(...short)`) stays
+  O-170's, PRF-009.
 
 ## I-412 — A generic function value at a union of function types it fits at other instances is refused
 
@@ -17495,6 +17499,128 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   throws where `show` is written before `v`, and gives JavaScript's `true` after it.
 - Owner: INT-161 (D-1024; was INT-148), with I-921's `isNew`: the local's own type (`boolean`) for its slot and its
   reads settles both; a test of each use above.
+
+## I-924 — A regex match or `[]` has no `filter` TypeScript's accepts
+
+- Program (found by PRF-007; the base has it): `const words = ("ab
+  cd".match(/\w+/g) ?? []).filter((word) => word !== undefined);`, a common
+  form.
+- TypeScript: accepts it (with its library's `RegExpMatchArray`), `["ab", "cd"]`.
+- Ours: TS2322, "Type 'never[]' is not assignable to type '(string |
+  undefined)[]'." (`string[]` before PRF-007), of row `array-invariance`
+  (O-20): the call on the union `RegExpMatchArray | never[]` relates the
+  `this` of one member's `filter` back to the other's; the array that the `[]`
+  of a `??` makes is held nowhere else. `for…of`, a spread, an index read and
+  `const words: (string | undefined)[] = … ?? []` are accepted.
+- Repair for the program: `[...("ab cd".match(/\w+/g) ?? [])].filter(…)`.
+- Owner: PRF-010 (the profile's closure), with O-20's other over-refusals.
+
+## I-925 — A `Record`'s read by a name every object inherits differs from JavaScript
+
+- Program (found by PRF-007; the base has it): `const counts: Record<string,
+  number> = {}; for (const word of ["constructor", "a"]) { counts[word] =
+  (counts[word] ?? 0) + 1; }`.
+- TypeScript: accepts it; `counts[word]` is a `number`. JavaScript reads
+  `Object.prototype.constructor` for the first word and stores the function's
+  text with a `1`; `counts["valueOf"]` alone is a function.
+- Ours: the runtime's `Record` inherits nothing, so `{ constructor: 1, a: 1 }`,
+  the result the program means; `counts["valueOf"]` alone is a
+  `MissingValueError`. No tree is TypeScript's type and JavaScript's value, and
+  a rule could name no key the program computes. Kept with row
+  `in-inherited-member` (SUB-2340), as the same difference of a `Record`.
+- The same of `r[k]` for an `r: Partial<Record<K, number>>` of a `K extends
+  "valueOf"`, whose type declares no property by the name, so that row
+  `optional-inherited-member-type` (O-176) is not of it.
+- Owner: none planned; the operator's if a program is found that needs it.
+
+## I-926 — A regex match, or an interface over a mutable array, is refused at a wider readonly array
+
+- Program (found by PRF-007's behavior review; the base has it): `function n(xs:
+  readonly unknown[]): number { return xs.length; } function main(): string {
+  return String(n("a".match(/a/)!)); }`.
+- TypeScript: accepts it, `"1"`.
+- Ours: TS2345, "The types returned by 'concat(...)' are incompatible …", of
+  O-20's strict relation (row `array-invariance`), though the row keeps `readonly
+  T[]` covariant: an interface over a mutable array is related to the readonly one
+  member by member, `concat`'s parameters back. The same at `readonly (string |
+  undefined | null)[]`, at a `T extends readonly unknown[]`, and of `interface N
+  extends Array<string> { tag?: number }`. An array at each is accepted.
+- Repair for the program: `n([..."a".match(/a/)!])`.
+- Owner: PRF-010, with O-20's other over-refusals (I-924).
+
+## I-927 — A value of a type parameter's or a `String` beside other values is not lowered
+
+- Program (PRF-007's fuzz seed 71, 6,000 scripts; the base has it): `let g0:
+  number = -3; let g1: String = ""; function f<T>(a: T): string { if ((g1 && a) ||
+  g0) { return "R"; } return ""; }`.
+- TypeScript: accepts it, `f("u")` is `"R"`.
+- Ours: STC0025, "this compiler cannot lower a value of the type `T | String` used
+  as `number | String | NonNullable<T>`".
+- Owner: INT-098.
+
+## I-928 — A `for…of` head's nested pattern checks the iterated expression once for each level
+
+- Program (found by PRF-007's rust review): `for (const { p: { p: … } } of [/*
+  400 object literals */])`: at 80 levels 3.6 s before PRF-007, 5.5 s since; it
+  grows with the levels times the expression.
+- Cause: `get_type_for_binding_element_parent` climbs from each nested pattern to
+  the loop and checks its expression again, uncached (the pin's). The binder of
+  the pattern's types, and since PRF-007 `absent_member_rules`, ask it once for
+  each nested pattern. The rule could take a nested pattern's type from its outer
+  one's, as an assignment pattern's, once a default beside it is one union.
+- Nested patterns with defaults are exponential in the pin's own check (20 levels
+  pass 20 s before PRF-007 too).
+- Owner: HRD-002.
+
+## I-929 — A `flat` of an array type that expands at each level runs out of memory in the lowering
+
+- Program (found by PRF-007's rust review; the base has it): `interface N<T>
+  extends Array<N<[T]> | N<T[]>> {} export function f(x: N<number>): void {
+  x.flat(8); }`, a file with no other error: the process is stopped for lack of
+  memory (16 GB) after some 30 s. With a type error beside it, `flat(12)` is
+  refused in 3 s, so the check is not what grows.
+- TypeScript: accepts `flat(8)`; TS2589 from a deeper level on.
+- Owner: HRD-002.
+
+## I-930 — A defaulted property is refused of a literal that spreads literals alone
+
+- Program (found by PRF-007's behavior review; the base refused it, STC0025):
+  `const { a = 0, b = 2 } = { ...(c ? { a: 1 } : {}) };`, and the common `{ a: 1,
+  ...(v !== undefined && { a: 3 }) }`. As the default of a parameter of no
+  annotation, `function f({ a = 0, b = 2 } = { ...{ a: 1 } })`, the base ran it
+  right, `"3"`, by TypeScript's type of the default, padded with the names of the
+  pattern; O-149 refuses it now, as it does `{ ...x }` there.
+- TypeScript: accepts it, and `b` is `2`: no spread value has a `b`.
+- Ours: STC0093 of row `literal-spread-member` (O-149), whose "may hold a `b`" is
+  not true of it. The type does not tell: TypeScript reduces a union of this
+  literal and of `{ ...x }` to one of the two, a variable may hold it, and a
+  literal with a computed key loses its index signature when it is spread. An
+  exemption by the literal behind the type gave a wrong value in silence each time
+  (PRF-007's first fix check) and was taken back.
+- Fix: read the pattern's own initializer: exempt where every value it makes is
+  such a literal, with no computed key, in the rule and in the lowering.
+- Repair for the program: a type (`const o: { a?: number; b?: number } = …`).
+- Owner: PRF-010.
+
+## I-931 — A defaulted element by a key of a literal and `number`, of a literal with an index signature, is not lowered
+
+- Program (found by PRF-007's behavior review; the base has it): `function f(k: "a"
+  | number): number { const { [k]: v = 9 } = { a: 1, [Number("3")]: 5 }; return v; }`.
+- TypeScript: accepts it; the literal's index signature reads the `number`, so row
+  `literal-computed-key` (O-147) is not of it.
+- Ours: STC0025, "a defaulted element by a key of the type …".
+- Owner: INT-098.
+
+## I-932 — A spread of a type parameter's intersection with a regex match gives strings
+
+- Program (found by PRF-007's behavior review; the base has it): `function f<T>(m: T
+  & RegExpMatchArray): string[] { return [...m]; }`.
+- TypeScript: accepts it (its library's elements are strings); a group that took no
+  part is an `undefined` in the `string[]`.
+- Ours: the same; row `match-array-elements` (O-122) wants TS2322.
+  `match_array_under` (`checker/profile/match_arrays.rs`) reads an interface's bases
+  and a bound, and no intersection's members.
+- Owner: PRF-010.
 
 ## I-954 — A local TypeScript narrows to a type its value is not of traps
 

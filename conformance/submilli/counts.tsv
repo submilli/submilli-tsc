@@ -105,6 +105,7 @@ row	feature:overloads	580
 row	feature:symbols	381
 row	feature:tuple-rest	39
 row	feature:using	89
+row	flat-static-type	2
 row	function-expando	83
 row	generic-limits	70
 row	generic-value-conversions	48

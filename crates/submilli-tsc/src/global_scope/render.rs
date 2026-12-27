@@ -1635,9 +1635,7 @@ impl<'d> Renderer<'d> {
                 } else {
                     self.type_parameters(out, generics, ctx, 0)?;
                 }
-                if !(matches!(scope, Scope::Global) && INTERNAL_BASES.contains(&name)) {
-                    self.interface_bases(out, extends, ctx)?;
-                }
+                self.interface_bases(out, extends, ctx)?;
                 out.push_str(" {\n");
                 for (property, sig) in properties {
                     let written = property_written(property);
@@ -4008,13 +4006,6 @@ fn readonly_view_of(mangled: &MangledName) -> Option<&'static str> {
         .find(|(collection, _, _)| *mangled == submilli_front_end::mangle::prelude(collection))
         .map(|(_, view, _)| *view)
 }
-
-/// The prelude's interfaces whose bases the internal file declares as
-/// TypeScript's library does: a match array is an `Array<string>`
-/// (D-173), where the prelude declares `Array<string | undefined>` since
-/// SUB-2202, the typing of row `match-array-elements` (O-122), which
-/// PRF-007 builds; until then TypeScript's.
-pub(super) const INTERNAL_BASES: [&str; 2] = ["RegExpMatchArray", "RegExpExecArray"];
 
 /// The prelude's methods whose type upstream's checker computes instead
 /// of reading it from the declaration, by interface: `Array#flat`

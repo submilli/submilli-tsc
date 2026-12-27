@@ -37,6 +37,9 @@ const RELATION: u64 = 512;
 /// The most members of a union a difference or a field list reads.
 const MEMBERS: usize = 32;
 
+/// The prelude's arrays of a regex match.
+const MATCH_ARRAYS: [&str; 2] = ["RegExpMatchArray", "RegExpExecArray"];
+
 /// The codes of a property the value lacks, whose target's declaration
 /// the help lifts (the runtime's definition of the type).
 const MISSING_CODES: [i32; 3] = [2741, 2739, 2740];
@@ -65,6 +68,9 @@ impl Hinter<'_, '_, '_, '_> {
         let Some(checked) = self.checked_against(node) else {
             return Ok(Vec::new());
         };
+        if let Some(note) = self.match_array_note(&checked) {
+            return Ok(vec![note]);
+        }
         let Some(diff) = self.diff(checked.source, checked.target) else {
             return Ok(Vec::new());
         };
@@ -77,6 +83,44 @@ impl Hinter<'_, '_, '_, '_> {
         helps.extend(note);
         related.extend(self.expected_declaration(checked.target)?);
         Ok(helps)
+    }
+
+    /// The repair of a regex match at an array of strings (`const words:
+    /// string[] = s.match(/\w+/g) ?? []`): the elements of a match array
+    /// are `string | undefined` (row `match-array-elements`, O-122).
+    pub(super) fn match_array_note(&mut self, checked: &Checked) -> Option<Help> {
+        let checker = &mut *self.checker;
+        let source = checker.ty(checked.source);
+        let parts = if source.flags.intersects(TypeFlags::UNION) {
+            source.types().iter().take(MEMBERS).copied().collect()
+        } else {
+            vec![checked.source]
+        };
+        let is_match = parts.into_iter().any(|part| {
+            let symbol = checker.ty(part).symbol;
+            symbol.is_some()
+                && MATCH_ARRAYS.iter().any(|name| {
+                    symbol == checker.get_global_symbol_exported(name, SymbolFlags::TYPE, None)
+                })
+        });
+        if !is_match {
+            return None;
+        }
+        // (`string[] | null`, an optional parameter's `string[] | undefined`.)
+        let target = checker.get_non_nullable_type(checked.target);
+        if !checker.is_array_type(target) {
+            return None;
+        }
+        let element = checker.get_element_type_of_array_type(target);
+        let (string, undefined) = (checker.string_type, checker.undefined_type);
+        if !checker.is_type_assignable_to_exported(string, element)
+            || checker.is_type_assignable_to_exported(undefined, element)
+        {
+            return None;
+        }
+        Some(Help::Note {
+            text: "an element of a regex match is `string | undefined`, as a group that took no part in the match is `undefined`: `[...match].filter((part) => part !== undefined)` gives a `string[]`, `Array.from(match, (part) => part ?? \"\")` one with a value for each group".to_string(),
+        })
     }
 
     /// The runtime's repair of a field a spread may leave out (`{ ...p }`

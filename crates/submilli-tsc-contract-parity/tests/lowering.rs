@@ -143,7 +143,7 @@ fn our_typed_asts_compile_through_upstreams_back_end_and_run_as_they_state() {
 /// PRF-014): the feature, the form, a script of `tests/lowering` that
 /// holds it, and a text of the script within which the gate's error of the
 /// form starts while the feature is off (empty: anywhere in the script).
-const FORMS_ON_BY_DEFAULT: [(Feature, &str, &str, &str); 23] = [
+const FORMS_ON_BY_DEFAULT: [(Feature, &str, &str, &str); 27] = [
     (
         Feature::TaggedTemplates,
         "a tagged template of no substitution",
@@ -282,6 +282,30 @@ const FORMS_ON_BY_DEFAULT: [(Feature, &str, &str, &str); 23] = [
         "1011_upstream_generic_signature_utilities.ts",
         "",
     ),
+    (
+        Feature::RecordKeys,
+        "a parameter's `Record` of a type parameter's keys",
+        "1121_records_keyed_by_type_parameters.ts",
+        "record: Record<K, V>",
+    ),
+    (
+        Feature::RecordKeys,
+        "a `Partial` of one, built by the keys a call gives",
+        "1121_records_keyed_by_type_parameters.ts",
+        "Partial<Record<K, number>>",
+    ),
+    (
+        Feature::RecordKeys,
+        "an alias's `Record` of its own type parameter, in a generic function",
+        "1121_records_keyed_by_type_parameters.ts",
+        "counts: Counts<K>",
+    ),
+    (
+        Feature::RecordKeys,
+        "a class's field",
+        "1121_records_keyed_by_type_parameters.ts",
+        "readonly record: Record<K, number>",
+    ),
 ];
 
 /// The message of the gate's error of `feature` (PRF-001), for the
@@ -292,6 +316,9 @@ fn gate_message(feature: Feature) -> Option<&'static str> {
         Feature::Labels => Some("Labeled statements are deferred in this language profile."),
         Feature::GenericClosures => Some(
             "Generic function expressions, nested generic functions and generic call signatures are deferred in this language profile.",
+        ),
+        Feature::RecordKeys => Some(
+            "`Record` keys that rest on a type parameter are deferred in this language profile.",
         ),
         _ => None,
     }

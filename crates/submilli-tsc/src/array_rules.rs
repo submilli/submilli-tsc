@@ -1,4 +1,7 @@
-//! The length form of the `Array` constructor (the operator's O-180,
+//! The rules of arrays: the calls of the array methods whose types
+//! JavaScript does not keep (`methods`: `flat`, O-140, STC0089, and a
+//! tuple's length-changing methods, O-123, STC0092; PRF-007), and the
+//! length form of the `Array` constructor (the operator's O-180,
 //! D-676; INT-122): a rule of the layer after the check (D-231), which
 //! only adds its errors (STC0040) in `submilli` mode, each with the
 //! repair.
@@ -53,15 +56,21 @@
     clippy::cast_precision_loss
 )]
 
+mod flat;
+mod methods;
+mod tuple_mutators;
+
 use crate::diagnostic::{Diagnostic, Stc};
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use crate::ast::Ast;
-use crate::prelude::{Checker, ElementFlags, IterationUse, Node, SyntaxKind, TypeFlags, TypeId};
+use crate::prelude::{Checker, ElementFlags, Node, SyntaxKind, TypeFlags, TypeId};
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
+use crate::span_sets::Inners;
+use crate::type_parts::recorded_type;
 
 /// The rule's message (the operator's words, D-676).
 const MESSAGE: &str = "`new Array(n)` makes an array of `n` holes, which Submilli does not have";
@@ -69,13 +78,31 @@ const MESSAGE: &str = "`new Array(n)` makes an array of `n` holes, which Submill
 /// The rule's help, the repair.
 const REPAIR: &str = "`Array.from({ length: n }, (_, i) => …)` builds it with a value at each index; for one element, write `[x]`";
 
+/// The errors of the array rules: the length form's (STC0040), then the
+/// calls' of the array methods (`methods`: STC0089, STC0092), each in the
+/// caller's order and by position in each source.
+///
+/// # Errors
+///
+/// An internal failure when a finding's range is outside its file.
+pub(crate) fn check(
+    program: &Program,
+    pool: &mut CheckerPool<'_>,
+    files: &Files<'_>,
+    pin_errors: &Inners,
+) -> Result<Vec<Diagnostic>, CompilerFailure> {
+    let mut diagnostics = length_forms(program, pool, files)?;
+    diagnostics.extend(methods::check(program, pool, files, pin_errors)?);
+    Ok(diagnostics)
+}
+
 /// The STC0040 errors of the caller's sources, in the caller's order and
 /// by position in each.
 ///
 /// # Errors
 ///
 /// An internal failure when a finding's range is outside its file.
-pub(crate) fn check(
+fn length_forms(
     program: &Program,
     pool: &mut CheckerPool<'_>,
     files: &Files<'_>,
@@ -189,17 +216,7 @@ impl Rules<'_, '_, '_> {
         // The checker records no callee in a file it does not check
         // (`// @ts-nocheck`) nor in a decorator (R-12), each of which the
         // lowering refuses.
-        self.recorded_type(callee)
-            .is_some_and(|ty| self.is_constructor_type(ty))
-    }
-
-    /// The type the checker recorded for the expression `node`.
-    fn recorded_type(&self, node: Node) -> Option<TypeId> {
-        self.checker
-            .typed_facts()
-            .expression(node)
-            .map(|facts| facts.ty)
-            .filter(|ty| !ty.is_nil())
+        recorded_type(self.checker, callee).is_some_and(|ty| self.is_constructor_type(ty))
     }
 
     /// Whether a callee of `ty` may be the prelude's `Array`: the type of
@@ -256,7 +273,7 @@ impl Rules<'_, '_, '_> {
         } else {
             argument
         };
-        let Some(ty) = self.recorded_type(at) else {
+        let Some(ty) = recorded_type(self.checker, at) else {
             return Argument::default();
         };
         if spread {
@@ -342,7 +359,7 @@ impl Rules<'_, '_, '_> {
             None => None,
         };
         let Some(elements) = elements else {
-            others.extend(self.iterated_type(alternative));
+            others.extend(methods::iterated_type(self.checker, alternative));
             return (required, others);
         };
         for (element, flags) in elements {
@@ -354,27 +371,10 @@ impl Rules<'_, '_, '_> {
             } else {
                 // A variadic element is an array or a tuple of a type
                 // variable (`...T`), whose elements it gives.
-                others.extend(self.iterated_type(element));
+                others.extend(methods::iterated_type(self.checker, element));
             }
         }
         (required, others)
-    }
-
-    /// The element type a spread of a value of `ty` gives, as the checker
-    /// reads a spread (`checkSpreadExpression`,
-    /// `getIteratedTypeOrElementType`); `None` for a value it cannot
-    /// iterate, the pin's TS2488.
-    fn iterated_type(&mut self, ty: TypeId) -> Option<TypeId> {
-        let undefined = self.checker.undefined_type;
-        self.checker.begin_query();
-        let element = self.checker.get_iterated_type_or_element_type(
-            IterationUse::SPREAD,
-            ty,
-            undefined,
-            Node::NIL,
-            false,
-        );
-        (!element.is_nil()).then_some(element)
     }
 
     /// Whether a value of `ty` may be a number: `any`, `unknown` and

@@ -1,5 +1,6 @@
 //! The walk of the parts a checker's type is made of, bounded (PRF-013:
-//! shared by the lowering's covering and `feature_rules`).
+//! shared by the lowering's covering and `feature_rules`), a union's members
+//! and the type recorded for an expression, for the rules of the layer.
 
 #![deny(
     clippy::unwrap_used,
@@ -21,7 +22,28 @@
 
 use rustc_hash::FxHashSet;
 
-use crate::prelude::{Checker, ObjectFlags, SignatureKind, SymbolId, TypeFlags, TypeId};
+use crate::prelude::{Checker, Node, ObjectFlags, SignatureKind, SymbolId, TypeFlags, TypeId};
+
+/// The members of the type `t` where it is a union, in its order, else `t`
+/// alone.
+pub(crate) fn union_members(checker: &Checker<'_>, t: TypeId) -> Vec<TypeId> {
+    let ty = checker.ty(t);
+    if ty.flags.intersects(TypeFlags::UNION) {
+        ty.types().to_vec()
+    } else {
+        vec![t]
+    }
+}
+
+/// The type the checker recorded for the expression `node`; none in a file
+/// it does not check.
+pub(crate) fn recorded_type(checker: &Checker<'_>, node: Node) -> Option<TypeId> {
+    checker
+        .typed_facts()
+        .expression(node)
+        .map(|facts| facts.ty)
+        .filter(|ty| !ty.is_nil())
+}
 
 /// The most types `covering::holds_any` reaches (pushed to its walk) before it
 /// stops undecided.

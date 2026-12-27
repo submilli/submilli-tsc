@@ -51,6 +51,20 @@ fn not_lowered(construct: &str) -> String {
     format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
 }
 
+/// The error of row `literal-spread-member` (O-149, PRF-007).
+fn spread(name: &str) -> String {
+    format!(
+        "TypeScript types `{name}` by its default alone, as this object literal's type does not list it, but the value the literal spreads may hold a `{name}`"
+    )
+}
+
+/// The error of row `literal-inherited-member` (O-148, PRF-007).
+fn inherited(name: &str) -> String {
+    format!(
+        "TypeScript types `{name}` by its default alone, as this object literal's type does not list it, but JavaScript reads the `{name}` every object inherits from `Object.prototype`"
+    )
+}
+
 /// The body of the function `name`, rendered.
 fn body_of(typed_ast: &TypedAst, name: &str) -> String {
     let function = typed_ast
@@ -515,27 +529,26 @@ fn what_of_a_patterns_keys_and_reads_stays_refused_is_refused_with_its_owner() {
     // key of no literal type of a union of objects that read elements in
     // two ways (told apart by `Array.isArray`, as `u[i]`, since INT-120:
     // parity script 835); a read objects take as a method and a field
-    // (INT-131); a defaulted element
-    // of an object literal by a key of no literal type, which TypeScript
-    // reads as `undefined` (row `literal-computed-key`, `Proposed`,
-    // PRF-007). Each one error. (A default of a string's element by a
-    // key, an object rest beside a key of literals and a default of a
-    // read through an index signature the value decides lower since
-    // INT-061: `lowering_pattern_rests`.)
+    // (INT-131); a defaulted element of an object literal by a key of no
+    // literal type, which TypeScript reads as `undefined`, is the error of
+    // row `literal-computed-key` (PRF-007), which covers the lowering's
+    // refusal. Each one error. (A default of a string's element by a key,
+    // an object rest beside a key of literals and a default of a read
+    // through an index signature the value decides lower since INT-061:
+    // `lowering_pattern_rests`.)
     let source = "function f(o: Record<string, number>, n: never, u: number[] | Record<number, number>, w: number[] | { push: number }, i: number): number {\n  const { [n]: a } = o;\n  const { [i]: c } = u;\n  const { push } = w;\n  const { [i]: lit = 1 } = { a: 1, 1: 2 };\n  return 0;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
         [
             (
+                "[i]".to_string(),
+                "TypeScript types `[i]` by its default alone, as no index signature of this object literal reads a key of the type `number`, but the literal may have the property the key names"
+                    .to_string()
+            ),
+            (
                 "push".to_string(),
                 not_lowered(
                     "the read of `push` in a pattern, of a value of the type `number[] | { push: number; }`"
-                )
-            ),
-            (
-                "[i]".to_string(),
-                not_lowered(
-                    "a defaulted element by a key of the type `number` of the object literal `{ a: number; 1: number; }`, which TypeScript reads as `undefined`"
                 )
             ),
         ]
@@ -672,21 +685,14 @@ fn a_generic_key_and_a_union_of_literal_keys_read_their_elements() {
 fn a_name_every_object_inherits_is_no_literals_missing_property() {
     // `__proto__` and the members of `Object.prototype` the checker's
     // `Object` does not declare (the prelude's `hasOwnProperty`): TypeScript
-    // reads `undefined`, JavaScript the inherited member (row
-    // `literal-inherited-member`, `Proposed`, PRF-007; review round 1).
+    // reads `undefined`, JavaScript the inherited member: the error of row
+    // `literal-inherited-member` (PRF-007), which covers the lowering's
+    // refusal.
     for name in ["__proto__", "hasOwnProperty", "__defineGetter__"] {
         let source = format!(
             "function main(): number {{\n  const {{ {name}: p = 3 }} = {{}};\n  return 0;\n}}\n"
         );
-        assert_eq!(
-            located(&source),
-            [(
-                format!("{name}: p = 3"),
-                not_lowered(&format!(
-                    "a defaulted `{name}` of the object literal `{{}}`, which TypeScript reads as `undefined` and JavaScript reads from `Object.prototype`"
-                ))
-            )]
-        );
+        assert_eq!(located(&source), [(name.to_string(), inherited(name))]);
     }
 }
 
@@ -726,29 +732,19 @@ fn a_computed_keys_guards_in_programs_with_errors_and_under_a_directive() {
 }
 
 #[test]
-fn a_literals_spread_or_an_inherited_name_by_any_key_is_refused_for_its_row() {
+fn a_literals_spread_or_an_inherited_name_by_any_key_is_its_rows_error() {
     // A literal with a spread, whose value may hold the property TypeScript
     // reads as `undefined` (row `literal-spread-member`), and a key of
     // literals that names an inherited member (row
     // `literal-inherited-member`), in either kind of pattern (review round
     // 2); a key of literals each a missing property's, and a branded key,
     // lower.
-    let spread = |name: &str| {
-        not_lowered(&format!(
-            "a defaulted `{name}` of the object literal `{{ a: number; }}`, which TypeScript reads as `undefined` and its spread may hold"
-        ))
-    };
-    let inherited = |name: &str| {
-        not_lowered(&format!(
-            "a defaulted `{name}` of the object literal `{{ a: number; }}`, which TypeScript reads as `undefined` and JavaScript reads from `Object.prototype`"
-        ))
-    };
     let source = "function f(x: { a: number }, l: \"a\" | \"b\", p: \"a\" | \"__proto__\"): number {\n  const { b = 2 } = { ...x };\n  let c = 0;\n  ({ c = 3 } = { ...x });\n  const { [l]: w = 0 } = { ...x };\n  const { [p]: q = 0 } = { a: 1 };\n  let r = 0;\n  ({ [p]: r = 0 } = { a: 1 });\n  return 0;\n}\nfunction main(): number { return 0; }\n";
     assert_eq!(
         located(source),
         [
-            ("b = 2".to_string(), spread("b")),
-            ("c = 3".to_string(), spread("c")),
+            ("b".to_string(), spread("b")),
+            ("c".to_string(), spread("c")),
             ("[l]".to_string(), spread("b")),
             ("[p]".to_string(), inherited("__proto__")),
             ("[p]".to_string(), inherited("__proto__")),

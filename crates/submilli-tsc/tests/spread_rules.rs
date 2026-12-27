@@ -1,0 +1,285 @@
+//! The rule after the check of a spread argument whose length decides
+//! which parameter takes a value (PRF-007, `spread_rules`; row
+//! `spread-position-shift`, O-145, STC0091), through the API. TypeScript
+//! accepts each rejected program.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use common::typecheck_to_typed_ast;
+use submilli_front_end::FileId;
+
+const FILE: FileId = FileId(4);
+
+/// Each diagnostic of `source`: the text it is at, its message and help.
+fn found(source: &str) -> Vec<(String, String, Vec<String>)> {
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            (
+                source[start..end].to_string(),
+                diagnostic.message.clone(),
+                diagnostic.help.clone(),
+            )
+        })
+        .collect()
+}
+
+fn accepted(source: &str) {
+    assert_eq!(found(source), [], "{source}");
+}
+
+const REPAIR: &str = "pass the elements explicitly, or spread a tuple of fixed length";
+
+/// That `source` has the rule's errors alone, at the spreads `spreads`,
+/// each with its message.
+fn rejected(source: &str, spreads: &[(&str, &str)]) {
+    let expected: Vec<(String, String, Vec<String>)> = spreads
+        .iter()
+        .map(|(at, message)| {
+            (
+                (*at).to_string(),
+                (*message).to_string(),
+                vec![REPAIR.to_string()],
+            )
+        })
+        .collect();
+    assert_eq!(found(source), expected, "{source}");
+}
+
+/// The message of a spread of `spread` before the argument `value`, which
+/// TypeScript checks against `parameter`.
+fn shifts(value: &str, parameter: &str, spread: &str) -> String {
+    format!(
+        "TypeScript checks `{value}` against the parameter `{parameter}`, but the length of `{spread}`, known only at run time, decides which parameter takes it"
+    )
+}
+
+const F: &str = "function f(a: number, b?: string, c?: number): string { return typeof b; }\n";
+
+#[test]
+fn a_spread_of_unknown_length_before_a_fixed_parameters_argument_is_rejected() {
+    for (parameters, call, at, spread, value, parameter) in [
+        // A tuple of an optional element.
+        ("s: [number, string?]", "f(...s, 5)", "...s", "s", "5", "c"),
+        // An array, a `Set`, a union of tuples of two lengths, a type
+        // parameter's by its bound.
+        ("s: string[]", "f(1, ...s, 5)", "...s", "s", "5", "c"),
+        ("s: Set<string>", "f(1, ...s, 5)", "...s", "s", "5", "c"),
+        ("s: [string] | []", "f(1, ...s, 5)", "...s", "s", "5", "c"),
+        // An argument that is a spread too.
+        (
+            "s: [number, string?], t: [number]",
+            "f(...s, ...t)",
+            "...s",
+            "s",
+            "...t",
+            "c",
+        ),
+    ] {
+        rejected(
+            &format!("{F}function g({parameters}): string {{\n  return {call};\n}}\n"),
+            &[(at, &shifts(value, parameter, spread))],
+        );
+    }
+    rejected(
+        &format!(
+            "{F}function g<T extends readonly string[]>(s: T): string {{\n  return f(1, ...s, 5);\n}}\n"
+        ),
+        &[("...s", &shifts("5", "c", "s"))],
+    );
+    // A `new`, and an argument whose static place is the rest parameter's
+    // and whose own may be a fixed one's.
+    rejected(
+        "class C {\n  constructor(a: number, b?: string, c?: number) {}\n}\nfunction g(s: [number, string?]): C {\n  return new C(...s, 5);\n}\n",
+        &[("...s", &shifts("5", "c", "s"))],
+    );
+    rejected(
+        "function r(a?: string, ...rest: number[]): string { return typeof a; }\nfunction g(s: [string?]): string {\n  return r(...s, 5);\n}\n",
+        &[("...s", &shifts("5", "rest", "s"))],
+    );
+}
+
+#[test]
+fn the_message_names_the_rest_parameter_or_none_past_the_others() {
+    rejected(
+        "function k(a: number, ...args: [b?: string, c?: number]): void {}\nfunction g(s: [number, string?]): void {\n  k(...s, 5);\n}\n",
+        &[("...s", &shifts("5", "args", "s"))],
+    );
+    // (TypeScript lets a spread past the parameters be.)
+    rejected(
+        "function f(a?: string): void {}\nfunction g(s: string[], t: [number]): void {\n  f(...s, ...t);\n}\n",
+        &[(
+            "...s",
+            "TypeScript checks `...t` against no parameter, but the length of `s`, known only at run time, decides which parameter takes it",
+        )],
+    );
+}
+
+#[test]
+fn each_spread_that_shifts_an_argument_has_its_error_once() {
+    rejected(
+        "function h(a?: number, b?: number, c?: number, d?: number): void {}\nfunction g(s: [number?], t: [number?]): void {\n  h(...s, 1, ...t, 2);\n}\n",
+        &[
+            ("...s", &shifts("1", "b", "s")),
+            ("...t", &shifts("2", "d", "t")),
+        ],
+    );
+}
+
+#[test]
+fn a_spread_of_any_length_into_a_closed_tuples_rest_is_rejected() {
+    let message = "the length of `xs`, known only at run time, may give the rest parameter more elements than its tuple type has";
+    for source in [
+        "function k(...args: [number, string?]): number { return args.length; }\nfunction g(xs: string[]): number {\n  return k(1, ...xs);\n}\n",
+        "function g(k: (...args: [number, string?]) => number, xs: string[]): number {\n  return k(1, ...xs);\n}\n",
+    ] {
+        rejected(source, &[("...xs", message)]);
+    }
+}
+
+#[test]
+fn the_elements_after_a_tuples_rest_element_shift_by_its_own_length() {
+    // (Of `[number, ...string[], boolean]`: the last element runs at the
+    // position of `b` where the rest element gives none.)
+    let source = "function f(a: number, b?: string, ...c: (string | boolean)[]): void {}\nfunction g(s: [number, ...string[], boolean]): void {\n  f(...s);\n}\n";
+    let errors: Vec<_> = found(source)
+        .into_iter()
+        .filter(|(_, message, _)| !message.starts_with("this compiler cannot lower "))
+        .collect();
+    assert_eq!(
+        errors,
+        [(
+            "...s".to_string(),
+            "TypeScript checks the elements after the rest element of `s` by their places in its type, but its length, known only at run time, decides which parameters take them".to_string(),
+            vec![REPAIR.to_string()]
+        )]
+    );
+}
+
+#[test]
+fn a_spread_that_shifts_nothing_is_accepted() {
+    for body in [
+        // Of a known length, wherever it is.
+        "const s: [number, string] = [1, \"a\"]; f(...s, 5);",
+        "const s: [] = []; f(...s, 1, \"a\");",
+        "f(...[1, \"a\"] as [number, string], 5);",
+        "const s = [1, \"a\"] as const; f(...s, 5);",
+        // Of a union's members of one length.
+        "const s: [number, string] | [number, undefined] = [1, \"a\"]; f(...s, 5);",
+        // The last argument, or before a spread of nothing.
+        "const s: [number, string?] = [1]; f(...s);",
+        "const s: [number, string?] = [1]; const none: [] = []; f(...s, ...none);",
+        "const xs: string[] = []; one(1, ...xs);",
+        // Among the arguments of an array's rest parameter.
+        "const xs = [1, 2]; Math.max(...xs, 0); Math.max(0, ...xs, ...xs, 3);",
+        "const xs: number[] = []; const ys = [0]; ys.push(...xs, 1); console.log(ys);",
+        "const s: number[] = []; r(1, \"a\", ...s, 5);",
+        // A rest parameter of a tuple with a rest element.
+        "const xs: number[] = []; rest(\"a\", ...xs, 5);",
+    ] {
+        let source = format!(
+            "{F}function one(a: number, b?: string): void {{}}\nfunction r(a: number, b: string, ...c: number[]): void {{}}\nfunction rest(...a: [string, ...number[]]): void {{}}\nfunction g(): void {{\n  {body}\n}}\n"
+        );
+        let errors: Vec<_> = found(&source)
+            .into_iter()
+            .filter(|(_, message, _)| !message.starts_with("this compiler cannot lower "))
+            .collect();
+        assert_eq!(errors, [], "{source}");
+    }
+}
+
+#[test]
+fn a_circular_reads_spread_is_judged_at_its_variables_type() {
+    // (Rows `circular-pattern-read` and `any-ban`: the check records the
+    // read of `s` as `any`, and its variable's type is `[number]`.)
+    let program = |items: &str| {
+        format!(
+            "function id<T>(x: T): T {{\n  return x;\n}}\nfunction pair(a?: number, b?: number): number {{\n  return (a ?? 0) + (b ?? 0);\n}}\nconst [s, t = id(pair(...s, 3))] = id([{items}]);\nfunction main(): void {{}}\n"
+        )
+    };
+    accepted(&program("[4] as [number]"));
+    rejected(
+        &program("[4] as [number?]"),
+        &[("...s", &shifts("3", "b", "s"))],
+    );
+}
+
+#[test]
+fn a_call_with_an_error_of_typescripts_has_that_error_alone() {
+    let errors = found(&format!(
+        "{F}function g(s: [number, string?]): string {{\n  return f(...s, \"x\");\n}}\n"
+    ));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].1.starts_with("Argument of type "), "{errors:?}");
+}
+
+#[test]
+fn calls_of_many_spreads_and_a_wide_tuple_are_checked_within_a_time_bound() {
+    let mut source = String::from(
+        "function r(...xs: (number | undefined)[]): void {}\nfunction f(a?: number): void {}\n",
+    );
+    let wide = vec!["number?"; 1_000].join(", ");
+    writeln!(source, "function g(s: [{wide}], n: number[]): void {{").unwrap();
+    for _ in 0..1_000 {
+        writeln!(source, "  r(...s);").unwrap();
+    }
+    writeln!(source, "  r({}1);", "...n, ".repeat(5_000)).unwrap();
+    writeln!(source, "}}").unwrap();
+    let started = Instant::now();
+    assert_eq!(found(&source).len(), 0);
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_tuple_that_spreads_a_type_parameter_is_as_long_as_its_bound() {
+    let g = "function g(a: number, b?: string, c?: number): void {}\nfunction h(a: number, b?: string, ...r: number[]): void {}\n";
+    accepted(&format!(
+        "{g}function f<T extends [string]>(t: [number, ...T], u: T): void {{\n  g(...t, 5);\n  h(...[1, ...u], 5);\n  g(1, ...u, 5);\n}}\n"
+    ));
+    accepted(&format!(
+        "{g}function f<T extends [\"x\"] | [\"y\"]>(t: [number, ...T], u: T): void {{\n  g(...t, 5);\n  g(...[1, ...u], 5);\n}}\n"
+    ));
+    for bound in ["[string?]", "[string] | []", "string[]"] {
+        let errors = found(&format!(
+            "{g}function f<T extends {bound}>(t: [number, ...T]): void {{\n  g(...t, 5);\n}}\n"
+        ));
+        assert_eq!(errors.len(), 1, "{bound}: {errors:?}");
+        assert_eq!(errors[0].0, "...t", "{bound}");
+    }
+}
+
+#[test]
+fn a_tuple_that_spreads_a_long_chain_of_bounds_is_read_without_recursion() {
+    // `T1 extends [...T0, 1]` and so on: a chain of tuples has a length,
+    // one from an array none.
+    let chain = |first: &str| {
+        let mut source = format!(
+            "interface A extends Array<number> {{}}\nfunction g(a?: unknown, ...xs: unknown[]): void {{}}\nfunction f<T0 extends {first}"
+        );
+        for level in 1..2_000 {
+            write!(source, ", T{level} extends [...T{}, 1]", level - 1).unwrap();
+        }
+        source.push_str(">(y: [...T1999, 1]): void { g(...y, 1); }\n");
+        source
+    };
+    accepted(&chain("[1]"));
+    // (TypeScript writes an array's bound into the next tuple, and leaves
+    // an interface's over one, whose chain alone is long.)
+    for first in ["number[]", "A"] {
+        let errors = found(&chain(first));
+        assert_eq!(errors.len(), 1, "{first}: {errors:?}");
+        assert_eq!(errors[0].0, "...y", "{first}");
+    }
+}

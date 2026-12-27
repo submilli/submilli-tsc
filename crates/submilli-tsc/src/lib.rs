@@ -53,6 +53,7 @@
     clippy::cast_precision_loss
 )]
 
+mod absent_member_rules;
 mod any_rules;
 mod array_rules;
 #[cfg(test)]
@@ -116,6 +117,7 @@ mod profile_hook_tests;
 mod quoting;
 mod sources;
 mod span_sets;
+mod spread_rules;
 mod syntax_tree;
 mod this_construct;
 mod type_parts;
