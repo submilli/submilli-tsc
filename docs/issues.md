@@ -6422,7 +6422,7 @@ INT-030.
   f(i: I): string { return String(Object.assign({}, i).m()); }` of a `new
   Q()` throws in JavaScript and gives `2` here: `assign.rs` copies an
   instance's methods on purpose, as the result's type may name them. Row
-  `object-assign-instance-source` (`Proposed`).
+  `object-assign-instance-source` (O-217, D-1025).
 - Owner: PRF-009 (rows `spread-built-in`, `generic-instance-spread`,
   `interface-instance-spread`, `object-assign-instance-source`), once the
   operator decides.
@@ -17224,7 +17224,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   elements or an object's members, by an argument the write may reach, is undone
   the same way (`narrowed_by_every`), for which the walk's left-out calls need
   only be told.
-- Owner: PRF-010 (row `every-narrowing-undone`, I-913).
+- Owner: PRF-010 (row `user-predicates`). Row `every-narrowing-undone` is dropped
+  (D-1025): the narrowing at a call of `every` itself stays TypeScript's.
 
 ## I-915 — A read narrowed to a class takes an instance of another class of the same layout
 
