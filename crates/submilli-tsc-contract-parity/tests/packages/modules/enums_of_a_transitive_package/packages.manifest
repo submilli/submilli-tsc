@@ -1,0 +1,6 @@
+# An enum of a package the script's packages depend on and re-export
+# (INT-152), each by a name of its own, with a function that takes it.
+@t/lib   lib   -
+@t/a     a     @t/lib
+@t/b     b     @t/lib
+main     app   @t/a,@t/b   root

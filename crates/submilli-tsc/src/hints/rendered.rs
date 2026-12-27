@@ -5,7 +5,9 @@
 //!
 //! - a hidden declaration (`__submilli_hidden_2_Hidden`: a class of a
 //!   type-only package, a type a package exports as a type alone, a key
-//!   that is no identifier) is the package's declaration of its own name;
+//!   that is no identifier) is the package's declaration of its own name,
+//!   and of an enum another package re-exports, that one's export too
+//!   (INT-152);
 //! - a placeholder (`__submilli_unresolved_0`) stands for a type no package
 //!   of the compilation declares, or an alias that is circular;
 //! - a module's program path (`/__submilli_modules/2`, a name the program
@@ -133,10 +135,18 @@ impl Hinter<'_, '_, '_, '_> {
             } else {
                 ""
             };
-            return Some(format!(
+            let mut note = format!(
                 "`{token}` is the compiler's name for `{}`, declared by the package `{}`{how}",
                 hidden.name, hidden.package
-            ));
+            );
+            if let Some((package, key)) = &hidden.re_exported {
+                note.push_str("; the package `");
+                note.push_str(package);
+                note.push_str("` exports it as `");
+                note.push_str(key);
+                note.push('`');
+            }
+            return Some(note);
         }
         if token.starts_with(PLACEHOLDER_PREFIX) {
             if let Some(mangled) = scope.unsupplied(token) {

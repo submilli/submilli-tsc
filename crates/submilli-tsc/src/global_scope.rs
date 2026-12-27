@@ -244,6 +244,7 @@ impl<'d> GlobalScope<'d> {
         let mut renderer = Renderer::new(owner);
         renderer.place_globals(prelude, &host)?;
 
+        renderer.choose_enum_homes(&modules, FIRST_MODULE_INDEX);
         let mut plans = Vec::with_capacity(modules.len());
         for (index, (declaration, types_only)) in modules.iter().enumerate() {
             let file = first_module_file(FIRST_MODULE_INDEX, index)?;

@@ -1,0 +1,8 @@
+# One enum whichever package a name of it comes from (I-876, INT-152): the
+# package that declares it, one before it and one after it in the order of
+# names that re-export it by its name, by another, by no identifier and as a
+# type alone, and an enum of the same name that stays another.
+@t/lib   lib   -
+@t/a     a     @t/lib
+@t/z     z     @t/lib,@t/a
+main     app   @t/lib,@t/a,@t/z   root

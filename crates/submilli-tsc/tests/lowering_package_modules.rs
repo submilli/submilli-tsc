@@ -532,6 +532,174 @@ fn an_enum_the_scope_hides_is_the_enum_another_package_re_exports() {
     }
 }
 
+/// The messages of `script` over `dependencies`, with the packages
+/// `transitive` that it may not import.
+fn messages_with_transitive(
+    script: &str,
+    dependencies: &[&PackageDeclaration],
+    transitive: &[&PackageDeclaration],
+) -> Vec<String> {
+    let [prelude, host, stdlib] = runtime_groups();
+    let (prelude, host): (Vec<_>, Vec<_>) = (prelude.iter().collect(), host.iter().collect());
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    FRONT_END
+        .parse_script(script.to_string(), FileId(0))
+        .check(&ScriptRequest {
+            stdlib: &stdlib,
+            dependencies,
+            transitive,
+            ..ScriptRequest::new(&prelude, &host)
+        })
+        .unwrap()
+        .diagnostics
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect()
+}
+
+const NOT_EXHAUSTIVE: &str =
+    "Function lacks ending return statement and return type does not include 'undefined'.";
+
+#[test]
+fn a_switch_over_an_enum_through_a_re_export_of_it_is_exhaustive() {
+    // I-876: one enum, whichever package a name of it is imported from. A
+    // package before the enum's own in the order of names, one after it,
+    // and a third over the first: by the enum's name, by another, by no
+    // identifier, as a type alone, by an import and an export, by a star.
+    let lib = declared(
+        "@acme/lib",
+        "export enum Level { Low = 1, High = 2 }\nexport function low(): Level { return Level.Low; }\n",
+        &[],
+    );
+    let first = declared(
+        "@acme/a",
+        "import { Level as L } from \"@acme/lib\";\nexport { Level, Level as Rank } from \"@acme/lib\";\nexport function high(): L { return L.High; }\nexport interface Box { level: L; only: L.High }\n",
+        &[&lib],
+    );
+    let third = declared(
+        "@acme/z",
+        "import { Rank as R } from \"@acme/a\";\nexport { R as Tier };\nexport type { Level as T } from \"@acme/a\";\nexport { Level as \"a#b\" } from \"@acme/lib\";\n",
+        &[&lib, &first],
+    );
+    let star = declared(
+        "@acme/s",
+        "export * from \"@acme/z\";\n",
+        &[&lib, &first, &third],
+    );
+    let packages = [&lib, &first, &third, &star];
+    let names = "import { Level as Lib, low } from \"@acme/lib\";\nimport { Level, Rank, high, type Box } from \"@acme/a\";\nimport { Tier, T, \"a#b\" as Q } from \"@acme/z\";\nimport { Tier as S } from \"@acme/s\";\n";
+    let check = |body: &str| messages_with_transitive(&format!("{names}{body}"), &packages, &[]);
+    let used =
+        "console.log(low(), high(), Level.Low, Rank.Low, Tier.Low, Q.Low, S.Low, Lib.Low);\n";
+    for of in ["Lib", "Level", "Rank", "Tier", "T", "Q", "S"] {
+        for by in ["Lib", "Level", "Rank", "Tier", "Q", "S"] {
+            let switch = format!(
+                "function f(l: {of}): string {{ switch (l) {{ case {by}.Low: return \"low\"; case Tier.High: return \"high\"; }} }}\n"
+            );
+            // A test by one name's member leaves the other's others.
+            let narrowed = format!(
+                "function g(l: {of}): Lib.High | null {{ if (l === {by}.Low) {{ const low: Rank.Low = l; return low === S.Low ? null : null; }} return l; }}\n"
+            );
+            let calls = "const box: Box = { level: Lib.Low, only: Q.High };\nconsole.log(f(low()), g(high()), box.only);\n";
+            assert_eq!(
+                check(&format!("{switch}{narrowed}{calls}{used}")),
+                [""; 0],
+                "{of} by {by}"
+            );
+            // A member left out is.
+            let missing = format!(
+                "function f(l: {of}): string {{ switch (l) {{ case {by}.Low: return \"low\"; }} }}\nconsole.log(f(low()));\n{used}"
+            );
+            assert_eq!(check(&missing), [NOT_EXHAUSTIVE], "{of} by {by}");
+        }
+    }
+    assert_eq!(
+        check(&format!(
+            "const l: Tier.Low = Lib.High;\nconsole.log(l);\n{used}"
+        )),
+        ["Type 'Level.High' is not assignable to type 'Level.Low'."]
+    );
+    // The type alone has no value, whose declaration the scope has one.
+    assert_eq!(
+        check(&format!("console.log(T.Low);\n{used}")),
+        ["'T' cannot be used as a value because it was exported using 'export type'."]
+    );
+}
+
+#[test]
+fn an_enum_of_no_dependency_is_one_whatever_packages_re_export_it() {
+    let lib = declared(
+        "@acme/lib",
+        "export enum Level { Low = 1, High = 2 }\n",
+        &[],
+    );
+    let a = declared("@acme/a", "export { Level } from \"@acme/lib\";\n", &[&lib]);
+    let b = declared(
+        "@acme/b",
+        "import { Level } from \"@acme/lib\";\nexport { Level as Rank } from \"@acme/lib\";\nexport function low(): Level { return Level.Low; }\n",
+        &[&lib],
+    );
+    let script = "import { Level } from \"@acme/a\";\nimport { Rank, low } from \"@acme/b\";\nfunction f(l: Level): string { switch (l) { case Rank.Low: return \"low\"; case Level.High: return \"high\"; } }\nconsole.log(f(low()), f(Rank.High));\n";
+    // Its package is one a program may not import, whose types the scope
+    // hides, or the compile has no declaration of it.
+    assert_eq!(
+        messages_with_transitive(script, &[&a, &b], &[&lib]),
+        [""; 0]
+    );
+    assert_eq!(messages_with_transitive(script, &[&a, &b], &[]), [""; 0]);
+    let missing = script.replace(" case Level.High: return \"high\";", "");
+    for transitive in [&[&lib] as &[&PackageDeclaration], &[]] {
+        assert_eq!(
+            messages_with_transitive(&missing, &[&a, &b], transitive),
+            [NOT_EXHAUSTIVE]
+        );
+    }
+}
+
+#[test]
+fn an_enum_re_exported_beside_another_of_its_name_is_its_own_package_s() {
+    // The package that re-exports the enum has one of its name, which it
+    // exports by the name or by another.
+    let lib = declared(
+        "@acme/lib",
+        "export enum Level { Low = 1, High = 2 }\n",
+        &[],
+    );
+    for (own, theirs) in [("Level", "Rank"), ("Rank", "Level")] {
+        let mid = check_package(
+            "@acme/a",
+            &[
+                (
+                    "lib",
+                    &format!(
+                        "export {{ Level as {own} }} from \"./m\";\nexport {{ Level as {theirs} }} from \"@acme/lib\";\n"
+                    ),
+                ),
+                ("m", "export enum Level { Up = 5, Down = 6 }\n"),
+            ],
+            &[&lib],
+            None,
+        )
+        .unwrap()
+        .declaration;
+        let check = |by: &str| {
+            messages_with_transitive(
+                &format!(
+                    "import {{ Level as Lib }} from \"@acme/lib\";\nimport {{ {own} as Own, {theirs} as Theirs }} from \"@acme/a\";\nfunction f(l: Lib): string {{ switch (l) {{ case Theirs.Low: return \"low\"; case {by}: return \"high\"; }} }}\nfunction g(l: Own): string {{ switch (l) {{ case Own.Up: return \"up\"; case Own.Down: return \"down\"; }} }}\nconsole.log(f(Theirs.High), g(Own.Up));\n"
+                ),
+                &[&lib, &mid],
+                &[],
+            )
+        };
+        assert_eq!(check("Theirs.High"), [""; 0], "{own}");
+        let wrong = check("Own.Up");
+        assert!(
+            wrong.iter().any(|message| message == NOT_EXHAUSTIVE),
+            "{own}: {wrong:?}"
+        );
+    }
+}
+
 #[test]
 fn a_type_alone_and_another_class_of_its_name_stay_two() {
     // `export type { C }` of one module and `export { C as D }` of another's
@@ -703,6 +871,147 @@ fn a_generic_class_applies_another_the_scope_shadows_to_itself() {
     );
     assert_eq!(wrong.len(), 1, "{wrong:?}");
     assert!(wrong[0].contains("is not assignable to type"), "{wrong:?}");
+}
+
+#[test]
+fn a_generic_class_the_scope_hides_applies_an_exported_one_to_itself() {
+    // I-877: a class exported under no identifier, or as a type alone, is
+    // declared in a global file, which names the module's by an `import()`
+    // type: the lowering reads the declaration it names, as a type
+    // reference's.
+    let item = "export class Item<T> { id: T; constructor(v: T) { this.id = v; } }\n";
+    let node = "import { Item } from \"./i\";\nexport class N<T> { value: T; constructor(v: T) { this.value = v; } next: Item<N<T>> | null = null; all(xs: Item<T[]>[]): Item<N<Item<T>>>[] { return []; } }\n";
+    let check = |export: &str, script: &str| {
+        let lib = format!(
+            "{export}export {{ Item }} from \"./i\";\nimport {{ N }} from \"./n\";\nexport function mk(): N<number> {{ return new N<number>(1); }}\n"
+        );
+        messages_over(&[("lib", &lib), ("i", item), ("n", node)], script)
+    };
+    for (export, import) in [
+        ("export { N as \"a#b\" } from \"./n\";\n", "\"a#b\" as N"),
+        ("export { N as \"a-b\" } from \"./n\";\n", "\"a-b\" as N"),
+        ("export { N as ab } from \"./n\";\n", "ab as N"),
+        ("export type { N as ab } from \"./n\";\n", "type ab as N"),
+    ] {
+        let script = format!(
+            "import {{ {import}, Item, mk }} from \"@acme/p\";\nconst t: N<number> = mk();\nt.next = new Item<N<number>>(t);\nconst u: N<number[]> | null = null;\nconsole.log(t.value, t.next.id.value, t.all([]).length, u);\n"
+        );
+        assert_eq!(check(export, &script), [""; 0], "{export}");
+        let wrong = check(
+            export,
+            &format!(
+                "import {{ {import}, Item, mk }} from \"@acme/p\";\nconst t: N<number> = mk();\nconst s: Item<N<string>> | null = t.next;\nconsole.log(s, new Item<number>(1).id);\n"
+            ),
+        );
+        assert_eq!(wrong.len(), 1, "{export}: {wrong:?}");
+        assert!(wrong[0].contains("is not assignable to type"), "{wrong:?}");
+    }
+}
+
+#[test]
+fn an_import_type_passes_its_arguments_to_the_declaration_it_names() {
+    // A hidden class that passes its parameter to a declaration with a
+    // variadic element beside fixed ones of it: refused at an array as the
+    // class exported under a name is (row `tuple-rest`), lowered at a tuple
+    // of fixed elements.
+    let args = "export class Args<A extends readonly unknown[]> { f: ((...a: [string, ...A]) => number) | null = null; }\n";
+    let holder = "import { Args } from \"./i\";\nexport class H<T extends readonly unknown[]> { args: Args<T> | null = null; }\n";
+    let refusals = |export: &str, import: &str, argument: &str| {
+        messages_over(
+            &[
+                ("lib", &format!("{export}export {{ Args }} from \"./i\";\n")),
+                ("i", args),
+                ("n", holder),
+            ],
+            &format!(
+                "import {{ {import} }} from \"@acme/p\";\nconst h: H<{argument}> = new H<{argument}>();\nconsole.log(h.args === null);\n"
+            ),
+        )
+    };
+    for (export, import) in [
+        ("export { H as \"a#b\" } from \"./n\";\n", "\"a#b\" as H"),
+        ("export { H } from \"./n\";\n", "H"),
+    ] {
+        assert_eq!(refusals(export, import, "[number]"), [""; 0], "{export}");
+        let refused = refusals(export, import, "number[]");
+        assert!(
+            !refused.is_empty()
+                && refused
+                    .iter()
+                    .all(|message| message.starts_with("this compiler cannot lower ")),
+            "{export}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn an_import_type_that_names_no_declaration_is_typescripts_error_alone() {
+    // Of no qualifier, it names a module; of an unknown name or module,
+    // nothing: TypeScript reports each, whatever the arguments.
+    let args = "export class Args<A extends readonly unknown[]> { f: ((...a: [string, ...A]) => number) | null = null; }\n";
+    let of = |import: &str| {
+        format!(
+            "class H<T extends readonly unknown[]> {{ a: {import} | null = null; }}\nconst h: H<number[]> = new H<number[]>();\nconsole.log(h.a === null);\n"
+        )
+    };
+    for (import, error) in [
+        (
+            "import(\"@acme/p\")<T>",
+            "Module '@acme/p' does not refer to a type",
+        ),
+        (
+            "import(\"@acme/none\")<T>",
+            "Cannot find module '@acme/none'",
+        ),
+        (
+            "import(\"@acme/p\").None<T>",
+            "has no exported member 'None'",
+        ),
+        (
+            "import(\"@acme/none\").Args<T>",
+            "Cannot find module '@acme/none'",
+        ),
+    ] {
+        let found = messages_over(&[("lib", args)], &of(import));
+        assert_eq!(found.len(), 1, "{import}: {found:?}");
+        assert!(found[0].contains(error), "{import}: {found:?}");
+    }
+    // In a package's own module.
+    let found = messages(check_package(
+        "@acme/p",
+        &[
+            (
+                "lib",
+                "export class H<T> { a: import(\"./i\")<T> | null = null; }\nexport const h: H<string> = new H<string>();\n",
+            ),
+            ("i", args),
+        ],
+        &[],
+        None,
+    ));
+    assert!(
+        found
+            .iter()
+            .any(|message| message.contains("does not refer to a type")),
+        "{found:?}"
+    );
+    // A `typeof` of type arguments passes them to no declaration read:
+    // undecided, so the class's instance at an array is refused, where a
+    // reference that names the declaration (of no variadic element) is not.
+    let item = "export class Item<T> { id: T; constructor(v: T) { this.id = v; } }\n";
+    let instance_refused = |import: &str| {
+        messages_over(&[("lib", item)], &of(import))
+            .iter()
+            .any(|message| {
+                message.starts_with("this compiler cannot lower ")
+                    && message.contains("`H<number[]>`")
+            })
+    };
+    assert!(instance_refused("typeof import(\"@acme/p\").Item<T>"));
+    assert_eq!(
+        messages_over(&[("lib", item)], &of("import(\"@acme/p\").Item<T>")),
+        [""; 0]
+    );
 }
 
 #[test]

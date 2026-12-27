@@ -16439,8 +16439,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - A re-export as a type alone (`export type { Level as Rank } from
   "@t/lib"`), and one beside another `Level` of the re-exporter's, were the
   same defect (behavior review, round 2).
-- **Closed by INT-137 (D-998 (4)):** (but a `switch` across the two
-  declarations, I-876) an enum is declared by its own name
+- **Closed by INT-137 (D-998 (4)):** (and a `switch` across the two
+  declarations by INT-152, I-876) an enum is declared by its own name
   wherever the scope puts it: a hidden one, and one a module exports beside
   something else of its name, in a namespace of a reserved name
   (`render.rs` `hide`, `own_names`). Tests: `tests/lowering_package_modules.rs`
@@ -16513,10 +16513,15 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   not include 'undefined'.": each package's module declares the enum, and
   the two declarations are related by name (assignment, comparison), but are
   two types to the narrowing of a `switch`.
-- Fix: one declaration of an enum in the scope, which a package that
-  re-exports it exports (`render.rs`), as an import and re-export of the
-  first package's.
-- Owner: INT-152.
+- **Closed by INT-152 (D-1148 (1)):** the scope declares an enum once, and
+  each other package that exports it re-exports that declaration
+  (`render.rs` `choose_enum_homes`, `re_export`). Tests:
+  `tests/lowering_package_modules.rs`
+  (`a_switch_over_an_enum_through_a_re_export_of_it_is_exhaustive`,
+  `an_enum_of_no_dependency_is_one_whatever_packages_re_export_it`,
+  `an_enum_re_exported_beside_another_of_its_name_is_its_own_package_s`);
+  parity `modules/enums_through_packages`, `enums_of_a_transitive_package`,
+  `test_re_exported_enum`.
 
 ## I-877 — A hidden generic class that applies an exported one to itself is refused
 
@@ -16531,14 +16536,20 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: STC0025, "the type `__submilli_hidden_2_a_b<number>`". The same at
   the base for `N as "a-b"` and `export type { N as ab }` (there `"a#b"` was
   refused by its name). Exported as `ab` it lowers.
-- Cause: a class the scope hides is declared in a global file, which can
-  import nothing, so it names a module's export as
-  `import("@a/p").Item<…>`, whose arguments TypeScript resolves at once
-  (`render.rs` `Form::ImportType`). Within a module INT-137 writes such a
-  reference by an import, which defers them.
-- Fix: declare such a class in its module (as `own_names` does one with a
-  plain key), or give the hidden file a deferred form of the reference.
-- Owner: INT-152.
+- Cause: not the one first recorded here (that TypeScript resolves an import
+  type's arguments at once): the checker types the declaration as it types
+  the class exported as `ab`. The scope writes a hidden class's reference to a
+  module's export as `import("@a/p").Item<…>`, and the lowering's reading of
+  what a declaration does with its type parameters
+  (`lowering/variadic_uses.rs`) followed the arguments of a type reference
+  alone, so an instance whose argument an `import()` type passes on was
+  undecided, and refused fail-safe.
+- **Closed by INT-152 (D-1148 (2)):** an `import()` type names the
+  declaration it passes its arguments to, as a type reference does. Tests:
+  `tests/lowering_package_modules.rs`
+  (`a_generic_class_the_scope_hides_applies_an_exported_one_to_itself`,
+  `an_import_type_passes_its_arguments_to_the_declaration_it_names`); parity
+  `modules/hidden_generic_classes`.
 
 ## I-878 — A literal nested in a literal that a function returns is not taken as fresh
 

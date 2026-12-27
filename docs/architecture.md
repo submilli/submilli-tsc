@@ -663,7 +663,10 @@ puts in scope, an internal file of what the checker requires and what
 upstream's checker knows of the prelude without a declaration (D-105), and
 one ambient module per importable or type-only package (a module file
 instead for a name the pin finds no ambient module of, which the resolver
-names by the exact name, D-138). They are library
+names by the exact name, D-138). An enum that several packages export is
+declared once, in its own package's module where the scope has it, and the
+others re-export that declaration (`choose_enum_homes`, INT-152, D-1148), so
+that a `switch` through either name is exhaustive. They are library
 files under `submilli:///declarations`, checked with `skipDefaultLibCheck`.
 Its side table (`entries`) leads from a rendered declaration, by file, path
 of names and meaning, back to the declaration entry it stands for, for what

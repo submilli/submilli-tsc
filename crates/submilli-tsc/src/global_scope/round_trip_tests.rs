@@ -5048,3 +5048,115 @@ fn a_value_beside_a_key_of_a_class_leaves_its_other_keys_the_class() {
         assert_eq!(found, [], "{text}");
     }
 }
+
+/// The package `name` that exports each of `keys` as the number enum
+/// `<owner>#<own>`, of one member.
+fn enum_package(name: &str, owner: &str, keys: &[(String, String)]) -> PackageDeclaration {
+    let mut package = chain_package(vec![("C".to_string(), None, Vec::new())]);
+    package.package_name = name.to_string().into();
+    let class = package.types.remove("C").unwrap();
+    for (key, own) in keys {
+        let mut symbol = class.clone();
+        symbol.name = key.clone();
+        symbol.mangled_name = submilli_front_end::mangle::package_symbol(owner, own);
+        symbol.kind = TypeKind::NumberEnum {
+            variants: vec![("A".to_string(), 1.0)],
+            doc: None,
+        };
+        package.types.insert(key.clone(), symbol);
+    }
+    package
+}
+
+/// The text of the scope's file of each of `packages`, and its internal
+/// file's, over the runtime's declarations and the type-only `transitive`.
+fn package_texts(
+    packages: &[&PackageDeclaration],
+    transitive: &[&PackageDeclaration],
+) -> (Vec<String>, String) {
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let mut all: Vec<&PackageDeclaration> = runtime.packages();
+    all.extend(packages);
+    let scope = GlobalScope::new(&all, transitive).unwrap();
+    let texts = packages
+        .iter()
+        .map(|package| {
+            let name = format!(".{}.d.ts", super::file_safe(&package.package_name));
+            scope
+                .files()
+                .iter()
+                .find(|file| file.name.ends_with(&name))
+                .unwrap()
+                .text
+                .clone()
+        })
+        .collect();
+    (texts, scope.files()[super::INTERNAL_INDEX].text.clone())
+}
+
+#[test]
+fn an_enum_several_packages_export_is_declared_by_its_own() {
+    let one = |key: &str| vec![(key.to_string(), "Level".to_string())];
+    let lib = enum_package("@acme/lib", "@acme/lib", &one("Level"));
+    // Before the enum's package in the order of the files, and after it.
+    let a = enum_package("@acme/a", "@acme/lib", &one("Rank"));
+    let z = enum_package("@acme/z", "@acme/lib", &one("x-y"));
+    let (texts, internal) = package_texts(&[&a, &lib, &z], &[]);
+    let [a_text, lib_text, z_text] = texts.as_slice() else {
+        panic!("three files");
+    };
+    assert!(lib_text.contains("\nexport enum Level {"), "{lib_text}");
+    assert!(!format!("{a_text}{z_text}{internal}").contains("enum "));
+    for (text, export) in [(a_text, " as Rank };"), (z_text, " as \"x-y\" };")] {
+        assert!(text.contains("import { Level as "), "{text}");
+        assert!(text.contains(" } from \"@acme/lib\";"), "{text}");
+        assert!(text.contains(export), "{text}");
+    }
+    // Its package is no dependency: the hidden declaration is the one.
+    let (texts, internal) = package_texts(&[&a, &z], &[&lib]);
+    assert_eq!(internal.matches("\nenum Level {").count(), 1, "{internal}");
+    for text in &texts {
+        assert!(!text.contains("enum "), "{text}");
+        assert!(text.contains(" = __submilli_hidden."), "{text}");
+    }
+    // No declaration of its package: the first that exports it under an
+    // identifier.
+    let b = enum_package("@acme/b", "@acme/lib", &one("Tier"));
+    let first = enum_package("@acme/a", "@acme/lib", &one("x-y"));
+    let (texts, internal) = package_texts(&[&first, &b], &[]);
+    assert!(!format!("{}{internal}", texts[0]).contains("enum "));
+    assert!(texts[1].contains("\nenum Level {"), "{}", texts[1]);
+    assert!(texts[0].contains("import { Tier as "), "{}", texts[0]);
+}
+
+#[test]
+fn an_enum_of_a_package_of_a_rooted_name_is_re_exported() {
+    // An ambient module imports from no rooted name (D-138), so the module
+    // that re-exports the enum is a file of its own.
+    let keys = vec![("Level".to_string(), "Level".to_string())];
+    let lib = enum_package("/acme/lib", "/acme/lib", &keys);
+    let a = enum_package("@acme/a", "/acme/lib", &keys);
+    let (texts, _) = package_texts(&[&a, &lib], &[]);
+    assert!(texts[0].contains(" } from \"/acme/lib\";"), "{}", texts[0]);
+    assert!(!texts[0].contains("declare module"), "{}", texts[0]);
+}
+
+#[test]
+fn many_enums_many_packages_re_export_are_rendered_in_linear_time() {
+    let keys: Vec<(String, String)> = (0..4_000)
+        .map(|index| (format!("k{index}"), format!("E{index}")))
+        .collect();
+    let packages: Vec<PackageDeclaration> = (0..8)
+        .map(|index| enum_package(&format!("@acme/p{index}"), "@acme/p5", &keys))
+        .collect();
+    let packages: Vec<&PackageDeclaration> = packages.iter().collect();
+    let started = std::time::Instant::now();
+    let (texts, _) = package_texts(&packages, &[]);
+    let elapsed = started.elapsed();
+    let declared: Vec<usize> = texts
+        .iter()
+        .map(|text| text.matches("\nenum ").count())
+        .collect();
+    assert_eq!(declared, [0, 0, 0, 0, 0, 4_000, 0, 0]);
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+}

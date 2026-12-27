@@ -1,0 +1,5 @@
+# Generic classes a package exports under no identifier, under another
+# identifier and as a type alone, each naming itself in the arguments of an
+# exported one (I-877, INT-152).
+@t/lib   lib   -
+main     app   @t/lib   root

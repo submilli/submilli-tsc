@@ -9,6 +9,15 @@ use crate::diagnostic::{Diagnostic, Help};
 /// The diagnostics of the script `source` with the caller's packages
 /// `extra` loaded too, structured.
 fn script_with(source: &str, extra: &[PackageDeclaration]) -> Vec<Diagnostic> {
+    script_over(source, extra, &[])
+}
+
+/// [`script_with`], with the packages `transitive` for their types alone.
+fn script_over(
+    source: &str,
+    extra: &[PackageDeclaration],
+    transitive: &[&PackageDeclaration],
+) -> Vec<Diagnostic> {
     let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
     let mut packages = runtime.packages();
     packages.extend(extra);
@@ -20,7 +29,7 @@ fn script_with(source: &str, extra: &[PackageDeclaration]) -> Vec<Diagnostic> {
             "main",
             &tree,
             &packages,
-            &[],
+            transitive,
             None,
             crate::features::Features::ALL,
         )
@@ -2401,6 +2410,52 @@ fn a_hidden_type_its_package_does_not_export_is_named_without_type_only() {
         !helps.iter().any(|help| help.contains("type only")),
         "{helps:?}"
     );
+}
+
+#[test]
+fn a_hidden_enum_another_package_re_exports_is_named_by_that_export_too() {
+    let (_, lib) = package_named(
+        "@acme/lib",
+        &[(
+            "lib",
+            "export enum Level { Low = 1, High = 2 }\nexport function low(): Level { return Level.Low; }\n",
+        )],
+        &[],
+    );
+    let lib = lib.unwrap();
+    let (_, a) = package_named(
+        "@acme/a",
+        &[("lib", "export { Level as Rank } from \"@acme/lib\";\n")],
+        std::slice::from_ref(&lib),
+    );
+    let note = "is the compiler's name for `Level`, declared by the package `@acme/lib`";
+    let exported = "; the package `@acme/a` exports it as `Rank`";
+    let a = a.unwrap();
+    let source =
+        "import { Rank } from \"@acme/a\";\nconst s: string = Rank.High;\nconsole.log(s);\n";
+    let found = script_over(source, std::slice::from_ref(&a), &[&lib]);
+    let helps = one_of(&found, "TS2322");
+    assert!(
+        has(&helps, "note", &format!("{note}{exported}")),
+        "{found:?}"
+    );
+    // A type-only package that re-exports it is no place to import it from.
+    let (_, top) = package_named(
+        "@acme/top",
+        &[(
+            "lib",
+            "import { Rank } from \"@acme/a\";\nexport function high(): Rank { return Rank.High; }\n",
+        )],
+        &[lib.clone(), a.clone()],
+    );
+    let found = script_over(
+        "import { high } from \"@acme/top\";\nconst s: string = high();\nconsole.log(s);\n",
+        &[top.unwrap()],
+        &[&lib, &a],
+    );
+    let helps = one_of(&found, "TS2322");
+    assert!(has(&helps, "note", note), "{found:?}");
+    assert!(!has(&helps, "note", "exports it as"), "{found:?}");
 }
 
 #[test]

@@ -28,9 +28,9 @@
 //! the parameter is only a part of it (`...P["a"]`, `B<Wrap<A>>`), whose
 //! instance no shape of the argument decides here. A node that passes
 //! type arguments to no declaration read here (a type query `typeof
-//! f<A>`, an instantiation expression, an import type, a declaration not
-//! found) is *undecided*: a use by shape, its refusal saying so. A
-//! parameter's answer is its own uses and those of the parameters it
+//! f<A>` or `typeof import("p").f<A>`, an instantiation expression, a
+//! declaration not found) is *undecided*: a use by shape, its refusal
+//! saying so. A parameter's answer is its own uses and those of the parameters it
 //! reaches, read once for the program by the components of the graph of
 //! passes ([`Lowerer::reach_of`]), so a cycle of declarations (`interface
 //! A<T> { b?: B<T> }`, `interface B<U> { a: A<U> }`) is read whole, in
@@ -340,9 +340,9 @@ impl<'l> Lowerer<'l, '_> {
             format!(
                 "this compiler could not decide whether {name} is a variadic element beside \
                  fixed ones (`[string, ...A]`): its declaration passes it where this compiler \
-                 reads no declaration (a type query, an instantiation expression, an import \
-                 type, a declaration not found) or past what it reads of it, so the type \
-                 argument `{argument}` may make a tuple of a rest element (fail-safe)"
+                 reads no declaration (a type query, an instantiation expression, a \
+                 declaration not found) or past what it reads of it, so the type argument \
+                 `{argument}` may make a tuple of a rest element (fail-safe)"
             )
         } else if rest_element && uses.by_shape.any() {
             format!(
@@ -657,8 +657,8 @@ impl<'l> Lowerer<'l, '_> {
     /// declaration not found, undecided); a conditional type naming one
     /// whose branches hold a variadic element (an `infer` it gives may be
     /// one, fail-safe); any other node's type arguments that name one (a
-    /// type query, an instantiation expression, an import type),
-    /// undecided. `None` past its allowance.
+    /// type query, an `import()` type's `typeof` too, an instantiation
+    /// expression), undecided. `None` past its allowance.
     fn scan_container(&mut self, container: Node) -> Option<()> {
         let ast = self.ast;
         let mut allowance = Allowance {
@@ -697,6 +697,13 @@ impl<'l> Lowerer<'l, '_> {
                 SyntaxKind::TypeReference | SyntaxKind::ExpressionWithTypeArguments => {
                     self.scan_reference(at, container, &mut allowance)?;
                 }
+                // (`import("p").Item<T>` names a declaration as a type
+                // reference does: the scope writes a class's reference to
+                // another package's, or to its own from the scope's global
+                // files, so, I-877.)
+                SyntaxKind::ImportType if !at.is_type_of(ast) => {
+                    self.scan_reference(at, container, &mut allowance)?;
+                }
                 SyntaxKind::ConditionalType => {
                     if self.holds_variadic_element(at.true_type(ast), &mut allowance)?
                         || self.holds_variadic_element(at.false_type(ast), &mut allowance)?
@@ -715,8 +722,8 @@ impl<'l> Lowerer<'l, '_> {
                     }
                 }
                 _ => {
-                    // (A type query's, an instantiation expression's, an
-                    // import type's: passed to no declaration read here.)
+                    // (A type query's, an instantiation expression's:
+                    // passed to no declaration read here.)
                     let arguments = at.type_arguments(ast).to_vec();
                     let use_ = VariadicUse {
                         own_rest: false,
@@ -786,12 +793,17 @@ impl<'l> Lowerer<'l, '_> {
         if passed.is_empty() {
             return Some(());
         }
-        let name = if reference.kind(ast) == SyntaxKind::TypeReference {
-            reference.type_name(ast)
-        } else {
-            reference.expression(ast)
+        let name = match reference.kind(ast) {
+            SyntaxKind::TypeReference => reference.type_name(ast),
+            SyntaxKind::ImportType => reference.qualifier(ast),
+            _ => reference.expression(ast),
         };
-        let mut target = self.symbol_at(name);
+        // (`import("p")<T>`, an error: it names a module, no type.)
+        let mut target = if name.is_nil() {
+            SymbolId::NIL
+        } else {
+            self.symbol_at(name)
+        };
         if !target.is_nil()
             && self
                 .checker
@@ -860,11 +872,14 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
-    /// Whether the checker gives the type reference `reference` the error
-    /// type (a name it cannot find, a wrong count of type arguments: an
-    /// error it reports).
+    /// Whether the checker gives the type reference `reference` (an
+    /// `import()` type too) the error type (a name it cannot find, a wrong
+    /// count of type arguments: an error it reports).
     fn is_error_reference(&mut self, reference: Node) -> bool {
-        if reference.kind(self.ast) != SyntaxKind::TypeReference {
+        if !matches!(
+            reference.kind(self.ast),
+            SyntaxKind::TypeReference | SyntaxKind::ImportType
+        ) {
             return false;
         }
         self.checker.begin_query();

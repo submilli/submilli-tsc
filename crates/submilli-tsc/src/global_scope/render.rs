@@ -5,7 +5,9 @@
 //! and named public values, its namespaces, and the host packages'
 //! functions and namespaces. Every importable or type-only package is an
 //! ambient module, `declare module "<name>"`, of its own file: its exported
-//! values and types. The internal file (`internal`) declares, as globals of
+//! values and types, of which an enum that several packages export is
+//! declared by one and re-exported by the others
+//! ([`Renderer::choose_enum_homes`]). The internal file (`internal`) declares, as globals of
 //! reserved names, what every package may name but no program may: the
 //! packages' namespaces (a program imports only values and types,
 //! upstream's `bind_named_import`), the types of other modules
@@ -93,8 +95,9 @@ const OWN_ALIAS_PREFIX: &str = "__submilli_own_";
 const NAMESPACE_PREFIX: &str = "__submilli_ns_";
 /// The start of a module's local name of an import.
 const IMPORT_PREFIX: &str = "__submilli_i_";
-/// The start of a test module's local name of a global it re-exports.
-const TEST_ALIAS_PREFIX: &str = "__submilli_t_";
+/// The start of a module's local name of a global it re-exports
+/// ([`ReExport`]).
+const RE_EXPORT_PREFIX: &str = "__submilli_t_";
 
 /// The start of the global namespace of a module's exported aliases.
 const MODULE_ALIAS_PREFIX: &str = "__submilli_m_";
@@ -116,12 +119,15 @@ pub(super) type FileIndex = usize;
 
 /// A hidden declaration (`__submilli_hidden_<n>_<name>`), as a message
 /// that names it is explained (DIA-006): the package that declares it,
-/// its own name, and whether the package exports it as a type alone.
+/// its own name, whether the package exports it as a type alone, and the
+/// first package that re-exports it, with its key there (an enum's one
+/// declaration may be of a package the program cannot import, I-876).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Hidden {
     pub(crate) package: String,
     pub(crate) name: String,
     pub(crate) type_only: bool,
+    pub(crate) re_exported: Option<(String, String)>,
 }
 
 /// One rendered declaration of a mangled name: where it is, and the
@@ -280,9 +286,8 @@ enum Form {
     /// global file.
     AliasNamespace,
     /// `import("<package>").<key>`: from a global file, or the module's own
-    /// enum in a `typeof`. TypeScript resolves its type arguments at once; it
-    /// defers those of the other forms, so a class that names itself in the
-    /// arguments of another (`Other<Node<T>>`) is written in one of them.
+    /// enum in a `typeof`. TypeScript never defers its type arguments
+    /// ([`Renderer::eager`]).
     ImportType,
 }
 
@@ -377,6 +382,13 @@ pub(super) struct Renderer<'d> {
     entries: Entries<'d>,
     /// Bytes of the files rendered so far and of the side table's paths.
     charged: usize,
+    /// The file of the module that declares each enum the modules export, by
+    /// its mangled name ([`Self::choose_enum_homes`]): each other exports
+    /// that declaration.
+    enum_homes: BTreeMap<&'d str, FileIndex>,
+    /// The first importable package that exports each enum another declares,
+    /// and its key there, by its mangled name.
+    re_exporters: BTreeMap<&'d str, (&'d str, &'d str)>,
     /// The package whose own `finalizer` export the compile sees (upstream's
     /// `owning_package`); every other package's is hidden.
     owner: Option<String>,
@@ -407,6 +419,19 @@ pub(super) struct ModulePlan<'d> {
     /// The classes and enums of `encoded` the module declares, by mangled
     /// name.
     own: BTreeMap<&'d str, OwnName<'d>>,
+    /// The enums the module exports and another declares.
+    re_exports: Vec<ReExport<'d>>,
+}
+
+/// A type a module exports under the key `key` whose one declaration the
+/// scope holds elsewhere, at the place every file names `mangled` by: an
+/// enum of another package, or a type of the package under test.
+struct ReExport<'d> {
+    key: &'d str,
+    mangled: &'d str,
+    /// Whether the module exports it as a type alone (`export type { … }`:
+    /// a class or an enum of a type-only package, or CD-039's).
+    type_only: bool,
 }
 
 /// A class or an enum a module exports under several keys, or under one that
@@ -448,10 +473,8 @@ struct Encoded<'d> {
 pub(super) struct TestModulePlan<'d> {
     file: FileIndex,
     declaration: &'d PackageDeclaration,
-    /// Each exported type's key and mangled name, re-exported from the
-    /// one place of its mangled name, and whether the module exports it as
-    /// a type alone (a class's or an enum's `type` export, CD-039).
-    types: Vec<(&'d str, &'d str, bool)>,
+    /// Each exported type.
+    types: Vec<ReExport<'d>>,
 }
 
 impl<'d> Renderer<'d> {
@@ -486,6 +509,8 @@ impl<'d> Renderer<'d> {
             comparison_steps: std::cell::Cell::new(0),
             entries: Entries::default(),
             charged: 0,
+            enum_homes: BTreeMap::new(),
+            re_exporters: BTreeMap::new(),
             owner: owner.map(str::to_string),
         }
     }
@@ -500,7 +525,8 @@ impl<'d> Renderer<'d> {
     }
 
     /// The hidden declarations, each by its reserved name, with the
-    /// package that declares it and its own name (`Temporal.Duration`).
+    /// package that declares it, its own name (`Temporal.Duration`) and who
+    /// re-exports it.
     pub(super) fn hidden_declarations(&mut self) -> BTreeMap<String, Hidden> {
         std::mem::take(&mut self.hidden_shown)
     }
@@ -702,6 +728,10 @@ impl<'d> Renderer<'d> {
                 package: package.to_string(),
                 name: symbol.name.clone(),
                 type_only: symbol.type_only,
+                re_exported: self
+                    .re_exporters
+                    .get(symbol.mangled_name.as_str())
+                    .map(|(package, key)| ((*package).to_string(), (*key).to_string())),
             },
         );
     }
@@ -957,6 +987,59 @@ impl<'d> Renderer<'d> {
         Ok(())
     }
 
+    /// Chooses the module that declares each enum the `modules` (the first
+    /// in the file `first_file`, the others after it) export, one
+    /// declaration of an enum being what a `switch` over it is exhaustive by
+    /// (I-876): its own package's, where that is one of them, else the first
+    /// that exports it under an identifier, with its value. Where that
+    /// module hides it ([`Self::hide`]), the hidden declaration is the one.
+    pub(super) fn choose_enum_homes(
+        &mut self,
+        modules: &[(&'d PackageDeclaration, bool)],
+        first_file: FileIndex,
+    ) {
+        let mut homes: BTreeMap<&'d str, (bool, bool, FileIndex)> = BTreeMap::new();
+        for (file, (declaration, types_only)) in (first_file..).zip(modules) {
+            let package = declaration.package_name.as_str();
+            for (key, symbol) in module_types(declaration).filter(|(_, symbol)| is_enum(symbol)) {
+                let is_own = mangle::package_of(&symbol.mangled_name).as_deref() == Some(package);
+                let is_plain = exported_as_is(key, symbol, *types_only);
+                // (The least of these is the home.)
+                let rank = (!is_own, !is_plain, file);
+                homes
+                    .entry(symbol.mangled_name.as_str())
+                    .and_modify(|home| *home = rank.min(*home))
+                    .or_insert(rank);
+            }
+        }
+        self.enum_homes = homes
+            .into_iter()
+            .map(|(mangled, (_, _, file))| (mangled, file))
+            .collect();
+        for (file, (declaration, types_only)) in (first_file..).zip(modules) {
+            if *types_only {
+                continue;
+            }
+            for (key, symbol) in module_types(declaration) {
+                if self.is_declared_elsewhere(symbol, file) {
+                    self.re_exporters
+                        .entry(symbol.mangled_name.as_str())
+                        .or_insert((declaration.package_name.as_str(), key.as_str()));
+                }
+            }
+        }
+    }
+
+    /// Whether `symbol` is an enum that a module other than `file`'s
+    /// declares ([`Self::choose_enum_homes`]).
+    fn is_declared_elsewhere(&self, symbol: &TypeSymbol, file: FileIndex) -> bool {
+        is_enum(symbol)
+            && self
+                .enum_homes
+                .get(symbol.mangled_name.as_str())
+                .is_some_and(|home| *home != file)
+    }
+
     /// Plans the ambient module of `declaration` in `file` and records where
     /// its types are.
     pub(super) fn place_module(
@@ -966,7 +1049,9 @@ impl<'d> Renderer<'d> {
         types_only: bool,
     ) -> Result<ModulePlan<'d>, CompilerFailure> {
         let package = declaration.package_name.as_str();
-        let own = own_names(file, declaration, types_only);
+        let own = own_names(file, declaration, types_only, |symbol| {
+            self.is_declared_elsewhere(symbol, file)
+        });
         for (symbol, namespace) in own
             .values()
             .filter_map(|own| Some((own.symbol, own.namespace.as_ref()?)))
@@ -976,8 +1061,15 @@ impl<'d> Renderer<'d> {
         let mut encoded = Vec::new();
         let mut others = Vec::new();
         let mut type_only_values = Vec::new();
+        let mut re_exports = Vec::new();
         for (key, symbol) in module_types(declaration) {
-            if exported_as_is(key, symbol, types_only) {
+            if self.is_declared_elsewhere(symbol, file) {
+                re_exports.push(ReExport {
+                    key,
+                    mangled: symbol.mangled_name.as_str(),
+                    type_only: types_only || symbol.type_only,
+                });
+            } else if exported_as_is(key, symbol, types_only) {
                 if !is_beside_value(declaration, key, types_only)
                     && let Some(own) = own.get(symbol.mangled_name.as_str())
                 {
@@ -1066,6 +1158,7 @@ impl<'d> Renderer<'d> {
             types_only,
             encoded,
             own,
+            re_exports,
         })
     }
 
@@ -1164,7 +1257,9 @@ impl<'d> Renderer<'d> {
             }
             self.record_entry(plan.file, vec![key.clone()], package, Symbol::Type(symbol))?;
             let beside_value = is_beside_value(declaration, key, plan.types_only);
-            if !beside_value && plan.own.contains_key(symbol.mangled_name.as_str()) {
+            if self.is_declared_elsewhere(symbol, plan.file)
+                || !beside_value && plan.own.contains_key(symbol.mangled_name.as_str())
+            {
                 continue;
             }
             self.type_declaration(&mut out, key, symbol, Scope::Exported, beside_value, &ctx)?;
@@ -1229,6 +1324,7 @@ impl<'d> Renderer<'d> {
                 export_alias(&mut out, local, key);
             }
         }
+        self.re_export(&mut out, &plan.re_exports)?;
         let values = if plan.types_only {
             None
         } else {
@@ -1303,11 +1399,11 @@ impl<'d> Renderer<'d> {
             if hidden {
                 self.rehide(symbol);
             }
-            types.push((
-                key.as_str(),
-                symbol.mangled_name.as_str(),
-                symbol.type_only && is_value_type(symbol),
-            ));
+            types.push(ReExport {
+                key,
+                mangled: symbol.mangled_name.as_str(),
+                type_only: symbol.type_only && is_value_type(symbol),
+            });
         }
         Ok(TestModulePlan {
             file,
@@ -1316,11 +1412,62 @@ impl<'d> Renderer<'d> {
         })
     }
 
+    /// Writes the exports `types` of the module being rendered, each of the
+    /// place every file names it by: an import of a package's export, or
+    /// `import <local> = <path>` of a global.
+    fn re_export(
+        &mut self,
+        out: &mut String,
+        types: &[ReExport<'d>],
+    ) -> Result<(), CompilerFailure> {
+        for (index, re_export) in types.iter().enumerate() {
+            self.within_budget(out.len())?;
+            let ReExport {
+                key,
+                mangled,
+                type_only,
+            } = *re_export;
+            // (`place_test_module` placed every type it lists, and an enum's
+            // home every enum.)
+            let Some(place) = self.places.get(mangled).and_then(Places::shared) else {
+                return Err(CompilerFailure::Internal {
+                    stage: CompilerStage::Infer,
+                    span: None,
+                    message: format!("re_export: the type `{key}` has no place"),
+                });
+            };
+            let local = if let Some((exporter, exporter_file)) = place.export {
+                self.import(exporter, exporter_file, mangled)?
+            } else {
+                let local = format!("{RE_EXPORT_PREFIX}{index}");
+                out.push_str("import ");
+                out.push_str(&local);
+                out.push_str(" = ");
+                if place.path.first().map(String::as_str) != Some(HIDDEN_NAMESPACE) {
+                    out.push_str("globalThis.");
+                }
+                push_path(out, &place.path);
+                out.push_str(";\n");
+                local
+            };
+            out.push_str(if type_only {
+                "export type { "
+            } else {
+                "export { "
+            });
+            out.push_str(&local);
+            out.push_str(" as ");
+            names::export_name(out, key);
+            out.push_str(" };\n");
+        }
+        Ok(())
+    }
+
     /// The module file of `plan`: its types re-exported from their places
-    /// (an import of a package's export, or `import <local> = <path>` of a
-    /// global), its values declared as a package's are, every one exported
-    /// under its key. A test module hides no `finalizer`: only a package's
-    /// root module has one (upstream's test modules keep every value).
+    /// ([`Self::re_export`]), its values declared as a package's are, every
+    /// one exported under its key. A test module hides no `finalizer`: only
+    /// a package's root module has one (upstream's test modules keep every
+    /// value).
     pub(super) fn render_test_module(
         &mut self,
         plan: &TestModulePlan<'d>,
@@ -1332,42 +1479,7 @@ impl<'d> Renderer<'d> {
         self.imports.clear();
         self.imports_relative = false;
         let mut out = String::new();
-        for (index, (key, mangled, type_only)) in plan.types.iter().enumerate() {
-            self.within_budget(out.len())?;
-            // `place_test_module` placed every type it lists.
-            let Some(place) = self.places.get(*mangled).and_then(Places::shared) else {
-                return Err(CompilerFailure::Internal {
-                    stage: CompilerStage::Infer,
-                    span: None,
-                    message: format!("render_test_module: the type `{key}` has no place"),
-                });
-            };
-            let (export, path) = (place.export, place.path.clone());
-            let local = match export {
-                Some((exporter, exporter_file)) => self.import(exporter, exporter_file, mangled)?,
-                None => {
-                    let local = format!("{TEST_ALIAS_PREFIX}{index}");
-                    out.push_str("import ");
-                    out.push_str(&local);
-                    out.push_str(" = ");
-                    if path.first().map(String::as_str) != Some(HIDDEN_NAMESPACE) {
-                        out.push_str("globalThis.");
-                    }
-                    push_path(&mut out, &path);
-                    out.push_str(";\n");
-                    local
-                }
-            };
-            out.push_str(if *type_only {
-                "export type { "
-            } else {
-                "export { "
-            });
-            out.push_str(&local);
-            out.push_str(" as ");
-            names::export_name(&mut out, key);
-            out.push_str(" };\n");
-        }
+        self.re_export(&mut out, &plan.types)?;
         for (name, symbol) in &declaration.values {
             let local = names::binding(name);
             self.record_entry(
@@ -4242,11 +4354,13 @@ fn own_name(symbol: &TypeSymbol) -> String {
 
 /// The classes and enums the module of `declaration`, in `file`, exports
 /// under another key than their own names ([`OwnName`]), by mangled name:
-/// each that it exports under an identifier.
+/// each that it exports under an identifier, but those `is_elsewhere` says
+/// another module declares.
 fn own_names(
     file: FileIndex,
     declaration: &PackageDeclaration,
     types_only: bool,
+    is_elsewhere: impl Fn(&TypeSymbol) -> bool,
 ) -> BTreeMap<&str, OwnName<'_>> {
     let is_plain = |key: &str, symbol: &TypeSymbol| {
         is_value_type(symbol)
@@ -4254,7 +4368,9 @@ fn own_names(
             && !is_beside_value(declaration, key, types_only)
     };
     let renamed: BTreeSet<&str> = module_types(declaration)
-        .filter(|(key, symbol)| is_value_type(symbol) && **key != own_name(symbol))
+        .filter(|(key, symbol)| {
+            is_value_type(symbol) && **key != own_name(symbol) && !is_elsewhere(symbol)
+        })
         .map(|(_, symbol)| symbol.mangled_name.as_str())
         .collect();
     let mut own: BTreeMap<&str, OwnName<'_>> = BTreeMap::new();

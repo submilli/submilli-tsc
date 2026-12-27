@@ -1,0 +1,5 @@
+# A package's test reads an enum the package re-exports from another by the
+# package, by its module and by its own package: one enum (INT-152).
+@t/lib     lib    -
+@t/geo     geo    @t/lib
+main       test   @t/lib,@t/geo   root test=@t/geo
