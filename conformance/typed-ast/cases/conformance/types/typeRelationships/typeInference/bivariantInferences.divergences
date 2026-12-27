@@ -1,0 +1,6 @@
+types: 0 of 11 tsc entries compared, 0 differ
+
+errors:
+line 4: ours: a `this` parameter is not supported: the function runs with any `this` once it is read off its object (tsc accepts)
+line 7: ours: `declare` is not allowed in a script (tsc accepts)
+line 8: ours: `declare` is not allowed in a script (tsc accepts)

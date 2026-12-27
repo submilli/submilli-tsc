@@ -2,8 +2,8 @@
 //! literal's methods (computed or not, a generic one converted or passed as
 //! it is), the writes of a method of the script's interface, and `this` and
 //! `this` parameters, which the operator rejects outside a class (O-60, row
-//! `this-outside-class`): the lowering refuses each with the repair until
-//! PRF-008's rule reports the row's own diagnostic. The parity crate runs
+//! `this-outside-class`, STC0113: `class_declaration_rules.rs`), whose
+//! error covers the lowering's refusal. The parity crate runs
 //! such trees through upstream's back end
 //! (`submilli-tsc-contract-parity/tests/lowering/481_*.ts` and on); these
 //! tests hold the tree's form.
@@ -21,13 +21,6 @@ use submilli_front_end::typed_ast::{
 use submilli_front_end::{Diagnostic, ExprId, FileId, Shape, Type, TypedAst};
 
 const FILE: FileId = FileId(4);
-
-const THIS_NOTE: &str = "Submilli allows `this` only in a class's methods and constructors \
-     (the operator's O-60, row `this-outside-class`): declare a class, or pass the object as \
-     a parameter and read it instead";
-
-const THIS_PARAMETER_NOTE: &str = "Submilli rejects `this` parameters (the operator's O-60, row \
-     `this-outside-class`): pass the receiver as an ordinary parameter, or declare a class";
 
 /// The typed AST of `source`, which must lower.
 fn lowered(source: &str) -> TypedAst {
@@ -104,16 +97,16 @@ fn at_text(source: &str, diagnostic: &Diagnostic) -> Located {
 fn this_at(at: &str) -> Located {
     Located {
         at: at.to_string(),
-        message: not_lowered("`this` outside a class"),
-        notes: vec![THIS_NOTE.to_string()],
+        message: common::THIS_OUTSIDE_CLASS.to_string(),
+        notes: Vec::new(),
     }
 }
 
 fn this_parameter_at(at: &str) -> Located {
     Located {
         at: at.to_string(),
-        message: not_lowered("a `this` parameter"),
-        notes: vec![THIS_PARAMETER_NOTE.to_string()],
+        message: common::THIS_PARAMETER.to_string(),
+        notes: Vec::new(),
     }
 }
 
@@ -431,12 +424,12 @@ fn this_outside_a_class_is_refused_with_the_repair() {
     ] {
         assert_eq!(located(&source), at, "{source}");
     }
-    // Two in one method: the walk of the closure stops at the first.
+    // Two in one method: each, as TypeScript's TS2683.
     assert_eq!(
         located(&program(
             "  const o = { x: 1, y: 2, m(): number { const a = this.x;\n    return a + this.y; } };\n  return o.m();"
         )),
-        vec![this_at("this")]
+        vec![this_at("this"), this_at("this")]
     );
 }
 
@@ -479,21 +472,20 @@ fn a_this_parameter_is_refused_with_the_repair() {
         )),
         vec![this_parameter_at("this: unknown")]
     );
-    // Elsewhere a type that holds such a function type is refused first, as
-    // the type, with no note (an array's element, a function's result).
+    // Elsewhere a type that holds such a function type (an array's element,
+    // a function's result), and a function type the script writes with one:
+    // the parameter's error covers the refusal of the type.
     assert_eq!(
-        messages(&program(
+        located(&program(
             "  const fs = [function (this: unknown): number { return 1; }];\n  return 0;"
         )),
-        vec![not_lowered("the type `((this: unknown) => number)[]`")]
+        vec![this_parameter_at("this: unknown")]
     );
-    // A function type that the script writes with one is outside the
-    // subset, refused as the type.
     assert_eq!(
-        messages(
+        located(
             "type F = (this: unknown) => number;\nfunction f(g: F): number {\n  return 1;\n}\n"
         ),
-        vec![not_lowered("the type `F`")]
+        vec![this_parameter_at("this: unknown")]
     );
 }
 
@@ -542,11 +534,12 @@ fn in_a_program_with_errors_a_method_lowers_and_this_is_refused_beside_the_error
     let found = located(source);
     assert_eq!(found.len(), 4, "{found:#?}");
     assert_eq!(
-        &found[2..],
-        &[
-            this_parameter_at("this: unknown"),
-            this_parameter_at("this: unknown")
-        ]
+        found
+            .iter()
+            .filter(|located| **located == this_parameter_at("this: unknown"))
+            .count(),
+        2,
+        "{found:#?}"
     );
     // A method marked optional or definitely assigned is the pin's error
     // at its mark (TS1162, TS1255), which covers it.
@@ -633,7 +626,8 @@ fn a_method_whose_grammar_error_is_under_a_suppression_directive_is_the_pins_err
         ]
     );
     // A `this` parameter that is not first (TS2680) of an interface's
-    // method, and an arrow function's (TS2730): the pin's error covers it.
+    // method: the pin's error, and row `this-outside-class`' beside it. An
+    // arrow function's (TS2730): the pin's alone.
     assert_eq!(
         located(
             "interface I {\n  // @ts-ignore\n  m(a: number, this: number): number;\n}\nfunction main(): number {\n  return 0;\n}\n"
@@ -646,6 +640,7 @@ fn a_method_whose_grammar_error_is_under_a_suppression_directive_is_the_pins_err
                     "this suppression directive does not hide the error in Submilli".to_string()
                 ],
             },
+            this_parameter_at("this: number"),
             error("// @ts-ignore", IGNORED),
         ]
     );

@@ -1,0 +1,4 @@
+types: 1 of 22 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: the static field `n` must be initialized (tsc accepts)

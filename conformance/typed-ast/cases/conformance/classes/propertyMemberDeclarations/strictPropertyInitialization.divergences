@@ -1,0 +1,9 @@
+types: 33 of 188 tsc entries compared, 0 differ
+
+errors:
+line 16: ours: `declare` is not allowed in a script (tsc accepts)
+line 31: ours: the static field `a` must be initialized (tsc accepts)
+line 32: ours: the static field `b` must be initialized (tsc accepts)
+line 33: ours: the static field `c` must be initialized (tsc accepts)
+line 34: ours: the static field `d` cannot be optional (tsc accepts)
+line 124: ours: `declare` is not allowed in a script (tsc accepts)

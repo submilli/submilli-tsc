@@ -414,9 +414,8 @@ fixes an entry removes it in the same change. IDs are never reused.
 - Observed: accepted; the pin types the read as the setter's parameter.
 - Pin behavior: the same.
 - Upstream: "property `w` is write-only (no getter)".
-- Owner: the operator: row `setter-only-read` (`Proposed`, D-174), as
-  TypeScript is unsound there; TypeScript's behavior until approved, then
-  PRF-008.
+- Closed by PRF-008 (2026-12-27, D-1070; O-120): the read is STC0118, and
+  the views below are TypeScript's own errors in the strict check.
 - Also (the fixture differential, D-122; kept by INT-015, D-171, as
   TypeScript is unsound there: the read gives `undefined`): a class or accessor with only a
   setter is rejected where a readable property is needed, upstream:
@@ -5590,8 +5589,7 @@ INT-030.
   nothing.
 - A soundness hole of TypeScript's: row `instance-field-early-read`
   (`Proposed`, rule 4), whose decision picks the meaning (the back end's
-  default, a run-time check, or a rejection). Owner: PRF-008 (the
-  soundness rows' rules), once the operator decides.
+  default, a run-time check, or a rejection).
 - The operator decided row `instance-field-early-read` (O-165, D-450): the
   read throws. INT-121 (D-685): the tree is the program's, and the throw is
   the back end's to give: upstream note I-576 (to file), with the `in` and
@@ -5937,12 +5935,16 @@ INT-030.
 - Owner: PRF-015 for the first (D-871) (the `any` ban, O-04, rejects the
   method's implied `any` and takes these uses as its own), PRF-008 for
   the second (row `setter-only-read`, O-120, whose rule replaces the
-  refusal); pick up with those rows.
+  refusal).
 - **The first closed by PRF-015 (2026-12-15, D-880):** an expression an
   error lies within is that error's, and the method's `any` flows from
   the caller's own declaration: STC0037 alone, no refusal at `o.k` or
   `o.k().length`. Test: `an_any_another_rule_rejects_is_that_rules`
-  (`crates/submilli-tsc/tests/any_rules.rs`). The second stays PRF-008's.
+  (`crates/submilli-tsc/tests/any_rules.rs`).
+- **The second closed by PRF-008 (2026-12-27):** a read of a setter that
+  O-156 rejects has that error alone. Test:
+  `reads_of_a_rejected_static_setter_are_the_rule_s_error_alone`
+  (`crates/submilli-tsc/tests/class_rules.rs`).
 
 ## I-347 — Upstream note: a class's method read as a field's value is bound to its instance
 
@@ -9828,10 +9830,11 @@ said:
   needs the type the tests alone give the read, a flow query of the
   reference that ignores the writes through `super`, which the checker
   has no form of.
-- Owner: PRF-008 (the class rows): report only the first read a write
-  narrows on each path, or compute the tests-alone type, when the class
-  rules are revisited; the program is repaired by the first error's help
-  either way.
+- Closed by PRF-008 (2026-12-27): the first read a write narrows on each
+  path is reported. The walk to the write ends at a condition that tests the
+  reference itself, whose own operand is the root (`tests_reference`,
+  `class_rules`). A `switch` over the reference still reports both. Test:
+  `a_test_of_the_written_value_s_type_is_narrowed_by_the_write`.
 
 
 ## I-568 — Nested `try` … `finally` blocks cost the checker twice per level
@@ -10082,7 +10085,7 @@ said:
   on it"): the static's global holds the field's narrower type, where an
   instance's one slot holds the widest declaration's and its reads are
   checked (D-681).
-- Owner: PRF-008 (the class rows): a static redeclared at a narrower type
+- Owner: INT-178 (from PRF-008, D-1071): a static redeclared at a narrower type
   whose global holds the widest type, its reads through the class checked
   at the field's (the static form of O-163's check).
 
@@ -10159,7 +10162,7 @@ said:
   guards: `ReferenceError: Cannot access 'D' before initialization`. Even
   with I-575's fix (the flag set and the value stored) the setter would
   not run: the tree is not the program's.
-- Owner: PRF-008 (the class rows): an own property over a setter-only
+- Owner: INT-178 (from PRF-008, D-1071): an own property over a setter-only
   accessor whose setter runs the inherited setter until present, and
   whose getter before that reads what row `setter-only-read` decides.
 
@@ -13633,15 +13636,12 @@ said:
 - Found by PRF-001's behavior review, round 1 (2026-12-14). D-859 drops
   each STC0025 refusal that lies within a rejected construct or holds a
   gate error, and notes the runtime on each that holds a lifted token.
-- Program, no feature on: `export default function () { var x = 1;
-  return x; }`. TypeScript: accepted. Ours: STC0007 alone; the refusal of
-  the default export (O-74, PRF-008), an independent root, holds the
-  `var`'s error and is dropped, so the user meets it only after fixing the
-  `var`.
-- Program, every feature on: `export default function () { const g =
-  async () => 1; return g; }`. Ours: the default export's refusal notes
-  that the runtime does not run async functions, though its cause is the
-  default export.
+- PRF-008 ends the two programs the note was found with: a default export
+  is now a rule's error (STC0115), which the recovery neither drops nor
+  notes, so `export default function () { var x = 1; return x; }` with no
+  feature on gives both errors (`module_rules.rs`). What is left is any
+  other STC0025 refusal of an independent root that holds a gate's error;
+  no program of one is recorded.
 - The fix: relate a refusal to the gate's construct by cause (the node the
   lowering refused, against the construct the gate keeps), as DIA-001's
   nested-span cause relation does for the pin's errors, and keep or note
@@ -13734,8 +13734,8 @@ said:
   operator's row means every object type of a call signature and fields
   is the operator's to say.
 - Pin behavior: accepted (`tsc --strict`).
-- Owner: PRF-008 (classes, interfaces and modules, whose interface rows
-  decide the reach of the row's other forms with it).
+- Owner: EXT-001 (from PRF-008, D-1071: O-84 names interfaces, and the
+  program is refused either way until the contract has a form of the type).
 
 ## I-754 — A class value's refusal far from the read has no runtime note with `class-values` on
 
@@ -17666,80 +17666,66 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   tested cast of the local, which throws a `TypeError`.
 - Owner: PRF-010, with the two rows.
 
-## I-1014 — A default whose parts TypeScript typed while the pattern's names were `any` is refused
-
-- Programs (INT-157's generated programs and rust review, 2026-12-27; at its base
-  too), each a default `b` of `const { a, b = … } = { a: 1 };`: `(() => a + a)()`
-  and `(() => a)()`, `n.map((q) => q + a)` of an `n: number[]`, `[a].map((q) =>
-  q)`, `new Map([[a, a]])`, `new Set([a])`, `{ [a]: 1 }`; with `function id<T>(x:
-  T): T`, `id([a])`, `id({ a })`, `id({ a }).a` and `[id({ k: a })]`.
-- TypeScript accepts them but for the second (TS7011). It checks the default for
-  the pattern's implied type first, where `a` is `any` (its type is circular
-  there), and keeps what it inferred: the arrow's return type, the call's type
-  arguments, the key's type. So `b` is `any`, `any[]`, `any[]`, `Map<unknown,
-  unknown>`, `Set<unknown>` and `{ [x: number]: number }` to it, where `b = a + a`
-  is a `number`. JavaScript runs each.
-- Ours: STC0025 at the type `any`, `any[]` or `[any, any][]`; STC0065 and the
-  read's own refusal at `[a].map(…)`.
-- Fix: where `b` is `any`, the error of row `any-ban` (STC0065) with the repair:
-  write the arrow's return type or the call's type arguments, or destructure in
-  two statements. Where only a part is (`new Map([[a, a]])`), the part read at
-  its name's own type.
-- Owner: INT-104, with I-496.
-
-## I-1015 — A failed cast to an interface names the values of a member's enum
-
-- Program (INT-157, 2026-12-27; at its base too): `enum Color { Red = "red", Blue
-  = "blue" } interface P { color: Color } JSON.parse('{"color":"green"}') as P`.
-- Upstream's front end: `type mismatch: expected P, got object at $["color"]
-  (expected Color, got string)`. Ours: `(expected "blue" | "red", got string)`.
-  The enum itself, a union of it, an object type's member and an array's or a
-  tuple's element are named (D-1059). JavaScript checks no cast.
-- So for a class's field (`Box<Color>`), a value inside an alias that names itself
-  (`kids[0].c` of `type Tree = { c: Color; kids: Tree[] }`) and a value of a `Map<string, Color>`.
-- Fix: a declaration's description, which the declaration gives and not the cast,
-  names the enum.
 - Owner: DIA-004.
 
-## I-1016 — A checked cast to an enum writes the enum's values out at each cast
+## I-1044 — Upstream note: string conversion and `JSON.stringify` call a `toString` or `toJson` of another signature
 
-- Program (INT-157, 2026-12-27): `enum E { A0 = 0, … A799 = 799 }` and 800 casts
-  `v as E` of a `v: unknown`: 336 MB and 0.72 s through this compiler, where the
-  base took 174 MB and 0.52 s; at 400 of each, 204 MB and 0.30 s, where the base
-  took 163 MB and 0.25 s. The back end refuses both programs, for a limit of its
-  own at the casts.
-- Cause: a cast's `check` holds the union of the enum's values under its name
-  (D-1059), a copy at each cast, and the validator makes it again; the back end
-  expands the enum so at each cast too. The type limits bound one cast.
-- Fix: with HRD-002's work budgets.
-- Owner: HRD-002 (D-204, D-984).
+- Program (found by PRF-008, 2026-12-27; parity `1131`): `class C {
+  toString(radix: number): string { return "r" + String(radix); } } class K { a =
+  1; toJson(): { z: number } { return { z: 3 }; } }`, then `String(new C())`,
+  `JSON.stringify(new K())`.
+- JavaScript, and row `to-string-shape` (O-17): such a member is not the
+  conversion's: `[object Object]` and `{"a":1}` (JavaScript itself calls
+  `toString` with no argument, `rundefined`; the runtime's JSON method is
+  `toJson`, which JavaScript does not know: O-17 decides both).
+- The back end at the pin: `String(c)` traps, `cast failure`; `toJson(k: string)`
+  traps; `toJson(): { … }` throws `TypeError: type mismatch: expected string, got
+  object`. (`"" + c` does not load for a plain `toString(): string` either: row
+  `plus-object-operand`, SUB-2376.)
+- The tree is the program's: the member is declared with its signature.
+- Proposed fix: register the class's method as the conversion's only where its
+  signature is `(): string` (an optional parameter's default passed as
+  `undefined`), and use the value's own form otherwise.
+- Upstream issue SUB-2844; row `to-string-other-signature`.
 
-## I-1017 — A `JSON.stringify` of no text stored into a global, a field or an element throws at the store
+## I-1045 — A setter alone read by a key of a type parameter, past a cast, or in a generic's mapped type or intersection, is accepted
 
-- Program (INT-157's behavior review, 2026-12-27; at its base too): `let g: string |
-  undefined; function set(): void { g = JSON.stringify(undefined); } function
-  main(): string { set(); return g ?? "none"; }`. So for a module-level `const g:
-  string | undefined = …`, `k.s = …` of an `s?: string`, `ys[0] = …`, a captured
-  local, a parameter (assigned, or its default) and `static t?: string = …`.
-- TypeScript accepts it; JavaScript gives `"none"`, and so does upstream's front
-  end on the same back end. Ours throws O-126's `MissingValueError`. With `xs[3]`
-  in the call's place the program gives `"none"`.
-- Cause: `text_may_miss` answers none before the stores of row
-  `missing-read-storage` are decided (`stored_reads.is_decided`), since that row
-  (O-137) checks, and may reject, the reads of a place TypeScript narrowed by a
-  missing value's store, and it is of the reads of row `missing-value` alone.
-- Fix: the call as a source of that row's stores, its reads then checked as any
-  other's, with the operator's word where the row would reject a program that it
-  accepts today.
-- Owner: INT-147.
+- Programs (PRF-008, D-1070; the last three by its behavior review, round 1):
+  `function get<T, K extends keyof T>(o: T, k: K): T[K]
+  { return o[k]; }`, `get(new W(), "w")` of a `class W { set w(n: number) {} }`; and
+  `(new W() as { w: number }).w`; `function ro<T>(x: T):
+  Readonly<T> { return x; }`, `ro(new W()).w` (a `Pick<T, keyof T>` or a mapped type of
+  one's own too); `Object.assign(new W(), { w: 3 }).w`; and
+  `function both<A, B>(a: A, b: B): A & B { … }`, `both(new W(), { w: 3 }).w`.
+- TypeScript: accepts each, typed `number`. JavaScript: `undefined`.
+- Ours: the same, as at the base. The first is `T["w"]` at the call, whose member
+  no rule reads; the second is the cast's, whose view the strict check does not
+  relate; the third is `Readonly<W>`, an ordinary property that any value may give, so
+  its read is no error (`const p: Readonly<W> = { v: 1, w: 2 }`), and its view of a `W`,
+  the error at `const p: Readonly<W> = new W()`, is related in the generic only, of a
+  `T`; the last two are `W & { w: number }`, whose member reads where one part's does
+  (`Object.assign` runs the setter, and defines no property).
+- Fix: the instance of `T[K]` of a setter alone is `undefined` in the strict check; a
+  call that instantiates a mapped type or an intersection with a type of a setter alone
+  relates the argument to the result's view of it; a cast to a type that reads such a
+  member is refused with rows `cast-erased`'s.
+- Owner: PRF-010.
 
-## I-1018 — The error of a held `JSON.stringify` of no text no longer says why, nor the repair
+## I-1046 — Second errors and a repair of the class and module rows in rare forms
 
-- Program (INT-157's behavior review, 2026-12-27): `const s = JSON.stringify(u);
-  return s.length;` of a `u: unknown` that holds `undefined`.
-- Ours says: "`s` is missing: `JSON.stringify(u)` on line 13 found no value", as
-  upstream's front end does. At the call itself the error is "JSON.stringify:
-  `undefined` has no JSON text; check the value first, or use
-  `JSON.stringify(value) ?? …`", which gives the reason and the repair.
-- Fix: the held local's message for such a call (`maybe_missing_locals`) with both.
+- Found by PRF-008's reviews (the first fix check, 2026-12-27). Each program has an
+  error at its root in any case.
+- `(ns).default` and `const { default: h } = ns` of a module of the package's that has a
+  default export: STC0025 at `ns` ("the namespace `ns` read as a value") beside the
+  export's STC0115; `ns.default` has the export's alone.
+- `interface C { … } export interface C { … } export class C { … }`: STC0114 twice, beside
+  TypeScript's TS2395; with the class the one not exported, a STC0025 of the merged
+  interface beside STC0114.
+- `export { m as n }; export default n;` of a `const n`: the repair says `export { n };`,
+  a name the module exports already.
+- `type A = new (this: B) => B;`: TS2681 and STC0113 both.
+- Pin's behavior: its own errors alone (TS2395, TS2681).
+- Fix: `is_default_receiver` past parentheses and at a pattern; `merged_class` once for a
+  name; the repair asks whether the name is taken; a construct signature among the places
+  where TypeScript has no `this` parameter.
 - Owner: DIA-004.

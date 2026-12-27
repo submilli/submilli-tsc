@@ -1,4 +1,5 @@
 types: 0 of 7 tsc entries compared, 0 differ
 
 errors:
+line 3: ours: `export default` is not supported (tsc accepts)
 line 4: ours: Decorators are excluded from this language profile. (tsc accepts)

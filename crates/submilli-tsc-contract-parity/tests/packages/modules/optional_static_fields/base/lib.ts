@@ -1,3 +1,3 @@
 export class Base {
-  static label?: string = "a";
+  static label: string | undefined = "a";
 }

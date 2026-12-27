@@ -120,7 +120,16 @@ O-145) and the reads of a member a value may lack by its type and JavaScript
 may find (`absent_member_rules`, PRF-007, D-1031: STC0093 and STC0094 for rows
 `literal-computed-key`, `literal-inherited-member`, `literal-spread-member`,
 `literal-normalized-member` and `optional-inherited-member-type`, with the
-reading of a literal's missing property the lowering shares) and the reads and calls this
+reading of a literal's missing property the lowering shares; since PRF-008 a
+read of a setter alone too, STC0118 for row `setter-only-read`, O-120, D-1070)
+and the rows of a class's declaration and its receiver
+(`class_declaration_rules`, PRF-008, D-1069: STC0113 for row
+`this-outside-class`, O-60, STC0114 for `interface-merging`, O-73, STC0116 for
+`static-field-init`, O-08, whose readings the lowering shares), of a default
+export (`module_rules`, PRF-008, D-1068: STC0115 for row `default-exports`,
+O-74) and of a `toString` or `toJson` no conversion calls (`conversion_rules`,
+PRF-008, D-1067: STC0117, a warning, for row `to-string-shape`, O-17) and the
+reads and calls this
 profile's flow analysis takes otherwise (`narrowing_rules`, PRF-028, D-989:
 STC0079 to STC0081 for rows `stable-predicate-reference`,
 `getter-narrowing`, `closure-assignment-extent`, `declared-never-calls`,
@@ -344,7 +353,7 @@ value, and a literal of no object type built by name as `{}` and viewed
 as the checker's type; INT-032, D-269; a method a property that holds its
 closure, the literal built with upstream's layout, whose shape the tree
 collects; INT-039, D-351), `receivers` (`this` outside a class and `this`
-parameters, which O-60 rejects, refused with the repair until PRF-008;
+parameters, which O-60 rejects, refused under `class_declaration_rules`' error;
 INT-039, D-351), `function_values` (callables read as values: a function
 of the global scope and a method of an interface of static dispatch as
 their `FunctionRef`s, an intrinsic as the function of the tree that calls

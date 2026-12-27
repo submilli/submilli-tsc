@@ -590,3 +590,193 @@ fn many_reads_of_a_union_of_many_literals_are_checked_within_a_time_bound() {
         started.elapsed()
     );
 }
+
+const DECLARE_GETTER: &str = "declare a getter of the name beside the setter, or read the value from where the setter stores it";
+
+/// Asserts that `source` has exactly the errors of row `setter-only-read`
+/// (O-120) at each of `at`, a read of the property `w`.
+fn write_only(source: &str, at: &[&str]) {
+    let expected: Vec<(String, String, Vec<String>)> = at
+        .iter()
+        .map(|at| {
+            (
+                (*at).to_string(),
+                "property `w` is write-only (no getter)".to_string(),
+                vec![DECLARE_GETTER.to_string()],
+            )
+        })
+        .collect();
+    assert_eq!(found(source), expected, "{source}");
+}
+
+const WRITE_ONLY: &str = "class W { v = 1; set w(n: number) { this.v = n; } }\n";
+
+#[test]
+fn a_read_of_a_property_with_only_a_setter_is_rejected() {
+    for (body, at) in [
+        ("const n = o.w;", vec!["o.w"]),
+        ("const n = o[\"w\"];", vec!["o[\"w\"]"]),
+        ("const n = o?.w;", vec!["o?.w"]),
+        ("console.log(typeof o.w);", vec!["o.w"]),
+        // A compound assignment and an update read.
+        ("o.w += 1;", vec!["o.w"]),
+        ("o.w++;", vec!["o.w"]),
+        ("o.w ??= 1;", vec!["o.w"]),
+        // Patterns, of a declaration, a parameter, an assignment and a loop.
+        ("const { w } = o;", vec!["w"]),
+        ("const { w: x = 2 } = o;", vec!["w"]),
+        ("const f = ({ w }: W): void => {};", vec!["w"]),
+        ("let w = 0; ({ w } = o);", vec!["w"]),
+        ("for (const { w } of [o]) { }", vec!["w"]),
+        // In a literal that is no pattern, and of an element of one.
+        ("const x = [[o.w]];", vec!["o.w"]),
+        ("const x = { a: o.w };", vec!["o.w"]),
+        ("[o.w.toFixed(1).length];", vec!["o.w"]),
+    ] {
+        write_only(
+            &format!("{WRITE_ONLY}function f(o: W): void {{ {body} }}\n"),
+            &at,
+        );
+    }
+}
+
+const WRITE_ONLY_LIST: &str = "class W { v: number[] = []; set w(n: number[]) { this.v = n; } }\n";
+
+#[test]
+fn a_rest_target_writes_and_a_spread_reads() {
+    for body in [
+        "[...o.w] = [1, 2];",
+        "let a = 0; [a, ...o.w] = [1, 2];",
+        "let a = 0; [a, ...[...o[\"w\"]]] = [1, 2];",
+        "for ([...o.w] of [[1], [2]]) { }",
+    ] {
+        accepted(&format!(
+            "{WRITE_ONLY_LIST}function f(o: W): void {{ {body} }}\n"
+        ));
+    }
+    accepted(
+        "class W { set w(o: { b: number }) {} static set s(o: { b: number }) {} m(): void { let a = 0; ({ a, ...this.w } = { a: 1, b: 2 }); ({ a, ...W.s } = { a: 1, b: 2 }); console.log(a); } }\n",
+    );
+    for body in [
+        "const x = [...o.w];",
+        "const x = { ...o.w };",
+        "for (const n of [...o.w]) { }",
+    ] {
+        write_only(
+            &format!("{WRITE_ONLY_LIST}function f(o: W): void {{ {body} }}\n"),
+            &["o.w"],
+        );
+    }
+}
+
+#[test]
+fn a_mapped_type_s_member_of_a_setter_is_an_ordinary_property() {
+    // Any value may give it: a literal, another class, a parameter's.
+    for rest in [
+        "const p: Pick<W, \"w\"> = { w: 3 };\nconsole.log(p.w);\n",
+        "const p: Readonly<W> = { v: 1, w: 2 };\nconst { w } = p;\nconsole.log(w + p[\"w\"]);\n",
+        "const p: Required<Pick<W, \"w\">> = { w: 3 };\nconsole.log({ ...p }.w);\n",
+        "type Snap = { [K in keyof W]: W[K] };\nconst p: Snap = { v: 1, w: 2 };\nconsole.log(p.w);\n",
+        "class X implements Pick<W, \"w\"> { w = 4; }\nconst p: Pick<W, \"w\"> = new X();\nconsole.log(p.w);\n",
+        "class I { v = 0; constructor(init: Pick<W, \"w\">) { this.v = init.w; } }\nconsole.log(new I({ w: 7 }).v);\n",
+        "function f(p: Pick<W, \"w\"> & Readonly<W>): number { return p.w; }\n",
+    ] {
+        accepted(&format!("{WRITE_ONLY}{rest}"));
+    }
+}
+
+#[test]
+fn an_intersection_s_member_is_write_only_where_every_part_s_is() {
+    let head = format!("{WRITE_ONLY}class V {{ q = 1; set w(n: number) {{ this.q = n; }} }}\n");
+    write_only(
+        &format!("{head}function f(x: W & V): number {{ return x.w; }}\n"),
+        &["x.w"],
+    );
+    accepted(&format!(
+        "{head}function f(x: W & V & {{ w: number }}): number {{ return x.w; }}\n"
+    ));
+}
+
+#[test]
+fn a_receiver_of_any_form_that_declares_only_a_setter_is_read_so() {
+    for (source, at) in [
+        // In the class, through `super`, of a static, an abstract one.
+        (
+            "class W { set w(n: number) {} m(): number { return this.w; } }\n",
+            "this.w",
+        ),
+        (
+            "class W { set w(n: number) {} }\nclass D extends W { m(): number { return super.w; } }\n",
+            "super.w",
+        ),
+        (
+            "class W { static set w(n: number) {} }\nconst n = W.w;\n",
+            "W.w",
+        ),
+        (
+            "abstract class W { abstract set w(n: number); m(): number { return this.w; } }\n",
+            "this.w",
+        ),
+        // An inherited one, a generic class's, an interface's, a type
+        // parameter's, a union's member, a key of several names.
+        (
+            "class W { set w(n: number) {} }\nclass D extends W {}\nconst n = new D().w;\n",
+            "new D().w",
+        ),
+        (
+            "class W<T> { set w(n: T) {} }\nconst n = new W<number>().w;\n",
+            "new W<number>().w",
+        ),
+        (
+            "type I = { set w(n: number) };\nfunction f(i: I): number { return i.w; }\n",
+            "i.w",
+        ),
+        (
+            "class W { set w(n: number) {} }\nfunction f<T extends W>(o: T): number { return o.w; }\n",
+            "o.w",
+        ),
+        (
+            "class W { set w(n: number) {} }\nclass R { w = 1; }\nfunction f(o: W | R): number { return o.w; }\n",
+            "o.w",
+        ),
+        (
+            "class W { v = 1; set w(n: number) {} }\nfunction f<K extends keyof W>(o: W, k: K): number { return o[k]; }\n",
+            "o[k]",
+        ),
+    ] {
+        write_only(source, &[at]);
+    }
+}
+
+#[test]
+fn a_write_and_a_read_a_getter_answers_are_accepted() {
+    for source in [
+        format!("{WRITE_ONLY}const o = new W();\no.w = 5;\n(o.w) = 6;\n[o.w] = [7];\n({{ a: o.w }} = {{ a: 8 }});\nfor (o.w of [1, 2]) {{ }}\nconsole.log(\"w\" in o);\n"),
+        "class W { v = 1; get w(): number { return this.v; } set w(n: number) { this.v = n; } }\nconst o = new W();\no.w += o.w;\n".to_string(),
+        "class W { accessor w = 1; }\nconst o = new W();\no.w += o.w;\n".to_string(),
+        // A getter the class inherits below an abstract setter.
+        "class A { get w(): number { return 3; } }\nabstract class B extends A { abstract set w(n: number); r(): number { return this.w; } }\n".to_string(),
+        // An intersection with a part that reads.
+        format!("{WRITE_ONLY}function f(o: W & {{ w: number }}): number {{ return o.w; }}\n"),
+    ] {
+        accepted(&source);
+    }
+}
+
+#[test]
+fn a_read_of_a_setter_that_hides_a_getter_is_the_setter_s_error() {
+    // O-156, O-166 (I-343): one error, at the setter, and none at a read.
+    for source in [
+        "class A { get w(): number { return 3; } }\nclass B extends A { set w(n: number) {} }\nconsole.log(new B().w);\n",
+        "class A { static get w(): number { return 3; } static set w(n: number) {} }\nclass B extends A { static set w(n: number) {} }\nconsole.log(B.w);\n",
+        "class A { static w = 1; }\nclass B extends A { static set w(n: number) {} }\nconsole.log(B.w);\n",
+        "class A { get w(): number { return 3; } }\nclass B extends A { set w(n: number) {} }\nclass D extends B { m(): number { return super.w; } }\n",
+    ] {
+        let found = found(source);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].1.starts_with("the setter `w` hides the "),
+            "{found:?}"
+        );
+    }
+}

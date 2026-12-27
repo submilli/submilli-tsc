@@ -917,16 +917,14 @@ fn a_parameter_the_lowering_does_not_take_is_refused_where_it_is() {
         "{source}"
     );
     // A parameter property outside a constructor is the pin's error
-    // (TS2369); the parameter, refused for its syntax, is reported beside
-    // it.
+    // (TS2369), which covers the parameter's refusal.
     let source = "function f(public x: number = 1): number {\n  return x;\n}\n";
-    let found = located(source);
-    assert!(
-        found.contains(&(
+    assert_eq!(
+        located(source),
+        [(
             "public x: number = 1".to_string(),
-            not_lowered("a `Parameter`")
-        )),
-        "{found:#?}"
+            "A parameter property is only allowed in a constructor implementation.".to_string()
+        )]
     );
     // A call of a function whose pattern's parameter is refused (an
     // assertion as its computed key) is no second error, nor a read of its names:

@@ -5,9 +5,9 @@
 
 use std::fmt;
 
-/// A Submilli diagnostic code, `STC0001` to `STC0094` but the retired ones
+/// A Submilli diagnostic code, `STC0001` to `STC0118` but the retired ones
 /// (STC0004, STC0012, STC0020, STC0021, STC0023, STC0026, STC0030, STC0031,
-/// STC0034, STC0035).
+/// STC0034, STC0035) and those of no rule yet (STC0095 to STC0112).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stc {
     InternalFailure,
@@ -94,11 +94,17 @@ pub enum Stc {
     TupleMutators,
     LiteralAbsentMember,
     OptionalInheritedMember,
+    ThisOutsideClass,
+    InterfaceMerging,
+    DefaultExport,
+    StaticFieldInit,
+    ToStringShape,
+    SetterOnlyRead,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 84] = [
+    pub const ALL: [Stc; 90] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -183,6 +189,12 @@ impl Stc {
         Stc::TupleMutators,
         Stc::LiteralAbsentMember,
         Stc::OptionalInheritedMember,
+        Stc::ThisOutsideClass,
+        Stc::InterfaceMerging,
+        Stc::DefaultExport,
+        Stc::StaticFieldInit,
+        Stc::ToStringShape,
+        Stc::SetterOnlyRead,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -273,6 +285,12 @@ impl Stc {
             Stc::TupleMutators => 92,
             Stc::LiteralAbsentMember => 93,
             Stc::OptionalInheritedMember => 94,
+            Stc::ThisOutsideClass => 113,
+            Stc::InterfaceMerging => 114,
+            Stc::DefaultExport => 115,
+            Stc::StaticFieldInit => 116,
+            Stc::ToStringShape => 117,
+            Stc::SetterOnlyRead => 118,
         }
     }
 
@@ -370,6 +388,12 @@ impl Stc {
             Stc::TupleMutators => "a call that changes a tuple's length",
             Stc::LiteralAbsentMember => "a read of a member an object literal's type lacks",
             Stc::OptionalInheritedMember => "a read of an optional property every object inherits",
+            Stc::ThisOutsideClass => "`this` outside a class and `this` parameters",
+            Stc::InterfaceMerging => "a class merged with an interface",
+            Stc::DefaultExport => "a default export",
+            Stc::StaticFieldInit => "a static field with no initializer",
+            Stc::ToStringShape => "a `toString` or `toJson` that conversions do not use",
+            Stc::SetterOnlyRead => "a read of a property with only a setter",
         }
     }
 
@@ -486,6 +510,12 @@ impl Stc {
                 "literal-normalized-member",
             ],
             Stc::OptionalInheritedMember => &["optional-inherited-member-type"],
+            Stc::ThisOutsideClass => &["this-outside-class"],
+            Stc::InterfaceMerging => &["interface-merging"],
+            Stc::DefaultExport => &["default-exports"],
+            Stc::StaticFieldInit => &["static-field-init"],
+            Stc::ToStringShape => &["to-string-shape"],
+            Stc::SetterOnlyRead => &["setter-only-read"],
         }
     }
 

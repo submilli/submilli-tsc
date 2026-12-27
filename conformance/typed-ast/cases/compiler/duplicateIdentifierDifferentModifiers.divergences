@@ -1,0 +1,5 @@
+types: 0 of 8 tsc entries compared, 0 differ
+
+errors:
+line 10: ours: the class `A` cannot merge with an interface of its name (tsc accepts)
+line 19: ours: the class `C` cannot merge with an interface of its name (tsc accepts)

@@ -1351,7 +1351,7 @@ fn a_function_the_lowering_refuses_is_refused_where_it_is_called() {
     assert_eq!(
         messages,
         [
-            "this compiler cannot lower a `this` parameter to the runtime's typed AST yet",
+            common::THIS_PARAMETER,
             "this compiler cannot lower the type `Box<number | symbol>` to the runtime's typed AST yet",
             "this compiler cannot lower the type `Box<number | symbol>` to the runtime's typed AST yet"
         ]

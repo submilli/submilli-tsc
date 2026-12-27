@@ -293,8 +293,11 @@ pub type Checked = (
 /// gate rejects, each before the pin's errors that follow from it
 /// (`unavailable::relate`), then the import checks (`modules`), the
 /// Submilli rules of imports and scripts (`bindings`), of generic function
-/// values (`generic_conversions`), of the class forms TypeScript types
-/// unsoundly (`class_rules`), of the writes to a built-in namespace
+/// values (`generic_conversions`), of the placement and forms of a class's
+/// `this`, statics and interfaces (`class_declaration_rules`), of default
+/// exports (`module_rules`), of a `toString` no conversion calls
+/// (`conversion_rules`), of the class forms TypeScript types unsoundly
+/// (`class_rules`), of the writes to a built-in namespace
 /// (`namespace_rules`), of a pattern's circular reads (`pattern_rules`),
 /// of the length form of the `Array` constructor (`array_rules`) and of
 /// the exceptions, a thrown value of no `Error` class and a catch clause no
@@ -350,6 +353,14 @@ pub(crate) fn submilli_checks(
         compile,
     )?);
     reported.extend(crate::generic_conversions::check(program, pool, files)?);
+    reported.extend(crate::class_declaration_rules::check(
+        program,
+        pool,
+        files,
+        &pin_errors,
+    )?);
+    reported.extend(crate::module_rules::check(program, pool, files)?);
+    reported.extend(crate::conversion_rules::check(program, pool, files)?);
     reported.extend(crate::class_rules::check(program, pool, files)?);
     reported.extend(crate::override_rules::check(program, pool, files)?);
     reported.extend(crate::namespace_rules::check(program, pool, files)?);

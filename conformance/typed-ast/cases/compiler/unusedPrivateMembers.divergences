@@ -5,5 +5,6 @@ line 6: ours: 'var' declarations are excluded from this language profile. (tsc a
 line 14: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 25: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 36: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 37: ours: property `x` is write-only (no getter) (tsc accepts)
 line 44: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 59: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

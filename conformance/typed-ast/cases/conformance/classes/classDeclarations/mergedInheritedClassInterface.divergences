@@ -1,0 +1,7 @@
+types: 4 of 57 tsc entries compared, 0 differ
+
+errors:
+line 11: ours: the class `Child` cannot merge with an interface of its name (tsc accepts)
+line 20: ours: the class `ChildNoBaseClass` cannot merge with an interface of its name (tsc accepts)
+line 31: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 40: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

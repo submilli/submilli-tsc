@@ -194,7 +194,7 @@ fn calls_are_direct_for_functions_and_through_values_otherwise() {
 
 #[test]
 fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_reported() {
-    let source = "function main(): number {\n  let xs: number[] = [1];\n  class K {}\n  return (({ get v() { return \"a\"; } }).v).length;\n}\nclass C {\n  static zq: number | undefined;\n}\n";
+    let source = "function main(): number {\n  let xs: number[] = [1];\n  class K {}\n  return (({ get v() { return \"a\"; } }).v).length;\n}\n";
     let diagnostics = refused(source);
     assert_eq!(
         diagnostics,
@@ -212,11 +212,6 @@ fn a_construct_outside_the_subset_is_an_error_at_it_and_the_rest_is_still_report
                 "nested-classes"
             ),
             accessor_refused(source, "get v() { return \"a\"; }"),
-            not_lowered(
-                source,
-                "zq",
-                "the static field `zq` of the class `C` of no initializer"
-            ),
         ]
     );
 }
@@ -810,7 +805,7 @@ fn every_expression_has_the_type_the_checker_gave_it() {
 /// One program per refusal guard, each of which type checks: the source,
 /// the refused construct's text and its phrase (an empty needle: the
 /// program lowers).
-const GUARDS: [(&str, &str, &str); 57] = [
+const GUARDS: [(&str, &str, &str); 56] = [
     // An inferred return type of a generic function type, or that holds
     // one inside it, lowers (INT-038, INT-049).
     (
@@ -1026,11 +1021,6 @@ const GUARDS: [(&str, &str, &str); 57] = [
         "function f(): boolean {\n  return \"a\" < \"b\";\n}\n",
         "",
         "",
-    ),
-    (
-        "function f(g: (this: unknown) => void): number {\n  return 1;\n}\n",
-        "(this: unknown) => void",
-        "the type `(this: unknown) => void`",
     ),
     // A type guard's function type lowers with its predicate (INT-005),
     // an assertion's with its kind (CD-012, INT-036).

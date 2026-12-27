@@ -426,7 +426,7 @@ fn an_optional_field_implements_an_abstract_member() {
 /// on the prototype (CD-021 (c), EXT-001), a key of no literal, a
 /// bodyless optional method over a base's optional method (I-386,
 /// EXT-001), an accessor of no getter read through `super` (CD-030).
-const REFUSED: [(&str, &str, &str, &[&str]); 6] = [
+const REFUSED: [(&str, &str, &str, &[&str]); 5] = [
     (
         // A compound write through `super` of a method reads it as a
         // value (D-433, EXT-001).
@@ -455,12 +455,6 @@ const REFUSED: [(&str, &str, &str, &[&str]); 6] = [
         "class A {\n  m?(): number {\n    return 1;\n  }\n}\nclass B extends A {\n  m?(): number;\n}\nfunction main(): number { return 0; }",
         "m?(): number;",
         "the bodyless optional method `m` of the class `B` over the method `m` of `A`",
-        &[],
-    ),
-    (
-        "class A {\n  set w(v: number) {}\n}\nclass B extends A {\n  f(): number {\n    return super.w;\n  }\n}\nfunction main(): number { return 0; }",
-        "super.w",
-        "the accessor `super.w` of no getter, read",
         &[],
     ),
     (

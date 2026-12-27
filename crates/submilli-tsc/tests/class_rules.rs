@@ -370,16 +370,13 @@ fn a_getter_an_interface_merged_with_the_class_declares_defines_nothing() {
     assert!(
         found
             .iter()
-            .any(|(_, found, _)| found == &not_lowered("an interface merged with the class `D`")),
+            .any(|(_, found, _)| found == &common::merged_with_class("D")),
         "{found:?}"
     );
     // A base whose getter only an interface merged with it declares has no
     // pair of the class's: no finding of the rule.
     let source = "class B {\n  v = 1;\n  set x(n: number) {\n    this.v = n;\n  }\n}\ninterface B {\n  get x(): number;\n}\nclass D extends B {\n  override set x(n: number) {\n    this.v = n * 10;\n  }\n}\nfunction main(): number {\n  return new D().v;\n}";
-    assert_eq!(
-        messages(source),
-        [not_lowered("an interface merged with the class `B`")]
-    );
+    assert_eq!(messages(source), [common::merged_with_class("B")]);
 }
 
 #[test]
@@ -1450,10 +1447,7 @@ fn reads_of_a_rejected_static_setter_are_the_rule_s_error_alone() {
         messages(&format!(
             "class C {{\n  static set s(v: number) {{}}\n}}\n{reads}"
         )),
-        [
-            not_lowered("the static accessor `C.s` of no getter, read"),
-            not_lowered("the static accessor `C.s` of no getter, read"),
-        ]
+        [common::write_only("s"), common::write_only("s"),]
     );
 }
 
@@ -1524,8 +1518,7 @@ fn a_parameter_past_the_call_s_arguments_is_compared_with_the_base_s_parameter()
 fn a_constructor_s_this_parameter_the_pin_rejects_is_no_parameter_of_the_comparison() {
     // TS2681, which `// @ts-ignore` does not hide (row
     // `suppression-directives`): the parameter not taken is `s`, the
-    // second written; the error covers the `this` parameter's own refusal
-    // (O-60).
+    // second written; TypeScript's error is the `this` parameter's (O-60).
     let source = constructs(
         "class D extends B {\n  // @ts-ignore\n  constructor(this: D, s: string) {\n    super(1);\n  }\n}\n",
     );
@@ -1767,9 +1760,15 @@ fn a_constructor_of_the_global_scope_is_reported_at_the_class_s_extends_by_posit
 #[test]
 fn a_new_of_a_this_of_its_own_within_the_member_is_no_rule_s() {
     // A nested class's static member constructs that class; an object
-    // literal's method has the `this` its parameter declares.
+    // literal's method has the `this` its parameter declares (which row
+    // `this-outside-class` rejects).
     let source = "class B {\n  t = 0;\n  static make(): number {\n    class X {\n      constructor(s: string) {}\n      static k(): X {\n        return new this(\"x\");\n      }\n    }\n    const o = {\n      m(this: new (n: string) => { t: number }): number {\n        return new this(\"a\").t;\n      },\n    };\n    return X.k() ? 1 : 0;\n  }\n  constructor(n: number) {}\n}\nclass D extends B {\n  constructor(s: string) {\n    super(1);\n  }\n}\nfunction main(): number { return 0; }";
     assert!(rule_messages(source).is_empty(), "{:?}", messages(source));
+    assert!(
+        messages(source).contains(&common::THIS_PARAMETER.to_string()),
+        "{:?}",
+        messages(source)
+    );
 }
 
 #[test]
@@ -2046,15 +2045,48 @@ fn a_read_through_super_of_no_write_s_narrowing_lowers() {
 
 #[test]
 fn a_test_of_the_written_value_s_type_is_narrowed_by_the_write() {
-    // `5`'s `number` narrowed again by `!== 3`: the test's read and the
-    // read in its branch are both the write's (JavaScript reads the base's
-    // `"a"`).
+    // `5`'s `number` narrowed again by `!== 3`: the test's read is the
+    // write's (JavaScript reads the base's `"a"`), the one error of the
+    // root: the read in its branch is of what the test narrowed (I-567).
     let source = super_body(
         "    super.s = 5;\n    if (super.s !== 3) {\n      return super.s;\n    }\n    return 0;",
     );
     let (message, help) = super_narrowed("super.s", "B");
     let expected = ("super.s".to_string(), message, vec![help]);
-    assert_eq!(found(&source), [expected.clone(), expected], "{source}");
+    assert_eq!(found(&source), std::slice::from_ref(&expected), "{source}");
+    // A read the test's own condition does not come after is the write's.
+    let source = super_body(
+        "    super.s = 5;\n    const v: number = super.s;\n    if (super.s !== 3) {\n      return super.s;\n    }\n    return v;",
+    );
+    assert_eq!(
+        found(&source),
+        [expected.clone(), expected.clone()],
+        "{source}"
+    );
+    // I-567's program: the write's narrowing met again by a sound test.
+    let source = super_body(
+        "    super.s = 5;\n    if (typeof super.s === \"number\") {\n      const v: number = super.s;\n      return v;\n    }\n    return 0;",
+    );
+    assert_eq!(found(&source), std::slice::from_ref(&expected), "{source}");
+    // A test of another reference does not end the walk.
+    let source = super_body(
+        "    super.s = 5;\n    if (c) {\n      const v: number = super.s;\n      return v;\n    }\n    return 0;",
+    );
+    assert_eq!(found(&source), std::slice::from_ref(&expected), "{source}");
+    // A condition that holds the write itself, or a read before it, tests
+    // no read of the written value.
+    for body in [
+        "    if ((super.s = 5) === 5) {\n      return super.s;\n    }\n    return 0;",
+        "    if (super.s = 5) {\n      return super.s;\n    }\n    return 0;",
+        "    while (super.s = 5) {\n      return super.s;\n    }\n    return 0;",
+        "    if (super.s !== (super.s = 5)) {\n      return super.s;\n    }\n    return 0;",
+        "    if (!(super.s = 5)) {\n      return 0;\n    }\n    return super.s;",
+        "    return (super.s = 5) ? super.s : 0;",
+        "    return (super.s = 5) && super.s;",
+    ] {
+        let source = super_body(body);
+        assert_eq!(found(&source), std::slice::from_ref(&expected), "{source}");
+    }
 }
 
 #[test]
@@ -2697,8 +2729,10 @@ fn past_the_budget_of_flow_queries_a_read_narrowed_by_a_test_alone_is_rejected()
     // 1,500 joins and a read narrowed by a test alone: within the budget
     // the walk stops at that join (no finding); after three fields' walks
     // through the joins spent it (4,096 queries), the fail-safe rejects.
-    // (The lowering's refusal of `x += super.t` is no rule's.)
-    let tested = "    if (typeof super.t === \"number\") {\n      x += super.t;\n    }\n";
+    // (The lowering's refusal of `x += super.t` is no rule's. The test is a
+    // `switch`'s: a condition's ends the walk itself, I-567.)
+    let tested =
+        "    switch (typeof super.t) {\n      case \"number\":\n        x += super.t;\n    }\n";
     let head = |fields: usize, joins: usize, reads: &str| {
         fields_after_joins(fields, joins, reads).replacen(
             "  static f(c: number): number {\n    let x = 0;\n",

@@ -1,3 +1,4 @@
+// warns: `toString` of the type `() => number` is not used by string conversion, which calls `toString(): string`
 // result: 0
 // Members and keys left of the full lowering (INT-096): an element of a
 // union of a class's instance and a typed array or an array by a numeric

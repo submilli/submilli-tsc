@@ -1,0 +1,4 @@
+types: 0 of 12 tsc entries compared, 0 differ
+
+errors:
+line 11: ours: the class `Broken` cannot merge with an interface of its name (tsc accepts)

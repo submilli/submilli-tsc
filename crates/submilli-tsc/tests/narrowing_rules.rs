@@ -111,6 +111,8 @@ fn row(message: &str) -> &'static str {
             "this delete",
         ),
         ("this compiler cannot lower", "not lowered"),
+        ("a `this` parameter is not supported", "this parameter"),
+        ("`this` is only valid inside a class", "this outside"),
     ] {
         if message.contains(words) {
             return row;
@@ -1676,7 +1678,7 @@ function id<T>(x: T): T { return x; }
         ("function f(c: C): void { if (\"z\" in c) { const d = id(c); d.z = \"s\"; } }", write("d.z")),
         ("function f(c: C): void { if (\"z\" in c) { [c.z] = [\"s\"]; } }", write("c.z")),
         ("function f(cs: C[]): void { for (const c of cs) { if (\"z\" in c) { c.z = \"s\"; } } }", write("c.z")),
-        ("function f(this: C): void { if (\"z\" in this) { this.z = \"s\"; } }", vec![("this.z", "this write"), ("this: C", "not lowered")]),
+        ("function f(this: C): void { if (\"z\" in this) { this.z = \"s\"; } }", vec![("this: C", "this parameter"), ("this.z", "this write")]),
         // A value every subclass declares, the class's own member, and an
         // instance of the subclass.
         ("function f(c: C): void { if (\"z\" in c) { c.z = 5; } }", vec![]),
@@ -1699,7 +1701,7 @@ function id<T>(x: T): T { return x; }
         ("function f(o: { c: C & Z }): void { o.c.z = \"s\"; const { c } = o; c.z = \"s\"; }", vec![]),
         ("function f(cs: (C & Z)[]): void { for (const c of cs) { c.z = \"s\"; } cs[0].z = \"s\"; cs.forEach((c) => { c.z = \"s\"; }); const [d] = cs; d.z = \"s\"; }", vec![]),
         ("function mk(): C & Z { throw new Error(\"\"); }\nfunction f(): void { const v = mk(); v.z = \"s\"; mk().z = \"s\"; }", vec![]),
-        ("function f(this: C & Z): void { this.z = \"s\"; }", vec![("this: C & Z", "not lowered")]),
+        ("function f(this: C & Z): void { this.z = \"s\"; }", vec![("this: C & Z", "this parameter")]),
         // A copy of a tested value in a literal states nothing.
         ("function f(c: C): void { if (\"z\" in c) { const o = { c }; o.c.z = \"s\"; const cs = [c]; for (const d of cs) { d.z = \"s\"; } } }", vec![("o.c.z", "view write"), ("d.z", "view write")]),
     ]
@@ -1870,7 +1872,7 @@ fn a_view_that_a_test_made_is_followed_to_where_it_is_written() {
     // other rows' errors stand beside.
     rows.push((
         format!("{VIEW_CLASSES}function f(this: CZ): void {{ const me = this; me.z = \"s\"; }}"),
-        vec![("this: CZ", "not lowered")],
+        vec![("this: CZ", "this parameter")],
     ));
     rows.push((
         format!("{VIEW_CLASSES}function f(t: [C, number]): void {{ if (\"z\" in t[0]) {{ const [v] = t; v.z = \"s\"; }} }}"),
@@ -2337,7 +2339,7 @@ fn each_write_and_class_of_a_narrowed_this() {
                 "const o = { z: 1, m(): void { this.z = 5; } }; o.m();",
                 OF_STRING,
             ),
-            vec![("this", "not lowered")],
+            vec![("this", "this outside")],
         ),
     ];
     check(&rows);

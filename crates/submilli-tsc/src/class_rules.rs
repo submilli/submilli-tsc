@@ -86,8 +86,8 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use crate::ast::Ast;
 use crate::flow_walks::{FlowWalks, Visit, is_join};
 use crate::prelude::{
-    CheckMode, Checker, FlowFlags, ModifierFlags, Name, Node, ObjectFlags, SymbolFlags, SymbolId,
-    SyntaxKind, TypeData, TypeFlags, TypeId, get_class_extends_heritage_element,
+    CheckMode, Checker, FlowFlags, FlowNode, ModifierFlags, Name, Node, ObjectFlags, SymbolFlags,
+    SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId, get_class_extends_heritage_element,
     get_new_target_container, get_source_file_of_node, get_super_container,
 };
 use crate::program::{CheckerPool, Program};
@@ -906,7 +906,10 @@ impl Rules<'_, '_, '_> {
     /// from there on is the tests' alone, which read the base's value as
     /// the read does: that path stops. The walk also ends at the function's
     /// start (the checker's walk of a property's reference does not go into
-    /// the function around it) and at an unreachable node. Below a reduce
+    /// the function around it) and at an unreachable node; and at a test of
+    /// the reference between the write and the read ([`tests_reference`]),
+    /// whose own read is the root the write reaches, where one does
+    /// (I-567). Below a reduce
     /// label a join's query is no exact one ([`At::exact`]), so the
     /// declared-type stop is not taken there (the reduce label's own query
     /// decided the narrowing reaches it); a write's type is the assigned
@@ -921,6 +924,11 @@ impl Rules<'_, '_, '_> {
         self.super_writes
             .reaches(ast, read.flow_node(ast), key, &mut |walks, at| {
                 let data = at.data;
+                if data.flags.intersects(FlowFlags::CONDITION)
+                    && tests_reference(checker, ast, read, data)
+                {
+                    return Visit::Stop;
+                }
                 let writes = data.flags.intersects(FlowFlags::ASSIGNMENT)
                     && data.node.is_some()
                     && checker.is_matching_reference(read, data.node);
@@ -1714,6 +1722,29 @@ pub(crate) fn rejects_setter(checker: &mut Checker<'_>, ast: &Ast, setter: Node)
     setter_hides(checker, ast, setter).is_some()
 }
 
+/// Whether the read of `property`, a class's setter alone, is another
+/// error's or the inherited getter's: the setter is rejected for what it
+/// hides ([`rejects_setter`]'s error is its root), or is abstract, so that
+/// the getter its class inherits answers.
+pub(crate) fn setter_reads_elsewhere(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    property: SymbolId,
+) -> bool {
+    let data = checker.sym(property);
+    let (class, name) = (data.parent, data.name.clone());
+    let Some(declaration) = data.declarations.first().copied() else {
+        return false;
+    };
+    if class.is_nil() || !crate::ast::is_class_like(ast, declaration.parent(ast)) {
+        return false;
+    }
+    let is_static = declaration
+        .modifier_flags(ast)
+        .intersects(ModifierFlags::STATIC);
+    hidden_by_setter(checker, ast, class, &name, is_static).is_some()
+}
+
 /// What the setter alone of the name `name` of the class `class`
 /// hides, with the type it was found on and its symbol: the nearest
 /// member of the name the class inherits (of its base's instance type,
@@ -1837,6 +1868,39 @@ fn parameter_name(ast: &Ast, parameter: Node) -> String {
         .position(|candidate| candidate == parameter)
         .map_or(0, |index| index.saturating_add(1));
     format!("at position {position}")
+}
+
+/// Whether the condition of the flow node `condition` tests the reference
+/// `read` itself: an operand of it, under operators alone (`typeof super.s
+/// === "number"`, `!super.s`), is one the checker matches with it, read
+/// last: nothing of the condition runs between the operand and its test,
+/// so that what reaches the test reached the operand (a write in it,
+/// `(super.s = 5) === 5`, or a call after the operand has a flow node of
+/// its own).
+fn tests_reference(checker: &mut Checker<'_>, ast: &Ast, read: Node, condition: &FlowNode) -> bool {
+    let mut pending = vec![condition.node];
+    while let Some(at) = pending.pop() {
+        if at.is_nil() {
+            continue;
+        }
+        match at.kind(ast) {
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::TypeOfExpression => {
+                pending.push(at.expression(ast));
+            }
+            SyntaxKind::PrefixUnaryExpression => pending.push(at.operand(ast)),
+            SyntaxKind::BinaryExpression => {
+                pending.push(at.left(ast));
+                pending.push(at.right(ast));
+            }
+            _ if at.flow_node(ast) == condition.antecedent
+                && checker.is_matching_reference(read, at) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// What a static method's body reads of its own that its call as a value

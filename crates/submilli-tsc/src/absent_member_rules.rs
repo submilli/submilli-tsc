@@ -14,6 +14,13 @@
 //! value; a test of the member is itself such a read), and a class's own declared field, which
 //! every instance has.
 //!
+//! **A property with only a setter** (row `setter-only-read`, O-120,
+//! STC0118; PRF-008): `o.w` of a `set w(v: number)` with no getter, which
+//! TypeScript types by the setter's parameter and JavaScript reads as
+//! `undefined`; so is the read of a compound assignment or an update
+//! (`o.w += 1`). (Such a value at a type whose `w` reads is the strict
+//! relation's error, `hook_member_variance`.)
+//!
 //! **An object literal's type** (STC0093), which TypeScript takes to list
 //! every property its value has:
 //!
@@ -148,11 +155,13 @@ enum Rule {
     SpreadMember,
     NormalizedMember,
     OptionalInherited,
+    SetterOnly,
 }
 
 impl Rule {
     const fn code(self) -> Stc {
         match self {
+            Rule::SetterOnly => Stc::SetterOnlyRead,
             Rule::OptionalInherited => Stc::OptionalInheritedMember,
             _ => Stc::LiteralAbsentMember,
         }
@@ -166,11 +175,15 @@ impl Rule {
             Rule::SpreadMember => "literal-spread-member",
             Rule::NormalizedMember => "literal-normalized-member",
             Rule::OptionalInherited => "optional-inherited-member-type",
+            Rule::SetterOnly => "setter-only-read",
         }
     }
 
     const fn repair(self) -> &'static str {
         match self {
+            Rule::SetterOnly => {
+                "declare a getter of the name beside the setter, or read the value from where the setter stores it"
+            }
             Rule::ComputedKey => {
                 "give the literal a type with an index signature (`const r: Record<number, number> = …`), or use a key of a literal type"
             }
@@ -195,7 +208,7 @@ struct Found {
     literal: Option<Node>,
 }
 
-/// The STC0093 and STC0094 errors of the caller's sources, in the caller's
+/// The STC0093, STC0094 and STC0118 errors of the caller's sources, in the caller's
 /// order and by position in each, one for each read; none at a read the pin
 /// reports an error within (`pin_errors`).
 ///
@@ -262,6 +275,8 @@ pub(crate) fn check(
 /// What the members of a receiver's type say of a name.
 #[derive(Default)]
 struct Verdict {
+    /// One declares it with a setter alone.
+    setter_only: bool,
     /// One declares it as optional, or is an object literal's type without
     /// it in a union, where every object inherits it.
     inherited: bool,
@@ -501,10 +516,14 @@ impl Rules<'_, '_, '_> {
         for name in names {
             let verdict = self.verdict(ty, name);
             let literal = made.first_not_made(self.checker, ast, &verdict);
-            if !verdict.inherited && literal.is_none() {
+            if !verdict.setter_only && !verdict.inherited && literal.is_none() {
                 continue;
             }
             if is_written_only(ast, node) {
+                return;
+            }
+            if verdict.setter_only {
+                self.setter_only(node, name);
                 return;
             }
             if verdict.inherited {
@@ -544,6 +563,16 @@ impl Rules<'_, '_, '_> {
             }
         }
         true
+    }
+
+    fn setter_only(&mut self, at: Node, name: &str) {
+        let name = shortened(name);
+        self.found.push(Found {
+            at,
+            rule: Rule::SetterOnly,
+            message: format!("property `{name}` is write-only (no getter)"),
+            literal: None,
+        });
     }
 
     fn optional_inherited(&mut self, at: Node, name: &str) {
@@ -589,10 +618,16 @@ impl Rules<'_, '_, '_> {
         let inherited_name = self.is_undeclared_inherited(name);
         let members = self.object_members(receiver);
         let in_union = members.len() > 1;
+        let name_text = port_text(name);
+        for &member in &members {
+            if self.is_setter_only(member, &name_text) {
+                verdict.setter_only = true;
+                return verdict;
+            }
+        }
         if !inherited_name && !in_union {
             return verdict;
         }
-        let name_text = port_text(name);
         for member in members {
             let flags = self.checker.ty(member).object_flags;
             if !inherited_name && !flags.intersects(ObjectFlags::OBJECT_LITERAL) {
@@ -630,6 +665,36 @@ impl Rules<'_, '_, '_> {
             }
         }
         verdict
+    }
+
+    /// Whether the object type `member` declares `name` with a setter and no
+    /// getter, whose read gives `undefined` (of an intersection, each part
+    /// that has the name does); not a setter that hides an inherited getter,
+    /// which `class_rules` rejects, nor an abstract one below one, which
+    /// answers the read.
+    fn is_setter_only(&mut self, member: TypeId, name: &str) -> bool {
+        let ty = self.checker.ty(member);
+        let parts = if ty.flags.intersects(TypeFlags::INTERSECTION) {
+            ty.types().to_vec()
+        } else {
+            vec![member]
+        };
+        let mut setter_only = false;
+        for part in parts {
+            let property = self.checker.get_property_of_type_exported(part, name);
+            if property.is_nil() {
+                continue;
+            }
+            let flags = self.checker.sym(property).flags;
+            if !flags.intersects(SymbolFlags::SET_ACCESSOR)
+                || flags.intersects(SymbolFlags::GET_ACCESSOR | SymbolFlags::PROPERTY)
+                || crate::class_rules::setter_reads_elsewhere(self.checker, self.ast, property)
+            {
+                return false;
+            }
+            setter_only = true;
+        }
+        setter_only
     }
 
     /// Whether every object inherits `name` from `Object.prototype` and the
@@ -847,6 +912,10 @@ impl Rules<'_, '_, '_> {
             }
             for text in &names {
                 let verdict = self.verdict(receiver, text);
+                if verdict.setter_only {
+                    self.setter_only(name, text);
+                    return;
+                }
                 if verdict.inherited {
                     if !self.is_element_narrowed(element, receiver) {
                         self.optional_inherited(name, text);
@@ -962,23 +1031,33 @@ impl Made {
 }
 
 /// Whether the access `node` is written and not read, or removed: the
-/// target of `=`, of a destructuring or of a loop's head, or the operand of
+/// target of `=`, of a destructuring (its rest too, which the pin's
+/// `accessKind` counts as read) or of a loop's head, or the operand of
 /// `delete`, through parentheses, `!` and casts.
 fn is_written_only(ast: &Ast, node: Node) -> bool {
     let mut at = node;
     let mut parent = node.parent(ast);
-    while matches!(
-        parent.kind(ast),
-        SyntaxKind::ParenthesizedExpression
+    // Whether `at` is no more the access but the pattern it is a target in.
+    let mut in_pattern = false;
+    loop {
+        match parent.kind(ast) {
+            SyntaxKind::ParenthesizedExpression
             | SyntaxKind::NonNullExpression
             | SyntaxKind::AsExpression
             | SyntaxKind::TypeAssertionExpression
-            | SyntaxKind::SatisfiesExpression
-    ) {
+            | SyntaxKind::SatisfiesExpression => {}
+            SyntaxKind::SpreadElement
+            | SyntaxKind::SpreadAssignment
+            | SyntaxKind::ArrayLiteralExpression
+            | SyntaxKind::ObjectLiteralExpression => in_pattern = true,
+            SyntaxKind::PropertyAssignment if parent.initializer(ast) == at => in_pattern = true,
+            _ => break,
+        }
         at = parent;
         parent = parent.parent(ast);
     }
-    parent.kind(ast) == SyntaxKind::DeleteExpression || crate::ast::is_write_only_access(ast, at)
+    (parent.kind(ast) == SyntaxKind::DeleteExpression && !in_pattern)
+        || crate::ast::is_write_only_access(ast, at)
 }
 
 /// The expression whose values the loop declares `declaration` of.

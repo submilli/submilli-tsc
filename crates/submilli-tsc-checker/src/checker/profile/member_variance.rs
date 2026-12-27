@@ -60,6 +60,9 @@ const ARRAY_INVARIANCE: &str = "array-invariance";
 const WRITABLE_MEMBER_INVARIANCE: &str = "writable-member-invariance";
 /// Row `readonly-member-view` (O-22).
 const READONLY_MEMBER_VIEW: &str = "readonly-member-view";
+
+/// The row of a property with a setter alone at a readable one (O-120).
+const SETTER_ONLY_READ: &str = "setter-only-read";
 /// Row `index-variance` (O-47).
 const INDEX_VARIANCE: &str = "index-variance";
 /// Row `optional-member-width` (O-33).
@@ -1638,6 +1641,135 @@ impl Checker<'_> {
         members.iter().all(|&member| self.is_held_here(member))
     }
 
+    /// Whether `prop` has a setter and no getter, so a read of it gives
+    /// `undefined` (O-120): `prop` itself, or an intersection's where every
+    /// part declares it so. A mapped type's member (`Readonly<T>`, `Pick`)
+    /// is an ordinary property, which any value may give.
+    fn has_setter_alone(&mut self, prop: SymbolId) -> bool {
+        if self.is_setter_alone(prop) {
+            return true;
+        }
+        let of = self
+            .value_symbol_links
+            .get_by_id(&self.symbols, prop)
+            .containing_type;
+        if of.is_nil() || !self.ty(of).flags.intersects(TypeFlags::INTERSECTION) {
+            return false;
+        }
+        let parts = self.ty(of).types().to_vec();
+        let name = self.sym(prop).name;
+        let mut found = false;
+        for part in parts {
+            let member = self.get_property_of_type(part, &name);
+            if member.is_nil() {
+                continue;
+            }
+            if !self.is_setter_alone(member) {
+                return false;
+            }
+            found = true;
+        }
+        found
+    }
+
+    /// Whether `prop` itself is an accessor with a setter and no getter.
+    fn is_setter_alone(&self, prop: SymbolId) -> bool {
+        let flags = self.sym(prop).flags;
+        flags.intersects(SymbolFlags::SET_ACCESSOR)
+            && !flags.intersects(SymbolFlags::GET_ACCESSOR | SymbolFlags::PROPERTY)
+    }
+
+    /// Whether `undefined` is not assignable to the type of `prop`.
+    fn excludes_undefined(&mut self, prop: SymbolId) -> bool {
+        let undefined = self.undefined_type;
+        let read = self.get_type_of_symbol(prop);
+        !self.is_type_assignable_to(undefined, read)
+    }
+
+    /// Row `setter-only-read` (O-120): whether `source_prop`, a property
+    /// with a setter alone, is at a `target_prop` that reads (any other,
+    /// readonly or a method too) at a type that holds no `undefined`,
+    /// which the read gives. Not where a class redeclares a member a class
+    /// it derives from defines, whose setter the class rules reject
+    /// (O-156, O-159, O-166; an abstract auto-accessor too) or the pin does
+    /// (TS2610); an abstract property defines nothing, and is this row's.
+    fn is_unreadable_at(&mut self, source_prop: SymbolId, target_prop: SymbolId) -> bool {
+        if !self.has_setter_alone(source_prop) || self.has_setter_alone(target_prop) {
+            return false;
+        }
+        let declaration = self.sym(target_prop).value_declaration;
+        let abstract_property = declaration.is_some()
+            && is_property_declaration(self.ast, declaration)
+            && has_abstract_modifier(self.ast, declaration)
+            && !is_auto_accessor_property_declaration(self.ast, declaration);
+        if !abstract_property {
+            let source_class = self.get_declaring_class(source_prop);
+            let target_class = self.get_declaring_class(target_prop);
+            if source_class.is_some()
+                && target_class.is_some()
+                && source_class != target_class
+                && self.has_base_type(source_class, target_class)
+            {
+                return false;
+            }
+        }
+        self.excludes_undefined(target_prop)
+    }
+
+    /// The failure of [`Checker::is_unreadable_at`], or of its like at an
+    /// index signature, at the type `view`: `undefined` is not assignable
+    /// to it, under the property `prop` where the caller names none.
+    fn report_unreadable(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        prop: Option<SymbolId>,
+        view: TypeId,
+        report_errors: bool,
+    ) -> Ternary {
+        let undefined = self.undefined_type;
+        let args = FiredArgs::Types(undefined, view);
+        // (A type's text only where it is reported.)
+        if report_errors {
+            let texts = self.fired_texts(&args);
+            self.report_error(r, diag::Type_0_is_not_assignable_to_type_1, texts);
+            if let Some(prop) = prop {
+                let name = self.symbol_to_string(prop);
+                self.report_error(r, diag::Types_of_property_0_are_incompatible, args![name]);
+            }
+        }
+        self.fire(
+            SETTER_ONLY_READ,
+            diag::Type_0_is_not_assignable_to_type_1,
+            args,
+            report_errors,
+        );
+        Ternary::FALSE
+    }
+
+    /// Row `setter-only-read` (O-120) at an index signature, `target_info`,
+    /// readonly or not, that takes the member `prop` of the source, whose
+    /// type the pin related to the signature's (`related`): a property with
+    /// a setter alone reads `undefined` through it. The caller reports the
+    /// member's place.
+    pub(crate) fn hook_setter_only_index(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        prop: SymbolId,
+        target_info: IndexInfoId,
+        related: Ternary,
+        report_errors: bool,
+    ) -> Ternary {
+        if related == Ternary::FALSE || !self.member_hooks_run(r) || !self.has_setter_alone(prop) {
+            return related;
+        }
+        let undefined = self.undefined_type;
+        let view = self.index_info(target_info).value_type;
+        if self.is_type_assignable_to(undefined, view) {
+            return related;
+        }
+        self.report_unreadable(r, None, view, report_errors)
+    }
+
     /// Rows `readonly-member-view` (O-22) and `writable-member-invariance`
     /// (O-21): the pin related the property `source_prop` of `source` to
     /// `target_prop`, the target's (`related`). In the strict assignability,
@@ -1645,7 +1777,8 @@ impl Checker<'_> {
     /// relate (a write through `target` would write it), and the type of
     /// `target_prop` is related back to `source_prop`'s (by
     /// `type_of_source`, the pin's reading of it there), as a value
-    /// written through `target` is held at `source`. A method is no
+    /// written through `target` is held at `source`. Before them, row
+    /// `setter-only-read` (O-120, [`Checker::is_unreadable_at`]). A method is no
     /// writable place (its calls dispatch, D-933), and a fresh object
     /// literal's property is held there alone.
     pub(crate) fn hook_member_variance(
@@ -1657,9 +1790,14 @@ impl Checker<'_> {
         (related, hooks): (Ternary, MemberHooks),
         (report_errors, intersection_state): (bool, IntersectionState),
     ) -> Ternary {
-        if related == Ternary::FALSE
-            || !self.member_hooks_run(r)
-            || self.sym(target_prop).flags.intersects(SymbolFlags::METHOD)
+        if related == Ternary::FALSE || !self.member_hooks_run(r) {
+            return related;
+        }
+        if self.is_unreadable_at(source_prop, target_prop) {
+            let view = self.get_type_of_symbol(target_prop);
+            return self.report_unreadable(r, Some(target_prop), view, report_errors);
+        }
+        if self.sym(target_prop).flags.intersects(SymbolFlags::METHOD)
             || self.is_readonly_symbol(target_prop)
         {
             return related;
@@ -1758,7 +1896,7 @@ impl Checker<'_> {
     /// whose read is checked at run time (`FieldNarrowingCheck`), or a
     /// static method, of a static side whose writes through a base's code
     /// the lowering refuses where they write a value the redeclaration
-    /// excludes (I-577, PRF-008). The operator decided such a program
+    /// excludes (I-577, INT-178). The operator decided such a program
     /// stays accepted, so the member's type relates as the pin's (D-933).
     /// A member of one class at the same class's (a generic class's
     /// instances) is no redeclaration; an accessor or an auto-accessor

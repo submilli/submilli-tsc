@@ -82,14 +82,18 @@ fn error(code: &str, at: &str, row: &'static str) -> Seen {
 }
 
 /// The `submilli` diagnostics of `source` but the lowering's planned
-/// refusals (STC0025), where the pin reports nothing; with the
+/// refusals (STC0025) and the rows of [`common::is_class_declarations`],
+/// where the pin reports nothing; with the
 /// diagnostics themselves.
 fn sites(source: &str) -> (Vec<Seen>, Vec<Diagnostic>) {
     let (ours, pin) = both(source);
     assert_eq!(seen(source, &pin), [], "pin: {source}");
     let ours: Vec<Diagnostic> = ours
         .into_iter()
-        .filter(|diagnostic| !common::is_lowerings(diagnostic.rule))
+        .filter(|diagnostic| {
+            !common::is_lowerings(diagnostic.rule)
+                && !common::is_class_declarations(diagnostic.rule)
+        })
         .collect();
     (seen(source, &ours), ours)
 }

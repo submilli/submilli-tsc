@@ -1,0 +1,11 @@
+types: 0 of 130 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 11: ours: the static field `r` must be initialized (tsc accepts)
+line 15: ours: the static field `u` must be initialized (tsc accepts)
+line 38: ours: the setter `c` hides the getter `c` of `Base`: a read of `c` gives `undefined` (tsc accepts)
+line 48: ours: the static field `r` must be initialized (tsc accepts)
+line 63: ours: the setter `t` hides the getter `t` of `Base`: a read of `t` gives `undefined` (tsc accepts)
+line 68: ours: the static field `u` must be initialized (tsc accepts)

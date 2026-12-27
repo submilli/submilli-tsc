@@ -576,12 +576,14 @@ fn the_walks_questions_of_large_types_where_nothing_is_kept_are_bounded() {
     ] {
         let source = program(&format!("{SYMBOL}{body}"));
         let started = Instant::now();
-        let found = located(&source);
+        let mut found = located(&source);
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "{:?}",
             started.elapsed()
         );
+        // (Row `to-string-shape`'s warning at the member `toString`.)
+        found.retain(|(at, _)| at != "toString");
         let found = if queries_itself {
             assert_eq!(found.first(), Some(&self_query()));
             &found[1..]
@@ -812,11 +814,6 @@ fn a_type_of_no_lowering_whatever_its_parts_are_is_refused_too() {
             "function f(x: { (): number; a: S }): void {}",
             "{ (): number; a: S }",
             "{ (): number; a: symbol; }",
-        ),
-        (
-            "function f(x: (this: { k: number }, y: S) => void): void {}",
-            "(this: { k: number }, y: S) => void",
-            "(this: { k: number; }, y: symbol) => void",
         ),
         // (Round 2's behavior review.) An accessor's type and a predicate's
         // asserted type are parts; a generic member the runtime calls itself

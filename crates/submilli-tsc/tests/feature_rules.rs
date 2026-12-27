@@ -427,8 +427,8 @@ fn an_export_default_of_a_class_is_no_read_as_a_value() {
     let source = "class C { static s = 1; }\nexport default C;\n";
     let all = found(off, source);
     assert_eq!(all.len(), 1, "{all:?}");
-    assert_eq!(all[0].0, "export default C;");
-    assert!(all[0].1.contains("a default export"), "{all:?}");
+    assert_eq!(all[0].0, "export default");
+    assert_eq!(all[0].1, common::DEFAULT_EXPORT);
     let all = found(
         off,
         "class C { static s = 1; }\nconst K = C;\nconsole.log(K);\nexport default C;\n",

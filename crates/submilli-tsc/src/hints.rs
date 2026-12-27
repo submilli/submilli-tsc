@@ -149,6 +149,13 @@ const CAST_CALL_MISSING_ARGUMENT: &str = "cast-call-missing-argument";
 /// O-172's repair note.
 const CAST_CALL_ABSENT_ARGUMENT: &str = "cast-call-absent-argument";
 
+/// The row of the relation's errors of a property with only a setter at one
+/// that reads (O-120).
+const SETTER_ONLY_READ: &str = "setter-only-read";
+
+/// The repair of those errors.
+const SETTER_ONLY_REPAIR: &str = "a property with only a setter reads as `undefined`: declare a getter of its name beside the setter";
+
 /// The most candidates a list names (`docs/diagnostics.md`, "Hint
 /// catalog"); the help names the total beside them.
 const CANDIDATES: usize = 20;
@@ -230,6 +237,10 @@ const INDEX_TYPE_CODE: i32 = 7015;
 /// assigned in the constructor).
 const DEFINITE_CODES: [i32; 2] = [2454, 2564];
 
+/// The codes of a `this` of no type (PRF-008): TS2683 (implicitly `any`)
+/// and TS7041 (an arrow function's of the module).
+const THIS_CODES: [i32; 2] = [2683, 7041];
+
 /// The code of a cast of no overlap (DIA-007).
 const CAST_CODE: i32 = 2352;
 
@@ -248,6 +259,7 @@ enum Family {
     IndexType,
     Definite,
     Cast,
+    This,
 }
 
 impl Family {
@@ -276,6 +288,8 @@ impl Family {
             Some(Self::Definite)
         } else if code == CAST_CODE {
             Some(Self::Cast)
+        } else if THIS_CODES.contains(&code) {
+            Some(Self::This)
         } else {
             None
         }
@@ -310,6 +324,15 @@ pub(crate) fn attach(
     projected: &mut [Diagnostic],
 ) -> Result<(), CompilerFailure> {
     let ast = program.ast();
+    // (The relation's errors of row `setter-only-read`, whatever their code:
+    // an assignment's, an argument's, an `implements` clause's.)
+    for (diagnostic, target) in reported.iter().zip(projected.iter_mut()) {
+        if diagnostic.submilli_rule == Some(SETTER_ONLY_READ) {
+            target.help.push(Help::Note {
+                text: SETTER_ONLY_REPAIR.to_string(),
+            });
+        }
+    }
     // The reads whose narrowing a row refused (`narrowing`), of the files a
     // diagnostic is in.
     let files_reported = reported.iter().map(|diagnostic| diagnostic.file).collect();
@@ -361,6 +384,17 @@ pub(crate) fn attach(
             };
             let mut related = Vec::new();
             let mut helps = match (Family::of(diagnostic.code), nodes.get(&index)) {
+                // A `this` outside a class, which row `this-outside-class`
+                // leaves to the pin's error at it (O-60): the row's repair,
+                // or a program would be given a `this` parameter.
+                (Some(Family::This | Family::Nullable), Some(&node))
+                    if node.kind(ast) == SyntaxKind::ThisKeyword
+                        && !crate::class_declaration_rules::is_of_a_class(ast, node) =>
+                {
+                    vec![Help::Note {
+                        text: crate::class_declaration_rules::THIS_OUTSIDE_CLASS_REPAIR.to_string(),
+                    }]
+                }
                 // TS7053 of an element access by a key of no literal
                 // (DIA-007); TS2576 there is a static member's, as of a
                 // literal key.

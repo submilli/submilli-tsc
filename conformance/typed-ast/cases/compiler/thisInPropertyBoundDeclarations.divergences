@@ -1,0 +1,58 @@
+types: 28 of 79 tsc entries compared, 13 differ
+
+line 48: () => this
+  tsc:  () => this
+  ours: () => B
+
+line 50: () => () => () => () => this
+  tsc:  () => () => () => () => this
+  ours: () => () => () => () => B
+
+line 50: () => () => () => this
+  tsc:  () => () => () => this
+  ours: () => () => () => B
+
+line 50: () => () => this
+  tsc:  () => () => this
+  ours: () => () => B
+
+line 50: () => this
+  tsc:  () => this
+  ours: () => B
+
+line 56: () => () => () => this
+  tsc:  () => () => () => this
+  ours: () => () => () => B
+
+line 56: () => () => this
+  tsc:  () => () => this
+  ours: () => () => B
+
+line 56: () => this
+  tsc:  () => this
+  ours: () => B
+
+line 58: { a: () => { return this; } }
+  tsc:  { a: () => this; }
+  ours: { a: () => B }
+
+line 59: () => { return this; }
+  tsc:  () => this
+  ours: () => B
+
+line 62: () => { return { a: () => { return this; } }; }
+  tsc:  () => { a: () => this; }
+  ours: () => { a: () => B }
+
+line 63: { a: () => { return this; } }
+  tsc:  { a: () => this; }
+  ours: { a: () => B }
+
+line 64: () => { return this; }
+  tsc:  () => this
+  ours: () => B
+
+errors:
+line 4: ours: `Function` is not available in Submilli (tsc accepts)
+line 35: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 40: ours: `this` is only valid inside a class method or constructor body (tsc accepts)

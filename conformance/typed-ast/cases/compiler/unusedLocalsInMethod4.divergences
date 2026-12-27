@@ -1,0 +1,17 @@
+types: 91 of 235 tsc entries compared, 1 differ
+
+line 94: _
+  tsc:  any
+  ours: unknown
+
+errors:
+line 6: ours: A definite assignment assertion on a variable is excluded from this language profile. (tsc accepts)
+line 7: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 11: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 28: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 38: ours: A definite assignment assertion on a variable is excluded from this language profile. (tsc accepts)
+line 39: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 72: ours: `declare` is not allowed in a script (tsc accepts)
+line 76: ours: `export default` is not supported (tsc accepts)
+line 100: ours: `declare` is not allowed in a script (tsc accepts)
+line 121: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

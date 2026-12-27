@@ -316,8 +316,6 @@ fn a_shape_of_no_lowering_stays_refused_beside_an_error_in_a_part() {
         // INT-091).
         "function g<T extends unknown[], U extends unknown[]>(v: [ReturnType<typeof f>, ...T, ...U]) {}",
         "function g<T extends unknown[]>(v: [...T, ReturnType<typeof f>?]) {}",
-        // A `this` parameter's (O-60).
-        "function g(v: (this: number, y: ReturnType<typeof f>) => void) {}",
         // A cast's written type, of any part of its own (a `symbol`).
         "const v = 1 as unknown as [number, ...ReturnType<typeof f>[]];",
         "const v = 1 as unknown as new () => ReturnType<typeof f>;",

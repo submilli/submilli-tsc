@@ -16,10 +16,10 @@ function check(ok: boolean, id: number): void {
 }
 let seen = 0;
 class S {
-  static s?: number = 1;
+  static s: number | undefined = 1;
   static t: number | string = 2;
   static u: number = typeof this.t === "number" ? this.t + 1 : 0;
-  static v?: number = undefined;
+  static v: number | undefined = undefined;
   static get p(): number | undefined {
     return S.v;
   }

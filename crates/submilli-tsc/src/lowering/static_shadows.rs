@@ -24,7 +24,7 @@
 //! static field's initializer, or its static method or accessor (which
 //! `receivers` names as the class only where it means it). A `delete` of a
 //! static is row `static-field-init`'s (O-08 rejects the optional static
-//! field that a `delete`, O-77, needs; PRF-008).
+//! field that a `delete`, O-77, needs: STC0116).
 //!
 //! Two more own properties share the form (INT-074, D-492): over a static
 //! accessor a class inherits, which a base's field written through `super`

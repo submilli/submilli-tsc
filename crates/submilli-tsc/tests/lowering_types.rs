@@ -649,11 +649,10 @@ fn a_function_type_has_its_optional_and_rest_parameters_and_its_guard() {
         panic!();
     };
     assert!(fields["f"].ty.is_generic_function(), "{fields:#?}");
-    // The forms the contract has no function type of: a `this`
-    // parameter, a constructor (row `class-values`), a rest parameter's
+    // The forms the contract has no function type of (a `this`
+    // parameter is row `this-outside-class`' error): a constructor (row `class-values`), a rest parameter's
     // tuple with a rest element before its end, and an overload set.
     for (annotation, text) in [
-        ("(this: string) => void", "(this: string) => void"),
         ("new () => object", "new () => object"),
         (
             "(...rest: [...string[], number]) => void",

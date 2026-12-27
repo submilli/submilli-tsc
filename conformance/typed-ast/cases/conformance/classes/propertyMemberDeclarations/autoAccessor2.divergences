@@ -2,4 +2,4 @@ types: 0 of 23 tsc entries compared, 0 differ
 
 errors:
 line 2: ours: The type 'any' is excluded from this language profile. (tsc accepts)
-line 4: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 4: ours: the static field `#c` must be initialized (tsc accepts)

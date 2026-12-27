@@ -436,12 +436,12 @@ fn super_reads_and_writes_a_base_static_accessor_on_the_running_class() {
 }
 
 #[test]
-fn super_of_a_static_accessor_of_no_getter_read_is_refused() {
+fn super_of_a_static_accessor_of_no_getter_read_is_the_rows_error() {
     assert_eq!(
         messages(
             "class A {\n  static set p(x: number) {}\n}\nclass B extends A {\n  static r(): unknown {\n    return super.p;\n  }\n}\nfunction main(): number { return 0; }\n"
         ),
-        [not_lowered("the static accessor `A.p` of no getter, read")]
+        [common::write_only("p")]
     );
 }
 
@@ -585,7 +585,7 @@ fn a_narrower_static_of_a_part_no_check_tests_keeps_its_global() {
 
 #[test]
 fn a_redeclared_field_written_at_a_narrower_type_is_refused_and_at_its_own_written() {
-    // Row `field-redeclaration-narrowing` (PRF-008).
+    // Row `field-redeclaration-narrowing` (INT-178).
     assert_eq!(
         messages(
             "class B {\n  static s: string = \"b\";\n  static put(): void {\n    this.s = \"z\";\n  }\n}\nclass D extends B {\n  static s: \"d\" = \"d\";\n}\nfunction main(): string {\n  D.put();\n  return D.s;\n}\n"
@@ -1068,7 +1068,7 @@ fn a_redeclared_static_of_a_global_classs_instance_is_viewed_at_its_base() {
 #[test]
 fn a_copy_reads_a_setter_alone_as_a_static_of_no_getter() {
     // O-156's form: the setter's rule error, which covers the lowering's
-    // refusal of the read (row `setter-only-read`, PRF-008; INT-078).
+    // refusal of the read (row `setter-only-read`; INT-078).
     let found = messages(
         "class B {\n  static x: number = 1;\n  static get p(): number {\n    return this.x;\n  }\n  static set p(v: number) {\n    this.x = v;\n  }\n  static get2(): number {\n    return this.p;\n  }\n}\nclass D extends B {\n  static set p(v: number) {\n    B.x = v;\n  }\n}\nfunction main(): number { return D.get2(); }\n",
     );
@@ -1293,7 +1293,7 @@ fn super_in_a_held_static_method_of_a_class_of_no_subclass_lowers() {
 
 #[test]
 fn a_super_write_to_the_running_classs_own_narrower_field_is_checked() {
-    // Row `field-redeclaration-narrowing` (PRF-008), as through `this`.
+    // Row `field-redeclaration-narrowing` (INT-178), as through `this`.
     assert_eq!(
         messages(
             "class A {\n  static s: number | string = 1;\n}\nclass B extends A {\n  static m(v: string): number {\n    super.s = v;\n    return 0;\n  }\n}\nclass C extends B {\n  static s: number = 3;\n}\nfunction main(): number {\n  C.m(\"x\");\n  return 0;\n}\n"

@@ -1,0 +1,5 @@
+types: 0 of 7 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: `export default` is not supported (tsc accepts)
+line 5: ours: Properties on functions are excluded from this language profile. (tsc accepts)

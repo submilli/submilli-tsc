@@ -64,10 +64,12 @@ mod call_like;
 mod cast_rules;
 #[cfg(any(test, feature = "test-support"))]
 pub mod causes;
+mod class_declaration_rules;
 mod class_rules;
 pub mod command_line;
 pub mod compile;
 mod compile_thread;
+mod conversion_rules;
 mod declaration_rules;
 mod delete_rules;
 pub mod diagnostic;
@@ -96,6 +98,7 @@ mod loop_condition_hook_tests;
 mod lowering;
 mod member_rules;
 mod memory_fs;
+mod module_rules;
 mod modules;
 mod namespace_rules;
 #[cfg(test)]

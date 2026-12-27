@@ -497,6 +497,9 @@ impl<'a> Checker<'a> {
         // source's, and no readonly source property to it
         // (`hook_member_variance`, D-933); Go:
         // checker/relater.go:propertyRelatedTo.
+        // SUBMILLI INTERVENTION (O-120): nor a property with a setter
+        // alone to one that reads at a type with no `undefined`
+        // (`is_unreadable_at`); Go: checker/relater.go:propertyRelatedTo.
         self.hook_member_variance(
             r,
             source,
@@ -1259,6 +1262,13 @@ impl<'a> Checker<'a> {
                     None, /*headMessage*/
                     intersection_state,
                 );
+                // SUBMILLI INTERVENTION (O-120): the strict check's
+                // assignability relates no property with a setter alone to
+                // an index signature whose type holds no `undefined`
+                // (`hook_setter_only_index`); Go:
+                // checker/relater.go:membersRelatedToIndexInfo.
+                let related =
+                    self.hook_setter_only_index(r, prop, target_info, related, report_errors);
                 // SUBMILLI INTERVENTION (O-47): the strict check's
                 // assignability relates a mutable index signature's type
                 // back to each member's it takes, and none of a readonly

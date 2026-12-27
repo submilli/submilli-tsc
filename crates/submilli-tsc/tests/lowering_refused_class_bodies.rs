@@ -391,7 +391,6 @@ fn uses_of_the_class_in_its_bodies_are_its_stops() {
             "m() {{ return k(this.t2`x`, {r}); }} t2(s: TemplateStringsArray): number {{ return 1; }}"
         ),
         format!("m() {{ return k((C as any).t, {r}); }} static t = 1;"),
-        format!("static t?: number; static s() {{ delete C.t; {z} }}"),
         format!("static u() {{ return 1; }} static s() {{ C.u = () => {r}; }}"),
         // Locals, loop heads and a catch's variable read in the bodies
         // (the class's syntax search is the walk's, D-640).

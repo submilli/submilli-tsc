@@ -19,7 +19,7 @@
     clippy::cast_precision_loss
 )]
 
-use crate::prelude::Node;
+use crate::prelude::{Node, SyntaxKind};
 use crate::sources::text_of;
 
 /// The source text of `node` of the file `root`, from its first token,
@@ -39,6 +39,39 @@ pub(crate) fn quoted_range(ast: &crate::ast::Ast, root: Node, start: i32, end: i
         .and_then(|(start, end)| text.get(start..end))
         .map(|text| shortened(&text_of(text)))
         .unwrap_or_default()
+}
+
+/// The modifiers of the declaration `node` of the file `root` as written,
+/// one space between, without its decorators, `export` and `default`.
+pub(crate) fn keywords(ast: &crate::ast::Ast, root: Node, node: Node) -> String {
+    let keywords: Vec<String> = node
+        .modifiers(ast)
+        .nodes(ast)
+        .iter()
+        .filter(|modifier| {
+            !matches!(
+                modifier.kind(ast),
+                SyntaxKind::Decorator | SyntaxKind::ExportKeyword | SyntaxKind::DefaultKeyword
+            )
+        })
+        .map(|modifier| quoted_source(ast, root, modifier))
+        .collect();
+    keywords.join(" ")
+}
+
+/// The type `ty` of the file `root` as written ([`quoted_source`]), in a
+/// union with `undefined`: in parentheses where `| undefined` would join a
+/// part of it (a function, a constructor or a conditional type).
+pub(crate) fn quoted_or_undefined(ast: &crate::ast::Ast, root: Node, ty: Node) -> String {
+    let written = quoted_source(ast, root, ty);
+    if matches!(
+        ty.kind(ast),
+        SyntaxKind::FunctionType | SyntaxKind::ConstructorType | SyntaxKind::ConditionalType
+    ) {
+        format!("({written}) | undefined")
+    } else {
+        format!("{written} | undefined")
+    }
 }
 
 /// The most characters of a name or of source text a message quotes.

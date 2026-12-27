@@ -277,48 +277,41 @@ fn a_re_export_of_a_relative_module_is_the_pins_error_as_its_import_is() {
 
 #[test]
 fn a_default_export_is_the_operator_s_rejection() {
+    // (`module_rules.rs` tests the row's texts.)
     for (source, at) in [
         (
             "export default function f(): number {\n  return 1;\n}\nfunction main(): number {\n  return f();\n}\n",
-            "export default function f(): number {\n  return 1;\n}",
+            "export default",
         ),
         (
             "export default class C {\n  v = 1;\n}\nfunction main(): number {\n  return new C().v;\n}\n",
-            "export default class C {\n  v = 1;\n}",
+            "export default",
         ),
         (
             "const x = 1;\nexport default x;\nfunction main(): number {\n  return x;\n}\n",
-            "export default x;",
+            "export default",
         ),
         (
             "export default function (): number {\n  return 1;\n}\nfunction main(): number {\n  return 1;\n}\n",
-            "export default function (): number {\n  return 1;\n}",
+            "export default",
         ),
         (
             "interface I {\n  v: number;\n}\nexport default I;\nfunction main(): number {\n  return 1;\n}\n",
-            "export default I;",
+            "export default",
         ),
     ] {
         let diagnostics = refused(source);
         // The one error: the uses of the declaration have it as their root.
         assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        let diagnostic = &diagnostics[0];
-        assert_eq!(
-            diagnostic.message,
-            not_lowered("a default export (`export default`)"),
-            "{source}"
-        );
+        assert_eq!(diagnostics[0].message, common::DEFAULT_EXPORT, "{source}");
         let start = source.find(at).unwrap();
         assert_eq!(
-            (diagnostic.span.start as usize, diagnostic.span.end as usize),
+            (
+                diagnostics[0].span.start as usize,
+                diagnostics[0].span.end as usize
+            ),
             (start, start + at.len()),
             "{source}"
-        );
-        assert!(diagnostic.help[0].contains("O-74"), "{source}");
-        assert!(
-            diagnostic.notes[0]
-                .1
-                .contains("export the declaration by its name")
         );
     }
 }
@@ -485,32 +478,24 @@ fn a_class_merged_with_an_interface_is_the_operator_s_rejection() {
         let diagnostics = refused(source);
         assert_eq!(
             messages(&diagnostics),
-            [not_lowered("an interface merged with the class `C`")],
+            [common::merged_with_class("C")],
             "{source}"
         );
-        let diagnostic = &diagnostics[0];
-        let at = "interface C {\n  y: number;\n}";
-        let start = source.find(at).unwrap();
+        let start = source.find("interface C").unwrap() + "interface ".len();
         assert_eq!(
-            (diagnostic.span.start as usize, diagnostic.span.end as usize),
-            (start, start + at.len())
-        );
-        assert!(diagnostic.help[0].contains("O-73"));
-        assert!(
-            diagnostic.notes[0]
-                .1
-                .contains("declare the interface's members")
+            (
+                diagnostics[0].span.start as usize,
+                diagnostics[0].span.end as usize
+            ),
+            (start, start + 1)
         );
     }
     // Two interfaces merged with one class: one interface of two parts,
     // the one error at its first.
     let source = "interface C {\n  y: number;\n}\nclass C {\n  x = 1;\n}\ninterface C {\n  z: number;\n}\nfunction main(): number {\n  return 1;\n}\n";
     let diagnostics = refused(source);
-    assert_eq!(
-        messages(&diagnostics),
-        [not_lowered("an interface merged with the class `C`")]
-    );
-    assert_eq!(diagnostics[0].span.start, 0);
+    assert_eq!(messages(&diagnostics), [common::merged_with_class("C")]);
+    assert_eq!(diagnostics[0].span.start as usize, "interface ".len());
 }
 
 #[test]
@@ -593,10 +578,7 @@ fn an_export_the_pin_rejects_is_its_error_alone() {
     );
     // A default export of an interface: O-74's rejection.
     let source = "export default interface I {\n  a: number;\n}\nfunction main(): number {\n  return 1;\n}\n";
-    assert_eq!(
-        messages(&refused(source)),
-        [not_lowered("a default export (`export default`)")]
-    );
+    assert_eq!(messages(&refused(source)), [common::DEFAULT_EXPORT]);
 }
 
 #[test]
@@ -715,38 +697,35 @@ fn a_class_exported_under_several_names_has_each_entry_once() {
 
 #[test]
 fn an_export_of_a_name_default_is_the_operator_s_rejection() {
-    for statement in [
-        "export { a as default };",
-        "export { a as \"default\" };",
-        "export * as default from \"submilli:url\";",
-        "export { decodeQuery as default } from \"submilli:url\";",
+    for (statement, at) in [
+        ("export { a as default };", "a as default"),
+        ("export { a as \"default\" };", "a as \"default\""),
+        ("export * as default from \"submilli:url\";", "* as default"),
+        (
+            "export { decodeQuery as default } from \"submilli:url\";",
+            "decodeQuery as default",
+        ),
     ] {
         let source =
             format!("const a = 1;\n{statement}\nfunction main(): number {{\n  return a;\n}}\n");
         let diagnostics = refused(&source);
         assert_eq!(
             messages(&diagnostics),
-            [not_lowered("a default export (`export default`)").as_str()],
+            [common::EXPORT_AS_DEFAULT],
             "{statement}"
         );
-        let start = source.find(statement).unwrap();
+        let start = source.find(at).unwrap();
         assert_eq!(
             (
                 diagnostics[0].span.start as usize,
                 diagnostics[0].span.end as usize
             ),
-            (start, start + statement.len())
+            (start, start + at.len())
         );
-        assert!(diagnostics[0].help[0].contains("O-74"));
     }
     // A class of no name.
     let source = "export default class {\n  v = 1;\n}\nfunction main(): number {\n  return 1;\n}\n";
-    let diagnostics = refused(source);
-    assert_eq!(
-        messages(&diagnostics),
-        [not_lowered("a default export (`export default`)")]
-    );
-    assert!(diagnostics[0].help[0].contains("O-74"));
+    assert_eq!(messages(&refused(source)), [common::DEFAULT_EXPORT]);
 }
 
 #[test]
@@ -872,37 +851,41 @@ fn the_operator_s_rejections_are_reported_beside_the_program_s_errors() {
     for (source, rejection) in [
         (
             "export default class C {\n  x: number = \"s\";\n}\nfunction main(): number {\n  return 1;\n}\n",
-            "a default export (`export default`)",
+            common::DEFAULT_EXPORT.to_string(),
         ),
         (
             "export default function f(): number {\n  const s: string = 1;\n  return 1;\n}\nfunction main(): number {\n  return 1;\n}\n",
-            "a default export (`export default`)",
+            common::DEFAULT_EXPORT.to_string(),
         ),
         (
             "export default nope;\nfunction main(): number {\n  return 1;\n}\n",
-            "a default export (`export default`)",
+            common::DEFAULT_EXPORT.to_string(),
         ),
         (
             "export { nope as default };\nfunction main(): number {\n  return 1;\n}\n",
-            "a default export (`export default`)",
+            common::EXPORT_AS_DEFAULT.to_string(),
         ),
         (
             "interface I {\n  a: number;\n  a: string;\n}\nclass I {}\nfunction main(): number {\n  return 1;\n}\n",
-            "an interface merged with the class `I`",
+            common::merged_with_class("I"),
         ),
     ] {
         let diagnostics = refused(source);
-        let rejected: Vec<&Diagnostic> = diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.message.contains("cannot lower"))
-            .collect();
-        assert_eq!(rejected.len(), 1, "{source}\n{diagnostics:#?}");
-        assert_eq!(rejected[0].message, not_lowered(rejection), "{source}");
-        assert!(
-            rejected[0].help[0].contains("the operator's O-7"),
-            "{source}"
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.message == rejection)
+                .count(),
+            1,
+            "{source}\n{diagnostics:#?}"
         );
         assert!(diagnostics.len() > 1, "{source}");
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| !diagnostic.message.contains("cannot lower")),
+            "{source}\n{diagnostics:#?}"
+        );
     }
 }
 
@@ -1024,7 +1007,7 @@ fn the_remaining_edges_of_the_module_forms_and_merges() {
             "Duplicate identifier 'C'.",
             "Duplicate identifier 'C'.",
             "Duplicate identifier 'C'.",
-            &not_lowered("an interface merged with the class `C`"),
+            &common::merged_with_class("C"),
         ]
     );
     // A parameter two later parts constrain alike: the first's.
@@ -1091,12 +1074,18 @@ fn export_equals_under_a_directive_is_the_pins_error_and_its_rows() {
 }
 
 #[test]
-fn a_rejection_the_pin_reports_at_the_construct_is_its_error_alone() {
+fn two_default_exports_are_the_pins_errors_and_the_rows() {
+    // The pin's says one may stay, the row's that none may.
     let source =
         "export default 1;\nexport default 2;\nfunction main(): number {\n  return 1;\n}\n";
     assert_eq!(
         messages(&refused(source)),
-        ["A module cannot have multiple default exports."; 2]
+        [
+            "A module cannot have multiple default exports.",
+            "A module cannot have multiple default exports.",
+            common::DEFAULT_EXPORT,
+            common::DEFAULT_EXPORT,
+        ]
     );
 }
 

@@ -24,7 +24,7 @@ function check(ok: boolean, id: number): void {
   }
 }
 class S {
-  static f?: (i: number) => number = (i: number) => i * 2;
+  static f: ((i: number) => number) | undefined = (i: number) => i * 2;
   static g(): number {
     return this.f?.(1) ?? 0;
   }

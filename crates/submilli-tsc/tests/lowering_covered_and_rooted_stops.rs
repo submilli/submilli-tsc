@@ -186,8 +186,8 @@ fn a_body_after_a_covered_result_is_walked_outside_the_top_level() {
 #[test]
 fn a_covered_this_parameter_stops_its_header_at_once() {
     // Its reads may make the result, which the covering walk does not link
-    // to it: the body is not walked (the fixed program refuses the `this`
-    // parameter, O-60, and walks no body either).
+    // to it: the body is not walked (the fixed program's error is the `this`
+    // parameter's, O-60, and no body is walked either).
     let source = "function g(this: Nope, y: number) { const a = [1 as unknown as symbol]; return 1; }\nfunction main(): void {}\n";
     let found = located(source);
     sound(source, &found);
@@ -195,9 +195,11 @@ fn a_covered_this_parameter_stops_its_header_at_once() {
     let fixed = "function g(this: { a: 1 }, y: number) { const a = [1 as unknown as symbol]; return 1; }\nfunction main(): void {}\n";
     let fixed_found = located(fixed);
     assert_eq!(
-        refused_at(&fixed_found),
-        ["this: { a: 1 }".to_string()],
-        "{fixed_found:#?}"
+        fixed_found,
+        [(
+            "this: { a: 1 }".to_string(),
+            common::THIS_PARAMETER.to_string()
+        )]
     );
 }
 
@@ -421,23 +423,15 @@ fn a_rooted_callee_or_receiver_hides_no_argument() {
 
 #[test]
 fn a_function_refused_for_a_part_of_its_own_hides_its_calls_arguments() {
-    // Its refusal stays once the alias is fixed (a parameter of `symbol`, a
-    // `this` parameter): its calls are its error's, as in the fixed
+    // Its refusal stays once the alias is fixed (a parameter of
+    // `symbol`): its calls are its error's, as in the fixed
     // program, which walks none of their arguments either. (A
     // documentation comment lowers since INT-118: its entry left the
     // table.)
-    for body in [
-        format!(
-            "function k(a: S, b: symbol, g: () => number): number {{ return 1; }}\nk({CAST}, {SYM}, {});",
-            closure()
-        ),
-        format!(
-            "function k(this: unknown, a: S, g: () => number): number {{ return 1; }}\nk({CAST}, {});",
-            closure()
-        ),
-    ] {
-        rooted_as_fixed(&body);
-    }
+    rooted_as_fixed(&format!(
+        "function k(a: S, b: symbol, g: () => number): number {{ return 1; }}\nk({CAST}, {SYM}, {});",
+        closure()
+    ));
     // A function with properties (O-84): its calls are its refusal's, so
     // its call's closure is not walked, as in the fixed program, whose
     // refusal at `k` is covered by O-84's rule at `k.x` (PRF-013).
@@ -988,14 +982,20 @@ fn many_callbacks_and_stopped_members_are_bounded() {
 #[test]
 fn a_methods_covered_this_parameter_asks_no_later_parameter() {
     // The parameters after it are not asked (`class_parameters`): the
-    // fixed program refuses the `this` parameter alone (O-60).
+    // fixed program's error is the `this` parameter's alone (O-60).
     let source =
         "class C { m(this: Nope, y: symbol): number { return 1; } }\nfunction main(): void {}\n";
     let found = located(source);
     sound(source, &found);
     assert!(refused_at(&found).is_empty(), "{found:#?}");
     let fixed = "class C { m(this: { a: 1 }, y: symbol): number { return 1; } }\nfunction main(): void {}\n";
-    assert_eq!(refused_at(&located(fixed)), ["this: { a: 1 }".to_string()]);
+    assert_eq!(
+        located(fixed),
+        [(
+            "this: { a: 1 }".to_string(),
+            common::THIS_PARAMETER.to_string()
+        )]
+    );
 }
 
 #[test]

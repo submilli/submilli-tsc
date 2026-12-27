@@ -220,13 +220,28 @@ impl ParsedScript for Watched {
     fn check(self: Box<Self>, request: &ScriptRequest<'_>) -> Result<CheckedScript, CompileError> {
         let file = self.parsed.file();
         let trusted = trusts_its_guards(self.parsed.source());
+        let stated: Vec<String> = stated_warnings(self.parsed.source())
+            .map(String::from)
+            .collect();
         let mut checked = self.parsed.check(request);
         if trusted && let Ok(checked) = &mut checked {
             checked
                 .diagnostics
                 .retain(|diagnostic| !is_unkept_predicate(&diagnostic.message));
         }
+        // (A script's warnings are the ones it states, each once: they are
+        // taken off, and any other, or a stated one not given, is a refusal.)
+        let mut missing = stated;
+        if let Ok(checked) = &mut checked {
+            checked.diagnostics.retain(|diagnostic| {
+                let given = missing.iter().position(|stated| {
+                    diagnostic.severity == up::Severity::Warning && *stated == diagnostic.message
+                });
+                given.map(|index| missing.remove(index)).is_none()
+            });
+        }
         let refusal = match &checked {
+            Ok(_) if !missing.is_empty() => Some(format!("no warning: {missing:?}")),
             Ok(checked) if checked.diagnostics.is_empty() => None,
             Ok(checked) => Some(messages(&checked.diagnostics)),
             Err(error) => Some(messages(&error.clone().into_diagnostics(file))),
@@ -250,6 +265,16 @@ pub fn trusts_its_guards(source: &str) -> bool {
         .lines()
         .take_while(|line| line.starts_with("//"))
         .any(|line| line.starts_with("// trusts its guards: "))
+}
+
+/// The warnings the script `source` states in its leading comment lines
+/// (`// warns: <message>`): the check gives each and no other, and the script
+/// runs (row `to-string-shape`, a warning's alone).
+pub fn stated_warnings(source: &str) -> impl Iterator<Item = &str> {
+    source
+        .lines()
+        .take_while(|line| line.starts_with("//"))
+        .filter_map(|line| line.strip_prefix("// warns: "))
 }
 
 /// Whether `message` is of an error of the rows that hold a function to the

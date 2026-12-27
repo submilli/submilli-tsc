@@ -1,0 +1,5 @@
+types: 0 of 14 tsc entries compared, 0 differ
+
+errors:
+line 8: ours: Type 'C' is not assignable to type 'D'. (tsc accepts)
+line 12: ours: the class `C` cannot merge with an interface of its name (tsc accepts)

@@ -1,8 +1,7 @@
 # The owner of each construct the lowering refuses (INT-028): the construct's class, the row of
 # docs/plan.md that lowers it or the profile row's owner that rejects it, and what it is.
 `…`	INT-098	a meta-property the lowering does not express: `import.meta`, `new.target` outside a class form
-`…` of the value `…` that is no class	PRF-008	row `class-forms`: `instanceof` of no class
-`…` outside a class	PRF-008	row `this-outside-class`
+`…` of the value `…` that is no class	EXT-001	row `class-forms`: `instanceof` of no class
 a `BinaryExpression`	INT-098	a brand check `#x in o` of a class the lowering does not build (INT-130 refuses it at its declaration)
 a `ClassDeclaration`	EXT-001	Cargo feature `nested-classes` (on in the run): a class that is a statement's body
 a `ConstructSignature`	EXT-001	Cargo feature `class-values` (on in the run; row `construct-signatures`, O-64)
@@ -11,29 +10,26 @@ a `DebuggerStatement`	INT-098	`debugger`
 a `DeclareKeyword`	INT-098	a `declare` the lowering does not take, such as a function's of a body (the pin's TS1183)
 a `FunctionDeclaration`	EXT-001	Cargo features `overloads` and `async` (on in the run): an overload or an `async` function
 a `GetAccessor`	EXT-001	Cargo feature `object-accessors` (on in the run; row `object-literal-accessors`)
-a `HeritageClause`	PRF-008	row `class-forms`
+a `HeritageClause`	EXT-001	row `class-forms`
 a `MethodDeclaration`	EXT-001	Cargo feature `async` (on in the run): an `async` method
 a `MethodSignature`	INT-098	a method signature the lowering does not express
 a `ModuleDeclaration`	EXT-001	Cargo feature `namespaces` (on in the run)
-a `Parameter`	PRF-008	row `class-forms`: a parameter property's pattern or modifier
 a `PrivateIdentifier`	INT-098	a private name of a class the lowering does not build, or where TypeScript reports it (`(#x) in o`)
 a `PropertyAccessExpression`	INT-098	a member read the lowering does not express
-a `PropertyDeclaration`	PRF-008	row `class-forms`
+a `PropertyDeclaration`	EXT-001	row `class-forms`
 a `PropertySignature`	INT-098	a property signature the lowering does not express
 a `SetAccessor`	EXT-001	Cargo feature `object-accessors` (on in the run; row `object-literal-accessors`)
 a `TypeAliasDeclaration`	INT-098	a type alias where the lowering does not lift it
 a `VariableDeclarationList`	EXT-001	Cargo feature `using` (on in the run): a `using` loop head
 a `VariableStatement`	EXT-001	Cargo feature `using` (on in the run): a `using` declaration (also a `let` or `const` that is a statement's body, the pin's TS1156)
 a `YieldExpression`	EXT-001	Cargo feature `generators` (on in the run)
-a `…` of a value in the constructor of the class `…`	PRF-008	row `class-forms`: a constructor's `return` of a value
+a `…` of a value in the constructor of the class `…`	EXT-001	row `class-forms`: a constructor's `return` of a value
 a `…` of a value of type `…`	EXT-001	Cargo feature `class-values` (on in the run): a `new` of a class value
-a `…` parameter	PRF-008	row `this-outside-class`: a `this` parameter
 a call of `…`, a member some values of a union hold by name as a generic method	INT-047	a member of a union held as a generic method (row `generic-value-conversions`, O-141, I-453)
 a call of a callee that is not a name	EXT-001	Cargo feature `tagged-templates` (on in the run): a tag that is not a name
 a call of a value of type `…`	INT-098	a call of a value the lowering does not express
 a call that packs its arguments into `…`	INT-126	variadic tuples' call forms
 a class expression	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
-a default export (`…`)	PRF-008	row `default-exports`
 a function with properties	EXT-001	a property a declaration merged with the function gives (a namespace's: Cargo feature `namespaces`, on in the run); a written one is row `function-expando`'s error (PRF-013)
 a rest parameter of the type `…`	INT-124	variadic rest parameters
 a use of `…` before `…`, which it needs, is declared	INT-098	a use before a declaration it needs
@@ -49,14 +45,13 @@ an `Identifier`	INT-098	an empty `var` loop head (the pin's TS1123), the gate's 
 an `ImportDeclaration`	INT-129	an import a script cannot load: a case that is a module is checked as a package of its file by INT-129
 an `ImportKeyword`	INT-098	an `import` the pin rejects (TS1326, type arguments) beside its error
 an import of the relative module `…`	INT-129	a script's relative import, refused at its specifier, where the pin's TS2307 covers it (since INT-134; before, at the statement); a case that is a module is checked as a package of its file by INT-129
-an index signature of the class `…`	PRF-008	row `class-forms`
+an index signature of the class `…`	EXT-001	row `class-forms`
 an instantiation expression of a value of type `…`	INT-101	instantiation expressions
-an interface merged with the class `…`	PRF-008	row `interface-merging`
-the base `…` of the class `…`, which names no class	PRF-008	row `class-forms`: a base that is no class declaration
-the base `…` of the class `…`, which the global scope declares as no class	PRF-008	row `class-forms`
+the base `…` of the class `…`, which names no class	EXT-001	row `class-forms`: a base that is no class declaration
+the base `…` of the class `…`, which the global scope declares as no class	EXT-001	row `class-forms`
 the class `…` declared below the top level	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
 the class `…` read as a value	EXT-001	Cargo feature `class-values` (on in the run)
-the computed name `…` of a member of the class `…`	PRF-008	row `class-forms`: a computed member name that is no literal
+the computed name `…` of a member of the class `…`	EXT-001	row `class-forms`: a computed member name that is no literal
 the element `…` of a class	INT-098	an element read of a class value
 the element `…` of a class's instance	INT-098	an element read of an instance
 the element `…` of a union of types	INT-098	an element read of a union the lowering does not express
@@ -83,8 +78,6 @@ the private name `…` beside a member named by its text, of the class `…`	EXT
 the read of `…` in a pattern, of a value of the type `…`	INT-098	a pattern's read of a value the lowering does not express
 the reference to `…`	INT-098	a read of a name the lowering refuses with its declaration
 the spread of a value of type `…`	PRF-009	rows of spreads (`spread-built-in`, `generic-spread`)
-the static auto-accessor `…` of the class `…` of no initializer	PRF-008	row `static-field-init`
-the static field `…` of the class `…` of no initializer	PRF-008	row `static-field-init`
 the static member `…` that no class declares, written as `…`	INT-098	a static member no class declares
 the static member that no class declares, written as `…`	INT-098	a static member no class declares
 the type `…`	INT-098	a type the lowering does not express: conditional, template and constructor types, `typeof` a class, and others

@@ -1,0 +1,5 @@
+types: 0 of 86 tsc entries compared, 0 differ
+
+errors:
+line 16: ours: a `this` parameter is not supported: the function runs with any `this` once it is read off its object (tsc accepts)
+line 27: ours: a `this` parameter is not supported: the function runs with any `this` once it is read off its object (tsc accepts)

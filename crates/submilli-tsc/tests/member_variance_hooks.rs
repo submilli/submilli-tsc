@@ -2125,13 +2125,13 @@ fn a_returned_literal_a_method_of_it_reads_is_held_by_that_method() {
     let source = made(
         "type G = { v: string | null; get(): string };\nfunction take(h: () => G): void { h().v = null; }\nconst mk = () => ({ v: \"a\", get(): string { return this.v; } });\ntake(mk);",
     );
-    // (The lowering reaches no such `this` yet.)
-    let unlowered = error("STC0025", "this", "not-lowered");
+    // (Beside row `this-outside-class`' error, O-60.)
+    let outside = error("STC0113", "this", "this-outside-class");
     rejected_with(
         &source,
         &[
             error("TS2345", "mk", WRITABLE_MEMBER_INVARIANCE),
-            unlowered.clone(),
+            outside.clone(),
         ],
     );
     // Written at the target, the target types its `this`.
@@ -2139,7 +2139,7 @@ fn a_returned_literal_a_method_of_it_reads_is_held_by_that_method() {
         &made(
             "type G = { v: string | null; get(): string | null };\nfunction take(h: () => G): void { h().v = null; }\ntake(() => ({ v: \"a\", get(): string | null { return this.v; } }));",
         ),
-        &[unlowered],
+        &[outside],
     );
     // A function that a name gives and that declares its `this`; a method
     // of a class, and of an interface, read as a value.
@@ -2779,8 +2779,13 @@ fn a_call_s_this_of_no_argument_is_its_pair() {
     rejected_with(
         "function g(this: void | { a: number }): number {\n  return 0;\n}\ng();\nfunction h(this: unknown): number {\n  return 1;\n}\nh();\n",
         &[
+            error(
+                "STC0113",
+                "this: void | { a: number }",
+                "this-outside-class",
+            ),
+            error("STC0113", "this: unknown", "this-outside-class"),
             error("STC0064", "void", "void-position"),
-            error("STC0025", "this: unknown", "not-lowered"),
         ],
     );
 }
@@ -3887,4 +3892,151 @@ fn a_site_whose_place_takes_the_value_s_own_type_relates_the_assignment_s_target
     accepted(
         "function f(a: number[] | undefined, b: number[] | undefined): number {\n  return (a ??= (b ??= [])).length;\n}\n",
     );
+}
+
+// ---------------------------------------------------------------------
+// setter-only-read (O-120)
+// ---------------------------------------------------------------------
+
+const SETTER_ONLY_READ: &str = "setter-only-read";
+
+const WRITE_ONLY: &str = "class W {\n  v = 1;\n  set w(n: number) {\n    this.v = n;\n  }\n}\n";
+
+#[test]
+fn a_property_with_only_a_setter_does_not_relate_to_one_that_reads() {
+    for (rest, code, at) in [
+        ("const r: { w: number } = new W();\n", "TS2322", "r"),
+        // A readonly view reads too; so does a member of a method's type.
+        (
+            "const r: { readonly w: number } = new W();\n",
+            "TS2322",
+            "r",
+        ),
+        (
+            "function f(r: { w: number }): void {}\nf(new W());\n",
+            "TS2345",
+            "new W()",
+        ),
+        (
+            "function f<T>(r: { w: T }): void {}\nf(new W());\n",
+            "TS2345",
+            "new W()",
+        ),
+        (
+            "function f<T extends { w: number }>(r: T): void {}\nf(new W());\n",
+            "TS2345",
+            "new W()",
+        ),
+        // A mapped type's member is an ordinary property, a view.
+        ("const r: Pick<W, \"w\"> = new W();\n", "TS2322", "r"),
+        ("const r: Readonly<W> = new W();\n", "TS2322", "r"),
+        (
+            "class V {\n  set w(n: number) {}\n}\nfunction f(x: W & V): void {\n  const r: { readonly w: number } = x;\n}\n",
+            "TS2322",
+            "r",
+        ),
+        // A mapped type of another value.
+        (
+            "type L = { readonly [K in keyof W]: number };\nconst r: L = new W();\n",
+            "TS2322",
+            "r",
+        ),
+        (
+            "const r: { a: { w: number } }[] = [{ a: new W() }];\n",
+            "TS2322",
+            "a",
+        ),
+        (
+            "class D implements R {\n  set w(n: number) {}\n}\ninterface R {\n  w: number;\n}\n",
+            "TS2420",
+            "D",
+        ),
+        (
+            "abstract class A {\n  abstract w: number;\n}\nclass D extends A {\n  set w(n: number) {}\n}\n",
+            "TS2415",
+            "D",
+        ),
+        (
+            "interface R {\n  w: number;\n}\ninterface S extends R {\n  set w(n: number);\n}\n",
+            "TS2430",
+            "S",
+        ),
+        (
+            "type S = { set w(n: number) };\nfunction f(s: S): void {\n  const r: { [k: string]: number } = s;\n}\n",
+            "TS2322",
+            "r",
+        ),
+        (
+            "type S = { set w(n: number) };\nfunction f(s: S): void {\n  const r: { readonly [k: string]: number } = s;\n}\n",
+            "TS2322",
+            "r",
+        ),
+    ] {
+        let source = format!("{WRITE_ONLY}{rest}");
+        let mut expected = vec![error(code, at, SETTER_ONLY_READ)];
+        // (An interface's setter does not lower yet.)
+        let setter = "set w(n: number);";
+        if rest.contains(setter) {
+            expected.push(error("STC0025", setter, "not-lowered"));
+        }
+        expected.sort_by_key(|(_, at, _)| source.rfind(at.as_str()));
+        let mut found = rejected_with(&source, &expected);
+        found.retain(|diagnostic| diagnostic.rule == Some(SETTER_ONLY_READ));
+        let error = found.remove(0);
+        let text = text(&error);
+        assert!(
+            text.contains("Type 'undefined' is not assignable to type '"),
+            "{text}"
+        );
+        assert!(
+            text.contains("a property with only a setter reads as `undefined`: declare a getter of its name beside the setter"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_property_with_only_a_setter_relates_where_its_read_fits() {
+    for rest in [
+        // At a type that holds `undefined`, at another setter, at a type
+        // without it, at its own class and its base.
+        "const r: { readonly w?: number } = new W();\n",
+        "const r: { readonly w: number | undefined } = new W();\n",
+        "const r: { readonly w: unknown } = new W();\n",
+        "const r: { v: number } = new W();\n",
+        "class D extends W {}\nconst r: W = new D();\n",
+        "const r: Readonly<Partial<W>> = new W();\n",
+        // From a mapped type's member, which any value may give.
+        "const p: Pick<W, \"w\"> = { w: 3 };\nconst r: { readonly w: number } = p;\n",
+        "const p: Pick<W, \"w\"> = { w: 3 };\nconst r: Readonly<Record<string, number>> = p;\n",
+        "function f(p: Pick<W, \"w\"> & Readonly<W>): { readonly w: number } {\n  return p;\n}\n",
+        // A pair, and an auto-accessor.
+        "class P {\n  get w(): number {\n    return 1;\n  }\n  set w(n: number) {}\n}\nconst r: { w: number } = new P();\n",
+        "class P {\n  accessor w = 1;\n}\nconst r: { w: number } = new P();\n",
+    ] {
+        accepted(&format!("{WRITE_ONLY}{rest}"));
+    }
+    // (An interface's setter does not lower yet.)
+    rejected_with(
+        &format!("{WRITE_ONLY}interface S {{\n  set w(n: number);\n}}\nconst r: S = new W();\n"),
+        &[error("STC0025", "set w(n: number);", "not-lowered")],
+    );
+}
+
+#[test]
+fn a_setter_that_hides_its_base_s_getter_is_the_class_rule_s_error_alone() {
+    // (O-156's STC0037 at the setter: no relation of the class to its base
+    // fails beside it.)
+    for source in [
+        "class A {\n  get w(): number {\n    return 3;\n  }\n}\nclass B extends A {\n  set w(n: number) {}\n}\nconst a: A = new B();\n",
+        // An abstract auto-accessor declares a getter.
+        "abstract class A {\n  abstract accessor w: number;\n}\nclass B extends A {\n  set w(n: number) {}\n}\n",
+    ] {
+        let found = ours(source);
+        let codes: Vec<String> = seen(source, &found)
+            .into_iter()
+            .map(|(code, ..)| code)
+            .collect();
+        assert_eq!(codes, ["STC0037"], "{source}");
+    }
 }

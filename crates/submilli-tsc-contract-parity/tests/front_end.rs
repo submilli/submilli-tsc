@@ -189,7 +189,9 @@ fn a_main_the_lowering_leaves_out_is_no_missing_main() {
     assert_eq!(failed.fatal, None);
     assert_eq!(
         messages(&failed.diagnostics),
-        ["this compiler cannot lower a `this` parameter to the runtime's typed AST yet"]
+        [
+            "a `this` parameter is not supported: the function runs with any `this` once it is read off its object"
+        ]
     );
 }
 

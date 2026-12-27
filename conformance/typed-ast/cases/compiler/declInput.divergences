@@ -1,0 +1,4 @@
+types: 0 of 20 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: the class `bar` cannot merge with an interface of its name (tsc accepts)

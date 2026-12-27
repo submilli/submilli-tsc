@@ -472,6 +472,50 @@ pub fn is_lowerings(rule: Option<&str>) -> bool {
     matches!(rule, Some("not-lowered" | "cast-erased" | "cast-targets"))
 }
 
+/// Whether `rule` is a row of PRF-008 that a program of another row's tests
+/// may break beside it: a `this` parameter (O-60), or an interface merged
+/// with a class (O-73). `class_declaration_rules.rs` tests them.
+pub fn is_class_declarations(rule: Option<&str>) -> bool {
+    matches!(rule, Some("this-outside-class" | "interface-merging"))
+}
+
+/// Row `this-outside-class`' error (STC0113) at a `this` parameter.
+pub const THIS_PARAMETER: &str = "a `this` parameter is not supported: the function runs with any `this` once it is read off its object";
+
+/// Row `this-outside-class`' error (STC0113) at a `this` outside a class.
+pub const THIS_OUTSIDE_CLASS: &str =
+    "`this` is only valid inside a class method or constructor body";
+
+/// Row `default-exports`' error (STC0115) at an `export default`.
+pub const DEFAULT_EXPORT: &str = "`export default` is not supported";
+
+/// Row `default-exports`' error (STC0115) at an export named `default`.
+pub const EXPORT_AS_DEFAULT: &str =
+    "an export of the name `default` is a default export, which is not supported";
+
+/// Row `interface-merging`'s error (STC0114) at an interface merged with
+/// the class `name`.
+pub fn merged_with_class(name: &str) -> String {
+    format!("the class `{name}` cannot merge with an interface of its name")
+}
+
+/// Row `static-field-init`'s error (STC0116) at the static field `name` of
+/// no initializer.
+pub fn static_without_value(name: &str) -> String {
+    format!("the static field `{name}` must be initialized")
+}
+
+/// Row `static-field-init`'s error (STC0116) at the optional static field
+/// `name`.
+pub fn static_optional(name: &str) -> String {
+    format!("the static field `{name}` cannot be optional")
+}
+
+/// Row `setter-only-read`'s error (STC0118) at a read of the setter `name`.
+pub fn write_only(name: &str) -> String {
+    format!("property `{name}` is write-only (no getter)")
+}
+
 /// The message of a cast to `target`, which no run-time test checks (rows
 /// `cast-erased` and `cast-targets`, STC0085 and STC0086).
 pub fn untested_cast(target: &str) -> String {

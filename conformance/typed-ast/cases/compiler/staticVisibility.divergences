@@ -2,5 +2,5 @@ types: 2 of 43 tsc entries compared, 0 differ
 
 errors:
 line 3: ours: The type 'any' is excluded from this language profile. (tsc accepts)
-line 4: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 4: ours: the static field `s` must be initialized (tsc accepts)
 line 7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

@@ -1,0 +1,5 @@
+types: 0 of 8 tsc entries compared, 0 differ
+
+errors:
+line 4: ours: the class `Foo` cannot merge with an interface of its name (tsc accepts)
+line 7: ours: `export default` is not supported (tsc accepts)

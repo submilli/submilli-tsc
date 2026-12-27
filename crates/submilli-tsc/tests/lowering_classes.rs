@@ -342,7 +342,7 @@ fn a_static_field_is_written_as_its_global_and_a_this_type_is_the_class() {
 
 /// What this part does not lower, each a program, the text its refusal is
 /// at and the construct it names, by owner.
-const REFUSED: [(&str, &str, &str); 19] = [
+const REFUSED: [(&str, &str, &str); 16] = [
     // The operator's decisions (D-430): a base the prelude declares as an
     // interface (CD-025) and a class's index signature (CD-024), rejected
     // for now, EXT-001's. The soundness rows' forms are their rules'
@@ -366,25 +366,9 @@ const REFUSED: [(&str, &str, &str); 19] = [
         "an index signature of the class `C`",
     ),
     (
-        "class C {\n  static accessor s: number;\n}\nfunction main(): number { return 0; }",
-        "s",
-        "the static auto-accessor `s` of the class `C` of no initializer",
-    ),
-    (
-        "class C {\n  static s?: number = 1;\n}\nfunction main(): number {\n  delete C.s;\n  return 0;\n}",
-        "C.s",
-        "the `delete` of the static field `C.s`",
-    ),
-    (
         "class C {\n  x = 1;\n  constructor() {\n    console.log(new.target === C);\n  }\n}\nfunction main(): number { return new C().x; }",
         "new.target",
         "`new.target`",
-    ),
-    // PRF-008 (row `static-field-init`, O-08).
-    (
-        "class C {\n  static x: number | undefined;\n}\nfunction main(): number { return 0; }",
-        "x",
-        "the static field `x` of the class `C` of no initializer",
     ),
     // (A decorator is the syntax gate's, row `decorators`: below.)
     // EXT-001: a private name beside a member of its string (CD-028's
@@ -1153,7 +1137,7 @@ fn types_in_a_refused_class_are_refused_in_linear_time() {
 #[test]
 fn a_this_of_a_member_is_the_instance_and_one_elsewhere_is_refused() {
     // An arrow function in a method reads the method's `this`; a function
-    // expression's own `this` is O-60's refusal.
+    // expression's own `this` is O-60's error.
     let typed_ast = lowered(
         "class C {\n  n: number = 1;\n  f(): () => number {\n    return () => this.n;\n  }\n}\nfunction main(): number {\n  return new C().f()();\n}\n",
     );
@@ -1167,7 +1151,7 @@ fn a_this_of_a_member_is_the_instance_and_one_elsewhere_is_refused() {
     );
     assert_eq!(
         found.first().map(|(_, message)| message.as_str()),
-        Some(not_lowered("a `this` parameter").as_str()),
+        Some(common::THIS_PARAMETER),
         "{found:#?}"
     );
 }

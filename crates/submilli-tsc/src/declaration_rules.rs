@@ -300,22 +300,13 @@ fn module_level_lets(
         if checker.is_type_assignable_to(undefined, declared) {
             continue;
         }
-        let written = crate::quoting::quoted_source(ast, root, ty);
-        let or_undefined = if matches!(
-            ty.kind(ast),
-            SyntaxKind::FunctionType | SyntaxKind::ConstructorType | SyntaxKind::ConditionalType
-        ) {
-            format!("({written}) | undefined")
-        } else {
-            format!("{written} | undefined")
-        };
         found.push((
             declaration,
             name,
             Finding::RequiredInitializer {
                 name: crate::quoting::quoted_source(ast, root, name),
-                ty: written,
-                or_undefined,
+                ty: crate::quoting::quoted_source(ast, root, ty),
+                or_undefined: crate::quoting::quoted_or_undefined(ast, root, ty),
             },
         ));
     }

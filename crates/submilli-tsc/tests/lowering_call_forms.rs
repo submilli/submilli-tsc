@@ -19,13 +19,15 @@ use std::fmt::Write as _;
 
 use common::typecheck_to_typed_ast;
 use submilli_front_end::typed_ast::{TypedExpr, TypedExprKind, TypedStmtKind};
-use submilli_front_end::{ExprId, FileId, StmtId, Type, TypedAst};
+use submilli_front_end::{ExprId, FileId, Severity, StmtId, Type, TypedAst};
 
 const FILE: FileId = FileId(4);
 
 /// The typed AST of `source`, which must lower.
 fn lowered(source: &str) -> TypedAst {
-    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let (typed_ast, mut diagnostics) = typecheck_to_typed_ast(source, FILE);
+    // (Row `to-string-shape`'s warnings, STC0117, stop nothing.)
+    diagnostics.retain(|diagnostic| diagnostic.severity != Severity::Warning);
     assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
     typed_ast
 }

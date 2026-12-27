@@ -1,0 +1,9 @@
+types: 0 of 67 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 11: ours: the static field `r` must be initialized (tsc accepts)
+line 15: ours: the static field `u` must be initialized (tsc accepts)
+line 27: ours: the static field `r` must be initialized (tsc accepts)
+line 31: ours: the static field `u` must be initialized (tsc accepts)

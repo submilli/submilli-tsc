@@ -1,0 +1,13 @@
+types: 24 of 108 tsc entries compared, 0 differ
+
+errors:
+line 19: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 20: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 21: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 43: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 44: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 88: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 89: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 90: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 91: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 110: ours: The type 'any' is excluded from this language profile. (tsc accepts)

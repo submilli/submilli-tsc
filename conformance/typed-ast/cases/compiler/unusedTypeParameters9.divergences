@@ -1,0 +1,6 @@
+types: 0 of 11 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: the class `C1` cannot merge with an interface of its name (tsc accepts)
+line 7: ours: the class `C2` cannot merge with an interface of its name (tsc accepts)
+line 14: ours: The type 'any' is excluded from this language profile. (tsc accepts)

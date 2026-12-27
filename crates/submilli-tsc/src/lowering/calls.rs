@@ -85,6 +85,7 @@ impl<'l> Lowerer<'l, '_> {
             // A value of the global scope that is called (`String(x)`).
             Some(_) => self.lower_value_call(node, callee),
             None if self.is_of_circular_import(callee, symbol) => Err(Stop::Covered),
+            None if self.is_default_import(callee) => Err(self.refused_elsewhere()),
             None => {
                 let name = literal_text(callee.text(self.ast));
                 Err(self.refuse(callee, &format!("the reference to `{name}`")))

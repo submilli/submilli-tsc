@@ -5,10 +5,9 @@
 //! and a `this` parameter, in `submilli` mode (O-60, row
 //! `this-outside-class`: a method read off its object and called runs with
 //! another receiver than the one its type claims). So neither needs a form
-//! of the tree: until PRF-008's rule reports the row's own diagnostic, the
-//! lowering refuses each with the repair, as it refuses the `arguments`
-//! object (`refused`, D-319; an error the checker reports at it covers
-//! it): "`this` outside a class" (in a function expression, an object
+//! of the tree: the row's rule reports each (`class_declaration_rules`,
+//! STC0113), or the checker does, and that error covers the refusal here:
+//! "`this` outside a class" (in a function expression, an object
 //! literal's method, a nested function or a function of the top level, an
 //! arrow function in one of them, or the top level itself) and "a `this`
 //! parameter". A `this` of a class's member is the class's instance
@@ -2653,21 +2652,27 @@ impl<'l> Lowerer<'l, '_> {
         false
     }
 
-    /// The STC0025 error of the expression `this`, `node`: O-60's refusal
-    /// outside a class, with its repair; a class's (INT-024) for its kind.
+    /// The refusal of the expression `this`, `node`: outside a class, which
+    /// row `this-outside-class`' error at it covers (O-60); a class's
+    /// (INT-024) for its kind.
     pub(super) fn refuse_this(&mut self, node: Node) -> Stop {
-        match self.this_place(node) {
-            ThisPlace::OutsideClass => {
-                self.refuse_with_note(node, THIS_OUTSIDE_A_CLASS, outside_class_note())
-            }
-            ThisPlace::InClass => self.refuse_syntax_kind(node),
+        if crate::class_declaration_rules::is_of_a_class(self.ast, node) {
+            // Of a class whose walk refused it (a class below the top
+            // level, a class expression), or of a class whose member's body
+            // is no body the walk is in.
+            self.refuse_syntax_kind(node)
+        } else if crate::class_declaration_rules::is_of_a_this_parameter(self.ast, node) {
+            // (The parameter's error is the read's.)
+            self.refused_elsewhere()
+        } else {
+            self.refuse(node, THIS_OUTSIDE_A_CLASS)
         }
     }
 
-    /// The STC0025 error of the `this` parameter `node`, with O-60's
-    /// repair.
+    /// The refusal of the `this` parameter `node`, which row
+    /// `this-outside-class`' error at it covers (O-60).
     pub(super) fn refuse_this_parameter(&mut self, node: Node) -> Stop {
-        self.refuse_with_note(node, THIS_PARAMETER, this_parameter_note())
+        self.refuse(node, THIS_PARAMETER)
     }
 
     /// Reports the `this` `node`, which a search of what an error covers
@@ -2708,50 +2713,6 @@ impl<'l> Lowerer<'l, '_> {
     pub(super) fn report_this_parameter(&mut self, node: Node) -> Step<()> {
         self.report_once(node, |lowerer| lowerer.refuse_this_parameter(node))
     }
-
-    /// Where the `this` `node` is: in a class's member (the container
-    /// TypeScript reads it by, `getThisContainer`, past arrow functions, is
-    /// one), or outside.
-    fn this_place(&self, node: Node) -> ThisPlace {
-        let ast = self.ast;
-        let container = crate::ast::get_this_container(ast, node, false, false);
-        let parent = container.parent(ast);
-        if parent.is_some()
-            && matches!(
-                parent.kind(ast),
-                SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression
-            )
-        {
-            ThisPlace::InClass
-        } else {
-            ThisPlace::OutsideClass
-        }
-    }
-}
-
-/// Where a `this` the lowering reads no receiver of is.
-enum ThisPlace {
-    /// Outside a class's members: O-60 rejects it.
-    OutsideClass,
-    /// In a class's member: of a class whose walk refused it (a class
-    /// below the top level, a class expression), or of a class whose
-    /// member's body is no body the walk is in.
-    InClass,
-}
-
-/// The repair of a `this` outside a class (O-60).
-fn outside_class_note() -> String {
-    "Submilli allows `this` only in a class's methods and constructors (the operator's \
-     O-60, row `this-outside-class`): declare a class, or pass the object as a parameter \
-     and read it instead"
-        .to_string()
-}
-
-/// The repair of a `this` parameter (O-60).
-fn this_parameter_note() -> String {
-    "Submilli rejects `this` parameters (the operator's O-60, row `this-outside-class`): \
-     pass the receiver as an ordinary parameter, or declare a class"
-        .to_string()
 }
 
 /// The outermost of the wrappers around the expression `node` that hold

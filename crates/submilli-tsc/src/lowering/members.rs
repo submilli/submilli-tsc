@@ -143,6 +143,9 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The STC0025 error of a name the lowering reads no value of.
     fn refuse_reference(&mut self, node: Node) -> super::script::Stop {
+        if self.is_default_import(node) {
+            return self.refused_elsewhere();
+        }
         // A namespace's object read as a value (`Temporal.Now`; CD-018,
         // rejected for now, D-411).
         if let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol) {
@@ -170,6 +173,9 @@ impl<'l> Lowerer<'l, '_> {
     /// value, with the repair (CD-018, rejected for now, D-411: owner
     /// EXT-001).
     pub(super) fn refuse_namespace_object(&mut self, node: Node) -> super::script::Stop {
+        if self.is_default_receiver(node) {
+            return self.refused_elsewhere();
+        }
         // (A defence: a namespace's object refused here is a name, a member
         // or a key the checker resolves, so it is always named.)
         let name = self

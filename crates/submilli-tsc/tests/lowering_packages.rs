@@ -1243,11 +1243,11 @@ fn a_utility_applied_inside_its_own_argument_lowers_in_a_package() {
 }
 
 #[test]
-fn an_optional_static_field_is_declared_with_undefined() {
+fn a_static_field_that_holds_undefined_is_declared_with_it() {
     // The global's type, which a dependent imports (D-725 (24)).
     let checked = lowered(&[(
         "lib",
-        "export class Base {\n  static label?: string = \"a\";\n  static count: number = 1;\n}\n",
+        "export class Base {\n  static label: string | undefined = \"a\";\n  static count: number = 1;\n}\n",
     )]);
     let TypeKind::Class { static_fields, .. } = &checked.declaration.types["Base"].kind else {
         panic!("a class");
@@ -1259,7 +1259,7 @@ fn an_optional_static_field_is_declared_with_undefined() {
             submilli_front_end::Type::Undefined
         ])
     );
-    assert!(static_fields["label"].optional);
+    assert!(!static_fields["label"].optional);
     assert_eq!(static_fields["count"].ty, submilli_front_end::Type::Number);
 }
 
@@ -2342,7 +2342,7 @@ fn a_star_re_export_leaves_out_its_modules_default() {
     )
     .unwrap();
     assert_eq!(checked.diagnostics.len(), 1, "{:?}", checked.diagnostics);
-    assert!(checked.diagnostics[0].message.contains("a default export"));
+    assert_eq!(checked.diagnostics[0].message, common::DEFAULT_EXPORT);
     assert_eq!(checked.declaration.values.keys().collect::<Vec<_>>(), ["f"]);
 }
 
@@ -2531,11 +2531,20 @@ fn an_import_of_an_anonymous_default_has_the_default_exports_error_alone() {
             "import d from \"./a\";\nexport function f(): number { return d(); }\n"
         };
         let messages = messages_of("@acme/p", &[("lib", uses), ("a", default)]);
-        assert_eq!(
-            messages,
-            [not_lowered("a default export (`export default`)")],
-            "{default}"
-        );
+        assert_eq!(messages, [common::DEFAULT_EXPORT], "{default}");
+    }
+    // An expression's: its import, called and read.
+    let a = "const o = { b(): number { return 1; } };\nexport default o.b;\n";
+    for lib in [
+        "import d from \"./a\";\nexport function f(): number { return d(); }\n",
+        "import d from \"./a\";\nexport function f(): number { const g = d; return g(); }\n",
+        "import { default as d } from \"./a\";\nexport function f(): number { return d(); }\n",
+        // Read off the module's namespace.
+        "import * as ns from \"./a\";\nexport function f(): number { return ns.default(); }\n",
+        "import * as ns from \"./a\";\nexport const n: number = ns[\"default\"]();\n",
+    ] {
+        let messages = messages_of("@acme/p", &[("lib", lib), ("a", a)]);
+        assert_eq!(messages, [common::DEFAULT_EXPORT], "{lib}");
     }
 }
 
@@ -3235,7 +3244,7 @@ fn a_packages_static_accessor_halves_are_the_getters_first_whatever_the_order() 
             &package,
             "import { W } from \"@acme/p\";\nfunction main(): number {\n  const n: number | undefined = W.w;\n  return 0;\n}\n"
         ),
-        [not_lowered("the static accessor `W.w` of no getter, read")]
+        [common::write_only("w")]
     );
 }
 
@@ -3989,9 +3998,12 @@ fn each_form_of_an_inherited_static_is_listed_or_left_out() {
             ],
         ),
         (
-            "export class Base {\n  static label?: string = \"a\";\n}\nexport class Sub extends Base {}\n",
+            "export class Base {\n  static label: string | undefined = \"a\";\n}\nexport class Sub extends Base {}\n",
             "Sub",
-            &[],
+            &[
+                "get label -> Sub#static#label#<own>#<get>",
+                "set label -> Sub#static#label#<own>#<set>",
+            ],
         ),
         (HALF_PROTECTED, "Sub", &[]),
         (
@@ -4027,42 +4039,22 @@ fn each_form_of_an_inherited_static_is_listed_or_left_out() {
 #[test]
 fn an_unlisted_static_is_read_at_its_declaring_class() {
     // A consumer's checker reads each unlisted one at its declaring class,
-    // as TypeScript (an optional property, a `protected` setter, TS2445
-    // outside a subclass); a use through the subclass is a planned
-    // refusal naming CD-046, where listed it was TS18048 or TS2540.
-    let optional = [(
-        "lib",
-        "export class Base {\n  static label?: string = \"a\";\n}\nexport class Sub extends Base {}\n",
-    )];
-    assert_eq!(
-        script_messages(
-            &optional,
-            "import { Sub } from \"@acme/p\";\ntype L = Required<typeof Sub>[\"label\"];\nfunction len(v: L): number {\n  return v.length;\n}\nfunction main(): number {\n  return len(\"x\");\n}\n",
-        ),
-        Vec::<String>::new()
+    // as TypeScript (a `protected` setter, TS2445 outside a subclass); a use
+    // through the subclass is a planned refusal naming CD-046, where listed
+    // it was TS2540.
+    let helps = script_helps(
+        &[("lib", HALF_PROTECTED)],
+        "import { Base, Sub } from \"@acme/p\";\nclass Mine extends Base {\n  static f(): void {\n    Sub.g = 5;\n  }\n}\nfunction main(): number {\n  Mine.f();\n  return Sub.g;\n}\n",
     );
-    for (package, source, construct) in [
-        (
-            optional[0].1,
-            "import { Sub } from \"@acme/p\";\nfunction main(): string {\n  return Sub.label ?? \"none\";\n}\n",
-            "the static `Base.label` through `Sub`, a package's class that inherits it",
-        ),
-        (
-            HALF_PROTECTED,
-            "import { Base, Sub } from \"@acme/p\";\nclass Mine extends Base {\n  static f(): void {\n    Sub.g = 5;\n  }\n}\nfunction main(): number {\n  Mine.f();\n  return Sub.g;\n}\n",
-            "the static `Base.g` through `Sub`, a package's class that inherits it",
-        ),
-    ] {
-        let helps = script_helps(&[("lib", package)], source);
-        assert!(
-            !helps.is_empty()
-                && helps
-                    .iter()
-                    .all(|(message, help)| *message == not_lowered(construct)
-                        && help.iter().any(|help| help.contains("(CD-046, INT-138)"))),
-            "{helps:?}"
-        );
-    }
+    let construct = "the static `Base.g` through `Sub`, a package's class that inherits it";
+    assert!(
+        !helps.is_empty()
+            && helps
+                .iter()
+                .all(|(message, help)| *message == not_lowered(construct)
+                    && help.iter().any(|help| help.contains("(CD-046, INT-138)"))),
+        "{helps:?}"
+    );
     assert_eq!(
         script_messages(
             &[(
@@ -4239,11 +4231,11 @@ fn the_narrowing_analysis_resolves_no_imports_target() {
     // so no TS2303 comes of it, and `f()` may run `h` again.
     let b = "const a = { b(): void {} };\nexport default a.b;\n";
     let lib = "import f from \"./b\";\nlet g: string | undefined = \"x\";\nexport function h(): number {\n  if (g !== undefined) {\n    f();\n    return g.length;\n  }\n  g = undefined;\n  return 0;\n}\n";
-    // (The lowering's planned refusal of `export default`, STC0025, aside.)
+    // (Row `default-exports`' error, STC0115, aside.)
     let checked = |messages: Vec<String>| -> Vec<String> {
         messages
             .into_iter()
-            .filter(|message| !message.starts_with("this compiler cannot lower"))
+            .filter(|message| message != common::DEFAULT_EXPORT)
             .collect()
     };
     assert_eq!(

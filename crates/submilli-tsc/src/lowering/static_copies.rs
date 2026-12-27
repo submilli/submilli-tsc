@@ -575,7 +575,7 @@ impl<'l> Lowerer<'l, '_> {
     ///   static's global holds the field's narrower type, where an
     ///   instance's one slot holds the widest and its reads are checked
     ///   (row `field-redeclaration-narrowing`, O-163; the static's form,
-    ///   I-577, owner PRF-008).
+    ///   I-577, owner INT-178).
     /// - A call of a method over the checker's method or function: of one
     ///   that declares fewer parameters, or none of the checker's rest
     ///   parameter, the error of row `rest-and-overrides` (O-35, PRF-018:
@@ -615,8 +615,8 @@ impl<'l> Lowerer<'l, '_> {
         match used {
             StaticUse::Read => {
                 // A setter alone over the base's pair: JavaScript reads
-                // `undefined` (row `setter-only-read`, PRF-008), its rule
-                // O-156's form (`class_rules`).
+                // `undefined` (row `setter-only-read`'s error), or O-156's
+                // rule rejects the setter (`class_rules`).
                 if let ClassMemberKind::StaticAccessor(property, accessor) = member.kind
                     && accessor.getter.is_none()
                 {
@@ -636,7 +636,7 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 let Some(expected) = expected else {
                     // The checker's static an accessor of no getter: its
-                    // read is row `setter-only-read`'s (PRF-008).
+                    // read is row `setter-only-read`'s error.
                     let construct = format!(
                         "the static accessor `{}.{name}` of no getter, read",
                         declared_owner.name

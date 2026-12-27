@@ -127,3 +127,12 @@ extra	*	A tuple of type '*' is indexed by a key that is no numeric literal; this
 extra	*	'*' reads an element, which no test or write narrows: TypeScript types it '*' here, this language profile '*'.			row stable-predicate-reference an element read as a test or write narrowed it (O-37, STC0079)
 extra	*	'*' reads a property that the call which tested it may have changed, so the test does not narrow it: TypeScript types it '*' here, this language profile '*'.			row stable-predicate-reference a property read as a predicate's own call narrowed it (O-37, STC0079)
 extra	*	'*' reads the getter '*', which may give another value at each read, so no test or write narrows it: TypeScript types it '*' here, this language profile '*'.			row getter-narrowing a getter read as a test or write narrowed it (O-38, STC0079)
+#
+# PRF-008 (D-1067 to D-1070): the rules of the class and module rows after the check.
+extra	*	`this` is only valid inside a class method or constructor body			row this-outside-class a `this` outside a class (O-60, STC0113)
+extra	*	a `this` parameter is not supported: the function runs with any `this` once it is read off its object			row this-outside-class a `this` parameter (O-60, STC0113)
+extra	*	the class `*` cannot merge with an interface of its name			row interface-merging an interface merged with a class (O-73, STC0114)
+extra	*	`export default` is not supported			row default-exports a default export (O-74, STC0115)
+extra	*	the static field `*` must be initialized			row static-field-init a static field of no initializer (O-08, STC0116)
+extra	*	the static field `*` cannot be optional			row static-field-init an optional static field (O-08, STC0116)
+extra	*	property `*` is write-only (no getter)			row setter-only-read a read of a property a setter alone declares (O-120, STC0118)

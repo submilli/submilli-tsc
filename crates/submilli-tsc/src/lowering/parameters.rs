@@ -45,6 +45,7 @@
 //! parameter of a type that is neither an array, a tuple nor a generic
 //! value (`Readonly<T>`, I-250) is refused where it is.
 
+use submilli_front_end::compiler_error::CompilerFailure;
 use submilli_front_end::typed_ast::{TypedExprKind, TypedParam, TypedStmtKind};
 use submilli_front_end::{BinOp, DefaultValue, ExprId, GenericParameters, Ident, StmtId, Type};
 
@@ -240,6 +241,33 @@ pub(super) struct HeaderParameters {
 }
 
 impl Lowerer<'_, '_> {
+    /// The refusal of `parameter`, of a form the lowering does not take
+    /// ([`parameter_form`]), which the pin's error of a modifier covers.
+    fn refuse_parameter_form(&mut self, parameter: Node) -> Stop {
+        match self.is_modifier_reported(parameter) {
+            Ok(true) => Stop::Covered,
+            Ok(false) => self.refuse_syntax_kind(parameter),
+            Err(failure) => Stop::Failed(failure),
+        }
+    }
+
+    /// Whether the pin reports a modifier of `parameter` where it allows
+    /// none, at the parameter (TS2369, a parameter property outside a
+    /// constructor; TS1187, one of a pattern) or at the modifier (TS1090,
+    /// `static`): the parameter lowers once that error is fixed.
+    pub(super) fn is_modifier_reported(&self, parameter: Node) -> Result<bool, CompilerFailure> {
+        let modifiers = parameter.modifiers(self.ast).nodes(self.ast);
+        if modifiers.is_empty() {
+            return Ok(false);
+        }
+        for node in std::iter::once(parameter).chain(modifiers.iter()) {
+            if self.is_error_at(node)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The parameter `parameter` of a function the lowering takes, the
     /// function's last where `last` says, with its types, refused where its
     /// form is outside the subset.
@@ -254,7 +282,7 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_this_parameter(parameter));
         }
         let Some(form) = parameter_form(ast, parameter) else {
-            return Err(self.refuse_syntax_kind(parameter));
+            return Err(self.refuse_parameter_form(parameter));
         };
         // A parameter of no `?` that TypeScript reads as optional all the
         // same (`isOptionalParameter`): an unannotated one of a function

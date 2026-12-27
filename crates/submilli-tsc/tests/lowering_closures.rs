@@ -1257,7 +1257,7 @@ fn each_form_of_closure_the_lowering_does_not_take_is_refused_at_it() {
         ),
         (
             "type O = { v: number };\nfunction main(): number { const f = function (this: O, x: number): number { return x; }; return 0; }",
-            vec![not_lowered("a `this` parameter")],
+            vec![common::THIS_PARAMETER.to_string()],
         ),
         // A function's own type that is more than its signature: a
         // property, which O-84 rejects (INT-053). (A type guard's and an assertion's have their
@@ -1403,11 +1403,6 @@ fn a_closure_in_a_program_with_errors_adds_no_error_of_the_lowerings() {
     // Each form of a header the walk refuses, in such a closure.
     for (closure, construct) in [
         ("async (x) => x", "an `AsyncKeyword`"),
-        // (A documentation comment lowers since INT-118.)
-        (
-            "(x) => {\n  /** Doc. */\n  function d(this: number): number { return 1; }\n  return x;\n}",
-            "a `this` parameter",
-        ),
         (
             "(x) => { function o(a: number): number; function o(a: number): number { return a; } return x; }",
             "a `FunctionDeclaration`",

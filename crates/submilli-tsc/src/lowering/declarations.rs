@@ -2631,27 +2631,24 @@ impl Lowerer<'_, '_> {
         built.map(|(entry, declaration)| (entry, Some(declaration)))
     }
 
-    /// The STC0025 error of the interface `script_type` merged with a class
-    /// of its name: the operator rejects such a merge in `submilli` mode
-    /// (O-73, row `interface-merging`: the interface's members are the
-    /// class's instance's by type, which no class member gives them), until
-    /// PRF-008's rule reports the row's diagnostic. The class is refused
+    /// The refusal of the interface `script_type` merged with a class of
+    /// its name, which row `interface-merging`'s error at the interface's
+    /// name covers (O-73, `class_declaration_rules`). The class is refused
     /// with no error of its own (`build_type_in_order`).
     fn refuse_merged_with_class(&mut self, script_type: &ScriptType) -> Stop {
         let declaration = script_type.declaration;
-        let note_at = match self.span(declaration) {
-            Ok(span) => span,
-            Err(stop) => return stop,
-        };
-        let name = script_type.name();
-        let construct = format!("an interface merged with the class `{name}`");
-        let help = "Submilli rejects a class merged with an interface (the operator's O-73, row \
-                    `interface-merging`): the program must change, as the note says"
-            .to_string();
-        let note = format!(
-            "declare the interface's members in the class `{name}`, or give the interface another name and have the class implement it, declaring its members"
+        match self.is_reported_at_node(declaration.name(self.ast)) {
+            // (Its members are to move into the class or to another name:
+            // nothing in it is searched.)
+            Ok(true) => return self.refused_elsewhere(),
+            Ok(false) => {}
+            Err(failure) => return Stop::Failed(failure),
+        }
+        let construct = format!(
+            "an interface merged with the class `{}`",
+            script_type.name()
         );
-        self.refuse_rejected_syntax(declaration, &construct, help, (note_at, note))
+        self.refuse_syntax(declaration, &construct)
     }
 
     /// The name of `script_type` as its declaration's `Ident`: its key, at

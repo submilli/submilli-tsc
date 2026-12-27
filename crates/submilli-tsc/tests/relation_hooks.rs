@@ -980,10 +980,10 @@ fn a_this_argument_and_a_rests_arguments_are_reported_where_the_pin_reports_them
     let source = format!(
         "{ENUM}const zero: number = 0;\nfunction m(this: {{ e: E }}): number {{\n  return 1;\n}}\nconst o = {{ e: zero, m }};\nexport const a = o.m();\n"
     );
-    // (A `this` parameter is a planned refusal of the lowering's.)
+    // (Beside row `this-outside-class`' error at the parameter.)
     let found: Vec<Seen> = sites(&source)
         .into_iter()
-        .filter(|(_, _, rule)| !common::is_lowerings(*rule))
+        .filter(|(_, _, rule)| !common::is_class_declarations(*rule))
         .collect();
     assert_eq!(found, [error("TS2684", "o", NOMINAL_ENUMS)]);
     let source = format!(
@@ -1090,7 +1090,9 @@ fn checked_sites(source: &str) -> Vec<Seen> {
         .into_iter()
         .filter(|(_, _, rule)| {
             !rule.is_some_and(|rule| {
-                common::is_lowerings(Some(rule)) || rule.starts_with("feature:")
+                common::is_lowerings(Some(rule))
+                    || common::is_class_declarations(Some(rule))
+                    || rule.starts_with("feature:")
             })
         })
         .collect()

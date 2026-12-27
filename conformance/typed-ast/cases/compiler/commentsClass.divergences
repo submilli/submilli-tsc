@@ -1,0 +1,21 @@
+types: 0 of 47 tsc entries compared, 0 differ
+
+errors:
+line 4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 11: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 12: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 19: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 20: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 23: ours: the static field `s1` must be initialized (tsc accepts)
+line 25: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 26: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 31: ours: the static field `s1` must be initialized (tsc accepts)
+line 36: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 37: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 42: ours: the static field `s1` must be initialized (tsc accepts)
+line 47: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 48: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 54: ours: the static field `s1` must be initialized (tsc accepts)
+line 62: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 63: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

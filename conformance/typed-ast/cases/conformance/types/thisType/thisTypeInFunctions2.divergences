@@ -1,0 +1,19 @@
+types: 0 of 66 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: a `this` parameter is not supported: the function runs with any `this` once it is read off its object (tsc accepts)
+line 4: ours: a `this` parameter is not supported: the function runs with any `this` once it is read off its object (tsc accepts)
+line 5: ours: a `this` parameter is not supported: the function runs with any `this` once it is read off its object (tsc accepts)
+line 11: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 17: ours: `declare` is not allowed in a script (tsc accepts)
+line 18: ours: `declare` is not allowed in a script (tsc accepts)
+line 19: ours: `declare` is not allowed in a script (tsc accepts)
+line 23: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 25: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 29: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 30: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 35: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 36: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 40: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 41: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 47: ours: `this` is only valid inside a class method or constructor body (tsc accepts)

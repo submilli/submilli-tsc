@@ -27,9 +27,8 @@
 //! refused as a relative import is.
 //!
 //! `export default`, and an export of a name `default` (`export { a as
-//! default }`, `export * as default from …`), is the operator's rejection
-//! (O-74, row `default-exports`, whose rule is PRF-008's): refused with
-//! the row's help until that rule reports it.
+//! default }`, `export * as default from …`), is row `default-exports`'
+//! error (O-74, `module_rules`), which covers its refusal here.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::typed_ast::{ExportEntry, ExportKind};
@@ -41,9 +40,6 @@ use super::module_set::ModuleSet;
 use super::script::{Binding, Lowerer, Step, Stop, present};
 use crate::prelude::{ModifierFlags, Node, SymbolFlags, SymbolId, SyntaxKind};
 use crate::sources::{literal_text, text_of};
-
-/// The construct a default export is (O-74).
-const DEFAULT_EXPORT: &str = "a default export (`export default`)";
 
 /// The namespace an exported name takes, as upstream's
 /// `ExportNamespace`: TypeScript keeps a type and a value of one name
@@ -68,34 +64,95 @@ impl Lowerer<'_, '_> {
         flags == ModifierFlags::EXPORT && self.modules.is_root(declaration.parent(ast))
     }
 
-    /// The O-74 refusal of the declaration `declaration` where it is a
-    /// default export (`export default function f() {}`, `export default
-    /// class C {}`).
-    pub(super) fn refuse_default_export_of(&mut self, declaration: Node) -> Step<()> {
-        if declaration
-            .modifier_flags(self.ast)
-            .intersects(ModifierFlags::DEFAULT)
-        {
-            return Err(self.refuse_default_export(declaration));
+    /// The refusal of the statement `statement` where it makes a default
+    /// export (`module_rules::default_exports`): row `default-exports`'
+    /// error at it covers it (O-74).
+    pub(super) fn refuse_default_export_of(&mut self, statement: Node) -> Step<()> {
+        let exports = crate::module_rules::default_exports(self.ast, statement);
+        let Some(&export) = exports.first() else {
+            return Ok(());
+        };
+        if self.is_reported_at_node(export)? {
+            return Err(Stop::Covered);
         }
-        Ok(())
+        // (At the statement's own keywords, or a defence: the rule reports
+        // each.)
+        Err(self.refuse_syntax(statement, "a default export"))
     }
 
-    /// The STC0025 error of the default export `node` (a declaration or
-    /// an `export default <expression>`), with O-74's help and the repair.
-    pub(super) fn refuse_default_export(&mut self, node: Node) -> Stop {
-        let note_at = match self.span(node) {
-            Ok(span) => span,
-            Err(stop) => return stop,
+    /// Whether the name `name` is a default import of a module of the
+    /// caller's (`import f from "./b"`, `import { default as f }`), whose
+    /// every default export row `default-exports` rejects: that error, or the pin's of a module of
+    /// none (TS1192), is the read's (O-74).
+    pub(super) fn is_default_import(&mut self, name: Node) -> bool {
+        if !self.has_errors() || name.kind(self.ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let ast = self.ast;
+        let symbol = self.checker.get_resolved_symbol(name);
+        symbol.is_some()
+            && self
+                .checker
+                .sym(symbol)
+                .declarations
+                .iter()
+                .any(|declaration| {
+                    let import = match declaration.kind(ast) {
+                        SyntaxKind::ImportClause => declaration.parent(ast),
+                        // (`import { default as f }`: its list, its clause.)
+                        SyntaxKind::ImportSpecifier
+                            if crate::module_rules::is_default(
+                                ast,
+                                declaration.property_name_or_name(ast),
+                            ) =>
+                        {
+                            declaration.parent(ast).parent(ast).parent(ast)
+                        }
+                        _ => return false,
+                    };
+                    is_relative_import(ast, import)
+                })
+    }
+
+    /// Whether the name `name` is a namespace import of a module of the
+    /// caller's whose default export it is read for (`ns.default`,
+    /// `ns["default"]`): the read's error is [`Self::is_default_import`]'s.
+    pub(super) fn is_default_receiver(&mut self, name: Node) -> bool {
+        if !self.has_errors() || name.kind(self.ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let ast = self.ast;
+        let access = name.parent(ast);
+        let member = match access.kind(ast) {
+            SyntaxKind::PropertyAccessExpression => access.name(ast),
+            SyntaxKind::ElementAccessExpression => access.argument_expression(ast),
+            _ => return false,
         };
-        let help = "Submilli rejects default exports (the operator's O-74, row \
-                    `default-exports`): the program must change, as the note says"
-            .to_string();
-        let note =
-            "export the declaration by its name (`export function f`, `export const x = …`); \
-                    for a value, declare a `const` that holds it and export the `const`"
-                .to_string();
-        self.refuse_rejected_syntax(node, DEFAULT_EXPORT, help, (note_at, note))
+        if access.expression(ast) != name
+            || !matches!(
+                member.kind(ast),
+                SyntaxKind::Identifier
+                    | SyntaxKind::StringLiteral
+                    | SyntaxKind::NoSubstitutionTemplateLiteral
+            )
+            || access.kind(ast) == SyntaxKind::ElementAccessExpression
+                && member.kind(ast) == SyntaxKind::Identifier
+            || !crate::module_rules::is_default(ast, member)
+        {
+            return false;
+        }
+        let symbol = self.checker.get_resolved_symbol(name);
+        symbol.is_some()
+            && self
+                .checker
+                .sym(symbol)
+                .declarations
+                .iter()
+                .any(|declaration| {
+                    // (Its clause, its import.)
+                    declaration.kind(ast) == SyntaxKind::NamespaceImport
+                        && is_relative_import(ast, declaration.parent(ast).parent(ast))
+                })
     }
 
     /// An `export … =` statement: `export default <expression>`, O-74's
@@ -105,7 +162,7 @@ impl Lowerer<'_, '_> {
         if statement.is_export_equals(self.ast) {
             return Err(self.refuse_kind(statement));
         }
-        Err(self.refuse_default_export(statement))
+        self.refuse_default_export_of(statement)
     }
 
     /// An `export { … }`, `export { … } from "…"` or `export * from "…"`
@@ -113,9 +170,7 @@ impl Lowerer<'_, '_> {
     /// are [`Self::collect_exports`]'s); a re-export of a module loads it,
     /// as an import does ([`Self::note_dependency`]).
     pub(super) fn lower_export_declaration(&mut self, statement: Node) -> Step<()> {
-        if self.exports_a_default(statement) {
-            return Err(self.refuse_default_export(statement));
-        }
+        self.refuse_default_export_of(statement)?;
         let specifier = statement.module_specifier(self.ast);
         if specifier.is_nil() {
             return Ok(());
@@ -161,25 +216,6 @@ impl Lowerer<'_, '_> {
             Load::Loads
         } else {
             Load::Erased
-        }
-    }
-
-    /// Whether the export statement `statement` exports a name `default`
-    /// (`export { a as default }`, `export { a as "default" }`, `export *
-    /// as default from …`, `export { default } from …`): a default export
-    /// as `export default` is one, O-74's rejection.
-    fn exports_a_default(&self, statement: Node) -> bool {
-        let ast = self.ast;
-        let Some(clause) = present(statement.export_clause(ast)) else {
-            return false;
-        };
-        match clause.kind(ast) {
-            SyntaxKind::NamespaceExport => export_name(ast, clause.name(ast)) == "default",
-            SyntaxKind::NamedExports => clause
-                .elements(ast)
-                .iter()
-                .any(|specifier| export_name(ast, specifier.name(ast)) == "default"),
-            _ => false,
         }
     }
 
@@ -1035,4 +1071,13 @@ fn go_on(stop: Stop) -> Step<()> {
         Stop::Failed(failure) => Err(Stop::Failed(failure)),
         Stop::Refused | Stop::Covered => Ok(()),
     }
+}
+
+/// Whether `import` is an import declaration of a relative specifier, a
+/// module of the caller's.
+fn is_relative_import(ast: &crate::ast::Ast, import: Node) -> bool {
+    import.kind(ast) == SyntaxKind::ImportDeclaration
+        && crate::frontend::tspath::is_external_module_name_relative(&literal_text(
+            import.module_specifier(ast).text(ast),
+        ))
 }

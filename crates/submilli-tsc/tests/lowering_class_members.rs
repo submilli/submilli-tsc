@@ -429,8 +429,7 @@ fn super_written_of_a_field_is_the_pins_error_and_super_in_a_loops_head_runs() {
 }
 
 /// What INT-067 leaves to the owners D-427 names, each a program, the text
-/// its refusal is at and the construct it names: a rule's form (PRF-008),
-/// the overloads (EXT-001), a class as a value (EXT-001: a held static
+/// its refusal is at and the construct it names: the overloads (EXT-001), a class as a value (EXT-001: a held static
 /// method's `this`, which its field's function runs on the class it is
 /// read through, D-435), a method every object has that no class of the
 /// chain declares called through `super` but `toString` (CD-021 (c),
@@ -440,17 +439,11 @@ fn super_written_of_a_field_is_the_pins_error_and_super_in_a_loops_head_runs() {
 /// the prototype's member and an abstract property since INT-070:
 /// `lowering_class_overrides.rs`.) And the writes of a method among them
 /// (row `method-slot-write`'s errors, O-192, PRF-024).
-const REFUSED: [(&str, &str, &str, &[&str]); 7] = [
+const REFUSED: [(&str, &str, &str, &[&str]); 5] = [
     (
         "class C {\n  m?(): void;\n  m?(): void {}\n}\nfunction main(): number { return 0; }",
         "m?(): void;",
         "the overloads of `m` of the class `C`",
-        &[],
-    ),
-    (
-        "class C {\n  static set w(v: number) {}\n}\nfunction main(): number {\n  const r = C.w;\n  return 0;\n}",
-        "C.w",
-        "the static accessor `C.w` of no getter, read",
         &[],
     ),
     (
@@ -470,12 +463,6 @@ const REFUSED: [(&str, &str, &str, &[&str]); 7] = [
         "this",
         "`this` in a static member of the class `B`",
         &["B.m"],
-    ),
-    (
-        "class A {\n  set w(v: number) {}\n}\nclass B extends A {\n  f(): number {\n    return super.w;\n  }\n}\nfunction main(): number { return 0; }",
-        "super.w",
-        "the accessor `super.w` of no getter, read",
-        &[],
     ),
     (
         "class A {\n  n = 1;\n}\nclass B extends A {\n  f(): string {\n    return super.toJson();\n  }\n}\nfunction main(): number { return 0; }",
@@ -711,7 +698,7 @@ fn a_narrowed_read_through_a_static_this_a_narrowed_this_and_a_union_of_global_c
     for source in [
         // Through the `this` of a static block and of a static field's
         // initializer: the read held and narrowed, as `A.s`'s.
-        "class A {\n  static s?: number = 1;\n  static t: number | string = 1;\n  static u: number = typeof this.t === \"number\" ? this.t : 0;\n  static {\n    if (this.s !== undefined) {\n      console.log(this.s + 1);\n    }\n    this.s = 4;\n    console.log(this.s + 1);\n  }\n}\nfunction main(): void { console.log(A.s, A.u); }\n",
+        "class A {\n  static s: number | undefined = 1;\n  static t: number | string = 1;\n  static u: number = typeof this.t === \"number\" ? this.t : 0;\n  static {\n    if (this.s !== undefined) {\n      console.log(this.s + 1);\n    }\n    this.s = 4;\n    console.log(this.s + 1);\n  }\n}\nfunction main(): void { console.log(A.s, A.u); }\n",
         // A member of a `this` narrowed to a subclass, narrowed in turn.
         "class A {\n  kind(): number {\n    if (this instanceof B) {\n      if (this.b) {\n        return this.b + 1;\n      }\n      this.b = 3;\n      return this.b;\n    }\n    return 0;\n  }\n}\nclass B extends A {\n  b: number | undefined = 2;\n}\nfunction main(): void { console.log(new B().kind()); }\n",
     ] {
@@ -720,7 +707,7 @@ fn a_narrowed_read_through_a_static_this_a_narrowed_this_and_a_union_of_global_c
     // A static getter's read, narrowed (row `getter-narrowing` rejects the
     // second one; lowered all the same).
     common::lowered_reading_unnarrowed(
-        "class A {\n  static v?: number = 1;\n  static get p(): number | undefined {\n    return A.v;\n  }\n  static set p(n: number | undefined) {\n    A.v = n;\n  }\n  static {\n    this.p ??= 3;\n    if (this.p) {\n      console.log(this.p + 1);\n    }\n  }\n}\nfunction main(): void { console.log(A.v); }\n",
+        "class A {\n  static v: number | undefined = 1;\n  static get p(): number | undefined {\n    return A.v;\n  }\n  static set p(n: number | undefined) {\n    A.v = n;\n  }\n  static {\n    this.p ??= 3;\n    if (this.p) {\n      console.log(this.p + 1);\n    }\n  }\n}\nfunction main(): void { console.log(A.v); }\n",
         FILE,
         &["this.p"],
     );

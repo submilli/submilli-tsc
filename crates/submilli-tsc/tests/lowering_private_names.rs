@@ -473,10 +473,6 @@ fn what_the_contract_has_no_form_for_is_refused_with_its_construct() {
             "the private name `#x` beside a member named by its text, of the class `C`",
         ),
         (
-            "class C {\n  static accessor s: number;\n}\nfunction main(): number {\n  return 0;\n}\n",
-            "the static auto-accessor `s` of the class `C` of no initializer",
-        ),
-        (
             "class C {\n  static #x = 1;\n  static \"#x\" = 2;\n}\nfunction main(): number {\n  return 0;\n}\n",
             "the private name `#x` beside a member named by its text, of the class `C`",
         ),

@@ -79,8 +79,8 @@
 //! static abstract property or one of an initializer (TS1243, TS1267,
 //! which cover the refusals);
 //! a static accessor's property of no getter read (row `setter-only-read`,
-//! O-120, PRF-008); a static field of no initializer (row
-//! `static-field-init`, O-08, PRF-008); what the pin rejects (a static
+//! O-120, whose error covers it: STC0118); a static field of no
+//! initializer (row `static-field-init`, O-08: STC0116); what the pin rejects (a static
 //! `prototype`, a member named `constructor` that no method is, a static
 //! abstract method or accessor: the pin's error covers each since
 //! PRF-002, D-427, D-733). A class declared below the top level and a class expression
@@ -778,7 +778,7 @@ impl Lowerer<'_, '_> {
                     let construct = format!(
                         "the static field `{name}` of the class `{class}` of no initializer"
                     );
-                    return Err(self.refuse(name_node, &construct));
+                    return Err(self.refuse_static_without_value(name_node, &construct));
                 }
                 if is_static {
                     // A static field's doc is its signature's: the class's
@@ -1018,7 +1018,7 @@ impl Lowerer<'_, '_> {
                 let construct = format!(
                     "the static auto-accessor `{name}` of the class `{class}` of no initializer"
                 );
-                return Err(self.refuse(member.name(ast), &construct));
+                return Err(self.refuse_static_without_value(member.name(ast), &construct));
             }
             let (storage, field) = storage(self, &sig)?;
             members.static_fields.insert(storage, field);
@@ -4680,7 +4680,7 @@ impl<'l> Lowerer<'l, '_> {
             // A static accessor's property is its getter's call (a
             // property of no getter, which JavaScript reads `undefined`
             // where TypeScript types the setter's value, is refused: row
-            // `setter-only-read`, O-120, rejects it once PRF-008 builds it).
+            // `setter-only-read`, O-120, whose error covers the refusal).
             ClassMemberKind::StaticAccessor(property, accessor) => {
                 // Of the getter's result, whatever the read's: a step of an
                 // optional chain (`C?.["p"]`) is of the chain's type, which
@@ -6244,6 +6244,35 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// The refusal of the static field or auto-accessor named by `name`,
+    /// which has no initializer: row `static-field-init`'s error at the
+    /// name is its root (O-08), and the root of every use of the class,
+    /// which is refused for it (no error covers a part of the class alone).
+    fn refuse_static_without_value(&mut self, name: Node, construct: &str) -> Stop {
+        match self.is_reported_at_node(name) {
+            Ok(true) => self.refused_elsewhere(),
+            Ok(false) => self.refuse(name, construct),
+            Err(failure) => Stop::Failed(failure),
+        }
+    }
+
+    /// Whether `symbol` is an optional static field the caller declares,
+    /// which row `static-field-init` (O-08) rejects at its declaration.
+    fn is_reported_optional_static(&self, symbol: crate::prelude::SymbolId) -> bool {
+        let ast = self.ast;
+        self.has_errors()
+            && self
+                .checker
+                .sym(symbol)
+                .declarations
+                .iter()
+                .any(|declaration| {
+                    declaration.kind(ast) == SyntaxKind::PropertyDeclaration
+                        && declaration.question_token(ast).is_some()
+                        && self.library.file_of(ast, *declaration).is_none()
+                })
+    }
+
     /// The refusal of the class named by `node` (`C`), read as the
     /// receiver of its own static member (`C.sm`, `C[k]`), by what the
     /// access does: the class routes read, call and write a static with
@@ -6251,7 +6280,7 @@ impl Lowerer<'_, '_> {
     /// is read only where a static method is written (as a target of any
     /// form, of a method no write the walk found names: `static_shadows`),
     /// a static deleted (`delete C.s`: row `static-field-init`, O-08 with
-    /// O-77, PRF-008, D-428), or a static field through a subclass that
+    /// O-77, D-428, whose error at the field covers it), or a static field through a subclass that
     /// has no own property of it (none: `static_shadows` notes each such
     /// write; a static field by a key that is no literal on a route that
     /// lowers its class as a value, which none does, is named so too).
@@ -6300,6 +6329,11 @@ impl Lowerer<'_, '_> {
             return Some(self.refuse(access, &construct));
         }
         let construct = match member.kind {
+            ClassMemberKind::StaticField(..)
+                if deleted && self.is_reported_optional_static(symbol) =>
+            {
+                return Some(self.refused_elsewhere());
+            }
             ClassMemberKind::StaticField(field, _) if deleted => {
                 format!("the `delete` of the static field `{class}.{field}`")
             }

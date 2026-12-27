@@ -45,7 +45,7 @@
 //!   the base's property, `lower_super_static_read`), an abstract
 //!   accessor's or method's (TS2513, which covers it: the contract's abstract
 //!   member has no body, CD-030), an accessor of no getter read (row
-//!   `setter-only-read`, O-120, PRF-008) or of no setter written (TS2540,
+//!   `setter-only-read`, O-120, whose error covers it) or of no setter written (TS2540,
 //!   which covers it), a method read as a value (D-433, owner EXT-001), another
 //!   method every object has that no class of the chain declares
 //!   (`super.toJson()`: CD-021 (c) calls `toString` alone, EXT-001); and
@@ -941,7 +941,7 @@ impl<'l> Lowerer<'l, '_> {
         // class the static member runs on (`this`), that class's copy of
         // it where it has one (`static_copies`). One of no getter reads
         // `undefined` in JavaScript, where TypeScript types the setter's
-        // value (row `setter-only-read`, O-120, PRF-008).
+        // value (row `setter-only-read`, O-120, its error).
         if let ClassMemberKind::StaticAccessor(property, accessor) = member.kind {
             let Some(ty) = accessor.getter.clone() else {
                 if self.is_rejected_static_setter(member.owner, property)? {
@@ -1069,7 +1069,7 @@ impl<'l> Lowerer<'l, '_> {
     /// of the type `ty` (`None`: the checker's type of the read): its
     /// getter's call on the instance, `SuperGet` (CD-021 (a)). One of no
     /// getter reads `undefined` in JavaScript where TypeScript types the
-    /// setter's value (row `setter-only-read`, O-120, PRF-008).
+    /// setter's value (row `setter-only-read`, O-120, its error).
     pub(super) fn lower_super_get(
         &mut self,
         node: Node,

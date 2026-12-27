@@ -1,0 +1,20 @@
+types: 1 of 2119 tsc entries compared, 0 differ
+
+errors:
+line 7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 308: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 322: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 370: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 388: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 389: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 444: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 471: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 520: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 681: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 911: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 912: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 913: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 914: ours: `this` is only valid inside a class method or constructor body (tsc accepts)
+line 967: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 971: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line 973: ours: Properties on functions are excluded from this language profile. (tsc accepts)

@@ -451,16 +451,13 @@ fn a_written_void_that_is_no_unions_member_is_typescripts() {
     ] {
         assert_eq!(found(source), [], "{source}");
     }
-    // `this: void` type checks; the parameter is O-60's refusal (row
+    // `this: void` type checks; the parameter is O-60's error (row
     // `this-outside-class`), no error of the row's.
     let source = "function g(this: void): number { return 0; }\nconsole.log(g());\n";
     let seen = found(source);
     assert_eq!(seen.len(), 1, "{seen:#?}");
     assert_eq!(seen[0].0, "this: void");
-    assert_eq!(
-        seen[0].1,
-        "this compiler cannot lower a `this` parameter to the runtime's typed AST yet"
-    );
+    assert_eq!(seen[0].1, common::THIS_PARAMETER);
     // A union whose member holds a `void` but is none (a type argument, a
     // function type's return, an intersection's part) or is an alias of no
     // `void` (of a type, of a union without it).

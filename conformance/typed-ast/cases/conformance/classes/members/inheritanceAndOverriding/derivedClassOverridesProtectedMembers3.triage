@@ -1,0 +1,1 @@
+line 38, 63 extra: row accessor-half-redefinition a setter alone over a getter of the base (STC0037)

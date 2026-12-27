@@ -1,0 +1,5 @@
+types: 0 of 14349 tsc entries compared, 0 differ
+
+errors:
+line 3: ours: a `this` parameter is not supported: the function runs with any `this` once it is read off its object (tsc accepts)
+line 4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

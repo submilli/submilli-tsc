@@ -90,4 +90,5 @@ packages/modules/synthesized_alias_export	SUB-2640	codegen	uses private type `Pa
 1105_a_stale_message_of_an_error.ts	SUB-2828	throws	cast failure	(nothing)
 1109_a_stored_not_of_a_stale_read_narrowed_again.ts	SUB-2825	throws	cast failure	(nothing)
 1116_a_dictionary_of_undefined.ts	SUB-2830	codegen	error cannot occupy a value slot
+1131_to_string_of_another_signature.ts	SUB-2844	throws	cast failure	(nothing)
 packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/fin#finalizer:argument` already defined

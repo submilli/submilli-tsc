@@ -2,11 +2,11 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3158
-fixtures	pass	2587
-fixtures	refused	57
-fixtures	rejected	198
-fixtures	accepted	130
-fixtures	differs	181
+fixtures	pass	2597
+fixtures	refused	45
+fixtures	rejected	205
+fixtures	accepted	124
+fixtures	differs	182
 fixtures	fails	5
 snapshots	cases	45
 snapshots	pass	39
@@ -18,8 +18,8 @@ test262	refused	1
 test262	rejected	6
 test262	differs	1
 typescript	cases	995
-typescript	pass	822
-typescript	diverges	173
+typescript	pass	830
+typescript	diverges	165
 reason	class error-line	10
 reason	class global-scope	4
 reason	class runner-held-chain	7
@@ -53,13 +53,12 @@ reason	dropped type-query-order	2
 reason	dropped unknown-condition	2
 reason	owner EXT-001	29
 reason	owner INT-047	1
-reason	owner INT-098	31
+reason	owner INT-098	30
 reason	owner INT-101	1
 reason	owner INT-116	1
 reason	owner INT-127	2
 reason	owner INT-138	5
 reason	owner INT-143	2
-reason	owner PRF-008	23
 reason	owner PRF-009	5
 reason	proposed folded-literal-member	1
 reason	row accessor-half-redefinition	4
@@ -89,6 +88,7 @@ reason	row guard-false-branch	8
 reason	row host-generics	5
 reason	row import-cycles	1
 reason	row index-variance	10
+reason	row interface-merging	2
 reason	row method-parameter-variance	1
 reason	row method-slot-write	10
 reason	row missing-return	17
@@ -110,13 +110,13 @@ reason	row readonly-member-view	35
 reason	row regex-features	6
 reason	row relational-same-type	1
 reason	row rest-and-overrides	3
-reason	row setter-only-read	7
+reason	row setter-only-read	1
 reason	row setter-over-getter	1
 reason	row spread-built-in	3
 reason	row spread-position-shift	1
 reason	row stable-predicate-reference	13
-reason	row static-field-init	1
 reason	row suppression-directives	4
+reason	row this-outside-class	9
 reason	row throw-error-only	1
 reason	row to-string-shape	7
 reason	row tuple-element-order	2
@@ -129,4 +129,4 @@ reason	row user-predicates	4
 reason	row void-member-narrowing	1
 reason	row void-position	7
 reason	row writable-member-invariance	53
-reason	typescript	226
+reason	typescript	224

@@ -1,0 +1,8 @@
+types: 40 of 144 tsc entries compared, 1 differ
+
+line 108: x
+  tsc:  X & Y
+  ours: { x?: string; y: string }
+
+errors:
+line 55: ours: The type 'any' is excluded from this language profile. (tsc accepts)

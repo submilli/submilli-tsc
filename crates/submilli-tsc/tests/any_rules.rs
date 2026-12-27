@@ -203,12 +203,12 @@ fn a_read_instanceof_narrows_to_erased_type_arguments_is_rejected() {
         .collect();
     assert_eq!(rule, [narrowed("this", "Box<any>")]);
     let source = "class Box<T> { v?: T; }\nconst o = { m(): boolean { if (this instanceof Box) { return this.v === undefined; } return false; } };\nconsole.log(o.m());\n";
-    // (Beside the lowering's refusal of `this` outside a class, O-60.)
-    let rule: Vec<Found> = found(source)
+    // (A `this` outside a class is O-60's error alone, at each.)
+    let all: Vec<String> = found(source)
         .into_iter()
-        .filter(|(_, message, _)| message.contains("'any'"))
+        .map(|(_, message, _)| message)
         .collect();
-    assert_eq!(rule, [narrowed("this", "{ m(): boolean; } & Box<any>")]);
+    assert_eq!(all, [common::THIS_OUTSIDE_CLASS; 2]);
     // A `this` its declared type gives no `any`, read: none.
     let source = "class Box<T> { v?: T; m(): boolean { return this.v === undefined; } }\nconsole.log(new Box<number>().m());\n";
     assert_eq!(found(source), []);

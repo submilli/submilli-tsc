@@ -1008,7 +1008,7 @@ fn a_call_question_dot_of_no_member_or_a_named_one_holds_no_receiver() {
     for source in [
         "function f(g: ((n: number) => number) | undefined): number | undefined {\n  return g?.(1);\n}\n".to_string(),
         "class C {\n  m?(): number {\n    return 1;\n  }\n}\nfunction f(c: C): number | undefined {\n  return c.m?.();\n}\n".to_string(),
-        "class C {\n  static sf?: (i: number) => number = undefined;\n}\nfunction f(): number | undefined {\n  return C.sf?.(1);\n}\n".to_string(),
+        "class C {\n  static sf: ((i: number) => number) | undefined = undefined;\n}\nfunction f(): number | undefined {\n  return C.sf?.(1);\n}\n".to_string(),
     ] {
         let typed_ast = lowered(&source);
         assert!(held_receivers(&typed_ast).is_empty(), "{source}");
@@ -1079,7 +1079,7 @@ fn a_call_question_dot_through_a_transparent_cast_or_of_a_static_this_holds_what
         "static get h(): number {\n    return this.f?.(5) ?? 0;\n  }",
     ] {
         let source = format!(
-            "class C {{\n  static f?: (i: number) => number = (i: number) => i * 2;\n  {member}\n}}\n"
+            "class C {{\n  static f: ((i: number) => number) | undefined = (i: number) => i * 2;\n  {member}\n}}\n"
         );
         let typed_ast = lowered(&source);
         assert!(held_receivers(&typed_ast).is_empty(), "{member}");

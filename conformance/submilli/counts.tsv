@@ -2,20 +2,21 @@
 # `row` lines: the cases whose differences name the row.
 # Written by `UPDATE_SUBMILLI_MODE=1`; any change fails the `conformance` stage.
 excluded	absent-globals	30
-excluded	ambient-declarations	723
+excluded	ambient-declarations	722
 excluded	arguments	15
 excluded	array-holes	4
 excluded	builtin-namespace-write	1
 excluded	cast-erased	3
 excluded	decorators	8
+excluded	default-exports	50
 excluded	dynamic-import	4
 excluded	export-equals	17
 excluded	feature:async	89
 excluded	feature:class-values	95
 excluded	feature:enum-forms	3
 excluded	feature:generators	91
-excluded	feature:namespaces	561
-excluded	feature:nested-classes	83
+excluded	feature:namespaces	564
+excluded	feature:nested-classes	85
 excluded	feature:object-accessors	15
 excluded	feature:overloads	171
 excluded	feature:symbols	140
@@ -24,14 +25,17 @@ excluded	feature:using	8
 excluded	function-expando	22
 excluded	generic-value-conversions	6
 excluded	import-equals	17
-excluded	not-lowered	375
+excluded	interface-merging	17
+excluded	not-lowered	244
 excluded	require	5
 excluded	runtime-evaluation	12
-excluded	var	1931
+excluded	this-outside-class	31
+excluded	var	1940
 limit		10
 model	cast-write-target	3
 model	catch-binding-error	3
 model	no-evolving-any	2
+model	to-string-shape	2
 multi-file	INT-129	2159
 not-a-script	.cts	5
 not-a-script	.d.ts	57
@@ -41,10 +45,10 @@ not-a-script	.mts	6
 not-a-script	.tsx	312
 not-text		1
 option-mismatch		2923
-pass		1582
+pass		1580
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
-strict	any-ban	196
+strict	any-ban	197
 strict	array-invariance	1
 strict	assertion-predicates	2
 strict	cast-targets	1
@@ -65,6 +69,7 @@ strict	required-initializer	51
 strict	rest-and-overrides	2
 strict	shared-contextual-type-parameters	1
 strict	stable-predicate-reference	4
+strict	static-field-init	19
 strict	suppression-directives	3
 strict	throw-error-only	6
 strict	user-predicates	6
@@ -87,6 +92,7 @@ row	cast-targets	8
 row	cast-write-target	5
 row	catch-binding-error	15
 row	decorators	238
+row	default-exports	124
 row	definite-assignment-assertion	65
 row	delete	5
 row	dynamic-import	22
@@ -113,6 +119,7 @@ row	getter-narrowing	5
 row	guard-false-branch	20
 row	import-equals	186
 row	index-variance	37
+row	interface-merging	37
 row	loose-eq-as-strict	3
 row	method-parameter-variance	16
 row	method-slot-write	17
@@ -123,7 +130,7 @@ row	no-function-type	6
 row	nominal-classes	110
 row	nominal-enums	11
 row	nominal-method-interfaces	7
-row	not-lowered	865
+row	not-lowered	611
 row	object-type-truthiness	1
 row	optional-member-width	35
 row	overload-type-parameter-erasure	3
@@ -135,14 +142,18 @@ row	required-initializer	137
 row	reserved-namespace	3
 row	rest-and-overrides	94
 row	runtime-evaluation	25
+row	setter-only-read	2
 row	shared-contextual-type-parameters	1
 row	stable-predicate-reference	10
+row	static-field-init	108
 row	static-method-value-this	8
 row	super-call-value	9
 row	super-object-literal	3
 row	suppression-directives	19
 row	template-invalid-escape	1
+row	this-outside-class	122
 row	throw-error-only	32
+row	to-string-shape	12
 row	typed-multi-catch	2
 row	unary-numeric	16
 row	union-member-write	7

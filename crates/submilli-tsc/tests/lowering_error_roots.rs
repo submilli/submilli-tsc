@@ -239,7 +239,7 @@ fn a_construct_whose_reads_hold_no_error_is_refused_beside_the_errors() {
 
 #[test]
 fn a_read_of_a_literal_whose_arrow_function_declares_this_is_the_errors() {
-    // I-264: TS2730 alone; fixed, the program lowers.
+    // I-264: TS2730 at the parameter; fixed, the program lowers.
     let source =
         "const o = { f: (this: unknown) => 1 };\nfunction main(): number {\n  return o.f();\n}\n";
     assert_eq!(
@@ -1100,7 +1100,7 @@ fn a_member_a_merged_interface_declares_of_a_refused_class_is_rooted_at_it() {
     );
     assert_eq!(
         found.last().unwrap().1,
-        not_lowered("an interface merged with the class `A`"),
+        common::merged_with_class("A"),
         "{found:#?}"
     );
     // The interface declared before the class: the same.
@@ -1146,10 +1146,7 @@ function main(): void {
     let source = "class A {\n  x = 1;\n}\ninterface A {\n  y: number;\n}\nfunction main(): void {\n  const a = new A();\n  a.y;\n  a.x;\n}\n";
     assert_eq!(
         located(source),
-        pairs(&[(
-            "interface A {\n  y: number;\n}",
-            &not_lowered("an interface merged with the class `A`")
-        )])
+        pairs(&[("A", &common::merged_with_class("A"))])
     );
 }
 

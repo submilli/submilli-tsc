@@ -517,8 +517,9 @@ fn what_an_operator_takes_of_a_parameter_inside_its_check_or_whole_reaches_it() 
     ] {
         refused_as_once_fixed(body);
     }
-    // A checked `this` parameter is none inference takes.
-    rooted_at_alias(
+    // A checked `this` parameter, an error of its own (O-60), is none
+    // inference takes.
+    refused_as_once_fixed(
         "type F<T> = T extends (...args: infer P) => infer R ? [P, R] : never;\nfunction g(x: F<(this: number, a: S) => S>): void {}",
     );
 }

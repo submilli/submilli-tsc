@@ -1,0 +1,9 @@
+types: 0 of 9 tsc entries compared, 0 differ
+
+errors:
+line 1: ours: `declare` is not allowed in a script (tsc accepts)
+line 5: ours: the class `C1` cannot merge with an interface of its name (tsc accepts)
+line 9: ours: `declare` is not allowed in a script (tsc accepts)
+line 13: ours: the class `C2` cannot merge with an interface of its name (tsc accepts)
+line 17: ours: `declare` is not allowed in a script (tsc accepts)
+line 21: ours: the class `C3` cannot merge with an interface of its name (tsc accepts)

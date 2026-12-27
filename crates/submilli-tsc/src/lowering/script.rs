@@ -1030,13 +1030,14 @@ impl Lowerer<'_, '_> {
     /// Reports the parameter `parameter` of a function's header that a
     /// search meets, where the walk refuses it for its syntax: a `this`
     /// parameter as O-60 rejects it (`receivers`), any other of a form the
-    /// lowering does not take by its kind.
+    /// lowering does not take by its kind, where no error of the pin's at a
+    /// modifier covers it.
     pub(super) fn report_unlowered_parameter(&mut self, parameter: Node) -> Step<()> {
         let ast = self.ast;
         if crate::ast::is_this_parameter(ast, parameter) {
             return self.report_this_parameter(parameter);
         }
-        if !parameter_is_lowerable(ast, parameter) {
+        if !parameter_is_lowerable(ast, parameter) && !self.is_modifier_reported(parameter)? {
             self.report_unlowered(parameter, &super::kind_phrase(parameter.kind(ast)))?;
         }
         Ok(())
@@ -3731,34 +3732,6 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// [`refuse_rejected`](Self::refuse_rejected) of a construct the
-    /// operator rejects for its syntax alone (a default export, a class
-    /// merged with an interface): as [`refuse_syntax`](Self::refuse_syntax),
-    /// reported beside the program's errors, covered only by one reported
-    /// at the construct itself.
-    pub(super) fn refuse_rejected_syntax(
-        &mut self,
-        node: Node,
-        construct: &str,
-        help: String,
-        (note_at, note): (Span, String),
-    ) -> Stop {
-        match self.is_reported_at_construct(node) {
-            Ok(true) => return Stop::Covered,
-            Ok(false) => {}
-            Err(failure) => return Stop::Failed(failure),
-        }
-        match super::not_lowered(self.files, node, construct, self.checked()) {
-            Ok(mut diagnostic) => {
-                diagnostic.help = vec![Help::Note { text: help }];
-                diagnostic = diagnostic.with_related(note_at, note);
-                self.refusals.push(diagnostic);
-                Stop::Refused
-            }
-            Err(failure) => Stop::Failed(failure),
-        }
-    }
-
     /// [`refuse`](Self::refuse) naming `node`'s syntax kind.
     pub(super) fn refuse_kind(&mut self, node: Node) -> Stop {
         // (A read of a property written onto a function, `f.p` or `f["p"]`
@@ -4014,6 +3987,9 @@ impl Lowerer<'_, '_> {
     /// The refusal at `node` of `t`, refused for itself: its error, or the
     /// stop of an error that covers it.
     pub(super) fn refuse_type_for_itself(&mut self, node: Node, t: TypeId) -> Stop {
+        if self.holds_reported_this_parameter(t) {
+            return self.refused_elsewhere();
+        }
         let construct = format!("the type `{}`", self.type_text(t));
         match self.covers_type_refusal(node, t) {
             Ok(true) => Stop::Covered,
@@ -4508,6 +4484,27 @@ impl Lowerer<'_, '_> {
                     })
         };
         crate::type_parts::holds_part(self.checker, t, is_made) == Some(true)
+    }
+
+    /// Whether the type `t` holds a function type with a `this` parameter
+    /// the script declares, whose error is row `this-outside-class`' at the
+    /// parameter (O-60), wherever a value of the type is refused.
+    fn holds_reported_this_parameter(&mut self, t: TypeId) -> bool {
+        if !self.has_errors() {
+            return false;
+        }
+        let library = &self.library;
+        let ast = self.ast;
+        let is_reported = |checker: &Checker<'_>, part: TypeId| {
+            let symbol = checker.ty(part).symbol;
+            !symbol.is_nil()
+                && checker.sym(symbol).declarations.iter().any(|declaration| {
+                    crate::ast::is_function_like(ast, *declaration)
+                        && crate::ast::get_this_parameter(ast, *declaration).is_some()
+                        && library.file_of(ast, *declaration).is_none()
+                })
+        };
+        crate::type_parts::holds_part(self.checker, t, is_reported) == Some(true)
     }
 
     /// Whether an error covers the refusal of `node` where its type holds a

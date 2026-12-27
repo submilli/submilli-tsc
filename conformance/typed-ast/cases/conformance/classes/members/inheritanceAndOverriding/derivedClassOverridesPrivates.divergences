@@ -1,0 +1,5 @@
+types: 0 of 16 tsc entries compared, 0 differ
+
+errors:
+line 10: ours: the static field `y` must be initialized (tsc accepts)
+line 14: ours: the static field `y` must be initialized (tsc accepts)
