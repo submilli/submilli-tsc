@@ -54,7 +54,7 @@ fixtures/classes/expect_error_getter_only_vs_settable.ts	differs ours TS2420[rea
 fixtures/classes/expect_error_implements_object_type_alias_mismatch.ts	differs ours TS2416@12 TS2420@14 TS2420@17 upstream @11 @14 @17	typescript TS2416; owner INT-157
 fixtures/classes/expect_error_implements_wrong_arity.ts	differs ours TS2416@10 upstream @9	typescript TS2416; owner INT-157
 fixtures/classes/expect_error_implements_wrong_signature.ts	differs ours TS2416@12 upstream @11	typescript TS2416; owner INT-157
-fixtures/classes/expect_error_instanceof_unrelated.ts	accepted upstream @20	owner PRF-032
+fixtures/classes/expect_error_instanceof_unrelated.ts	accepted upstream @20	proposed instanceof-unrelated
 fixtures/classes/expect_error_interface_extends_builtin_class.ts	differs ours TS2420@11 upstream @7 @7 @11	owner INT-157
 fixtures/classes/expect_error_member_missing_return.ts	differs ours TS2322@7 TS7030@7 TS2366@13 TS2366@19 upstream @7 @13 @19	typescript TS2322; row missing-return; owner INT-157
 fixtures/classes/expect_error_optional_property_overridden_by_method.ts	differs ours TS2415[writable-member-invariance]@7 TS2425@8 upstream @8	row writable-member-invariance
@@ -84,7 +84,7 @@ fixtures/classes/field_redeclared_private_cross_package	differs ours TS2415@main
 fixtures/classes/field_redeclared_without_initializer.ts	rejected TS2415@29 TS2612@30 TS2612@39 TS2415@49 TS2415@69 TS2612@70 TS2612@86 TS2612@87 TS2612@88 TS2612@96 TS2612@105 TS2612@109 TS2415@117 TS2612@118 TS2612@129 TS2612@140 TS2612@147 TS2415@163 TS2612@164 TS2612@182 TS2322@191	typescript TS2415; typescript TS2612; typescript TS2322; owner INT-157
 fixtures/classes/field_redeclared_without_initializer_cross_package	rejected TS2415@lib:22 TS2612@lib:23	owner INT-157
 fixtures/classes/issue_2488_override_extra_params.ts	refused STC0079[stable-predicate-reference]@142 STC0086[cast-targets]@356 STC0025[not-lowered]@382	row stable-predicate-reference; owner INT-098; row cast-targets
-fixtures/classes/issue_2488_required_before_rest_error.ts	accepted upstream @9	owner PRF-032
+fixtures/classes/issue_2488_required_before_rest_error.ts	accepted upstream @9	proposed override-compat
 fixtures/classes/issue_967_checked_return_abi.ts	rejected STC0086[cast-targets]@11 STC0086[cast-targets]@32	row cast-targets
 fixtures/classes/issue_967_structural_defaults.ts	rejected TS2345[writable-member-invariance]@29 TS2345[writable-member-invariance]@31	row writable-member-invariance
 fixtures/classes/issue_973_shorthand_boundary.ts	refused STC0025[not-lowered]@6	owner PRF-008
@@ -126,7 +126,7 @@ fixtures/destructuring/array_literal_as_tuple.subm	rejected STC0077[generic-limi
 fixtures/destructuring/defaults_shape_object_literal.ts	refused STC0025[not-lowered]@10 STC0025[not-lowered]@12	owner INT-157
 fixtures/destructuring/expect_error_array_literal_arity.subm	differs ours TS2493@6 TS18048@7 upstream @6	typescript TS18048; owner INT-157
 fixtures/destructuring/expect_error_declarator_after_pattern_parse.ts	differs ours TS1005@10 upstream @9 @10 @11	owner INT-157
-fixtures/destructuring/expect_error_for_initializer_capture.ts	accepted upstream @8	owner PRF-032
+fixtures/destructuring/expect_error_for_initializer_capture.ts	accepted upstream @8	proposed for-init-capture
 fixtures/destructuring/expect_error_for_initializer_parse.ts	differs ours TS1005@8 TS1005@8 TS1005@9 upstream @8 @9 @10	typescript TS1005; owner INT-157
 fixtures/destructuring/expect_error_for_of_arity.subm	differs ours TS2493@6 TS18048@9 upstream @6	typescript TS18048; owner INT-157
 fixtures/destructuring/expect_error_for_of_non_tuple.subm	differs ours TS2488@5 upstream @5 @5	typescript TS2488; owner INT-157
@@ -151,8 +151,8 @@ fixtures/errors/call_sig_duplicate.subm	differs ours STC0018[feature:overloads]@
 fixtures/errors/default_param_in_fn_type.subm	differs ours TS2322@5 TS2371@5 upstream @5 @6 @7	typescript TS2322; typescript TS2371; owner INT-157
 fixtures/errors/expect_error_const_declarator_without_initializer.ts	differs ours TS1155@3 TS7005@3 upstream @3	typescript TS1155; typescript TS7005; owner INT-157
 fixtures/errors/expect_error_reserved_keyword_binding.subm	differs ours TS1134@5 TS1134@5 TS1389@5 upstream @5	typescript TS1389; typescript TS1134
-fixtures/errors/new_no_parens.subm	accepted upstream @4	owner PRF-032
-fixtures/errors/no_return_closure_under_union_return.ts	accepted upstream @7	owner PRF-032
+fixtures/errors/new_no_parens.subm	accepted upstream @4	proposed front-end-grammar-gaps
+fixtures/errors/no_return_closure_under_union_return.ts	accepted upstream @7	proposed empty-body-result
 fixtures/errors/postfix_inc_non_numeric.subm	differs ours TS2356@5 upstream @5 @5	typescript TS2356; owner INT-157
 fixtures/evolving_bindings_branches.ts	rejected TS2345[array-invariance]@21 TS2322@22 TS2345[array-invariance]@26 TS2322@27	row array-invariance; owner INT-157
 fixtures/evolving_bindings_flow.ts	rejected TS2322@48 TS2322[array-invariance]@51 TS2322@52 TS2322[array-invariance]@56 TS2322@57 TS2322@62 TS2322@72 TS2322@78 TS2322@84	row array-invariance; owner INT-157
@@ -167,11 +167,11 @@ fixtures/expect_error_array_from_interface_array_like.ts	accepted upstream @11	r
 fixtures/expect_error_array_from_keyed_array_like.subm	accepted upstream @18 @19 @21	row array-from-array-like
 fixtures/expect_error_braceless_declarations.ts	refused STC0025[not-lowered]@9 STC0025[not-lowered]@10 STC0025[not-lowered]@11 STC0025[not-lowered]@12 STC0053[feature:nested-classes]@13 TS1156@14 STC0025[not-lowered]@15 TS1156@16	owner EXT-001
 fixtures/expect_error_callback_untyped_extra_param.ts	differs ours TS2345@6 TS7006@6 TS7006@6 TS7006@6 TS7006@6 upstream @6	typescript TS2345; typescript TS7006; owner INT-157
-fixtures/expect_error_class_chain_limit.ts	accepted upstream @65	owner PRF-032
+fixtures/expect_error_class_chain_limit.ts	accepted upstream @65	proposed front-end-limits
 fixtures/expect_error_closure_union_returns_context.ts	differs ours TS2322@4 upstream @6	typescript TS2322; owner INT-157
 fixtures/expect_error_comparison_never_true.ts	differs ours TS2367@15 TS2367@16 TS2367@17 TS2367@18 TS2367@19 TS2367@20 TS2367@21 TS2367@22 TS2367@23 TS2367@24 TS2367@25 TS2367@26 @27 TS2678@28 TS2678@32 TS2678@38 TS2678@44 TS2678@50 upstream @15 @16 @17 @18 @19 @20 @21 @22 @23 @24 @25 @26 @28 @32 @38 @44 @50	owner INT-157
 fixtures/expect_error_compound_write_reads_base_type.ts	differs ours STC0069[update-write-soundness]@8 TS2322@9 TS2322@12 upstream @9 @12	row update-write-soundness
-fixtures/expect_error_concat_array_as_element.ts	accepted upstream @10	owner PRF-032
+fixtures/expect_error_concat_array_as_element.ts	accepted upstream @10	proposed concat-array-element
 fixtures/expect_error_condition_tests_follow_tsc_operands.ts	differs ours TS2774@21 TS2774@22 TS2774@25 TS2869@26 TS2783@28 upstream @21 @22 ?@24 @25 ?@26 @28	typescript TS2869; owner INT-157
 fixtures/expect_error_conflicting_inherited_call_signatures.ts	refused STC0025[not-lowered]@12 STC0025[not-lowered]@13	owner EXT-001
 fixtures/expect_error_delete_unsupported.ts	differs ours TS1109@22 TS1389@22 TS1005@23 TS1005@23 upstream @28 @29 @30 @30 @32	typescript TS1389; typescript TS1109; typescript TS1005; owner INT-157
@@ -193,7 +193,7 @@ fixtures/expect_error_interface_to_string_property.ts	accepted upstream @10 @14 
 fixtures/expect_error_interface_to_string_signature.ts	accepted upstream @7	row to-string-shape
 fixtures/expect_error_later_module_annotation_error_beside_initializer_error.ts	differs ours TS2322@8 upstream @8 @8	typescript TS2322; owner INT-157
 fixtures/expect_error_later_module_namespace_read_directly.ts	differs ours TS2448@5 TS2454@5 upstream @5	typescript TS2448; typescript TS2454; owner INT-157
-fixtures/expect_error_later_module_variable_annotation_names_later_value.ts	accepted upstream @8 @9	owner PRF-032
+fixtures/expect_error_later_module_variable_annotation_names_later_value.ts	accepted upstream @8 @9	proposed type-query-order
 fixtures/expect_error_later_module_variable_inferred_type.ts	accepted upstream @11 @12	dropped annotations-required
 fixtures/expect_error_later_module_variable_read_directly.ts	differs ours TS2448@6 TS2454@6 TS2448@7 upstream @6 @7	typescript TS2448; typescript TS2454; owner INT-157
 fixtures/expect_error_leading_zero_decimal.ts	differs ours TS1489@8 TS1489@9 TS1489@10 TS1489@11 TS1005@12 TS1489@12 TS1489@13 upstream @8 @9 @10 @11 @12 @13	typescript TS1489; typescript TS1005
@@ -213,7 +213,7 @@ fixtures/expect_error_nested_function_write_before_capture.ts	accepted upstream 
 fixtures/expect_error_nullish_left_syntax_decides.ts	differs ours TS2869@10 TS2869@11 TS2869@12 TS2871@13 upstream ?@10 ?@11 ?@12 @13	typescript TS2869; owner INT-157
 fixtures/expect_error_object_assign_function_replaces_object_field.ts	accepted upstream @11 @16	row object-assign-member-type
 fixtures/expect_error_object_or_class_for_signature_interface.ts	differs ours STC0054[function-expando]@12 STC0051[feature:class-values]@20 STC0054[function-expando]@22 TS2420@28 TS2420@29 TS2420@30 TS2322@34 TS2322@35 TS2322@36 TS2322@37 upstream @28 @29 @30 @34 @35 @36 @37	row function-expando; owner EXT-001
-fixtures/expect_error_optional_chain_limit.ts	accepted upstream @12	owner PRF-032
+fixtures/expect_error_optional_chain_limit.ts	accepted upstream @12	proposed front-end-limits
 fixtures/expect_error_optional_chain_on_namespace.ts	differs ours TS7053@23 upstream @15 @17 @19 @21 @23 @23 @26	typescript TS7053; owner INT-157
 fixtures/expect_error_parameter_modifier_line_break.ts	differs ours TS1005@7 upstream @7 @9	owner INT-157
 fixtures/expect_error_readonly_constructor.ts	refused STC0025[not-lowered]@3 TS1024@3	typescript TS1024; owner EXT-001
@@ -238,22 +238,22 @@ fixtures/expect_error_switch_clause_redeclares_const.ts	differs ours TS2451@7 TS
 fixtures/expect_error_switch_clause_redeclares_function.ts	differs ours TS2393@7 TS2393@12 upstream @12	typescript TS2393; owner INT-157
 fixtures/expect_error_switch_default_reads_before_later_case_declaration.ts	differs ours TS2448@9 TS2454@9 upstream @9	typescript TS2448; typescript TS2454; owner INT-157
 fixtures/expect_error_switch_function_uses_other_clause_local.ts	accepted upstream @14	dropped nested-function-tdz
-fixtures/expect_error_switch_later_clause_writes_shadowed_name.ts	accepted upstream @13 @14 @15	owner PRF-032
-fixtures/expect_error_syntax_nesting_limit.ts	accepted upstream @4	owner PRF-032
-fixtures/expect_error_template_nesting_limit.ts	accepted upstream @5	owner PRF-032
+fixtures/expect_error_switch_later_clause_writes_shadowed_name.ts	accepted upstream @13 @14 @15	proposed case-clause-early-write
+fixtures/expect_error_syntax_nesting_limit.ts	accepted upstream @4	proposed front-end-limits
+fixtures/expect_error_template_nesting_limit.ts	accepted upstream @5	proposed front-end-limits
 fixtures/expect_error_this_in_unbound_function_expression.ts	refused TS2683@9 STC0025[not-lowered]@15	owner PRF-008
 fixtures/expect_error_tostring_wrong_signature.subm	accepted upstream @4 @4 @4	row to-string-shape
 fixtures/expect_error_tostring_wrong_type.subm	accepted upstream @4 @4 @4	row to-string-shape
-fixtures/expect_error_tuple_mutators.ts	accepted upstream @13 @14 @15 @16 @17 @18 @19	row tuple-mutators; owner PRF-032
+fixtures/expect_error_tuple_mutators.ts	accepted upstream @13 @14 @15 @16 @17 @18 @19	row tuple-mutators; proposed tuple-element-order
 fixtures/expect_error_tuple_push.subm	accepted upstream @4	row tuple-mutators
-fixtures/expect_error_tuple_sort.subm	accepted upstream @4	owner PRF-032
-fixtures/expect_error_type_nesting_limit.ts	accepted upstream @134	owner PRF-032
+fixtures/expect_error_tuple_sort.subm	accepted upstream @4	proposed tuple-element-order
+fixtures/expect_error_type_nesting_limit.ts	accepted upstream @134	proposed front-end-limits
 fixtures/expect_error_type_size_limit.ts	differs ours @18 upstream @19	owner INT-157
 fixtures/expect_error_typeof_of_a_type_name.ts	refused STC0058[feature:class-values]@23 TS2693@25 STC0025[not-lowered]@26 STC0077[generic-limits]@26	row generic-limits; owner INT-098; owner EXT-001
 fixtures/expect_error_undefined_tuple_spread_required.ts	differs ours TS2322@3 upstream @3 @3	typescript TS2322; owner INT-157
 fixtures/expect_error_use_strict_with_non_simple_params.ts	differs ours TS1346@9 TS1347@10 TS1346@12 TS1347@14 TS1346@16 TS1347@17 TS1346@20 TS1347@21 TS1346@24 TS1347@25 TS1346@28 TS1347@29 upstream @9 @10 @12 @14 @16 @17 @20 @21 @24 @25 @28 @29 @40 @41	owner INT-157
 fixtures/expect_error_void_conditional_into_value_slot.ts	differs ours TS2345@14 upstream @14 @14	typescript TS2345; owner INT-157
-fixtures/expect_error_void_override_of_value_method.ts	accepted upstream @13	owner PRF-032
+fixtures/expect_error_void_override_of_value_method.ts	accepted upstream @13	proposed override-compat
 fixtures/expect_error_void_parameter_default_keeps_void.ts	differs ours STC0064[void-position]@6 TS2365@7 upstream @7	row void-position
 fixtures/expect_warning_nullish_non_null_left_keeps_its_type.ts	differs ours none upstream ?@7	owner INT-157
 fixtures/expected_type_keeps_tuple_union_candidates.ts	rejected TS2322[array-invariance]@19 TS2322[array-invariance]@26	row array-invariance
@@ -272,12 +272,12 @@ fixtures/generics/class_instanceof.ts	rejected STC0065[any-ban]@17	row any-ban
 fixtures/generics/class_instanceof_subclass.ts	refused STC0025[not-lowered]@22 STC0065[any-ban]@22 STC0065[any-ban]@22 STC0065[any-ban]@29	row any-ban; owner INT-116
 fixtures/generics/constraints_edges.ts	rejected TS2430[writable-member-invariance]@34 TS2420[writable-member-invariance]@35 TS2345[rest-and-overrides]@42 TS2322[writable-member-invariance]@63	row writable-member-invariance; row rest-and-overrides
 fixtures/generics/expect_error_class_implements_wrong_arg.ts	differs ours TS2416@13 upstream @8	typescript TS2416; owner INT-157
-fixtures/generics/expect_error_class_instanceof_impossible.ts	accepted upstream @13 @14	owner PRF-032
+fixtures/generics/expect_error_class_instanceof_impossible.ts	accepted upstream @13 @14	proposed instanceof-unrelated
 fixtures/generics/expect_error_class_static_type_param.ts	differs ours TS2302@4 TS2302@4 upstream @4	typescript TS2302; owner INT-157
 fixtures/generics/expect_error_constraint_cycle.ts	differs ours TS2313@2 TS2313@2 upstream @2	typescript TS2313
 fixtures/generics/expect_error_constraint_defaults.ts	accepted upstream @2	dropped generic-defaults
 fixtures/generics/expect_error_constraint_heritage.ts	differs ours TS2344@3 upstream @3 @3	typescript TS2344
-fixtures/generics/expect_error_generic_callee_still_inferring.ts	accepted upstream @13	owner PRF-032
+fixtures/generics/expect_error_generic_callee_still_inferring.ts	accepted upstream @13	proposed generic-function-inference
 fixtures/generics/expect_error_generic_contextual_closure.ts	accepted upstream @7	dropped annotations-required
 fixtures/generics/expect_error_generic_implements_reordered.ts	differs ours STC0036[generic-value-conversions]@9 upstream @8	row generic-value-conversions; owner INT-157
 fixtures/generics/expect_error_generic_values_in_array.ts	differs ours STC0036[generic-value-conversions]@9 TS2322[array-invariance]@9 upstream @9	row array-invariance; row generic-value-conversions
@@ -301,7 +301,7 @@ fixtures/imports/errors/duplicate_local.subm	differs ours TS2300@2 TS2300@3 upst
 fixtures/imports/errors/expect_error_prelude_namespace_aliased.subm	differs ours TS2307@3 upstream @3 @6	owner INT-157
 fixtures/imports/errors/expect_error_prelude_namespace_star_aliased.subm	differs ours TS2307@3 upstream @3 @6	owner INT-157
 fixtures/imports/errors/export_default.subm	refused STC0025[not-lowered]@2	owner PRF-008
-fixtures/imports/errors/export_list.subm	accepted upstream @5	owner PRF-032
+fixtures/imports/errors/export_list.subm	accepted upstream @5	proposed front-end-grammar-gaps
 fixtures/imports/errors/namespace_as_value.subm	refused STC0025[not-lowered]@5	owner EXT-001
 fixtures/imports/errors/namespace_member_as_value.subm	accepted upstream @5	dropped namespace-function-value
 fixtures/imports/export_modifier_ignored.subm	rejected TS2367@24	typescript TS2367; owner INT-157
@@ -312,7 +312,7 @@ fixtures/inherited_method_lift_substitutes.ts	refused STC0025[not-lowered]@57 TS
 fixtures/interface_equals_and_hash_methods.ts	refused STC0025[not-lowered]@85	owner INT-098
 fixtures/interface_primitive_truthiness.ts	rejected TS2345[readonly-member-view]@13 TS2339@19 TS2339@20 TS2339@22 TS2339@23 TS2339@25 TS2339@26 TS2345[readonly-member-view]@34 TS2345[readonly-member-view]@35	row readonly-member-view; owner INT-157
 fixtures/interfaces/expansive_recursive_assign.ts	rejected TS2322[readonly-member-view]@23 TS2322[readonly-member-view]@26 TS2345[readonly-member-view]@29	row readonly-member-view
-fixtures/interfaces/expect_error_generic_callable_alias_base.ts	accepted upstream @3 @3	owner PRF-032
+fixtures/interfaces/expect_error_generic_callable_alias_base.ts	accepted upstream @3 @3	proposed generic-function-inference
 fixtures/interfaces/expect_error_user_interface_missing_method.subm	differs ours TS2353@6 upstream @6 @6	typescript TS2353; owner INT-157
 fixtures/interfaces/inherited_data_validation.ts	rejected TS2430[writable-member-invariance]@5	row writable-member-invariance
 fixtures/interfaces/single_line_members.ts	rejected STC0054[function-expando]@8	row function-expando
@@ -356,10 +356,10 @@ fixtures/llm_schema_unsupported.ts	differs ours TS2339@63 TS2339@64 TS2339@65 TS
 fixtures/local_types/expect_error_local_enum_misuse.ts	refused STC0025[not-lowered]@14 TS2694@15 TS2315@16 TS2322@17 TS2628@19 TS2359@20 TS2693@21	owner EXT-001
 fixtures/local_types/expect_error_local_type_clashes.ts	differs ours TS2300@10 TS2300@11 TS2567@15 TS2567@16 TS2567@28 TS2567@29 upstream @11 @16 @20 @20 @25 @29	typescript TS2300; typescript TS2567; owner INT-157
 fixtures/local_types/expect_error_local_type_names.ts	differs ours TS2353@15 TS2339@17 TS2719@24 TS2552@29 TS2314@34 TS2314@36 upstream @15 @15 @17 @24 @29 @34 @36	typescript TS2353; owner INT-157
-fixtures/local_types/expect_error_local_type_typeof_local.ts	accepted upstream @6 @6	owner PRF-032
+fixtures/local_types/expect_error_local_type_typeof_local.ts	accepted upstream @6 @6	proposed type-query-order
 fixtures/local_types/local_class_tests.ts	rejected TS1196@15 TS2693@22	typescript TS1196; typescript TS2693; owner INT-157
 fixtures/local_types/local_types_places.ts	refused STC0025[not-lowered]@85	owner INT-098
-fixtures/loops/errors/expect_error_for_pattern_declarator_capture.ts	accepted upstream @5	owner PRF-032
+fixtures/loops/errors/expect_error_for_pattern_declarator_capture.ts	accepted upstream @5	proposed for-init-capture
 fixtures/loops/for_head_disambiguation.ts	rejected TS18046@6	typescript TS18046; owner INT-157
 fixtures/map_from_differing_tuple_literals.ts	rejected TS2322[array-invariance]@15	row array-invariance
 fixtures/maps/phase2_typecheck.subm	rejected TS7027@7 TS7027@37	row unreachable-code
@@ -387,11 +387,11 @@ fixtures/narrowing/assert_field_path.ts	rejected STC0079[stable-predicate-refere
 fixtures/narrowing/assert_truthy.ts	rejected STC0084[assertion-predicates]@2	row assertion-predicates
 fixtures/narrowing/call_rereads_field_path.ts	rejected STC0083[guard-false-branch]@80 STC0079[stable-predicate-reference]@94	row guard-false-branch; row stable-predicate-reference
 fixtures/narrowing/class_private_field_same_module.ts	rejected TS2341@14 TS2341@14 TS2341@14 TS2341@15 TS2341@15	typescript TS2341; owner INT-157
-fixtures/narrowing/dropped_index_path_hint.ts	accepted upstream @9	owner PRF-032
+fixtures/narrowing/dropped_index_path_hint.ts	accepted upstream @9	proposed narrowed-key-path
 fixtures/narrowing/exhaustive_switch_after_stale_narrowing_throws.ts	accepted upstream @9 @14 @23 @28	row narrowing-across-calls
 fixtures/narrowing/expect_error_captured_mutating_let.subm	accepted upstream @13	row narrowing-across-calls
-fixtures/narrowing/expect_error_equality_keeps_overlapping_objects.ts	accepted upstream @10	owner PRF-032
-fixtures/narrowing/expect_error_field_with_every_member_ruled_out_is_not_never.ts	accepted upstream @9	owner PRF-032
+fixtures/narrowing/expect_error_equality_keeps_overlapping_objects.ts	accepted upstream @10	proposed narrowing-equality-overlap
+fixtures/narrowing/expect_error_field_with_every_member_ruled_out_is_not_never.ts	accepted upstream @9	row path-narrowing-across-calls
 fixtures/narrowing/expect_error_flow_finally_break.ts	accepted upstream @7	dropped finally-jump-narrowing
 fixtures/narrowing/expect_error_flow_zero_reachable_for.ts	differs ours TS7027@4 TS18047@6 upstream @6	row unreachable-code
 fixtures/narrowing/expect_error_flow_zero_reachable_while.ts	differs ours TS7027@4 TS18047@6 upstream @6	row unreachable-code
@@ -406,8 +406,8 @@ fixtures/narrowing/expect_error_nominal_union_reads.ts	differs ours STC0075[unio
 fixtures/narrowing/expect_error_nullable_rw_target.ts	differs ours TS18048@64 TS18047@66 TS18047@67 TS18047@69 TS2365@69 STC0069[update-write-soundness]@70 TS18047@71 upstream @50 @55 @60 @64 @66 @67 @69 @70 @71 @71	typescript TS18047; typescript TS2365; owner INT-157
 fixtures/narrowing/expect_error_operator_narrowing_hint.ts	differs ours TS18047@17 TS18047@25 TS18047@25 TS18047@32 TS18047@39 upstream @17 @25 @32 @39	typescript TS18047; owner INT-157
 fixtures/narrowing/expect_error_rejected_write_keeps_declared_type.ts	differs ours TS2322@19 TS2322@20 TS2322@21 TS2322@22 TS2356@23 TS2322@25 TS2322@26 TS2322@30 TS2322@31 upstream @19 @20 @21 @22 @23 @23 @25 @26 @30 @31	typescript TS2356; owner INT-157
-fixtures/narrowing/expect_error_unknown_equal_to_primitive_holding_interface.ts	differs ours TS2345[readonly-member-view]@19 upstream @11 @14	row readonly-member-view; owner INT-157
-fixtures/narrowing/expect_error_user_guard_in_alias.subm	accepted upstream @3	owner PRF-032
+fixtures/narrowing/expect_error_unknown_equal_to_primitive_holding_interface.ts	differs ours TS2345[readonly-member-view]@19 upstream @11 @14	row readonly-member-view; proposed narrowing-equality-overlap
+fixtures/narrowing/expect_error_user_guard_in_alias.subm	accepted upstream @3	proposed front-end-grammar-gaps
 fixtures/narrowing/function_union_checked_cast.ts	rejected STC0086[cast-targets]@6 STC0086[cast-targets]@9	row cast-targets
 fixtures/narrowing/global_guard_mutation.ts	accepted upstream @12 @16	row narrowing-across-calls
 fixtures/narrowing/index_by_constant_key.ts	rejected STC0079[stable-predicate-reference]@31 STC0079[stable-predicate-reference]@33	row stable-predicate-reference
@@ -421,11 +421,11 @@ fixtures/narrowing/live_function_reference.ts	accepted upstream @8	row narrowing
 fixtures/narrowing/live_index_conversion.ts	accepted upstream @19 @25 @31	row narrowing-across-calls
 fixtures/narrowing/live_index_noncanonical.ts	accepted upstream @15	row narrowing-across-calls
 fixtures/narrowing/live_map_return.ts	accepted upstream @8	row narrowing-across-calls
-fixtures/narrowing/live_member_builtin_rest.ts	accepted upstream @9	owner PRF-032
-fixtures/narrowing/live_member_class_rest.ts	accepted upstream @9	owner PRF-032
-fixtures/narrowing/live_member_default.ts	accepted upstream @9	owner PRF-032
+fixtures/narrowing/live_member_builtin_rest.ts	accepted upstream @9	row narrowing-across-calls
+fixtures/narrowing/live_member_class_rest.ts	accepted upstream @9	row narrowing-across-calls
+fixtures/narrowing/live_member_default.ts	accepted upstream @9	row narrowing-across-calls
 fixtures/narrowing/live_member_function_default.ts	accepted upstream @10	row narrowing-across-calls
-fixtures/narrowing/live_member_rest.ts	accepted upstream @9	owner PRF-032
+fixtures/narrowing/live_member_rest.ts	accepted upstream @9	row narrowing-across-calls
 fixtures/narrowing/live_number_predicate.ts	accepted upstream @6	row narrowing-across-calls
 fixtures/narrowing/live_package_array_argument	accepted upstream @main:9	row narrowing-across-calls
 fixtures/narrowing/live_package_callback_parameter	accepted upstream @main:6	row narrowing-across-calls
@@ -526,7 +526,7 @@ fixtures/string_plus_number.ts	rejected TS2322@27 TS2367@28	typescript TS2322; t
 fixtures/structural_builtin_write.ts	rejected TS2322[readonly-member-view]@25	row readonly-member-view
 fixtures/structural_equals_cross_package	rejected TS2839@main:9 TS2839@main:10	owner INT-157
 fixtures/switch/errors/expect_error_switch_continue_not_in_loop.subm	differs ours TS1107@5 TS7029@5 upstream @5	typescript TS7029; typescript TS1107; owner INT-157
-fixtures/switch/errors/expect_error_switch_duplicate_case.subm	accepted upstream @6	owner PRF-032
+fixtures/switch/errors/expect_error_switch_duplicate_case.subm	accepted upstream @6	proposed duplicate-case
 fixtures/switch/errors/expect_error_switch_duplicate_default.subm	differs ours TS1113@7 upstream @7 @9	owner INT-157
 fixtures/switch_case_body_recovery_no_panic.subm	differs ours TS1129@7 upstream @6 @7	owner INT-157
 fixtures/switch_on_typeof_lists_operand_tags.ts	rejected TS7027@10	row unreachable-code
@@ -551,8 +551,8 @@ fixtures/undefined_class_method_alias.ts	refused STC0078[method-slot-write]@4 ST
 fixtures/undefined_class_to_json_alias.ts	refused STC0025[not-lowered]@11 STC0078[method-slot-write]@11 STC0078[method-slot-write]@13 STC0078[method-slot-write]@15 STC0086[cast-targets]@15 STC0078[method-slot-write]@50 STC0086[cast-targets]@50	row method-slot-write; owner PRF-008; row cast-targets
 fixtures/undefined_closure_returns.ts	rejected TS7030@12 TS7030@22	row missing-return
 fixtures/undefined_json.ts	fails error: MissingValueError: JSON.stringify: `undefined` has no JSON text; check the value first, or use `JSON.stringify(value) ?? …` @16	row json-stringify-result
-fixtures/undefined_narrowing/expect_error_effectful_undefined_guard.ts	accepted upstream @4	owner PRF-032
-fixtures/undefined_narrowing/expect_error_void_member_is_not_narrowed_away.ts	accepted upstream @14 @16	owner PRF-032
+fixtures/undefined_narrowing/expect_error_effectful_undefined_guard.ts	accepted upstream @4	proposed compared-operand-write
+fixtures/undefined_narrowing/expect_error_void_member_is_not_narrowed_away.ts	accepted upstream @14 @16	proposed void-member-narrowing
 fixtures/undefined_narrowing/typeof_void.ts	rejected STC0064[void-position]@5	row void-position
 fixtures/undefined_optional_method_implements.ts	rejected STC0078[method-slot-write]@16	row method-slot-write
 fixtures/undefined_parameter_default_source_types.ts	refused STC0025[not-lowered]@9 STC0025[not-lowered]@10 STC0025[not-lowered]@11 STC0025[not-lowered]@12 STC0025[not-lowered]@13 STC0025[not-lowered]@17 STC0025[not-lowered]@17 STC0025[not-lowered]@18 STC0025[not-lowered]@18 STC0025[not-lowered]@19 STC0025[not-lowered]@24 STC0025[not-lowered]@25 STC0025[not-lowered]@27	owner INT-098
@@ -568,18 +568,18 @@ fixtures/unknown/expect_error_truthiness.subm	accepted upstream @5	dropped unkno
 fixtures/unknown/no_value_cross_package	rejected TS7030@lib:7 TS7030@lib:21	row missing-return
 fixtures/unknown/no_value_returns_null.ts	rejected TS7030@5 TS7030@11 TS7030@37 TS7030@61 TS7030@74 TS7030@82 TS7030@117 TS7030@147 TS7030@155 TS7030@174	row missing-return
 fixtures/unknown/tostring.subm	rejected TS18046@3 TS18046@6 TS18046@9 TS18046@12 TS18046@15	typescript TS18046; owner INT-157
-fixtures/utility-types/expect_error_bound_fan_out.ts	accepted upstream @4	owner PRF-032
+fixtures/utility-types/expect_error_bound_fan_out.ts	accepted upstream @4	proposed front-end-limits
 fixtures/utility-types/expect_error_cast_to_generic_utility.ts	accepted upstream @2	row cast-erased
 fixtures/utility-types/expect_error_generic_index_nullable.ts	differs ours TS18048@3 upstream @3 @3	typescript TS18048; owner INT-157
 fixtures/utility-types/expect_error_indexed_access_mutual_cycle.ts	differs ours TS2502@4 TS2502@5 upstream @5	typescript TS2502; owner INT-157
 fixtures/utility-types/expect_error_indexed_access_target.ts	differs ours TS2322@13 TS2540@14 TS2540@16 TS2540@17 TS2339@18 TS2322@20 upstream @12 @13 @14 @16 @17 @18 @19 @20	owner INT-157
 fixtures/utility-types/expect_error_indexed_access_tuple.ts	differs ours TS2322@2 TS2493@2 upstream @2	typescript TS2322; typescript TS2493; owner INT-157
-fixtures/utility-types/expect_error_invalid_instantiation.ts	accepted upstream @3	owner PRF-032
+fixtures/utility-types/expect_error_invalid_instantiation.ts	accepted upstream @3	dropped mapped-built-in
 fixtures/utility-types/expect_error_keyof_type_parameter_string.ts	refused STC0025[not-lowered]@2 TS2322@2	typescript TS2322; owner EXT-001; owner INT-157
 fixtures/utility-types/expect_error_nested_string_mapping.ts	refused STC0025[not-lowered]@2 TS2322@2	typescript TS2322; owner INT-098; owner INT-157
 fixtures/utility-types/expect_error_pick_key.ts	differs ours TS2344@3 TS2741@3 upstream @3	typescript TS2741; typescript TS2344; owner INT-157
-fixtures/utility-types/expect_error_recursive_alias.ts	accepted upstream @2	owner PRF-032
-fixtures/utility-types/expect_error_self_referencing_interface.ts	accepted upstream @2	owner PRF-032
+fixtures/utility-types/expect_error_recursive_alias.ts	accepted upstream @2	proposed self-applied-utility
+fixtures/utility-types/expect_error_self_referencing_interface.ts	accepted upstream @2	proposed self-applied-utility
 fixtures/utility-types/generic_aliases.ts	refused STC0025[not-lowered]@5	owner INT-098
 fixtures/utility-types/generic_cross_package	rejected TS2345[rest-and-overrides]@main:7	row rest-and-overrides
 fixtures/utility-types/generic_utilities.ts	rejected TS2345[rest-and-overrides]@37	row rest-and-overrides
@@ -587,7 +587,7 @@ fixtures/utility-types/mapped_unions_arrays.ts	rejected STC0077[generic-limits]@
 fixtures/utility-types/nested_string_mappings.ts	refused STC0025[not-lowered]@2	owner INT-098
 fixtures/void_context_closure_mixed_returns.ts	rejected TS7030@20	row missing-return
 fixtures/void_function_cast_to_unknown_return.ts	rejected STC0086[cast-targets]@16 STC0086[cast-targets]@19	row cast-targets
-fixtures/void_nested_argument_does_not_hide_never_error.ts	accepted upstream @4	owner PRF-032
+fixtures/void_nested_argument_does_not_hide_never_error.ts	accepted upstream @4	proposed never-type-argument
 fixtures/weak_type_shared_field.ts	rejected TS2345[optional-member-width]@12 TS2345[optional-member-width]@13	row optional-member-width
 snapshots/diagnostic_snapshots/b2_generic_function_arg_unify_mismatch_lifts_signature_and_diff	differs ours TS2353@4 upstream @4 @4	typescript TS2353; owner INT-157
 snapshots/diagnostic_snapshots/b4_missing_return_type_help	accepted upstream @1	dropped annotations-required

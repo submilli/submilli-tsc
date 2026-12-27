@@ -12398,6 +12398,10 @@ said:
 - TypeScript is the target (D-173): none of these is a rule here without
   an operator-approved row. Each is either upstream's dialect, or the
   rule of a row of ours the attribution has not matched.
+- Since INT-156 the gate's ledger (`conformance/upstream/ledger.tsv`) gives
+  each such fixture its reason; PRF-032 (D-1036) wrote the `Proposed` rows of
+  those no decided row explained. What is left is the operator's decision on
+  the rows, and the lines INT-157 owns.
 - Owner: PRF-010 (its row lists the runtime suite's by-design rejections
   for the operator): match each fixture to a row of
   `docs/divergences.md` or list it for the operator.
@@ -17491,3 +17495,23 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   throws where `show` is written before `v`, and gives JavaScript's `true` after it.
 - Owner: INT-161 (D-1024; was INT-148), with I-921's `isNew`: the local's own type (`boolean`) for its slot and its
   reads settles both; a test of each use above.
+
+## I-954 — A local TypeScript narrows to a type its value is not of traps
+
+- Programs (PRF-032 and its behavior review, 2026-12-27): `type P = { a: number
+  }; type Q = { b: number }; function f(x: P | undefined, y: Q | undefined):
+  number { if (x === y) { return x === undefined ? 0 : 1; } return 2; }` called
+  with one `{ a: 1, b: 2 }` twice (row `narrowing-equality-overlap`); the same of
+  a `Box<P>` and a `Box<Q>` whose member is `readonly`; and `let c = v; if (c === (c = w, "a")) return
+  c.toUpperCase();` of a `w` that holds `5` (row `compared-operand-write`).
+- JavaScript: `1`, `1`, and a `TypeError` the program can catch.
+- Ours, on the pinned back end: the trap `cast failure`, which the program
+  cannot catch. The base does the same. Upstream's front end does not narrow so
+  (the first gives `1`) or rejects the program.
+- Cause: TypeScript's narrowing is unsound there, and the back end casts the
+  narrowed read of a local to its type by a cast whose failure is a trap; the
+  read of a global, a captured local or a path that may be stale throws a
+  `TypeError` where a use needs the type (D-1021).
+- Fix: the rows, where the operator approves them; for a row that is dropped, a
+  tested cast of the local, which throws a `TypeError`.
+- Owner: PRF-010, with the two rows.
