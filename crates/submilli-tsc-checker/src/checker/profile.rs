@@ -762,7 +762,8 @@ impl Checker<'_> {
     /// `object-type-truthiness`) is kept whole, and so is `number`, whose
     /// falsy part `0` leaves `NaN` out: the expression then has the union
     /// of both operands' types, as upstream types it.
-    pub(crate) fn hook_and_falsy_operand(&mut self, t: TypeId) -> TypeId {
+    /// (Public: the lowering types an operator of wider operands so.)
+    pub fn hook_and_falsy_operand(&mut self, t: TypeId) -> TypeId {
         if self.compiler_options.submilli_scope().is_none() {
             return self.extract_definitely_falsy_types(t);
         }

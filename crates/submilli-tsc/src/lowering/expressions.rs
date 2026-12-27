@@ -34,6 +34,15 @@ impl Lowerer<'_, '_> {
     /// tell of a read in it that may find no value noted
     /// (`missing_reads`).
     pub(super) fn lower_expression(&mut self, node: Node) -> Step<(ExprId, Type)> {
+        match self.narrower_place(node) {
+            Some(place) => self.lower_at_its_place(node, place),
+            None => self.lower_expression_noted(node),
+        }
+    }
+
+    /// [`Self::lower_expression`] at the type the expression itself is lowered at
+    /// (`ruled_out`).
+    pub(super) fn lower_expression_noted(&mut self, node: Node) -> Step<(ExprId, Type)> {
         let lowered = self.lower_expression_unnoted(node)?;
         self.note_missing_facts(node, lowered.0)?;
         Ok(lowered)
@@ -163,6 +172,7 @@ impl Lowerer<'_, '_> {
                     })
                 }
                 Some(FreeCall::Held) => Err(lowerer.refuse_held_higher_order_result(node)),
+                None if lowerer.is_viewed(node) => lowerer.lower_viewed(node),
                 None => lowerer.lower_expression_kind(node),
             };
             lowerer.leave();
@@ -1149,7 +1159,7 @@ impl Lowerer<'_, '_> {
         Ok(false)
     }
 
-    fn lower_expression_kind(&mut self, node: Node) -> Step<(ExprId, Type)> {
+    pub(super) fn lower_expression_kind(&mut self, node: Node) -> Step<(ExprId, Type)> {
         let ast = self.ast;
         let span = self.span(node)?;
         // A use of a `this` in a branch no value reaches that no
@@ -1802,9 +1812,6 @@ impl Lowerer<'_, '_> {
     pub(super) fn read_type(&mut self, node: Node, ty: Type) -> Step<Type> {
         let ty = match ty {
             Type::AliasRef { .. } => self.recorded_type(node)?,
-            // (An operator typed `never` that may give a value, seen as an
-            // `unknown`: `stale_reads`' `value_operand`.)
-            Type::Unknown if self.is_typed_never(node) => Type::Never,
             // A placeholder (INT-026): the type the checker gave the
             // expression, through its error recovery where it has one (a
             // failed call's candidate), which is what the pin's operator
@@ -1880,27 +1887,23 @@ impl Lowerer<'_, '_> {
         // A relational comparison reads a type parameter's value through
         // its bound too (`t < 2` of a `T extends number`, I-193).
         let relational = matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge);
-        // (How deep each operand of a `||` or `&&` was lowered.)
-        let mut left_reached = 0;
+        // (How deep the right operand of a `||` or `&&` was lowered.)
         let mut reached = 0;
         let ((lhs, left_ty), (rhs, right_ty)) = match operands {
             Operands::Any if relational => (
-                self.lower_made_operand(left)?,
-                self.lower_made_operand(right)?,
+                self.lower_viewed_operand(left)?,
+                self.lower_viewed_operand(right)?,
             ),
             Operands::Numbers => (
-                self.lower_made_operand(left)?,
-                self.lower_made_operand(right)?,
+                self.lower_viewed_operand(left)?,
+                self.lower_viewed_operand(right)?,
             ),
             Operands::Any => {
-                let (lowered, levels) = self.reach(|lowerer| {
-                    if op == BinOp::Or {
-                        lowerer.lower_fallback_left(node)
-                    } else {
-                        lowerer.lower_expression(left)
-                    }
-                })?;
-                left_reached = levels;
+                let lowered = if op == BinOp::Or {
+                    self.lower_fallback_left(node)?
+                } else {
+                    self.lower_expression(left)?
+                };
                 let left_ty = self.read_type(left, lowered.1)?;
                 let (right, levels) = self.reach(|lowerer| lowerer.lower_expression(right))?;
                 reached = levels;
@@ -1968,12 +1971,9 @@ impl Lowerer<'_, '_> {
             BinOp::And => "the operator `&&`",
             _ => return Ok((TypedExprKind::Binary { op, lhs, rhs }, ty)),
         };
-        let left = (left, (lhs, left_ty), left_reached);
-        let right = (right, (rhs, right_ty), reached);
-        let (left, right, ty) = self.value_operands(node, left, right, ty, construct)?;
-        let (lhs, rhs) = (left.value, right.value);
-        let kind = TypedExprKind::Binary { op, lhs, rhs };
-        self.operator_value(node, kind, ty, [&left, &right])
+        let right = (rhs, right_ty);
+        let (rhs, ty) = self.value_operands(node, lhs, right, reached, ty, construct)?;
+        Ok((TypedExprKind::Binary { op, lhs, rhs }, ty))
     }
 
     /// The STC0025 error at `node`, the arithmetic operator `construct`
@@ -2020,32 +2020,6 @@ impl Lowerer<'_, '_> {
         }
         let (value, ty) = self.lower_expression(node)?;
         Ok((value, self.read_type(node, ty)?))
-    }
-
-    /// [`Self::lower_viewed_operand`] of an operand of an arithmetic or a
-    /// relational operator, which the back end takes by its type: an operator
-    /// TypeScript types `never` that may give a value all the same
-    /// (`stale_reads`' `is_ruled_out`, an `unknown`) throws a `TypeError`.
-    pub(super) fn lower_made_operand(&mut self, node: Node) -> Step<(ExprId, Type)> {
-        let ((value, ty), reached) = self.reach(|lowerer| lowerer.lower_viewed_operand(node))?;
-        let is_ruled_out = ty == Type::Never
-            && matches!(self.typed_ast.try_expr(value), Ok(value) if value.ty == Type::Unknown);
-        if !is_ruled_out {
-            return Ok((value, ty));
-        }
-        self.sink(node, reached, 1)?;
-        let span = self.span(node)?;
-        let tested = self.push_expr(
-            TypedExprKind::Cast {
-                value,
-                check: Some(Box::new(Type::Never)),
-                target_ty: Type::Never,
-            },
-            span,
-            Type::Never,
-        )?;
-        self.externals.casts.insert(tested);
-        Ok((tested, ty))
     }
 
     /// The checker's type of `operand` where it is a type parameter's
@@ -2680,14 +2654,6 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(node));
         };
         self.lower_type_at(facts.ty, node)
-    }
-
-    /// Whether the checker types the expression `node` `never`. (Asked of its
-    /// type, not of the lowered one: a class of the global scope read as a
-    /// value is an `unknown` of a type the contract does not have.)
-    pub(super) fn is_typed_never(&self, node: Node) -> bool {
-        self.expression_facts(node)
-            .is_some_and(|facts| self.checker.ty(facts.ty).flags.intersects(TypeFlags::NEVER))
     }
 
     /// The value of the numeric literal `node`, from the literal type the

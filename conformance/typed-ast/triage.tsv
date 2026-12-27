@@ -138,3 +138,9 @@ extra	*	the static field `*` cannot be optional			row static-field-init an optio
 extra	*	property `*` is write-only (no getter)			row setter-only-read a read of a property a setter alone declares (O-120, STC0118)
 extra	*	`__proto__` sets the prototype of the object literal, and objects have no prototype to set			row prototype-mutation a literal's `__proto__: v` (O-85, STC0126)
 extra	*	the class `*` has no prototype object to read			row prototype-mutation a read of a class's `prototype` (O-85, STC0126)
+# INT-161 (D-1046): a `!` TypeScript types `true` or `false`, of an operand whose value may be another
+# than its type says, and what takes its value, are of a `boolean` in the tree.
+type	*	!*	true	boolean	artifact the tree types a `!` whose operand may be of another value than its type (D-1046) `boolean`
+type	*	!*	false	boolean	artifact the tree types a `!` whose operand may be of another value than its type (D-1046) `boolean`
+type	conformance/parser/ecmascript5/Statements/parserForStatement9.ts	x = !x	true	boolean	artifact the value of such a `!` (D-1046), which the assignment gives on
+type	conformance/expressions/nullishCoalescingOperator/nullishCoalescingOperator1.ts	maybeBool ?? true	false	unknown	artifact the tree types an operator of which no more than the truth is used, and whose right operand TypeScript leaves out, `unknown` (D-1046)

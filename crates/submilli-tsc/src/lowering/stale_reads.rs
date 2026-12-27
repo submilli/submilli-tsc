@@ -19,11 +19,6 @@
 //! TypeScript says the value is: the back end emits none where the value
 //! cannot have changed, and tests it, throwing a `TypeError`, where it may
 //! have.
-//!
-//! The type the lowering gives an operator must hold too: `!found`, which
-//! TypeScript types `true` past the callback that sets `found`, is a boolean,
-//! so an operator whose value may be it is of a type that holds one
-//! (`Lowerer::operator_value`).
 
 #![deny(
     clippy::unwrap_used,
@@ -53,29 +48,6 @@ use super::expressions::skip_parentheses;
 use super::script::{Lowerer, Step};
 use crate::prelude::{Ast, ContextFlags, Node, SymbolFlags, SyntaxKind, TypeFlags, TypeId};
 
-/// An operand of an operator whose value may be the operand's
-/// (`Lowerer::value_operand`).
-pub(super) struct ValueOperand {
-    pub(super) node: Node,
-    pub(super) value: ExprId,
-    pub(super) ty: Type,
-    /// How many levels below the operator it was lowered.
-    reached: u32,
-    /// Whether it may be a value TypeScript's type of it does not hold.
-    pub(super) is_wider: bool,
-    /// Whether TypeScript types it `never` (`Lowerer::is_untyped`).
-    is_untyped: bool,
-}
-
-/// An operator, for its operands (`Lowerer::value_operand`).
-pub(super) struct Taker<'t> {
-    pub(super) node: Node,
-    /// The operands its value may be.
-    pub(super) operands: [Node; 2],
-    /// TypeScript's type of it.
-    pub(super) ty: &'t Type,
-}
-
 /// What is asked of the value of an expression (`Lowerer::asks`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Question {
@@ -98,24 +70,15 @@ pub(super) enum Question {
     /// nothing assigns after its initializer). A value narrowed when it was
     /// assigned, returned, passed or stored may have come any other way.
     Unsure,
-    /// Whether its truth may be that of a read that finds no value, itself or
-    /// negated.
-    Missing,
-    /// Whether it may be the `undefined` of a read that finds no value, an
-    /// asserted one's too.
+    /// Whether an operand it may come through, whatever TypeScript's type of
+    /// that leaves out, may be the `undefined` of a read that finds no value.
     NoValue,
 }
 
 impl Question {
     /// The questions a cast of the value changes the answer to
     /// (`Lowerer::hold_value`).
-    const OF_A_CAST: [Self; 5] = [
-        Self::Stale,
-        Self::Followed,
-        Self::LeftOut,
-        Self::Missing,
-        Self::NoValue,
-    ];
+    const OF_A_CAST: [Self; 4] = [Self::Stale, Self::Followed, Self::LeftOut, Self::NoValue];
 }
 
 impl Lowerer<'_, '_> {
@@ -215,7 +178,7 @@ impl Lowerer<'_, '_> {
             (Question::Stale | Question::Followed | Question::LeftOut, _) => {
                 self.is_missing_path(node)
             }
-            (Question::Missing | Question::NoValue, _) => self.may_hold_missing_read(node),
+            (Question::NoValue, _) => self.may_give_no_value(node),
             (Question::Unsure, SyntaxKind::Identifier) => {
                 let symbol = self.symbol_at(node);
                 let flags = self.checker.sym(symbol).flags;
@@ -240,19 +203,28 @@ impl Lowerer<'_, '_> {
                 Question::Stale | Question::Followed,
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression,
             ) => vec![node.expression(ast)],
-            (Question::Unsure | Question::Missing, SyntaxKind::PrefixUnaryExpression)
+            (Question::Unsure, SyntaxKind::PrefixUnaryExpression)
                 if node.operator(ast) == SyntaxKind::ExclamationToken =>
             {
                 vec![node.operand(ast)]
             }
-            // (Either operand of `&&`, whatever TypeScript leaves out. `??` and
-            // `||` give their left one's value only where it is one.)
             (Question::NoValue, SyntaxKind::BinaryExpression) if is_value_operator(ast, node) => {
-                let left = is_and(ast, node).then(|| node.left(ast));
-                left.into_iter().chain([node.right(ast)]).collect()
+                vec![node.left(ast), node.right(ast)]
             }
-            // (Nothing that is no value comes through a cast, and nothing
-            // follows a value through it.)
+            (Question::NoValue, SyntaxKind::Identifier) => {
+                let symbol = self.symbol_at(node);
+                let declaration = self.checker.sym(symbol).value_declaration;
+                let assigned = if declaration.is_some() {
+                    self.values_assigned_to(declaration)
+                } else {
+                    Vec::new()
+                };
+                self.initial_value(node)
+                    .into_iter()
+                    .chain(assigned)
+                    .collect()
+            }
+            // (Nothing follows a value through a cast.)
             (Question::Followed | Question::LeftOut, _)
                 if self.missing_facts.held_values.contains(&node) =>
             {
@@ -310,8 +282,13 @@ impl Lowerer<'_, '_> {
 
     /// Whether the value of the expression `node` may be the `undefined` of a
     /// read that finds none, or the operand an operator gives in its place.
-    fn may_give_no_value(&mut self, node: Node) -> bool {
+    pub(super) fn may_give_no_value(&mut self, node: Node) -> bool {
         self.may_hold_missing_read(node) || self.asks(Question::LeftOut, node)
+    }
+
+    /// [`Question::NoValue`] of the expression `node`.
+    pub(super) fn may_come_of_no_value(&mut self, node: Node) -> bool {
+        self.asks(Question::NoValue, node)
     }
 
     /// The initializer of the local `node` names, if one is written.
@@ -336,11 +313,11 @@ impl Lowerer<'_, '_> {
     }
 
     /// Decides which of the operators and assertions `initial`, a local's
-    /// initializer, takes its value from are ones nothing follows a value
+    /// initializer or an operand, takes its value from are ones nothing follows a value
     /// through (`MissingFacts::held_values`), where the lowering has not yet:
     /// a function declared beside the local, or a closure written before it,
     /// is lowered first. Each is decided after those it holds, once in all.
-    fn foresee_casts(&mut self, initial: Node) {
+    pub(super) fn foresee_casts(&mut self, initial: Node) {
         let mut pending = vec![(initial, false)];
         while let Some((node, has_parts)) = pending.pop() {
             let node = skip_parentheses(self.ast, node);
@@ -376,10 +353,8 @@ impl Lowerer<'_, '_> {
 
     /// Whether the lowering will write a cast of the value of `node`, whose
     /// parts are decided: of an assertion to another type (`casts`'
-    /// `cast_value`), of a right operand TypeScript leaves out beside a left
-    /// one that is not followed (`conditions`' `value_operands`), or of an
-    /// operator that may be a boolean TypeScript does not know of
-    /// ([`Self::operator_value`]).
+    /// `cast_value`), or of a right operand TypeScript leaves out beside a left
+    /// one that is not followed (`conditions`' `value_operands`).
     fn is_cast_foreseen(&mut self, node: Node) -> bool {
         let ast = self.ast;
         match node.kind(ast) {
@@ -389,16 +364,10 @@ impl Lowerer<'_, '_> {
                 let operand = skip_parentheses(ast, node.expression(ast));
                 self.foreseen_type(node) != self.foreseen_type(operand)
             }
-            SyntaxKind::ConditionalExpression => {
-                let branches = [node.when_true(ast), node.when_false(ast)];
-                self.tested_foreseen(node, branches).unwrap_or(false)
-            }
             SyntaxKind::BinaryExpression
                 if is_value_operator(ast, node) && self.sole_left_operand(node).is_none() =>
             {
-                let (left, right) = (node.left(ast), node.right(ast));
-                self.tested_foreseen(node, [left, right])
-                    .unwrap_or_else(|| self.is_right_cast_foreseen(node, left, right))
+                self.is_right_cast_foreseen(node, node.left(ast), node.right(ast))
             }
             _ => false,
         }
@@ -407,7 +376,11 @@ impl Lowerer<'_, '_> {
     /// Whether the right operand of the operator `node` will be cast beside a
     /// left one that is not followed (`conditions`' `value_operands`).
     fn is_right_cast_foreseen(&mut self, node: Node, left: Node, right: Node) -> bool {
-        if !self.is_left_out(right) || self.may_hold_missing_read(left) || self.is_followed(left) {
+        if !self.is_left_out(right)
+            || is_tested(self.ast, node)
+            || self.may_hold_missing_read(left)
+            || self.is_followed(left)
+        {
             return false;
         }
         let Some(result) = self.foreseen_type(node) else {
@@ -415,60 +388,6 @@ impl Lowerer<'_, '_> {
         };
         let target = self.left_out_type(left, result);
         self.foreseen_type(right) != Some(target)
-    }
-
-    /// Whether the value of the operator `node` of `operands`, one of which
-    /// will be held to a boolean ([`Self::value_operand`]), will be cast to its
-    /// type, tested ([`Self::operator_value`]); `None` where none will be.
-    fn tested_foreseen(&mut self, node: Node, operands: [Node; 2]) -> Option<bool> {
-        let ty = self.foreseen_type(node)?;
-        let operator = Taker {
-            node,
-            operands,
-            ty: &ty,
-        };
-        let mut members = vec![ty.clone()];
-        let mut is_wider = false;
-        for operand in operands {
-            let own = self.foreseen_type(operand)?;
-            if matches!(own.peel(), Type::BooleanLiteral(_))
-                && self.may_be_other_boolean(comma_result(self.ast, operand))
-                && !self.is_taken_as_it_is(operand, &operator)
-            {
-                if self.tested_apart(operand, Some(own), &operator).is_some() {
-                    self.hold_value(operand);
-                    continue;
-                }
-                is_wider = true;
-                members.push(Type::Boolean);
-            } else if self.is_ruled_out_foreseen(operand, &operator) {
-                match self.ruled_out_apart(&operator).ok().flatten() {
-                    Some(tested) => {
-                        self.hold_value(operand);
-                        if tested == Type::Boolean {
-                            is_wider = true;
-                            members.push(tested);
-                        }
-                    }
-                    // (An operator typed `never` is ruled out with it.)
-                    None if ty == Type::Never => {
-                        self.narrowing.ruled_out.insert(node);
-                    }
-                    None => {}
-                }
-            } else if self.is_left_out(operand) {
-                members.push(own);
-            }
-        }
-        if !is_wider {
-            return None;
-        }
-        if self.gives_no_value(operands) {
-            return Some(false);
-        }
-        self.narrowing.unknown_booleans.insert(node);
-        let all = Type::union(members);
-        Some(all != ty && all != tested_as(&ty) && self.untested_part(&ty).is_none())
     }
 
     /// The contract's type of the expression `node`, if it has one.
@@ -612,7 +531,7 @@ impl Lowerer<'_, '_> {
 
     /// Whether the expression `node` names an enum's member or `undefined`,
     /// which nothing writes.
-    fn names_a_constant(&mut self, node: Node) -> bool {
+    pub(super) fn names_a_constant(&mut self, node: Node) -> bool {
         let node = skip_parentheses(self.ast, node);
         let symbol = self.expression_facts(node).and_then(|facts| facts.symbol);
         self.is_undefined(node)
@@ -673,505 +592,22 @@ impl Lowerer<'_, '_> {
         Ok(held)
     }
 
-    /// Whether the value of the expression `node`, typed `true` or `false`,
-    /// may be the other and is to be held: not the read of a place that may
-    /// have been written since, one that may find no value, nor an operator
-    /// of such operands alone, which the back end follows as they are.
-    fn may_be_other_boolean(&mut self, node: Node) -> bool {
-        if is_value_operator(self.ast, node) {
-            return self.narrowing.unknown_booleans.contains(&node);
-        }
+    /// Whether the value of the expression `node` may be another than its type
+    /// says ([`Question::Unsure`]).
+    pub(super) fn may_be_another(&mut self, node: Node) -> bool {
+        self.asks(Question::Unsure, node)
+    }
+
+    /// Whether the read `node`, typed `true` or `false`, may be the other, and
+    /// the back end does not follow it: not of a place that may have been
+    /// written since, nor one that may find no value.
+    pub(super) fn is_unproven_boolean(&mut self, node: Node) -> bool {
         let is_reread =
             is_reference(node.kind(self.ast)) && self.holds_itself(Question::Stale, node);
-        !is_reread && !self.may_give_no_value(node) && self.asks(Question::Unsure, node)
-    }
-
-    /// Whether one of `operands`, those of an operator, may be no value.
-    fn gives_no_value(&mut self, operands: [Node; 2]) -> bool {
-        operands
-            .into_iter()
-            .any(|operand| self.may_give_no_value(operand))
-    }
-
-    /// Whether `operator` takes the operand `node`, a boolean TypeScript may
-    /// not know of, as it is, where more than its truth is used: one it
-    /// leaves out of its type, which is no boolean, where the other may be no
-    /// value: the back end follows that through the operator to where it is
-    /// checked.
-    fn is_taken_as_it_is(&mut self, node: Node, operator: &Taker) -> bool {
-        !is_boolean(operator.ty)
-            && !is_tested(self.ast, operator.node)
-            && self.is_left_out(node)
-            && self.gives_no_value(operator.operands)
-    }
-
-    /// Whether the operand `node`, lowered as a value of the type `ty`, is one
-    /// that the type of `operator`, with no string, has no room for: a
-    /// template TypeScript types `never` (`strings`' `lower_template`), or an
-    /// operator of one.
-    fn is_untyped(&mut self, node: Node, ty: &Type, operator: &Taker) -> Step<bool> {
-        let has_room = match operator.ty.peel() {
-            Type::Union(members) => members.iter().any(Type::is_string_shaped),
-            one => *one == Type::Unknown || one.is_string_shaped(),
-        };
-        Ok(!has_room && has_member(ty, &Type::String) && self.recorded_type(node)? == Type::Never)
-    }
-
-    /// Whether the operand `node`, lowered as `value`, is one TypeScript
-    /// types `never` that may have a value all the same: a local
-    /// past `if (last)` that it types `false` and that holds a `true`, by a
-    /// missing value an assertion hid (`const last = (xs[0] as P) &&
-    /// !xs[1]`), or an operator of one. The back end takes it by its value, as
-    /// an `unknown`; by its type, it would take the operator as never made, or
-    /// an `&&` as never true. (With no assertion it follows the value by
-    /// itself; the right operand of a `never` typed `&&` is of no type of the
-    /// operator's whatever the left one is.)
-    fn is_ruled_out(&mut self, node: Node, value: ExprId, operator: &Taker) -> bool {
-        match self.typed_ast.try_expr(value).map(|value| &value.ty) {
-            Ok(Type::Never) => self.is_ruled_out_local(node, operator),
-            Ok(Type::Unknown) => self.is_typed_never(node),
-            _ => false,
-        }
-    }
-
-    /// [`Self::is_ruled_out`] of an operand whose read is typed `never`.
-    fn is_ruled_out_local(&mut self, node: Node, operator: &Taker) -> bool {
-        let is_never = *operator.ty == Type::Never;
-        let is_unmade = is_never && is_and(self.ast, operator.node);
-        let is_absent = matches!(operator.ty.peel(), Type::Null | Type::Undefined);
-        (is_never || is_absent || !is_looked_at(self.ast, operator.node))
-            && self.is_boolean_local(node)
-            && (is_unmade || self.asks(Question::NoValue, node))
-            && !self.may_hold_missing_read(node)
-            && !self.is_followed(node)
-    }
-
-    /// Whether the operand `node` of `operator` will be ruled out
-    /// ([`Self::is_ruled_out`]), an operator's own operands decided before.
-    fn is_ruled_out_foreseen(&mut self, node: Node, operator: &Taker) -> bool {
-        let inner = comma_result(self.ast, node);
-        self.is_typed_never(node)
-            && match is_value_operator(self.ast, inner) {
-                true => self.narrowing.ruled_out.contains(&inner),
-                false => self.is_ruled_out_local(node, operator),
-            }
-    }
-
-    /// Whether `node` names a local that TypeScript declares of a type with a
-    /// `true` or a `false`, or is an assertion of one to its `never`.
-    pub(super) fn is_boolean_local(&mut self, node: Node) -> bool {
-        let ast = self.ast;
-        let mut node = comma_result(ast, node);
-        while matches!(
-            node.kind(ast),
-            SyntaxKind::NonNullExpression
-                | SyntaxKind::AsExpression
-                | SyntaxKind::SatisfiesExpression
-                | SyntaxKind::TypeAssertionExpression
-        ) && self.is_typed_never(node)
-        {
-            node = comma_result(ast, node.expression(ast));
-        }
-        let declared = (node.kind(ast) == SyntaxKind::Identifier)
-            .then(|| self.expression_facts(node))
-            .flatten()
-            .and_then(|facts| facts.declared);
-        declared.is_some_and(|declared| {
-            self.checker
-                .maybe_type_of_kind(declared, TypeFlags::BOOLEAN_LIKE)
-        })
-    }
-
-    /// The value `node` that a `throw` gives, at the current level: tested at
-    /// `never` where TypeScript types it so, as no such value is thrown. One that
-    /// may be made all the same ([`Self::is_ruled_out`]) throws a `TypeError`.
-    pub(super) fn lower_thrown(&mut self, node: Node) -> Step<(ExprId, Type)> {
-        let (lowered, reached) = self.reach(|lowerer| lowerer.lower_expression(node))?;
-        let is_untested = self.is_typed_never(node)
-            && matches!(
-                self.expression_type(lowered.0)?,
-                Type::Never | Type::Unknown
-            );
-        if !is_untested {
-            return Ok(lowered);
-        }
-        let tested = self.test_operand(node, lowered.0, Type::Never, reached)?;
-        Ok((tested.value, tested.ty))
-    }
-
-    /// The operand `node` of a cast to a type the back end does not test, at the
-    /// current level: tested at `never` where it is a boolean TypeScript rules
-    /// out, or an operator of one ([`Self::is_ruled_out`]). (Not any other value
-    /// typed `never`: a missing element past a test of it, `first as F`, is
-    /// followed as it is.) `target` is the cast's type: where it names
-    /// `undefined`, a missing element's is let through.
-    pub(super) fn lower_ruled_out(&mut self, node: Node, target: &Type) -> Step<(ExprId, Type)> {
-        let (lowered, reached) = self.reach(|lowerer| lowerer.lower_expression(node))?;
-        let is_ruled_out = self.is_typed_never(node)
-            && match self.expression_type(lowered.0)? {
-                Type::Never => self.is_boolean_local(node),
-                own => own == Type::Unknown,
-            };
-        if !is_ruled_out {
-            return Ok(lowered);
-        }
-        // (The local of `ready && xs[0]` may be of a missing element too.)
-        let tested = match target.names_undefined() {
-            true => Type::Undefined,
-            false => Type::Never,
-        };
-        let tested = self.test_operand(node, lowered.0, tested, reached)?;
-        Ok((tested.value, tested.ty))
-    }
-
-    /// The argument `node`, at the current level. A local TypeScript rules out
-    /// ([`Self::is_ruled_out`]) is tested as the parameter where that is
-    /// optional: the back end takes a `never` for a value of its slot.
-    pub(super) fn lower_argument_value(&mut self, node: Node) -> Step<(ExprId, Type)> {
-        let ((value, ty), reached) = self.reach(|lowerer| lowerer.lower_expression(node))?;
-        let is_local = self.is_typed_never(node)
-            && self.expression_type(value)? == Type::Never
-            && self.is_boolean_local(node);
-        if !is_local {
-            return Ok((value, ty));
-        }
-        let place = match self.taken_as(node)? {
-            Some(place) if place != Type::Unknown && place.holds_undefined() => place,
-            _ => return Ok((value, ty)),
-        };
-        let tested = self.tested_place(&place);
-        let tested = self.test_operand(node, value, tested, reached)?;
-        Ok((tested.value, tested.ty))
-    }
-
-    /// What a value TypeScript rules out is tested as in a place of the type
-    /// `place`: that, or `never` where no cast tests it.
-    fn tested_place(&mut self, place: &Type) -> Type {
-        match self.untested_part(place) {
-            Some(_) => Type::Never,
-            None => tested_as(place),
-        }
-    }
-
-    /// The type the place of the expression `node` takes, where something else
-    /// than the value gives one; `never` where it takes none, or one the back
-    /// end does not have; `None` where the place is of the value's own type (an
-    /// unannotated local's, a literal's member), or reads the value itself (a
-    /// `typeof`, a condition, a binary operator, `Self::lower_made_operand`).
-    fn taken_as(&mut self, node: Node) -> Step<Option<Type>> {
-        // (The type of a `satisfies` around it is no place's.)
-        let (value, holder) = outside_value(self.ast, node);
-        let place = self
-            .checker
-            .get_contextual_type_exported(value, ContextFlags::NONE);
-        if place.is_nil() {
-            let is_of_the_value = matches!(
-                holder.kind(self.ast),
-                SyntaxKind::VariableDeclaration
-                    | SyntaxKind::Parameter
-                    | SyntaxKind::ReturnStatement
-                    | SyntaxKind::ArrowFunction
-                    | SyntaxKind::PropertyAssignment
-                    | SyntaxKind::ArrayLiteralExpression
-                    | SyntaxKind::TemplateSpan
-                    | SyntaxKind::TypeOfExpression
-                    | SyntaxKind::PrefixUnaryExpression
-                    | SyntaxKind::BinaryExpression
-                    | SyntaxKind::ConditionalExpression
-                    | SyntaxKind::IfStatement
-                    | SyntaxKind::WhileStatement
-                    | SyntaxKind::DoStatement
-                    | SyntaxKind::ForStatement
-                    | SyntaxKind::ExpressionStatement
-                    | SyntaxKind::VoidExpression
-                    | SyntaxKind::AsExpression
-                    | SyntaxKind::TypeAssertionExpression
-                    | SyntaxKind::SwitchStatement
-                    | SyntaxKind::CaseClause
-            );
-            return Ok((!is_of_the_value).then_some(Type::Never));
-        }
-        // (An unannotated `let v;`, whose slot is of what the program stores
-        // in it by its types.)
-        if self.checker.ty(place).flags.intersects(TypeFlags::ANY) {
-            return Ok(Some(Type::Never));
-        }
-        let place = self.lower_type(place).ok().flatten();
-        Ok(Some(place.unwrap_or(Type::Never)))
-    }
-
-    /// The operator `node`, `kind`, typed `never`, whose value may be an
-    /// operand's that TypeScript ruled out ([`Self::is_ruled_out`]), of the
-    /// type `all`: tested at the type its place takes, where something else
-    /// than the value gives one, as nothing else tests a `never` there.
-    fn ruled_out_operator(
-        &mut self,
-        node: Node,
-        kind: TypedExprKind,
-        all: Type,
-        operands: [&ValueOperand; 2],
-    ) -> Step<(TypedExprKind, Type)> {
-        let (value, holder) = outside_value(self.ast, node);
-        // (An operator around it is tested itself.)
-        let is_condition = holder.kind(self.ast) == SyntaxKind::ConditionalExpression
-            && holder.condition(self.ast) == value;
-        if is_value_operator(self.ast, holder) && !is_condition {
-            return Ok((kind, all));
-        }
-        let Some(place) = self.taken_as(value)? else {
-            return Ok((kind, all));
-        };
-        if place == Type::Unknown {
-            return Ok((kind, all));
-        }
-        let tested = self.tested_place(&place);
-        for operand in operands {
-            self.sink(operand.node, operand.reached, 1)?;
-        }
-        let span = self.span(node)?;
-        let value = self.push_expr(kind, span, all)?;
-        self.externals.wider_operators.insert(value);
-        self.missing_facts.wider_operators.insert(value);
-        self.hold_value(node);
-        Ok((
-            TypedExprKind::Cast {
-                value,
-                check: Some(Box::new(tested.clone())),
-                target_ty: tested.clone(),
-            },
-            tested,
-        ))
-    }
-
-    /// The operand `node` of an operator whose value may be an operand's (a
-    /// `&&`, `||` or `??`, a branch of a conditional), lowered at the
-    /// current level as `value`, `reached` levels deep. One TypeScript types
-    /// `true` or `false` alone that may be the other
-    /// ([`Self::may_be_other_boolean`]) is held to a boolean, unless the
-    /// `operator` takes it as it is ([`Self::is_taken_as_it_is`]). (Any other
-    /// read that may be stale is followed by the back end as it is, with the
-    /// operator's value.)
-    pub(super) fn value_operand(
-        &mut self,
-        node: Node,
-        (value, ty): (ExprId, Type),
-        reached: u32,
-        operator: &Taker,
-    ) -> Step<ValueOperand> {
-        // (Before any question of them: of a local not lowered yet, too.)
-        for operand in operator.operands {
-            self.foresee_casts(operand);
-        }
-        // (An error's placeholder is of no type.)
-        let is_literal_type = matches!(
-            self.typed_ast.try_expr(value).map(|value| value.ty.peel()),
-            Ok(Type::BooleanLiteral(_))
-        );
-        if is_literal_type
-            && self.may_be_other_boolean(comma_result(self.ast, node))
-            && !self.is_taken_as_it_is(node, operator)
-        {
-            let own = self.expression_type(value)?;
-            if let Some(tested) = self.tested_apart(node, Some(own), operator) {
-                let held = self.hold_to_type(node, value, Type::Boolean)?;
-                return self.test_operand(node, held, tested, reached);
-            }
-            self.sink(node, reached, 1)?;
-            return Ok(ValueOperand {
-                node,
-                value: self.hold_to_type(node, value, Type::Boolean)?,
-                ty: Type::Boolean,
-                reached: reached.saturating_add(1),
-                is_wider: true,
-                is_untyped: false,
-            });
-        }
-        // (Such an operator itself, of another type than TypeScript's:
-        // `operator_value`'s, where only its truth is used, or of a `never`.)
-        let is_wider = is_value_operator(self.ast, comma_result(self.ast, node))
-            && match &ty {
-                Type::Unknown | Type::Boolean => self.recorded_type(node)? != ty,
-                ty => has_member(ty, &Type::Boolean) && self.recorded_type(node)? == Type::Never,
-            };
-        let is_ruled_out = self.is_ruled_out(node, value, operator);
-        let ty = if is_ruled_out { Type::Unknown } else { ty };
-        let is_untyped = is_ruled_out || self.is_untyped(node, &ty, operator)?;
-        if is_ruled_out && let Some(tested) = self.ruled_out_apart(operator)? {
-            let is_wider = tested == Type::Boolean;
-            let operand = self.test_operand(node, value, tested, reached)?;
-            return Ok(ValueOperand {
-                is_wider,
-                ..operand
-            });
-        }
-        let tested = (is_untyped && !is_ruled_out)
-            .then(|| self.tested_apart(node, None, operator))
-            .flatten();
-        if let Some(tested) = tested {
-            return self.test_operand(node, value, tested, reached);
-        }
-        Ok(ValueOperand {
-            node,
-            value,
-            ty,
-            reached,
-            is_wider: is_wider || is_untyped,
-            is_untyped,
-        })
-    }
-
-    /// What an operand of `operator` that TypeScript rules out
-    /// ([`Self::is_ruled_out`]) is tested as by itself: where the operator is
-    /// of another type and its place takes no value of any, a boolean if that
-    /// type has one, else `never`. (It is the operator's value where it is
-    /// reached, as a left operand it is not: an operator of one is typed
-    /// `never`. A test of the operator would throw for a missing value of the
-    /// other operand.)
-    fn ruled_out_apart(&mut self, operator: &Taker) -> Step<Option<Type>> {
-        if matches!(operator.ty, Type::Never | Type::Unknown)
-            || is_tested(self.ast, operator.node)
-            || self.taken_as(operator.node)? == Some(Type::Unknown)
-        {
-            return Ok(None);
-        }
-        let has_boolean = match operator.ty.peel() {
-            Type::Union(members) => members.iter().any(is_boolean),
-            one => is_boolean(one),
-        };
-        Ok(Some(if has_boolean {
-            Type::Boolean
-        } else {
-            Type::Never
-        }))
-    }
-
-    /// The type the operand `node` of `operator` is tested as by itself, if it
-    /// is: where the operator's type has a part the back end does not test (a
-    /// function's), so that a cast of the operator's value would let another
-    /// value pass, a `false` as an object that is always truthy. It is `known`,
-    /// the operand's own type, or `never`, which no value is of, where the
-    /// operator's type has no room for the operand.
-    fn tested_apart(&mut self, node: Node, known: Option<Type>, operator: &Taker) -> Option<Type> {
-        let has_room = known.is_some() && has_member(operator.ty, &Type::Boolean);
-        if has_room
-            || is_tested(self.ast, operator.node)
-            || self.untested_part(operator.ty).is_none()
-        {
-            return None;
-        }
-        let known = known.filter(|_| !self.is_left_out(node));
-        Some(known.unwrap_or(Type::Never))
-    }
-
-    /// The operand `node`, `value`, cast to `tested`, which it is tested as.
-    fn test_operand(
-        &mut self,
-        node: Node,
-        value: ExprId,
-        tested: Type,
-        reached: u32,
-    ) -> Step<ValueOperand> {
-        self.sink(node, reached, 2)?;
-        let span = self.span(node)?;
-        let value = self.push_expr(
-            TypedExprKind::Cast {
-                value,
-                check: Some(Box::new(tested.clone())),
-                target_ty: tested.clone(),
-            },
-            span,
-            tested.clone(),
-        )?;
-        self.externals.casts.insert(value);
-        self.hold_value(node);
-        Ok(ValueOperand {
-            node,
-            value,
-            ty: tested,
-            reached: reached.saturating_add(2),
-            is_wider: false,
-            is_untyped: false,
-        })
-    }
-
-    /// The operator `node`, `kind`, at the current level, whose value is one
-    /// of `operands`, of the type `ty` TypeScript gives it. Where an operand
-    /// may be a boolean TypeScript does not know of
-    /// ([`Self::value_operand`]), and `ty` does not hold what the operands
-    /// may be (`!found && name()`, a `string`; `!found || items.length`, a
-    /// `true`), it is an `unknown` where only its truth is used; any other use
-    /// takes it, of the union of all, cast to `ty`, which throws a `TypeError`
-    /// for another value.
-    pub(super) fn operator_value(
-        &mut self,
-        node: Node,
-        kind: TypedExprKind,
-        ty: Type,
-        operands: [&ValueOperand; 2],
-    ) -> Step<(TypedExprKind, Type)> {
-        let ast = self.ast;
-        if operands.iter().all(|operand| !operand.is_wider) {
-            return Ok((kind, ty));
-        }
-        let follows = self.gives_no_value(operands.map(|operand| operand.node));
-        if !follows {
-            self.narrowing.unknown_booleans.insert(node);
-        }
-        let mut members = vec![ty.clone()];
-        for operand in operands {
-            if operand.is_wider || self.is_left_out(operand.node) {
-                members.push(operand.ty.clone());
-            }
-        }
-        let tested = tested_as(&ty);
-        let all = Type::union(members);
-        // (An error's placeholder is of no type.)
-        if all == ty || all == Type::Error {
-            return Ok((kind, ty));
-        }
-        if is_tested(ast, node) {
-            if all == tested {
-                // (Typed `false`, one that takes a missing value as
-                // `undefined` would have no room for a `true`.)
-                let is_missing = self.asks(Question::Missing, node);
-                return Ok((kind, if is_missing { tested } else { ty }));
-            }
-            let parts = operands.map(|operand| operand.value);
-            self.missing_facts.tested_parts.extend(parts);
-            return Ok((kind, Type::Unknown));
-        }
-        let is_untyped = operands.iter().any(|operand| operand.is_untyped);
-        if is_untyped && ty == Type::Never {
-            return if all == Type::Unknown {
-                self.ruled_out_operator(node, kind, all, operands)
-            } else {
-                Ok((kind, all))
-            };
-        }
-        if (follows && !is_untyped) || all == tested {
-            return Ok((kind, ty));
-        }
-        // (A place that takes any value: nothing to test it as.)
-        if all == Type::Unknown && self.taken_as(node)? == Some(Type::Unknown) {
-            return Ok((kind, all));
-        }
-        for operand in operands {
-            self.sink(operand.node, operand.reached, 1)?;
-        }
-        let span = self.span(node)?;
-        let value = self.push_expr(kind, span, all)?;
-        self.externals.wider_operators.insert(value);
-        self.missing_facts.wider_operators.insert(value);
-        let check = self.untested_part(&ty).is_none().then(|| Box::new(tested));
-        if check.is_some() {
-            self.hold_value(node);
-        }
-        let kind = TypedExprKind::Cast {
-            value,
-            check,
-            target_ty: ty.clone(),
-        };
-        Ok((kind, ty))
+        !is_reread
+            && !is_value_operator(self.ast, node)
+            && !self.may_give_no_value(node)
+            && self.may_be_another(node)
     }
 
     /// The read of `target` that the update `node` of the type `ty` (of one
@@ -1298,28 +734,19 @@ fn is_reference(kind: SyntaxKind) -> bool {
 /// `ty`, with any boolean for a `true` or a `false` (a `!x` typed so by the
 /// narrowing of a stale `x` may be the other).
 pub(super) fn tested_as(ty: &Type) -> Type {
-    match ty {
+    let any = |ty: &Type| match ty {
         Type::BooleanLiteral(_) => Type::Boolean,
         tested => tested.clone(),
-    }
-}
-
-/// Whether `ty` is `true`, `false` or a boolean.
-fn is_boolean(ty: &Type) -> bool {
-    tested_as(ty.peel()) == Type::Boolean
-}
-
-/// Whether `ty` is `part` or a union with that member.
-pub(super) fn has_member(ty: &Type, part: &Type) -> bool {
-    match ty.peel() {
-        Type::Union(members) => members.iter().any(|member| member.peel() == part),
-        one => one == part,
+    };
+    match ty {
+        Type::Union(members) => Type::union(members.iter().map(any).collect()),
+        one => any(one),
     }
 }
 
 /// The expression whose value that of `node` is, past its parentheses and
 /// the left operands of a comma.
-fn comma_result(ast: &Ast, node: Node) -> Node {
+pub(super) fn comma_result(ast: &Ast, node: Node) -> Node {
     let mut node = skip_parentheses(ast, node);
     while node.kind(ast) == SyntaxKind::BinaryExpression
         && node.operator_token(ast).kind(ast) == SyntaxKind::CommaToken
@@ -1331,7 +758,7 @@ fn comma_result(ast: &Ast, node: Node) -> Node {
 
 /// Whether the expression `node` (in parentheses or not) is a conditional,
 /// a `&&`, a `||` or a `??`.
-fn is_value_operator(ast: &Ast, node: Node) -> bool {
+pub(super) fn is_value_operator(ast: &Ast, node: Node) -> bool {
     let node = skip_parentheses(ast, node);
     match node.kind(ast) {
         SyntaxKind::ConditionalExpression => true,
@@ -1341,52 +768,6 @@ fn is_value_operator(ast: &Ast, node: Node) -> bool {
                 | SyntaxKind::BarBarToken
                 | SyntaxKind::QuestionQuestionToken
         ),
-        _ => false,
-    }
-}
-
-/// Whether the expression `node` is a `&&`.
-fn is_and(ast: &Ast, node: Node) -> bool {
-    node.kind(ast) == SyntaxKind::BinaryExpression
-        && node.operator_token(ast).kind(ast) == SyntaxKind::AmpersandAmpersandToken
-}
-
-/// The expression `node` with the parentheses, `!` and `satisfies` around it,
-/// each of the same value, and what holds that.
-fn outside_value(ast: &Ast, node: Node) -> (Node, Node) {
-    let mut child = node;
-    let mut holder = node.parent(ast);
-    while matches!(
-        holder.kind(ast),
-        SyntaxKind::ParenthesizedExpression
-            | SyntaxKind::NonNullExpression
-            | SyntaxKind::SatisfiesExpression
-    ) {
-        child = holder;
-        holder = holder.parent(ast);
-    }
-    (child, holder)
-}
-
-/// Whether the value of the expression `node` goes into no slot, and is taken by
-/// what it is, whatever its type: the operand of an operator that gives a value
-/// of its own (`+`, `===`, `typeof`), or a template's.
-fn is_looked_at(ast: &Ast, node: Node) -> bool {
-    let (_, holder) = outside_value(ast, node);
-    match holder.kind(ast) {
-        SyntaxKind::TemplateSpan | SyntaxKind::TypeOfExpression => true,
-        SyntaxKind::BinaryExpression => {
-            let token = holder.operator_token(ast).kind(ast);
-            super::expressions::makes_a_primitive(token)
-                || (token.is_assignment_operator()
-                    && !matches!(
-                        token,
-                        SyntaxKind::EqualsToken
-                            | SyntaxKind::AmpersandAmpersandEqualsToken
-                            | SyntaxKind::BarBarEqualsToken
-                            | SyntaxKind::QuestionQuestionEqualsToken
-                    ))
-        }
         _ => false,
     }
 }

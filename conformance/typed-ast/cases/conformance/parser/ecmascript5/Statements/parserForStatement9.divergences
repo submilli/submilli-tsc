@@ -1,1 +1,17 @@
-types: 26 of 32 tsc entries compared, 0 differ
+types: 26 of 32 tsc entries compared, 4 differ
+
+line 3: !x
+  tsc:  true
+  ours: boolean
+
+line 3: x = !x
+  tsc:  true
+  ours: boolean
+
+line 4: !x
+  tsc:  true
+  ours: boolean
+
+line 4: x = !x
+  tsc:  true
+  ours: boolean

@@ -166,8 +166,8 @@ typescript/expressions/typeGuards/typeGuardsInForStatement.ts	26	38
 typescript/expressions/typeGuards/typeGuardsInFunction.ts	140	161
 typescript/expressions/typeGuards/typeGuardsInIfStatement.ts	110	112
 typescript/expressions/typeGuards/typeGuardsInProperties.ts	34	38
-typescript/expressions/typeGuards/typeGuardsInRightOperandOfAndAndOperator.ts	83	93
-typescript/expressions/typeGuards/typeGuardsInRightOperandOfOrOrOperator.ts	75	90
+typescript/expressions/typeGuards/typeGuardsInRightOperandOfAndAndOperator.ts	82	93
+typescript/expressions/typeGuards/typeGuardsInRightOperandOfOrOrOperator.ts	73	90
 typescript/expressions/typeGuards/typeGuardsInWhileStatement.ts	23	26
 typescript/expressions/typeGuards/typeGuardsOnClassProperty.ts	29	31
 typescript/expressions/unaryOperators/decrementOperator/decrementOperatorWithNumberTypeInvalidOperations.ts	18	23
@@ -351,4 +351,4 @@ typescript/written/numericSeparators.ts	0	13
 typescript/written/typeofBigint.ts	60	68
 typescript/written/undefinedExactOptionalProperties.ts	10	13
 typescript/written/undefinedSemantics.ts	69	85
-all	25234	28241
+all	25231	28241

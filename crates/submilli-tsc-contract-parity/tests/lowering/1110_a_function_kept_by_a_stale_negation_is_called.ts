@@ -1,8 +1,7 @@
 // result: threw
 // `!bad && (a => …)` of a `bad` a closure set is `false`, where TypeScript has
-// the function: JavaScript throws a `TypeError` at the call. No cast tests a
-// function type, so the `false` is tested by itself, and throws where it is
-// made (PRF-034, row `stale-negation`).
+// the function: JavaScript throws a `TypeError` at the call, and so does ours,
+// which keeps the `false` in `join` (PRF-034, INT-161; row `stale-negation`).
 function use(xs: number[]): string {
   let bad = false;
   xs.forEach(() => {

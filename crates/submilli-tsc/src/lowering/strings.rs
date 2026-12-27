@@ -229,10 +229,7 @@ impl Lowerer<'_, '_> {
                 parts.push(Part::Text(literal));
             }
         }
-        let ty = match self.recorded_type(node)? {
-            Type::Never => Type::String,
-            ty => ty,
-        };
+        let ty = self.recorded_type(node)?;
         let (lhs, rhs) = self.concatenate_halves(node, &parts)?;
         Ok((
             TypedExprKind::Binary {

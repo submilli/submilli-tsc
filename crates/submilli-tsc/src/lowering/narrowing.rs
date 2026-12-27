@@ -80,12 +80,6 @@ pub(super) struct Narrowing {
     /// The questions `answers` says yes to (`stale_reads`' `hold_value`).
     pub(super) yeses: Vec<(Question, Node)>,
     pub(super) stale_steps: usize,
-    /// The operators typed `true` or `false` that may give the other, of an
-    /// operand held to a boolean (`stale_reads`' `operator_value`).
-    pub(super) unknown_booleans: FxHashSet<Node>,
-    /// The operators typed `never` that may give a boolean TypeScript rules
-    /// out, as foreseen (`stale_reads`' `foresee_casts`).
-    pub(super) ruled_out: FxHashSet<Node>,
     /// The narrowed element whose read is lowered at its type before the
     /// narrowing (`stale_reads`' `lower_fallback_left`).
     pub(super) plain_read: Option<Node>,

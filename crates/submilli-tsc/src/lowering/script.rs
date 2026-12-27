@@ -510,6 +510,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// The narrowed reads of getters lowered at their type before the test,
     /// and the operators and members around them (`note_getter_reads`).
     pub(super) getter_reads: FxHashMap<Node, crate::getter_reads::Taken>,
+    /// The types of the expressions that may have a value TypeScript rules out
+    /// (`note_ruled_out`).
+    pub(super) ruled_out: super::ruled_out::RuledOut,
     /// The view of each utility type over a type parameter
     /// (`named`' `utility_view`), found once each.
     pub(super) utility_views: FxHashMap<TypeId, Option<TypeId>>,
@@ -811,6 +814,7 @@ impl Lowerer<'_, '_> {
             .add_recovered(self.checker, self.files, &roots)?;
         self.note_circular_reads();
         self.note_getter_reads();
+        self.note_ruled_out();
         self.settle_mixed(false)?;
         self.declare_types()?;
         self.alias_causes.settle();
@@ -1233,6 +1237,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             unreached_held: FxHashMap::default(),
             circular_reads: FxHashMap::default(),
             getter_reads: FxHashMap::default(),
+            ruled_out: super::ruled_out::RuledOut::default(),
             circular_places: crate::pattern_rules::Places::default(),
             utility_views: FxHashMap::default(),
             written_static_methods: None,
@@ -1470,7 +1475,7 @@ impl Lowerer<'_, '_> {
         ) {
             return Ok(false);
         }
-        let result = self.checker.get_return_type_of_signature(signature);
+        let result = self.result_type(declaration);
         parts.push((result, return_site(ast, declaration).unwrap_or(declaration)));
         // (A type limit fails at its part, as `lowerable_signature`'s and
         // the fixed program's lowering of it do.)
@@ -1538,7 +1543,7 @@ impl Lowerer<'_, '_> {
         for (index, parameter) in parameters.iter().enumerate() {
             let last = index.saturating_add(1) == count;
             let symbol = self.checker.get_symbol_of_declaration(parameter);
-            let declared = self.checker.get_type_of_symbol(symbol);
+            let declared = self.slot_type(symbol);
             match self.signature_value_type(declared, parameter, present(parameter.type_(ast)))? {
                 // Its slot (`parameters`): with `undefined` where a call
                 // may leave it out. A rest parameter whose type is no array
@@ -1560,7 +1565,7 @@ impl Lowerer<'_, '_> {
             }
         }
         let signature = self.checker.get_signature_from_declaration(declaration);
-        let return_type = self.checker.get_return_type_of_signature(signature);
+        let return_type = self.result_type(declaration);
         let ret =
             self.signature_value_type(return_type, declaration, return_site(ast, declaration))?;
         // The type a guard or an assertion asserts, as `function_predicate`
@@ -1856,7 +1861,7 @@ impl Lowerer<'_, '_> {
         } = self.lower_header_parameters(declaration, past)?;
         let params = self.bind_parameters(&headers)?;
         self.set_aside_parameters(&stopped)?;
-        let return_type = self.checker.get_return_type_of_signature(signature);
+        let return_type = self.result_type(declaration);
         let mark = self.part_mark();
         let return_type = match self.lower_annotated_type_at(
             return_type,
@@ -2080,7 +2085,7 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_kind(declaration));
         }
         let symbol = self.checker.get_symbol_of_declaration(declaration);
-        let declared = self.checker.get_type_of_symbol(symbol);
+        let declared = self.slot_type(symbol);
         // In source order: an annotation, then the initializer. Without one
         // the declared type comes from the initializer and is located there,
         // after it, so a name a refused declaration declares is no new error.
@@ -2148,7 +2153,7 @@ impl Lowerer<'_, '_> {
     fn lower_uninitialized(&mut self, declaration: Node) -> Step<(Ident, SymbolId, Type, ExprId)> {
         let ast = self.ast;
         let symbol = self.checker.get_symbol_of_declaration(declaration);
-        let declared = self.checker.get_type_of_symbol(symbol);
+        let declared = self.slot_type(symbol);
         let slot = if declared == self.checker.auto_type {
             Type::Unknown
         } else {
@@ -2976,8 +2981,19 @@ impl Lowerer<'_, '_> {
     /// reads it: inside an optional chain being lowered, a step's type is
     /// the one its route reads (`chains`: TypeScript's
     /// `getOptionalExpressionType` of a receiver, a step's type without
-    /// the chain's `undefined`); the facts as recorded everywhere else.
+    /// the chain's `undefined`), and an expression that may have a value
+    /// TypeScript rules out is of the type that holds it (`ruled_out`); the
+    /// facts as recorded everywhere else.
     pub(super) fn expression_facts(&self, node: Node) -> Option<ExpressionFacts> {
+        self.read_facts(node, true)
+    }
+
+    /// [`Self::expression_facts`] with no value TypeScript rules out.
+    pub(super) fn recorded_facts(&self, node: Node) -> Option<ExpressionFacts> {
+        self.read_facts(node, false)
+    }
+
+    fn read_facts(&self, node: Node, holds_ruled_out: bool) -> Option<ExpressionFacts> {
         let mut facts = self.checker.typed_facts().expression(node).copied()?;
         // A reference to an exported declaration resolves to its local
         // symbol, whose export symbol is the declaration's (the symbol the
@@ -3018,6 +3034,9 @@ impl Lowerer<'_, '_> {
             if let Some(member) = taken.member {
                 facts.symbol = Some(member);
             }
+        }
+        if holds_ruled_out {
+            self.set_ruled_out(node, &mut facts);
         }
         // A class's `this` type is the class (`classes`).
         if let Some(class) = self.class_this_types.get(&facts.ty) {

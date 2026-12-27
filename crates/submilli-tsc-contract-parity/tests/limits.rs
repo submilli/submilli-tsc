@@ -2926,7 +2926,7 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         (
             "typed height, an operator that may give a boolean",
             nested_stale_negation,
-            1016,
+            1017,
             TYPED_HEIGHT,
         ),
         (

@@ -1,0 +1,6 @@
+# A package whose functions, a method, a field and a closure give the boolean
+# TypeScript rules out of a `!` of an element that may be missing (INT-161): the
+# script imports them and takes each as the boolean it is.
+# name        dir   deps        root
+@test/seen    lib   -
+main          app   @test/seen  root

@@ -277,7 +277,7 @@ impl Lowerer<'_, '_> {
         statements: &mut Vec<StmtId>,
     ) -> Step<bool> {
         let ast = self.ast;
-        let declared = self.checker.get_type_of_symbol(symbol);
+        let declared = self.slot_type(symbol);
         // `let x;` of no annotation is TypeScript's evolving type, of an
         // `unknown` slot, as `script::lower_uninitialized` has it.
         let slot = if declared == self.checker.auto_type {

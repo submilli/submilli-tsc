@@ -300,7 +300,7 @@ impl Lowerer<'_, '_> {
         }
         // (A pattern's parameter has a symbol of its own, `__<index>`.)
         let symbol = self.parameter_symbol(parameter);
-        let declared_id = self.checker.get_type_of_symbol(symbol);
+        let declared_id = self.slot_type(symbol);
         let name_node = parameter.name(ast);
         let pattern = super::patterns::is_pattern(ast, name_node).then_some(name_node);
         let name = match pattern {
@@ -334,7 +334,10 @@ impl Lowerer<'_, '_> {
                 let initial = self
                     .checker
                     .remove_optionality_from_declared_type(declared_id, parameter);
-                if initial == declared_id && holds_undefined(&declared) {
+                // (A slot of a type of the lowering's own holds `undefined` where
+                // the default may give it.)
+                let may_stay = initial == declared_id || self.has_wider_slot(symbol);
+                if may_stay && holds_undefined(&declared) {
                     slot.clone()
                 } else {
                     without_undefined(slot.clone())

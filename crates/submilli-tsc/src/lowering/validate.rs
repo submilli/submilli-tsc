@@ -184,10 +184,10 @@ pub(super) struct Externals {
     /// the back end tests the value where it may have changed since its type
     /// was found.
     pub(super) held_types: BTreeSet<ExprId>,
-    /// The operators whose value may be a boolean, or a right operand, that
-    /// TypeScript's type of them does not hold (`stale_reads`'
-    /// `operator_value`), each the value of a `Cast` to that type.
-    pub(super) wider_operators: BTreeSet<ExprId>,
+    /// The values that may be one TypeScript rules out, each the value of a
+    /// `Cast` to the type of the place it goes to (`ruled_out`'s
+    /// `lower_at_its_place`).
+    pub(super) wider_values: BTreeSet<ExprId>,
     /// The calls of a member through a cast to a type its own is
     /// assignable to, each viewed as the cast's result (`expressions`'
     /// `lower_cast_viewed_call`, I-340): the value of a `Cast` that the
@@ -3061,27 +3061,26 @@ impl<'t> Validator<'t> {
                             "a cast that is no check of an inherited static a field narrows",
                         ));
                     }
-                } else if self.externals.wider_operators.contains(value) {
+                } else if self.externals.wider_values.contains(value) {
                     // (One that carries a missing value: with room for it.)
                     let widened = self.typed_ast.widened_missing_reads.get(&id);
-                    // (A boolean, or a template TypeScript types `never`.)
-                    let holds_another = viewed.ty == Type::Unknown
-                        || super::stale_reads::has_member(&viewed.ty, &Type::Boolean)
-                        || super::stale_reads::has_member(&viewed.ty, &Type::String);
-                    let tested = match widened {
-                        Some(written) => {
-                            let tested = super::stale_reads::tested_as(written);
-                            Type::union(vec![tested, Type::Undefined])
-                        }
-                        None => super::stale_reads::tested_as(target_ty),
+                    let with_room = |tested: Type| match widened {
+                        Some(_) => Type::union(vec![tested, Type::Undefined]),
+                        None => tested,
                     };
-                    if check.as_deref().is_some_and(|check| *check != tested)
+                    let written = widened.unwrap_or(target_ty);
+                    let tested = with_room(super::stale_reads::tested_as(written));
+                    // (Of a union that is falsy by its `false` alone, that one.)
+                    let exact =
+                        matches!(written, Type::Union(_)).then(|| with_room(written.clone()));
+                    if check
+                        .as_deref()
+                        .is_some_and(|check| *check != tested && Some(check) != exact.as_ref())
                         || *target_ty != expression.ty
                         || viewed.ty == *target_ty
-                        || !holds_another
                     {
                         return Err(invalid(
-                            "a cast that is no test of an operator wider than its type",
+                            "a cast that is no test of a value TypeScript rules out",
                         ));
                     }
                 } else if self.externals.held_types.contains(&id) {
@@ -3109,11 +3108,7 @@ impl<'t> Validator<'t> {
                                     self.enum_values_of(of)
                                 })
                     });
-                    // (A value typed `never` is tested as one where it may be
-                    // made: `stale_reads`' `ruled_out_apart`.)
-                    let is_its_own =
-                        viewed.ty == *target_ty && (*target_ty != Type::Never || check.is_none());
-                    if *target_ty != expression.ty || !tests_its_type || is_its_own {
+                    if *target_ty != expression.ty || !tests_its_type || viewed.ty == *target_ty {
                         return Err(invalid("a written cast that is not of its type"));
                     }
                 } else if let TypedExprKind::ObjectLiteral { members, fields } = &viewed.kind {

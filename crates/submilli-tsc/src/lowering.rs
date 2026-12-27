@@ -160,6 +160,7 @@ mod patterns;
 mod private_names;
 mod receivers;
 mod refused;
+mod ruled_out;
 mod runtime_entries;
 mod runtime_tests;
 mod script;

@@ -18,8 +18,8 @@ test262	refused	1
 test262	rejected	6
 test262	differs	1
 typescript	cases	995
-typescript	pass	828
-typescript	diverges	167
+typescript	pass	826
+typescript	diverges	169
 reason	class error-line	10
 reason	class global-scope	4
 reason	class runner-held-chain	7
@@ -90,7 +90,7 @@ reason	row method-parameter-variance	1
 reason	row method-slot-write	10
 reason	row missing-return	17
 reason	row named-iterator-protocol	1
-reason	row narrowing-across-calls	46
+reason	row narrowing-across-calls	49
 reason	row never-type-argument	2
 reason	row no-evolving-any	21
 reason	row no-function-type	3

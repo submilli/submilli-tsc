@@ -1,4 +1,12 @@
-types: 45 of 126 tsc entries compared, 0 differ
+types: 45 of 126 tsc entries compared, 2 differ
+
+line 8: !!required
+  tsc:  true
+  ours: boolean
+
+line 8: !required
+  tsc:  false
+  ours: boolean
 
 errors:
 line 75: ours: The type 'any' is excluded from this language profile. (tsc accepts)

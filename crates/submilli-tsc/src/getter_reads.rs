@@ -35,8 +35,9 @@ use crate::ast::Ast;
 use crate::narrowing_rules::{is_access, is_path_step, parts};
 use crate::prelude::{
     AssignmentKind, Checker, ModifierFlags, Node, ObjectFlags, SymbolFlags, SymbolId, SyntaxKind,
-    TypeFlags, TypeId, get_assignment_target_kind, get_source_file_of_node,
-    is_const_type_reference, is_external_module, is_optional_chain, skip_parentheses,
+    TypeFacts, TypeFlags, TypeId, UnionReduction, get_assignment_target_kind,
+    get_source_file_of_node, is_const_type_reference, is_external_module, is_optional_chain,
+    skip_parentheses,
 };
 use crate::sources::Files;
 
@@ -293,11 +294,8 @@ fn take_operators(
     let (mut ty, mut value, mut place) = (ty, value, place);
     let mut found = false;
     while place.kind(ast) == SyntaxKind::BinaryExpression && place.left(ast) == value {
-        let left = match place.operator_token(ast).kind(ast) {
-            SyntaxKind::QuestionQuestionToken => checker.get_non_nullable_type(ty),
-            SyntaxKind::BarBarToken => checker.remove_definitely_falsy_types(ty),
-            SyntaxKind::AmpersandAmpersandToken => checker.extract_definitely_falsy_types(ty),
-            _ => break,
+        let Some(left) = given_on(checker, place.operator_token(ast).kind(ast), ty) else {
+            break;
         };
         let facts = checker.typed_facts();
         let right = facts.expression(skip_parentheses(ast, place.right(ast)));
@@ -320,6 +318,48 @@ fn take_operators(
         (value, place) = past_parentheses(ast, place, ty, taken);
     }
     found
+}
+
+/// What the `&&`, `||` or `??` `token` gives on of a left operand of the type
+/// `left`, as the checker types it (a `number` whole: row `and-falsy-operand`);
+/// `None` of another operator.
+fn given_on(checker: &mut Checker<'_>, token: SyntaxKind, left: TypeId) -> Option<TypeId> {
+    match token {
+        SyntaxKind::QuestionQuestionToken => Some(checker.get_non_nullable_type(left)),
+        SyntaxKind::BarBarToken => {
+            let truthy = checker.remove_definitely_falsy_types(left);
+            Some(checker.get_non_nullable_type(truthy))
+        }
+        SyntaxKind::AmpersandAmpersandToken => Some(checker.hook_and_falsy_operand(left)),
+        _ => None,
+    }
+}
+
+/// The type of the `&&`, `||` or `??` `token` of operands of the types `left`
+/// and `right`, as the checker types it
+/// (`checkBinaryLikeExpressionWorker`): the left one's alone where it leaves
+/// the right one out; `None` of another operator.
+pub(crate) fn operator_type(
+    checker: &mut Checker<'_>,
+    token: SyntaxKind,
+    left: TypeId,
+    right: TypeId,
+) -> Option<TypeId> {
+    let given = given_on(checker, token, left)?;
+    let goes_on = match token {
+        SyntaxKind::QuestionQuestionToken => TypeFacts::EQ_UNDEFINED_OR_NULL,
+        SyntaxKind::BarBarToken => TypeFacts::FALSY,
+        _ => TypeFacts::TRUTHY,
+    };
+    if !checker.has_type_facts(left, goes_on) {
+        return Some(left);
+    }
+    let members = [given, right];
+    Some(if token == SyntaxKind::AmpersandAmpersandToken {
+        checker.get_union_type(&members)
+    } else {
+        checker.get_union_type_ex(&members, UnionReduction::SUBTYPE, None, TypeId::NIL)
+    })
 }
 
 /// Whether every value of `ty` is a primitive, which a checked cast tells.

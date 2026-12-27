@@ -12504,7 +12504,7 @@ fn a_written_cast_is_of_its_type_and_checks_nothing_or_its_type() {
             Type::Never,
             Some(Type::Never),
             Type::Never,
-            "valid",
+            "a written cast that is not of its type",
         ),
         (
             "no test of a value typed `never`",
@@ -12633,15 +12633,13 @@ fn an_operand_held_to_its_type_is_a_cast_to_the_operators_with_no_check() {
 }
 
 #[test]
-fn an_operator_wider_than_its_type_is_cast_to_it_and_tested() {
-    // The cast of an operator that may give a boolean TypeScript does not
-    // know of, or a template it types `never` (`stale_reads`'
-    // `operator_value`; the lowering lists the operator in
-    // `Externals::wider_operators`): its operand's type holds a boolean or a
-    // string and more than the target, and the test is of the target, a
-    // boolean for `true` or `false` alone, or left out (a type the back end
-    // cannot test).
-    let no_test = "a cast that is no test of an operator wider than its type";
+fn a_value_typescript_rules_out_is_cast_to_its_place_and_tested() {
+    // The cast of a value that may be one TypeScript rules out
+    // (`ruled_out`'s `lower_at_its_place`; the lowering lists the value in
+    // `Externals::wider_values`): its type is another than the target, and
+    // the test is of the target, a boolean for `true` or `false` alone, or
+    // left out (a type the back end cannot test).
+    let no_test = "a cast that is no test of a value TypeScript rules out";
     let either = |ty: Type| Type::union(vec![Type::Boolean, ty]);
     let yes = || Type::BooleanLiteral(true);
     let cases = [
@@ -12681,6 +12679,13 @@ fn an_operator_wider_than_its_type_is_cast_to_it_and_tested() {
             no_test,
         ),
         (
+            "to a union of `false`, tested as that",
+            either(Type::Number),
+            Type::union(vec![Type::BooleanLiteral(false), Type::Number]),
+            Some(Type::union(vec![Type::BooleanLiteral(false), Type::Number])),
+            "valid",
+        ),
+        (
             "tested as another type",
             either(Type::Number),
             Type::Number,
@@ -12699,7 +12704,7 @@ fn an_operator_wider_than_its_type_is_cast_to_it_and_tested() {
             Type::union(vec![Type::Number, Type::BigInt]),
             Type::Number,
             Some(Type::Number),
-            no_test,
+            "valid",
         ),
         (
             "to its own type",
@@ -12736,7 +12741,7 @@ fn an_operator_wider_than_its_type_is_cast_to_it_and_tested() {
             vec![stmt(t, TypedStmtKind::Expr(id))]
         });
         let mut externals = Externals::default();
-        externals.wider_operators.extend(operator);
+        externals.wider_values.extend(operator);
         assert_eq!(defect_with(&typed_ast, &externals), expected, "{case}");
     }
 }

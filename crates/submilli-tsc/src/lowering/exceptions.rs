@@ -67,7 +67,7 @@ impl Lowerer<'_, '_> {
         let Some(expression) = present(statement.expression(ast)) else {
             return Err(self.refuse_kind(statement));
         };
-        let (value, _) = self.lower_thrown(expression)?;
+        let (value, _) = self.lower_expression(expression)?;
         let span = self.span(statement)?;
         self.push_stmt(TypedStmtKind::Throw { value }, span)
     }

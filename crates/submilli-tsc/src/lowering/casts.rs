@@ -78,11 +78,7 @@ impl Lowerer<'_, '_> {
             return Err(stop);
         }
         let mark = self.part_mark();
-        let lowered = match self.untested_past_never(node) {
-            Some(target) => self.lower_ruled_out(written, &target),
-            None => self.lower_expression(written),
-        };
-        let (value, value_ty) = match lowered {
+        let (value, value_ty) = match self.lower_expression(written) {
             Err(Stop::Covered) => return Err(self.refuse_written_cast_type(node)),
             Err(Stop::Refused) if self.is_rooted_since(mark) => {
                 return Err(self.refuse_cast_past_rooted(node));
@@ -90,18 +86,6 @@ impl Lowerer<'_, '_> {
             lowered => lowered?,
         };
         self.cast_value(node, written, value, value_ty)
-    }
-
-    /// The type of the cast `node` where it is of a value typed `never` and the
-    /// back end does not test that type (a function's): a boolean that may be
-    /// made all the same is then tested by itself ([`Self::lower_ruled_out`]).
-    fn untested_past_never(&mut self, node: Node) -> Option<Type> {
-        if !self.is_typed_never(node.expression(self.ast)) {
-            return None;
-        }
-        let target = self.expression_facts(node).map(|facts| facts.ty)?;
-        let target = self.lower_type(target).ok().flatten()?;
-        self.untested_part(&target).is_some().then_some(target)
     }
 
     /// The stop of the cast `node` whose operand stopped at a use rooted at
@@ -174,7 +158,9 @@ impl Lowerer<'_, '_> {
             .get(&operand)
             .map(|taken| taken.ty)
             .or_else(|| facts.expression(operand).map(|facts| facts.ty));
-        let target = facts.expression(node).map(|facts| facts.ty);
+        let target = self
+            .ruled_out_type(node)
+            .or_else(|| facts.expression(node).map(|facts| facts.ty));
         let (Some(source), Some(target)) = (source, target) else {
             return Err(self.refuse_kind(node));
         };
@@ -196,23 +182,18 @@ impl Lowerer<'_, '_> {
         // `method-parameter-variance` and `callback-return-variance` do
         // (D-919): a cast TypeScript proves only by their bivariance is
         // checked. (No other row's: `n as E` stays TypeScript's, O-31.)
-        // (Nor is one of a value typed `never` that may be made,
-        // `stale_reads`' `is_ruled_out`, where the back end tests its target
-        // and a boolean is not of it.)
-        let is_ruled_out = self.checker.ty(source).flags.intersects(TypeFlags::NEVER)
-            && !matches!(target_ty, Type::Never | Type::Unknown)
-            && (value_ty == Type::Unknown
-                || (self.is_boolean_local(operand)
-                    && !super::stale_reads::has_member(&target_ty, &Type::Boolean)))
-            && self.untested_part(&target_ty).is_none();
+        // (One of a value TypeScript rules out, `ruled_out`, is tested where
+        // that value is not of its type, though the back end does not test all
+        // of it, a function's parameters: a boolean is no function.)
         self.checker.begin_query();
-        let is_proven = !is_ruled_out && self.checker.is_cast_proven(source, target);
-        let check = (!is_proven).then(|| Box::new(self.cast_check(&target_ty)));
+        let is_proven = self.checker.is_cast_proven(source, target);
+        let wide = self.ruled_out_type(operand);
+        let is_ruled_out =
+            is_proven && wide.is_some_and(|wide| !self.checker.is_cast_proven(wide, target));
+        let check = (!is_proven || is_ruled_out).then(|| Box::new(self.cast_check(&target_ty)));
         // A proven cast tests nothing, so any target lowers (upstream's
         // rule too); a checked one only to a target the back end tests.
-        if check.is_some()
-            && let Some(untested) = self.untested_part(&target_ty)
-        {
+        if !is_proven && let Some(untested) = self.untested_part(&target_ty) {
             return Err(self.refuse_untested_cast(node, target, untested));
         }
         let span = self.span(node)?;
@@ -686,12 +667,17 @@ impl Lowerer<'_, '_> {
     /// it): a `satisfies`, of its operand's type (O-67,
     /// `checkSatisfiesExpression`), and a cast whose checker type is its
     /// operand's ([`Self::is_identity_cast`]: `as const` in a constant
-    /// context, `x as typeof x`, a generic function to its own type).
+    /// context, `x as typeof x`, a generic function to its own type), unless
+    /// the operand may have a value TypeScript rules out (`ruled_out`), which
+    /// the cast tests.
     pub(super) fn transparent_operand(&self, node: Node) -> Option<Node> {
         match node.kind(self.ast) {
             SyntaxKind::SatisfiesExpression => Some(node.expression(self.ast)),
             SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
-                if self.is_identity_cast(node) && !self.is_identity_by_error(node) =>
+                if self.is_identity_cast(node)
+                    && !self.is_identity_by_error(node)
+                    && self.ruled_out_type(node.expression(self.ast))
+                        == self.ruled_out_type(node) =>
             {
                 Some(node.expression(self.ast))
             }

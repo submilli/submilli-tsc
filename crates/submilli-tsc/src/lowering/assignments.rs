@@ -639,7 +639,7 @@ impl Lowerer<'_, '_> {
                     let (lhs, target_ty) = self.lower_expression(target)?;
                     (lhs, self.read_type(target, target_ty)?)
                 };
-                let (rhs, value_ty) = self.lower_made_operand(value)?;
+                let (rhs, value_ty) = self.lower_viewed_operand(value)?;
                 // A defence: the pin rejects the operator on other
                 // operands (TS2362, TS2363, TS2365).
                 let numbers = is_operand_of(&target_ty, &Type::Number)

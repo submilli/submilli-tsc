@@ -794,9 +794,17 @@ impl Lowerer<'_, '_> {
             Some(_) => None,
             None => self.unmatched(statement, &discriminant_ty)?,
         };
-        if default.is_none() && unmatched.is_none() {
-            self.keep_exhaustive_switch(discriminant);
-        }
+        let is_exhaustive = default.is_none() && unmatched.is_none();
+        let default = if is_exhaustive && self.may_match_no_clause(statement.expression(self.ast)) {
+            // (A value TypeScript rules out matches none of the cases of all it
+            // knows of.)
+            Some(self.push_stmt(TypedStmtKind::Block(Vec::new()), span)?)
+        } else {
+            if is_exhaustive {
+                self.keep_exhaustive_switch(discriminant);
+            }
+            default
+        };
         self.push_stmt(
             TypedStmtKind::Switch {
                 discriminant,
@@ -828,11 +836,13 @@ impl Lowerer<'_, '_> {
     ) -> Step<Option<UnmatchedCases>> {
         let ast = self.ast;
         self.checker.begin_query();
+        let discriminant = skip_parentheses(ast, statement.expression(ast));
         if self.checker.is_exhaustive_switch_statement(statement) {
             return Ok(None);
         }
-        let discriminant = skip_parentheses(ast, statement.expression(ast));
-        let Some(checked) = self.recorded_checker_type(discriminant) else {
+        // (TypeScript's type of one it rules values of out, `ruled_out`: the
+        // program is told of its missing cases by that.)
+        let Some(checked) = self.typescript_type(discriminant) else {
             return Err(self.refuse_kind(discriminant));
         };
         // The binder's flow of the implicit `default` (`binder.go`'s
@@ -872,6 +882,10 @@ impl Lowerer<'_, '_> {
                 None,
             ),
         };
+        let is_none_left = self.checker.ty(values).flags.intersects(TypeFlags::NEVER);
+        if is_none_left && self.ruled_out_type(discriminant).is_some() {
+            return Ok(None);
+        }
         let values = self.lower_type_at(values, discriminant)?;
         let reads_typeof = self.reads_typeof(discriminant);
         Ok(Some(UnmatchedCases {

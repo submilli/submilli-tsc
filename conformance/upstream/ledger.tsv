@@ -594,6 +594,7 @@ typescript/expressions/contextualTyping/functionExpressionContextualTyping1.ts	d
 typescript/expressions/contextualTyping/functionExpressionContextualTyping2.ts	diverges STC0086[cast-targets]@10 STC0086[cast-targets]@11	row cast-targets
 typescript/expressions/functionCalls/callWithMissingVoid.ts	diverges STC0064[void-position]@37 STC0064[void-position]@62	row void-position
 typescript/expressions/functions/arrowFunctionExpressions.ts	diverges type@70(x: number | bigint | string | boolean | null | undefined)	row narrowing-across-calls	the operand, held for the run where the lowering converts it or the operator may give it (D-1021 (6), (9)), at its span
+typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator1.ts	diverges type@52(maybeBool ?? true: unknown) type@56(maybeBool ?? true: unknown)	row narrowing-across-calls	an operator of which no more than the truth is used, and whose right operand TypeScript leaves out, `unknown` (D-1046)
 typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator8.ts	diverges STC0086[cast-targets]@4 STC0086[cast-targets]@5	row cast-targets
 typescript/expressions/optionalChaining/callChain/callChain.2.ts	diverges STC0086[cast-targets]@4 STC0086[cast-targets]@7 STC0086[cast-targets]@10	row cast-targets
 typescript/expressions/optionalChaining/callChain/thisMethodCall.ts	diverges type@6(this.method?.(): void)	class runner-held-chain
@@ -611,8 +612,8 @@ typescript/expressions/typeGuards/typeGuardOfFormTypeOfPrimitiveSubtype.ts	diver
 typescript/expressions/typeGuards/typeGuardRedundancy.ts	diverges STC0025[not-lowered]@4 STC0025[not-lowered]@6 STC0025[not-lowered]@8 STC0025[not-lowered]@10	owner INT-098
 typescript/expressions/typeGuards/typeGuardTypeOfUndefined.ts	diverges STC0064[void-position]@49 STC0064[void-position]@63 STC0064[void-position]@77 STC0064[void-position]@86 type@91(a: void) STC0064[void-position]@141 STC0064[void-position]@155 STC0064[void-position]@169 STC0064[void-position]@178 type@183(a: number | void)	row void-position; row void-member-narrowing
 typescript/expressions/typeGuards/typeGuardsDefeat.ts	diverges TS7030@16 TS7030@28	row missing-return
-typescript/expressions/typeGuards/typeGuardsInRightOperandOfAndAndOperator.ts	diverges type@44((y = x): boolean)	row narrowing-across-calls	the operand, held for the run where the lowering converts it or the operator may give it (D-1021 (6), (9)), at its span
-typescript/expressions/typeGuards/typeGuardsInRightOperandOfOrOrOperator.ts	diverges type@45(((y = x) && x.toString()): boolean) type@45((y = x): boolean)	row narrowing-across-calls	the operand, held for the run where the lowering converts it or the operator may give it (D-1021 (6), (9)), at its span
+typescript/expressions/typeGuards/typeGuardsInRightOperandOfAndAndOperator.ts	diverges type@40(typeof x === "number" // change value of x ? ((x = 10) && x.toString()) // x is number // do not cha) type@44((y = x) && x.toString(): string | false) type@44(y = x: boolean)	row narrowing-across-calls	the operand, held for the run where the lowering converts it or the operator may give it (D-1021 (6), (9)), at its span; a `!` whose operand may be another value than TypeScript's type of it, and what takes it, a `boolean` (D-1046)
+typescript/expressions/typeGuards/typeGuardsInRightOperandOfOrOrOperator.ts	diverges type@45(y = x: boolean)	row narrowing-across-calls	the operand, held for the run where the lowering converts it or the operator may give it (D-1021 (6), (9)), at its span; a `!` whose operand may be another value than TypeScript's type of it, and what takes it, a `boolean` (D-1046)
 typescript/expressions/unaryOperators/typeofOperator/typeofOperatorWithBooleanType.ts	diverges STC0086[cast-targets]@47	row cast-targets
 typescript/expressions/unaryOperators/typeofOperator/typeofOperatorWithNumberType.ts	diverges STC0086[cast-targets]@52	row cast-targets
 typescript/expressions/unaryOperators/typeofOperator/typeofOperatorWithStringType.ts	diverges STC0086[cast-targets]@50	row cast-targets
@@ -631,6 +632,7 @@ typescript/parser/ecmascript5/ArrayLiteralExpressions/parserArrayLiteralExpressi
 typescript/parser/ecmascript5/ErrorRecovery/VariableLists/parserVariableStatement1.ts	diverges type@4(c: unknown)	row no-evolving-any
 typescript/parser/ecmascript5/MemberAccessorDeclarations/parserMemberAccessorDeclaration16.ts	diverges type@4(a: number | undefined)	owner INT-127
 typescript/parser/ecmascript5/ObjectTypes/parserObjectType6.ts	diverges type@5(null as unknown as ({ a: B []; }): <error>)	class error-line
+typescript/parser/ecmascript5/Statements/parserForStatement9.ts	diverges type@4(!x: boolean) type@4(x = !x: boolean) type@5(!x: boolean) type@5(x = !x: boolean)	row narrowing-across-calls	a `!` whose operand may be another value than TypeScript's type of it, and what takes it, a `boolean` (D-1046)
 typescript/parser/ecmascript5/VariableDeclarations/parserVariableDeclaration7.ts	diverges type@2(b: unknown)	row no-evolving-any
 typescript/parser/ecmascript5/parser15.4.4.14-9-2.ts	diverges TS7030@13	row missing-return
 typescript/parser/ecmascript5/parserS7.2_A1.5_T2.ts	diverges type@21((x): number | bigint | string | boolean | null | undefined)	row narrowing-across-calls	the operand, held to the primitives before its conversion (D-1021 (9)), at its span
@@ -654,10 +656,10 @@ typescript/types/contextualTypes/logicalAnd/contextuallyTypeLogicalAnd03.ts	dive
 typescript/types/keyof/keyofAndIndexedAccess.ts	diverges STC0025[not-lowered]@38 STC0025[not-lowered]@187 STC0025[not-lowered]@192	owner EXT-001; owner INT-098
 typescript/types/keyof/keyofAndIndexedAccess2.ts	diverges type@124(param: { elements: number[] } | { elements: string[] })	class type-rendering
 typescript/types/keyof/keyofAndIndexedAccessErrors.ts	diverges STC0025[not-lowered]@16 STC0025[not-lowered]@18	owner EXT-001
-typescript/types/literal/booleanLiteralTypes1.ts	diverges type@24(f: boolean) type@24(t: boolean) type@25(f: boolean) type@25(t: boolean) type@26(f: boolean) type@26(t: boolean) type@27(f: boolean) type@27(t: boolean)	row narrowing-across-calls	the operand, held for the run where the lowering converts it or the operator may give it (D-1021 (6), (9)), at its span
+typescript/types/literal/booleanLiteralTypes1.ts	diverges type@24(f: boolean) type@24(t && f: boolean) type@24(t: boolean) type@24(x1: boolean) type@25(f: boolean) type@25(t: boolean) type@26(f: boolean) type@26(t || f: boolean) type@26(t: boolean) type@26(x3: boolean) type@27(f || t: boolean) type@27(f: boolean) type@27(t: boolean) type@27(x4: boolean) type@28(!t: boolean) type@29(!f: boolean)	row narrowing-across-calls	the operand, held for the run where the lowering converts it or the operator may give it (D-1021 (6), (9)), at its span; a `!` whose operand may be another value than TypeScript's type of it, and what takes it, a `boolean` (D-1046)
 typescript/types/literal/literalTypeWidening.ts	diverges STC0083[guard-false-branch]@86	row guard-false-branch
 typescript/types/literal/literalTypes3.ts	diverges TS7029@16	typescript TS7029
-typescript/types/literal/numericLiteralTypes1.ts	diverges STC0069[update-write-soundness]@49 STC0069[update-write-soundness]@50	row update-write-soundness
+typescript/types/literal/numericLiteralTypes1.ts	diverges STC0069[update-write-soundness]@49 STC0069[update-write-soundness]@50 type@116(!x: boolean) type@117(!y: boolean)	row update-write-soundness; row narrowing-across-calls	a `!` whose operand may be another value than TypeScript's type of it, and what takes it, a `boolean` (D-1046)
 typescript/types/literal/stringLiteralsAssignedToStringMappings.ts	diverges STC0025[not-lowered]@2 STC0025[not-lowered]@10	owner INT-098
 typescript/types/literal/stringLiteralsWithSwitchStatements01.ts	diverges @5	row exhaustive-switch
 typescript/types/literal/stringMappingOverPatternLiterals.ts	diverges STC0025[not-lowered]@66 STC0025[not-lowered]@95 STC0025[not-lowered]@96	owner INT-098

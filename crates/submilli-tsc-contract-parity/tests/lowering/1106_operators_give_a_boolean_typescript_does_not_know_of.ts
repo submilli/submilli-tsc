@@ -1,8 +1,8 @@
 // result: 0
 // `let found = false` that a closure sets: TypeScript types `!found` `true`
 // past the call, and `!found && strict` by `strict` alone. The operator gives
-// the `false` JavaScript's does (PRF-034); one stored where its type says
-// otherwise throws a `TypeError`.
+// the `false` JavaScript's does (PRF-034), stored where its type says otherwise
+// too (INT-161).
 let failed = 0;
 function check(got: unknown, expected: unknown, id: number): void {
   if (got !== expected) {
@@ -72,14 +72,15 @@ function values(xs: number[]): void {
   xs.forEach(() => {
     bad = true;
   });
-  thrown(() => {
+  const stored = (): string => {
     let wrong = false;
     xs.forEach(() => {
       wrong = true;
     });
     const text: string = !wrong && name();
     return text;
-  }, 20);
+  };
+  check(stored(), false, 20);
   check((!bad && name()) ? 1 : 2, 2, 21);
 }
 function kept(xs: number[]): void {

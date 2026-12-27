@@ -17324,8 +17324,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   upstream's own front end has the tree of `const join = !bad && ((a: number):
   string => "f" + a);`: the cast tests nothing, so the `false` traps, or, as an
   object that holds a function (`!bad && plugin`), is taken as truthy in silence.
-  Ours tests such an operand by itself (D-1021 (6)), a `TypeError` (parity `1110`,
-  `1118`).
 - With TypeScript's own type of the operator, `!x && y` and `!x || y` trap at
   the operator itself ("wasm `unreachable` instruction executed"):
   `codegen/function_emitter/expr.rs`' `emit_logical` puts `Unreachable` for the
@@ -17337,8 +17335,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   that holds a function, are cast with no test.
 - Proposed fix: throw the catchable `TypeError` where the value is of another
   representation, and keep a boolean literal type's operand in `emit_logical`.
-- Ours: the trees are the program's; row `stale-negation`.
-- Owner: upstream (SUB-2825); the ledger entry goes with the re-pin that has it.
+- Ours: since INT-161 (D-1046) such a `!found` is a `boolean` and so is the local
+  that holds it, so none of the programs above has one of these trees: each gives
+  JavaScript's result (parity `1109`, `1110`, `1118`). The defect stays, of trees
+  another front end may write; row `stale-negation`.
+- Owner: upstream (SUB-2825).
 
 ## I-917 — A library call traps, or runs, on a stale narrowed value
 
@@ -17435,29 +17436,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `unknown` does not.
 - Owner: INT-148: take the parts of a tested `unknown` operator as `undefined`;
   with a test of each operator.
-- The same area, a `TypeError` with nothing stale (PRF-034's review, round 3's
-  fix checks), and the commonest form of it is ordinary code:
-
-  ```ts
-  function status(users: Record<string, User>, id: string): string {
-    const isNew = id && !users[id];
-    return isNew ? "new" : "known";
-  }
-  ```
-
-  Of an `id` not in `users` JavaScript gives `"new"`. The pin types `!users[id]`
-  `false` and `isNew` `false | ""`, which has no room for the `true`: the test of
-  D-1021 (6) for the other boolean throws. The review base gave `"known"` in
-  silence. So with `c ? n : !item`, `c ? n : !!item`, `c ? n : !hit` of a `hit` that
-  is `items[id] ?? null` (the base is right at most uses of these, and traps at
-  `v || 5`), and `c && !seen[id] && name`. Used as a condition where it is written,
-  each is right. Upstream's own front end, through the same back end, gives
-  JavaScript's result for each.
-  Fix: where the operand of a `!` may be a missing value, a local, a field or a
-  result typed by it is lowered with a `boolean` for its `false` or `true`, at its
-  slot and its reads; a test of each form above, stored, passed and returned.
-  Owner of this part: INT-161 (D-1024).
-- Two more of the same checks, each a `TypeError` or a `MissingValueError` with
+- Two more of PRF-034's review (round 3's fix checks), each a `TypeError` or a `MissingValueError` with
   nothing stale, where JavaScript and the review base give the value:
   - `(m["q"] as number | string) ?? true` of a `Record<string, string>` without
     `q`: `true`. An assertion to a type that is not the element's own is a cast
@@ -17495,65 +17474,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `null` one has.
 - Ours: the tree is the program's; row `undefined-dictionary`.
 - Owner: upstream (SUB-2830); the ledger entry goes with the re-pin that has it.
-
-## I-923 — A boolean TypeScript rules out, in an operator of another type, throws
-
-- Found by PRF-034's fuzz and its behavior review.
-
-  ```ts
-  function f(items: { id: string; name: string }[], ready: boolean): string {
-    const only = (items[0] as { name: string }) && !items[1];
-    if (only) { const kept = ready ? only : 5; return String(kept); }
-    return "off";
-  }
-  ```
-
-  Of one item, JavaScript gives `"true"`.
-- Pin: accepts it. It types `!items[1]` `false`, so `only` is falsy and, past the
-  test, `never`; the conditional is a `5`.
-- Ours: a `TypeError`, the `true` being no `5`, where the operator goes into a slot
-  of such a type: a local's, annotated or not, a member's, an element's, a
-  parameter's, a result's. So with `spare || only` and `count && only`; and with
-  `only || 5`, `only ?? 5` and `only && 5`, typed `never`, at a place of another
-  type than the value's (`take(only || 5)` of a `number`, an unannotated `let v;`
-  stored later, an element's index), in arithmetic, in a `throw` and under an
-  assertion (`(only || 5) as string`). `only` itself throws as the argument
-  of an optional parameter whose type has no boolean, the library's
-  (`"abc".slice(only)`) or the program's (`function opt(x?: string)`), with an
-  assertion or none, where a required one takes it by its value; and in a `throw`.
-  An operator of `only` and of a missing element, inside another operator, throws
-  for the element: a `MissingValueError` (`(ready ? !items[1] : (only && items[1] &&
-  item)) || 5`, JavaScript's `5`).
-- The test needs no `if (only)`: `const text = only ? only : "no"; text ? "y" : "n"`
-  throws, where the review base gives `y`. It gives JavaScript's value for some of
-  these forms, `"off"` in silence for others, and traps for others.
-- A place that takes any value (an `unknown`), a template, a `typeof`, a comparison,
-  `+` and a condition give JavaScript's value, but for an operator TypeScript types
-  a string in a template (`` `a${only ? only : "no"}` ``, with an assertion or
-  none), and one it types `undefined` or `null` in a template or a `+`
-  (`"a" + (only ? only : null)`): a `TypeError`.
-- With no assertion, or one to the element's own type, the back end follows the
-  missing value itself, and the other forms give JavaScript's value; not where the
-  local is of a boolean alone (`ready && !items[1]`, `!items[1]`), through which no
-  missing value comes: `const label = ready ? only : "x"` then throws. An operator of
-  one as an optional parameter's argument of the library (`"abc".slice(only || 5)`)
-  traps, as at the base. A `switch` on an operator of either with an object literal
-  for a `case` takes that `case` in silence, as at the base.
-- An assertion of such a local to a type with a function and no `undefined`, where
-  the local may also be of a missing element, throws a `MissingValueError` for the
-  element: `const v = ready && plugins[0]; if (v === false) { return 0; } if (!v) {
-  const p = v as Plugin; return p ? 1 : 2; }`, JavaScript's and the base's `2`.
-  (`v as Plugin | undefined` gives it.)
-- `last!` as the left operand of a `??` inside another operator traps, as at the
-  base: `(last! ?? ready) || "z"` of `const last = !items[1] && (row && ready)`,
-  JavaScript's `true`. (The `??` is `last!` alone, which the outer operator does
-  not see.)
-- A closure's place still decides one form: a local whose whole initializer is an
-  operator TypeScript types `never` (`const v = only || items[0]`), read as the left
-  operand of an operator in the closure (`const show = () => String(v && ready)`),
-  throws where `show` is written before `v`, and gives JavaScript's `true` after it.
-- Owner: INT-161 (D-1024; was INT-148), with I-921's `isNew`: the local's own type (`boolean`) for its slot and its
-  reads settles both; a test of each use above.
 
 ## I-924 — A regex match or `[]` has no `filter` TypeScript's accepts
 
@@ -17698,6 +17618,100 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: PRF-010, with the two rows.
 
 - Owner: DIA-004.
+
+## I-984 — A value TypeScript rules out, where the back end needs the type of its place
+
+- Found by INT-161 (D-1046), which lowers the `!` TypeScript types `false` though
+  its operand may be missing as a `boolean`, and stores what follows from it as it
+  is in every place that carries any value. With
+
+  ```ts
+  type User = { id: string };
+  class Log { static last: string = ""; static size(text: string): string { return typeof text; } }
+  function f(users: Record<string, User>, user: User, name: string, n: number): string {
+    const v = (!users["z"] && user) || name; // a `string` to TypeScript
+    const w = (!users["z"] && user) || n; // a `number`
+    return Log.size(v) + typeof (w * 2);
+  }
+  ```
+
+  of a user that is missing, JavaScript gives `"objectnumber"`; ours a `TypeError`,
+  as the review base gave at the initializer of `v`.
+- What throws it, each where the back end reads the value by a type it is not of
+  (most are in `tests/ruled_out.rs` of the parity crate, with JavaScript's result):
+  - a value of another kind as an argument of a static method (an object, an array,
+    or a boolean where the parameter is a union), or of a declared function that is
+    also used as a value or has type parameters; the stated result of such a function
+    (`function spare(): string[] { return !users["z"] || ["a"]; }`), and that of a
+    method, of one kind of value (`m(): string { return !users["z"] || "e"; }`: one of
+    several kinds, `string | number`, `"" | false`, is right); a static field;
+    arithmetic or a comparison (`w * 2`, `w < 2`), where JavaScript converts it; and
+    an object or a function joined to a string (`"x" + (!users["z"] && user)`,
+    `"x[object Object]"`), which untested would leave a module that does not load
+    (SUB-2376). (A boolean is right in the last two, and so is an object read from
+    an element, which the back end follows, D-1046 (3).)
+  - of such an object of an element beside a boolean in one union, arithmetic past a
+    test of the boolean: `function add(x: false | number) { return x === false ? 0 :
+    x + 1; }` given `(!users["z"] && all[0]) || !users["z"]`, JavaScript's
+    `"[object Object]1"`, which the base gave too;
+  - a primitive argument of the library's (`"abc".slice(only || n)` and
+    `["a"].join(only || "c")` of a boolean `only`: untested, these trap, I-917,
+    SUB-2828); a `throw`; and an assertion to another type (`(only || 5) as
+    string`), a cast that tests;
+  - the default of a read whose place is typed `false` alone, or as an object, and
+    holds the other: `o.get("a") || "guest"` of a `Map<string, false>`, `g() || 8` of a
+    function value `() => false`, `o.who || "guest"` of an `o = { who: !!users["z"] &&
+    user }` (an element, a `Map`, a method's result, a getter and a rest parameter
+    alike); and the result of a function another file exports, typed so;
+  - a `switch` with a clause for each value TypeScript knows of, at the end of a
+    function that gives a result: `function f(n: 1 | 2): number { switch (!users["z"]
+    || n) { case 1: return 1; case 2: return 2; } }`, JavaScript's `undefined`.
+- Modules that do not load, of an object joined to a string beside another kind
+  (SUB-2376, row `plus-object-operand`), where the review base ran by chance:
+  `const b1 = (b0 ? b0 : "lit") && (b0 || user); "" + (n || b1)` of a `b0 = name &&
+  !users["z"]` (`"" + (n || (b0 || user))` does not load at the base either); and,
+  as generated alone, `"no" + (v ? [n] : v)` inside a conditional on `v`. Two more
+  generated programs throw where the base gave JavaScript's `2`, a function value's
+  `(() => v1)() ? 1 : 2` of a `v1 = (s && v0) && (names[1] && [n])`; no plain
+  spelling of them does.
+- Traps, no `TypeError`: `"abc".slice(v)` where `v` is read of a place typed a number
+  that such a value was stored in untested (a parameter, a member, an element, a
+  `Map`'s value, a function value's result). Row
+  `stale-library-values`, the library's own (I-917, SUB-2828).
+- `const o = { a: m || 5 }` of a pattern's name `m` typed `false`, whose member is
+  read again in a condition past a test of it, throws, as at the base.
+- Owner: INT-148, with a test of each form above.
+
+## I-985 — An override with no stated result beside a pattern with a hole and a default: an internal failure
+
+- Found by INT-161's rust review; the review base (`e88e8d2f`) has it too.
+
+  ```ts
+  class D { q() { return 1; } }
+  class B2 extends D { override q() { return super.q(); } }
+  function f(o: number[]): string { const [, v = 3] = o; return v ? "t" : "f"; }
+  function main(): string { return f([1]); }
+  ```
+
+- TypeScript accepts it, and it gives `"t"`. Ours: "internal compiler failure during
+  Infer: nil node dereference", so the program publishes nothing. It needs both
+  classes, the `super.q()`, the hole and the default; with the results of the two
+  methods stated it is right.
+- Owner: HRD-002, with the program as a test.
+
+## I-986 — An operator of many operands of distinct object types takes time that grows faster than the source
+
+- Found by INT-161's rust review; the review base has it too. Of `n` operands,
+  `const v = (!users["z"] && { k0: 1 }) || (!users["z"] && { k1: 1 }) || …`, the
+  compile of 400 takes 0.44 s (0.27 s at the base) and of 800 2.0 s (1.7 s): each
+  step's union of object types is compared member by member. It ends, and
+  `lowering/ruled_out.rs` takes a union of more than 32 members for `unknown`.
+- And of one interface: `m && k || m && k || …` of a `boolean` `m` and a `k` of an
+  `interface` takes 1.3 s at 200 operands and 10.5 s at 400, at the base too (a type
+  alias in the interface's place: 0.1 s). With `!users[id]` for `m`, a `boolean`
+  since INT-161, 2.6 s and 28 s, where the base, which typed it `false`, took 0.1 s
+  and 0.3 s.
+- Owner: HRD-002 (work that grows faster than the source, D-204).
 
 ## I-1044 — Upstream note: string conversion and `JSON.stringify` call a `toString` or `toJson` of another signature
 

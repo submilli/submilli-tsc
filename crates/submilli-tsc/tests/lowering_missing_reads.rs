@@ -424,34 +424,29 @@ fn a_dispatched_calls_held_argument_that_may_be_the_other_boolean_is_a_boolean()
 }
 
 #[test]
-fn a_tested_operator_that_may_be_the_other_boolean_is_tested_with_undefined() {
-    // `!on && (row && ready)` is of `false` to TypeScript, so its value is a
-    // cast tested at it: of any boolean, and of `undefined` where `row` may
-    // be missing, for the back end to test its truth.
+fn an_operator_that_may_be_the_other_boolean_is_of_what_it_gives_and_undefined() {
+    // `!ps[1] && (row && ready)` is of `false` to TypeScript: it is of what each
+    // operand gives, with the `undefined` of a missing `row`, for the back end to
+    // test its truth, and no cast of it tests it (`ruled_out`).
     for (initializer, ty) in [
-        ("!ps[1] && (row && ready)", "boolean | undefined"),
-        ("!ps[1] && row", "boolean | undefined"),
+        (
+            "!ps[1] && (row && ready)",
+            "string | false | null | undefined",
+        ),
+        ("!ps[1] && row", "false | { id: string } | null | undefined"),
     ] {
         let source = format!(
             "function f(ps: {{ id: string }}[], ready: string): number {{\n  const row = ps[0] as {{ id: string }} | null;\n  const last = {initializer};\n  return last ? 1 : 2;\n}}"
         );
         let typed_ast = lowered(&source);
         assert_eq!(declared(&typed_ast, "last"), [ty], "{source}");
-        let casts: Vec<(String, Option<String>)> = (0..typed_ast.exprs_len())
+        let is_tested = (0..typed_ast.exprs_len())
             .map(|index| ExprId(u32::try_from(index).unwrap()))
-            .filter_map(|id| {
+            .any(|id| {
                 let expr = typed_ast.try_expr(id).unwrap();
-                match &expr.kind {
-                    TypedExprKind::Cast {
-                        target_ty,
-                        check: Some(check),
-                        ..
-                    } => Some((target_ty.to_string(), Some(check.to_string()))),
-                    _ => None,
-                }
-            })
-            .collect();
-        assert_eq!(casts, [(ty.to_string(), Some(ty.to_string()))], "{source}");
+                matches!(expr.kind, TypedExprKind::Cast { check: Some(_), .. })
+            });
+        assert!(!is_tested, "{source}");
     }
 }
 

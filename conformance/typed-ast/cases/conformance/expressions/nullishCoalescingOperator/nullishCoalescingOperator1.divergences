@@ -1,4 +1,12 @@
-types: 10 of 113 tsc entries compared, 0 differ
+types: 10 of 113 tsc entries compared, 2 differ
+
+line 48: maybeBool ?? true
+  tsc:  false
+  ours: unknown
+
+line 52: maybeBool ?? true
+  tsc:  false
+  ours: unknown
 
 errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)

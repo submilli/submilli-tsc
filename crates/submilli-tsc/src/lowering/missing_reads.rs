@@ -106,13 +106,13 @@ pub(super) struct MissingFacts {
     /// The name spans of the `let`s with no written type and no
     /// initializer, whose slot holds what is assigned to them (I-693).
     pub(super) auto_typed: FxHashSet<Span>,
-    /// The operators the lowering typed wider than TypeScript does
-    /// (`stale_reads`' `operator_value`), each the value of a cast to
-    /// TypeScript's type: the cast carries a missing value as the operator.
-    pub(super) wider_operators: FxHashSet<ExprId>,
+    /// The values the lowering typed wider than TypeScript does (`ruled_out`),
+    /// each that of a cast to the type of its place: the cast carries a missing
+    /// value as the value does.
+    pub(super) wider_values: FxHashSet<ExprId>,
     /// The operands of the operators the lowering typed `unknown`, since no
-    /// more than their truth is used (the same): each takes a missing value
-    /// as `undefined`.
+    /// more than their truth is used (`conditions`' `value_operands`): each
+    /// takes a missing value as `undefined`.
     pub(super) tested_parts: FxHashSet<ExprId>,
     /// The right operands of the logical assignments (`??=`, `||=`,
     /// `&&=`) of a name: the operator of a local's is its stored value.
@@ -155,6 +155,9 @@ pub(super) struct MissingFacts {
     /// find no value, read at `T | undefined` from the place
     /// ([`Pass::unnarrow`]).
     pub(super) stored_reads: FxHashSet<ExprId>,
+    /// The reads TypeScript types `never` of a local that may hold a value it
+    /// rules out (`ruled_out`): more than a missing one is left there.
+    pub(super) ruled_out_reads: FxHashSet<ExprId>,
     /// The values stored into a place TypeScript narrows by the store
     /// whose declared type names `undefined` (a module-level binding, a
     /// parameter and its default, a captured local, a property or an
@@ -173,8 +176,7 @@ pub(super) struct MissingFacts {
     /// `undefined` (I-693).
     pub(super) taken: FxHashSet<ExprId>,
     /// The expressions whose value nothing follows past a cast the lowering
-    /// wrote: an assertion to another type, an operator whose value is tested
-    /// at its type (`stale_reads`' `operator_value`), and one whose right
+    /// wrote: an assertion to another type, and an operator whose right
     /// operand is cast (`conditions`' `left_out_operand`) beside a left one
     /// the back end does not follow. What they give is of their type.
     pub(super) held_values: FxHashSet<Node>,
@@ -1080,7 +1082,7 @@ impl Pass<'_, '_> {
                     self.retyped.insert(id);
                     self.plain_places.insert(id);
                     self.dissolve_identity_cast(id, value)?;
-                } else if !checked || self.facts.wider_operators.contains(&value) {
+                } else if !checked || self.facts.wider_values.contains(&value) {
                     // A widening cast (`xs[3] as P` of a `Q[]`): its value
                     // is its operand's, a missing one included, which
                     // reaches a check where the cast does (I-690).
@@ -1261,14 +1263,6 @@ impl Pass<'_, '_> {
             return Ok(());
         }
         self.uses.insert(id, index);
-        // (A temporary is read at its own type, which `local` may have made
-        // a boolean: `holds_other_boolean`.)
-        if is_held_value(name) && self.holds_other_boolean(id)? {
-            let expr = self.ast.try_expr_mut(id).map_err(arena)?;
-            expr.ty = Type::Boolean;
-            self.written.push((Type::Boolean, expr.span));
-            self.retyped.insert(id);
-        }
         if use_names_undefined(&self.ast.try_expr(id).map_err(arena)?.ty) {
             self.widen(id)?;
         }
@@ -1285,6 +1279,10 @@ impl Pass<'_, '_> {
         let Some(index) = self.uses.get(&source).copied() else {
             return Ok(());
         };
+        if self.facts.ruled_out_reads.contains(&id) {
+            self.uses.remove(&source);
+            return Ok(());
+        }
         let inner = match &self.ast.try_expr(id).map_err(arena)?.kind {
             TypedExprKind::Narrowed { inner, .. } => *inner,
             _ => return Ok(()),
@@ -1296,46 +1294,6 @@ impl Pass<'_, '_> {
             self.widen(id)?;
         }
         Ok(())
-    }
-
-    /// Whether the value `id`, typed `true`, `false` or `never`, may be the
-    /// other boolean: an operator with an operand held to `boolean`
-    /// (`stale_reads`' `value_operand`), itself or in the cast that tests
-    /// it, or a local that holds one, narrowed or not. Typed with
-    /// `undefined`, it is `boolean | undefined`: the back end takes what is
-    /// typed `false | undefined` for a falsy value, and traps on a boolean
-    /// read as an `undefined`.
-    fn holds_other_boolean(&self, id: ExprId) -> Result<bool, CompilerFailure> {
-        let is_literal = |ty: &Type| matches!(ty.peel(), Type::BooleanLiteral(_));
-        let mut pending = vec![id];
-        while let Some(id) = pending.pop() {
-            let expr = self.ast.try_expr(id).map_err(arena)?;
-            if !is_literal(&expr.ty) && !matches!(expr.ty.peel(), Type::Never) {
-                continue;
-            }
-            if let Some(local) = self
-                .uses
-                .get(&id)
-                .and_then(|index| self.bindings.get(*index))
-                && local
-                    .ty
-                    .as_ref()
-                    .is_some_and(|ty| super::stale_reads::has_member(ty, &Type::Boolean))
-            {
-                return Ok(true);
-            }
-            let mut parts = carried_parts(&expr.kind);
-            // (An operator tested by a cast at the type `false` or `true`.)
-            parts.extend(self.carried_cast(&expr.kind).map(|(value, _)| value));
-            for part in parts {
-                let part_ty = &self.ast.try_expr(part).map_err(arena)?.ty;
-                if super::stale_reads::has_member(part_ty, &Type::Boolean) {
-                    return Ok(true);
-                }
-                pending.push(part);
-            }
-        }
-        Ok(false)
     }
 
     fn may_be_missing(&self, id: ExprId) -> bool {
@@ -1590,25 +1548,10 @@ impl Pass<'_, '_> {
         self.leave();
         widened?;
         self.unnarrow(id)?;
-        let held = if self.holds_other_boolean(id)? {
-            Some(Type::Boolean)
-        } else {
-            None
-        };
         let expr = self.ast.try_expr_mut(id).map_err(arena)?;
-        let written = held.unwrap_or_else(|| expr.ty.clone());
+        let written = expr.ty.clone();
         if !written.holds_undefined() {
             expr.ty = Type::union(vec![written.clone(), Type::Undefined]);
-            if written == Type::Boolean
-                && let TypedExprKind::Cast {
-                    target_ty, check, ..
-                } = &mut expr.kind
-            {
-                *target_ty = expr.ty.clone();
-                if let Some(check) = check {
-                    **check = expr.ty.clone();
-                }
-            }
             self.written.push((expr.ty.clone(), expr.span));
             self.retyped.insert(id);
         }
@@ -1636,7 +1579,7 @@ impl Pass<'_, '_> {
                 value,
                 target_ty,
                 check,
-            } if check.is_none() || self.facts.wider_operators.contains(value) => {
+            } if check.is_none() || self.facts.wider_values.contains(value) => {
                 Some((*value, target_ty))
             }
             _ => None,
@@ -2040,20 +1983,11 @@ impl Pass<'_, '_> {
         // now (I-669, `unnarrow`): the switch states its type.
         let plain = self.ast.try_expr(discriminant).map_err(arena)?.ty.clone();
         if let TypedStmtKind::Switch {
-            discriminant_ty,
-            unmatched,
-            ..
+            discriminant_ty, ..
         } = &mut self.ast.try_stmt_mut(id).map_err(arena)?.kind
             && !discriminant_ty.holds_undefined()
         {
-            // (So does one that may be the other boolean than its type's,
-            // `holds_other_boolean`, whose unmatched cases state a boolean.)
-            let is_boolean = matches!(discriminant_ty.peel(), Type::BooleanLiteral(_))
-                && super::stale_reads::has_member(&plain, &Type::Boolean);
-            if is_boolean && let Some(unmatched) = unmatched {
-                unmatched.discriminant_ty = Type::Boolean;
-            }
-            let stated = if is_boolean || matches!(discriminant_ty.peel(), Type::Never) {
+            let stated = if matches!(discriminant_ty.peel(), Type::Never) {
                 plain
             } else {
                 discriminant_ty.clone()
@@ -2103,11 +2037,6 @@ impl Pass<'_, '_> {
         }
         // `typeof`'s operand held in a temporary (`conditions`): a check.
         if is_role(&name, super::conditions::TYPEOF_TEMPORARY) {
-            let ty = if self.holds_other_boolean(value)? {
-                Type::Boolean
-            } else {
-                ty
-            };
             if self.absorb(value)? && !ty.holds_undefined() {
                 let retyped = Type::union(vec![ty, Type::Undefined]);
                 if let TypedStmtKind::Let { ty, .. } | TypedStmtKind::Const { ty, .. } =
@@ -2192,7 +2121,10 @@ impl Pass<'_, '_> {
             self.storage_store(value)?;
             return Ok(());
         }
-        if !assigned && (self.facts.annotated.contains(&span) || name.starts_with('#')) {
+        // (One whose slot the lowering gives an `undefined`, `ruled_out`'s, is as
+        // one annotated with it.)
+        let is_stated = self.facts.annotated.contains(&span) || ty.names_undefined();
+        if !assigned && (is_stated || name.starts_with('#')) {
             let absorbed = ty.names_undefined()
                 && (name.starts_with('#') || self.can_hold(index))
                 && self.absorb(value)?;
@@ -2219,11 +2151,6 @@ impl Pass<'_, '_> {
             return Ok(());
         };
         let message = self.message_for(&name, span, read);
-        let ty = if self.holds_other_boolean(value)? {
-            Type::Boolean
-        } else {
-            ty
-        };
         self.widen(value)?;
         let storage = if ty.holds_undefined() {
             ty
@@ -3105,7 +3032,9 @@ impl Lowerer<'_, '_> {
         // `A?.length` reads `#chain_0` as the receiver of `length`, which
         // the test found to be a value.)
         let read = self.stepped_read(inner);
-        if self.stored_reads.checked.contains(&read) && !self.reads_tested_chain_value(id) {
+        if self.ruled_out_type(read).is_none() && self.is_ruled_out_never(read) {
+            self.missing_facts.ruled_out_reads.insert(id);
+        } else if self.stored_reads.checked.contains(&read) && !self.reads_tested_chain_value(id) {
             self.missing_facts.stored_reads.insert(id);
         }
         if self.stored_reads.taken.contains(&inner) {
@@ -3472,7 +3401,7 @@ impl Lowerer<'_, '_> {
     /// `declaration` declares, or as a shorthand member's default in a
     /// pattern, anywhere in its file: the file's assignments are collected
     /// once, on its first such question.
-    fn values_assigned_to(&mut self, declaration: Node) -> Vec<Node> {
+    pub(super) fn values_assigned_to(&mut self, declaration: Node) -> Vec<Node> {
         let ast = self.ast;
         let mut file = declaration;
         while file.parent(ast).is_some() {
@@ -3947,7 +3876,7 @@ impl Lowerer<'_, '_> {
         let mut destructured = false;
         if declaration.type_(ast).is_some() {
             let symbol = self.checker.get_symbol_of_declaration(declaration);
-            let declared = self.checker.get_type_of_symbol(symbol);
+            let declared = self.slot_type(symbol);
             if !declaration.initializer(ast).is_some() || self.checker_names_undefined(declared) {
                 values = self.values_assigned_to(declaration);
                 destructured = self.missing_facts.destructured.contains(&declaration);

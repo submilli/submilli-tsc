@@ -406,7 +406,7 @@ impl Lowerer<'_, '_> {
     /// Whether the variable `symbol` is declared with the type `ty`, as
     /// TypeScript reads it: an alias's label is the type it names.
     fn is_declared_as(&mut self, symbol: SymbolId, ty: &Type) -> bool {
-        let declared = self.checker.get_type_of_symbol(symbol);
+        let declared = self.slot_type(symbol);
         matches!(self.lower_type(declared), Ok(Some(lowered)) if lowered.without_aliases() == ty)
     }
 
@@ -562,7 +562,7 @@ impl Lowerer<'_, '_> {
             stop: mut past,
         } = self.lower_header_parameters(node, past)?;
         let signature = self.checker.get_signature_from_declaration(node);
-        let result = self.checker.get_return_type_of_signature(signature);
+        let result = self.result_type(node);
         let site = if is_declaration {
             return_site(ast, node)
         } else {
@@ -645,6 +645,9 @@ impl Lowerer<'_, '_> {
     /// the type the checker gives an arrow function or a function
     /// expression too (`checkFunctionExpressionOrObjectLiteralMethod`).
     fn closure_type(&mut self, node: Node) -> TypeId {
+        if let Some(wider) = self.wider_function(node) {
+            return wider;
+        }
         let symbol = self.checker.get_symbol_of_declaration(node);
         self.checker.get_type_of_symbol(symbol)
     }
@@ -1124,7 +1127,7 @@ impl Lowerer<'_, '_> {
         if !lowerable {
             return Ok(Some(Ahead::Refused));
         }
-        let declared = self.checker.get_type_of_symbol(symbol);
+        let declared = self.slot_type(symbol);
         // A `let` without an initializer is of its slot (INT-022): of
         // `unknown` for TypeScript's evolving `let x;` (and `let x = null;`
         // or `undefined`, `autoType` too, I-485), else of its type with

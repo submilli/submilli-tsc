@@ -48,17 +48,11 @@ function truths(box: Box, c: boolean): void {
     check(!!box.v || yes(), true, 13);
   }
   // (Any other value than a boolean, where TypeScript types the operator
-  // `false`: a `TypeError`.)
+  // `false`: that value.)
   const other: Box = { v: { a: 1 } };
-  let threw = false;
   if (other.v !== null) {
     clearBox(other);
-    try {
-      check(!other.v && 5, 5, 14);
-    } catch (e) {
-      threw = e instanceof TypeError;
-    }
-    check(threw, true, 16);
+    check(!other.v && 5, 5, 16);
   }
 }
 function captured(): void {

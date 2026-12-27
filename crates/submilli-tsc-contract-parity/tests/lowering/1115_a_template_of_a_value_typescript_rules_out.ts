@@ -88,7 +88,7 @@ function main(): number {
   check(stale(), "unknown null", 6);
   check(spread([1], ["a", "b"], true), "a,b", 7);
   check(beside("open", true, true, 3), "open,open,open,open,open", 8);
-  check(refused(true, 3), "TypeError", 9);
+  check(refused(true, 3), "unknown null", 9);
   check(refused(false, 9), "9", 10);
   return failed;
 }

@@ -1479,8 +1479,8 @@ fn the_operators_of_truth_and_equality_take_values_of_any_type() {
         ("string", Type::Boolean),
         ("number | null", Type::Boolean),
         ("unknown", Type::Boolean),
-        // The checker knows an array's truth.
-        ("string[]", Type::BooleanLiteral(false)),
+        // (TypeScript's is `false`, of an array that may be a missing one.)
+        ("string[]", Type::Boolean),
     ] {
         let typed_ast = lowered(&format!(
             "function f(x: {declared}): boolean {{\n  return !x;\n}}\n"
@@ -2592,8 +2592,9 @@ fn the_truth_of_many_object_types_is_checked_in_linear_time() {
 }
 
 /// Statements past a closure that may set `found`, an operator of each, and
-/// what the lowering makes its type, with the cast of its value.
-const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
+/// what the lowering makes its type, with the cast of its value. (What each
+/// gives at the run is parity `1160` and `1161`.)
+const UNKNOWN_BOOLEANS: [(&str, &str, &str); 138] = [
     // Only its truth is used.
     ("if (!found && n) {}", "!found && n", "unknown"),
     ("while (!found && n) {}", "!found && n", "unknown"),
@@ -2638,74 +2639,50 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
         "unknown",
     ),
     // Its value is.
-    (
-        "const t = !found && n;",
-        "!found && n",
-        "boolean|number as number",
-    ),
-    (
-        "const t = !found || n;",
-        "!found || n",
-        "boolean|number as true, a boolean",
-    ),
+    ("const t = !found && n;", "!found && n", "false|number"),
+    ("const t = !found || n;", "!found || n", "number|true"),
     (
         "const t = c ? !found : null;",
         "c ? !found : null",
-        "boolean|null as null|true",
+        "boolean|null",
     ),
+    ("const t = s ?? !found;", "s ?? !found", "boolean|string"),
     (
-        "const t = s ?? !found;",
-        "s ?? !found",
-        "boolean|string as string|true",
+        "const t = !found && h;",
+        "!found && h",
+        "() => string|false",
     ),
-    ("const t = !found && h;", "!found && h", "() => string"),
-    (
-        "const t = !found || u;",
-        "!found || u",
-        "unknown as true, a boolean",
-    ),
+    ("const t = !found || u;", "!found || u", "unknown"),
     // (From the start of a local, a member, a call, and a read that may
     // find no value.)
     (
         "const none = !found; const t = none && n;",
         "none && n",
-        "boolean|number as number",
+        "false|number",
     ),
-    (
-        "const t = !p.h || n;",
-        "!p.h || n",
-        "boolean|number as number",
-    ),
-    (
-        "const t = !p.h && n;",
-        "!p.h && n",
-        "boolean|number as false, a boolean",
-    ),
+    ("const t = !p.h || n;", "!p.h || n", "number|true"),
+    ("const t = !p.h && n;", "!p.h && n", "false|number"),
     (
         "const t = !xs[0].toFixed && n;",
         "!xs[0].toFixed && n",
-        "boolean|number as false, a boolean",
+        "false|number",
     ),
-    (
-        "const t = !pick() && n;",
-        "!pick() && n",
-        "boolean|number as false, a boolean",
-    ),
+    ("const t = !pick() && n;", "!pick() && n", "false|number"),
     (
         "const got = ps[0]; const t = !got && n;",
         "!got && n",
-        "boolean|number as false, a boolean",
+        "false|number",
     ),
     // (An operand that is such an operator, of a stale read as well.)
     (
         "const t = ((xs || found) && !found) || s;",
         "((xs || found) && !found) || s",
-        "boolean|null|string as true, a boolean",
+        "null|string|true",
     ),
     (
         "const t = ((found || !found) ?? null) && s;",
         "((found || !found) ?? null) && s",
-        "boolean|null|string as null|string",
+        "false|null|string",
     ),
     // Any boolean is of its type.
     ("const t = !found && c;", "!found && c", "boolean"),
@@ -2715,29 +2692,29 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
     (
         "const t = !found && xs[0];",
         "!found && xs[0]",
-        "number|undefined",
+        "false|number|undefined",
     ),
     (
         "const t = !found && (xs[0] ?? null);",
         "!found && (xs[0] ?? null)",
-        "number",
+        "false|number",
     ),
     (
         "const hit = xs[0] ?? null; const t = !found && hit;",
         "!found && hit",
-        "number",
+        "false|number",
     ),
     ("const t = xs[0] ?? !found;", "xs[0] ?? !found", "number"),
     (
         "const t = ((ps[0] ?? null) && !found) || n;",
         "((ps[0] ?? null) && !found) || n",
-        "true",
+        "number|true",
     ),
     // (Where TypeScript leaves it out, too.)
     (
         "const t = !found || xs[0];",
         "!found || xs[0]",
-        "true|undefined",
+        "number|true|undefined",
     ),
     // What a constant says holds, and a read that may be stale is followed
     // by the back end.
@@ -2756,17 +2733,9 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
     ),
     ("const on = true; const t = on || u;", "on || u", "true"),
     // (A parameter or a member may have been given another.)
-    (
-        "const t = !xs && n;",
-        "!xs && n",
-        "boolean|number as false, a boolean",
-    ),
-    (
-        "const t = q.ok && n;",
-        "q.ok && n",
-        "boolean|number as number",
-    ),
-    ("const t = found || n;", "found || n", "number"),
+    ("const t = !xs && n;", "!xs && n", "false|number"),
+    ("const t = q.ok && n;", "q.ok && n", "false|number"),
+    ("const t = found || n;", "found || n", "number|true"),
     // Brought to the operator any other way.
     (
         "let m = false; m = !found; if (m && n) {}",
@@ -2776,37 +2745,37 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
     (
         "let m = false; m = !found; const t = m && n;",
         "m && n",
-        "boolean|number as number",
+        "false|number",
     ),
     (
         "let m = false; const t = (m = !found) && n;",
         "(m = !found) && n",
-        "boolean|number as number",
+        "false|number",
     ),
     (
         "let m = true; m &&= !found; const t = m && n;",
         "m && n",
-        "boolean|number as number",
+        "false|number",
     ),
     (
         "let m = false; m = found; const t = !m && n;",
         "!m && n",
-        "boolean|number as number",
+        "false|number",
     ),
     (
         "let m = !found; const t = m && n;",
         "m && n",
-        "boolean|number as number",
+        "false|number",
     ),
     (
         "const t = id(!found) && n;",
         "id(!found) && n",
-        "boolean|number as number",
+        "false|number",
     ),
     (
         "const m = { a: !found } as const; const t = m.a && n;",
         "m.a && n",
-        "boolean|number as number",
+        "false|number",
     ),
     (
         "const [m] = [!found] as const; const t = m && n;",
@@ -2816,14 +2785,10 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
     (
         "const t = (!found as true) && n;",
         "(!found as true) && n",
-        "boolean|number as number",
+        "false|number",
     ),
-    ("const t = y && n;", "y && n", "boolean|number as number"),
-    (
-        "const t = !y && n;",
-        "!y && n",
-        "boolean|number as false, a boolean",
-    ),
+    ("const t = y && n;", "y && n", "false|number"),
+    ("const t = !y && n;", "!y && n", "false|number"),
     // (One that may find no value is followed by the back end.)
     ("const t = ys[0] && n;", "ys[0] && n", "number|undefined"),
     ("const t = ys[0] || s;", "ys[0] || s", "true"),
@@ -2841,7 +2806,7 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
     (
         "const m = (ps[0] ?? null) && !found; const t = m || n;",
         "m || n",
-        "true",
+        "number|true",
     ),
     (
         "const m = (ps[0] ?? null) && !found; if (m || n) {}",
@@ -2858,30 +2823,30 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
     (
         "const t = `${n}`[0] || (h(), q.ok);",
         "`${n}`[0] || (h(), q.ok)",
-        "string|true",
+        "boolean|string",
     ),
     (
         "if (typeof s === \"string\" && s !== \"\") { const t = `a${n}` as \"b\" || xs[0] || (h(), q.ok); }",
         "`a${n}` as \"b\" || xs[0] || (h(), q.ok)",
-        "\"b\"|boolean as \"b\"",
+        "\"b\"",
     ),
     // (The negation of a missing value is a `true` as any other.)
     (
         "const got = ps[0]; const t = c ? n : !got;",
         "c ? n : !got",
-        "boolean|number as false|number",
+        "boolean|number",
     ),
     // A template TypeScript types `never` is a string: of no type of the
     // operator's, but where that is `never` too, or takes a string.
     (
         "const t = k || (c && `u ${k}`);",
         "c && `u ${k}`",
-        "false|string as false, a boolean",
+        "false|string as \"a\"|\"b\"",
     ),
     (
         "const t = k || (c ? n : `u ${k}`);",
         "c ? n : `u ${k}`",
-        "number|string as number",
+        "number|string as \"a\"|\"b\"",
     ),
     (
         "const t = k || (c ? s : `u ${k}`);",
@@ -2896,36 +2861,36 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
     (
         "const t = k || (y && `u ${k}`);",
         "y && `u ${k}`",
-        "boolean|string",
+        "false|string as \"a\"|\"b\"",
     ),
     (
         "const t = k || (c ? `u ${k}` : `v ${k}`);",
         "c ? `u ${k}` : `v ${k}`",
-        "string",
+        "string as \"a\"|\"b\"",
     ),
     ("if (k || (c && `u ${k}`)) {}", "c && `u ${k}`", "unknown"),
     (
         "const t = k || (ys[0] && `u ${k}`);",
         "ys[0] && `u ${k}`",
-        "string|undefined",
+        "string|undefined as \"a\"|\"b\"|undefined",
     ),
     // A tested one typed `false` has room for a `true`, beside the
     // `undefined` a missing value is taken as.
     (
         "const got = ps[0]; if (!got && !got) {}",
         "!got && !got",
-        "boolean|undefined",
+        "unknown",
     ),
     (
         "const got = ps[0]; c = !(!got && !got);",
         "!got && !got",
-        "boolean|undefined",
+        "unknown",
     ),
-    ("if (!q && !q) {}", "!q && !q", "false"),
+    ("if (!q && !q) {}", "!q && !q", "unknown"),
     (
         "const got = ps[0]; const t = !got && !got;",
         "!got && !got",
-        "false",
+        "boolean",
     ),
     // (Of a function or a class, which nothing else is.)
     ("const t = !pick && n;", "!pick && n", "false"),
@@ -2933,52 +2898,52 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
     (
         "const t = k || (c ? xs[0] : `u ${k}`);",
         "c ? xs[0] : `u ${k}`",
-        "number|string as number",
+        "number|string|undefined as \"a\"|\"b\"|undefined",
     ),
     // An operator whose right operand is cast to its type gives no missing
     // value: one that takes it is of what the two may be.
     (
         "const t = q.ok || c || (s && c && `${n}`[0]);",
         "q.ok || c || (s && c && `${n}`[0])",
-        "\"\"|boolean|null as true, a boolean",
+        "\"\"|boolean|null|undefined",
     ),
     (
         "const t = !(y || c) && ((s && c) && xs[0]);",
         "!(y || c) && ((s && c) && xs[0])",
-        "\"\"|boolean|null as false, a boolean",
+        "\"\"|false|null|undefined",
     ),
     (
         "const m = q.ok || c || (s && c && `${n}`[0]); const t = m || \"e\";",
         "m || \"e\"",
-        "\"e\"|boolean as true, a boolean",
+        "\"e\"|true",
     ),
     // (Of a type no cast tests as well.)
     (
         "const t = y || (p ?? xs[0]);",
         "y || (p ?? xs[0])",
-        "boolean|{ h: () => string } as true, a boolean",
+        "P|true|undefined",
     ),
     (
         "const m = h || `${n}`[0]; const t = !y && m;",
         "!y && m",
-        "() => string|boolean as false, a boolean",
+        "() => string|false|undefined",
     ),
     // (Beside a left one that may be stale, what is followed is that.)
     (
         "const t = q.ok || c || (found ?? xs[0]);",
         "q.ok || c || (found ?? xs[0])",
-        "true",
+        "boolean|undefined",
     ),
     // (But a left one that is itself cast is not followed.)
     (
         "if (o.a === 1) { h(); const m = o.a || xs[0]; const t = y && m; }",
         "y && m",
-        "1",
+        "1|false",
     ),
     (
         "if (o.a === 1) { h(); const m = (o.a || !found) || xs[0]; const t = y && m; }",
         "y && m",
-        "1|boolean as 1",
+        "1|false",
     ),
     // (So of a local of a function that is lowered before it: whether its
     // value will be cast is known from its initializer. The right operand of
@@ -2986,104 +2951,101 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
     (
         "function g(): void { const t = y || (c && m); } const m = (k ?? xs[0]) ?? n;",
         "y || (c && m)",
-        "\"a\"|\"b\"|boolean as true, a boolean",
+        "\"a\"|\"b\"|boolean|undefined",
     ),
     (
         "function g(): void { const t = y || (c && m); } const m = (xs[0] ?? null) ?? n;",
         "y || (c && m)",
-        "true",
+        "boolean|number|undefined",
     ),
     // (beside a stale one, which is followed;)
     (
         "if (o.a === 1) { h(); g(); function g(): void { const w = m || xs[0]; const t = y && w; } const m = o.a ?? xs[1]; }",
         "y && w",
-        "1|undefined",
+        "1|false|undefined",
     ),
     (
         "if (o.a === 1) { h(); const m = o.a ?? xs[1]; const g = () => { const w = m || xs[0]; const t = y && w; }; g(); }",
         "y && w",
-        "1|undefined",
+        "1|false|undefined",
     ),
     // (the operator itself, and one whose type has room for any boolean;)
     (
         "if (o.a === 1) { h(); g(); function g(): void { const w = m || xs[0]; const t = y && w; } const m = o.a || !found; }",
         "y && w",
-        "1|boolean as 1",
+        "1|false",
     ),
     (
         "if (o.a) { h(); g(); function g(): void { const w = m || xs[0]; const t = y && w; } const m = o.a || !found; }",
         "y && w",
-        "number|true|undefined",
+        "boolean|number|undefined",
     ),
     (
         "if (o.a === 1) { h(); g(); function g(): void { const w = m || xs[0]; const t = y && w; } const m = o.a || (!found && !found); }",
         "y && w",
-        "1|boolean as 1",
+        "1|false",
     ),
     // (one that holds a boolean beside an element is followed;)
     (
         "function g(): void { const t = y || (c && m); } const m = (!y && xs[0]) && n;",
         "y || (c && m)",
-        "true",
+        "boolean|number|undefined",
     ),
-    // (an assertion, and one to the value's own type.)
+    // (an assertion;)
     (
         "function g(): void { const t = y || (c && m); } const m = (xs[0] ?? null) as number | undefined;",
         "y || (c && m)",
-        "boolean|number|undefined as true, a boolean",
+        "boolean|number|undefined",
     ),
     (
         "function g(): void { const t = y || (c && m); } const m = (xs[0] ?? null) as number;",
         "y || (c && m)",
-        "true",
+        "boolean|number|undefined",
     ),
-    // (an assertion of a missing element at the element's own type, which is
-    // the element, and one at another's, which is a cast;)
+    // (one of a missing element, at the element's own type and at another's;)
     (
         "function g(): void { const t = y || (c && m); } const m = (xs[0] as number) ?? k;",
         "y || (c && m)",
-        "true",
+        "boolean|number|undefined",
     ),
     (
         "function g(): void { const t = y || (c && m); } const m = (ps[0] as { h: () => string }) ?? k;",
         "y || (c && m)",
-        "boolean|{ h: () => string } as true, a boolean",
+        "boolean|undefined|{ h: () => string }",
     ),
     (
         "function g(): void { const t = y || (c && m); } const m = (ps[0] as { h: () => string } | null) || k;",
         "y || (c && m)",
-        "\"a\"|\"b\"|boolean|{ h: () => string } as true, a boolean",
+        "\"a\"|\"b\"|boolean|undefined|{ h: () => string }",
     ),
-    // (a conditional cast to its type, one whose type has room for any
-    // boolean, and one of an element.)
+    // (and a conditional.)
     (
         "function g(): void { const t = y || (c && m); } const m = c ? !found : n;",
         "y || (c && m)",
-        "boolean|number as true, a boolean",
+        "boolean|number",
     ),
     (
         "const m = c ? !found : n; const t = y || (c && m);",
         "y || (c && m)",
-        "boolean|number as true, a boolean",
+        "boolean|number",
     ),
     (
         "function g(): void { const t = y || (c && m); } const m = c ? !found : xs[0];",
         "y || (c && m)",
-        "true",
+        "boolean|number|undefined",
     ),
     (
         "function g(): void { const t = y || (c && m); } const m = c ? !found : c;",
         "y || (c && m)",
-        "true",
+        "boolean",
     ),
     (
         "function g(): void { const t = y || (c && m); } const m = c ? xs[0] : k;",
         "y || (c && m)",
-        "true",
+        "\"a\"|\"b\"|boolean|number|undefined",
     ),
     // One typed `true` or `false` that gives an element's missing value is
-    // of any boolean and `undefined`, where an operand is held to a boolean;
-    // so is a local's read of it, in turn.
+    // of any boolean and `undefined`; so is a local's read of it, in turn.
     (
         "const m = (ps[0] as { h: () => string }) && !y; if (m) {}",
         "(ps[0] as { h: () => string }) && !y",
@@ -3104,62 +3066,59 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 126] = [
         "(ps[0] as { h: () => string }) && false",
         "false|undefined",
     ),
-    // Nor does an assertion that is a cast; one to the value's own type is
-    // the value.
+    // Of an assertion, what the assertion is of.
     (
         "const t = q.ok || c || (xs[0] as number | undefined);",
         "q.ok || c || (xs[0] as number | undefined)",
-        "boolean|number|undefined as true, a boolean",
+        "number|true|undefined",
     ),
     (
         "const t = q.ok || c || ((xs[0] ?? null) as number | undefined);",
         "q.ok || c || ((xs[0] ?? null) as number | undefined)",
-        "boolean|number|undefined as true, a boolean",
+        "number|true|undefined",
     ),
     (
         "const t = q.ok || c || (xs[0] as number);",
         "q.ok || c || (xs[0] as number)",
-        "true|undefined",
+        "number|true|undefined",
     ),
-];
-
-/// Statements as those of [`UNKNOWN_BOOLEANS`], an operand of an operator
-/// whose type holds a function, and what it is tested as by itself.
-const TESTED_APART: [(&str, &str, Option<&str>); 14] = [
-    ("const t = !found && h;", "!found", Some("true")),
-    ("const t = !found && p;", "!found", Some("true")),
-    ("const t = !found && ps;", "!found", Some("true")),
-    ("const t = c ? !found : h;", "!found", Some("true")),
-    ("const t = c ? p : !s;", "!s", None),
-    ("const t = !y || p;", "!y", Some("false")),
-    ("const t = y && p;", "y", Some("true")),
-    // One the operator's type has no room for is of no type it takes.
-    ("const t = p ?? !found;", "!found", Some("never")),
+    // Beside a value whose type holds a function, which no cast tests.
+    ("const t = !found && p;", "!found && p", "P|false"),
+    ("const t = !found && ps;", "!found && ps", "P[]|false"),
+    (
+        "const t = c ? !found : h;",
+        "c ? !found : h",
+        "() => string|boolean",
+    ),
+    ("const t = c ? p : !s;", "c ? p : !s", "P|boolean"),
+    ("const t = !y || p;", "!y || p", "P|true"),
+    ("const t = y && p;", "y && p", "P|false"),
+    ("const t = p ?? !found;", "p ?? !found", "P"),
     (
         "const t = k || (c ? h : `u ${k}`);",
-        "`u ${k}`",
-        Some("never"),
+        "k || (c ? h : `u ${k}`)",
+        "\"a\"|\"b\"",
     ),
     (
         "const t = k || (c ? (c ? c : h) : `u ${k}`);",
-        "`u ${k}`",
-        Some("never"),
+        "k || (c ? (c ? c : h) : `u ${k}`)",
+        "\"a\"|\"b\"",
     ),
-    // Where any boolean is of the operator's type, or only its truth is
-    // used, it is not tested; nor beside a type with no function, where the
-    // operator is.
-    ("const t = c ? !found : s ? n > 2 : h;", "!found", None),
-    ("if (!found && p) {}", "!found", None),
-    ("const t = !found && n;", "!found", None),
+    (
+        "const t = c ? !found : s ? n > 2 : h;",
+        "c ? !found : s ? n > 2 : h",
+        "() => string|boolean",
+    ),
+    ("if (!found && p) {}", "!found && p", "unknown"),
     (
         "const t = c ? n : `u ${k as never}`;",
-        "`u ${k as never}`",
-        None,
+        "c ? n : `u ${k as never}`",
+        "number|string",
     ),
 ];
 
-/// A program with `statement`, of [`UNKNOWN_BOOLEANS`] or [`TESTED_APART`],
-/// in a function whose `found` a closure sets.
+/// A program with `statement`, of [`UNKNOWN_BOOLEANS`], in a function whose
+/// `found` a closure sets.
 fn unknown_booleans_source(statement: &str) -> String {
     format!(
         "type P = {{ h: () => string }};\nfunction pick(): P {{\n  return {{ h: () => \"\" }};\n}}\nfunction id<T>(x: T): T {{\n  return x;\n}}\nfunction f(xs: number[], n: number, c: boolean, s: string | null, u: unknown, h: () => string, p: P, ps: P[], o: {{ a?: number }}, q: {{ ok: true }}, y: true, ys: true[], rs: Record<string, true>, k: \"a\" | \"b\"): void {{\n  let found = false;\n  xs.forEach(() => {{ found = true; }});\n  {statement}\n}}\n"
@@ -3218,9 +3177,8 @@ fn operator_as_tested(typed_ast: &TypedAst, source: &str, expression: &str) -> S
 #[test]
 fn a_boolean_typescript_does_not_know_of_is_an_operators_value() {
     // `let found = false`, which a closure sets: TypeScript types `!found`
-    // `true`. An operator that gives it is of a type with it: `unknown`,
-    // where only its truth is used, else a cast tested at TypeScript's type,
-    // but where that takes any boolean (`stale_reads`' `operator_value`).
+    // `true`. It is lowered as a boolean, and an operator that gives it on is of
+    // a type with that (`ruled_out`).
     let mut wrong = Vec::new();
     for (statement, expression, held) in UNKNOWN_BOOLEANS {
         let source = unknown_booleans_source(statement);
@@ -3252,53 +3210,50 @@ fn a_boolean_typescript_does_not_know_of_is_an_operators_value() {
 /// assertion hides that `ps[1]` may be missing, and its values with them; an
 /// operator of each, its type, and what tests it.
 const RULED_OUT: [(&str, &str, &str); 26] = [
-    // Tested at the type its place takes, as nothing else tests a `never`.
-    (
-        "const t: number = last || n;",
-        "last || n",
-        "unknown as number",
-    ),
-    ("take(last ?? n);", "last ?? n", "unknown as number"),
-    (
-        "take(c ? last : last);",
-        "c ? last : last",
-        "unknown as number",
-    ),
-    ("take(last && last);", "last && last", "unknown as number"),
-    ("take(last && n);", "last && n", "unknown as number"),
-    ("hook(last || last);", "last || last", "unknown as never"),
+    // At a place of a stated type, one TypeScript types `never` stays so: the
+    // back end carries the value there as it is, untested (parity `1163`).
+    ("const t: number = last || n;", "last || n", "never"),
+    ("take(last ?? n);", "last ?? n", "never"),
+    ("take(c ? last : last);", "c ? last : last", "never"),
+    ("take(last && last);", "last && last", "never"),
+    ("take(last && n);", "last && n", "number"),
+    ("hook(last || last);", "last || last", "never"),
     // A place that takes any value, or none that gives a type.
-    ("any(last || last);", "last || last", "unknown"),
-    ("const t = last || last;", "last || last", "unknown"),
-    ("any(c ? last : n);", "c ? last : n", "unknown"),
-    ("any((c ? last : n) || 9);", "c ? last : n", "unknown"),
+    ("any(last || last);", "last || last", "true|undefined"),
+    ("const t = last || last;", "last || last", "true|undefined"),
+    ("any(c ? last : n);", "c ? last : n", "number|true"),
+    (
+        "any((c ? last : n) || 9);",
+        "c ? last : n",
+        "number|true|undefined",
+    ),
     (
         "any((c ? last : n) || 9);",
         "(c ? last : n) || 9",
-        "unknown",
+        "number|true",
     ),
     (
         "any((c ? last : p) ?? 9);",
         "(c ? last : p) ?? 9",
-        "unknown",
+        "9|P|true",
     ),
-    ("any((last || n)!);", "last || n", "unknown"),
-    ("const t = (last || last)!;", "last || last", "unknown"),
-    // At a place that takes no such value.
+    ("any((last || n)!);", "last || n", "number|true"),
     (
-        "let t; t = last || last;",
+        "const t = (last || last)!;",
         "last || last",
-        "unknown as never",
+        "true|undefined",
     ),
-    ("xs[last || n] = 1;", "last || n", "unknown as never"),
-    ("throw last || n;", "last || n", "unknown as never"),
-    ("n += last || n;", "last || n", "unknown as never"),
-    // An operator around it is tested itself.
-    ("take((last || last) ?? last);", "last || last", "unknown"),
+    ("let t; t = last || last;", "last || last", "true|undefined"),
+    ("xs[last || n] = 1;", "last || n", "never"),
+    // (A `throw` takes an error alone, and tests it.)
+    ("throw last || n;", "last || n", "number|true as never"),
+    ("n += last || n;", "last || n", "never"),
+    // Inside another operator.
+    ("take((last || last) ?? last);", "last || last", "never"),
     (
         "take((last || last) ?? last);",
         "(last || last) ?? last",
-        "unknown as number",
+        "never",
     ),
     ("take((last || last) ? n : 2);", "last || last", "unknown"),
     // Only its truth is used.
@@ -3307,48 +3262,26 @@ const RULED_OUT: [(&str, &str, &str); 26] = [
     (
         "any((last || last) as string);",
         "last || last",
-        "unknown as string",
+        "true|undefined as string",
     ),
-    // An arithmetic or a relational operator takes no such value.
-    (
-        "any((last || last) * 2);",
-        "last || last",
-        "unknown as never",
-    ),
-    (
-        "any((last || last) < 2);",
-        "last || last",
-        "unknown as never",
-    ),
-    (
-        "any(2 - (last && last));",
-        "last && last",
-        "unknown as never",
-    ),
+    // An arithmetic or a relational operator reads it at TypeScript's type.
+    ("any((last || last) * 2);", "last || last", "never"),
+    ("any((last || last) < 2);", "last || last", "never"),
+    ("any(2 - (last && last));", "last && last", "never"),
 ];
 
 /// Statements as those of [`RULED_OUT`], an operand or a value TypeScript rules
 /// out in each, and what it is tested as by itself.
 const RULED_OUT_APART: [(&str, &str, Option<&str>); 33] = [
-    // In an operator of another type, tested at none of its own, so that the
-    // other operand's missing value is followed.
-    ("take(c ? last : n);", "last", Some("never")),
-    ("const t = c ? last : n;", "last", Some("never")),
-    ("const t = c ? last : p;", "last", Some("never")),
-    ("const t = c ? last : () => 1;", "last", Some("never")),
-    ("const t = n && last;", "last", Some("never")),
-    (
-        "const t = c ? (last || n) : n;",
-        "(last || n)",
-        Some("never"),
-    ),
-    // As a boolean, where the operator's type has one.
-    ("const t = on || last;", "last", Some("boolean")),
-    (
-        "const t = c ? last : n > 2 ? on : n;",
-        "last",
-        Some("boolean"),
-    ),
+    // In an operator it is not, whatever the other operand is.
+    ("take(c ? last : n);", "last", None),
+    ("const t = c ? last : n;", "last", None),
+    ("const t = c ? last : p;", "last", None),
+    ("const t = c ? last : () => 1;", "last", None),
+    ("const t = n && last;", "last", None),
+    ("const t = c ? (last || n) : n;", "(last || n)", None),
+    ("const t = on || last;", "last", None),
+    ("const t = c ? last : n > 2 ? on : n;", "last", None),
     // Where the place takes any value, or reads the value itself, it is not.
     ("any(c ? last : n);", "last", None),
     ("any(c ? last : () => 1);", "last", None),
@@ -3357,10 +3290,9 @@ const RULED_OUT_APART: [(&str, &str, Option<&str>); 33] = [
     ("any(\"a\" + (c ? last : p));", "last", None),
     ("text += c ? last : p;", "last", None),
     ("any((c ? last : n) === n);", "last", None),
-    // (An `undefined` is of one value to the back end.)
-    ("any((c ? last : undefined) === n);", "last", Some("never")),
+    ("any((c ? last : undefined) === n);", "last", None),
     ("if (c ? last : n) {}", "last", None),
-    // A local by itself: a `throw`'s, and an optional parameter's.
+    // A local by itself: a `throw`'s.
     ("throw last;", "last", Some("never")),
     // (A `throw` of any value typed so; no other test of this one.)
     (
@@ -3368,7 +3300,7 @@ const RULED_OUT_APART: [(&str, &str, Option<&str>); 33] = [
         "plain || 9",
         Some("never"),
     ),
-    // Under an assertion, but to a type of its own; one no cast tests.
+    // Under an assertion, at its type, but to a boolean's or one no cast tests.
     ("any(last as string);", "last as string", Some("string")),
     (
         "any(last as string | boolean);",
@@ -3376,20 +3308,13 @@ const RULED_OUT_APART: [(&str, &str, Option<&str>); 33] = [
         None,
     ),
     ("any(last as unknown);", "last as unknown", None),
-    ("any(last as () => number);", "last", Some("never")),
-    (
-        "any(last as (() => number) | undefined);",
-        "last",
-        Some("undefined"),
-    ),
+    ("any(last as () => number);", "last", None),
+    ("any(last as (() => number) | undefined);", "last", None),
     // (A missing element past a test of it is no boolean.)
     ("if (!first) { any(first as () => number); }", "first", None),
-    // (A `satisfies` gives no place.)
-    (
-        "const t = (c ? last : n) satisfies unknown;",
-        "last",
-        Some("never"),
-    ),
+    ("const t = (c ? last : n) satisfies unknown;", "last", None),
+    // An optional parameter of the library's reads it as its type: a `never`
+    // every other place takes.
     ("\"abc\".slice(last);", "last", Some("number|undefined")),
     (
         "\"abc\".slice(last as never);",
@@ -3397,7 +3322,7 @@ const RULED_OUT_APART: [(&str, &str, Option<&str>); 33] = [
         Some("number|undefined"),
     ),
     ("\"abc\".slice(last!);", "last!", Some("number|undefined")),
-    ("perhaps(last);", "last", Some("never")),
+    ("perhaps(last);", "last", None),
     ("take(last);", "last", None),
     ("any(last);", "last", None),
     ("any(first ?? \"abc\".slice(n));", "n", None),
@@ -3408,7 +3333,7 @@ const RULED_OUT_APART: [(&str, &str, Option<&str>); 33] = [
 /// assertion, which the back end follows.
 const NOT_RULED_OUT: [(&str, &str, &str); 2] = [
     ("if (!first) { any(first || 5); }", "first || 5", "never"),
-    ("if (plain) { any(plain && 5); }", "plain && 5", "never"),
+    ("if (plain) { any(plain && 5); }", "plain && 5", "5"),
 ];
 
 #[test]
@@ -3509,54 +3434,6 @@ fn a_local_a_closure_reads_has_one_tree_wherever_the_closure_is_written() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-#[test]
-fn a_boolean_kept_in_place_of_a_function_is_tested_by_itself() {
-    // The back end tests no function type, so a cast of the operator to
-    // one would take a `false` for it, which is then always truthy.
-    for (statement, operand, tested) in TESTED_APART {
-        let source = unknown_booleans_source(statement);
-        let typed_ast = lowered(&source);
-        let whole = last_span(&source, operand);
-        let casts: Vec<String> = expressions(&typed_ast)
-            .into_iter()
-            .filter(|expr| expr.span == whole)
-            .filter_map(|expr| match &expr.kind {
-                TypedExprKind::Cast {
-                    target_ty,
-                    check: Some(check),
-                    ..
-                } => {
-                    assert_eq!(check.as_ref(), target_ty, "{statement}");
-                    Some(target_ty.to_string())
-                }
-                _ => None,
-            })
-            .collect();
-        let tested: Vec<&str> = tested.into_iter().collect();
-        assert_eq!(casts, tested, "{statement}");
-        // (The operator takes what is tested.)
-        let taken = expressions(&typed_ast)
-            .into_iter()
-            .filter_map(|expr| match &expr.kind {
-                TypedExprKind::Ternary {
-                    then_: a, else_: b, ..
-                }
-                | TypedExprKind::NullishCoalesce { lhs: a, rhs: b }
-                | TypedExprKind::Binary {
-                    op: BinOp::And | BinOp::Or,
-                    lhs: a,
-                    rhs: b,
-                } => Some([*a, *b]),
-                _ => None,
-            })
-            .flatten()
-            .map(|operand| typed_ast.try_expr(operand).unwrap())
-            .filter(|operand| operand.span == whole)
-            .any(|operand| matches!(operand.kind, TypedExprKind::Cast { check: Some(_), .. }));
-        assert_eq!(taken, !tested.is_empty(), "{statement}");
-    }
 }
 
 #[test]

@@ -16,8 +16,7 @@ use super::dispatch::Temporary;
 use super::expressions::skip_parentheses;
 use super::held_generics::{HeldGenerics, held_generics};
 use super::script::{Lowerer, Step};
-use super::stale_reads::{Taker, ValueOperand};
-use crate::prelude::{Node, SymbolFlags, SyntaxKind, TypeFacts, TypeFlags};
+use crate::prelude::{Node, SymbolFlags, SyntaxKind, TypeFacts, TypeFlags, TypeId};
 use crate::sources::literal_text;
 
 /// `typeof x` compared with a string literal: `typeof x === "number"`,
@@ -109,31 +108,47 @@ impl Lowerer<'_, '_> {
             node.when_false(ast),
         );
         let cond = self.sibling_unit(condition, |lowerer| lowerer.lower_expression(condition))?;
-        let mut branch = |branch| {
-            self.sibling_unit(branch, |lowerer| {
-                lowerer.reach(|lowerer| lowerer.lower_expression(branch))
-            })
-        };
-        let (then_, else_) = (branch(when_true)?, branch(when_false)?);
-        let (Some((cond, _)), Some((then_, then_reached)), Some((else_, else_reached))) =
-            (cond, then_, else_)
-        else {
+        let then_ = self.sibling_unit(when_true, |lowerer| lowerer.lower_expression(when_true))?;
+        let else_ =
+            self.sibling_unit(when_false, |lowerer| lowerer.lower_expression(when_false))?;
+        let (Some((cond, _)), Some(then_), Some(else_)) = (cond, then_, else_) else {
             return Err(super::script::Stop::Refused);
         };
         let ty = self.recorded_type(node)?;
-        let parts = [then_.0, else_.0];
-        let ty = self.held_parts_type((node, node), ty, &parts, "a conditional")?;
-        let operator = Taker {
-            node,
-            operands: [when_true, when_false],
-            ty: &ty,
-        };
+        let (then_, else_) = (then_.0, else_.0);
         self.missing_facts.decided_casts.insert(node);
-        let when_true = self.value_operand(when_true, then_, then_reached, &operator)?;
-        let when_false = self.value_operand(when_false, else_, else_reached, &operator)?;
-        let (then_, else_) = (when_true.value, when_false.value);
-        let kind = TypedExprKind::Ternary { cond, then_, else_ };
-        self.operator_value(node, kind, ty, [&when_true, &when_false])
+        if self.is_truth_of_any(node, &ty, [(when_true, then_), (when_false, else_)])? {
+            return Ok((TypedExprKind::Ternary { cond, then_, else_ }, Type::Unknown));
+        }
+        let ty = self.held_parts_type((node, node), ty, &[then_, else_], "a conditional")?;
+        Ok((TypedExprKind::Ternary { cond, then_, else_ }, ty))
+    }
+
+    /// Whether the operator `node` of the type `ty`, of which no more than the
+    /// truth is used, may give a value TypeScript has no type of there: it is
+    /// typed `never`, holds one that TypeScript rules out by a `!`, or has an
+    /// operand that is such an operator. It is an `unknown` then, which takes each
+    /// of `operands`, a missing one as `undefined`.
+    fn is_truth_of_any(
+        &mut self,
+        node: Node,
+        ty: &Type,
+        operands: [(Node, ExprId); 2],
+    ) -> Step<bool> {
+        if !super::stale_reads::is_tested(self.ast, node) {
+            return Ok(false);
+        }
+        let mut is_any = *ty == Type::Never || self.ruled_out_type(node).is_some();
+        for (operand, value) in operands {
+            let operand = super::stale_reads::comma_result(self.ast, operand);
+            is_any |= super::stale_reads::is_value_operator(self.ast, operand)
+                && self.expression_type(value)? == Type::Unknown;
+        }
+        if is_any {
+            let values = operands.map(|(_, value)| value);
+            self.missing_facts.tested_parts.extend(values);
+        }
+        Ok(is_any)
     }
 
     /// The type of the expression `node`, a conditional or a `??`, that
@@ -347,62 +362,55 @@ impl Lowerer<'_, '_> {
     pub(super) fn lower_nullish_coalesce(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         let (left, right) = (node.left(ast), node.right(ast));
-        let lhs = self.sibling_unit(left, |lowerer| {
-            lowerer.reach(|lowerer| lowerer.lower_fallback_left(node))
-        })?;
+        let lhs = self.sibling_unit(left, |lowerer| lowerer.lower_fallback_left(node))?;
         let rhs = self.sibling_unit(right, |lowerer| {
             lowerer.reach(|lowerer| lowerer.lower_expression(right))
         })?;
-        let (Some((lhs, left_reached)), Some((rhs, reached))) = (lhs, rhs) else {
+        let (Some((lhs, _)), Some((rhs, reached))) = (lhs, rhs) else {
             return Err(super::script::Stop::Refused);
         };
         let ty = self.recorded_type(node)?;
-        let left = (left, lhs, left_reached);
-        let right = (right, rhs, reached);
-        let (left, right, ty) = self.value_operands(node, left, right, ty, "the operator `??`")?;
-        let (lhs, rhs) = (left.value, right.value);
-        let kind = TypedExprKind::NullishCoalesce { lhs, rhs };
-        self.operator_value(node, kind, ty, [&left, &right])
+        let (rhs, ty) = self.value_operands(node, lhs, rhs, reached, ty, "the operator `??`")?;
+        Ok((TypedExprKind::NullishCoalesce { lhs, rhs }, ty))
     }
 
-    /// The operands of the `??`, `||` or `&&` `node` (`construct`), each its
-    /// node, its value with its type and how many levels below the operator
-    /// it was lowered, as the operator takes them, with the operator's type,
-    /// `ty` to TypeScript.
+    /// The right operand `rhs` of the `??`, `||` or `&&` `node` (`construct`)
+    /// beside its left one `lhs`, lowered `reached` levels below the operator,
+    /// as the operator takes it, with the operator's type, `ty` to TypeScript:
+    /// an `unknown` where TypeScript leaves the right one out and no more than
+    /// the operator's truth is used, whatever gives it.
     pub(super) fn value_operands(
         &mut self,
         node: Node,
-        (left, lhs, left_reached): (Node, (ExprId, Type), u32),
-        (right, (rhs, rhs_ty), reached): (Node, (ExprId, Type), u32),
+        lhs: ExprId,
+        (rhs, rhs_ty): (ExprId, Type),
+        reached: u32,
         ty: Type,
         construct: &str,
-    ) -> Step<(ValueOperand, ValueOperand, Type)> {
-        let operator = Taker {
-            node,
-            operands: [left, right],
-            ty: &ty,
-        };
+    ) -> Step<(ExprId, Type)> {
+        let (left, right) = (node.left(self.ast), node.right(self.ast));
         self.missing_facts.decided_casts.insert(node);
-        let left = self.value_operand(left, lhs, left_reached, &operator)?;
-        let mut right = self.value_operand(right, (rhs, rhs_ty.clone()), reached, &operator)?;
-        if !left.is_wider && !right.is_wider {
-            // (Only the truth of a tested one is used, whatever its type.)
-            right.is_wider = super::stale_reads::is_tested(self.ast, node)
-                && self.is_left_out(right.node)
-                && !self.may_hold_missing_read(left.node);
-            // (One tested by itself is of no other type.)
-            if !right.is_wider && right.value == rhs {
-                right.value = self.left_out_operand(node, (rhs, rhs_ty), reached)?;
-                // (Nothing follows a value through its cast, unless the back end
-                // follows the left one's, and the operator's with it.)
-                if right.value != rhs && !self.is_followed(left.node) {
-                    self.hold_value(node);
-                }
-            }
+        // (Of a local each reads: whether that holds a missing read.)
+        self.foresee_casts(left);
+        self.foresee_casts(right);
+        if self.is_left_out(right)
+            && super::stale_reads::is_tested(self.ast, node)
+            && !self.may_hold_missing_read(left)
+        {
+            self.missing_facts.tested_parts.extend([lhs, rhs]);
+            return Ok((rhs, Type::Unknown));
         }
-        let parts = [left.value, right.value];
-        let ty = self.held_parts_type((node, node), ty, &parts, construct)?;
-        Ok((left, right, ty))
+        if self.is_truth_of_any(node, &ty, [(left, lhs), (right, rhs)])? {
+            return Ok((rhs, Type::Unknown));
+        }
+        let taken = self.left_out_operand(node, (rhs, rhs_ty), reached)?;
+        // (Nothing follows a value through its cast, unless the back end
+        // follows the left one's, and the operator's with it.)
+        if taken != rhs && !self.is_followed(left) {
+            self.hold_value(node);
+        }
+        let ty = self.held_parts_type((node, node), ty, &[lhs, taken], construct)?;
+        Ok((taken, ty))
     }
 
     /// The right operand of the `??`, `||` or `&&` `node`, lowered as `rhs`
@@ -435,7 +443,10 @@ impl Lowerer<'_, '_> {
         reached: u32,
     ) -> Step<ExprId> {
         let (left, right) = (node.left(self.ast), node.right(self.ast));
-        if !self.is_left_out(right) || self.may_hold_missing_read(left) {
+        if !self.is_left_out(right)
+            || self.may_hold_missing_read(left)
+            || self.is_typed_one_boolean(left) && self.may_give_no_value(right)
+        {
             return Ok(rhs);
         }
         let result = self.recorded_type(node)?;
@@ -443,8 +454,11 @@ impl Lowerer<'_, '_> {
         if target_ty == rhs_ty {
             return Ok(rhs);
         }
+        // (A union is tested as it is: one of an object and a `true` is taken
+        // for always truthy.)
         let check = match &target_ty {
             Type::Unknown => None,
+            union @ Type::Union(_) => Some(Box::new(union.clone())),
             tested => Some(Box::new(super::stale_reads::tested_as(tested))),
         };
         self.sink(right, reached, 1)?;
@@ -468,7 +482,7 @@ impl Lowerer<'_, '_> {
     /// left operand `left`, in an operator of the type `result`
     /// ([`Self::left_out_operand`]).
     pub(super) fn left_out_type(&mut self, left: Node, result: Type) -> Type {
-        if self.is_followed(left) {
+        if self.is_followed(left) || self.is_ruled_out_never(left) {
             Type::Unknown
         } else if self.untested_part(&result).is_some() {
             Type::Never
@@ -492,7 +506,7 @@ impl Lowerer<'_, '_> {
                 value = parent;
                 parent = value.parent(ast);
             }
-            if self.is_left_out(value) {
+            if self.is_left_out_by(value, Self::typescript_type) {
                 return true;
             }
             let holds = match parent.kind(ast) {
@@ -521,15 +535,20 @@ impl Lowerer<'_, '_> {
     /// Whether the expression `value` (in parentheses or not) is the right
     /// operand of a `??`, `||` or `&&` that TypeScript leaves out of the
     /// operator's type, by the left one's, and whose own type the
-    /// operator's does not take.
+    /// operator's does not take, as the two are lowered. (A boolean TypeScript
+    /// rules out in a `true` or a `false` of the operator's is no other type.)
     pub(super) fn is_left_out(&mut self, value: Node) -> bool {
+        self.is_left_out_by(value, Self::lowered_at)
+    }
+
+    /// [`Self::is_left_out`] by the types `type_of` gives.
+    pub(super) fn is_left_out_by(
+        &mut self,
+        value: Node,
+        type_of: impl Fn(&Self, Node) -> Option<TypeId>,
+    ) -> bool {
         let ast = self.ast;
-        let mut value = value;
-        let mut operator = value.parent(ast);
-        while operator.kind(ast) == SyntaxKind::ParenthesizedExpression {
-            value = operator;
-            operator = value.parent(ast);
-        }
+        let (value, operator) = self.holder(value);
         if operator.kind(ast) != SyntaxKind::BinaryExpression
             || operator.right(ast) != value
             || !matches!(
@@ -541,12 +560,15 @@ impl Lowerer<'_, '_> {
         {
             return false;
         }
-        let of = |node| self.expression_facts(node).map(|facts| facts.ty);
-        let (Some(own), Some(result)) = (of(skip_parentheses(ast, value)), of(operator)) else {
+        let (Some(own), Some(result)) = (
+            type_of(self, skip_parentheses(ast, value)),
+            type_of(self, operator),
+        ) else {
             return false;
         };
         self.checker.begin_query();
         !self.checker.is_type_assignable_to(own, result)
+            && !(self.ruled_out_type(value).is_some() && self.is_of_the_other_boolean(own, result))
     }
 
     /// `x!`: a `NonNullAssert`, which the runtime checks (the operator's
@@ -554,13 +576,7 @@ impl Lowerer<'_, '_> {
     pub(super) fn lower_non_null(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let operand = node.expression(self.ast);
         let (value, _) = self.lower_expression(operand)?;
-        // (An operator typed `never` that may give a value is of the value's
-        // type, `stale_reads`' `ruled_out_operator`.)
-        let ty = if self.is_typed_never(operand) {
-            self.expression_type(value)?
-        } else {
-            self.recorded_type(node)?
-        };
+        let ty = self.recorded_type(node)?;
         Ok((TypedExprKind::NonNullAssert { value }, ty))
     }
 

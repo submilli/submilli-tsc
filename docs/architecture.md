@@ -348,8 +348,12 @@ and a `&&`, `||` or `??` whose right operand TypeScript leaves out of its
 type, which is its left operand alone only where that makes its own value),
 `stale_reads` (which values may be of another type than TypeScript's, an
 operand held to its type or to the primitives, or converted, where the
-lowering converts by the static type, and the boolean an operator may give
-that TypeScript's type of it leaves out; PRF-034, D-1021),
+lowering converts by the static type; PRF-034, D-1021),
+`ruled_out` (the values TypeScript rules out by the truth of a `!` whose
+operand may be missing or stale: a pass over the script before the lowering
+gives the `!`, the operators over it, the locals, and the functions nothing but
+calls by name take, the types they have where it is a `boolean`; a value is
+tested only where the back end reads it by its place's type; INT-161, D-1046),
 `literals` (object, array and tuple literals: an object's members in
 source order and its fields' origins in canonical order, a spread's
 properties as sources of their own, a computed key's literal built by

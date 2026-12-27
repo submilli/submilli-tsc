@@ -1,4 +1,12 @@
-types: 17 of 90 tsc entries compared, 0 differ
+types: 17 of 90 tsc entries compared, 2 differ
+
+line 55: !!up
+  tsc:  true
+  ours: boolean
+
+line 55: !up
+  tsc:  false
+  ours: boolean
 
 errors:
 line 55: ours: the guard says `up is PerformQuery<U, Combine<L1Fragment<Q>, Q>>`, but its body does not narrow `up` to `PerformQuery<U, Combine<L1Fragment<Q>, Q>>`: at `!!up`, `true` is returned here with `up` of type `U` (tsc accepts)
