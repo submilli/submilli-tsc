@@ -279,7 +279,8 @@ type, and one over an inherited accessor, its setter running the
 accessor's until present; INT-121, D-682, D-683),
 `field_checks` (a field a subclass redeclares at a narrower type: its
 `FieldNarrowingCheck`, upstream's choice of the test on the checker's
-types; INT-121, D-681),
+types, and of what its allowlist leaves out though its test tells it
+apart; INT-121, INT-131, D-681, D-1202),
 `outer_bindings` (a class's outer binding: the global of whether a class
 whose static initialization may run code is defined, declared after its
 last static initializer and read first by each use of its name outside
@@ -379,7 +380,10 @@ D-243, D-248), `dispatch` (a member that is not one interface's own for
 every value of the receiver: its values grouped by `typeof` tag, each
 class's instances a group of their own tested by `instanceof` of the class
 (a subclass's before its bases', INT-065, D-444), a
-primitive at an object type among them, each group's read or call, and,
+primitive at an object type among them, a call of an array's or a byte
+array's method beside another object's told apart by `Array.isArray` and
+`instanceof`, every other member of objects that reach it in two ways read
+by its name (INT-131, D-1198), each group's read or call, and,
 for several, the receiver and arguments held in temporaries and a
 `Ternary` chain on the tag; a member of an intersection's part through
 the part's view, a part of a type parameter's or a generic

@@ -141,17 +141,18 @@ fn an_interface_method_beside_a_property_is_read_by_name_and_called_with_its_obj
 }
 
 #[test]
-fn a_global_scope_interface_method_or_a_generic_one_beside_others_keeps_its_refusal() {
-    // (The plain rule's other edges.) An array's `includes`, which no read
-    // by name finds (INT-131's refusal: a run-time test of a value's
-    // interface).
+fn a_built_ins_method_beside_others_is_told_apart_and_a_generic_one_refused() {
+    // (The plain rule's other edges.) An array's `includes`, told apart by
+    // `Array.isArray` and called as the array's method, the object's read by
+    // name (INT-131, `lowering_two_ways`).
     let source = "function f(u: string[] | { includes: (k: string) => boolean }): boolean {\n  return u.includes(\"a\");\n}\n";
-    assert_eq!(
-        diagnostics_of(source)
-            .into_iter()
-            .map(|(message, _)| message)
-            .collect::<Vec<_>>(),
-        [not_lowered("the member `u.includes` of a union of types")],
+    let typed_ast = lowered(source);
+    assert!(
+        exprs(&typed_ast).into_iter().any(|expr| matches!(
+            &expr.kind,
+            TypedExprKind::GenericMethodCall { iface, .. }
+                if iface.as_str() == "submilli:prelude#Array"
+        )),
         "{source}"
     );
     // `Map`'s `has` beside an object's function, which it was until the
@@ -234,17 +235,11 @@ fn a_member_of_objects_that_hold_it_by_name_or_inherit_it_is_called_as_objects()
     // A class's field of the name beside an interface's method: read by
     // name off the objects, an own property where the class's instance has
     // one (`Reading::Own`), as before.
-    // (Round 6.) Beside an object that inherits it, which no read by name
-    // finds: the route's refusal.
+    // Beside an object that inherits it too (INT-131; the back end finds no
+    // inherited member by name, SUB-2526).
     let inherited = "interface I {\n  n: number;\n}\ninterface J {\n  toString(): string;\n  k: number;\n}\nclass B {\n  toString = (): string => \"f\";\n}\nfunction f(u: I | J | B): string {\n  return u.toString();\n}\n";
-    assert_eq!(
-        diagnostics_of(inherited)
-            .into_iter()
-            .map(|(message, _)| message)
-            .collect::<Vec<_>>(),
-        [not_lowered("the member `u.toString` of a union of types")],
-        "{inherited}"
-    );
+    let typed_ast = lowered(inherited);
+    assert!(receiver_calls(&typed_ast) > 0, "{inherited}");
     let source = "interface T {\n  toString(): string;\n}\nclass F {\n  toString = (): string => \"f\";\n}\nfunction f(u: T | F): string {\n  return u.toString();\n}\n";
     let typed_ast = lowered(source);
     assert!(

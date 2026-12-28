@@ -568,19 +568,37 @@ fn a_redeclared_method_of_narrower_parameters_is_the_rules_error() {
 }
 
 #[test]
-fn a_narrower_static_of_a_part_no_check_tests_keeps_its_global() {
-    // The inherited value cannot be checked at a function type: the field
-    // stays its global (read early, the back end's throw, O-164).
+fn a_narrower_static_of_a_function_type_or_an_interface_of_methods_is_checked() {
+    // The inherited value is checked as an instance's narrowed field is: a
+    // function by its arity, an interface by its methods (I-581, INT-131).
     let typed_ast = lowered(
         "class B {\n  static s: (() => number) | number = 1;\n}\nclass D extends B {\n  static x: string = D.k();\n  static s: () => number = (): number => 2;\n  static k(): string {\n    return typeof D.s;\n  }\n}\nfunction main(): number {\n  return D.x.length;\n}\n",
     );
-    assert!(!has_present(&typed_ast, "D", "s"));
-    assert!(
-        typed_ast
-            .globals
-            .iter()
-            .any(|global| global.mangled_name == static_of("D", "s"))
+    assert!(has_present(&typed_ast, "D", "s"));
+    let typed_ast = lowered(
+        "interface Runner {\n  run(): number;\n}\nclass B {\n  static s: Runner | number = 1;\n}\nclass D extends B {\n  static x: string = D.k();\n  static s: Runner = { run: () => 2 };\n  static k(): string {\n    return typeof D.s;\n  }\n}\nfunction main(): number {\n  return D.x.length;\n}\n",
     );
+    assert!(has_present(&typed_ast, "D", "s"));
+    // An intersection with a class by its `instanceof`, as a cast.
+    let typed_ast = lowered(
+        "class S {\n  a = 1;\n}\nclass T extends S {\n  b = 2;\n}\nclass B {\n  static s: unknown = 1;\n}\nclass D extends B {\n  static x: string = D.k();\n  static s: S & { b: number } = new T();\n  static k(): string {\n    return typeof D.s;\n  }\n}\nfunction main(): number {\n  return D.x.length;\n}\n",
+    );
+    assert!(has_present(&typed_ast, "D", "s"));
+    let nominal = (0..typed_ast.exprs_len()).any(|index| {
+        let expr = typed_ast
+            .try_expr(submilli_front_end::ExprId(u32::try_from(index).unwrap()))
+            .unwrap();
+        matches!(&expr.kind, TypedExprKind::Cast { check: Some(check), .. }
+            if matches!(check.as_ref(), Type::Intersection(parts)
+                if parts.iter().any(|part| matches!(part, Type::ClassRef { .. }))))
+    });
+    assert!(nominal, "the getter tests the class by its `instanceof`");
+    // A string mapping TypeScript leaves unevaluated is checked as the
+    // string it is, which every inherited value is.
+    let typed_ast = lowered(
+        "class B {\n  static s: string = \"b\";\n}\nclass D extends B {\n  static x: string = D.k();\n  static s: Uppercase<string> = \"S\";\n  static k(): string {\n    return typeof D.s;\n  }\n}\nfunction main(): number {\n  return D.x.length;\n}\n",
+    );
+    assert!(has_present(&typed_ast, "D", "s"));
 }
 
 #[test]

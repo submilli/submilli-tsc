@@ -415,12 +415,9 @@ fn a_call_by_a_key_of_one_literal_type_of_a_class_and_an_object_is_dispatched() 
 }
 
 #[test]
-fn what_the_property_read_does_not_take_keeps_its_route() {
-    // The guards' other edges (rust review, round 2): a member a value of
-    // a direct interface reads off its prototype (an array's `at`) beside
-    // a class's optional method: the base's refusals of the union
-    // (INT-131). (A key of several names, `u[k]?.()`, is a call by
-    // the key's names, each read so: `keyed_calls`, INT-085, D-507.)
+fn a_built_ins_member_beside_a_classs_optional_method_is_told_apart() {
+    // A key of several names, `u[k]?.()`, is a call by the key's names, each
+    // read as its property's value: `keyed_calls`, INT-085, D-507.
     lowered(
         "class A {\n  m?(): number {\n    return 1;\n  }\n  n?(): number {\n    return 2;\n  }\n}\nclass B {\n  m?: () => number;\n  n?: () => number;\n}\nfunction f(u: A | B, k: \"m\" | \"n\"): unknown {\n  return u[k]?.();\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
@@ -430,36 +427,52 @@ fn what_the_property_read_does_not_take_keeps_its_route() {
     lowered(
         "class A {\n  get?(k: string): number {\n    return 1;\n  }\n}\nfunction f(u: A | Map<string, number>): unknown {\n  return u.get?.(\"x\");\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
-    let source = "class A {\n  at?(i: number): number {\n    return 1;\n  }\n}\nfunction f(u: A | number[]): unknown {\n  return u.at?.(0);\n}\nfunction main(): number {\n  return 0;\n}\n";
-    let found = located(source);
-    assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-    assert_eq!(
-        (found[0].0.as_str(), found[0].1.as_str()),
-        (
-            "u.at",
-            not_lowered("the member `u.at` of a union of types").as_str()
-        ),
-        "{source}"
+    // A member an array or a byte array reads off its prototype beside a
+    // class's method (INT-131): each kind's by its run-time test, the
+    // method's own call, the class's by name, by one name and by a key of
+    // several.
+    for (member, call) in [
+        ("at?", "u.at?.(0)"),
+        ("at?", "u.at!(0)"),
+        ("at", "u.at!(0)"),
+        ("at?", "u[k]?.(0)"),
+    ] {
+        let source = format!(
+            "class A {{\n  {member}(i: number): number {{\n    return 1;\n  }}\n  indexOf?(i: number): number {{\n    return 1;\n  }}\n}}\nfunction f(u: A | number[] | Uint8Array, k: \"at\" | \"indexOf\"): unknown {{\n  return {call};\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+        );
+        let typed_ast = lowered(&source);
+        let names = if call.starts_with("u[") { 2 } else { 1 };
+        assert_eq!(
+            method_calls_of(&typed_ast, "submilli:prelude#Array"),
+            names,
+            "{source}"
+        );
+        assert_eq!(
+            method_calls_of(&typed_ast, "submilli:prelude#Uint8Array"),
+            names,
+            "{source}"
+        );
+        assert_eq!(reads(&typed_ast, "at"), 1, "{source}");
+    }
+    // An `Error`'s member, which no run-time test here tells apart: by name
+    // off every object, as JavaScript reads it (the back end finds no
+    // inherited member so, SUB-2526).
+    let typed_ast = lowered(
+        "class E extends Error {\n  toString?(): string {\n    return \"e\";\n  }\n}\nfunction f(u: E | Error): unknown {\n  return u.toString?.();\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
+    assert_eq!(reads(&typed_ast, "toString"), 1);
 }
 
-#[test]
-fn what_the_property_read_leaves_is_refused_with_its_owner() {
-    // A member a value reads off a built-in's prototype (an `Error`'s
-    // `toString`, `Object`'s) is no property read by name: the base's
-    // refusal of the union (INT-131).
-    let source = "class E extends Error {\n  toString?(): string {\n    return \"e\";\n  }\n}\nfunction f(u: E | Error): unknown {\n  return u.toString?.();\n}\nfunction main(): number {\n  return 0;\n}\n";
-    let found = located(source);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(found[0].0, "u.toString");
-    assert_eq!(
-        found[0].1,
-        not_lowered("the member `u.toString` of a union of types")
-    );
+/// The calls of a method of the interface `iface`, `Array.isArray` left out.
+fn method_calls_of(typed_ast: &TypedAst, iface: &str) -> usize {
+    exprs(typed_ast)
+        .into_iter()
+        .filter(|e| {
+            matches!(&e.kind, TypedExprKind::MethodCall { iface: of, .. }
+                | TypedExprKind::GenericMethodCall { iface: of, .. } if of.as_str() == iface)
+        })
+        .count()
 }
-
-// I-415: a `?.` call through a cast of an interface's optional method
-// ---------------------------------------------------------------------
 
 #[test]
 fn a_question_dot_call_through_a_cast_of_an_interfaces_optional_method_holds_the_member() {

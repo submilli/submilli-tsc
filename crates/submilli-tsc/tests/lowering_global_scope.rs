@@ -3989,8 +3989,8 @@ fn the_runtime_tests_and_shapes_of_types_only_a_declaration_or_a_call_names() {
         typed_ast.runtime_type_tests.get(&console_type()),
         Some(FieldNarrowingTest::Interface(_))
     ));
-    // An interface's member the back end has no structural test of (a
-    // bigint literal) is tested by its representation; a member keeps
+    // An interface's member of a bigint literal is tested by its value
+    // (SUB-2464); a member keeps
     // whether it may be written; and a method's function type counts its
     // optional parameters before its rest parameter.
     let source = format!("{IMPORT}const b = kit.big;\n");
@@ -4000,7 +4000,9 @@ fn the_runtime_tests_and_shapes_of_types_only_a_declaration_or_a_call_names() {
         typed_ast
             .runtime_type_tests
             .get(&Type::BigIntLiteral("1".to_string())),
-        Some(&FieldNarrowingTest::Representation)
+        Some(&FieldNarrowingTest::Shape(Type::BigIntLiteral(
+            "1".to_string()
+        )))
     );
     let Some(FieldNarrowingTest::Interface(test)) =
         typed_ast.runtime_type_tests.get(&interface_ref("Big"))

@@ -347,6 +347,8 @@ impl<'l> Lowerer<'l, '_> {
             // dispatch holds by its name, I-211; of classes too, I-375.)
             || self.groups_call_methods_and_fields(callee)
             || self.groups_call_class_methods_and_fields(callee)
+            // (An array's method and a class's, INT-131.)
+            || self.groups_call_methods_of_kinds(callee)
             || (self.named_receiver(left).is_some()
                 && (self.intrinsic(member).is_some()
                     || self
@@ -2228,6 +2230,7 @@ impl<'l> Lowerer<'l, '_> {
                 self.is_primitive_generic_intersection(receiver)
                     || self.is_non_nullable_generic(*ty)
                     || self.is_bounded_indexed_access(*ty)
+                    || self.is_generic_union_of_arrays(*ty)
             })
         });
         if let Some(parameter) = generic {
@@ -2247,6 +2250,23 @@ impl<'l> Lowerer<'l, '_> {
             return viewed;
         }
         self.lower_expression(receiver)
+    }
+
+    /// Whether `ty` is a union of arrays (or of byte arrays), one of them a
+    /// type parameter's value bounded by one (`U | [number, string]` of a `U
+    /// extends string[]`): the method they share is called on the union with
+    /// each parameter as its bound, as a parameter's own value is viewed
+    /// (I-583). One look a member.
+    pub(super) fn is_generic_union_of_arrays(&mut self, ty: TypeId) -> bool {
+        let crate::prelude::TypeData::Union(union) = &self.checker.ty(ty).data else {
+            return false;
+        };
+        let members = union.union_or_intersection.types.to_vec();
+        self.checker.is_generic_object_type(ty)
+            && !self.generic_only_through_tuples(ty)
+            && members
+                .into_iter()
+                .all(|member| !matches!(self.kind_test(member), super::dispatch::Test::Tag))
     }
 
     /// The value `receiver`, of a utility type over a type parameter,

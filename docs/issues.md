@@ -2427,7 +2427,7 @@ INT-030.
   name tested and the member or the element read, on every route by index
   (parity 292); a key of a method lowers where the read is only tested since INT-052 (D-353), and is refused where its value is kept, owner EXT-001 (I-266, D-358); a write by such a
   key is I-181's (INT-034, D-273), a key of no literals beside an index signature
-  I-185's (INT-131, D-729; was INT-071, CD-027).
+  lowers since INT-131 (D-1199).
 
 ## I-168 — An element of a union whose objects read elements in two ways (done)
 
@@ -2625,49 +2625,6 @@ INT-030.
   `match-array-through-a-bound` (§12); parity script
   `tests/lowering/297_match_array_element_through_a_bound.ts`, in the
   ledger.
-
-## I-185 — A key of no literals where another part reads names through an index signature
-
-- Program: `function at(x: number[] & { [k: string]: number }, k:
-  `le${string}`): number { return x[k]; }`, and `k: `${number}`` there
-  (found by INT-031's review, round 2, D-264; INT-033 lowers keys of
-  literals).
-- TypeScript: accepted (the index signature's `number`); JavaScript reads
-  the property of the key's name: the array's `length` for `"length"`, an
-  element for `"0"`, the object part's property by name for any other
-  (`"01"`, `"le1"`).
-- Ours: STC0025 "an element index of type `<T>`". The key's values are not
-  known names to test, so lowering it needs the array part's members by a
-  run-time name and a by-name read of a built-in value (row
-  `union-built-in-field`'s class at the pin); and `${string}` beside such a
-  part names its methods too, read as the signature's `number`, a type the
-  value does not have.
-- Owner: INT-131 (D-729; was INT-071, CD-027, D-443, INT-065, D-412, and INT-024) (the members of a built-in's instance and the run-time
-  test of a value's interface), with a `Proposed` row for the method's
-  type if its lowering reads one.
-
-## I-187 — An element of a union whose group holds a generic intersection beside other values
-
-- Program: `function u<T extends number[]>(x: (T & { e?: number }) |
-  number[], i: number): number { return x[i]; }` (found by INT-033's
-  behavior review, round 2, 2026-11-17; the base refuses it the same way).
-- TypeScript: accepted; JavaScript reads the element of whichever array
-  the value is.
-- Ours: STC0025 "the element `x[i]` of a union of types". A generic
-  intersection's elements are read through the view of the value as its
-  constraint's indexed part, a type the tree's lowered union does not
-  hold; alone in its `typeof` group it is viewed so (INT-033), beside other
-  values of the group the one view of the group would refine a type
-  parameter's refinement and an array together, which no view the
-  validator admits says.
-- The call form (found by INT-042, 2026-11-19), `x.m()` of a `(T & { e?:
-  number }) | { m: () => number }` (`T extends M`, `M`'s method `m`),
-  lowers since INT-042's review round 3: the objects read the function the
-  field holds two ways (through the constraint's view, and by name), which
-  a call merges to by name, as a read does.
-- Owner: INT-131 (D-729; was INT-071, CD-027, D-443, INT-065, D-412, and INT-024) (the run-time test of a value's interface, by which a
-  group's values are told apart and each viewed as its own), or a view of
-  such a group the validator admits.
 
 ## I-188 — Upstream note: `+` of a string and a value that may be an object
 
@@ -3089,25 +3046,6 @@ INT-030.
   compiler): no failure of upstream's workspace, conformance or packages
   suites is a boxed union's (`docs/integration-proof.md`), so no program
   decides the rule; `needs_box` stays.
-
-## I-207 — An element by a literal index of an interface whose base is a tuple is refused
-
-- Program: `type Tup = [number, string]; interface T extends Tup { tag?:
-  string } function f(t: T): number { return t[0]; }` (found by INT-036,
-  2026-11-18, probing the bases of row `array-base`): STC0025 "an
-  `ElementAccessExpression`" at `t[0]`; `t[i]` of a `number` lowers
-  through the interface's index signature, and `t.length` as a property.
-- TypeScript: `t[0]` is the tuple's property `0`, a `number`; JavaScript
-  reads the element.
-- Reachable since INT-036 lowers an interface whose base is an array or a
-  tuple (the base refused the interface for `Array#flat`'s `this`
-  parameter). The interface's entry has the properties `0`, `1` and
-  `length` beside the index signature of `number`, and the element read
-  by a literal that names such a property has no route. No program of it
-  runs at the pin: the back end fails on every such interface (SUB-2390,
-  I-204).
-- Owner: INT-131 (D-729; was INT-071, CD-027, D-443, INT-065, D-412, and INT-024) (the elements an interface's values read in two ways,
-  with I-168); its plan row names it.
 
 ## I-209 — TypeScript's `FlatArray<A, -1>` is the array, not its element
 
@@ -4214,8 +4152,9 @@ INT-030.
   member through the value where it is no built-in), as the re-pin did
   for functions.
 - Ours: the call form as above (the base's too); the value read of such a
-  member (`const l = c.log`) is refused, "the method `c.log` of a value
-  of the interface `Console` read as a value" (D-353, owner INT-131, D-729; was INT-071, CD-027, INT-065 and INT-024, D-412, D-443).
+  member (`const l = c.log`) is by its name on the value, which gives the
+  object's own function (INT-131, D-1198; parity 1188; I-1435 is what the
+  back end gives for a built-in's own).
 - Upstream issue: SUB-2450 (filed 2026-11-23, the Submilli team's `interpreter` project).
   Records: row `static-interface-object` (§12). The parity script waits
   for the issue's id (D-219): `tests/lowering/<n>_static_interface_object.ts`
@@ -5353,34 +5292,6 @@ INT-030.
   cast to another type is a value's, the method read as a value
   (EXT-001).
 
-## I-310 — An optional method of a script's interface is a required one in the tree
-
-- Program (found by INT-062's probes, 2026-11-24, through upstream's back
-  end at `15a099b1`): `interface O { p: number; om?(): string }
-  function main(): number { const o: O = { p: 2 }; const x = ((v: O): O
-  => v)(o) as O | undefined; return x === undefined ? 0 : x.p; }`.
-- JavaScript `2`; TypeScript accepts it (`om` is optional).
-- Ours: the interface's `om` is a `TypedInterfaceMember::Method`, which
-  has no `optional` (the contract's shape: upstream's own front end
-  drops it there too, keeping it only in its `MethodSig`), so the back
-  end's run-time test of `O` requires it: where a value of `O` is tested
-  (a value the runtime-values pass widened, then cast), the run throws
-  `TypeError: type mismatch: expected O | undefined, got object at
-  $["om"] (expected () => string, got undefined)`. An optional property
-  of a function type (`om?: () => string`) runs as JavaScript.
-- A plain cast reaches it (above). An optional chain did too, on a value
-  the back end widened (`m.get("a")?.p`, `xs.find(…)?.p`, an argument of
-  an array's element: the chain's view was a `Cast`, which the back end
-  tests against `O` where the value was widened; found by INT-062's
-  behavior review, round 2): the chain's view is a `Narrowed` read since
-  D-405, as the plain `x === undefined ? undefined : x.p` is, and runs
-  (parity `566`).
-- Owner: INT-063 (D-412; was INT-024; a class's optional method is refused there, D-414) (the methods of classes and interfaces, and the run-time
-  test of a value's interface): lower an optional method as an optional
-  property of its function type where every route reads it so, or
-  propose `optional` on `TypedInterfaceMember::Method` (a `Proposed`
-  contract row); until then the tree keeps the method required.
-
 ## I-311 — `?.` of a read TypeScript types as present, which may find no value, is the plain access
 
 - Programs (found by INT-062's design and its behavior review, round 1,
@@ -5761,33 +5672,6 @@ INT-030.
 - Owner: HRD-002 (budgets: a limit's help that names the construct, or a
   chain of the tests balanced so its height grows with the logarithm of
   the names).
-
-## I-332 — A checked cast to an intersection of two classes is tested as an object shape
-
-- Program (found by INT-066's behavior review, round 1, 2026-11-24; the
-  base `c06f3d69e` lowers it the same): `class N { n = 1; } class M { m =
-  2; } function main(): number { const x = new N() as N & M; return x.n;
-  }`.
-- TypeScript: accepts it; JavaScript returns `1` (a cast runs nothing).
-- Ours: a `Cast` whose check is the object shape `{ m: number; n: number
-  }`, which the back end tests and throws `TypeError: type mismatch:
-  expected { m: number; n: number }` (row `checked-as`, O-40's checked
-  cast), where a cast to `N & { extra?: number }` is refused ("a cast to
-  `N & Extra`", row `cast-targets`). Whether a class's instance passes
-  the test of an intersection with another class is the run-time test of
-  a value's interface.
-- Also (INT-120's behavior review, round 1, 2026-12-03; the base the
-  same): an intersection of a class of no method with other data, which
-  the lowering writes as one object type (`u as Shape & { code: number }`,
-  `(e as Error & { code: number }).code`), is tested by that shape, not
-  nominally (D-667): `class Shape { constructor(readonly sides: number)
-  {} } function c(u: unknown): Shape { const s = u as Shape & { code:
-  number }; return s; } function main(): number { const s = c({ sides: 1,
-  code: 2 }); return s instanceof Shape ? 1 : 2; }` stops with an
-  uncatchable `cast failure` trap where JavaScript returns 2 (the object
-  passes the shape's test and is then held as a `Shape`). A class of
-  methods there is refused (row `cast-targets`).
-- Owner: INT-131 (D-729; the run-time test of a value's interface, CD-027, I-067; was INT-071, INT-065, D-443).
 
 ## I-334 — A value of another type under a suppression directive gives a module that does not load, or a trap
 
@@ -6686,7 +6570,7 @@ INT-030.
   admit: …"); a value of the field's type reads as it is (parity
   `845_field_narrowing_chains.ts`, check 9 and 10;
   `lowering_static_copies.rs`). Over an accessor of no getter, a method that
-  reads `this` or a generic value the field keeps its global, as before; of a type no cast tests (a function type, an interface of methods) too, left to I-581 (owner INT-131, D-729).
+  reads `this` or a generic value the field keeps its global, as before; of a type no cast tests (a function type, an interface of methods) the getter checks it too since INT-131 (D-1202, parity 1196).
 
 
 ## I-423 — A static field written before its initializer throws at the back end's guard
@@ -6867,7 +6751,7 @@ INT-030.
   name as a generic method", whose note names row
   `generic-value-conversions` (O-141: a call of a union-typed value with a
   generic member) and INT-047: no run-time test tells the interfaces'
-  objects apart (INT-131, D-729), and a call through the member's read by name
+  objects apart, and a call through the member's read by name
   passes no type arguments.
 - Owner: INT-047 (the row's lifting, D-530; INT-089 before).
 
@@ -7120,7 +7004,8 @@ said:
   ledger); beside a built-in's value, every member of `Object`'s type,
   `Object`'s method, which the back end runs as each value's own (`1,2`,
   `Error: m`, `[object Map]`; a built-in's beside a member of other
-  parameters stays INT-131's, D-248, D-729); a write, a compound assignment, an
+  parameters is read by its name since INT-131, D-1198, parity 1197, in
+  the ledger); a write, a compound assignment, an
   update and a logical assignment by a type parameter's key of one name is
   the write of its one member (`keyed`' `key_write_chain`, the held read at
   the access's constraint read as it is); and a const assertion is a
@@ -10032,25 +9917,6 @@ said:
   rule's finding is then an error root of the covering walk (the call's
   result as the error's).
 
-## I-574 — A field that narrows to an object type the back end has no structural test of is not checked by its members
-
-- Programs (INT-121, D-681): a field a subclass redeclares at a narrower
-  object type whose members name a type the back end does not test where a
-  type holds it (an intersection, a mapped type, a template-literal type):
-  `class B { v: { a: number & { brand: true } } | number = 0; } class N
-  extends B { v: { a: number & { brand: true } } = { a: … }; }`.
-- The operator's O-163: the read tests the value against the field's type
-  and throws a `TypeError` naming the field where it is not one.
-- Upstream's front end writes `FieldNarrowingTest::Interface` of the object
-  type's members there (`interface_narrowing_test`, with its primitive and
-  collection carriers); ours takes the steps after it (`Substituted` where
-  the type names a type parameter, `NonNull` where only presence is
-  removed, else no check: a value of another object shape reads
-  unchecked).
-- Owner: INT-131 (D-729, was INT-071; the run-time test of a value's interface): write the
-  members' test as upstream does, once the interface test's carriers are
-  the fork's, and the validator's `Interface` clause with it.
-
 ## I-575 — Upstream note: a static field written before its initializer throws at the back end's guard
 
 - Programs (I-423, found by INT-074; INT-121): `class S { static a: number
@@ -10143,42 +10009,22 @@ said:
   whose global holds the widest type, its reads through the class checked
   at the field's (the static form of O-163's check).
 
-## I-578 — A field that narrows to a type the back end does not tell from the inherited one is read unchecked
+## I-578 — A field that narrows to a brand or a string mapping is read unchecked
 
-- Programs (INT-121's behavior review, round 1): a field a subclass
-  redeclares at a type the lowering writes as the inherited field's own
-  (`class B { v: string = "b"; } class N extends B { v: \`a${string}\` =
-  "ab"; }`; `v: bigint` over `v: 1n | 2n`'s inverse, `class B { v: bigint
-  = 0n; } class N extends B { v: 1n | 2n = 1n; }`; a brand, `class B { v:
-  string = "b"; } class N extends B { v: string & { readonly brand: true }
-  = … }`), with code that sees the base's declaration writing a value the
-  subclass's type excludes (`this.v = "zz"` in a method of `B`).
-- The operator's O-163: the read tests the value against the subclass's
-  type and throws a `TypeError` naming the field.
-- Ours (INT-121, D-681): no check: the field's `Shape` would be the
-  inherited field's lowered type (`String`, `BigInt`), which tells no
-  value apart, so `field_checks` writes none and the read gives the value
-  (JavaScript's result, typed at the narrower type). Upstream's front end
-  writes no check there either (its `narrowing_test` reads the same lowered
-  types).
-- The same of a field narrowed to the non-primitive `object` (`class B {
-  v: unknown = 0; put(x: unknown): void { this.v = x; } } class N extends
-  B { v: object = {}; }`, `n.put(5); n.v` reads `5` typed `object`; over
-  `object | number` no check either): no test tells a non-primitive apart
-  (upstream's `field_runtime_type_is_testable` the same; INT-121's
-  behavior review, round 2).
-- Owner: INT-131 (D-729, was INT-071; the run-time tests of a value's type): a test of a
-  template-literal type (its pattern), of a bigint literal (its value) and
-  of the non-primitive type (`typeof` of an object or a function),
-  by the instance form's criterion (upstream's `field_runtime_type_is_testable`,
-  `runtime_tests::is_held_testable`, which takes neither). The static form
-  (I-422's getter) judges by `casts::untested_part` instead, which takes a
-  template-literal and a bigint-literal target: its check of a
-  template-literal static runs as O-163 means; of a bigint literal the
-  checked cast fails at the back end (I-305, parity 852). A brand is a part no run-time test tells (a type-only
-  refinement): its check needs the operator's word on O-163 there (a
-  refusal of such a redeclaration is a new rejection, rule 4), recorded
-  for the operator with the INT-131 work (D-729).
+- Programs (INT-121's behavior review, round 1): a field a subclass redeclares at
+  a brand (`class B { v: string = "b"; put(s: string): void { this.v = s; } } class N
+  extends B { v: string & { readonly brand: true } = … }`) or a string mapping (`v:
+  Uppercase<string> = "A"`), with code that sees the base's declaration writing a
+  value the subclass's type excludes (`n.put("zz")`).
+- The operator's O-163: the read tests the value against the subclass's type and
+  throws a `TypeError` naming the field.
+- Ours: no check, and JavaScript's value at the narrower type. No value holds a brand,
+  so no test can tell one; the lowering writes a string mapping as `string`, and the
+  contract has no type of it. Upstream's front end writes no check of either.
+- Of a template literal, a bigint literal, `object`, an intersection and an object type
+  that holds one the field is checked since INT-131 (D-1202, parity 1195).
+- Owner: EXT-001, once the operator decides O-379 (a string mapping's test needs a
+  form of the contract).
 
 ## I-579 — Upstream note: an object spread of an instance copies a narrowed field without its check
 
@@ -10220,51 +10066,11 @@ said:
   accessor whose setter runs the inherited setter until present, and
   whose getter before that reads what row `setter-only-read` decides.
 
-## I-581 — A narrowed static read before its initializer, of a type no cast tests, throws at the back end's guard
-
-- Program (INT-121's behavior review, round 2): `class B { static s: (()
-  => number) | number = () => 1; } class D extends B { static x: number =
-  D.k(); static s: () => number = () => 2; static k(): number { const f =
-  D.s; return f(); } }`, `D.x * 10 + D.s()`; the same of `static s:
-  Runner` (an interface of a method) over `Runner | number`.
-- JavaScript: `D.s` before `D`'s initializer reads `B`'s static (a value
-  of the field's type here): `12`. The operator's O-163: the inherited
-  value checked at the field's type, a `TypeError` naming the field where
-  it is not one of it.
-- Ours (INT-121, D-682): the own property whose getter checks the
-  inherited value is made only where a cast tests the field's type
-  (`static_shadows::reads_as_field`, `casts::untested_part`); a function
-  type or an interface of methods is none, so the field keeps its global
-  and the early read throws `ReferenceError: Cannot access 'D' before
-  initialization` (as at the base).
-- Owner: INT-131 (D-729, was INT-071; the run-time tests of a value's type): once a function
-  or an interface value is tested, `reads_as_field` takes these fields
-  and the getter checks them.
-
 ## I-582 — A field of a host call's result returned in a `try` gives a module that does not load
 
 - Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2634).
   Row `alias-reference-field` (§12) holds the program and what the back end gave before; parity
   `1063_host_call_field_read.ts`.
-
-## I-583 — An element of a union of a type parameter's value and a tuple fails internally
-
-- Program (found by INT-091's behavior review, round 1, 2026-12-05; the
-  base at `5b97fb42` has it): `function f<U extends string[]>(t: U |
-  [number, string]): string { return String(t[1]); }` with `f<["a",
-  "b"]>(["a", "b"])`, and the write `t[1] = "z"` of the same receiver.
-- TypeScript: accepted. JavaScript: `"b"` (the write, `"z"`).
-- Ours: an internal failure ("the typed AST is invalid: an element read
-  of a value no element is read of"): the read is written by index of the
-  union of the tuple and `U`, which the validator's `indexing` reads in
-  neither way (a type parameter's value is read by name, the tuple by
-  index). The union of two variadic tuples (`[number, ...U] | [string,
-  ...V]`) and an intersection of one with an object lower since INT-091's
-  fix (both generic through their tuples alone, read by index).
-- Owner: INT-131 (D-729, was INT-071; the family of I-187: a view of such a union's type
-  parameter as its bound, which reads by index, the validator admits, or
-  the run-time test of a value's interface that tells the members apart);
-  until then the read should be refused, not fail.
 
 ## I-584 — A call that leaves out a rest tuple's leading `void` elements is refused
 
@@ -11521,19 +11327,6 @@ said:
   2026-12-07); parity
   `943_private_static_brand_check_before_its_initializer.ts` with its
   ledger entry.
-
-## I-642 — A private name read on a union one of whose members is an intersection is refused
-
-- Program (INT-130's behavior review, round 1, 2026-12-07): `class A { #x
-  = 1; static g(o: (A & { k: number }) | A): number { return o.#x; } }`.
-- TypeScript: accepted; JavaScript `1`.
-- Ours: STC0025 "a `PropertyAccessExpression`": the private route views a
-  union whose every member is an instance of the declaring class (the
-  dispatch's class view) and an intersection by its instance part (a
-  checked cast), not a union holding an intersection. The public `o.x` of
-  the same receiver lowers.
-- Owner: INT-131 (the members a value reaches in two ways): the union's
-  view with each intersection member viewed by its instance part.
 
 ## I-643 — A read narrowed by a brand check in a static member of a generic class is refused
 
@@ -15967,32 +15760,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Owner: PRF-030, on the operator's decision.
 
 
-## I-848 — A primitive that `Array.isArray` narrows to an intersection with an array has members the lowering refuses
-
-- Programs (found by PRF-027's probes, 2026-12-22): `function f(x: string
-  | readonly string[]): string { if (Array.isArray(x)) { return x.map((s)
-  => s).join(","); } return x; }`, and `x.length` of a `number | readonly
-  number[]` in the same branch; from the corpus,
-  `compiler/narrowingAssignmentReadonlyRespectsAssertion.ts`.
-- TypeScript: accepted. `Array.isArray(x)` is `x is any[]`, and a
-  `readonly` array is no `any[]`, so the branch's type is `(string &
-  any[]) | (readonly string[] & any[])`; only arrays reach it.
-- Ours: STC0025, "a `CallExpression`" and "the member `x.length` of a
-  union of types", as at the review base: the lowering has no reading of
-  an array's member on the primitive. `x.push(…)` lowers, its call on the
-  primitive's group a call of `undefined`.
-- By an index or a pattern, an internal failure, as at the base (PRF-027's
-  review, round 1): `if (Array.isArray(x)) { return String(x[0]); }` of an
-  `x: number | readonly string[]` ("the typed AST is invalid: a cast that
-  is no view of a held receiver"; JavaScript: the element), `a[0]` of a
-  `number & string[]` ("a cast that is no view through a bound"), `const {
-  0: v } = a` of a `number & [string, string]`.
-- Row `brand-member` (O-135) leaves such an intersection alone: no
-  primitive value is one, so its members are the array's.
-- Owner: INT-131: the primitive's group of such a read throws (a `Cast`
-  of `undefined` to the member's type, as `undefined!`), since no value
-  reaches it.
-
 ## I-849 — An equality with a `NaN` enum member narrows it away
 
 - Closed (D-995): the operator kept TypeScript's behavior (O-200, row `nan-literal-equality` dropped).
@@ -16015,15 +15782,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the back end. TypeScript's own unsoundness; the compiler keeps
   TypeScript's behavior until the operator decides.
 - Owner: PRF-030, on the operator's decision.
-
-## I-851 — An element access of a brand by a key of a type parameter is not lowered
-
-- Program (found by PRF-027's probes, 2026-12-22): `type Id = string & {
-  __brand: "id" }; function f<K extends "__brand">(x: Id, k: K): string {
-  return String(x[k]); }`.
-- TypeScript: accepted; JavaScript gives `"undefined"`.
-- Ours: STC0025 "an element index of type `K`", as at the review base.
-- Owner: INT-131, with the other element keys of a type parameter.
 
 ## I-852 — A read of a brand by a key of many members costs the members times the keys, once a key type
 
@@ -16056,21 +15814,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Upstream issue: SUB-2817 (filed 2026-12-25, the Submilli team's
   `interpreter` project). Row `cast-nan-member`; parity
   `1077_cast_to_a_nan_enum_member.ts` in the ledger.
-
-## I-854 — A narrowed read past an error of its receiver is an internal failure beside the error
-
-- Program (PRF-027's review, round 2, 2026-12-22): `type B = (string & {
-  k?: { a?: number } }) | { k?: { a?: number } } | undefined; function f(x:
-  B): string { if (x.k !== undefined && x.k.a !== undefined) { return
-  String(x.k.a); } return "n"; }`.
-- TypeScript: TS18048 "'x' is possibly 'undefined'" three times.
-- Ours: the same, and "internal compiler failure during Infer: … a
-  narrowed read's path is not the reference its source reads", as at the
-  review base. With no `undefined` in `B`, or `x.k` alone, the lowering is
-  right.
-- Owner: INT-131 (the lowering of programs with errors, D-235): the
-  dispatch of a receiver whose `undefined` the error covers is no read of
-  the path.
 
 ## I-855 — A fresh literal nested two levels deep at a union is rejected by row `writable-member-invariance`
 
@@ -18675,6 +18418,148 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   refusal: no rule rejects a spread of a value of the class's own type, which loses no member.
 - Fix: write the copy with the class's part as the object type of its fields.
 - Owner: INT-098.
+
+## I-1434 — Upstream note: an array held at its intersection with an object type fails the cast to its named part
+
+- Program (INT-131, 2026-12-28; also met by an earlier row's `as number[] & { e?:
+  number }`): `type R = { [k: string]: number }; type X = number[] & R; function f(x: X,
+  k: string): number { return x[k]!; } function main(): number { const e: R = {}; return
+  f(Object.assign([7, 8], e), "1"); }`.
+- JavaScript: `8`.
+- The back end: `TypeError: type mismatch: expected X & R, got array`. The tree is a
+  `Cast` with no check of the array to the part that reads names, and a read by the
+  key's name on it (D-1199); the same read in a pattern (`const { [k]: v } = x`) runs.
+- Proposed fix (a runtime change): a value typed as an array's intersection with an
+  object type keeps the array where it is viewed at the intersection, tested or not.
+- Upstream issue: SUB-2816 (the Submilli team's `interpreter` project). Records: row
+  `array-intersection-view` (§12); parity
+  `1201_elements_beside_an_index_signature.ts`, in the ledger.
+
+## I-1435 — Upstream note: a built-in constructor's function read by name is another function than the static
+
+- Program (INT-131, 2026-12-28): `function same(x: NumberConstructor): boolean { return
+  x.isInteger === Number.isInteger; } function main(): boolean { return same(Number); }`.
+- JavaScript: `true`.
+- The back end: `false`. A read by name makes a closure of its own; `Number.isInteger`
+  read twice is one function.
+- Ours: the read by name, since the value may be an object of the script's with a
+  function of its own (I-267). Both functions compute the same.
+- Proposed fix (a runtime change): the read by name of a constructor's value gives the
+  static's one closure.
+- Upstream issue: SUB-2857 (filed 2026-12-28, the Submilli team's `interpreter`
+  project). Records: row `constructor-function-identity` (§12); parity
+  `1208_a_built_in_function_read_two_ways.ts`, in the ledger.
+
+## I-1436 — Upstream note: a narrowed field's read takes the table's test before its check's
+
+- Program (INT-131, 2026-12-28): `class S { a = 1; } class T extends S { b = 2; } class
+  B { v: unknown = 0; put(x: unknown): void { this.v = x; } } class N extends B { v: S & {
+  b: number } = new T(); }`, then `n.put({ a: 1, b: 2 })` and `n.v`.
+- The operator's O-163 (JavaScript checks nothing): a `TypeError`, as the checked cast
+  `x as S & { b: number }` throws.
+- The back end: the read gives the object, whose `instanceof S` is `false`. The field's
+  check is `Shape` of the intersection, which tells the class by its `instanceof`, but
+  `select_narrowed_field_test` takes the entry of `runtime_type_tests` for the field's
+  type first, and the table is keyed by the merged object type, whose members alone it
+  can test. The review base's check tested the members too.
+- Proposed fix (a runtime change): the check's own `Shape` before the table's entry.
+- Upstream issue: SUB-2859 (filed 2026-12-28, the Submilli team's `interpreter`
+  project). Records: row `narrowed-field-table-test` (§12); parity
+  `1209_a_narrowed_field_of_an_intersection_with_a_class.ts`, in the ledger.
+
+## I-1437 — A call or a write that only some of a union's objects take, by the type of the others' member, is refused
+
+- Programs (INT-131's behavior review, round 1, 2026-12-28; the review base refuses each but the
+  last):
+  - `function f(x: number[] | { push: string }): string { if (typeof x.push ===
+    "function") { return String(x.push(4)); } return "no"; }`; the same of `string | {
+    charAt: number }`, of a class's instance beside `{ m: string }`, and of a field of `string
+    | ((n: number) => number)`.
+  - `x.push?.(4)` and `x.push!(4)` of a `number[] | { push: null }` (or `undefined`, or
+    `push?: undefined`).
+  - `x[k] = 5` of a `(number[] & { [k: string]: number }) | { [k: string]: number }` and a `k:
+    string`: beside the error of row `union-member-write` (O-25), which covers no refusal
+    of the lowering.
+  - `x instanceof A ? x.includes("a") : 0` of a `string[] | (() => void)` and a `class A {
+    includes(s: unknown): boolean }`: a function narrowed to an instance reads the class's
+    method, an array narrowed to one the array's own.
+  - `typeof x[k] === "function" ? x[k](0) : x[k]` of an `x: AI | { [k: string]: string }`, a
+    `k: K`, `K extends "at"`, and an `interface AI extends Array<string> { tag: number }`. The
+    review base lowers it by name; the back end takes no such tree (row `array-base`,
+    SUB-2390).
+- TypeScript: accepts each (the write but for O-25). JavaScript: the array's method is
+  called; the object's member is not, `?.` gives `undefined` and `!` a `TypeError`.
+- Ours: STC0025, "a call of the property `push` of type …", "an element index of type
+  `string`".
+- Owner: INT-230: the group of a member of no function type is a branch that throws, or
+  gives `undefined` after `?.`; the write is by the key's name, as the read is (D-1199).
+
+## I-1438 — Parts of a checked cast's and an element's type that INT-131 leaves
+
+- Programs (INT-131's behavior review, round 1, and its probes, 2026-12-28), with `class S
+  { a = 1; }` and `type X = S & { b: number }`:
+  - `u as { [k: string]: X }`, `u as I` of an `interface I { x: X }`, and the levels of a
+    recursive alias (`type N = { v: X; next: N | null }`) past the first pass for an object of the same
+    members that no `new S()` made, where `u as X` throws (O-40, D-1201). The review
+    base passes them all.
+  - `u as B` in a `function f<U>(u: unknown)` with a `type B = U & { next?: B; e?: X }` of its block:
+    the tree has no label of such an alias, so the members alone are tested, as at the
+    review base.
+  - `u as G<number> & { n: number }` of a `class G<V> { k = 1; }`: the back end tests a class at a
+    type argument no field names only in part, so the members alone are tested, as at the
+    review base (an object of the same members passes). One such class leaves every class of
+    that target to its members (`{ k: S & { b: number }; t: G<number> & { n: 1 } }`).
+  - `x.b` of a `string & ["Id"] & { b: 1 }` throws a `TypeError`; JavaScript gives `undefined`. The
+    review base refuses it (STC0025).
+  - `x[0]` of a `number & ["Id"]` or a `number & string[]` throws a `TypeError` (D-1200);
+    JavaScript gives `undefined`. The review base fails with an internal error.
+- Owner: INT-230: the class's test in those places too, once a test of an interface can hold
+  one; the number's element where the element's type admits `undefined`.
+
+## I-1439 — A generic function returned where the inferred result is a plain function type is refused
+
+- Programs (INT-131's rust review, round 1, 2026-12-28): `function f(b: boolean, g: <T>(i: T)
+  => string, h: (i: number) => string): unknown { return (() => { if (b) return g; return h;
+  })(); }`; the same of `if (x.at) return x.at; return 0;` with an `x: { at: (i: number) =>
+  string } | { at: <T>(i: T) => string }`, or an `x: string[] | { at: <T>(i: T) => string }`.
+- TypeScript: accepts each; JavaScript gives the function itself.
+- Ours: STC0025, "a value of the type … used as …" (D-1205), as for the same function with
+  its result written. The review base: an internal failure (the third: STC0025, the read of
+  `x.at`).
+- Owner: INT-047 (generic values with their type arguments).
+
+## I-1440 — A method of an interface over an array that is a byte array too, beside another object's, is refused
+
+- Programs (INT-131's rust review, fix check 1, 2026-12-28), with `interface AI extends
+  Array<string> { tag: number }`: `v.at(0)` of a `(AI & Uint8Array) | { at: (i: number) =>
+  string }`, `v.toString()` of a `(AI & Uint8Array) | ((i: number) => string)`, and `x
+  instanceof Uint8Array ? x : x.at` of an `AI | { at?: (i: number) => string }`, then a call of
+  its `toString`.
+- TypeScript: accepts each. JavaScript: no value is an array and a byte array, so the other
+  object's method is called.
+- Ours: STC0025, "the member `v.at` of a union of types", as at the review base.
+- Owner: INT-230: the group of such a value views it as what its test proves.
+
+## I-1441 — A cast to one of many aliases that each name all the others passes the type limit or takes long
+
+- Programs (INT-131's rust review, fix check 2, 2026-12-28): seven aliases `A0` to `A6`, each
+  `string[] & { k0?: A0; …; k6?: A6 }` (or `S & { … }` of a class), and `u as { m?: A0 }`; the same of
+  six.
+- TypeScript: accepts each.
+- Ours: of seven, "type is larger than the compiler limit of 65536 parts", as each alias is
+  written out inside each path to it; of six, 3.5 s where the review base took 0.14 s. The
+  review base's front end lowers both; its back end refuses six of them ("exceeds 32768 steps")
+  and does not end for seven.
+- Owner: HRD-002 (the budgets).
+
+## I-1442 — An element of a string beside a generic mapped type is an internal failure
+
+- Program (INT-131's landing, rust fix check, 2026-12-28; the review base and `357e6739b` fail the
+  same way): `function f<T>(x: Partial<T> & string, i: number): unknown { return x[i]; }`.
+- TypeScript: accepted; JavaScript gives the character.
+- Ours: "internal compiler failure … an element's index is not of the kind its receiver reads".
+  `const { [i]: v } = x` is refused (STC0025). `T & string` is right.
+- Owner: INT-230: view the receiver as its primitive, as for `T & string`.
 
 ## I-1464 — A primitive that reached an object type through `{}` is an object to `typeof`, to a guard and at `object`
 

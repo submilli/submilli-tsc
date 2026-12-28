@@ -528,12 +528,12 @@ fn what_of_a_patterns_keys_and_reads_stays_refused_is_refused_with_its_owner() {
     // A key of `never` lowers (no run reaches it), and so does a computed
     // key of no literal type of a union of objects that read elements in
     // two ways (told apart by `Array.isArray`, as `u[i]`, since INT-120:
-    // parity script 835); a read objects take as a method and a field
-    // (INT-131); a defaulted element of an object literal by a key of no
-    // literal type, which TypeScript reads as `undefined`, is the error of
-    // row `literal-computed-key` (PRF-007), which covers the lowering's
-    // refusal. Each one error. (A default of a string's element by a key,
-    // an object rest beside a key of literals and a default of a read
+    // parity script 835), as does a read objects take as a method and a
+    // field, by its name (INT-131); a defaulted element of an object literal
+    // by a key of no literal type, which TypeScript reads as `undefined`, is
+    // the error of row `literal-computed-key` (PRF-007), which covers the
+    // lowering's refusal. Each one error. (A default of a string's element by
+    // a key, an object rest beside a key of literals and a default of a read
     // through an index signature the value decides lower since INT-061:
     // `lowering_pattern_rests`.)
     let source = "function f(o: Record<string, number>, n: never, u: number[] | Record<number, number>, w: number[] | { push: number }, i: number): number {\n  const { [n]: a } = o;\n  const { [i]: c } = u;\n  const { push } = w;\n  const { [i]: lit = 1 } = { a: 1, 1: 2 };\n  return 0;\n}\nfunction main(): number { return 0; }\n";
@@ -544,12 +544,6 @@ fn what_of_a_patterns_keys_and_reads_stays_refused_is_refused_with_its_owner() {
                 "[i]".to_string(),
                 "TypeScript types `[i]` by its default alone, as no index signature of this object literal reads a key of the type `number`, but the literal may have the property the key names"
                     .to_string()
-            ),
-            (
-                "push".to_string(),
-                not_lowered(
-                    "the read of `push` in a pattern, of a value of the type `number[] | { push: number; }`"
-                )
             ),
         ]
     );

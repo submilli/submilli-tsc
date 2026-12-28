@@ -2136,7 +2136,7 @@ impl Lowerer<'_, '_> {
             return Some(self.refuse_with_note(node, &construct, unbound_method_note()));
         }
         let Some((declaration, holder)) = member else {
-            return Some(self.refuse_method_value(node, None));
+            return Some(self.refuse_method_value(node));
         };
         let class = crate::sources::literal_text(holder.name(ast).text(ast));
         let method = self.class_member_name(declaration)?;

@@ -158,7 +158,7 @@ fn a_construct_whose_reads_hold_no_error_is_refused_beside_the_errors() {
     );
     // A local of a function's body that its result does not read is no
     // part of the function's type: the member's refusal stays.
-    let source = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(n: number): U {\n  return [];\n}\nfunction g() {\n  const y = (z) => z;\n  return h(1);\n}\nfunction main(): void {\n  const b = g().includes(\"k\");\n}\n";
+    let source = "interface G { includes<V>(k: V): V[] }\ninterface H { includes(k: string): readonly unknown[] }\ntype U = G | H;\nfunction h(n: number): U {\n  return { includes: (k: string) => [k] };\n}\nfunction g() {\n  const y = (z) => z;\n  return h(1);\n}\nfunction main(): void {\n  const b = g().includes(\"k\");\n}\n";
     let found = located(source);
     assert_eq!(found.len(), 2, "{found:#?}");
     assert_eq!(found[0].0, "z", "{found:#?}");
@@ -194,7 +194,7 @@ fn a_construct_whose_reads_hold_no_error_is_refused_beside_the_errors() {
         // bigint bound is row `generic-arithmetic-kind`'s error since
         // PRF-003, after the check.)
         let source = format!(
-            "{declaration}type U = string[] | {{ includes: (k: string) => boolean }};\nfunction h(u: U): unknown {{\n  return ({read} ? u : u).includes(\"k\");\n}}\nfunction main(): void {{}}\n"
+            "{declaration}interface G {{ includes<V>(k: V): V[] }}\ninterface H {{ includes(k: string): readonly unknown[] }}\ntype U = G | H;\nfunction h(u: U): unknown {{\n  return ({read} ? u : u).includes(\"k\");\n}}\nfunction main(): void {{}}\n"
         );
         let found = located(&source);
         assert_eq!(found.len(), 2, "{source}\n{found:#?}");
@@ -764,7 +764,7 @@ const POSSIBLY_UNDEFINED: &str = "Cannot invoke an object which is possibly 'und
 /// A program of TS2722's forms: `g` calls `call` of `x: receiver`.
 fn nullish_call_program(receiver: &str, call: &str) -> String {
     format!(
-        "class A {{\n  f(): number {{\n    return 1;\n  }}\n}}\nclass B {{\n  f(): number {{\n    return 2;\n  }}\n}}\ntype U = string[] | {{ includes: (k: string) => boolean }};\ntype O = {{ has: (k: string) => boolean }} | {{ has: (k: string) => boolean; n: number }};\ntype H = {{ at?: (i: number) => unknown }};\nfunction g(x: {receiver}): unknown {{\n  return {call};\n}}\nfunction main(): void {{}}\n"
+        "class A {{\n  f(): number {{\n    return 1;\n  }}\n}}\nclass B {{\n  f(): number {{\n    return 2;\n  }}\n}}\ninterface G {{ includes<V>(k: V): V[] }}\ninterface J {{ includes(k: string): readonly unknown[] }}\ninterface K {{ includes?(k: string): readonly unknown[] }}\ntype U = G | J;\ntype O = {{ has: (k: string) => boolean }} | {{ has: (k: string) => boolean; n: number }};\ntype H = {{ at?: (i: number) => unknown }};\nfunction g(x: {receiver}): unknown {{\n  return {call};\n}}\nfunction main(): void {{}}\n"
     )
 }
 
@@ -782,23 +782,22 @@ fn a_plain_call_of_a_chain_that_may_find_no_value_is_refused_as_its_fix_is() {
             (callee, POSSIBLY_UNDEFINED),
             (
                 member,
-                &not_lowered(&format!("the member `{member}` of a union of types"))
+                &not_lowered(&format!(
+                    "a call of `{member}`, a member some values of a union hold by name as a generic method"
+                ))
             ),
         ]),
         "{source}"
     );
-    // Its fix keeps the refusal (the base's).
-    let fixed = program(
-        receiver,
-        &format!("{}!)(\"a\")", &callee[..callee.len() - 1]),
-    );
-    assert_eq!(
-        located(&fixed),
-        pairs(&[(
-            member,
-            &not_lowered(&format!("the member `{member}` of a union of types"))
-        )]),
-        "{fixed}"
+    // Its fix is refused too, by the rule of row
+    // `generic-value-conversions` (O-141) at the call.
+    let call = format!("{}!)(\"a\")", &callee[..callee.len() - 1]);
+    let fixed = program(receiver, &call);
+    let found = located(&fixed);
+    assert!(
+        matches!(found.as_slice(), [(at, message)]
+            if *at == call && message.contains("which has the generic member")),
+        "{fixed}\n{found:?}"
     );
     // The fix lowers: the error alone (I-436's `at?`, a member every value
     // has, two classes, two object types, one `Map`, a `Map` or a `Set`,
@@ -853,17 +852,16 @@ fn a_plain_call_of_no_chain_is_the_calls_own_and_under_a_directive_the_errors() 
     );
     // No chain, a union's own refusal: beside the error, as its `!` fix
     // keeps it.
-    let source = program(
-        "{ u: string[] | { includes?: (k: string) => boolean } }",
-        "(x.u.includes)(\"a\")",
-    );
+    let source = program("{ u: G | K }", "(x.u.includes)(\"a\")");
     assert_eq!(
         located(&source),
         pairs(&[
             ("(x.u.includes)", POSSIBLY_UNDEFINED),
             (
                 "x.u.includes",
-                &not_lowered("the member `x.u.includes` of a union of types")
+                &not_lowered(
+                    "a call of `x.u.includes`, a member some values of a union hold by name as a generic method"
+                )
             ),
         ])
     );
@@ -913,7 +911,7 @@ fn a_type_written_through_a_refused_alias_is_rooted_at_the_alias() {
 fn an_error_that_does_not_decide_a_declarations_type_roots_no_refusal_of_its_reads() {
     // I-457: an argument's error leaves the call at its declared type, so
     // the reads of what it initializes are refused as without the error.
-    let union = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(n: number): U {\n  return [];\n}\n";
+    let union = "interface G { includes<V>(k: V): V[] }\ninterface H { includes(k: string): readonly unknown[] }\ntype U = G | H;\nfunction h(n: number): U {\n  return { includes: (k: string) => [k] };\n}\n";
     let mismatch = "Argument of type 'string' is not assignable to parameter of type 'number'.";
     let source =
         format!("{union}const u = h(\"a\");\nfunction main(): void {{\n  u.includes(\"k\");\n}}\n");
@@ -923,7 +921,9 @@ fn an_error_that_does_not_decide_a_declarations_type_roots_no_refusal_of_its_rea
             ("\"a\"", mismatch),
             (
                 "u.includes",
-                &not_lowered("the member `u.includes` of a union of types")
+                &not_lowered(
+                    "a call of `u.includes`, a member some values of a union hold by name as a generic method"
+                )
             ),
         ])
     );
@@ -936,7 +936,9 @@ fn an_error_that_does_not_decide_a_declarations_type_roots_no_refusal_of_its_rea
             ("\"a\"", mismatch),
             (
                 "g().includes",
-                &not_lowered("the member `g().includes` of a union of types")
+                &not_lowered(
+                    "a call of `g().includes`, a member some values of a union hold by name as a generic method"
+                )
             ),
         ])
     );
@@ -1294,7 +1296,7 @@ fn an_error_of_a_value_inside_a_body_decides_only_what_the_value_decides() {
 fn an_error_under_a_value_of_a_declared_type_decides_nothing() {
     // F2 of INT-094's review: an error typed with the error type under a
     // call of a declared return type, a cast or a comma's left operand.
-    let union = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(n: number): U {\n  return [];\n}\n";
+    let union = "interface G { includes<V>(k: V): V[] }\ninterface H { includes(k: string): readonly unknown[] }\ntype U = G | H;\nfunction h(n: number): U {\n  return { includes: (k: string) => [k] };\n}\n";
     for initializer in ["h(nope)", "(nope, h(1))"] {
         let source = format!(
             "{union}const u = {initializer};\nfunction main(): void {{\n  u.includes(\"k\");\n}}\n"
@@ -1305,7 +1307,9 @@ fn an_error_under_a_value_of_a_declared_type_decides_nothing() {
             found.last().unwrap(),
             &(
                 "u.includes".to_string(),
-                not_lowered("the member `u.includes` of a union of types")
+                not_lowered(
+                    "a call of `u.includes`, a member some values of a union hold by name as a generic method"
+                )
             ),
             "{source}\n{found:#?}"
         );
@@ -1380,31 +1384,35 @@ fn an_error_under_a_call_a_new_a_tag_or_a_cast_of_a_type_of_its_own_decides_noth
             "{source}\n{found:#?}"
         );
     }
-    let union = "type U = string[] | { includes: (k: string) => boolean };\n";
+    let union = "interface G { includes<V>(k: V): V[] }\ninterface H { includes(k: string): readonly unknown[] }\ntype U = G | H;\n";
     for closure in ["() => nope", "() => {\n  return nope;\n}"] {
         let source = format!(
-            "{union}function h(g: () => number): U {{\n  return [];\n}}\nconst u = h({closure});\nfunction main(): void {{\n  u.includes(\"k\");\n}}\n"
+            "{union}function h(g: () => number): U {{\n  return {{ includes: (k: string) => [k] }};\n}}\nconst u = h({closure});\nfunction main(): void {{\n  u.includes(\"k\");\n}}\n"
         );
         let found = located(&source);
         assert_eq!(
             found.last().unwrap(),
             &(
                 "u.includes".to_string(),
-                not_lowered("the member `u.includes` of a union of types")
+                not_lowered(
+                    "a call of `u.includes`, a member some values of a union hold by name as a generic method"
+                )
             ),
             "{source}\n{found:#?}"
         );
     }
     // A comma's left operand in a computed property name: the name is `"k"`.
     let source = format!(
-        "{union}function h(): U {{\n  return [];\n}}\nconst o = {{ [(nope, \"k\")]: h() }};\nfunction main(): void {{\n  o.k.includes(\"a\");\n}}\n"
+        "{union}function h(): U {{\n  return {{ includes: (k: string) => [k] }};\n}}\nconst o = {{ [(nope, \"k\")]: h() }};\nfunction main(): void {{\n  o.k.includes(\"a\");\n}}\n"
     );
     let found = located(&source);
     assert_eq!(
         found.last().unwrap(),
         &(
             "o.k.includes".to_string(),
-            not_lowered("the member `o.k.includes` of a union of types")
+            not_lowered(
+                "a call of `o.k.includes`, a member some values of a union hold by name as a generic method"
+            )
         ),
         "{found:#?}"
     );
@@ -1420,7 +1428,7 @@ fn an_evolving_arrays_read_and_an_assignments_target_are_told_apart() {
     // The target of an evolving variable's assignment is no read of it: a
     // refusal of the assignment's own value stays.
     let source = format!(
-        "{f}type U = string[] | {{ includes: (k: string) => boolean }};\nfunction h(): U {{\n  return [];\n}}\nfunction main(): void {{\n  let v;\n  v = f(1);\n  (v = h()).includes(\"k\");\n}}\n"
+        "{f}interface G {{ includes<V>(k: V): V[] }}\ninterface H {{ includes(k: string): readonly unknown[] }}\ntype U = G | H;\nfunction h(): U {{\n  return {{ includes: (k: string) => [k] }};\n}}\nfunction main(): void {{\n  let v;\n  v = f(1);\n  (v = h()).includes(\"k\");\n}}\n"
     );
     assert_eq!(
         located(&source),
@@ -1428,7 +1436,9 @@ fn an_evolving_arrays_read_and_an_assignments_target_are_told_apart() {
             ("x", IMPLICIT_ANY),
             (
                 "(v = h()).includes",
-                &not_lowered("the member `(v = h()).includes` of a union of types")
+                &not_lowered(
+                    "a call of `(v = h()).includes`, a member some values of a union hold by name as a generic method"
+                )
             ),
         ])
     );
@@ -1519,14 +1529,16 @@ fn an_error_at_a_declaration_counts_where_its_value_decides_a_type() {
     let found = located(source);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(found[0].0, "nope", "{found:#?}");
-    let source = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(n: number): U {\n  return [];\n}\nconst o = h({ nope } as unknown as number);\nfunction main(): void {\n  o.includes(\"k\");\n}\n";
+    let source = "interface G { includes<V>(k: V): V[] }\ninterface H { includes(k: string): readonly unknown[] }\ntype U = G | H;\nfunction h(n: number): U {\n  return { includes: (k: string) => [k] };\n}\nconst o = h({ nope } as unknown as number);\nfunction main(): void {\n  o.includes(\"k\");\n}\n";
     let found = located(source);
     assert_eq!(found[0].0, "nope", "{found:#?}");
     assert_eq!(
         found.last().unwrap(),
         &(
             "o.includes".to_string(),
-            not_lowered("the member `o.includes` of a union of types")
+            not_lowered(
+                "a call of `o.includes`, a member some values of a union hold by name as a generic method"
+            )
         ),
         "{found:#?}"
     );
@@ -1559,14 +1571,16 @@ fn a_signature_decides_its_type_by_what_it_writes_and_a_property_by_its_value() 
     );
     // An object literal's property decides by its value: an argument's
     // error under a call of a declared type decides nothing of it.
-    let source = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(n: number): U {\n  return [];\n}\nconst i = { p: h(\"a\") };\nfunction main(): void {\n  i.p.includes(\"k\");\n}\n";
+    let source = "interface G { includes<V>(k: V): V[] }\ninterface H { includes(k: string): readonly unknown[] }\ntype U = G | H;\nfunction h(n: number): U {\n  return { includes: (k: string) => [k] };\n}\nconst i = { p: h(\"a\") };\nfunction main(): void {\n  i.p.includes(\"k\");\n}\n";
     let found = located(source);
     assert_eq!(found[0].0, "\"a\"", "{found:#?}");
     assert_eq!(
         found.last().unwrap(),
         &(
             "i.p.includes".to_string(),
-            not_lowered("the member `i.p.includes` of a union of types")
+            not_lowered(
+                "a call of `i.p.includes`, a member some values of a union hold by name as a generic method"
+            )
         ),
         "{found:#?}"
     );
@@ -1577,7 +1591,7 @@ fn an_evolving_assignment_under_a_value_of_a_declared_type_decides_only_its_vari
     // INT-094's behavior fix check, round 4: the assigned value decides
     // `v`, not the declaration around a call or a cast of a type of its
     // own: `u.includes`'s refusal stays, as it does once `[...5]` is fixed.
-    let union = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(): U {\n  return [];\n}\nfunction h2(x: unknown): U {\n  return [];\n}\nlet v;\n";
+    let union = "interface G { includes<V>(k: V): V[] }\ninterface H { includes(k: string): readonly unknown[] }\ntype U = G | H;\nfunction h(): U {\n  return { includes: (k: string) => [k] };\n}\nfunction h2(x: unknown): U {\n  return { includes: (k: string) => [k] };\n}\nlet v;\n";
     for initializer in [
         "h2(v = [...5])",
         "(v = [...5]) as unknown as U",
@@ -1593,7 +1607,9 @@ fn an_evolving_assignment_under_a_value_of_a_declared_type_decides_only_its_vari
             found.last().unwrap(),
             &(
                 "u.includes".to_string(),
-                not_lowered("the member `u.includes` of a union of types")
+                not_lowered(
+                    "a call of `u.includes`, a member some values of a union hold by name as a generic method"
+                )
             ),
             "{source}\n{found:#?}"
         );
@@ -1770,12 +1786,12 @@ fn an_error_beside_a_nullish_call_at_its_callee_covers_nothing_of_the_call() {
     // INT-094's rust review, round 5: TS2532 of the chain's `undefined`
     // beside TS2722 at `(x?.u.includes)`: the call is lowered as its fix, and
     // the union member's refusal stays, as in `(x?.u.includes!)("a")`.
-    let source = "type U = string[] | { includes: (k: string) => boolean };\nfunction g(x: { u: U } | undefined): unknown {\n  const r = (x?.u.includes)(\"a\");\n  return [r];\n}\nfunction main(): void {}\n";
+    let source = "interface G { includes<V>(k: V): V[] }\ninterface H { includes(k: string): readonly unknown[] }\ntype U = G | H;\nfunction g(x: { u: U } | undefined): unknown {\n  const r = (x?.u.includes)(\"a\");\n  return [r];\n}\nfunction main(): void {}\n";
     let found = located(source);
     assert_eq!(found[0].0, "(x?.u.includes)", "{found:#?}");
     assert!(
         found.iter().any(|(at, message)| at == "x?.u.includes"
-            && *message == not_lowered("the member `x?.u.includes` of a union of types")),
+            && *message == not_lowered("a call of `x?.u.includes`, a member some values of a union hold by name as a generic method")),
         "{found:#?}"
     );
 }
@@ -1948,14 +1964,16 @@ fn an_iterations_error_at_a_value_of_a_declared_type_decides_its_elements() {
     }
     // Under a call of a declared type around it, it decides nothing there.
     let source = format!(
-        "{k}type U = string[] | {{ includes: (k: string) => boolean }};\nfunction h(x: unknown): U {{\n  return [];\n}}\nconst u = h([...k()]);\nfunction main(): void {{\n  u.includes(\"a\");\n}}\n"
+        "{k}interface G {{ includes<V>(k: V): V[] }}\ninterface H {{ includes(k: string): readonly unknown[] }}\ntype U = G | H;\nfunction h(x: unknown): U {{\n  return {{ includes: (k: string) => [k] }};\n}}\nconst u = h([...k()]);\nfunction main(): void {{\n  u.includes(\"a\");\n}}\n"
     );
     let found = located(&source);
     assert_eq!(
         found.last().unwrap(),
         &(
             "u.includes".to_string(),
-            not_lowered("the member `u.includes` of a union of types")
+            not_lowered(
+                "a call of `u.includes`, a member some values of a union hold by name as a generic method"
+            )
         ),
         "{found:#?}"
     );
@@ -1966,14 +1984,16 @@ fn a_declaration_under_a_value_of_a_declared_type_marks_nothing_around_it() {
     // INT-094's rust review, round 7: a closure's parameter default passed
     // to a call of a declared return type: `u.includes`'s refusal stays, as in
     // `h(() => nope)` and once `nope` is fixed.
-    let source = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(c: (x?: number) => number): U {\n  return [];\n}\nfunction main(): void {\n  const u = h((x = nope) => 1);\n  u.includes(\"a\");\n}\n";
+    let source = "interface G { includes<V>(k: V): V[] }\ninterface H { includes(k: string): readonly unknown[] }\ntype U = G | H;\nfunction h(c: (x?: number) => number): U {\n  return { includes: (k: string) => [k] };\n}\nfunction main(): void {\n  const u = h((x = nope) => 1);\n  u.includes(\"a\");\n}\n";
     let found = located(source);
     assert_eq!(found[0].0, "nope", "{found:#?}");
     assert_eq!(
         found.last().unwrap(),
         &(
             "u.includes".to_string(),
-            not_lowered("the member `u.includes` of a union of types")
+            not_lowered(
+                "a call of `u.includes`, a member some values of a union hold by name as a generic method"
+            )
         ),
         "{found:#?}"
     );
@@ -2027,7 +2047,7 @@ fn an_evolving_variables_read_typed_by_flow_keeps_its_refusal_beside_its_implici
     // error made: the read's refusal stays, as with `let k: U |
     // undefined;`. (A read of a type holding the error's `any` deeper,
     // `k = () => k; { k }`, is I-494's.)
-    let union = "type U = string[] | { includes: (k: string) => boolean };\nfunction h(): U {\n  return [];\n}\n";
+    let union = "interface G { includes<V>(k: V): V[] }\ninterface H { includes(k: string): readonly unknown[] }\ntype U = G | H;\nfunction h(): U {\n  return { includes: (k: string) => [k] };\n}\n";
     let source = format!(
         "{union}function main(): void {{\n  let k;\n  function g() {{\n    return k;\n  }}\n  k = h();\n  k.includes(\"a\");\n}}\n"
     );
@@ -2036,7 +2056,9 @@ fn an_evolving_variables_read_typed_by_flow_keeps_its_refusal_beside_its_implici
         found.last().unwrap(),
         &(
             "k.includes".to_string(),
-            not_lowered("the member `k.includes` of a union of types")
+            not_lowered(
+                "a call of `k.includes`, a member some values of a union hold by name as a generic method"
+            )
         ),
         "{found:#?}"
     );

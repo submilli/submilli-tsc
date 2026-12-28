@@ -12450,6 +12450,89 @@ fn a_written_casts_check_of_an_enum_is_its_name_over_its_values() {
 }
 
 #[test]
+fn a_cast_to_an_intersection_with_a_class_is_valid_and_each_defect_found() {
+    // (I-332) `u as W`: the test is of the target's members, with the
+    // object type of the class and its other members an intersection.
+    let source = "class S { a = 1; }\ntype W = { x: S & { b: number }; y: number };\nfunction f(u: unknown): W { return u as W; }";
+    let with_member = |change: &dyn Fn(&mut Type)| {
+        defect_after(source, |t| {
+            let id = expression_ids(t, |e| {
+                matches!(e.kind, TypedExprKind::Cast { check: Some(_), .. })
+            })[0];
+            if let TypedExprKind::Cast {
+                check: Some(check), ..
+            } = &mut t.try_expr_mut(id).unwrap().kind
+                && let Type::Alias { ty, .. } = check.as_mut()
+                && let Type::Object { fields, .. } = ty.as_mut()
+            {
+                change(&mut fields.get_mut("x").unwrap().ty);
+            } else {
+                panic!("the cast tests the alias's object type");
+            }
+        })
+    };
+    assert_eq!(
+        with_member(&|x| assert!(matches!(x, Type::Intersection(_)), "{x:?}")),
+        "valid"
+    );
+    // An intersection of no class, and another type than the member's.
+    let changed = "a written cast that is not of its type";
+    assert_eq!(
+        with_member(&|x| *x = Type::Intersection(vec![Type::Number, Type::NonPrimitive].into())),
+        changed
+    );
+    assert_eq!(with_member(&|x| *x = Type::Number), changed);
+    // The class's test alone, the object part alone, a primitive beside
+    // them, and another object type than the member's.
+    let parts = |x: &Type| match x {
+        Type::Intersection(parts) => parts.to_vec(),
+        other => panic!("no class test and object type: {other:?}"),
+    };
+    let is_class = |part: &Type| matches!(part, Type::ClassRef { .. });
+    assert_eq!(
+        with_member(&|x| *x = parts(x).into_iter().find(is_class).unwrap()),
+        changed
+    );
+    assert_eq!(
+        with_member(&|x| {
+            *x = parts(x).into_iter().find(|part| !is_class(part)).unwrap();
+        }),
+        changed
+    );
+    assert_eq!(
+        with_member(&|x| {
+            let mut all = parts(x);
+            all.push(Type::Number);
+            *x = Type::Intersection(all.into());
+        }),
+        changed
+    );
+    // (A member the class declares may be left out, which the validator does
+    // not look up: another type of a member that is there is found.)
+    assert_eq!(
+        with_member(&|x| {
+            let all = parts(x).into_iter().map(|part| match part {
+                Type::Object {
+                    mut fields,
+                    index,
+                    more_indexes,
+                } => {
+                    fields.get_mut("b").unwrap().ty = Type::String;
+                    Type::Object {
+                        fields,
+                        index,
+                        more_indexes,
+                    }
+                }
+                other => other,
+            });
+            *x = Type::Intersection(all.collect::<Vec<_>>().into());
+        }),
+        changed
+    );
+}
+
+#[test]
 fn a_written_cast_is_of_its_type_and_checks_nothing_or_its_type() {
     // A cast a script wrote (`casts`, INT-023; the lowering lists it in
     // `Externals::casts`): of the cast's type, its check none or that
@@ -14183,8 +14266,9 @@ fn a_subclass_is_valid_and_each_defect_found() {
         })),
         "a type names a type parameter outside its scope"
     );
-    // A test the lowering does not write: an interface's (I-574), the
-    // representation's, or a substitution of a type of no type parameter.
+    // A test the lowering does not write: an interface's (its reference's
+    // shape is tested, I-574), the representation's, or a substitution of a
+    // type of no type parameter.
     assert_eq!(
         defect_after(SUBCLASSES, |t| guard_of(t, "D", "z", &|own| {
             submilli_front_end::typed_ast::FieldNarrowingCheck {
@@ -17538,7 +17622,7 @@ fn a_checked_view_of_an_unreached_this_is_held_to_its_form() {
             let own = t.try_expr(source).unwrap().clone();
             *t.try_expr_mut(value).unwrap() = own;
             t.try_expr_mut(value).unwrap().ty = Type::Object {
-                fields: Default::default(),
+                fields: std::collections::BTreeMap::new(),
                 index: None,
                 more_indexes: Vec::new(),
             };
@@ -18013,6 +18097,51 @@ fn view_made(typed_ast: &mut TypedAst, id: ExprId, ty: Type) {
         *target_ty = ty.clone();
     }
     cast.ty = ty;
+}
+
+#[test]
+fn a_group_is_viewed_as_an_enum_only_where_the_receiver_holds_every_member() {
+    // (`g` has the enum's test in the table.)
+    let program = |held: &str| {
+        format!(
+            "enum E {{\n  A = \"a\",\n  B = \"b\",\n}}\nfunction f(x: {held} | number): unknown {{\n  return Array.isArray(x) ? x.length : 0;\n}}\nfunction g(y: unknown): unknown {{\n  return y as E;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
+        )
+    };
+    let views = |typed_ast: &TypedAst| {
+        expression_ids(typed_ast, |e| {
+            matches!(
+                &e.kind,
+                TypedExprKind::Cast {
+                    target_ty: Type::StringEnum { .. },
+                    check: None,
+                    ..
+                }
+            )
+        })
+    };
+    let whole = |ty: &Type| match ty {
+        Type::StringEnum {
+            mangled,
+            package,
+            name,
+            ..
+        } => Type::string_enum(package.clone(), name.clone(), mangled.clone()),
+        other => other.clone(),
+    };
+    // Every member: the view is the enum's.
+    let (typed_ast, _) = lowered_tree(&program("E"));
+    let id = views(&typed_ast)[0];
+    let ty = &typed_ast.try_expr(id).unwrap().ty;
+    assert_eq!(*ty, whole(ty));
+    // One: its own, and none of the enum.
+    assert_eq!(
+        defect_after(&program("E.A"), |t| {
+            let id = views(t)[0];
+            let ty = whole(&t.try_expr(id).unwrap().ty);
+            view_made(t, id, ty);
+        }),
+        "a cast that is no view of a held receiver"
+    );
 }
 
 #[test]

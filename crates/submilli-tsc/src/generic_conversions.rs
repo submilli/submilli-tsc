@@ -3624,6 +3624,32 @@ fn result_type_of(checker: &mut Checker<'_>, function: Node) -> Option<TypeId> {
     Some(checker.get_return_type_of_signature(signature))
 }
 
+/// The result TypeScript infers of the function that returns the value of
+/// `node`: the type the value is held at there (a part of the value flows
+/// into the whole first, [`slot_type`]). `None` where `node` is no returned
+/// value, or the function declares its result.
+pub(crate) fn inferred_result_of(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    node: Node,
+) -> Option<TypeId> {
+    let mut child = node;
+    let mut parent = node.parent(ast);
+    while is_value_wrapper(ast, parent) {
+        child = parent;
+        parent = parent.parent(ast);
+    }
+    let function = match parent.kind(ast) {
+        SyntaxKind::ReturnStatement => get_containing_function(ast, parent),
+        SyntaxKind::ArrowFunction if parent.body(ast) == child => parent,
+        _ => return None,
+    };
+    if function.is_nil() || !function.type_(ast).is_nil() {
+        return None;
+    }
+    result_type_of(checker, function)
+}
+
 /// Whether `child` is a part of `parent` whose value is the parent's (a
 /// branch of a conditional, an operand of `&&`, `||`, `??` or `!`, the
 /// last operand of a comma).

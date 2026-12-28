@@ -154,6 +154,7 @@ impl<'l> Lowerer<'l, '_> {
                 test: super::dispatch::Test::Class(entry),
                 types: vec![viewed],
                 reading: Reading::Class(member),
+                admits: false,
             });
         }
         // The rest read their own property, or `undefined` where TypeScript's
@@ -175,6 +176,7 @@ impl<'l> Lowerer<'l, '_> {
             test: super::dispatch::Test::Tag,
             types,
             reading,
+            admits: false,
         });
         Ok(Some(self.in_test_order(groups)))
     }

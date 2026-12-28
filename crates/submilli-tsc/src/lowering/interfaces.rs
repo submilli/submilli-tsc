@@ -442,6 +442,15 @@ impl<'l> Lowerer<'l, '_> {
             Some(instance) => self.waive_object_members(&mut members, instance),
             None => BTreeSet::new(),
         };
+        // An optional method's test takes a value without it (I-310): the
+        // back end reads a method by its name, whatever its flag, and tests
+        // what it finds, the `undefined` of an absent one too.
+        for member in members.values_mut() {
+            if member.method && member.optional && matches!(member.ty, Type::Function { .. }) {
+                let ty = std::mem::replace(&mut member.ty, Type::Undefined);
+                member.ty = Type::union(vec![ty, Type::Undefined]);
+            }
+        }
         Ok(Some(InterfaceNarrowingTest {
             index,
             more_indexes,

@@ -137,7 +137,7 @@ impl<'l> Lowerer<'l, '_> {
         if !self.is_member_of_refused_class(symbol)
             && let Some(member) = self.class_member(symbol)
             && !member.is_static()
-            && let Some(part) = self.intersection_instance_part(left, member.owner)
+            && let Some(part) = self.intersection_instance_part(left, symbol, member.owner)
         {
             self.view_as_checked_class(left, part);
             return Ok(member);
@@ -617,19 +617,50 @@ impl<'l> Lowerer<'l, '_> {
         Ok(class)
     }
 
-    /// The part of the intersection that the receiver `left` is a value of
-    /// that is an instance of the class `owner` or of a subclass; `None`
-    /// where `left` is of no intersection.
+    /// The class's instance that every value of the receiver `left` of an
+    /// intersection's type is, of the class `owner` of the private member
+    /// `symbol` or of a subclass: the intersection's part; of a union that
+    /// holds one (`(A & { k: number }) | A`, I-642), the one instance of
+    /// `owner` that each member's part, or the member, is. `None` where `left`
+    /// is of no intersection.
     fn intersection_instance_part(
         &mut self,
         left: Node,
+        symbol: crate::prelude::SymbolId,
         owner: &TypeSymbol,
     ) -> Option<crate::prelude::TypeId> {
         let left = super::expressions::skip_parentheses(self.ast, left);
         let ty = self.expression_facts(left)?.ty;
         let apparent = self.checker.get_apparent_type_exported(ty);
-        let crate::prelude::TypeData::Intersection(intersection) = &self.checker.ty(apparent).data
-        else {
+        let crate::prelude::TypeData::Union(union) = &self.checker.ty(apparent).data else {
+            return self.instance_part_of(apparent, owner);
+        };
+        let members = union.union_or_intersection.types.to_vec();
+        let mut parts = Vec::with_capacity(members.len());
+        let mut through_a_part = false;
+        for member in members {
+            if self.is_instance_extending(member, owner) {
+                parts.push(member);
+                continue;
+            }
+            let member = self.checker.get_apparent_type_exported(member);
+            parts.push(self.instance_part_of(member, owner)?);
+            through_a_part = true;
+        }
+        if !through_a_part {
+            return None;
+        }
+        self.union_class_view(&parts, symbol, owner)
+    }
+
+    /// The part of the intersection `ty` that is an instance of the class
+    /// `owner` or of a subclass; `None` where `ty` is no intersection.
+    fn instance_part_of(
+        &mut self,
+        ty: crate::prelude::TypeId,
+        owner: &TypeSymbol,
+    ) -> Option<crate::prelude::TypeId> {
+        let crate::prelude::TypeData::Intersection(intersection) = &self.checker.ty(ty).data else {
             return None;
         };
         let parts = intersection.union_or_intersection.types.to_vec();

@@ -242,6 +242,12 @@ pub(super) struct Externals {
     /// I-416): the value of a `Cast` that TypeScript's assignability of
     /// the member's type to the cast's proves.
     pub(super) cast_field_views: BTreeSet<ExprId>,
+    /// The views of a dispatch's held receiver as the arrays or the byte
+    /// arrays of a group TypeScript's types say are ones (`dispatch`'s
+    /// `view`): `unknown[]` of an interface over an array, whose
+    /// declaration the tree's type only names, where no test of the
+    /// chain is left to prove it (INT-131).
+    pub(super) kind_views: BTreeSet<ExprId>,
 }
 
 /// Where an expression is in its parent, for the nodes the lowering makes
@@ -2861,8 +2867,15 @@ impl<'t> Validator<'t> {
                 if !params.contains(&args.len()) {
                     return Err(invalid("a call's arguments do not match its parameters"));
                 }
+                // (A template's or a concatenation's generic operand is
+                // viewed through its bound, as an operator's is.)
+                let place = if *kind == Intrinsic::ToString {
+                    Place::Operand
+                } else {
+                    Place::Argument
+                };
                 for arg in args {
-                    self.expression_at(*arg, Some(id), Place::Argument)?;
+                    self.expression_at(*arg, Some(id), place)?;
                 }
             }
             TypedExprKind::InterfacePropertyAccess {
@@ -3085,7 +3098,9 @@ impl<'t> Validator<'t> {
                     }
                 } else if self.externals.narrowed_statics.contains(&id) {
                     if *target_ty != expression.ty
-                        || check.as_deref() != Some(target_ty)
+                        || !check.as_deref().is_some_and(|check| {
+                            super::casts::tests_classes_of(check, target_ty, 1)
+                        })
                         || viewed.ty == *target_ty
                         || !matches!(&viewed.kind, TypedExprKind::LocalRef { ident, .. }
                             if is_role(&ident.name, super::static_shadows::NARROWED_TEMPORARY))
@@ -3133,6 +3148,8 @@ impl<'t> Validator<'t> {
                     // (The right operand of an operator typed `false` or
                     // `true`, tested as any boolean: `conditions`'
                     // `left_out_operand`.)
+                    // (By the members TypeScript knows, and an intersection
+                    // with a class by its parts: `casts`' `with_class_tests`.)
                     let tested = self
                         .externals
                         .checks_by_members
@@ -3142,8 +3159,11 @@ impl<'t> Validator<'t> {
                     let tests_its_type = check.as_deref().is_none_or(|check| {
                         check == target_ty
                             || *check == super::stale_reads::tested_as(target_ty)
-                            || *check
-                                == super::casts::check_of(tested, &mut |of| self.enum_values_of(of))
+                            || super::casts::tests_classes_of(
+                                check,
+                                &super::casts::check_of(tested, &mut |of| self.enum_values_of(of)),
+                                1,
+                            )
                     });
                     if *target_ty != expression.ty || !tests_its_type || viewed.ty == *target_ty {
                         return Err(invalid("a written cast that is not of its type"));
@@ -3285,11 +3305,13 @@ impl<'t> Validator<'t> {
                         return Err(invalid("a cast that is no view of an update's read"));
                     }
                 } else if matches!(viewed.kind, TypedExprKind::Closure { .. })
-                    && matches!(target_ty, Type::Union(members) if members.contains(&viewed.ty))
+                    && matches!(target_ty, Type::Union(members) | Type::Intersection(members)
+                        if members.contains(&viewed.ty))
                 {
                     // The view of an unbound method's closure, read off a
                     // union's values of one interface, as the union of the
-                    // method's types at each (`function_values`, INT-052):
+                    // method's types at each (`function_values`, INT-052),
+                    // or off an intersection, of its types at the parts:
                     // with no check, as one of the union's.
                     if check.is_some() || *target_ty != expression.ty {
                         return Err(invalid("a cast that is no view of an unbound method"));
@@ -3482,7 +3504,10 @@ impl<'t> Validator<'t> {
                         && is_kind_view(target_ty);
                     if check.is_some()
                         || *target_ty != expression.ty
-                        || !(own || holds(&viewed.ty, target_ty) || kind_proven)
+                        || !(own
+                            || holds(&viewed.ty, target_ty)
+                            || kind_proven
+                            || (is_kind_view(target_ty) && self.externals.kind_views.contains(&id)))
                         || !admitted
                         || !kind_admitted
                         || class_unproven
@@ -5476,7 +5501,7 @@ impl<'t> Validator<'t> {
                 self.shaped(ty, "a field's guard's test has no shape")?;
                 self.type_parameters_in_scope(ty)?;
             }
-            // (`field_checks` writes none, I-574.)
+            // (`field_checks` writes none.)
             FieldNarrowingTest::Interface(_) => {
                 return Err(invalid(
                     "a field's guard by an interface's test, which the lowering does not write",
@@ -6816,7 +6841,14 @@ impl<'t> Validator<'t> {
             }
             self.shaped(ty, "a declaration's type has no shape")?;
             self.type_parameters_in_scope(ty)?;
-            self.expression(*value, None)?;
+            // (A dispatch holds a generic value viewed through its bound,
+            // whose members it reads.)
+            let place = if is_held_receiver(&name.name) {
+                Place::Operand
+            } else {
+                Place::Other
+            };
+            self.expression_at(*value, None, place)?;
             self.declare(&name.name)?;
         }
         if assigned.is_some() {
@@ -8075,6 +8107,30 @@ fn views_parts(whole: &Type, target: &Type) -> bool {
     intersections > 0 && viewed.iter().all(|member| sources.contains(member))
 }
 
+/// Whether the view `ty` of a value of the union `whole`, which holds a
+/// generic value viewed through its bound (which the validator does not
+/// know), holds each other member of the union, or a part of it, or is the
+/// view a test of an object's kind proves.
+fn views_known_members(whole: &Type, ty: &Type) -> bool {
+    let Type::Union(members) = unlabeled(whole) else {
+        return false;
+    };
+    let viewed: BTreeSet<&Type> = match unlabeled(ty) {
+        Type::Union(viewed) => viewed.iter().map(bare).collect(),
+        other => BTreeSet::from([bare(other)]),
+    };
+    is_kind_view(ty)
+        || members
+            .iter()
+            .filter(|member| !is_generic_value(member))
+            .all(|member| {
+                viewed.contains(bare(member))
+                    || intersection_parts(member)
+                        .iter()
+                        .any(|part| viewed.contains(part))
+            })
+}
+
 /// The parts of `member`, without their aliases' labels, where it is an
 /// intersection of no primitive; none otherwise.
 fn intersection_parts(member: &Type) -> Vec<&Type> {
@@ -8148,7 +8204,10 @@ fn is_present_view(whole: &Type, part: &Type) -> bool {
         match unlabeled(member) {
             Type::Refined { original, .. } => held(original),
             Type::AliasRef { mangled, args, .. } if *mangled == mangle::prelude("NonNullable") => {
-                matches!(args.as_slice(), [arg] if held(arg))
+                // (The read of a generic access is held at the type of the
+                // member it names, `unknown`, and viewed at its own.)
+                matches!(args.as_slice(), [arg]
+                    if held(arg) || (is_generic_value(arg) && present.contains(&Type::Unknown)))
             }
             Type::Intersection(parts) => {
                 parts.iter().any(|part| held(part))
@@ -8234,13 +8293,17 @@ fn holds(whole: &Type, part: &Type) -> bool {
     };
     // A set of the whole's members, each looked up once: the check is
     // linear in the union's width.
-    let whole_members: BTreeSet<Type> = members(whole).into_iter().collect();
+    let mut whole_members: BTreeSet<Type> = members(whole).into_iter().collect();
+    // (Every member of an enum is the enum, which its group is viewed as.)
+    whole_members.extend(members(&Type::union(
+        whole_members.iter().cloned().collect(),
+    )));
+    let holds_others = whole_members.iter().any(|member| !is_primitive(member));
     let contained = |part: &Type| {
         members(part)
             .iter()
-            .all(|member| whole_members.contains(member))
+            .all(|member| whole_members.contains(member) || (holds_others && is_primitive(member)))
     };
-    let holds_others = whole_members.iter().any(|member| !is_primitive(member));
     if let Type::Refined { original, ty } = part {
         if **original != *whole && !contained(original) {
             return false;
@@ -8254,16 +8317,17 @@ fn holds(whole: &Type, part: &Type) -> bool {
         // intersection's (INT-033), is to its bound's view or a part of
         // it, which the validator does not know; another's is to types the
         // receiver holds, as a plain view's.
-        let refines_parameter =
-            is_generic_value(original) || members(original).iter().any(is_generic_value);
+        // (A union's generic intersection, `T & { e?: number }`, is one by
+        // its unpeeled form: its refinement peels to the object part.)
+        let refines_parameter = is_generic_value(original)
+            || members(original).iter().any(is_generic_value)
+            || (holds_generic_value(original) && views_known_members(original, ty));
         return refines_parameter
             || members(ty).iter().all(|member| {
                 whole_members.contains(member) || (holds_others && is_primitive(member))
             });
     }
-    members(part)
-        .iter()
-        .all(|member| whole_members.contains(member) || (holds_others && is_primitive(member)))
+    contained(part)
 }
 
 /// The type parameter an instantiated value of the tree type `ty` is

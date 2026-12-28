@@ -96,17 +96,14 @@ fn method_value_at(text: &str) -> Located {
     }
 }
 
-/// The refusal of the member `text` read as a value off `receiver`, whose
-/// values may be `primitive`s that have it as a built-in method and objects
-/// that hold it in a field (I-349).
-fn primitive_method_value_at(text: &str, receiver: &str, primitive: &str) -> Located {
-    Located {
-        at: text.to_string(),
-        message: not_lowered(&format!("the method `{text}` read as a value")),
-        notes: vec![format!(
-            "TypeScript lets `{receiver}` hold {primitive}, whose member of this name is a built-in method, which JavaScript reads off the prototype unbound: a call of it runs the built-in on the receiver the call gives, which the runtime's typed AST has no form for yet (the operator's decision on CD-020, owner EXT-001); call the member where it is read, or give `{receiver}` a type no primitive is a value of"
-        )],
-    }
+/// How many reads by name of the property `name` the tree has.
+fn reads_by_name(typed_ast: &TypedAst, member: &str) -> usize {
+    expressions(typed_ast)
+        .into_iter()
+        .filter(|(_, e)| {
+            matches!(&e.kind, TypedExprKind::FieldAccess { name, .. } if name.name == member)
+        })
+        .count()
 }
 
 fn expressions(typed_ast: &TypedAst) -> Vec<(ExprId, &TypedExpr)> {
@@ -271,35 +268,23 @@ fn a_static_method_is_the_function_ref_of_its_interfaces_member() {
         );
     }
     // Off another value of an interface of static dispatch, which may be
-    // an object of its own (`n: NumberConstructor`), the read is decided
-    // by a value the lowering cannot test: refused, bare, under a
-    // suppression directive (which hides nothing, its warning beside) and
-    // beside an unrelated error.
-    let static_value_at = |text: &str| {
-        Located {
-        at: text.to_string(),
-        message: not_lowered(&format!(
-            "the method `{text}` of a value of the interface `NumberConstructor` read as a value"
+    // an object of its own (`n: NumberConstructor`): the method the object
+    // it is holds, by its name (INT-131), bare and beside an unrelated
+    // error, which is the only one.
+    let source = "function main(): number {\n  const n: NumberConstructor = Number;\n  const l = n.isInteger;\n  return l(1) ? 1 : 0;\n}\n";
+    let typed_ast = lowered(source);
+    assert!(
+        expressions(&typed_ast).into_iter().any(|(_, e)| matches!(
+            &e.kind,
+            TypedExprKind::FieldAccess { name, .. } if name.name == "isInteger"
         )),
-        notes: vec!["a value of `NumberConstructor` may be the built-in or another object that has the method, which the runtime's typed AST cannot tell apart yet (INT-131); read the method off the built-in's own name, or call it where it is read".to_string()],
-    }
-    };
-    for (prelude, at) in [
-        ("", "n.isInteger"),
-        ("  // @ts-ignore\n", "n.isInteger"),
-        ("  const x: number = \"x\";\n", "n.isInteger"),
-    ] {
-        let source = format!(
-            "function main(): number {{\n  const n: NumberConstructor = Number;\n{prelude}  const l = n.isInteger;\n  return 0;\n}}\n"
-        );
-        let found = located(&source);
-        assert_eq!(found.last(), Some(&static_value_at(at)), "{source}");
-        assert_eq!(
-            found.len(),
-            1 + usize::from(prelude.contains("number")) + usize::from(prelude.contains("@ts")),
-            "{source}"
-        );
-    }
+        "{typed_ast:#?}"
+    );
+    assert!(function_refs(&typed_ast).is_empty());
+    let source = source.replace("  const l", "  const x: number = \"x\";\n  const l");
+    let found = located(&source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].at, "x");
 }
 
 #[test]
@@ -593,10 +578,11 @@ fn a_method_read_off_a_value_is_refused_where_its_value_is_kept() {
 }
 
 #[test]
-fn a_member_a_primitive_value_has_as_a_method_read_as_a_value_names_the_primitive() {
+fn a_member_a_primitive_value_has_as_a_method_read_as_a_value_is_read_by_name() {
     // Of an object type a string or a number is a value of (`{ at: F }`,
-    // D-234): where the value is the primitive, JavaScript reads its
-    // method unbound (CD-020 (a), EXT-001; I-349).
+    // D-234): the primitive's group reads its method by name on the view of
+    // it as an object of the member, as the objects' group reads their
+    // field (I-267, INT-131).
     for ty in [
         "{ at: (i: number) => unknown }",
         "{ at?: (i: number) => unknown }",
@@ -604,27 +590,18 @@ fn a_member_a_primitive_value_has_as_a_method_read_as_a_value_names_the_primitiv
         let source = format!(
             "function f(h: {ty}): unknown {{\n  const g = h.at;\n  return g;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
         );
-        assert_eq!(
-            located(&source),
-            [primitive_method_value_at("h.at", "h", "a string")],
-            "{source}"
-        );
+        let typed_ast = lowered(&source);
+        assert_eq!(reads_by_name(&typed_ast, "at"), 2, "{source}");
+        assert!(unbound_methods(&typed_ast).is_empty(), "{source}");
     }
     let source = "function f(h: { toFixed: (d: number) => string }): unknown {\n  return h.toFixed;\n}\nfunction main(): number {\n  return 0;\n}\n";
-    assert_eq!(
-        located(source),
-        [primitive_method_value_at("h.toFixed", "h", "a number")]
-    );
+    assert_eq!(reads_by_name(&lowered(source), "toFixed"), 2);
     // A boolean's (`valueOf(): boolean`) and a bigint's.
-    for (ty, primitive) in [("boolean", "a boolean"), ("bigint", "a bigint")] {
+    for ty in ["boolean", "bigint"] {
         let source = format!(
             "function f(h: {{ valueOf: () => {ty} }}): unknown {{\n  return h.valueOf;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
         );
-        assert_eq!(
-            located(&source),
-            [primitive_method_value_at("h.valueOf", "h", primitive)],
-            "{source}"
-        );
+        assert_eq!(reads_by_name(&lowered(&source), "valueOf"), 2, "{source}");
     }
 }
 
@@ -661,20 +638,18 @@ fn a_method_decided_by_the_value_reads_each_values_own() {
         unbound_methods(&typed_ast),
         ["Number.prototype.toFixed called on null or undefined"]
     );
-    // Kept, it is refused as any method read off a value, its note naming
-    // the primitive the receiver may hold (I-349): bare, under a
-    // suppression directive, and beside an unrelated error.
-    for prelude in ["", "  // @ts-ignore\n", "  const n: number = \"x\";\n"] {
-        let source = format!(
+    // Kept, each value's is read by its name (I-267, INT-131): bare, and
+    // beside an unrelated error, which is the only one. A string's alone is
+    // the unbound method, refused (EXT-001).
+    let kept = |prelude: &str| {
+        format!(
             "function f(x: string | {{ at?: (i: number) => string }}): unknown {{\n{prelude}  return x.at;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
-        );
-        let found = located(&source);
-        assert_eq!(
-            found.last(),
-            Some(&primitive_method_value_at("x.at", "x", "a string")),
-            "{source}"
-        );
-    }
+        )
+    };
+    assert_eq!(reads_by_name(&lowered(&kept("")), "at"), 2);
+    let found = located(&kept("  const n: number = \"x\";\n"));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].at, "n");
     // Called where its values call it in no one way (a group of no such
     // member): the pin's error, which a suppression directive does not
     // hide, covers the callee's refusal.
@@ -709,16 +684,14 @@ fn a_method_decided_by_the_value_reads_each_values_own() {
         "function f(u: Map<string, number> | Set<string>): number {\n  if (!u.has) {\n    return 1;\n  }\n  return typeof u.has === \"function\" ? 0 : 2;\n}\nfunction main(): number {\n  return f(new Set<string>());\n}\n",
     );
     assert_eq!(unbound_methods(&typed_ast).len(), 4);
-    // Objects of a method read off the prototype and of a field, which
-    // `typeof` does not tell apart (an array's `push`, an object's), are
-    // refused as the union's member.
-    let source = "function f(x: number[] | { push?: (n: number) => number }): string {\n  return typeof x.push;\n}\nfunction main(): number {\n  return 0;\n}\n";
-    let found = located(source);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(
-        found[0].message,
-        not_lowered("the member `x.push` of a union of types")
+    // Objects of a method read off the prototype and of a field (an array's
+    // `push`, an object's): the property of the name off whatever object the
+    // value is, one read (I-267, INT-131).
+    let typed_ast = lowered(
+        "function f(x: number[] | { push?: (n: number) => number }): string {\n  return typeof x.push;\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
+    assert_eq!(reads_by_name(&typed_ast, "push"), 1);
+    assert!(unbound_methods(&typed_ast).is_empty());
     // A key that names a method: only tested, the method's branch; kept,
     // refused.
     let typed_ast = lowered(

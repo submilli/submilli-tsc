@@ -458,6 +458,7 @@ impl Lowerer<'_, '_> {
         let wrapped = self
             .reach(|lowerer| read(lowerer, Some(declared.clone())))
             .and_then(|((plain, ty), reached)| {
+                self.covered_reference(&plain)?;
                 // The flow walk narrows a reference only
                 // (`isMatchingReference`), whose root may be no binding by
                 // its syntax: a class's static field (`C.s`, a static
@@ -470,9 +471,12 @@ impl Lowerer<'_, '_> {
                     }
                     _ => None,
                 });
+                // (A read of a value no program has names no place.)
                 match path {
-                    Some(path) => Ok(Ok(self.wrap_narrowed(node, plain, ty, narrowed, path)?)),
-                    None => Ok(Err(((plain, ty), narrowed, reached))),
+                    Some(path) if !self.reads_no_value(&plain)? => {
+                        Ok(Ok(self.wrap_narrowed(node, plain, ty, narrowed, path)?))
+                    }
+                    path => Ok(Err(((plain, ty), narrowed, reached, path.is_some()))),
                 }
             });
         self.leave();
@@ -485,11 +489,71 @@ impl Lowerer<'_, '_> {
             // ([`Self::narrow_held`]), a level deeper. (A reference whose
             // root's declaration was refused has none either: the plain
             // read stops at that root, whose error is the one.)
-            Err((plain, narrowed, reached)) => {
+            // So is the read of no value (`x[0]` of a `number & string[]`,
+            // I-848), by no path.
+            Err((plain, narrowed, reached, valueless)) => {
                 self.sink(node, reached, 2)?;
-                let path = self.held_reference_path(node);
+                let path = if valueless {
+                    None
+                } else {
+                    self.held_reference_path(node)
+                };
                 self.narrow_held(node, declared, narrowed, path, |_, _| Ok(plain))
             }
+        }
+    }
+
+    /// Whether the plain read `read` is of a value no program has
+    /// (`dispatch`'s [`Self::unreached_read`]), for one of its receiver's
+    /// values or all of them, or goes through one. The walk is
+    /// [`Self::covered_reference`]'s, and one along a dispatch's branches.
+    fn reads_no_value(&self, read: &TypedExprKind) -> Step<bool> {
+        let mut kind = read;
+        loop {
+            let id = match kind {
+                _ if self.is_unreached(kind)? => return Ok(true),
+                TypedExprKind::Sequence { result, .. } => *result,
+                TypedExprKind::Ternary { then_, else_, .. } => {
+                    if self.is_unreached(&self.expression(*then_)?.kind)? {
+                        return Ok(true);
+                    }
+                    *else_
+                }
+                _ => match receiver_of(kind) {
+                    Some(receiver) => receiver,
+                    None => return Ok(false),
+                },
+            };
+            kind = &self.expression(id)?.kind;
+        }
+    }
+
+    /// Whether `read` is the read of a value no program has, `undefined!`.
+    fn is_unreached(&self, read: &TypedExprKind) -> Step<bool> {
+        Ok(match read {
+            TypedExprKind::NonNullAssert { value } => {
+                matches!(self.expression(*value)?.kind, TypedExprKind::Undefined)
+            }
+            _ => false,
+        })
+    }
+
+    /// A narrowed read `read` through a value an error covers (`x.k.a` of an
+    /// `x` that may be `undefined`, whose `x.k` is a placeholder) reads no
+    /// place: the error covers it too (INT-026, I-854). The walk is a loop
+    /// down the receivers, as the validator's of the read's path is.
+    fn covered_reference(&self, read: &TypedExprKind) -> Step<()> {
+        if !self.covering().has_errors() {
+            return Ok(());
+        }
+        let mut kind = read;
+        loop {
+            let Some(id) = receiver_of(kind) else {
+                return Ok(());
+            };
+            let value = self.expression(id)?;
+            super::calls::covered_view(&value.ty)?;
+            kind = &value.kind;
         }
     }
 
@@ -888,5 +952,18 @@ impl Lowerer<'_, '_> {
                 .declared_value(symbol)
                 .map(|value| BindingId::Global(value.mangled_name.clone())),
         }
+    }
+}
+
+/// The value the read `kind` reads through or views, one step down.
+fn receiver_of(kind: &TypedExprKind) -> Option<ExprId> {
+    match kind {
+        TypedExprKind::FieldAccess { receiver: id, .. }
+        | TypedExprKind::InterfacePropertyAccess { receiver: id, .. }
+        | TypedExprKind::IndexAccess { receiver: id, .. }
+        | TypedExprKind::Cast { value: id, .. }
+        | TypedExprKind::NonNullAssert { value: id }
+        | TypedExprKind::Narrowed { source: id, .. } => Some(*id),
+        _ => None,
     }
 }

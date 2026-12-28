@@ -741,12 +741,12 @@ fn each_kind_of_type_has_its_runtime_test() {
         &Type::Null,
         &callback,
         &Type::String,
+        &Type::BigIntLiteral("1".to_string()),
     ] {
         assert_eq!(tests.get(ty), Some(&shape(ty)), "{ty}");
     }
     // What it has no structural test of is known by its representation:
-    // a type parameter and `keyof` one, a template, a bigint literal,
-    // `never`, `object`.
+    // a type parameter and `keyof` one, a template, `never`, `object`.
     for ty in [
         Type::TypeVar("T".to_string()),
         Type::KeyOf(Box::new(Type::TypeVar("T".to_string()))),
@@ -754,7 +754,6 @@ fn each_kind_of_type_has_its_runtime_test() {
             parts: vec!["a".to_string(), String::new()],
             substitutions: vec![Type::String],
         },
-        Type::BigIntLiteral("1".to_string()),
         Type::Never,
         Type::NonPrimitive,
     ] {
@@ -1082,7 +1081,13 @@ fn a_primitive_or_a_collection_that_is_assignable_to_an_interface_carries_it() {
             optional: true,
             readonly: true,
             method: true,
-            ..field(function(Vec::new(), Type::Number))
+            // (The back end tests a method as it reads it, by its name,
+            // whatever the flag: the `undefined` of an absent one is of
+            // the type, I-310.)
+            ..field(Type::union(vec![
+                function(Vec::new(), Type::Number),
+                Type::Undefined,
+            ]))
         })
     );
 }

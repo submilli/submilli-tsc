@@ -50,6 +50,8 @@ enum Mode {
     /// A type another holds: a reference to an interface or to an alias
     /// is testable there (upstream's `AllowAliasRefs`).
     Held,
+    /// A narrowed field's type ([`is_field_testable`]).
+    Field,
 }
 
 /// The deepest `record_test` recurses, counted from 0 at an expression's
@@ -603,9 +605,55 @@ impl<'l> Lowerer<'l, '_> {
 
 /// Whether the back end tests every value of `ty` structurally where a
 /// type holds it (upstream's `field_runtime_type_is_testable`), as a
-/// field's narrowing check asks (`field_checks`).
-pub(super) fn is_held_testable(ty: &Type) -> bool {
-    is_testable(ty, Mode::Held)
+/// field's narrowing check asks (`field_checks`): with it the parts that
+/// upstream's allowlist leaves out and its structural test
+/// (`emit_structural_test`) still tells apart, a template-literal type by
+/// its pattern, `object` by a value being no primitive, and an
+/// intersection by each of its parts (I-574, I-578; INT-131). A type
+/// whose test would reject a value of it is left out, as before: an
+/// intersection of an array or a function with an object type (SUB-2816),
+/// and, among the types upstream's allowlist leaves out, one that names a
+/// `Map` or a `Set` of a `null` key (SUB-2598). The check carries its
+/// test, so the tables, which hold what upstream's front end records, do
+/// not.
+pub(super) fn is_field_testable(ty: &Type) -> bool {
+    is_testable(ty, Mode::Held) || (is_testable(ty, Mode::Field) && !names_null_key(ty))
+}
+
+/// Whether `ty` names the prelude's `Map` or `Set` of a key that may be
+/// `null`, whose entry the back end's test reads as an object.
+fn names_null_key(ty: &Type) -> bool {
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if let Type::ClassRef { mangled, args, .. } = ty
+            && super::casts::is_prelude_collection(mangled)
+            && args.first().is_some_and(|key| holds_null(key))
+        {
+            return true;
+        }
+        submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+    false
+}
+
+/// Whether `null` is a value of `ty`, or a member of the union it is.
+fn holds_null(ty: &Type) -> bool {
+    match ty.peel() {
+        Type::Null => true,
+        Type::Union(members) => members
+            .iter()
+            .any(|member| matches!(member.peel(), Type::Null)),
+        _ => false,
+    }
+}
+
+/// Whether the values of `ty` are arrays, byte arrays or functions, which
+/// the back end's test of an object type rejects (SUB-2816).
+fn is_no_shape(ty: &Type) -> bool {
+    matches!(
+        ty.peel(),
+        Type::Array(_) | Type::Tuple(_) | Type::Uint8Array | Type::Function { .. }
+    )
 }
 
 /// Whether the back end can test every value of `ty` structurally
@@ -627,6 +675,7 @@ fn is_testable(ty: &Type, mode: Mode) -> bool {
             | Type::String
             | Type::StringLiteral(_)
             | Type::BigInt
+            | Type::BigIntLiteral(_)
             | Type::Uint8Array
             | Type::Unknown
             | Type::Function { .. }
@@ -652,11 +701,21 @@ fn is_testable(ty: &Type, mode: Mode) -> bool {
                 );
                 pending.extend(fields.values().map(|field| &field.ty));
             }
+            Type::TemplateLiteral { .. } | Type::NonPrimitive if mode == Mode::Field => {}
+            Type::Intersection(parts) if mode == Mode::Field => {
+                if parts.iter().any(is_no_shape)
+                    && !parts
+                        .iter()
+                        .all(|part| is_no_shape(part) || matches!(part.peel(), Type::NonPrimitive))
+                {
+                    return false;
+                }
+                pending.extend(parts.iter());
+            }
             // What the back end has no structural test of (upstream's
             // `_ => false`). `peel` leaves no alias, refinement or
             // read-only view here.
-            Type::BigIntLiteral(_)
-            | Type::TemplateLiteral { .. }
+            Type::TemplateLiteral { .. }
             | Type::Error
             | Type::Never
             | Type::TypeVar(_)

@@ -906,9 +906,12 @@ impl<'l> Lowerer<'l, '_> {
         ty: Option<Type>,
     ) -> Step<(TypedExprKind, Type)> {
         if !self.is_only_tested(node) {
-            let of_a_static_value = PropertyRead::of(owner) == Some(PropertyRead::Constant)
-                && !reads_its_receiver(owner, name);
-            return Err(self.refuse_method_value(node, of_a_static_value.then_some(owner)));
+            if PropertyRead::of(owner) == Some(PropertyRead::Constant)
+                && !reads_its_receiver(owner, name)
+            {
+                return self.lower_static_value_method(node, left, name, key, ty);
+            }
+            return Err(self.refuse_method_value(node));
         }
         let ty = match ty {
             Some(ty) => ty,
@@ -942,6 +945,52 @@ impl<'l> Lowerer<'l, '_> {
         ))
     }
 
+    /// The method `name` read as a value, kept, off a value `left` of an
+    /// interface of static dispatch that is not the built-in's own name
+    /// (`x.isInteger` of an `x: NumberConstructor`, INT-131): the value may
+    /// be the built-in or another object that has the method, and the
+    /// method is the one the object it is holds, read by name on the view
+    /// of the value as an object of the member alone (`Reading::Own`),
+    /// after the receiver and the key `key`.
+    fn lower_static_value_method(
+        &mut self,
+        node: Node,
+        left: Node,
+        name: &str,
+        key: Option<Node>,
+        ty: Option<Type>,
+    ) -> Step<(TypedExprKind, Type)> {
+        let receiver = super::expressions::skip_parentheses(self.ast, left);
+        let (Some(receiver_ty), Some(member)) = (
+            self.expression_facts(receiver).map(|facts| facts.ty),
+            self.expression_facts(node).map(|facts| facts.ty),
+        ) else {
+            // A defence: the check records both.
+            return Err(self.refuse_kind(node));
+        };
+        if let Some(key) = key {
+            self.held_key(left, key);
+        }
+        let group = super::dispatch::Group {
+            tag: super::dispatch::Tag::Object,
+            test: super::dispatch::Test::Tag,
+            types: vec![receiver_ty],
+            reading: super::dispatch::Reading::Own { ty: member },
+            admits: false,
+        };
+        let name = Ident {
+            name: name.to_string(),
+            span: self.span(node)?,
+        };
+        self.read_by_groups(
+            node,
+            left,
+            name,
+            super::dispatch::Groups::of(vec![group]),
+            ty,
+        )
+    }
+
     /// The unbound method `name` of `interface` read off a value, of the
     /// read's type `ty`, its nodes below the walk's level: its closure
     /// ([`Self::unbound_method`]); off a union's values of one interface
@@ -955,11 +1004,11 @@ impl<'l> Lowerer<'l, '_> {
         interface: &str,
         name: &str,
     ) -> Step<TypedExprKind> {
-        let Type::Union(members) = ty else {
+        let (Type::Union(members) | Type::Intersection(members)) = ty else {
             return self.unbound_method(node, ty, interface, name);
         };
-        // A defence: a method's type at each of a union's values is a
-        // function type.
+        // A defence: a method's type at each of a union's values, or of an
+        // intersection's parts, is a function type.
         let Some(first) = members.first().filter(|_| {
             members
                 .iter()
@@ -983,26 +1032,9 @@ impl<'l> Lowerer<'l, '_> {
     /// The STC0025 error of the method `node` read as a value where its
     /// value is more than tested, with the repair: read off a value's
     /// prototype, JavaScript's unbound method (CD-020 (a), rejected for
-    /// now, D-358: owner EXT-001); off a value of the
-    /// interface of static dispatch `static_owner` that is not the built-in
-    /// itself, the method of whatever object the value is (INT-131).
-    pub(super) fn refuse_method_value(
-        &mut self,
-        node: Node,
-        static_owner: Option<&TypeSymbol>,
-    ) -> Stop {
+    /// now, D-358: owner EXT-001).
+    pub(super) fn refuse_method_value(&mut self, node: Node) -> Stop {
         let text = self.source_text(node);
-        if let Some(owner) = static_owner {
-            let construct = format!(
-                "the method `{text}` of a value of the interface `{}` read as a value",
-                owner.name
-            );
-            let note = format!(
-                "a value of `{}` may be the built-in or another object that has the method, which the runtime's typed AST cannot tell apart yet (INT-131); read the method off the built-in's own name, or call it where it is read",
-                owner.name
-            );
-            return self.refuse_with_note(node, &construct, note);
-        }
         let construct = format!("the method `{text}` read as a value");
         // The callee of a call through a cast, which JavaScript erases,
         // calling the method on its receiver: the lowering calls it as it

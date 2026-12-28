@@ -10,9 +10,8 @@
 //! ([`Reading`]): through the getter or the method of the interface of the
 //! global scope it is an instance of (`String#length`), or by name, as a
 //! field of its object (an object type, an interface the script
-//! declares). The values are told apart at run time by `typeof`, the only
-//! test of a value's run-time type the contract has ([`Tag`]): a
-//! primitive's tag names one interface, and the values of objects are one
+//! declares). The values are told apart at run time by `typeof` ([`Tag`]):
+//! a primitive's tag names one interface, and the values of objects are one
 //! group, which a field read by name serves whatever object it is
 //! (upstream's own form for a union of field-bearing types). An object
 //! literal's value of no such property, which TypeScript normalizes
@@ -34,12 +33,14 @@
 //! A call of a property that holds a function is a `CallClosure` of the
 //! field's read (JavaScript passes the receiver as `this`, which no
 //! function the lowering builds reads). Objects of two readings are read
-//! by name, a property (row `union-built-in-field`: the back end at the
-//! pin traps where the value is a built-in); a method that objects call
-//! through two interfaces, which `typeof` does not tell apart, is refused
-//! as "the member … of a union of types" until the contract has a
-//! run-time test of a value's interface (INT-131, D-248), as is a member
-//! no value reads in a way the lowering knows.
+//! by name: the back end finds a field, an interface's own member or a
+//! built-in's method on whatever object the value is (row
+//! `union-built-in-field`), as JavaScript does. A call that some of them
+//! take as an interface's method is made by kind (INT-131): the byte
+//! arrays and the arrays, which a run-time test tells apart ([`Test`]),
+//! by their method, whose parameters' defaults a call by name would not
+//! have, and the others by name. A member no value reads in a way the
+//! lowering knows is refused as "the member … of a union of types".
 
 use submilli_front_end::typed_ast::{
     TypedArrayElement, TypedExprKind, TypedStmtKind, TypeofTagKind,
@@ -127,6 +128,10 @@ pub(super) enum Reading<'l> {
     /// union's other members (`(options || {}).a`, D-665), which
     /// JavaScript reads as `undefined`.
     Absent,
+    /// None: the group holds no value, an array that is a primitive's too
+    /// ([`Lowerer::array_of_no_primitive`]). Its branch, of a type with no
+    /// `undefined`, throws as `undefined!` does (I-848).
+    Unreached,
     /// A string's element at an array index (`w[0]` of a string held at
     /// `{ 0?: string; length: number }`): its index signature's; an
     /// array's, a tuple's or a typed array's at a numeric name (I-467,
@@ -194,7 +199,9 @@ impl Reading<'_> {
 
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Reading::Field, Reading::Field) | (Reading::Absent, Reading::Absent) => true,
+            (Reading::Field, Reading::Field)
+            | (Reading::Absent, Reading::Absent)
+            | (Reading::Unreached, Reading::Unreached) => true,
             (Reading::Own { ty: this }, Reading::Own { ty: that }) => this == that,
             (Reading::ConstraintField { part: this }, Reading::ConstraintField { part: that }) => {
                 this == that
@@ -263,6 +270,10 @@ pub(super) struct Group<'l> {
     /// The checker's types of the values, in the union's order.
     pub(super) types: Vec<TypeId>,
     pub(super) reading: Reading<'l>,
+    /// Whether the group's test admits values of the receiver of no type of
+    /// `types`: an array held at the object type of a group after it, which
+    /// `Array.isArray` puts among the arrays (INT-131).
+    pub(super) admits: bool,
 }
 
 impl<'l> Group<'l> {
@@ -273,6 +284,16 @@ impl<'l> Group<'l> {
             Test::Tag | Test::Array | Test::Bytes => None,
         }
     }
+}
+
+/// What proves that a held receiver viewed as a group's values is one of
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Proof {
+    /// The group's test, which the chain runs.
+    Test,
+    /// The receiver's type, where every other group's test failed.
+    Types,
 }
 
 /// The run-time test of a group's values beside the values of the groups
@@ -293,6 +314,55 @@ pub(super) enum Test<'l> {
     /// `instanceof Uint8Array`, the contract's `InstanceOf` of the
     /// prelude's byte array (INT-120).
     Bytes,
+}
+
+impl Test<'_> {
+    /// Whether the two tell the same values apart.
+    fn same(self, other: Self) -> bool {
+        match (self, other) {
+            (Test::Tag, Test::Tag) | (Test::Array, Test::Array) | (Test::Bytes, Test::Bytes) => {
+                true
+            }
+            (Test::Class(this), Test::Class(that)) => this.mangled_name == that.mangled_name,
+            _ => false,
+        }
+    }
+
+    /// The place of the test among those of one tag: the tag's own, which
+    /// every value passes, last.
+    fn rank(self) -> u8 {
+        match self {
+            Test::Class(_) => 0,
+            Test::Bytes => 1,
+            Test::Array => 2,
+            Test::Tag => 3,
+        }
+    }
+}
+
+/// How the values of one group read a member that two of them read as
+/// `one` and as `next`: that way where it is the same; of arrays (or byte
+/// arrays, `test`) that name one method, through a part of an
+/// intersection or not, the method of the interface; of two methods read
+/// as values, only tested, either's; by name otherwise, as JavaScript
+/// reads the property off whatever object the value is.
+fn joined_reading<'l>(one: Reading<'l>, next: Reading<'l>, test: Test<'l>) -> Reading<'l> {
+    if one.same(&next) {
+        return one;
+    }
+    let member = |reading: Reading<'l>| match reading {
+        Reading::Interface(member) | Reading::Part { member, .. } => Some(member),
+        _ => None,
+    };
+    if let (Test::Array | Test::Bytes, Some(this), Some(that)) = (test, member(one), member(next))
+        && Reading::Interface(this).same(&Reading::Interface(that))
+    {
+        return Reading::Interface(this);
+    }
+    if matches!((one, next), (Reading::Method(_), Reading::Method(_))) {
+        return one;
+    }
+    Reading::Field
 }
 
 impl<'l> Lowerer<'l, '_> {
@@ -340,6 +410,40 @@ impl<'l> Lowerer<'l, '_> {
         values
     }
 
+    /// The part of `ty` that is an array or a byte array, of an intersection
+    /// of it with a primitive (the `string & any[]` that `Array.isArray`
+    /// narrows a string to, I-848): no primitive value is one, so every
+    /// value that is reads its members as the array.
+    pub(super) fn array_of_no_primitive(&mut self, ty: TypeId) -> Option<TypeId> {
+        let TypeData::Intersection(intersection) = &self.checker.ty(ty).data else {
+            return None;
+        };
+        let parts = intersection.union_or_intersection.types.to_vec();
+        if !parts
+            .iter()
+            .any(|part| self.checker.ty(*part).flags.intersects(PRIMITIVE_FLAGS))
+        {
+            return None;
+        }
+        parts
+            .into_iter()
+            .find(|part| !matches!(self.kind_test(*part), Test::Tag | Test::Class(_)))
+    }
+
+    /// The primitive that the values of the intersection `ty` are, as `ty`
+    /// writes it (`"at"` of an `"at" & unknown[]`), which is what the tree
+    /// holds of it.
+    pub(super) fn primitive_part(&self, ty: TypeId) -> Option<TypeId> {
+        let TypeData::Intersection(intersection) = &self.checker.ty(ty).data else {
+            return None;
+        };
+        let parts = &intersection.union_or_intersection.types;
+        parts
+            .iter()
+            .copied()
+            .find(|part| self.checker.ty(*part).flags.intersects(PRIMITIVE_FLAGS))
+    }
+
     /// The checker's primitive types with their tags.
     fn primitive_tags(&self) -> [(TypeId, Tag); 4] {
         [
@@ -360,7 +464,20 @@ impl<'l> Lowerer<'l, '_> {
         used: Use,
     ) -> Option<Vec<Group<'l>>> {
         let values = self.receiver_values(receiver)?;
-        self.groups_of_values(values, name, used)
+        let groups = self.groups_of_values(values, name, used)?;
+        // (A built-in's method off its own name is its function,
+        // `function_values`.)
+        if matches!(
+            groups.as_slice(),
+            [Group {
+                reading: Reading::Own { .. },
+                ..
+            }]
+        ) && self.named_receiver(receiver).is_some()
+        {
+            return None;
+        }
+        Some(groups)
     }
 
     /// [`Self::member_groups`] of the values of a receiver of the
@@ -391,6 +508,7 @@ impl<'l> Lowerer<'l, '_> {
         let several = values.len() > 1;
         let by_class = several && !self.one_declaring_class(&values, name);
         let mut groups: Vec<Group<'l>> = Vec::new();
+        let mut objects: Vec<(TypeId, Reading<'l>)> = Vec::new();
         for (value, tag) in values {
             // (A type parameter's value whose bound is one class's instance,
             // `T extends Set<number>` beside a `Set<string>`: that class's
@@ -411,6 +529,7 @@ impl<'l> Lowerer<'l, '_> {
                         test: Test::Class(class),
                         types: vec![value],
                         reading,
+                        admits: false,
                     }),
                     // Instances of one class at several instantiations (a
                     // generic class's), which `instanceof` does not tell
@@ -433,7 +552,23 @@ impl<'l> Lowerer<'l, '_> {
             // through its bound (`viewed_type`).
             let primitive = primitive_of(&primitives, tag)
                 .filter(|_| !self.checker.ty(value).flags.intersects(PRIMITIVE_FLAGS));
-            let reading = match self.reading_of(primitive.unwrap_or(value), name, tag, used) {
+            // (No value is a primitive and an array: a member of the
+            // array's alone, `x.map` of a `string & any[]`, reads none. The
+            // primitive's own is a brand's too, `string & ["Id"]`, and is
+            // read off the primitive the value is.)
+            let mut found = self.reading_of(primitive.unwrap_or(value), name, tag, used);
+            if found.is_none_or(|found| matches!(found, Reading::Absent))
+                && primitive.is_some()
+                && self.array_of_no_primitive(value).is_some()
+            {
+                // (An optional member of a brand beside the array, `x.b` of a
+                // `string & ["Id"] & { b?: 1 }`, is absent of the primitive.)
+                let member = self.member_type_of(value, name);
+                if found.is_none() || !self.admits_undefined(member) {
+                    found = Some(Reading::Unreached);
+                }
+            }
+            let reading = match found {
                 Some(reading) => reading,
                 // A union's object literal of no such property, which
                 // TypeScript normalizes (`(options || {}).a`, D-665).
@@ -479,66 +614,242 @@ impl<'l> Lowerer<'l, '_> {
                         .flags
                         .intersects(TypeFlags::TYPE_PARAMETER) =>
                 {
-                    primitive
+                    self.primitive_part(value).unwrap_or(primitive)
                 }
                 _ => value,
             };
-            match groups
-                .iter_mut()
-                .find(|group| group.tag == tag && group.class().is_none())
-            {
+            // The objects of no class, in the union's order: how one group or
+            // several read them is asked of them all (`object_groups`).
+            if tag == Tag::Object {
+                objects.push((value, reading));
+                continue;
+            }
+            match groups.iter_mut().find(|group| group.tag == tag) {
                 None => groups.push(Group {
                     tag,
                     test: Test::Tag,
                     types: vec![value],
                     reading,
+                    admits: false,
                 }),
-                Some(group) => {
+                Some(group) if group.reading.same(&reading) => group.types.push(value),
+                // (Two methods of one name read as values, only tested.)
+                Some(group)
+                    if matches!(
+                        (&group.reading, &reading),
+                        (Reading::Method(_), Reading::Method(_))
+                    ) =>
+                {
                     group.types.push(value);
-                    // A method read as a value off the prototypes of two
-                    // interfaces (`has` of a `Map<…> | Set<…>`), only tested
-                    // (`read_by_groups`), is either's closure, of the
-                    // group's type; one read off one value and a field off
-                    // another, which `typeof` does not tell apart (an
-                    // array's `push` and an object's), has no read by name.
-                    if !group.reading.same(&reading) {
-                        match (&group.reading, &reading) {
-                            (Reading::Method(_), Reading::Method(_)) => continue,
-                            (Reading::Method(_), _) | (_, Reading::Method(_)) => return None,
-                            _ => {}
-                        }
-                        // Objects of two readings are read by name, as
-                        // a field of whatever object the value is; a
-                        // call names one method, or calls the function
-                        // a field holds, read so too (by name, or through
-                        // a generic intersection's constraint, I-186).
-                        let fields = |reading: &Reading<'l>| {
-                            matches!(reading, Reading::Field | Reading::ConstraintField { .. })
-                        };
-                        let by_name =
-                            used != Use::Call || (fields(&group.reading) && fields(&reading));
-                        if tag != Tag::Object || !by_name {
-                            return None;
-                        }
-                        group.reading = Reading::Field;
-                    }
                 }
+                Some(_) => return None,
             }
         }
+        let objects = self.object_groups(objects, used)?;
+        // (An array that is an instance of a class too, which `instanceof`
+        // narrowed one to beside another value it did: the class's test
+        // comes first and leaves no such array, INT-230, I-1437.)
+        if groups.iter().any(|group| group.class().is_some())
+            && objects.iter().flat_map(|group| &group.types).any(|ty| {
+                matches!(self.kind_test(*ty), Test::Array | Test::Bytes)
+                    && self.lowers_to_class_instance(*ty)
+            })
+        {
+            return None;
+        }
+        groups.extend(objects);
         Some(self.in_test_order(groups))
+    }
+
+    /// The groups of the values `objects` of no class that a union's
+    /// objects hold, each with its reading: one group where every value
+    /// reads the member one way. Otherwise a read is one group's, by its
+    /// name, which the back end finds on whatever object the value is (an
+    /// object's field, an interface's own, a built-in's method: the
+    /// function JavaScript reads off the prototype); so is a call of the
+    /// functions fields hold. A call that some value takes as an
+    /// interface's method is made by kind (INT-131): the byte arrays' and
+    /// the arrays' by their run-time tests ([`Test::Bytes`],
+    /// [`Test::Array`]), whose method the call names with its parameters'
+    /// defaults, and the other objects', which no test tells apart, by
+    /// name. `None` where none is an array or a byte array, nor a
+    /// namespace-like built-in (`NumberConstructor`, whose methods read no
+    /// `this`): `own_calls`' plain rule reads the member off the objects and
+    /// passes the receiver (I-441).
+    fn object_groups(
+        &mut self,
+        objects: Vec<(TypeId, Reading<'l>)>,
+        used: Use,
+    ) -> Option<Vec<Group<'l>>> {
+        let method =
+            |reading: &Reading<'l>| matches!(reading, Reading::Interface(_) | Reading::Part { .. });
+        let one_way = objects
+            .iter()
+            .zip(objects.iter().skip(1))
+            .all(|((_, one), (_, next))| one.same(next));
+        let by_kind =
+            used == Use::Call && !one_way && objects.iter().any(|(_, reading)| method(reading));
+        let mut families: Vec<(Test<'l>, Vec<(TypeId, Reading<'l>)>)> = Vec::new();
+        for (value, reading) in objects {
+            // (An array whose intersection's other part declares the member
+            // over the array's own calls it by name: no method.)
+            let test = if by_kind && method(&reading) {
+                self.kind_test(value)
+            } else {
+                Test::Tag
+            };
+            match families.iter_mut().find(|(held, _)| held.same(test)) {
+                Some((_, values)) => values.push((value, reading)),
+                None => families.push((test, vec![(value, reading)])),
+            }
+        }
+        let named = |reading: &Reading<'l>| {
+            matches!(reading, Reading::Interface(member) | Reading::Part { member, .. }
+                if PropertyRead::of(member.owner) == Some(PropertyRead::Constant))
+        };
+        if by_kind
+            && families.iter().all(|(test, values)| {
+                matches!(test, Test::Tag) && !values.iter().any(|(_, reading)| named(reading))
+            })
+        {
+            return None;
+        }
+        // (An interface over an array that is a byte array too, which no
+        // value is: its view as the interface is no kind's, INT-230, I-1440.)
+        if families
+            .iter()
+            .filter(|(test, _)| !matches!(test, Test::Tag))
+            .flat_map(|(_, values)| values)
+            .any(|(value, _)| self.is_byte_array_and_interface(*value))
+        {
+            return None;
+        }
+        let others: Vec<TypeId> = families
+            .iter()
+            .filter(|(test, _)| matches!(test, Test::Tag))
+            .flat_map(|(_, values)| values.iter().map(|(value, _)| *value))
+            .collect();
+        let mut groups = Vec::with_capacity(families.len());
+        for (test, values) in families {
+            let admits = self.admits_others(test, &others);
+            let mut values = values.into_iter();
+            let Some((first, mut reading)) = values.next() else {
+                continue;
+            };
+            let mut types = vec![first];
+            for (value, next) in values {
+                types.push(value);
+                reading = joined_reading(reading, next, test);
+            }
+            groups.push(Group {
+                tag: Tag::Object,
+                test,
+                types,
+                reading,
+                admits,
+            });
+        }
+        Some(groups)
+    }
+
+    /// The run-time test that tells the values of the object type `value`
+    /// (of a type parameter, its bound's) apart from other objects by their
+    /// kind: a byte array's, an array's (a tuple's, a regex match array's),
+    /// of an intersection its part's; [`Test::Tag`], none, for any other.
+    pub(super) fn kind_test(&mut self, value: TypeId) -> Test<'l> {
+        let apparent = self.checker.get_apparent_type_exported(value);
+        let parts = match &self.checker.ty(apparent).data {
+            TypeData::Intersection(intersection) => {
+                intersection.union_or_intersection.types.to_vec()
+            }
+            _ => vec![apparent],
+        };
+        for part in parts {
+            if self.is_byte_array_type(part) {
+                return Test::Bytes;
+            }
+            if self.is_array_kind(part) {
+                return Test::Array;
+            }
+        }
+        Test::Tag
+    }
+
+    /// Whether `ty` is an intersection of a byte array and an interface that
+    /// extends an array (`interface I extends Array<string> { … }`).
+    fn is_byte_array_and_interface(&mut self, ty: TypeId) -> bool {
+        let TypeData::Intersection(intersection) = &self.checker.ty(ty).data else {
+            return false;
+        };
+        let parts = intersection.union_or_intersection.types.to_vec();
+        parts.iter().any(|part| self.is_byte_array_type(*part))
+            && parts.iter().any(|part| {
+                self.is_array_kind(*part) && !self.checker.is_array_or_tuple_type(*part)
+            })
+    }
+
+    /// Whether a value of `ty` is an array: an array's or a tuple's type, or
+    /// an interface that extends one (a regex match array).
+    fn is_array_kind(&mut self, ty: TypeId) -> bool {
+        self.checker.is_array_or_tuple_type(ty)
+            || self
+                .library
+                .prelude_type("Array")
+                .is_some_and(|array| self.is_instance_of(ty, array))
+    }
+
+    /// The groups of the calls of the method `name` of the arrays and byte
+    /// arrays `kinds` of a receiver whose other objects are `others`, each
+    /// told apart by its run-time test.
+    pub(super) fn kind_groups(
+        &mut self,
+        kinds: &[TypeId],
+        name: &str,
+        others: &[TypeId],
+    ) -> Option<Vec<Group<'l>>> {
+        let values = kinds.iter().map(|value| (*value, Tag::Object)).collect();
+        let mut groups = self.groups_of_values(values, name, Use::Call)?;
+        for group in &mut groups {
+            if matches!(group.test, Test::Tag)
+                && let Some(value) = group.types.first()
+            {
+                group.test = self.kind_test(*value);
+            }
+            group.admits = self.admits_others(group.test, others);
+        }
+        Some(groups)
+    }
+
+    /// Whether the test `test` of a group of arrays or byte arrays may pass
+    /// for a value of one of the object types `others`: TypeScript assigns
+    /// an array (`any[]`), or a byte array, to it.
+    fn admits_others(&mut self, test: Test<'l>, others: &[TypeId]) -> bool {
+        let source = match test {
+            Test::Array => Some(self.checker.any_array_type),
+            Test::Bytes => self.byte_array_type(),
+            Test::Tag | Test::Class(_) => None,
+        };
+        let Some(source) = source.filter(|source| !source.is_nil()) else {
+            return false;
+        };
+        others.iter().any(|other| {
+            self.checker.begin_query();
+            self.checker.is_type_assignable_to(source, *other)
+        })
     }
 
     /// `groups` in the order of their tests: by tag; within the objects',
     /// each class's before the objects of no class, a subclass's before
-    /// its bases' (whose `instanceof` its instances pass too), and the
-    /// union's order among the rest.
+    /// its bases' (whose `instanceof` its instances pass too), the byte
+    /// arrays' and the arrays' before the others', and the union's order
+    /// among the rest.
     pub(super) fn in_test_order(&mut self, groups: Vec<Group<'l>>) -> Vec<Group<'l>> {
-        let mut keyed: Vec<((Tag, bool, std::cmp::Reverse<usize>), Group<'l>)> = groups
+        let mut keyed: Vec<((Tag, u8, std::cmp::Reverse<usize>), Group<'l>)> = groups
             .into_iter()
             .map(|group| {
                 let depth = group.class().map_or(0, |class| self.class_depth(class));
                 (
-                    (group.tag, group.class().is_none(), std::cmp::Reverse(depth)),
+                    (group.tag, group.test.rank(), std::cmp::Reverse(depth)),
                     group,
                 )
             })
@@ -1010,6 +1321,11 @@ impl<'l> Lowerer<'l, '_> {
                     member: found,
                     part,
                 }),
+                // Read as a value, off the prototype as the part's own value
+                // reads it (INT-131).
+                (MemberKind::Method(submilli_front_end::MemberKey::Named(_), _), Use::Read) => {
+                    Some(Reading::Method(found))
+                }
                 _ => None,
             };
         }
@@ -1061,8 +1377,16 @@ impl<'l> Lowerer<'l, '_> {
                 // Of Submilli's own (`Object#toString`, a host object's):
                 // off the prototype, as a getter's interface's.
                 PropertyRead::Field | PropertyRead::Getter => Some(Reading::Method(found)),
-                // A method of an interface of static dispatch is a
-                // namespace's, which no union holds.
+                // A method of an interface of static dispatch, of a value
+                // that may be the built-in or another object of the
+                // interface (`x.isInteger` of an `x: NumberConstructor`,
+                // INT-131): the method the object holds, by name, on its
+                // view as an object of the member alone. (Read off the
+                // built-in's own name it is `function_values`'.)
+                PropertyRead::Constant if super::function_values::is_static_method(owner, name) => {
+                    let member = self.member_type_of(ty, name);
+                    Some(Reading::Own { ty: member })
+                }
                 PropertyRead::Constant => None,
             },
             // A property of the script's interface that holds a function
@@ -1101,6 +1425,16 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 match self.lower_type_of_members(holder) {
                     Ok(Some(lowered)) if self.holds_field(&lowered, name) => Some(Reading::Field),
+                    // An element or the `length` of a tuple the script's
+                    // interface extends, which no interface declares: by
+                    // name, as its property access reads it (I-207).
+                    Ok(Some(lowered))
+                        if self.is_object_interface(&lowered)
+                            && matches!(lowered.peel(), Type::InterfaceRef { .. })
+                            && self.extends_tuple(holder) =>
+                    {
+                        Some(Reading::Field)
+                    }
                     // A class's instance holds its properties by name, an
                     // accessor's too, which the back end reads through its
                     // getter (`classes`); a method is no field.
@@ -1152,6 +1486,26 @@ impl<'l> Lowerer<'l, '_> {
             }
             (None, _) => None,
         }
+    }
+
+    /// Whether the interface `ty` extends a tuple, itself or by a base: its
+    /// base types are finite, and each is looked at once.
+    fn extends_tuple(&mut self, ty: TypeId) -> bool {
+        let mut pending = vec![ty];
+        let mut seen: rustc_hash::FxHashSet<TypeId> = rustc_hash::FxHashSet::default();
+        while let Some(t) = pending.pop() {
+            if self.checker.is_tuple_type(t) {
+                return true;
+            }
+            let t = match &self.checker.ty(t).data {
+                TypeData::TypeReference(reference) => reference.object.target,
+                _ => t,
+            };
+            if seen.insert(t) {
+                pending.extend(self.checker.get_base_types(t));
+            }
+        }
+        false
     }
 
     /// The first part of the intersection `apparent` that is an instance
@@ -1405,25 +1759,38 @@ impl<'l> Lowerer<'l, '_> {
         self.read_by_groups(node, left, name, Groups(groups), ty)
     }
 
-    /// The STC0025 error of the member `node` read as a value off `left`,
-    /// whose values that are `primitive`s have it as a method
-    /// and whose objects hold it in a field: where the value is the
-    /// primitive, JavaScript reads its method off the prototype unbound,
-    /// which the contract has no form of (CD-020 (a), rejected for now,
-    /// D-358: owner EXT-001).
-    fn refuse_primitive_method_value(
+    /// `groups`, the groups of a read of the member `name` whose value is
+    /// kept, with each primitive's method off its prototype (`x.charAt` of a
+    /// `string | HasCharAt`) read by name, on the view of the primitive as
+    /// an object of the member alone (`Reading::Own`), where an object of
+    /// the receiver holds the member in a field: the back end finds the
+    /// built-in's function there, as JavaScript does, and binds the
+    /// receiver its call gives. Where every value is a built-in's the read
+    /// is CD-020 (a)'s, as the read off a plain one.
+    pub(super) fn methods_by_name(
         &mut self,
-        node: Node,
-        left: Node,
-        primitive: &str,
-    ) -> super::script::Stop {
-        let text = self.source_text(node);
-        let receiver = self.source_text(left);
-        let construct = format!("the method `{text}` read as a value");
-        let note = format!(
-            "TypeScript lets `{receiver}` hold {primitive}, whose member of this name is a built-in method, which JavaScript reads off the prototype unbound: a call of it runs the built-in on the receiver the call gives, which the runtime's typed AST has no form for yet (the operator's decision on CD-020, owner EXT-001); call the member where it is read, or give `{receiver}` a type no primitive is a value of"
-        );
-        self.refuse_with_note(node, &construct, note)
+        mut groups: Vec<Group<'l>>,
+        name: &str,
+    ) -> Vec<Group<'l>> {
+        if !groups.iter().any(|group| group.reading.reads_field()) {
+            return groups;
+        }
+        for group in &mut groups {
+            if !matches!(group.reading, Reading::Method(_)) || group.tag == Tag::Object {
+                continue;
+            }
+            let mut members = Vec::with_capacity(group.types.len());
+            for ty in &group.types {
+                members.push(self.member_type_of(*ty, name));
+            }
+            if members.iter().any(|member| member.is_nil()) {
+                continue;
+            }
+            group.reading = Reading::Own {
+                ty: self.checker.get_union_type(&members),
+            };
+        }
+        groups
     }
 
     /// The read `node` of the property `name` of the value `left`, whose
@@ -1437,7 +1804,7 @@ impl<'l> Lowerer<'l, '_> {
         groups: Groups<'l>,
         ty: Option<Type>,
     ) -> Step<(TypedExprKind, Type)> {
-        let groups = groups.0;
+        let mut groups = groups.0;
         // A method read as a value off a value's prototype is lowered where
         // the read is only tested (`function_values`, INT-052).
         if groups
@@ -1459,18 +1826,14 @@ impl<'l> Lowerer<'l, '_> {
                 };
                 return Err(self.refuse_member_not_of_one_interface(node, why));
             }
-            // A primitive's method, where the receiver's other values hold
-            // the member in a field (`const f = h.at` of an `h: { at: F }`,
-            // which a string is a value of, D-234, I-349): JavaScript reads
-            // the string's method unbound (CD-020 (a), owner EXT-001).
-            if let Some(primitive) = groups.iter().find_map(|group| match group.reading {
-                Reading::Method(_) => primitive_name(group.tag),
-                _ => None,
-            }) && groups.iter().any(|group| group.reading.reads_field())
-            {
-                return Err(self.refuse_primitive_method_value(node, left, primitive));
-            }
-            return Err(self.refuse_method_value(node, None));
+            groups = self.methods_by_name(groups, &name.name);
+        }
+        if groups
+            .iter()
+            .any(|group| matches!(group.reading, Reading::Method(_)))
+            && !self.is_only_tested(node)
+        {
+            return Err(self.refuse_method_value(node));
         }
         // A class's method read as a value: JavaScript's unbound method,
         // refused as the class's route refuses it (`classes`), whichever
@@ -1541,6 +1904,7 @@ impl<'l> Lowerer<'l, '_> {
                 // A narrowed `this` of no subclass declaring the member: its
                 // own property, held (`narrowed_this`).
                 Reading::Absent
+                | Reading::Unreached
                 | Reading::Own { .. }
                 | Reading::Element { .. }
                 | Reading::Method(_)
@@ -1590,6 +1954,7 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         match group.reading {
             Reading::Absent => return Ok((TypedExprKind::Undefined, Type::Undefined)),
+            Reading::Unreached => return self.unreached_read(node),
             // A string's element at an index, a string (row
             // `missing-value` where there is none, INT-010); an array's,
             // of its element type (I-467), with `undefined` where
@@ -1732,6 +2097,7 @@ impl<'l> Lowerer<'l, '_> {
             }
             Reading::Absent => TypedExprKind::Undefined,
             Reading::Own { .. }
+            | Reading::Unreached
             | Reading::Element { .. }
             | Reading::Indexed(_)
             | Reading::Method(_) => {
@@ -1739,6 +2105,16 @@ impl<'l> Lowerer<'l, '_> {
             }
         };
         Ok((kind, read_ty))
+    }
+
+    /// The branch of a read or a call at `node` of a group that holds no value
+    /// ([`Reading::Unreached`]): `undefined!`, its operand a level below.
+    pub(super) fn unreached_read(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        let span = self.span(node)?;
+        self.enter(node)?;
+        let value = self.push_expr(TypedExprKind::Undefined, span, Type::Undefined);
+        self.leave();
+        Ok((TypedExprKind::NonNullAssert { value: value? }, Type::Never))
     }
 
     /// The read of the property `name` of `receiver` through the getter
@@ -1775,6 +2151,23 @@ impl<'l> Lowerer<'l, '_> {
         let left = callee.expression(ast);
         let name = self.callee_member_ident(callee)?;
         let groups = match self.member_groups(left, &name.name, Use::Call) {
+            // `Object`'s member of arrays beside other objects, some of which
+            // may only inherit it: `Object`'s method on every one, where each
+            // has it of `Object`'s type (`own_calls`, I-470); by kind
+            // otherwise.
+            Some(groups)
+                if self.is_object_member(&name.name)
+                    && groups
+                        .iter()
+                        .any(|group| matches!(group.test, Test::Array | Test::Bytes)) =>
+            {
+                let on_object = self.own_plain_call_groups(callee)?.filter(|own| {
+                    own.iter().any(|group| {
+                        group.tag == Tag::Object && matches!(group.reading, Reading::Interface(_))
+                    })
+                });
+                Some(on_object.unwrap_or(groups))
+            }
             Some(groups) => Some(groups),
             // Objects that hold it by name in ways no one call names, one
             // an interface's method (`own_calls`, I-441).
@@ -1843,6 +2236,7 @@ impl<'l> Lowerer<'l, '_> {
                 // a narrowed `this`'s own property, on its view.
                 Reading::Class(_) | Reading::Own { .. } => GroupCall::Field,
                 Reading::Absent => GroupCall::Absent,
+                Reading::Unreached => GroupCall::Unreached,
                 // A defence: a call's groups read methods or fields, or
                 // none (`reading_of`).
                 Reading::Interface(_)
@@ -1859,7 +2253,9 @@ impl<'l> Lowerer<'l, '_> {
         // call (`closure_call`).
         let generic = calls.iter().find_map(|call| match call {
             GroupCall::Method(method) if !method.generics().is_empty() => Some(method),
-            GroupCall::Method(_) | GroupCall::Field | GroupCall::Absent => None,
+            GroupCall::Method(_) | GroupCall::Field | GroupCall::Absent | GroupCall::Unreached => {
+                None
+            }
         });
         let field = calls.iter().any(|call| matches!(call, GroupCall::Field));
         if generic.is_none() && !field && !node.type_arguments(ast).is_empty() {
@@ -1869,9 +2265,13 @@ impl<'l> Lowerer<'l, '_> {
         // a declaration refused elsewhere is that error's). A group that
         // has no such member is dispatched, as its read is: the receiver
         // and the arguments held, then its branch; so is a narrowed
-        // `this`'s own property alone (`narrowed_this`), read on its view.
+        // `this`'s own property alone (`narrowed_this`), read on its view;
+        // and arrays that call one method, some through a part of their
+        // intersection (`(number[] & { e?: number }) | string[]`), on the
+        // view that holds them all (`built_in_view`).
         if let ([group], [call]) = (groups.as_slice(), calls.as_slice())
-            && !matches!(call, GroupCall::Absent)
+            && !matches!(call, GroupCall::Absent | GroupCall::Unreached)
+            && !matches!(group.test, Test::Array | Test::Bytes)
             && !matches!(group.reading, Reading::Own { .. })
         {
             return match call {
@@ -1907,7 +2307,7 @@ impl<'l> Lowerer<'l, '_> {
                     Ok((call, ty))
                 }
                 // A defence: dispatched below.
-                GroupCall::Absent => Err(self.refuse_kind(node)),
+                GroupCall::Absent | GroupCall::Unreached => Err(self.refuse_kind(node)),
                 // The field's read, as a property read is lowered (where
                 // the checker narrowed it, at the narrowed function type),
                 // then its call.
@@ -1971,11 +2371,10 @@ impl<'l> Lowerer<'l, '_> {
             optional: self.chains.is_dispatched(node),
         };
         let callee_node = callee;
+        let site_ty = site.ty.clone();
         self.dispatch(&site, &groups, &mut |lowerer, group, receiver| {
             let found = groups.iter().zip(&calls).find(|(candidate, _)| {
-                candidate.tag == group.tag
-                    && candidate.class().map(|class| &class.mangled_name)
-                        == group.class().map(|class| &class.mangled_name)
+                candidate.tag == group.tag && candidate.test.same(group.test)
             });
             // A defence: each group has its call.
             let Some((_, call)) = found else {
@@ -1983,16 +2382,20 @@ impl<'l> Lowerer<'l, '_> {
             };
             let held = lowerer.dispatch_state.held.clone();
             match (call, receiver) {
-                (GroupCall::Method(method), Some(receiver)) => lowerer.held_method_call(
-                    node,
-                    (method, &group.types, &name.name),
-                    type_arguments.as_deref(),
-                    receiver,
-                    &held,
-                ),
+                (GroupCall::Method(method), Some(receiver)) => {
+                    let call_ty = group.admits.then_some(&site_ty);
+                    lowerer.held_method_call(
+                        node,
+                        (method, group, &name.name),
+                        (type_arguments.as_deref(), call_ty),
+                        receiver,
+                        &held,
+                    )
+                }
                 (GroupCall::Field, None) => {
                     lowerer.held_field_call(node, callee_node, group, &name, &held)
                 }
+                (GroupCall::Unreached, None) => lowerer.unreached_read(node),
                 (GroupCall::Absent, None) => {
                     lowerer.absent_call(node, left, group.tag, &name, &held)
                 }
@@ -2185,21 +2588,23 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The call `node` of the method `method`, the member `name` of the
-    /// values of `types` (a dispatch's group), on the held receiver's view
+    /// values of `group`, on the held receiver's view
     /// `receiver`, with the held arguments `held`, bound by the group's
     /// signature of the method (a generic one's at `type_arguments`, the
-    /// call's), of that signature's result.
+    /// call's), of that signature's result, or of `call_ty` where the group
+    /// admits an array of another type ([`Group::admits`]), which gives what
+    /// its own elements are.
     pub(super) fn held_method_call(
         &mut self,
         node: Node,
-        (method, types, name): (&Method<'l>, &[TypeId], &str),
-        type_arguments: Option<&[TypeId]>,
+        (method, group, name): (&Method<'l>, &Group<'l>, &str),
+        (type_arguments, call_ty): (Option<&[TypeId]>, Option<&Type>),
         receiver: ExprId,
         held: &[Temporary],
     ) -> Step<(TypedExprKind, Type)> {
         let resolved = self.resolved_signature(node);
         let method = &self.called_method(node, method, resolved)?;
-        let signature = self.group_signature(node, method, (types, name), type_arguments)?;
+        let signature = self.group_signature(node, method, (group, name), type_arguments)?;
         let held = HeldArguments {
             temps: held,
             signature,
@@ -2213,8 +2618,13 @@ impl<'l> Lowerer<'l, '_> {
             GenericDefaults::Refused,
         )?;
         let type_args = self.method_type_arguments(node, method, Some(signature))?;
-        let call_ty = self.checker.get_return_type_of_signature(signature);
-        let call_ty = self.lower_type_at(call_ty, node)?;
+        let call_ty = match call_ty {
+            Some(call_ty) => call_ty.clone(),
+            None => {
+                let result = self.checker.get_return_type_of_signature(signature);
+                self.lower_type_at(result, node)?
+            }
+        };
         let call = self.method_call(
             node,
             method,
@@ -2347,6 +2757,42 @@ impl<'l> Lowerer<'l, '_> {
             && groups.iter().any(|group| group.reading.reads_field())
     }
 
+    /// Whether some values of the receiver of the member `callee` call it
+    /// as a method of an interface and others as a class's, and any other
+    /// as the function a field holds (`o.at(0)` of a `number[] | A`,
+    /// INT-131), by the groups a call of it is dispatched over.
+    pub(super) fn groups_call_methods_of_kinds(&mut self, callee: Node) -> bool {
+        let ast = self.ast;
+        let name = self.callee_member_text(callee);
+        let Some(groups) = self.member_groups(callee.expression(ast), &name, Use::Call) else {
+            return false;
+        };
+        let (mut of_interface, mut of_class) = (false, false);
+        for group in &groups {
+            match &group.reading {
+                Reading::Interface(InterfaceMember {
+                    kind: MemberKind::Method(..),
+                    ..
+                })
+                | Reading::Part {
+                    member:
+                        InterfaceMember {
+                            kind: MemberKind::Method(..),
+                            ..
+                        },
+                    ..
+                } => of_interface = true,
+                Reading::Class(ClassMember {
+                    kind: ClassMemberKind::Method(..),
+                    ..
+                }) => of_class = true,
+                reading if reading.reads_field() => {}
+                _ => return false,
+            }
+        }
+        of_interface && of_class
+    }
+
     /// Whether the call `call` of a `?.` (`h.at?.(1)`) calls a member that
     /// some values of its receiver have as a method of an interface and
     /// others hold in a field ([`Self::groups_call_methods_and_fields`]):
@@ -2372,7 +2818,9 @@ impl<'l> Lowerer<'l, '_> {
         }
         let named = match callee.kind(ast) {
             crate::prelude::SyntaxKind::PropertyAccessExpression => true,
-            crate::prelude::SyntaxKind::ElementAccessExpression => self.names_member_by_key(callee),
+            crate::prelude::SyntaxKind::ElementAccessExpression => {
+                self.names_member_by_key(callee) || self.names_member_by_key_name(callee)
+            }
             _ => false,
         };
         // (A call by a key of several names one of which a field holds,
@@ -2878,21 +3326,20 @@ impl<'l> Lowerer<'l, '_> {
         &mut self,
         node: Node,
         method: &Method<'l>,
-        (types, name): (&[TypeId], &str),
+        (group, name): (&Group<'l>, &str),
         type_arguments: Option<&[TypeId]>,
     ) -> Step<SignatureId> {
-        let group = self.checker.get_union_type(types);
-        let member = self
-            .checker
-            .get_type_of_property_of_type_exported(group, &crate::sources::port_text(name));
-        // An optional method, which TypeScript calls where it is told the
-        // method is present (`h.m!(…)`, a narrowed `h.m(…)`; TS2722
-        // otherwise), is called by the signatures of the method it holds
-        // (INT-052).
-        let member = self.checker.get_non_nullable_type(member);
-        let signatures = self
-            .checker
-            .get_signatures_of_type_exported(member, SignatureKind::CALL);
+        let values = self.checker.get_union_type(&group.types);
+        let mut signatures = self.member_signatures(values, name);
+        // Two parts of an intersection declare the method (`map` of a
+        // `readonly string[] & unknown[]`): that of the part the value is
+        // viewed as.
+        if let Reading::Part { part, .. } = group.reading
+            && method.sig.overloads.is_empty()
+            && signatures.len() > 1
+        {
+            signatures = self.member_signatures(part, name);
+        }
         let signature = if method.sig.overloads.is_empty() {
             match signatures.as_slice() {
                 [signature] => Some(signature),
@@ -2933,6 +3380,20 @@ impl<'l> Lowerer<'l, '_> {
                 .get_signature_instantiation(*signature, type_arguments, &[], 0)),
             _ => Err(self.refuse_kind(node)),
         }
+    }
+
+    /// The call signatures of the method `name` of a value of `ty`. An
+    /// optional method, which TypeScript calls where it is told the method
+    /// is present (`h.m!(…)`, a narrowed `h.m(…)`; TS2722 otherwise), has
+    /// those of the method it holds (INT-052).
+    fn member_signatures(&mut self, ty: TypeId, name: &str) -> Vec<SignatureId> {
+        let member = self
+            .checker
+            .get_type_of_property_of_type_exported(ty, &crate::sources::port_text(name));
+        let member = self.checker.get_non_nullable_type(member);
+        self.checker
+            .get_signatures_of_type_exported(member, SignatureKind::CALL)
+            .to_vec()
     }
 
     /// The type arguments the checker resolved for the call `node` of a
@@ -3250,6 +3711,12 @@ impl<'l> Lowerer<'l, '_> {
                 let (value, value_ty) = self.lower_expression(written)?;
                 let refined = self.utility_refinement(written, value_ty.clone(), view)?;
                 (value, value_ty, Some(refined))
+            }
+            // (Its groups' views name the bounds: held as it is.)
+            (None, None) if checker_ty.is_some_and(|ty| self.is_generic_union_of_arrays(ty)) => {
+                let written = super::expressions::skip_parentheses(self.ast, left);
+                let (value, value_ty) = self.lower_expression(written)?;
+                (value, value_ty, None)
             }
             (None, None) => {
                 let (value, value_ty) = self.lower_receiver(left)?;
@@ -3701,7 +4168,7 @@ impl<'l> Lowerer<'l, '_> {
         self.enter(node)?;
         let test = self.group_test(node, &receiver.temporary, first);
         let built = test.and_then(|test| {
-            let then = self.branch(site, receiver, first, branch)?;
+            let then = self.group_branch(site, receiver, (first, Proof::Test), branch)?;
             let otherwise = self.chain(site, receiver, rest, branch)?;
             Ok((test, then, otherwise))
         });
@@ -3769,8 +4236,20 @@ impl<'l> Lowerer<'l, '_> {
 
     /// `Array.isArray(<temporary>)` at the current level, its receiver and
     /// argument one below it ([`Self::is_array_call`]).
+    ///
+    /// The span of a call keys its written arguments
+    /// (`authored_arguments`), so a dispatched call's test, a call too, has
+    /// the span of the last byte of `node` (its `)`), no node's: the back
+    /// end would read the call's held arguments at the test, before they
+    /// are held.
     fn array_test(&mut self, node: Node, receiver: &Temporary) -> Step<ExprId> {
-        let span = self.span(node)?;
+        let mut span = self.span(node)?;
+        if matches!(
+            node.kind(self.ast),
+            SyntaxKind::CallExpression | SyntaxKind::TaggedTemplateExpression
+        ) {
+            span.start = span.start.max(span.end.saturating_sub(1));
+        }
         self.enter(node)?;
         let parts = self.is_array_call(node, span).and_then(|call| {
             let value = self.read_temporary(span, receiver)?;
@@ -4006,16 +4485,32 @@ impl<'l> Lowerer<'l, '_> {
         (arguments.len() == count).then(|| self.checker.create_type_reference(declared, &arguments))
     }
 
-    /// The branch of `group` at the current level: `branch` on the
-    /// temporary viewed as the group's values (a `Cast` with no check: the
-    /// group's test proved it; a level below the branch, the temporary's
-    /// read one below the view); a field's call has no view, as it calls
-    /// the held function.
+    /// The branch of `group`, the last of its chain or the only one, whose
+    /// test no node runs ([`Self::group_branch`]).
     pub(super) fn branch(
         &mut self,
         site: &Site,
         receiver: &HeldReceiver,
         group: &Group<'l>,
+        branch: &mut dyn FnMut(
+            &mut Self,
+            &Group<'l>,
+            Option<ExprId>,
+        ) -> Step<(TypedExprKind, Type)>,
+    ) -> Step<ExprId> {
+        self.group_branch(site, receiver, (group, Proof::Types), branch)
+    }
+
+    /// The branch of `group` at the current level: `branch` on the
+    /// temporary viewed as the group's values (a `Cast` with no check, which
+    /// `proof` proves; a level below the branch, the temporary's read one
+    /// below the view); a field's call has no view, as it calls the held
+    /// function.
+    fn group_branch(
+        &mut self,
+        site: &Site,
+        receiver: &HeldReceiver,
+        (group, proof): (&Group<'l>, Proof),
         branch: &mut dyn FnMut(
             &mut Self,
             &Group<'l>,
@@ -4030,7 +4525,7 @@ impl<'l> Lowerer<'l, '_> {
         // call is of `undefined`, I-184); the callee's read, only those
         // objects.
         let field = group.reading.reads_field();
-        let absent = matches!(group.reading, Reading::Absent);
+        let absent = matches!(group.reading, Reading::Absent | Reading::Unreached);
         let needs_view = match site.used {
             // A primitive that has no such property gives `undefined` and
             // views nothing; nor does a method read off the prototype, whose
@@ -4043,7 +4538,7 @@ impl<'l> Lowerer<'l, '_> {
             Some(self.own_view(node, span, &receiver.temporary, ty)?)
         } else if needs_view {
             let viewed_ty = self.viewed_type(node, receiver, group)?;
-            Some(self.view(node, span, receiver, viewed_ty)?)
+            Some(self.view(node, span, receiver, (group, proof), viewed_ty)?)
         } else {
             None
         };
@@ -4120,37 +4615,64 @@ impl<'l> Lowerer<'l, '_> {
             // The arrays or byte arrays of a group a run-time test tells
             // apart (INT-120), viewed as what the test proved them where
             // that view reads no element by index (`built_in_view`).
-            Reading::Indexed(_) => {
-                let view = if let [only] = group.types.as_slice()
-                    && self.is_generic_intersection(*only)
-                {
-                    let holder = self.element_holder(*only);
-                    let part = self.indexed_part_of(holder).unwrap_or(holder);
-                    let lowered = self.lower_type_at(part, node)?;
-                    self.refinement(node, viewed, lowered)?
-                } else {
-                    match super::keyed::indexed_view(&viewed) {
-                        Some(parts) => self.refinement(node, viewed, parts)?,
-                        None => viewed,
-                    }
-                };
-                Ok(match group.test {
-                    Test::Array | Test::Bytes => self.built_in_view(group, view),
-                    Test::Tag | Test::Class(_) => view,
-                })
+            Reading::Indexed(_) => self.elements_view(node, group, viewed),
+            // The arrays or byte arrays of a call told apart by kind, whose
+            // method the view calls (INT-131).
+            _ if matches!(group.test, Test::Array | Test::Bytes) => {
+                self.elements_view(node, group, viewed)
             }
             _ => Ok(viewed),
         }
     }
 
+    /// `viewed`, the view of the values of `group`, refined by the types
+    /// whose elements they read ([`Self::viewed_type`]).
+    fn elements_view(&mut self, node: Node, group: &Group<'l>, viewed: Type) -> Step<Type> {
+        let view = if let [only] = group.types.as_slice()
+            && self.is_generic_intersection(*only)
+        {
+            let holder = self.element_holder(*only);
+            let part = self.indexed_part_of(holder).unwrap_or(holder);
+            let lowered = self.lower_type_at(part, node)?;
+            self.refinement(node, viewed, lowered)?
+        } else if let Some(elements) = self.generic_elements_view(group) {
+            // (The values' own type, not its view through their bounds,
+            // refined by what they read elements as.)
+            let lowered = self.lower_type_at(elements, node)?;
+            let whole = match viewed {
+                Type::Refined { original, .. } => *original,
+                viewed => viewed,
+            };
+            let elements = self.kind_view(group, lowered);
+            return self.refinement(node, whole, elements);
+        } else {
+            match super::keyed::indexed_view(&viewed) {
+                Some(parts) => self.refinement(node, viewed, parts)?,
+                None => viewed,
+            }
+        };
+        Ok(self.kind_view(group, view))
+    }
+
+    /// `viewed`, the view of the values of `group`, as what its run-time
+    /// test proved them where that tells kinds of objects apart
+    /// ([`Self::built_in_view`]).
+    fn kind_view(&self, group: &Group<'l>, viewed: Type) -> Type {
+        match group.test {
+            Test::Array | Test::Bytes => self.built_in_view(group, viewed),
+            Test::Tag | Test::Class(_) => viewed,
+        }
+    }
+
     /// The view of the values of `group`, a group of arrays or of byte
     /// arrays that its run-time test told apart ([`Test::Array`],
-    /// [`Test::Bytes`]), whose own view is `viewed`: that view where the
-    /// tree reads elements of it by index as the test's values read them
-    /// (a union of arrays and tuples, a byte array); else, of byte arrays,
-    /// the prelude's `Uint8Array`; of arrays, a regex match array where the
-    /// group holds one, whose element read is every array's (the host's
-    /// `$Array`), with the test of a group that took no part, which no
+    /// [`Test::Bytes`]), whose own view is `viewed`: `unknown[]` where the
+    /// test admits an array of another type ([`Group::admits`]); else that
+    /// view where the tree reads elements of it by index as the test's values
+    /// read them (a union of arrays and tuples, a byte array); else, of byte
+    /// arrays, the prelude's `Uint8Array`; of arrays, a regex match array
+    /// where the group holds one, whose element read is every array's (the
+    /// host's `$Array`), with the test of a group that took no part, which no
     /// other array has; else `unknown[]`, the type `Array.isArray` proves,
     /// whose elements the tree reads at the type TypeScript gives them (a
     /// value of an object type that the array is, I-299).
@@ -4162,6 +4684,7 @@ impl<'l> Lowerer<'l, '_> {
         match group.test {
             Test::Bytes if matches!(viewed.peel(), Type::Uint8Array) => viewed,
             Test::Bytes => Type::Uint8Array,
+            _ if group.admits => Type::Array(Box::new(Type::Unknown)),
             _ if reads_by_index && !viewed.is_regexp_match_array() => viewed,
             // (A `RegExpMatchArray` before an exec array: every array of
             // the group is one at run time, `keyed`'s
@@ -4401,6 +4924,7 @@ impl<'l> Lowerer<'l, '_> {
         node: Node,
         span: Span,
         receiver: &HeldReceiver,
+        (group, proof): (&Group<'l>, Proof),
         viewed_ty: Type,
     ) -> Step<ExprId> {
         self.enter(node)?;
@@ -4421,6 +4945,14 @@ impl<'l> Lowerer<'l, '_> {
             )
         });
         self.leave();
+        // (An interface over an array is one by its declaration, which the
+        // tree's type only names.)
+        if let Ok(view) = viewed
+            && proof == Proof::Types
+            && matches!(group.test, Test::Array | Test::Bytes)
+        {
+            self.externals.kind_views.insert(view);
+        }
         viewed
     }
 
@@ -4433,10 +4965,10 @@ impl<'l> Lowerer<'l, '_> {
         node: Node,
         span: Span,
         receiver: &HeldReceiver,
-        group: &Group<'l>,
+        (group, proof): (&Group<'l>, Proof),
     ) -> Step<ExprId> {
         let viewed_ty = self.viewed_type(node, receiver, group)?;
-        self.view(node, span, receiver, viewed_ty)
+        self.view(node, span, receiver, (group, proof), viewed_ty)
     }
 
     /// A read of the temporary `temp`, at `span`.
@@ -4519,6 +5051,8 @@ enum GroupCall<'l> {
     /// None: a primitive that has not the member its type has (a branded
     /// primitive's brand's method), whose call throws `TypeError`.
     Absent,
+    /// None: the group holds no value ([`Reading::Unreached`]).
+    Unreached,
 }
 
 /// The groups of a receiver's values for a member, in tag order.
@@ -4648,22 +5182,11 @@ pub(super) fn group_method(reading: Reading<'_>, at: Node) -> Option<Method<'_>>
         | Reading::Field
         | Reading::ConstraintField { .. }
         | Reading::Absent
+        | Reading::Unreached
         | Reading::Own { .. }
         | Reading::Element { .. }
         | Reading::Indexed(_)
         | Reading::Method(_) => None,
-    }
-}
-
-/// The name of a value of the primitive tag `tag` (`a string`); `None` for
-/// an object.
-fn primitive_name(tag: Tag) -> Option<&'static str> {
-    match tag {
-        Tag::String => Some("a string"),
-        Tag::Number => Some("a number"),
-        Tag::Boolean => Some("a boolean"),
-        Tag::BigInt => Some("a bigint"),
-        Tag::Object => None,
     }
 }
 

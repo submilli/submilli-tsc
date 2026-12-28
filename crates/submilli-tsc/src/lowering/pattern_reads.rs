@@ -271,6 +271,16 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refuse_kind(at));
         }
         let ty = self.lower_type_at(checked, at)?;
+        // A value read by index with a part that reads the property of any
+        // name through its index signature (`number[] & { [k: string]:
+        // number }` by a `string`): by the key's name on the value at that
+        // part (`keyed`, I-185).
+        if let PatternKey::Held(name, _) = key
+            && !is_number_key(&name.ty)
+            && let Some(view) = self.named_view_of(held.checked)
+        {
+            return self.named_element_read(at, held, key, view, (ty, checked), defaulted);
+        }
         let string = held.ty.is_string_shaped();
         // A type parameter's value whose bound reads no element by index,
         // by the key's name on the value as it is (`keyed`'s generic
@@ -301,7 +311,9 @@ impl<'l> Lowerer<'l, '_> {
             {
                 // (Its test of presence is inside each branch: `in` of a
                 // primitive throws, D-390.)
-                if defaulted && !ty.holds_undefined() {
+                if defaulted
+                    && (!ty.holds_undefined() || self.may_miss_an_element(&groups, key_type))
+                {
                     return self.guarded_read_by_index(
                         at,
                         held,
@@ -377,12 +389,14 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The read of `held` whose element a computed key of the pattern reads,
     /// at the current level: viewed as what reads it by name where its type
-    /// alone does not (`keyed`'s `indexed_view`, I-613).
+    /// alone does not (`keyed`'s `reads_objects_by_name`, I-613).
     fn read_element_holder(&mut self, at: Node, held: &Held) -> Step<ExprId> {
-        let Some(view) = super::keyed::indexed_view(&held.ty) else {
+        // (An array's intersection with a mapped type, `Partial<T> &
+        // string[]`, reads its element by the key's name as it is.)
+        if !super::keyed::reads_objects_by_name(&held.ty) {
             return self.read_pattern_value(at, held);
-        };
-        let viewed = self.refinement(at, held.ty.clone(), view)?;
+        }
+        let viewed = self.refinement(at, held.ty.clone(), Type::any_object())?;
         let value = self.below(at, 1, |lowerer| lowerer.read_pattern_value(at, held))?;
         let span = self.span(at)?;
         self.push_expr(
@@ -393,6 +407,43 @@ impl<'l> Lowerer<'l, '_> {
             },
             span,
             viewed,
+        )
+    }
+
+    /// The read of the property the held key `key` names of `held`, viewed
+    /// as `view` (`keyed`'s `named_view_of`), for the computed key `at`, of
+    /// TypeScript's type `ty` (`checked`), its parts below the current
+    /// level: only where the value has the property, of a `defaulted` one.
+    fn named_element_read(
+        &mut self,
+        at: Node,
+        held: &Held,
+        key: PatternKey<'_>,
+        view: TypeId,
+        (ty, checked): (Type, TypeId),
+        defaulted: bool,
+    ) -> Step<Read> {
+        let viewed = Held {
+            ty: self.lower_type_at(view, at)?,
+            checked: view,
+            ..held.clone()
+        };
+        let may_miss = defaulted && !ty.holds_undefined();
+        let levels = if may_miss { 3 } else { 2 };
+        let (receiver, index) = self.below(at, levels, |lowerer| {
+            let receiver = lowerer.read_pattern_value(at, &viewed)?;
+            Ok((receiver, lowerer.key_name(at, key)?))
+        })?;
+        let kind = TypedExprKind::IndexAccess { receiver, index };
+        if !may_miss {
+            return Ok(Read { kind, ty, checked });
+        }
+        self.guarded_by_in(
+            at,
+            held,
+            &mut |lowerer| lowerer.key_name(at, key),
+            kind,
+            (ty, checked),
         )
     }
 
@@ -429,6 +480,9 @@ impl<'l> Lowerer<'l, '_> {
         };
         let (kind, ty) = self.below(at, 1, |lowerer| {
             lowerer.dispatch(&site, &groups, &mut |lowerer, group, viewed| {
+                if matches!(group.reading, Reading::Unreached) {
+                    return lowerer.unreached_read(at);
+                }
                 // A defence: a read's branch has its view, and an element's
                 // group reads by the key.
                 let (Some(receiver), Reading::Indexed(indexing)) = (viewed, group.reading) else {
@@ -442,6 +496,22 @@ impl<'l> Lowerer<'l, '_> {
             })
         })?;
         Ok(Read { kind, ty, checked })
+    }
+
+    /// Whether a group of `groups` reads the element the key of the type
+    /// `key_type` names by index at a type with no `undefined`, which a
+    /// missing element would not be of: beside a value whose element's type
+    /// holds it (`string | { [n: number]: unknown }`), the read's own type
+    /// does not tell.
+    fn may_miss_an_element(&mut self, groups: &[Group<'l>], key_type: TypeId) -> bool {
+        groups.iter().any(|group| {
+            matches!(group.reading, Reading::Indexed(Indexing::ByElement)) && {
+                let values = self.element_group_type(group);
+                let flags = AccessFlags::EXPRESSION_POSITION | AccessFlags::ALLOW_MISSING;
+                self.indexed_checker_type(values, key_type, flags)
+                    .is_some_and(|element| !self.admits_undefined(element))
+            }
+        })
     }
 
     /// The defaulted element the key `key` (of the type `key_type`) names
@@ -485,6 +555,9 @@ impl<'l> Lowerer<'l, '_> {
         };
         let (kind, ty) = self.below(at, 1, |lowerer| {
             lowerer.dispatch(&site, &groups, &mut |lowerer, group, viewed| {
+                if matches!(group.reading, Reading::Unreached) {
+                    return lowerer.unreached_read(at);
+                }
                 // A defence: a read's branch has its view, and an element's
                 // group reads by the key.
                 let (Some(viewed), Reading::Indexed(indexing)) = (viewed, group.reading) else {
@@ -989,6 +1062,7 @@ impl<'l> Lowerer<'l, '_> {
         let Some(groups) = groups else {
             return Err(self.refuse_unread(at, held, &name));
         };
+        let groups = self.methods_by_name(groups, &name);
         if groups
             .iter()
             .any(|group| matches!(group.reading, Reading::Method(_)))
@@ -1040,53 +1114,56 @@ impl<'l> Lowerer<'l, '_> {
             held: Some(held.clone()),
             optional: false,
         };
-        let (kind, ty) = self.below(at, 1, |lowerer| {
-            lowerer.dispatch(&site, &groups, &mut |lowerer, group, receiver| {
-                if guarded
-                    && let (Reading::Element { index: number, .. }, Some(viewed)) =
-                        (group.reading, receiver)
-                {
-                    let member = lowerer.group_member_checker_type(at, &group.types, &name)?;
-                    let undefined = lowerer.checker.undefined_type;
-                    let member = lowerer.checker.get_union_type(&[member, undefined]);
-                    let element_ty = lowerer.lower_type_at(member, at)?;
-                    let viewed_ty = lowerer.expression_type(viewed)?;
-                    let mut once = Some(viewed);
-                    let mut view =
-                        |lowerer: &mut Self| once.take().ok_or_else(|| lowerer.refuse_kind(at));
-                    let key = PatternKey::Numeric(&name, number);
-                    let kind =
-                        lowerer.element_at(at, &viewed_ty, &mut view, key, element_ty.clone())?;
-                    // (A numeric name that is no array index names no
-                    // element: `undefined`, of its own type, I-479.)
-                    let ty = if matches!(kind, TypedExprKind::Undefined) {
-                        Type::Undefined
-                    } else {
-                        element_ty
-                    };
-                    return Ok((kind, ty));
-                }
-                let through_index =
-                    guarded && lowerer.reads_through_index(std::slice::from_ref(group), &name);
-                if !through_index {
-                    return lowerer.member_branch(at, &ident, group, receiver);
-                }
-                // (The view sits a level deeper than the branch's own read
-                // would put it: under the test's `Ternary`.)
-                lowerer.sink(at, 2, 1)?;
-                let (kind, branch_ty) = lowerer.member_branch(at, &ident, group, receiver)?;
+        let mut branch = |lowerer: &mut Self, group: &Group<'l>, receiver: Option<ExprId>| {
+            if guarded
+                && let (Reading::Element { index: number, .. }, Some(viewed)) =
+                    (group.reading, receiver)
+            {
                 let member = lowerer.group_member_checker_type(at, &group.types, &name)?;
-                let span = lowerer.span(at)?;
-                let read = lowerer.guarded_by_in(
-                    at,
-                    held,
-                    &mut |lowerer| {
-                        lowerer.push_expr(TypedExprKind::String(name.clone()), span, Type::String)
-                    },
-                    kind,
-                    (branch_ty, member),
-                )?;
-                Ok((read.kind, read.ty))
+                let undefined = lowerer.checker.undefined_type;
+                let member = lowerer.checker.get_union_type(&[member, undefined]);
+                let element_ty = lowerer.lower_type_at(member, at)?;
+                let viewed_ty = lowerer.expression_type(viewed)?;
+                let mut once = Some(viewed);
+                let mut view =
+                    |lowerer: &mut Self| once.take().ok_or_else(|| lowerer.refuse_kind(at));
+                let key = PatternKey::Numeric(&name, number);
+                let kind =
+                    lowerer.element_at(at, &viewed_ty, &mut view, key, element_ty.clone())?;
+                // (A numeric name that is no array index names no
+                // element: `undefined`, of its own type, I-479.)
+                let ty = if matches!(kind, TypedExprKind::Undefined) {
+                    Type::Undefined
+                } else {
+                    element_ty
+                };
+                return Ok((kind, ty));
+            }
+            let through_index =
+                guarded && lowerer.reads_through_index(std::slice::from_ref(group), &name);
+            if !through_index {
+                return lowerer.member_branch(at, &ident, group, receiver);
+            }
+            // (The view sits a level deeper than the branch's own read
+            // would put it: under the test's `Ternary`.)
+            lowerer.sink(at, 2, 1)?;
+            let (kind, branch_ty) = lowerer.member_branch(at, &ident, group, receiver)?;
+            let member = lowerer.group_member_checker_type(at, &group.types, &name)?;
+            let span = lowerer.span(at)?;
+            let read = lowerer.guarded_by_in(
+                at,
+                held,
+                &mut |lowerer| {
+                    lowerer.push_expr(TypedExprKind::String(name.clone()), span, Type::String)
+                },
+                kind,
+                (branch_ty, member),
+            )?;
+            Ok((read.kind, read.ty))
+        };
+        let (kind, ty) = self.below(at, 1, |lowerer| {
+            lowerer.with_own_name(&name, |lowerer| {
+                lowerer.dispatch(&site, &groups, &mut branch)
             })
         })?;
         Ok(Read { kind, ty, checked })
@@ -1149,7 +1226,7 @@ impl<'l> Lowerer<'l, '_> {
             .get_string_literal_type(&crate::sources::port_text(name));
         let number = submilli_tsc_core::jsnum::from_string(name).0;
         let key = PatternKey::Numeric(name, number);
-        if defaulted && !ty.holds_undefined() {
+        if defaulted && (!ty.holds_undefined() || self.may_miss_an_element(&groups, key_type)) {
             return self.guarded_read_by_index(at, held, key, key_type, Some(groups), checked);
         }
         self.computed_read_by_value(at, held, key, key_type, groups, (ty, checked))
@@ -1280,8 +1357,7 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The STC0025 error of a read of `name` in a pattern of `held` that
     /// a value reads in no way the lowering knows (as its plain read is
-    /// refused: objects that read it as a method and as a field, a
-    /// required brand, INT-131, PRF-027).
+    /// refused: a required brand, PRF-027).
     /// Of a held `this` narrowed to a class (TypeScript's `this & Other &
     /// …`) whose parts declare the name as methods only, the method read
     /// as a value ([`Self::refuse_kept_method`], I-476).

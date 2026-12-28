@@ -1118,15 +1118,20 @@ impl<'l> Lowerer<'l, '_> {
                 // Map<…>`): its objects hold it by name, as its property
                 // access reads it (`lower_field_read`, INT-123); a method
                 // it inherits is the member a call of it names.
+                // (And an element of a tuple the script's interface extends,
+                // `t[0]` of a `T extends [number, string]`, which no
+                // interface declares: by its name, as `t[i]` reads it
+                // through the interface's index signature, I-207.)
                 None => {
                     self.is_object_interface(ty)
-                        && matches!(
-                            self.class_member(member),
-                            Some(super::classes::ClassMember {
-                                kind: super::classes::ClassMemberKind::Field(..),
-                                ..
-                            })
-                        )
+                        && (array_index(name).is_some()
+                            || matches!(
+                                self.class_member(member),
+                                Some(super::classes::ClassMember {
+                                    kind: super::classes::ClassMemberKind::Field(..),
+                                    ..
+                                })
+                            ))
                 }
             },
             _ => false,

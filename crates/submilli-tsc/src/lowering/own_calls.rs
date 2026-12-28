@@ -33,17 +33,15 @@
 //! dispatch's by tag (I-349), before the objects'. A receiver every value of
 //! which calls the member as a required method of its class keeps the
 //! class's route (a method call by name, which finds an own property first
-//! too, CD-022 (1)); a member a value reads off a built-in's prototype (an
-//! `Error`'s `toString`) keeps its route, as no read by name finds it, but
-//! a plain call of `Object`'s member of objects that hold it by name or
-//! inherit it is `Object`'s method's call on them (I-453). A
+//! too, CD-022 (1)); a plain call of `Object`'s member of objects that hold
+//! it by name or inherit it is `Object`'s method's call on them (I-453). A
 //! package's class is read so as the script's are (I-437): the back end's
 //! read by name finds its prototype's method bound too (`submilli:git`'s
 //! `Repository`, run by the parity crate).
 
 use super::classes::{ClassMember, ClassMemberKind};
 use super::declared::{InterfaceMember, MemberKind};
-use super::dispatch::{Group, Reading, Tag};
+use super::dispatch::{Group, Reading, Tag, Test};
 use super::expressions::skip_parentheses;
 use super::members::PropertyRead;
 use super::script::{Lowerer, Step, Stop};
@@ -185,7 +183,11 @@ impl<'l> Lowerer<'l, '_> {
     /// as `Object`'s method on the objects, which the back end dispatches
     /// to an own property or a class's method; a member some objects hold
     /// as a generic method is refused naming row `generic-value-conversions`
-    /// (O-141). `None` for any other access, whose call keeps its refusal.
+    /// (O-141). One group read by name where a value reads the member off
+    /// `Object.prototype`, or a built-in's, beside an object's own of
+    /// another type (`x.toString()` of an `Error | { toString: (k?: number)
+    /// => string }`, INT-131). `None` for any other access, whose call keeps
+    /// its refusal.
     pub(super) fn own_plain_call_groups(&mut self, callee: Node) -> Step<Option<Vec<Group<'l>>>> {
         self.own_groups(callee, OwnRule::Plain)
     }
@@ -274,6 +276,8 @@ impl<'l> Lowerer<'l, '_> {
         // its interface, `toString` of a `number[]`: `Object`'s method
         // reaches it, which the back end runs as the value's own, I-470.)
         let mut built_in = false;
+        // (And the arrays and byte arrays that read it off their prototype.)
+        let mut kinds: Vec<TypeId> = Vec::new();
         let object_member = rule == OwnRule::Plain && self.is_object_member(&name);
         for (value, _) in &objects {
             match self.class_reading_of_parts(*value, &name) {
@@ -305,9 +309,8 @@ impl<'l> Lowerer<'l, '_> {
                 // an interface's dispatched through a vtable (the script's,
                 // a caller's: its property, or its method, which its object
                 // holds by name, as its read as a value reads it, INT-052).
-                // A member a value reads off a built-in's prototype (an
-                // `Error`'s `toString`, `Object`'s) is no property the back
-                // end reads by name: such a receiver keeps its route.
+                // A member a value reads off a built-in's prototype keeps the
+                // plain call's route (`dispatch`), but for `Object`'s.
                 _ => {
                     let by_name = match self.reading_of(
                         *value,
@@ -340,6 +343,19 @@ impl<'l> Lowerer<'l, '_> {
                         })) => {
                             let held = super::members::holds_methods_by_name(owner);
                             interface_method |= held;
+                            // (A built-in's value that reads the name off
+                            // its prototype, `at` of a `number[]`: through
+                            // `?.` or `!` beside a class's method, an array
+                            // or a byte array by its kind, below, another by
+                            // name too, INT-131.)
+                            if !held && rule == OwnRule::Asserted {
+                                match self.kind_test(*value) {
+                                    Test::Array | Test::Bytes => kinds.push(*value),
+                                    Test::Tag | Test::Class(_) => {}
+                                }
+                                other = true;
+                                continue;
+                            }
                             held
                         }
                         _ => false,
@@ -361,23 +377,16 @@ impl<'l> Lowerer<'l, '_> {
         // member is of its type (`isTypeIdenticalTo`): an object's
         // `toString(x?: string)` takes arguments `Object`'s does not, so
         // its call is the read by name of the property JavaScript reads,
-        // and the call of it (I-470; an inherited member, which no read by
-        // name finds in the back end, is SUB-2526's). A built-in's value
-        // has no property a read by name finds: only `Object`'s method
-        // reaches its member, the route's refusal otherwise, INT-131's.)
+        // and the call of it (I-470). A member a value inherits, or a
+        // built-in's value reads off its prototype, is read by name too
+        // where another object's is not `Object`'s (INT-131): the property
+        // JavaScript finds there, which the back end's read does not
+        // (SUB-2526).)
         let object_member =
             object_member && !class_field && self.objects_hold_object_member(&objects, &name);
-        if built_in && !object_member {
-            return Ok(None);
-        }
-        // (Beside a class's field, an object that inherits the member has
-        // no own property a read by name finds: the route's refusal.)
-        if class_field && inherits {
-            return Ok(None);
-        }
         let taken = match rule {
             OwnRule::Asserted => class_method && (optional || other),
-            OwnRule::Plain => interface_method || object_member,
+            OwnRule::Plain => interface_method || object_member || built_in || inherits,
         };
         if !taken {
             return Ok(None);
@@ -420,11 +429,24 @@ impl<'l> Lowerer<'l, '_> {
                 None => return Ok(None),
             }
         };
+        let by_kind: rustc_hash::FxHashSet<TypeId> = kinds.iter().copied().collect();
+        let others: Vec<TypeId> = objects
+            .into_iter()
+            .map(|(value, _)| value)
+            .filter(|value| !by_kind.contains(value))
+            .collect();
+        if !kinds.is_empty() {
+            let Some(arrays) = self.kind_groups(&kinds, &name, &others) else {
+                return Ok(None);
+            };
+            groups.extend(arrays);
+        }
         groups.push(Group {
             tag: Tag::Object,
-            test: super::dispatch::Test::Tag,
-            types: objects.into_iter().map(|(value, _)| value).collect(),
+            test: Test::Tag,
+            types: others,
             reading,
+            admits: false,
         });
         Ok(Some(groups))
     }

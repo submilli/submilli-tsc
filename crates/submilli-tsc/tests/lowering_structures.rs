@@ -1366,8 +1366,8 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
     // `String`'s getter, an object's a field read by name (the script's
     // interface has no getter); a property of the script's interface that
     // holds a function is called as the field's value (INT-030); a method
-    // that two built-in objects declare is refused, `typeof` tells no two
-    // objects apart (INT-131's test of a value's interface, D-248, D-729).
+    // that two built-in objects declare is called on each, told apart by
+    // its run-time test (INT-131).
     let typed_ast = lowered(
         "interface HasLength { readonly length: number }\n\
          interface Holder { f: (n: number) => number }\n\
@@ -1397,14 +1397,26 @@ fn a_dispatch_reads_the_scripts_interface_by_name_and_calls_its_function_propert
             .any(|e| matches!(e.kind, TypedExprKind::CallClosure { .. }))
     );
     // A call of a member that the objects reach in two ways (two
-    // interfaces of the global scope) waits for a run-time test of a
-    // value's interface, which the contract lacks (INT-131, D-248, D-729).
+    // interfaces of the global scope): each interface's method.
+    let typed_ast = lowered(
+        "function f(x: string[] | Uint8Array): number { return x.slice(0).length; }\n\
+         function main(): number { return f([\"a\"]); }",
+    );
+    let called: Vec<&str> = expressions(&typed_ast)
+        .into_iter()
+        .filter_map(|e| match &e.kind {
+            TypedExprKind::MethodCall { iface, .. }
+            | TypedExprKind::GenericMethodCall { iface, .. }
+                if iface.as_str() != "submilli:prelude#ArrayConstructor" =>
+            {
+                Some(iface.as_str())
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(
-        messages(
-            "function f(x: string[] | Uint8Array): number { return x.slice(0).length; }\n\
-             function main(): number { return f([\"a\"]); }"
-        ),
-        [not_lowered("the member `x.slice` of a union of types")]
+        called,
+        ["submilli:prelude#Uint8Array", "submilli:prelude#Array"]
     );
 }
 
@@ -1863,28 +1875,15 @@ fn a_field_a_primitive_value_reads_as_a_method_is_lowered_where_it_is_tested() {
     // A number is a value of `HasFixed` (D-234), whose `toFixed` it reads
     // off its prototype, as a method: read as a value, only tested, it is
     // the function that throws if called (INT-052), and the objects' field
-    // is read by name; where its value is kept, the read is refused as a
-    // method read as a value, not read as the objects' field (INT-030,
-    // review round 6). (The fields are read-only: a writable one relates
+    // is read by name; where its value is kept, each is read by its name
+    // (I-267, INT-131). (The fields are read-only: a writable one relates
     // invariantly to the prototype's method, row
     // `writable-member-invariance`, O-21, PRF-020.)
-    for (source, construct) in [
-        (
-            "interface HasFixed { readonly toFixed: (d: number) => string }\nfunction f(h: HasFixed): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
-            "the method `h.toFixed` read as a value",
-        ),
-        (
-            "function f(h: { readonly toFixed: (d: number) => string }): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
-            "the method `h.toFixed` read as a value",
-        ),
-        (
-            "interface HasAt { readonly at: (i: number) => string | undefined }\nfunction f(h: HasAt): number { return typeof h[\"at\"] === \"function\" ? 1 : 0; }\nfunction main(): number { return f(\"abc\"); }",
-            "the method `h[\"at\"]` read as a value",
-        ),
-        (
-            "function f(h: { readonly toFixed: (d: number) => string } & { k?: number }): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
-            "the method `h.toFixed` read as a value",
-        ),
+    for source in [
+        "interface HasFixed { readonly toFixed: (d: number) => string }\nfunction f(h: HasFixed): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
+        "function f(h: { readonly toFixed: (d: number) => string }): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
+        "interface HasAt { readonly at: (i: number) => string | undefined }\nfunction f(h: HasAt): number { return typeof h[\"at\"] === \"function\" ? 1 : 0; }\nfunction main(): number { return f(\"abc\"); }",
+        "function f(h: { readonly toFixed: (d: number) => string } & { k?: number }): number { return typeof h.toFixed === \"function\" ? 1 : 0; }\nfunction main(): number { return f(1.5); }",
     ] {
         assert_eq!(messages(source), Vec::<String>::new(), "{source}");
         // Kept: `const g = h.toFixed`.
@@ -1893,7 +1892,7 @@ fn a_field_a_primitive_value_reads_as_a_method_is_lowered_where_it_is_tested() {
             "; return 0;",
             1,
         );
-        assert_eq!(messages(&kept), [not_lowered(construct)], "{kept}");
+        assert_eq!(messages(&kept), Vec::<String>::new(), "{kept}");
     }
 }
 

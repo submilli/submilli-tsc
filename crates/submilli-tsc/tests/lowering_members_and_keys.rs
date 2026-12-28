@@ -530,14 +530,29 @@ fn an_object_member_of_a_union_is_read_by_name_or_called_as_objects() {
         );
         assert!(calls_object_method(&lowered(&source)), "{source}");
     }
-    // A built-in's value beside a member of other parameters: no read by
-    // name finds the built-in's, the route's refusal (INT-131).
+    // A built-in's value beside a member of other parameters (INT-131): the
+    // array's by its kind, `Array`'s method, the object's its interface's.
     let source = format!(
         "{OBJECT_MEMBERS}function f(u: T1 | number[]): string {{\n  return u.toString();\n}}\n"
     );
-    assert_eq!(
-        messages(&source),
-        [not_lowered("the member `u.toString` of a union of types")],
+    assert!(
+        exprs(&lowered(&source))
+            .into_iter()
+            .any(|expr| matches!(&expr.kind,
+                TypedExprKind::MethodCall { iface, .. }
+                | TypedExprKind::GenericMethodCall { iface, .. }
+                    if iface.as_str() == "submilli:prelude#Array")),
+        "{source}"
+    );
+    // An `Error`'s, whose class nothing here names: all by name (the back
+    // end finds no inherited member so, SUB-2526).
+    let source = format!(
+        "{OBJECT_MEMBERS}function f(u: T1 | Error): string {{\n  return u.toString();\n}}\n"
+    );
+    let typed_ast = lowered(&source);
+    assert!(!calls_object_method(&typed_ast), "{source}");
+    assert!(
+        field_names(&typed_ast).contains(&"toString".to_string()),
         "{source}"
     );
 }

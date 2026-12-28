@@ -27,7 +27,11 @@
 //! - the test is `NonNull` where the field's type rejects `null` and
 //!   every other value of the inherited type is one of it; else the
 //!   field's own `Shape` where the back end tests it structurally where
-//!   a type holds it (a reference to an interface or an alias too); else
+//!   a type holds it (a reference to an interface or an alias too, and
+//!   what upstream's allowlist leaves out though its test tells it apart:
+//!   `runtime_tests::is_field_testable`), a class within an intersection
+//!   by its `instanceof`, as a cast tests it (`casts::with_class_tests`);
+//!   else
 //!   `Substituted` where it names a type parameter; else `NonNull` where
 //!   the inherited type admits `null` and the field's does not; else no
 //!   check (upstream's last step);
@@ -38,12 +42,15 @@
 //!   them (D-681).
 //!
 //! Upstream's step between `Shape` and `Substituted`, an interface's test
-//! (`InterfaceNarrowingTest`), is reached by a reference to an interface,
-//! which a held type's test covers (`Shape` first), and by an object type
-//! the back end has no structural test of, whose test of its members
-//! waits for I-574 (an object type's members that name an intersection, a
-//! mapped or a template-literal type): such a field takes the steps after
-//! it, and the lowering writes no `Interface` test.
+//! (`InterfaceNarrowingTest`), is reached by a reference to an interface
+//! or an object type the back end has no structural test of. A held
+//! type's test covers the first (`Shape` first), and an object type's
+//! members of an intersection, a template-literal type or `object` the
+//! second (I-574): the lowering writes no `Interface` test.
+//!
+//! What a value's run-time test cannot tell stays unread by it: of a
+//! brand (`string & { readonly brand: true }`) the test is its
+//! primitive's, since no value holds the rest.
 
 #![deny(
     clippy::unwrap_used,
@@ -300,12 +307,13 @@ impl Lowerer<'_, '_> {
         {
             return Ok(Some(FieldNarrowingTest::NonNull));
         }
-        if super::runtime_tests::is_held_testable(read) {
-            return Ok(Some(FieldNarrowingTest::Shape(read.peel().clone())));
+        if super::runtime_tests::is_field_testable(read) {
+            // (A class within an intersection by its `instanceof`.)
+            let tested = self.with_class_tests(field, read)?;
+            return Ok(Some(FieldNarrowingTest::Shape(tested.peel().clone())));
         }
-        // (Upstream's interface test comes here: of a reference to an
-        // interface, which a type holds testable, so never reached; of an
-        // object type the back end does not test structurally, I-574.)
+        // (Upstream's interface test comes here, of a reference to an
+        // interface or an object type: `Shape` tests both.)
         if names_type_parameter(read) {
             return Ok(Some(FieldNarrowingTest::Substituted));
         }

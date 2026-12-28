@@ -58,10 +58,6 @@ fn messages(source: &str) -> Vec<String> {
         .collect()
 }
 
-fn not_lowered(construct: &str) -> String {
-    format!("this compiler cannot lower {construct} to the runtime's typed AST yet")
-}
-
 fn expr(typed_ast: &TypedAst, id: ExprId) -> &TypedExpr {
     typed_ast.try_expr(id).unwrap()
 }
@@ -654,14 +650,21 @@ fn a_key_that_is_a_name_holds_a_type_parameters_value_inside_its_bounds_view() {
     // `r[K]`, `r[key()]`, `xs[L]`.
     assert_eq!(viewed_holds, 3);
     // A template key that may name a member of a part that reads names
-    // through an index signature, and a number's template there too.
+    // through an index signature, and a number's template there too: read
+    // by the key's name on the view of that part (I-185, INT-131).
     for key in ["`le${string}`", "`${number}`"] {
         let source = format!(
             "function at(x: number[] & {{ [k: string]: number }}, k: {key}): number {{ return x[k]; }}\nfunction main(): number {{ return 0; }}"
         );
-        assert_eq!(
-            messages(&source),
-            [not_lowered(&format!("an element index of type `{key}`"))],
+        let typed_ast = lowered(&source);
+        assert!(
+            (0..typed_ast.exprs_len()).any(|index| {
+                let id = ExprId(u32::try_from(index).unwrap());
+                matches!(&expr(&typed_ast, id).kind,
+                    TypedExprKind::IndexAccess { receiver, .. }
+                        if matches!(expr(&typed_ast, *receiver).kind,
+                            TypedExprKind::Cast { check: None, .. }))
+            }),
             "{source}"
         );
     }

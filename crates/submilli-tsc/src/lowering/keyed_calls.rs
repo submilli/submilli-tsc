@@ -40,7 +40,7 @@ use submilli_front_end::{ExprId, Ident, Span, StmtId, Type};
 use super::classes::{ClassMember, ClassMemberKind};
 use super::declared::{InterfaceMember, MemberKind};
 use super::dispatch::{
-    CALLEE_TEMPORARY, Group, HeldReceiver, Reading, Site, Tag, Temporary, Use, group_method,
+    CALLEE_TEMPORARY, Group, HeldReceiver, Reading, Site, Tag, Temporary, Test, Use, group_method,
 };
 use super::members::PropertyRead;
 use super::script::{Lowerer, Step};
@@ -157,7 +157,7 @@ impl<'l> Lowerer<'l, '_> {
                 return None;
             }
             let groups = if tested {
-                self.own_key_groups(left, key_ty, groups)?
+                self.own_key_groups(left, (&name, key_ty), groups)?
             } else {
                 groups
             };
@@ -170,7 +170,9 @@ impl<'l> Lowerer<'l, '_> {
                     }
                     // (A value of no such member, `Absent`, a hidden
                     // error's: not this route's.)
-                    None => group.reading.reads_field(),
+                    None => {
+                        group.reading.reads_field() || matches!(group.reading, Reading::Unreached)
+                    }
                 }
             });
             if !called {
@@ -202,6 +204,15 @@ impl<'l> Lowerer<'l, '_> {
                             _ => false,
                         })
                     })
+                // (Arrays beside objects that hold the name, all read by
+                // name: the call is by kind, INT-131.)
+                || self
+                    .member_groups(left, name, Use::Call)
+                    .is_some_and(|groups| {
+                        groups
+                            .iter()
+                            .any(|group| matches!(group.test, Test::Array | Test::Bytes))
+                    })
         })
     }
 
@@ -215,14 +226,15 @@ impl<'l> Lowerer<'l, '_> {
     /// vtable interface's, a primitive's method): the objects one group,
     /// read by name on the object view of the member alone (`Reading::Own`,
     /// of TypeScript's type of the name's read, `key_ty` the key's value
-    /// that names it), the primitives' groups kept; `groups` as they are
-    /// otherwise. `None` where an object reads it in no way a read by name
+    /// that names it), the primitives' groups kept, and the arrays' and byte
+    /// arrays', whose methods are called by kind (INT-131); `groups` as they
+    /// are otherwise. `None` where an object reads it in no way a read by name
     /// finds (a built-in's prototype's member): the call is the route's
     /// after.
     fn own_key_groups(
         &mut self,
         left: Node,
-        key_ty: crate::prelude::TypeId,
+        (name, key_ty): (&str, crate::prelude::TypeId),
         groups: Vec<Group<'l>>,
     ) -> Option<Vec<Group<'l>>> {
         let (mut class_method, mut optional, mut other) = (false, false, false);
@@ -255,6 +267,10 @@ impl<'l> Lowerer<'l, '_> {
                 {
                     other = true;
                 }
+                // (Arrays' and byte arrays', by kind, below.)
+                Reading::Interface(_) | Reading::Part { .. } if self.is_of_kind(group) => {
+                    other = true;
+                }
                 _ => by_name = false,
             }
         }
@@ -275,13 +291,33 @@ impl<'l> Lowerer<'l, '_> {
         let (objects, mut kept): (Vec<Group<'l>>, Vec<Group<'l>>) = groups
             .into_iter()
             .partition(|group| group.tag == Tag::Object);
+        let (kinds, others): (Vec<Group<'l>>, Vec<Group<'l>>) = objects
+            .into_iter()
+            .partition(|group| !group.reading.reads_field() && self.is_of_kind(group));
+        let types = |groups: Vec<Group<'l>>| -> Vec<crate::prelude::TypeId> {
+            groups.into_iter().flat_map(|group| group.types).collect()
+        };
+        let (kinds, others) = (types(kinds), types(others));
+        if !kinds.is_empty() {
+            kept.extend(self.kind_groups(&kinds, name, &others)?);
+        }
         kept.push(Group {
             tag: Tag::Object,
-            test: super::dispatch::Test::Tag,
-            types: objects.into_iter().flat_map(|group| group.types).collect(),
+            test: Test::Tag,
+            types: others,
             reading: Reading::Own { ty },
+            admits: false,
         });
         Some(kept)
+    }
+
+    /// Whether the values of `group` are arrays, or byte arrays, which a
+    /// run-time test tells from other objects.
+    fn is_of_kind(&mut self, group: &Group<'l>) -> bool {
+        group
+            .types
+            .first()
+            .is_some_and(|ty| matches!(self.kind_test(*ty), Test::Array | Test::Bytes))
     }
 
     /// The member `name` of the receiver `left` where its value is one
@@ -304,9 +340,10 @@ impl<'l> Lowerer<'l, '_> {
         let (class, member) = self.class_reading(value, name)?;
         Some(Group {
             tag: Tag::Object,
-            test: super::dispatch::Test::Class(class),
+            test: Test::Class(class),
             types: vec![value],
             reading: Reading::Class(member),
+            admits: false,
         })
     }
 
@@ -655,14 +692,17 @@ impl<'l> Lowerer<'l, '_> {
             match (group_method(group.reading, key), viewed) {
                 (Some(called), Some(receiver)) => lowerer.held_method_call(
                     node,
-                    (&called, &group.types, &name.name),
-                    None,
+                    (&called, group, &name.name),
+                    (None, group.admits.then_some(&calls.site.ty)),
                     receiver,
                     held,
                 ),
                 // A field's function, held before the arguments.
                 (None, None) if group.reading.reads_field() && callee.is_some() => {
                     lowerer.held_field_call(node, callee_node, group, &name, held)
+                }
+                (None, None) if matches!(group.reading, Reading::Unreached) => {
+                    lowerer.unreached_read(node)
                 }
                 // A defence: a method's branch has its view, and a field's
                 // call its held function (`key_name_calls`).

@@ -555,13 +555,15 @@ impl<'l> Lowerer<'l, '_> {
     /// reads no `this`; or, of a narrower field (row
     /// `field-redeclaration-narrowing`, O-163, I-422), where the back end
     /// tests a value against the field's type `ty` (`casts`' untested
-    /// part): the getter checks the inherited value there
-    /// (`lower_own_shadow`); where it does not, the field keeps its
-    /// global, whose guard throws at a read before the initializer, as it
-    /// does for every static field. Of an accessor of no getter, JavaScript reads `undefined`
-    /// (row `setter-only-read`); a method that reads `this` read as a value
-    /// is row `static-method-value-this`'s (O-157); a generic value would
-    /// need a conversion (I-426): the field keeps its global there too.
+    /// part, or, as an instance's narrowed field is tested, `field_checks`:
+    /// a function by its arity, an interface by its methods, I-581): the
+    /// getter checks the inherited value there (`lower_own_shadow`); where
+    /// it does not, the field keeps its global, whose guard throws at a read
+    /// before the initializer, as it does for every static field. Of an
+    /// accessor of no getter, JavaScript reads `undefined` (row
+    /// `setter-only-read`); a method that reads `this` read as a value is row
+    /// `static-method-value-this`'s (O-157); a generic value would need a
+    /// conversion (I-426): the field keeps its global there too.
     fn reads_as_field(
         &mut self,
         entry: &'l TypeSymbol,
@@ -601,7 +603,9 @@ impl<'l> Lowerer<'l, '_> {
         };
         let field_ty = self.checker.get_type_of_symbol(field);
         let base_ty = self.checker.get_type_of_symbol(base);
-        self.checker.is_type_assignable_to(base_ty, field_ty) || self.untested_part(ty).is_none()
+        self.checker.is_type_assignable_to(base_ty, field_ty)
+            || self.untested_part(ty).is_none()
+            || super::runtime_tests::is_field_testable(ty)
     }
 
     /// The message of the check of the inherited static the class
@@ -1294,11 +1298,20 @@ impl<'l> Lowerer<'l, '_> {
             span,
             held_ty,
         )?;
+        // (A class within an intersection by its `instanceof`, as an
+        // instance's narrowed field, `field_checks`.)
+        let tested = match self.static_symbol(entry, name) {
+            Some(field) => {
+                let field = self.checker.get_type_of_symbol(field);
+                self.with_class_tests(field, ty)?
+            }
+            None => ty.clone(),
+        };
         let checked = self.push_expr(
             TypedExprKind::Cast {
                 value: read,
                 target_ty: ty.clone(),
-                check: Some(Box::new(ty.clone())),
+                check: Some(Box::new(tested)),
             },
             span,
             ty.clone(),

@@ -309,6 +309,25 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// [`lower_type`](Self::lower_type) of a part of a type inside the
+    /// bodies of the aliases of the types `around`, outermost first: an
+    /// alias of them named again is its reference, as where the whole was
+    /// lowered.
+    pub(super) fn lower_type_inside_aliases(
+        &mut self,
+        t: TypeId,
+        around: &[TypeId],
+    ) -> Result<Option<Type>, TypeLimit> {
+        let mut walk = Walk::new();
+        for outer in around {
+            if let Some(alias) = self.alias_of(*outer) {
+                walk.active.push((*outer, walk.aliases.len()));
+                walk.enter_alias(alias.symbol);
+            }
+        }
+        self.lower_root_type(t, walk)
+    }
+
     /// `t` lowered, once per type: a later use copies it. `None` for a
     /// type outside the subset
     /// ([`outside`](Self::outside) says which way).

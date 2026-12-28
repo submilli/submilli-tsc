@@ -140,9 +140,8 @@ fn instanceof_uint8array_is_the_contracts_instance_of_the_byte_array() {
     assert_eq!(kind_tests(&typed_ast), (2, 0));
     // A value of the constructor's interface that is no name of the
     // prelude's constructor (a local holding it, a parameter): another
-    // object of its shape may be there, so no such test (refused, as at
-    // the base: it needs the run-time test of a value's interface,
-    // INT-131).
+    // object of its shape may be there, so no such test (refused by the
+    // operator's decision on CD-027 (b), owner EXT-001).
     for (source, right) in [
         (
             "function f(x: unknown): boolean {\n  const U = Uint8Array;\n  return x instanceof U;\n}\n",
@@ -218,14 +217,13 @@ fn a_checked_cast_to_a_class_is_tested_by_the_classs_instanceof() {
 fn a_class_tested_only_in_part_stays_refused_with_the_rows_help() {
     // At type arguments, a field of a type parameter of a function type
     // (its own, or its base's), or a type argument of one; a class beside
-    // a primitive (the back end tests the primitive alone) or another
-    // class (I-332, INT-131).
+    // a primitive (the back end tests the primitive alone). (Beside another
+    // object type each part is tested, INT-131: `lowering_two_ways`.)
     for (cast, target) in [
         ("u as Lazy<number>", "Lazy<number>"),
         ("u as Sub<number>", "Sub<number>"),
         ("u as Box<() => number>", "Box<() => number>"),
         ("u as number & Y", "number & Y"),
-        ("u as Shape & Y", "Shape & Y"),
     ] {
         let source = format!(
             "{CLASSES}function f(u: unknown): number {{\n  const x = {cast};\n  return 0;\n}}\n"
@@ -234,8 +232,7 @@ fn a_class_tested_only_in_part_stays_refused_with_the_rows_help() {
         let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(found, [common::untested_cast(target)], "{cast}");
         // A class beside a primitive has the class's help; a function
-        // part the function's (`Shape & Y` is lowered as one object of
-        // fields, whose method `area` is tested by its name, I-332).
+        // part the function's.
         let expected = if target == "number & Y" {
             "tests a class by its `instanceof`"
         } else {

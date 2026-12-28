@@ -98,6 +98,11 @@ packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/f
 1172_date_utc_held_with_arguments_left_out.ts	SUB-2115	result	1	1\n2\n3\n
 1187_object_assign_onto_a_primitive.ts	SUB-2855	throws	TypeError: Object.assign target must be an object; primitive wrappers are unsupported	(nothing)
 1188_object_assign_of_an_instance_onto_an_instance.ts	SUB-2129	result	9:1	(nothing)
+1201_elements_beside_an_index_signature.ts	SUB-2816	throws	type mismatch: expected NumericKeyX & NumericKeyR, got array	(nothing)
+1202_elements_of_an_interface_over_a_tuple.ts	SUB-2390	codegen	type nesting exceeds the compiler limit of 512 levels
+1207_members_inherited_from_object_beside_a_field.ts	SUB-2526	throws	non-null assertion failed	(nothing)
+1208_a_built_in_function_read_two_ways.ts	SUB-2857	result	false	(nothing)
+1209_a_narrowed_field_of_an_intersection_with_a_class.ts	SUB-2859	result	objectTEobject / objectobjectobject	(nothing)
 packages/modules/test_module_early_read	SUB-2852	result	0	(nothing)
 packages/modules/test_merged_type_and_const	SUB-2853	throws	unknown import: `@t/geo::mod:@t/geo#more#Own`	(nothing)
 packages/modules/test_function_identity	SUB-2854	result	2 false	(nothing)

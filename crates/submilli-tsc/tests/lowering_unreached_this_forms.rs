@@ -420,8 +420,8 @@ fn a_value_of_several_parts_is_the_instance_where_any_object_or_the_cast_takes_i
         assert_eq!(this_narrowed_to(&typed_ast).len(), 2, "{body}");
     }
     // A cast to what no candidate is (the intersection of the parts, I-471):
-    // the view checked at the place's type (no check: the back end tests an
-    // intersection with a class only in part, I-332).
+    // the view at the place's type (no check: TypeScript assigns the
+    // instance to it).
     let typed_ast = lowered(&twice(
         "const o = this as Other & Third;\n        return o.t;",
     ));
@@ -444,7 +444,7 @@ fn a_value_of_several_parts_is_the_instance_where_any_object_or_the_cast_takes_i
     ] {
         let uses = checked_uses(&lowered(&twice(body)));
         assert!(
-            matches!(uses.as_slice(), [(viewed, Type::Intersection(_), false)] if viewed == "Other"),
+            matches!(uses.as_slice(), [(viewed, Type::Intersection(_), true)] if viewed == "Other"),
             "{body}: {uses:?}"
         );
     }

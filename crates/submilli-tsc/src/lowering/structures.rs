@@ -130,6 +130,19 @@ impl Lowerer<'_, '_> {
         Ok(Type::union(members))
     }
 
+    /// The members of the union `t` as [`Self::lower_union_type`] lowers
+    /// them, an alias of a union the source wrote there among them; `None`
+    /// for another type.
+    pub(super) fn members_of_union(&self, t: TypeId) -> Option<Vec<TypeId>> {
+        let TypeData::Union(union) = &self.checker.ty(t).data else {
+            return None;
+        };
+        Some(
+            self.written_union_members(t, union.origin)
+                .unwrap_or_else(|| union.union_or_intersection.types.to_vec()),
+        )
+    }
+
     /// The members of the union `origin` that the checker flattened into
     /// `t`, where one of them is an alias of a union: what the source
     /// wrote. `None` for a union of no such origin.

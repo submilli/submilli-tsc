@@ -46,18 +46,69 @@
 //! I-195); a cast as one is row `cast-write-target`'s error (`cast_rules`),
 //! which covers the lowering's refusal ([`Lowerer::refuse_cast_target`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use submilli_front_end::type_size::{TypeBudget, TypeLimits, map_children};
+use rustc_hash::FxHashSet;
+use submilli_front_end::compiler_limits::{MAX_TYPE_DEPTH, MAX_TYPE_NODES, MAX_TYPE_WORK};
+use submilli_front_end::type_size::{TypeBudget, TypeLimits, TypeTooLarge, map_children, measure};
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{Dispatch, ExprId, MangledName, Type, TypeKind, TypeSymbol};
 
+use super::declared::TypeDeclaration;
 use super::expressions::skip_parentheses;
 use super::script::{Lowerer, Step, Stop};
+use super::types::TypeLimit;
 use crate::diagnostic::Stc;
 use crate::prelude::{
-    Node, SignatureId, SignatureKind, SymbolFlags, SyntaxKind, TypeFlags, TypeId,
+    Node, SignatureId, SignatureKind, SymbolFlags, SyntaxKind, TypeData, TypeFlags, TypeId,
 };
+
+/// Where the walk of a cast's target for the classes it names is
+/// ([`Lowerer::with_class_tests`]).
+#[derive(Default)]
+struct ClassWalk {
+    /// The types whose aliases are written out around this place, outermost
+    /// first: one named again is its reference.
+    aliases: Vec<TypeId>,
+    /// The intersections whose parts are being tested around this place.
+    intersections: Vec<TypeId>,
+    /// The levels of the walk around this place.
+    depth: u32,
+    /// The levels entered and the nodes of the parts lowered so far.
+    work: u64,
+}
+
+impl ClassWalk {
+    /// Enters a level: a type's is one, and one more where its values are a
+    /// union's. Past the contract's limits, that limit's failure.
+    fn enter(&mut self) -> Result<(), TypeLimit> {
+        self.spend(1)?;
+        if self.depth >= MAX_TYPE_DEPTH.saturating_mul(2) {
+            return Err(TypeTooLarge::Depth.into());
+        }
+        self.depth = self.depth.saturating_add(1);
+        Ok(())
+    }
+
+    /// Leaves the level entered last.
+    fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    /// Counts the nodes of `lowered`, a part lowered for the walk.
+    fn charge(&mut self, lowered: &Type) -> Result<(), TypeLimit> {
+        self.spend(measure(lowered, MAX_TYPE_NODES, MAX_TYPE_DEPTH)?.nodes)
+    }
+
+    /// Counts `steps` against the contract's allowance.
+    fn spend(&mut self, steps: u64) -> Result<(), TypeLimit> {
+        self.work = self.work.saturating_add(steps);
+        if self.work > MAX_TYPE_WORK {
+            return Err(TypeTooLarge::Work.into());
+        }
+        Ok(())
+    }
+}
 
 impl Lowerer<'_, '_> {
     /// The cast `node` (`x as T`, `<T>x`), at the current level, its
@@ -196,11 +247,15 @@ impl Lowerer<'_, '_> {
         let mut by_members = None;
         if !is_proven || is_ruled_out {
             by_members = self.tested_by_members(target, &target_ty, node)?;
-            let tested = by_members.as_ref().unwrap_or(&target_ty);
-            if !is_proven && let Some(untested) = self.untested_part(tested) {
+            let tested = if is_proven {
+                by_members.as_ref().unwrap_or(&target_ty).clone()
+            } else {
+                self.class_tests_by_members(target, &target_ty, by_members.as_ref())?
+            };
+            if !is_proven && let Some(untested) = self.untested_part(&tested) {
                 return Err(self.refuse_untested_cast(node, target, untested));
             }
-            check = Some(Box::new(self.cast_check(tested)));
+            check = Some(Box::new(self.cast_check(&tested)));
         }
         let span = self.span(node)?;
         let id = self.push_expr(
@@ -243,8 +298,8 @@ impl Lowerer<'_, '_> {
             return Ok((value, value_ty));
         }
         let by_members = self.tested_by_members(declared, target_ty, declaration)?;
-        let tested = by_members.as_ref().unwrap_or(target_ty);
-        if let Some(untested) = self.untested_part(tested) {
+        let tested = self.class_tests_by_members(declared, target_ty, by_members.as_ref())?;
+        if let Some(untested) = self.untested_part(&tested) {
             let annotation = declaration.type_(self.ast);
             let what = format!(
                 "the value `JSON.parse` gives the type `{}`",
@@ -252,7 +307,7 @@ impl Lowerer<'_, '_> {
             );
             return Err(self.refuse_untested(annotation, what, untested));
         }
-        let check = Some(Box::new(self.cast_check(tested)));
+        let check = Some(Box::new(self.cast_check(&tested)));
         let span = self.span(initializer)?;
         let id = self.push_expr(
             TypedExprKind::Cast {
@@ -293,6 +348,454 @@ impl Lowerer<'_, '_> {
                 Err(Stop::Failed(limit.into_failure(Some(span))))
             }
         }
+    }
+
+    /// [`Self::with_class_tests`] of a checked cast to `target`, lowered to
+    /// `target_ty`, or to `by_members` by the members TypeScript knows
+    /// ([`Self::tested_by_members`]): the types the walk lowers are then
+    /// written by these too. Where the back end tests a class of it only in
+    /// part (`Box<T> & { n: number }`, `untested_part`) and the members
+    /// whole, the members alone.
+    fn class_tests_by_members(
+        &mut self,
+        target: TypeId,
+        target_ty: &Type,
+        by_members: Option<&Type>,
+    ) -> Step<Type> {
+        let tested = match by_members {
+            Some(known) => self.by_members(|lowerer| lowerer.with_class_tests(target, known))?,
+            None => self.with_class_tests(target, target_ty)?,
+        };
+        let members = by_members.unwrap_or(target_ty);
+        if tested != *members
+            && self.untested_part(&tested).is_some()
+            && self.untested_part(members).is_none()
+        {
+            return Ok(members.clone());
+        }
+        Ok(tested)
+    }
+
+    /// The type `ty`, `t` lowered, with each intersection of a class and
+    /// other object types, which the lowering writes as one object type (or
+    /// as a type parameter's refinement), the intersection of the class and
+    /// that type: a checked cast's test tells the class by its `instanceof`
+    /// (D-662), not by its members (`u as Shape & { code: number }`, I-332).
+    /// A narrowed field's test asks the same (`field_checks`). A type that
+    /// is past the type limits with its classes is that limit's failure.
+    pub(super) fn with_class_tests(&mut self, t: TypeId, ty: &Type) -> Step<Type> {
+        let tested = self
+            .class_tests_within(&[t], ty, &mut ClassWalk::default())
+            .map_err(|limit| Stop::Failed(limit.into_failure(None)))?;
+        let Some(tested) = tested else {
+            return Ok(ty.clone());
+        };
+        submilli_front_end::type_size::check(&tested)
+            .map_err(|exceeded| Stop::Failed(TypeLimit::from(exceeded).into_failure(None)))?;
+        // (An alias written in a generic function's block has no label in
+        // the tree, so that the walk may write it out where the target has its
+        // reference: no test of the target, which keeps its own, I-1438.)
+        if !tests_classes_of(&tested, ty, 1) {
+            return Ok(ty.clone());
+        }
+        Ok(tested)
+    }
+
+    /// [`Self::with_class_tests`] of the part `ty`, which each of the
+    /// checker's types `ts` lowers to there (several members of a union may
+    /// lower to one type: `(S | V) & { b: number }` of two classes of the
+    /// same members), a level of `walk`; `None` where it holds no such
+    /// intersection. A walk down `ty` and the parts of its intersections; a
+    /// recursive alias met again inside itself is its reference, which the
+    /// back end tests by the alias's declaration, the members alone.
+    fn class_tests_within(
+        &mut self,
+        ts: &[TypeId],
+        ty: &Type,
+        walk: &mut ClassWalk,
+    ) -> Result<Option<Type>, TypeLimit> {
+        walk.enter()?;
+        let tested = self.class_tests_of_kind(ts, ty, walk);
+        walk.leave();
+        tested
+    }
+
+    /// [`Self::class_tests_within`] of `ty` by what it is.
+    fn class_tests_of_kind(
+        &mut self,
+        ts: &[TypeId],
+        ty: &Type,
+        walk: &mut ClassWalk,
+    ) -> Result<Option<Type>, TypeLimit> {
+        // (An optional field's type is written without its `undefined`: the
+        // checker's union has the other members.)
+        let is_union = |t: &TypeId| matches!(self.checker.ty(*t).data, TypeData::Union(_));
+        Ok(match ty {
+            Type::Alias {
+                mangled,
+                package,
+                name,
+                args,
+                ty: body,
+            } => {
+                // (A defence: an alias that no type here names would be
+                // written out again at each level below.)
+                let Some((alias, ts)) = self.named_by(ts, mangled) else {
+                    return Ok(None);
+                };
+                walk.aliases.push(alias);
+                let body = self.class_tests_within(&ts, body, walk);
+                walk.aliases.pop();
+                body?.map(|body| Type::Alias {
+                    mangled: mangled.clone(),
+                    package: package.clone(),
+                    name: name.clone(),
+                    args: args.clone(),
+                    ty: Box::new(body),
+                })
+            }
+            _ if ts.iter().any(is_union) => self.class_tests_of_members(ts, ty, walk)?,
+            Type::Object { .. } => {
+                let tested = self.class_tests_of_fields(ts, ty, walk)?;
+                match self.classes_of(ts)? {
+                    Some(classes) => {
+                        let rest = self.without_class_members(ts, tested.as_ref().unwrap_or(ty))?;
+                        Some(Type::intersection(vec![classes, rest]))
+                    }
+                    None => tested,
+                }
+            }
+            // (Of a type parameter or a `this`: `S & U`, `this & { … }`.)
+            // (An intersection of several others, or of an array.)
+            Type::Refined { .. } | Type::Intersection(_) => self.class_tests_of_parts(ts, walk)?,
+            Type::Readonly(array) => self
+                .class_tests_within(ts, array, walk)?
+                .map(|array| Type::Readonly(Box::new(array))),
+            Type::Array(element) => {
+                let Some(arguments) = self.arguments_at(ts, 0) else {
+                    return Ok(None);
+                };
+                self.class_tests_within(&arguments, element, walk)?
+                    .map(|element| Type::Array(Box::new(element)))
+            }
+            Type::Tuple(tuple) => {
+                let mut tested = tuple.clone();
+                let mut changed = false;
+                // (An element after a variadic one is the argument after its.)
+                for (at, element) in tuple.elements.iter().enumerate() {
+                    let past = tuple
+                        .variadic
+                        .as_ref()
+                        .is_some_and(|variadic| variadic.at <= at);
+                    let Some(arguments) =
+                        self.arguments_at(ts, at.saturating_add(usize::from(past)))
+                    else {
+                        continue;
+                    };
+                    if let Some(part) = self.class_tests_within(&arguments, element, walk)?
+                        && let Some(element) = tested.elements.get_mut(at)
+                    {
+                        *element = part;
+                        changed = true;
+                    }
+                }
+                changed.then_some(Type::Tuple(tested))
+            }
+            _ => None,
+        })
+    }
+
+    /// [`Self::class_tests_within`] of a union's members: each entry of `ty`
+    /// (a union, or the one type that all the members lower to) by the
+    /// members of `ts` that it stands for. `None` where a member's entry is
+    /// not found (a defence), whose values the others' test might reject.
+    fn class_tests_of_members(
+        &mut self,
+        ts: &[TypeId],
+        ty: &Type,
+        walk: &mut ClassWalk,
+    ) -> Result<Option<Type>, TypeLimit> {
+        let entries = match ty {
+            Type::Union(entries) => entries.as_slice(),
+            _ => std::slice::from_ref(ty),
+        };
+        // By what the entries are, as the walk is inside an alias's type: the
+        // members of each, and the aliases of unions they were written in.
+        let mut held: BTreeMap<&Type, (Vec<TypeId>, Vec<TypeId>)> = entries
+            .iter()
+            .map(|entry| (entry.peel(), Default::default()))
+            .collect();
+        let outside = walk.aliases.len();
+        let mut pending: Vec<(TypeId, Vec<TypeId>)> = self
+            .object_members(ts)
+            .into_iter()
+            .map(|member| (member, Vec::new()))
+            .collect();
+        let mut seen: FxHashSet<TypeId> = pending.iter().map(|(member, _)| *member).collect();
+        while let Some((member, mut within)) = pending.pop() {
+            walk.aliases.extend(&within);
+            let lowered = self.lower_type_inside_aliases(member, &walk.aliases);
+            walk.aliases.truncate(outside);
+            if let Some((members, around)) =
+                lowered?.and_then(|lowered| held.get_mut(lowered.peel()))
+            {
+                members.push(member);
+                *around = within;
+                continue;
+            }
+            // (An alias of a union, of which the lowered union holds the
+            // members, lowered inside it.)
+            if self.members_of_union(member).is_none() {
+                return Ok(None);
+            }
+            within.push(member);
+            for inner in self.object_members(&[member]) {
+                if seen.insert(inner) {
+                    pending.push((inner, within.clone()));
+                }
+            }
+        }
+        let mut changed = false;
+        let mut tested = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let part = match held.get(entry.peel()) {
+                Some((members, around)) if !members.is_empty() => {
+                    walk.aliases.extend(around);
+                    let part = self.class_tests_within(members, entry, walk);
+                    walk.aliases.truncate(outside);
+                    part?
+                }
+                _ => None,
+            };
+            changed |= part.is_some();
+            tested.push(part.unwrap_or_else(|| entry.clone()));
+        }
+        Ok(changed.then(|| Type::union(tested)))
+    }
+
+    /// [`Self::class_tests_within`] of the fields of the object type `ty`.
+    fn class_tests_of_fields(
+        &mut self,
+        ts: &[TypeId],
+        ty: &Type,
+        walk: &mut ClassWalk,
+    ) -> Result<Option<Type>, TypeLimit> {
+        let Type::Object { fields, .. } = ty else {
+            return Ok(None);
+        };
+        let mut tested = BTreeMap::new();
+        for (name, field) in fields {
+            let port_name = crate::sources::port_text(name);
+            let mut types = Vec::with_capacity(ts.len());
+            for t in ts {
+                let property = self.checker.get_property_of_type_exported(*t, &port_name);
+                if !property.is_nil() {
+                    types.push(self.checker.get_type_of_symbol(property));
+                }
+            }
+            if types.len() != ts.len() {
+                continue;
+            }
+            types.sort_unstable();
+            types.dedup();
+            if let Some(part) = self.class_tests_within(&types, &field.ty, walk)? {
+                tested.insert(name.clone(), part);
+            }
+        }
+        Ok((!tested.is_empty()).then(|| {
+            let mut ty = ty.clone();
+            if let Type::Object { fields, .. } = &mut ty {
+                for (name, part) in tested {
+                    if let Some(field) = fields.get_mut(&name) {
+                        field.ty = part;
+                    }
+                }
+            }
+            ty
+        }))
+    }
+
+    /// [`Self::class_tests_within`] of the refinement or the intersection
+    /// that each of the intersections `ts` lowers to: the parts of each,
+    /// every one tested by itself, as a refinement's own test is of its type
+    /// alone. `None` where one names no class, in a part or below it, has a
+    /// part of no lowering, or is met again inside itself.
+    fn class_tests_of_parts(
+        &mut self,
+        ts: &[TypeId],
+        walk: &mut ClassWalk,
+    ) -> Result<Option<Type>, TypeLimit> {
+        let mut tests = Vec::with_capacity(ts.len());
+        for t in ts {
+            if walk.intersections.contains(t) {
+                return Ok(None);
+            }
+            walk.intersections.push(*t);
+            let tested = self.class_tests_of_intersection(*t, walk);
+            walk.intersections.pop();
+            let Some(tested) = tested? else {
+                return Ok(None);
+            };
+            tests.push(tested);
+        }
+        Ok((!tests.is_empty()).then(|| Type::union(tests)))
+    }
+
+    /// [`Self::class_tests_of_parts`] of the one intersection `t`.
+    fn class_tests_of_intersection(
+        &mut self,
+        t: TypeId,
+        walk: &mut ClassWalk,
+    ) -> Result<Option<Type>, TypeLimit> {
+        let mut names_class = false;
+        let mut parts = Vec::new();
+        for part in self.parts_of_intersection(t) {
+            if let Some(class) = self.class_of(part)? {
+                names_class = true;
+                parts.push(class);
+                continue;
+            }
+            let Some(lowered) = self.lower_type_inside_aliases(part, &walk.aliases)? else {
+                return Ok(None);
+            };
+            walk.charge(&lowered)?;
+            let tested = self.class_tests_within(&[part], &lowered, walk)?;
+            names_class |= tested.is_some();
+            parts.push(tested.unwrap_or(lowered));
+        }
+        Ok(names_class.then(|| Type::intersection(parts)))
+    }
+
+    /// The type that names the alias `mangled` of the entry that the types
+    /// `ts` all lower to, with the types its body is walked for: one of
+    /// `ts`, with them all; or a member of a union of them (an optional
+    /// field's, beside `undefined`), with the members, which the body, inside
+    /// the alias, is the lowering of.
+    fn named_by(&mut self, ts: &[TypeId], mangled: &MangledName) -> Option<(TypeId, Vec<TypeId>)> {
+        if let Some(named) = ts.iter().find(|t| self.names_alias(**t, mangled)) {
+            return Some((*named, ts.to_vec()));
+        }
+        let members = self.object_members(ts);
+        let named = members.iter().find(|t| self.names_alias(**t, mangled))?;
+        Some((*named, members))
+    }
+
+    /// Whether the checker's type `t` is written as the alias `mangled`.
+    fn names_alias(&mut self, t: TypeId, mangled: &MangledName) -> bool {
+        self.alias_of(t).is_some_and(|alias| {
+            matches!(
+                self.type_declaration(alias.symbol),
+                TypeDeclaration::Declared(entry, _) if entry.mangled_name == *mangled
+            )
+        })
+    }
+
+    /// The object types, intersections and aliases of unions among the types
+    /// `ts` and the members of the unions among them, as the lowering of
+    /// each union takes them, each once.
+    fn object_members(&self, ts: &[TypeId]) -> Vec<TypeId> {
+        let mut seen = FxHashSet::default();
+        let mut found = Vec::new();
+        for t in ts {
+            for member in self.members_of_union(*t).unwrap_or_else(|| vec![*t]) {
+                let holds_objects = self
+                    .checker
+                    .ty(member)
+                    .flags
+                    .intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION | TypeFlags::UNION);
+                if holds_objects && seen.insert(member) {
+                    found.push(member);
+                }
+            }
+        }
+        found
+    }
+
+    /// The classes whose instances the values of `ts`, each an intersection
+    /// with a class, are: the classes of one, or the union of each one's;
+    /// `None` where one names no class.
+    fn classes_of(&mut self, ts: &[TypeId]) -> Result<Option<Type>, TypeLimit> {
+        let mut classes = Vec::with_capacity(ts.len());
+        for t in ts {
+            let mut own = Vec::new();
+            for part in self.parts_of_intersection(*t) {
+                if let Some(class) = self.class_of(part)? {
+                    own.push(class);
+                }
+            }
+            if own.is_empty() {
+                return Ok(None);
+            }
+            classes.push(Type::intersection(own));
+        }
+        Ok((!classes.is_empty()).then(|| Type::union(classes)))
+    }
+
+    /// The object type `ty`, the members of the intersections `ts`, without
+    /// those that only a class of each declares, which the class's test
+    /// compares: a method of it is no member a value is tested by. With an
+    /// index signature every member stays, as the signature is no type of
+    /// the class's.
+    fn without_class_members(&mut self, ts: &[TypeId], ty: &Type) -> Result<Type, TypeLimit> {
+        let mut ty = ty.clone();
+        if let Type::Object {
+            fields,
+            index: None,
+            more_indexes,
+        } = &mut ty
+            && more_indexes.is_empty()
+        {
+            let mut others = Vec::new();
+            for t in ts {
+                for part in self.parts_of_intersection(*t) {
+                    if self.class_of(part)?.is_none() {
+                        others.push(part);
+                    }
+                }
+            }
+            others.sort_unstable();
+            others.dedup();
+            fields.retain(|name, _| {
+                let name = crate::sources::port_text(name);
+                others.iter().any(|part| {
+                    !self
+                        .checker
+                        .get_property_of_type_exported(*part, &name)
+                        .is_nil()
+                })
+            });
+        }
+        Ok(ty)
+    }
+
+    /// The class's type that the part `t` of an intersection lowers to, if
+    /// it is a class's instance.
+    fn class_of(&mut self, t: TypeId) -> Result<Option<Type>, TypeLimit> {
+        Ok(self
+            .lower_type(t)?
+            .filter(|lowered| matches!(lowered.peel(), Type::ClassRef { .. })))
+    }
+
+    /// The parts of `t` where it is an intersection, else none.
+    fn parts_of_intersection(&self, t: TypeId) -> Vec<TypeId> {
+        match &self.checker.ty(t).data {
+            TypeData::Intersection(intersection) => {
+                intersection.union_or_intersection.types.to_vec()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The type argument at `at` of each of the arrays or tuples `ts`, each
+    /// once; `None` where one has none.
+    fn arguments_at(&mut self, ts: &[TypeId], at: usize) -> Option<Vec<TypeId>> {
+        let mut found = Vec::with_capacity(ts.len());
+        for t in ts {
+            found.push(self.type_arguments_of(*t)?.get(at).copied()?);
+        }
+        found.sort_unstable();
+        found.dedup();
+        Some(found)
     }
 
     /// The type a checked cast to `target` tests its value against
@@ -636,14 +1139,15 @@ impl Lowerer<'_, '_> {
                 Type::Union(members) => {
                     pending.extend(members.iter().map(|member| (member, declared)));
                 }
-                // A class beside other parts is tested only in part: beside a
-                // primitive the back end tests the primitive alone (a brand,
-                // `number & Y`), and an intersection with a class waits for
-                // its owner (I-332, INT-131).
+                // A class beside a primitive is tested only in part: the back
+                // end tests the primitive alone (a brand, `number & Y`).
+                // Beside other parts each is tested ([`with_class_tests`],
+                // I-332).
                 Type::Intersection(members) => {
                     if let Some(class) = members
                         .iter()
                         .find(|member| matches!(member.peel(), Type::ClassRef { .. }))
+                        && members.iter().any(is_primitive_part)
                     {
                         found.class_part.get_or_insert_with(|| class.clone());
                     }
@@ -1298,7 +1802,7 @@ fn named_type_parameters(ty: &Type, named: &mut BTreeSet<String>) {
 /// Whether `mangled` is the prelude's class `Map` or `Set`, whose values
 /// the back end tests by their entries at the class's type arguments
 /// (SUB-489).
-fn is_prelude_collection(mangled: &MangledName) -> bool {
+pub(super) fn is_prelude_collection(mangled: &MangledName) -> bool {
     *mangled == submilli_front_end::mangle::prelude("Map")
         || *mangled == submilli_front_end::mangle::prelude("Set")
 }
@@ -1317,6 +1821,194 @@ struct UntestedParts {
     /// declaration whose reference is concrete: the target, and the members
     /// of a declaration as its test compares them.
     roots: Vec<(Type, bool)>,
+}
+
+/// Whether `part`, of an intersection, is a primitive's type, or an
+/// intersection with one (a brand).
+fn is_primitive_part(part: &Type) -> bool {
+    matches!(
+        part.peel(),
+        Type::Number
+            | Type::NumberLiteral(_)
+            | Type::NumberEnum { .. }
+            | Type::BigInt
+            | Type::BigIntLiteral(_)
+            | Type::String
+            | Type::StringLiteral(_)
+            | Type::StringEnum { .. }
+            | Type::TemplateLiteral { .. }
+            | Type::Boolean
+            | Type::BooleanLiteral(_)
+    )
+}
+
+/// Whether `check`, a checked cast's test, is `target` with some object
+/// types each an intersection with a class ([`Lowerer::with_class_tests`]):
+/// of classes and one part more, `target` itself or without members, which
+/// a class declares (whose the validator does not look up); or, of a
+/// refinement, of its parts. The two are walked together, `depth` bounded by
+/// the type limits.
+pub(super) fn tests_classes_of(check: &Type, target: &Type, depth: u32) -> bool {
+    if check == target {
+        return true;
+    }
+    if depth > MAX_TYPE_DEPTH {
+        return false;
+    }
+    let below = depth.saturating_add(1);
+    match (check, target) {
+        (Type::Intersection(parts), Type::Refined { original, ty }) => {
+            tests_each_part(parts, &[&**original, &**ty], below, is_class_test)
+        }
+        (Type::Intersection(parts), Type::Intersection(targets)) => {
+            let targets: Vec<&Type> = targets.iter().collect();
+            tests_each_part(parts, &targets, below, |_| false)
+        }
+        (Type::Union(checks), Type::Refined { .. } | Type::Intersection(_)) => checks
+            .iter()
+            .all(|check| tests_classes_of(check, target, below)),
+        (Type::Intersection(parts), Type::Object { .. }) => {
+            let mut others = parts.iter().filter(|part| !is_class_test(part));
+            let (Some(rest), None) = (others.next(), others.next()) else {
+                return false;
+            };
+            parts.len() > 1 && tests_members_of(rest, target, below)
+        }
+        (
+            Type::Alias {
+                mangled,
+                package,
+                name,
+                args,
+                ty: check,
+            },
+            Type::Alias {
+                mangled: target_mangled,
+                package: target_package,
+                name: target_name,
+                args: target_args,
+                ty: target,
+            },
+        ) => {
+            (mangled, package, name, args)
+                == (target_mangled, target_package, target_name, target_args)
+                && tests_classes_of(check, target, below)
+        }
+        (Type::Array(check), Type::Array(target))
+        | (Type::Readonly(check), Type::Readonly(target)) => tests_classes_of(check, target, below),
+        (Type::Tuple(check), Type::Tuple(target)) => {
+            check.optional == target.optional
+                && check.variadic == target.variadic
+                && check.elements.len() == target.elements.len()
+                && check
+                    .elements
+                    .iter()
+                    .zip(&target.elements)
+                    .all(|(check, target)| tests_classes_of(check, target, below))
+        }
+        (
+            Type::Object { fields: checks, .. },
+            Type::Object {
+                fields: targets, ..
+            },
+        ) => checks.len() == targets.len() && tests_members_of(check, target, depth),
+        // (A union keeps its members in an order of their own: each of one
+        // has one of the other.)
+        (Type::Union(checks), Type::Union(targets)) => {
+            let others: BTreeSet<&Type> = targets.iter().collect();
+            let same: BTreeSet<&Type> = checks.iter().collect();
+            checks
+                .iter()
+                .filter(|check| !others.contains(check))
+                .all(|check| {
+                    targets
+                        .iter()
+                        .filter(|target| !same.contains(target))
+                        .any(|target| tests_classes_of(check, target, below))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Whether each of `targets` is tested by one of `parts`, and each of
+/// `parts` tests one of them or is `other`. Each pair is compared once, so
+/// that a nested intersection's are.
+fn tests_each_part(
+    parts: &[Type],
+    targets: &[&Type],
+    depth: u32,
+    other: impl Fn(&Type) -> bool,
+) -> bool {
+    let mut untested: BTreeSet<usize> = (0..targets.len()).collect();
+    let mut all = true;
+    for part in parts {
+        let mut tests = false;
+        for (index, target) in targets.iter().enumerate() {
+            if tests_part_of(part, target, depth) {
+                tests = true;
+                untested.remove(&index);
+            }
+        }
+        all &= tests || other(part);
+    }
+    all && untested.is_empty()
+}
+
+/// Whether `part`, of the intersection that tests a refinement, tests
+/// `target`, its original or its type, or a part of it.
+fn tests_part_of(part: &Type, target: &Type, depth: u32) -> bool {
+    // (An object type's part may have fewer members than the target it is a
+    // part of; what is no object type is tested as a whole.)
+    let tests = |target: &Type| match (part, target) {
+        (Type::Object { .. }, Type::Object { .. }) => tests_members_of(part, target, depth),
+        _ => tests_classes_of(part, target, depth),
+    };
+    tests(target)
+        || matches!(target.peel(), Type::Intersection(targets) if targets.iter().any(tests))
+}
+
+/// Whether each member of the object type `check` is one of `target`'s,
+/// tested as [`tests_classes_of`] says, beside the same index signatures;
+/// of another type, whether the two are one.
+fn tests_members_of(check: &Type, target: &Type, depth: u32) -> bool {
+    let (
+        Type::Object {
+            fields: checks,
+            index,
+            more_indexes,
+        },
+        Type::Object {
+            fields: targets,
+            index: target_index,
+            more_indexes: target_indexes,
+        },
+    ) = (check, target)
+    else {
+        return check == target;
+    };
+    let below = depth.saturating_add(1);
+    index == target_index
+        && more_indexes == target_indexes
+        && checks.iter().all(|(name, check)| {
+            targets.get(name).is_some_and(|target| {
+                check.optional == target.optional && tests_classes_of(&check.ty, &target.ty, below)
+            })
+        })
+}
+
+/// Whether `part`, of an intersection a cast tests, is a class, or classes
+/// that a value is an instance of each or of one of.
+fn is_class_test(part: &Type) -> bool {
+    match part.peel() {
+        Type::ClassRef { .. } => true,
+        Type::Union(parts) | Type::Intersection(parts) => parts.iter().all(|part| {
+            matches!(part.peel(), Type::ClassRef { .. })
+                || matches!(part.peel(), Type::Intersection(parts)
+                    if parts.iter().all(|part| matches!(part.peel(), Type::ClassRef { .. })))
+        }),
+        _ => false,
+    }
 }
 
 /// The type a checked cast to `target` tests its value against: `target`
@@ -1383,7 +2075,8 @@ fn with_enums_by_values(
         }
         // (A union names an enum of its own members already, and
         // `Type::union` would take the alias apart.)
-        Type::Union(_) => {
+        // (Nor an intersection's, whose test is of the enum itself.)
+        Type::Union(_) | Type::Intersection(_) => {
             budget.charge(depth).ok()?;
             map_children(ty, |part| match part.peel() {
                 Type::NumberEnum { .. } | Type::StringEnum { .. } => {

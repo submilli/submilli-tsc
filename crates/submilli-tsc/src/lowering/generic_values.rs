@@ -337,7 +337,10 @@ impl Lowerer<'_, '_> {
             Conversion::None | Conversion::Same if self.reaches_union_member_slot(node) => {
                 Err(self.refuse_at_union_member(node))
             }
-            Conversion::None | Conversion::Same => Ok((value, ty)),
+            Conversion::None | Conversion::Same => {
+                self.check_inferred_result(node, &ty)?;
+                Ok((value, ty))
+            }
             Conversion::Instantiate { type_args, target } => {
                 self.sink(node, reached, 1)?;
                 let span = self.span(node)?;
@@ -564,6 +567,7 @@ impl Lowerer<'_, '_> {
         // which it may pass into a plain parameter of the value's, whatever
         // the value's own type is (an interface's too).
         let mut slot_may_hold = false;
+        self.check_inferred_result(node, ty)?;
         for slot in [slot, bounded].into_iter().flatten() {
             let lowered = match self.lower_type(slot) {
                 Ok(Some(lowered)) => lowered,
@@ -604,6 +608,23 @@ impl Lowerer<'_, '_> {
                 None => self.refuse_unrecognized(node),
             }),
         }
+    }
+
+    /// That the value of `node`, of the lowered type `ty`, where a function
+    /// that declares no result returns it, holds no generic function type
+    /// that the function's inferred result holds as a plain one: TypeScript
+    /// reduces the result to another returned value's plain function type,
+    /// whatever the context of a call in place asks (`(() => { … })()`,
+    /// whose contextual type is the value's slot).
+    fn check_inferred_result(&mut self, node: Node, ty: &Type) -> Step<()> {
+        let result = crate::generic_conversions::inferred_result_of(self.checker, self.ast, node);
+        if let Some(result) = result
+            && let Ok(Some(lowered)) = self.lower_type(result)
+            && held_generics(ty, &lowered) != HeldGenerics::Converted
+        {
+            return Err(self.refuse_unconverted(node, result));
+        }
+        Ok(())
     }
 
     /// The refusal at `node` of a value that may hold a generic function

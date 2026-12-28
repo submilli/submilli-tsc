@@ -330,16 +330,11 @@ fn a_member_of_a_branded_primitives_other_part_is_read_as_javascript_reads_it() 
         assert_eq!(messages(&source), [message], "{source}");
     }
     // An array's part is no brand (`Array.isArray`'s narrowing of a
-    // `number`, I-848): its member keeps TypeScript's type, which no tree
-    // gives with a number's `undefined`: refused. A call of its method
-    // lowers, the number's a call of `undefined`.
+    // `number`, I-848): no value is both, and its member keeps TypeScript's
+    // type, the read `undefined!`, which no run reaches; so a call of its
+    // method.
     let source = "function f(x: number & string[]): number { return x.length; }\nfunction main(): number { return 0; }";
-    assert_eq!(
-        messages(source),
-        [not_lowered(
-            "the member `x.length` of a branded primitive's brand"
-        )]
-    );
+    lowered(source);
     lowered(
         "function f(x: string | readonly string[]): number { return Array.isArray(x) ? x.push(\"q\") : 0; }\nfunction main(): number { return 0; }",
     );
@@ -595,12 +590,10 @@ fn a_generic_intersections_element_and_parts_through_its_bound_lower() {
     lowered(
         "function s<T extends number[] & { e?: number }>(x: T): number | undefined { return x.e; }\nfunction main(): number { return 0; }",
     );
-    // Beside other values of its group, refused as the base did (I-187).
-    assert_eq!(
-        messages(
-            "function u<T extends number[]>(x: (T & { e?: number }) | number[], i: number): number { return x[i]; }\nfunction main(): number { return 0; }"
-        ),
-        [not_lowered("the element `x[i]` of a union of types")]
+    // Beside other values of its group, through the view of them all as the
+    // arrays they are assignable to (I-187, INT-131).
+    lowered(
+        "function u<T extends number[]>(x: (T & { e?: number }) | number[], i: number): number { return x[i]; }\nfunction main(): number { return 0; }",
     );
 }
 

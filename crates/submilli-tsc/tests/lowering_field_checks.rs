@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use common::typecheck_to_typed_ast;
@@ -12,7 +13,7 @@ use submilli_front_end::typed_ast::{
     FieldNarrowingCheck, FieldNarrowingTest, TypedClassDecl, TypedExpr, TypedExprKind,
     TypedStmtKind, TypedTypeDecl,
 };
-use submilli_front_end::{ExprId, FileId, MangledName, Type, TypedAst, mangle};
+use submilli_front_end::{ExprId, FileId, MangledName, ObjectField, Type, TypedAst, mangle};
 
 const FILE: FileId = FileId(4);
 
@@ -131,7 +132,7 @@ fn a_field_that_narrows_to_a_shape_is_checked_by_its_shape() {
 fn a_field_of_an_interface_is_checked_by_its_shape() {
     // A reference to an interface is tested where a type holds it, with
     // data members, methods or a call signature (upstream's interface
-    // test is never reached there, I-574).
+    // test is never reached there).
     for extra in [
         "interface Wide {\n  a: number;\n}",
         "interface Wide {\n  a: number;\n  f(): number;\n}",
@@ -673,10 +674,8 @@ fn the_widest_declaration_is_found_past_a_class_that_does_not_redeclare() {
 }
 
 #[test]
-fn presence_checks_a_type_of_a_part_no_shape_tests() {
-    // `null` alone apart from the field's type, which has a part no shape
-    // tests: the last test, presence (upstream's `NonNull` after the
-    // others).
+fn presence_checks_a_type_only_null_is_apart_from() {
+    // `null` alone apart from the field's type: presence, the first test.
     let typed_ast = lowered(
         "class B {\n  v: { a: `x${string}` } | null = null;\n  clear(): void {\n    this.v = null;\n  }\n}\nclass N extends B {\n  v: { a: `x${string}` } = { a: \"xy\" };\n}\nfunction main(): number {\n  return new N().v.a.length;\n}\n",
     );
@@ -686,23 +685,44 @@ fn presence_checks_a_type_of_a_part_no_shape_tests() {
     );
 }
 
-#[test]
-fn presence_is_no_check_of_a_field_that_admits_null() {
-    // The field admits `null`: a value the base writes may be one, and no
-    // shape tests the rest.
-    let typed_ast = lowered(
-        "class B {\n  v: { a: `x${string}` } | number | null = 0;\n  clear(): void {\n    this.v = null;\n  }\n}\nclass N extends B {\n  v: { a: `x${string}` } | null = { a: \"xy\" };\n}\nfunction main(): number {\n  const n = new N();\n  n.clear();\n  return String(n.v).length;\n}\n",
-    );
-    assert_eq!(check_of(&typed_ast, "N", "v"), None);
+/// ``{ a: `x${string}` }``.
+fn template_member() -> Type {
+    Type::Object {
+        fields: BTreeMap::from([(
+            "a".to_string(),
+            ObjectField::required(Type::TemplateLiteral {
+                parts: vec!["x".to_string(), String::new()],
+                substitutions: vec![Type::String],
+            }),
+        )]),
+        index: None,
+        more_indexes: Vec::new(),
+    }
 }
 
 #[test]
-fn an_object_type_the_back_end_does_not_test_takes_no_check() {
-    // Upstream's test of its members waits for I-574 (INT-131).
+fn a_field_that_admits_null_is_tested_by_its_shape() {
+    // The field admits `null`: a value the base writes may be one, and its
+    // shape tests the rest (I-574, INT-131).
+    let typed_ast = lowered(
+        "class B {\n  v: { a: `x${string}` } | number | null = 0;\n  clear(): void {\n    this.v = null;\n  }\n}\nclass N extends B {\n  v: { a: `x${string}` } | null = { a: \"xy\" };\n}\nfunction main(): number {\n  const n = new N();\n  n.clear();\n  return String(n.v).length;\n}\n",
+    );
+    assert_eq!(
+        check_of(&typed_ast, "N", "v").unwrap().test,
+        FieldNarrowingTest::Shape(Type::union(vec![template_member(), Type::Null]))
+    );
+}
+
+#[test]
+fn an_object_type_is_tested_by_its_members_of_a_template_literal_type() {
+    // (I-574, INT-131.)
     let typed_ast = lowered(
         "class B {\n  v: { a: `x${string}` } | number = 0;\n}\nclass N extends B {\n  v: { a: `x${string}` } = { a: \"xy\" };\n}\nfunction main(): number {\n  return typeof new N().v === \"number\" ? 1 : 0;\n}\n",
     );
-    assert_eq!(check_of(&typed_ast, "N", "v"), None);
+    assert_eq!(
+        check_of(&typed_ast, "N", "v").unwrap().test,
+        FieldNarrowingTest::Shape(template_member())
+    );
 }
 
 #[test]
