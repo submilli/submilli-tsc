@@ -104,13 +104,15 @@ impl<'a> Binder<'a> {
         }
         // SUBMILLI INTERVENTION (O-43): in `submilli` mode (`call_sites`) a
         // test of what a cast in place holds (`typeof (v as { id?: unknown
-        // }).id === "string"`) is a flow node too, for the layer's rule of a
+        // }).id === "string"`), and a `for`'s condition by an order (`i <
+        // v.length`), is a flow node too, for the layer's rule of a
         // written type predicate (row `user-predicates`), in a function that
         // writes one; no other walk narrows by it, and `pin` mode has none;
         // Go: binder/binder.go:createFlowCondition
         if !is_narrowing_expression(self.ast, expression)
             && !(self.call_sites
-                && tests_through_cast(self.ast, expression)
+                && (tests_through_cast(self.ast, expression)
+                    || is_condition_by_order(self.ast, expression))
                 && is_in_written_guard(self.ast, expression))
         {
             return antecedent;
@@ -2835,6 +2837,22 @@ fn tests_through_cast(ast: &Ast, test: Node) -> bool {
             _ => return is_read_through_cast(ast, at),
         };
     }
+}
+
+// SUBMILLI INTERVENTION (O-43): whether `test` is the whole condition of a
+// `for`, a comparison by `<` or `>` (`create_flow_condition`): where it is
+// false the loop has ended, where it is true a turn starts; Go:
+// binder/binder.go:isNarrowingExpression
+fn is_condition_by_order(ast: &Ast, test: Node) -> bool {
+    test.kind(ast) == SyntaxKind::BinaryExpression
+        && matches!(
+            test.operator_token(ast).kind(ast),
+            SyntaxKind::LessThanToken | SyntaxKind::GreaterThanToken
+        )
+        && {
+            let parent = test.parent(ast);
+            parent.kind(ast) == SyntaxKind::ForStatement && parent.condition(ast) == test
+        }
 }
 
 // SUBMILLI INTERVENTION (O-43): whether a function around `node` writes a

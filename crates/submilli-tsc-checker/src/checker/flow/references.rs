@@ -356,10 +356,16 @@ impl<'a> Checker<'a> {
                     let target_arg = target.argument_expression(self.ast);
                     if is_identifier(self.ast, source_arg) && is_identifier(self.ast, target_arg) {
                         let symbol = self.get_resolved_symbol(source_arg);
+                        // SUBMILLI INTERVENTION (O-43): in a walk of the rule
+                        // for a member, an element is the same by an index
+                        // that is assigned, as the walk is within one turn of
+                        // its loop (`Checker::proves_members`, row
+                        // `user-predicates`); Go:
+                        // checker/flow.go:isMatchingReference
                         if symbol == self.get_resolved_symbol(target_arg)
                             && (self.is_constant_variable(symbol)
                                 || self.is_parameter_or_mutable_local_variable(symbol)
-                                    && !self.is_symbol_assigned(symbol))
+                                    && (self.proves_members || !self.is_symbol_assigned(symbol)))
                         {
                             return self.is_matching_reference(
                                 source.expression(self.ast),
@@ -612,9 +618,12 @@ impl<'a> Checker<'a> {
                     && is_identifier(self.ast, node.argument_expression(self.ast))
                 {
                     let symbol = self.get_resolved_symbol(node.argument_expression(self.ast));
+                    // SUBMILLI INTERVENTION (O-43): an element by an index that
+                    // is assigned has a key too, as `is_matching_reference_kinds`
+                    // has it; Go: checker/flow.go:writeFlowCacheKey
                     if self.is_constant_variable(symbol)
                         || self.is_parameter_or_mutable_local_variable(symbol)
-                            && !self.is_symbol_assigned(symbol)
+                            && (self.proves_members || !self.is_symbol_assigned(symbol))
                     {
                         if !self.write_flow_cache_key(
                             b,

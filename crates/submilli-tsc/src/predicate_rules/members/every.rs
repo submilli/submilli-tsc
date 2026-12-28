@@ -31,6 +31,7 @@ use crate::ast::{
     get_immediately_invoked_function_expression, is_access_expression, is_class_like,
     is_function_like, skip_parentheses,
 };
+use crate::predicate_rules::writes::Around;
 use crate::predicate_rules::{Proof, Rules, Subject};
 use crate::prelude::{FlowNodeId, Node, SyntaxKind, TypeId, TypePredicateId, TypePredicateKind};
 
@@ -47,14 +48,20 @@ pub(in crate::predicate_rules) struct Tests {
     /// The calls of the guards and assertions of a type that names a member,
     /// each with that type.
     pub(in crate::predicate_rules) guards: Vec<(Node, TypeId)>,
+    /// What the body's writes are asked about.
+    pub(in crate::predicate_rules) around: Around,
 }
 
 impl Rules<'_, '_, '_> {
     /// The calls of the body of `function`, and of what is within it that its
-    /// flow runs through, that narrow a value by what it holds.
-    pub(in crate::predicate_rules) fn tests_in(&mut self, function: Node) -> Tests {
+    /// flow runs through, that narrow a value by what it holds; `around` is
+    /// what its writes are asked about.
+    pub(in crate::predicate_rules) fn tests_in(&mut self, function: Node, around: Around) -> Tests {
         let ast = self.ast;
-        let mut tests = Tests::default();
+        let mut tests = Tests {
+            around,
+            ..Tests::default()
+        };
         // Each node, and whether it is enclosed in a function or class.
         // (A parameter's default runs before the body, in its flow.)
         let mut stack = vec![(function.body(ast), false)];

@@ -317,6 +317,10 @@ impl<'a> Checker<'a> {
                 self.signature_links.get(node).resolved_signature = result;
             } else {
                 self.signature_links.get(node).resolved_signature = cached;
+                // SUBMILLI INTERVENTION (D-1364): the record of the check has
+                // it (`note_loop_signature`); Go:
+                // checker/checker.go:getResolvedSignature
+                self.note_loop_signature(node, result);
             }
         }
         result

@@ -274,6 +274,9 @@ struct Frame {
     /// For an element access, whether the flow walk narrowed the property
     /// its key names ([`Checker::note_access_narrowed`]).
     access_narrowed: bool,
+    /// For a call resolved as the flow of a loop is analyzed, the signature,
+    /// which the links do not keep ([`Checker::note_loop_signature`]).
+    signature: Option<SignatureId>,
 }
 
 impl TypedFacts {
@@ -363,6 +366,7 @@ impl TypedFacts {
             operands: Operands::default(),
             declared: None,
             access_narrowed: false,
+            signature: None,
         });
         depth
     }
@@ -600,7 +604,7 @@ impl Checker<'_> {
         }
         self.typed_facts.saw(&frame, ty);
         let facts = (!check_mode.intersects(PROVISIONAL_MODES))
-            .then(|| self.expression_facts(node, ty, frame.declared, frame.access_narrowed));
+            .then(|| self.expression_facts(node, ty, &frame));
         self.typed_facts.record(frame, facts);
     }
 
@@ -669,6 +673,27 @@ impl Checker<'_> {
         }
     }
 
+    // SUBMILLI INTERVENTION (D-1364): new; called where the resolution of a
+    // call keeps no signature in the links, as the flow of a loop is
+    // analyzed; Go: checker/checker.go:getResolvedSignature
+    /// The check of the call `node` resolved it to `signature`, which the
+    /// links do not keep (it may be of a type the loop's analysis has not
+    /// ended with): the record of that check has it, as it has the type
+    /// (`ok = ok && v.some((e) => isText(e))` in a loop infers the callback's
+    /// return type so, whose expression no later check records). Kept by the
+    /// check in progress, the node's own; in `pin` mode nothing is kept.
+    #[inline]
+    pub(crate) fn note_loop_signature(&mut self, node: Node, signature: SignatureId) {
+        if !self.typed_facts.recording {
+            return;
+        }
+        if let Some(frame) = self.typed_facts.frames.last_mut()
+            && frame.node == node
+        {
+            frame.signature = Some(signature);
+        }
+    }
+
     // SUBMILLI INTERVENTION (D-230): new; called where a function's
     // return type is inferred from a returned expression; Go:
     // checker.go:checkAndAggregateReturnExpressionTypes
@@ -715,13 +740,8 @@ impl Checker<'_> {
     }
 
     #[inline(never)]
-    fn expression_facts(
-        &mut self,
-        node: Node,
-        ty: TypeId,
-        declared: Option<TypeId>,
-        narrowed_inside: bool,
-    ) -> ExpressionFacts {
+    fn expression_facts(&mut self, node: Node, ty: TypeId, frame: &Frame) -> ExpressionFacts {
+        let (declared, narrowed_inside) = (frame.declared, frame.access_narrowed);
         // `checkExpressionWithContextualType` pushes the node's contextual
         // type and checks it: at the check's end that entry is the top. (An
         // object or array literal's own cached entry is popped before its
@@ -744,6 +764,7 @@ impl Checker<'_> {
                 // The resolving marker is back to the result once the call's
                 // check ends; a marker would be no signature.
                 .filter(|signature| signature.is_some() && *signature != self.resolving_signature)
+                .or(frame.signature)
         } else {
             None
         };

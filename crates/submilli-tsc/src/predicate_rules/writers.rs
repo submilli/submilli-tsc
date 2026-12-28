@@ -123,6 +123,19 @@ pub(super) struct Effect {
     /// Whether it is written through a cast, which may give the object a type
     /// that it was not declared with.
     pub(super) through_cast: bool,
+    /// The name whose value it is written into, `NIL` for `this`, where a cast
+    /// gives that value another type, in place or by a `const` of the cast.
+    pub(super) cast_from: Option<SymbolId>,
+    /// What the array whose `length` it writes is declared to hold, if it
+    /// writes one's.
+    pub(super) cut: Option<TypeId>,
+}
+
+impl Effect {
+    /// Whether it is written through a cast of the value that `name` holds.
+    pub(super) fn is_cast_of(&self, name: Option<SymbolId>) -> bool {
+        self.cast_from.is_some() && self.cast_from == name
+    }
 }
 
 /// What a function and all it runs write.
@@ -178,6 +191,9 @@ pub(super) struct Act {
     pub(super) at: Option<Node>,
     /// Whether a function given to the call does it, not the called one.
     pub(super) given: bool,
+    /// The name whose value, or a part of it, it writes, `NIL` for `this`, where
+    /// no cast is on the way from it and the body itself writes it.
+    pub(super) of: Option<SymbolId>,
     pub(super) doing: Doing,
 }
 
@@ -194,6 +210,8 @@ pub(super) struct Writers {
     /// Whether nothing but its name holds the object that the `const` of each
     /// symbol asked about is given.
     alone: FxHashMap<SymbolId, bool>,
+    /// The functions that throw nothing, of those asked about (`throws`).
+    pub(super) quiet: FxHashSet<Node>,
 }
 
 /// The targets that an assignment to `written` writes: itself, or those of the
@@ -349,6 +367,7 @@ impl Rules<'_, '_, '_> {
             node,
             at,
             given: true,
+            of: None,
             doing: Doing::Unknown,
         };
         // Each node, and the outermost call it is an argument of.
@@ -361,6 +380,7 @@ impl Rules<'_, '_, '_> {
                         node: base,
                         at: Some(base),
                         given: false,
+                        of: None,
                         doing: Doing::Runs(class),
                     })),
                     None => return vec![unknown(base, None)],
@@ -407,10 +427,11 @@ impl Rules<'_, '_, '_> {
                         node.initializer(ast),
                         None,
                         (run, class),
-                        |doing| Act {
+                        |doing, target| Act {
                             node,
-                            at: None,
+                            at: call.or(target),
                             given: call.is_some(),
+                            of: None,
                             doing,
                         },
                     );
@@ -452,6 +473,7 @@ impl Rules<'_, '_, '_> {
                         node,
                         at: call,
                         given: given || within,
+                        of: None,
                         doing,
                     }));
                     if !within {
@@ -469,11 +491,14 @@ impl Rules<'_, '_, '_> {
                 _ => None,
             };
             if let Some(written) = written {
-                self.write_all(&mut acts, written, Some(node), (run, class), |doing| Act {
-                    node,
-                    at: Some(call.unwrap_or(node)),
-                    given: call.is_some(),
-                    doing,
+                self.write_all(&mut acts, written, Some(node), (run, class), |doing, _| {
+                    Act {
+                        node,
+                        at: Some(call.unwrap_or(node)),
+                        given: call.is_some(),
+                        of: None,
+                        doing,
+                    }
                 });
             }
             node.for_each_child(ast, |child| {
@@ -501,15 +526,16 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Adds to `acts` what the write of the target `written`, or of each of a
-    /// pattern, in `run` (`class`, where that is one) does, as `act` places it;
-    /// `write` is the expression that writes, where one does.
+    /// pattern, in `run` (`class`, where that is one) does, as `act` places it,
+    /// given the target where it is written whole; `write` is the expression
+    /// that writes, where one does.
     fn write_all(
         &mut self,
         acts: &mut Vec<Act>,
         written: Node,
         write: Option<Node>,
         (run, class): (Node, Option<Node>),
-        act: impl Fn(Doing) -> Act,
+        act: impl Fn(Doing, Option<Node>) -> Act,
     ) {
         let ast = self.ast;
         let written = skip_parentheses(ast, written);
@@ -524,7 +550,12 @@ impl Rules<'_, '_, '_> {
             {
                 effect.value = self.type_of(value).map_or(Value::Unknown, Value::Told);
             }
-            acts.push(act(doing));
+            let mut act = act(doing, (!in_pattern).then_some(target));
+            act.of = self
+                .written_into(target)
+                .filter(|&(_, is_cast)| !is_cast && get_containing_function(ast, target) == run)
+                .map(|(name, _)| name);
+            acts.push(act);
         }
     }
 
@@ -570,6 +601,8 @@ impl Rules<'_, '_, '_> {
                         value: Value::Removed,
                         target: None,
                         through_cast: is_through_cast(ast, target),
+                        cast_from: self.cast_from(target),
+                        cut: None,
                     });
                 }
                 SyntaxKind::BinaryExpression
@@ -591,7 +624,55 @@ impl Rules<'_, '_, '_> {
             value: value.map_or(Value::Unknown, Value::Told),
             target: self.declared_at(target),
             through_cast: is_through_cast(ast, target),
+            cast_from: self.cast_from(target),
+            cut: self
+                .type_of(target.expression(ast))
+                .filter(|_| matches!(key, Key::Named(name) if ast.names.text(&name) == "length"))
+                .and_then(|array| self.elements_of(array))
+                .map(|(_, of_all)| of_all),
         })
+    }
+
+    /// The name whose value, or a part of it, the access `target` is of, where a
+    /// cast is on the way from it: `NIL` for `this`.
+    fn cast_from(&mut self, target: Node) -> Option<SymbolId> {
+        self.written_into(target)
+            .filter(|&(_, is_cast)| is_cast)
+            .map(|(name, _)| name)
+    }
+
+    /// The name whose value, or a part of it, the access `target` is of, and
+    /// whether a cast is on the way from it: `NIL` for `this`.
+    fn written_into(&mut self, target: Node) -> Option<(SymbolId, bool)> {
+        let ast = self.ast;
+        let mut at = target;
+        let mut is_cast = false;
+        let mut names = 0;
+        loop {
+            at = match at.kind(ast) {
+                SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => {
+                    is_cast = true;
+                    at.expression(ast)
+                }
+                SyntaxKind::PropertyAccessExpression
+                | SyntaxKind::ElementAccessExpression
+                | SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::NonNullExpression
+                | SyntaxKind::SatisfiesExpression => at.expression(ast),
+                SyntaxKind::ThisKeyword => return Some((SymbolId::NIL, is_cast)),
+                SyntaxKind::Identifier => {
+                    let symbol = self.checker.get_resolved_symbol(at);
+                    match self.value_of_const(symbol).filter(|_| names < FOLLOWED) {
+                        Some(value) => {
+                            names = names.saturating_add(1);
+                            value
+                        }
+                        None => return Some((symbol, is_cast)),
+                    }
+                }
+                _ => return None,
+            };
+        }
     }
 
     /// The type that the member `target` is declared with.
@@ -612,7 +693,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The type the check gave the expression `node`.
-    fn type_of(&self, node: Node) -> Option<TypeId> {
+    pub(super) fn type_of(&self, node: Node) -> Option<TypeId> {
         self.checker
             .typed_facts()
             .expression(node)
@@ -938,6 +1019,8 @@ impl Rules<'_, '_, '_> {
                         value: Value::Unknown,
                         target: None,
                         through_cast: false,
+                        cast_from: None,
+                        cut: None,
                     }]
                 })
             });
@@ -964,11 +1047,14 @@ impl Rules<'_, '_, '_> {
             .and_then(|array| self.elements_of(array))
             .map(|(_, of_all)| of_all);
         let through_cast = is_through_cast(ast, callee);
+        let cast_from = self.cast_from(callee);
         let mut writes = vec![Effect {
             key: Key::Element,
             value: Value::Moved,
             target,
             through_cast,
+            cast_from,
+            cut: None,
         }];
         for (index, argument) in call.arguments(ast).iter().enumerate() {
             let is_spread = argument.kind(ast) == SyntaxKind::SpreadElement;
@@ -981,6 +1067,8 @@ impl Rules<'_, '_, '_> {
                         .map_or(Value::Unknown, Value::Told),
                     target,
                     through_cast,
+                    cast_from,
+                    cut: None,
                 });
             }
         }
@@ -998,6 +1086,7 @@ impl Rules<'_, '_, '_> {
         }
         let of = self.type_of(into)?;
         let through_cast = is_through_cast(ast, into);
+        let cast_from = self.cast_from(into);
         let mut writes = Vec::new();
         for &source in sources {
             let source = skip_parentheses(ast, source);
@@ -1026,6 +1115,8 @@ impl Rules<'_, '_, '_> {
                     value: value.map_or(Value::Unknown, Value::Told),
                     target: (own != SymbolId::NIL).then(|| self.checker.get_type_of_symbol(own)),
                     through_cast,
+                    cast_from,
+                    cut: None,
                 });
             }
         }
@@ -1055,7 +1146,7 @@ impl Rules<'_, '_, '_> {
     /// The functions of the program that a call of `callee` may run, where
     /// that is told: the one the name always holds, or a method and those
     /// that override it.
-    fn functions_called(&mut self, callee: Node) -> Option<Vec<Node>> {
+    pub(super) fn functions_called(&mut self, callee: Node) -> Option<Vec<Node>> {
         let ast = self.ast;
         match callee.kind(ast) {
             SyntaxKind::Identifier => {
@@ -1223,7 +1314,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether `name` is a name the prelude declares.
-    fn is_global(&mut self, name: Node) -> bool {
+    pub(super) fn is_global(&mut self, name: Node) -> bool {
         if name.kind(self.ast) != SyntaxKind::Identifier {
             return false;
         }

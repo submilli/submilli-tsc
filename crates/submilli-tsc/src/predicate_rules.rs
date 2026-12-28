@@ -62,20 +62,22 @@
 )]
 
 mod members;
+mod throws;
 mod writers;
 mod writes;
+
+use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use members::{Members, Tests, Told, Unshown};
 use writers::Writers;
-use writes::{Guards, Writes};
+use writes::{Around, Guards, Ways, Writes};
 
 use crate::ast::{
     Ast, for_each_return_statement, get_this_parameter, is_block, is_class_like, is_function_like,
-    is_logical_or_coalescing_assignment_expression, is_node_descendant_of, is_static,
-    skip_parentheses,
+    is_node_descendant_of, is_static, skip_parentheses,
 };
 use crate::diagnostic::{Diagnostic, Stc};
 use crate::prelude::{
@@ -200,6 +202,9 @@ struct Subject {
     /// The node the flow walk narrows: the parameter's name, or a `this`
     /// of the body (none where the body has none, which narrows nothing).
     reference: Option<Node>,
+    /// Other reads of the value that are no name: an element by the index of
+    /// its loop or callback (`v[i]`).
+    read_as: Rc<FxHashSet<Node>>,
     /// The value's type at the function's start.
     declared: TypeId,
 }
@@ -422,6 +427,7 @@ impl Rules<'_, '_, '_> {
         Ok(Subject {
             name: name.text(ast).to_string(),
             reference: Some(name),
+            read_as: Rc::default(),
             declared: self.checker.get_type_of_symbol(symbol),
         })
     }
@@ -453,6 +459,7 @@ impl Rules<'_, '_, '_> {
         Subject {
             name: "this".to_string(),
             reference: this_within(ast, function),
+            read_as: Rc::default(),
             declared,
         }
     }
@@ -542,10 +549,28 @@ impl Rules<'_, '_, '_> {
         vec![(self.range(node), format!("the guard says `{text}` here"))]
     }
 
-    /// What is asked of the body of `function` to prove that a value declared
-    /// with the type `declared` is of the type `ty`.
-    fn proof_of(&mut self, function: Node, declared: TypeId, ty: TypeId) -> Proof {
-        let tests = self.tests_in(function);
+    /// What is asked of the body of `function` to prove that the value `subject`
+    /// is of the type `ty`: where it returns, or, given `ways`, at the one exit
+    /// they lead to.
+    fn proof_of(
+        &mut self,
+        function: Node,
+        subject: &Subject,
+        ty: TypeId,
+        ways: Option<Ways>,
+    ) -> Proof {
+        let declared = subject.declared;
+        let around = Around {
+            value: subject.reference.map(|reference| {
+                if reference.kind(self.ast) == SyntaxKind::Identifier {
+                    reference.parent(self.ast).symbol(self.ast)
+                } else {
+                    SymbolId::NIL
+                }
+            }),
+            ways: ways.map(Rc::new),
+        };
+        let tests = self.tests_in(function, around);
         let undone = if ty.is_nil() {
             Writes::default()
         } else {
@@ -559,6 +584,36 @@ impl Rules<'_, '_, '_> {
             guards: None,
             asked_at: 0,
         }
+    }
+
+    /// The proof `proof` of the one exit `exit`, past which its expression, if
+    /// any, has its outcome, where the names of conditions rule out ways there
+    /// (`if (!ok) { v.a = null; } return ok;`): by the writes on the others.
+    /// None where they rule out none.
+    fn proof_by_names(
+        &mut self,
+        proof: &mut Proof,
+        (function, subject): (Node, &Subject),
+        exit: &Exit,
+        condition: Option<(Node, bool)>,
+        ty: TypeId,
+    ) -> Option<Proof> {
+        if proof.undone().places().is_empty() {
+            return None;
+        }
+        let members = self.members(proof, function, subject);
+        let ruled_out = self.ruled_out_before(members, exit.flow, condition);
+        if ruled_out.is_empty() {
+            return None;
+        }
+        let ways = Ways {
+            flow: exit.flow,
+            value: exit.value,
+            ruled_out,
+        };
+        let mut proof = self.proof_of(function, subject, ty, Some(ways));
+        proof.asked_at = exit.at.1;
+        Some(proof)
     }
 
     /// What the body of `function` reads of the value `subject`.
@@ -671,88 +726,6 @@ impl Rules<'_, '_, '_> {
             completes && (exit.flow.is_nil() || self.checker.is_reachable_flow_node(exit.flow))
         });
         exits
-    }
-
-    /// Whether `statement` is in the `catch` of a `try` whose block throws
-    /// nothing, so that it never runs.
-    fn is_past_no_throw(&mut self, statement: Node, function: Node) -> bool {
-        let ast = self.ast;
-        let mut at = statement;
-        while at.is_some() && at != function {
-            let parent = at.parent(ast);
-            if at.kind(ast) == SyntaxKind::CatchClause && self.throws_nothing(parent.try_block(ast))
-            {
-                return true;
-            }
-            at = parent;
-        }
-        false
-    }
-
-    /// Whether nothing in `block` throws, by its form: tests by operators of
-    /// parameters. (A member read may run a getter, which an object may have
-    /// in the place of any that a type names, and a variable may be read before
-    /// its declaration.)
-    fn throws_nothing(&mut self, block: Node) -> bool {
-        let ast = self.ast;
-        if !self.pay_walk(block) {
-            return false;
-        }
-        let mut stack = vec![block];
-        while let Some(node) = stack.pop() {
-            let is_quiet = match node.kind(ast) {
-                SyntaxKind::Block
-                | SyntaxKind::ReturnStatement
-                | SyntaxKind::IfStatement
-                | SyntaxKind::ThisKeyword
-                | SyntaxKind::ParenthesizedExpression
-                | SyntaxKind::TypeOfExpression
-                | SyntaxKind::ConditionalExpression
-                | SyntaxKind::TrueKeyword
-                | SyntaxKind::FalseKeyword
-                | SyntaxKind::NullKeyword
-                | SyntaxKind::StringLiteral
-                | SyntaxKind::NumericLiteral
-                | SyntaxKind::QuestionToken
-                | SyntaxKind::ColonToken => true,
-                SyntaxKind::PrefixUnaryExpression => {
-                    node.operator(ast) == SyntaxKind::ExclamationToken
-                }
-                SyntaxKind::BinaryExpression => {
-                    stack.push(node.left(ast));
-                    stack.push(node.right(ast));
-                    if !matches!(
-                        node.operator_token(ast).kind(ast),
-                        SyntaxKind::EqualsEqualsEqualsToken
-                            | SyntaxKind::ExclamationEqualsEqualsToken
-                            | SyntaxKind::AmpersandAmpersandToken
-                            | SyntaxKind::BarBarToken
-                            | SyntaxKind::QuestionQuestionToken
-                    ) {
-                        return false;
-                    }
-                    continue;
-                }
-                SyntaxKind::Identifier => {
-                    let symbol = self.checker.get_resolved_symbol(node);
-                    symbol == self.checker.undefined_symbol || {
-                        let declaration = self.checker.sym(symbol).value_declaration;
-                        declaration.is_some()
-                            && declaration.kind(ast) == SyntaxKind::Parameter
-                            && !is_node_descendant_of(ast, node, declaration)
-                    }
-                }
-                _ => false,
-            };
-            if !is_quiet {
-                return false;
-            }
-            node.for_each_child(ast, |child| {
-                stack.push(child);
-                false
-            });
-        }
-        true
     }
 
     /// The flow node `flow`, or a function's start where the binder gave the
@@ -1101,8 +1074,11 @@ impl Rules<'_, '_, '_> {
         let guarded = self
             .checker
             .get_narrowed_type(subject.declared, ty, true, false);
+        // (Without the members of a union that no value is of, which a guard's
+        // narrowing would keep alone, I-1646.)
+        let guarded = self.checker.get_reduced_type(guarded);
         let mut returns = Returns::default();
-        let mut proof = self.proof_of(function, subject.declared, ty);
+        let mut proof = self.proof_of(function, subject, ty, None);
         let is_overridden = self.is_overridden_by(function, subject, ty);
         for exit in self.exits(function) {
             self.checker.begin_query();
@@ -1130,13 +1106,15 @@ impl Rules<'_, '_, '_> {
                 ) else {
                     return Err(self.limit(&proof));
                 };
-                if let Err(member) = self.is_kept(
-                    &mut proof,
-                    held,
-                    (function, subject),
-                    (exit.flow, condition(kept)),
-                    ty,
-                ) {
+                let asked = (exit.flow, condition(kept));
+                if let Err(member) = self.is_kept(&mut proof, held, (function, subject), asked, ty)
+                    && !self
+                        .proof_by_names(&mut proof, (function, subject), &exit, asked.1, ty)
+                        .is_some_and(|mut proof| {
+                            self.is_kept(&mut proof, held, (function, subject), asked, ty)
+                                .is_ok()
+                        })
+                {
                     if self.limit(&proof) != Limit::Flow {
                         return Err(self.limit(&proof));
                     }
@@ -1154,31 +1132,18 @@ impl Rules<'_, '_, '_> {
                 }
             }
             if constant != Some(kept) && !is_overridden {
-                let Some(left) = self.type_past_fills(
-                    proof.undone(),
-                    function,
-                    subject,
-                    guarded,
-                    exit.flow,
-                    condition(!kept),
-                ) else {
-                    return Err(self.limit(&proof));
-                };
-                let left = self.but_array_records(left, ty);
-                if !self.is_never(left)
-                    && !self.excluded_by_guards(
-                        &mut proof,
-                        (function, subject),
-                        (exit.flow, condition(!kept)),
-                        (guarded, left, ty),
-                    )
-                    && !self.excluded_by_members(
-                        &mut proof,
-                        (function, subject),
-                        (exit.flow, condition(!kept)),
-                        (guarded, ty),
-                    )
+                let asked = (exit.flow, condition(!kept));
+                let types = (guarded, ty);
+                let mut left = self.left_by_exit(&mut proof, (function, subject), asked, types)?;
+                if left.is_some()
+                    && let Some(mut proof) =
+                        self.proof_by_names(&mut proof, (function, subject), &exit, asked.1, ty)
+                    && let Ok(None) =
+                        self.left_by_exit(&mut proof, (function, subject), asked, types)
                 {
+                    left = None;
+                }
+                if let Some(left) = left {
                     if self.limit(&proof) != Limit::Flow {
                         return Err(self.limit(&proof));
                     }
@@ -1196,10 +1161,47 @@ impl Rules<'_, '_, '_> {
         Ok(returns)
     }
 
-    /// Whether every value of the type `ty` has a method of its own in the
-    /// place of `function`, whose predicate is of `this`: the body is of none
-    /// (`isLeaf(): this is Leaf { return false; }` of a base whose `Leaf`
-    /// overrides it).
+    /// What a value of the type `guarded` may be at the flow node of an exit
+    /// that says that it is none of `ty`, past which its expression, if any, has
+    /// its outcome; none where the body's tests leave no such value.
+    ///
+    /// # Errors
+    ///
+    /// The limit that the walk met.
+    fn left_by_exit(
+        &mut self,
+        proof: &mut Proof,
+        (function, subject): (Node, &Subject),
+        (flow, condition): (FlowNodeId, Option<(Node, bool)>),
+        (guarded, ty): (TypeId, TypeId),
+    ) -> Result<Option<TypeId>, Limit> {
+        let undone = proof.undone();
+        let Some(left) = self.type_past_fills(undone, function, subject, guarded, flow, condition)
+        else {
+            return Err(self.limit(proof));
+        };
+        let left = self.but_array_records(left, ty);
+        let is_excluded = self.is_never(left)
+            || self.excluded_by_guards(
+                proof,
+                (function, subject),
+                (flow, condition),
+                (guarded, left, ty),
+            )
+            || self.excluded_by_members(
+                proof,
+                (function, subject),
+                (flow, condition),
+                (guarded, ty),
+            );
+        Ok((!is_excluded).then_some(left))
+    }
+
+    /// Whether `function`, whose predicate is of `this`, is run by no value of
+    /// the type `ty`: each has a method of its own in its place (`isLeaf(): this
+    /// is Leaf { return false; }` of a base whose `Leaf` overrides it), or is of
+    /// a class that neither extends the method's nor is extended by it, as no
+    /// object is an instance of both.
     fn is_overridden_by(&mut self, function: Node, subject: &Subject, ty: TypeId) -> bool {
         let ast = self.ast;
         let class = function.parent(ast);
@@ -1222,12 +1224,19 @@ impl Rules<'_, '_, '_> {
             {
                 return false;
             }
+            let own = self.checker.get_symbol_of_declaration(class);
+            let own = self.checker.get_declared_type_of_symbol(own);
+            let of = self.checker.get_declared_type_of_symbol(symbol);
+            if of != own
+                && !self.checker.has_base_type(of, own)
+                && !self.checker.has_base_type(own, of)
+            {
+                return true;
+            }
             let method = self.checker.get_property_of_type(part, &name);
             if method == SymbolId::NIL {
                 return false;
             }
-            let own = self.checker.get_symbol_of_declaration(class);
-            let own = self.checker.get_declared_type_of_symbol(own);
             let declarations = self.checker.sym(method).declarations.clone();
             declarations.iter().any(|declaration| {
                 let of = declaration.parent(ast);
@@ -1602,7 +1611,7 @@ impl Rules<'_, '_, '_> {
         let name = &subject.name;
         let mut open = Vec::new();
         let mut writer = None;
-        let mut proof = self.proof_of(function, subject.declared, ty);
+        let mut proof = self.proof_of(function, subject, ty, None);
         // Whether the body tests that it is not `null` or `undefined`, and
         // nothing more.
         let nullish = TypeFacts::EQ_UNDEFINED_OR_NULL;
@@ -1631,8 +1640,14 @@ impl Rules<'_, '_, '_> {
                     let limit = self.limit(&proof);
                     return self.too_large(Stc::AssertionPredicate, node, text, limit);
                 };
-                if let Err(member) =
-                    self.is_kept(&mut proof, held, (function, subject), (exit.flow, None), ty)
+                let asked = (exit.flow, None);
+                if let Err(member) = self.is_kept(&mut proof, held, (function, subject), asked, ty)
+                    && !self
+                        .proof_by_names(&mut proof, (function, subject), &exit, None, ty)
+                        .is_some_and(|mut proof| {
+                            self.is_kept(&mut proof, held, (function, subject), asked, ty)
+                                .is_ok()
+                        })
                 {
                     let limit = self.limit(&proof);
                     if limit != Limit::Flow {

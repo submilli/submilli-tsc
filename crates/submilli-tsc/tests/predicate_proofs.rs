@@ -1165,7 +1165,7 @@ export function g(v: unknown): v is { ids: readonly { a: string }[] } { return t
 //// STC0082: the function writes the elements
 export function g(v: { a: unknown }[]): v is { a: string }[] { return v.every((e) => { const r = typeof e.a === "string"; for (const x of v) x.a = 1; return r; }); }
 
-//// STC0082: an element by its index, which no proof follows
+//// ok: an element by its index
 export function g(v: unknown): v is string[] { return Array.isArray(v) && v.every((e, i) => typeof v[i] === "string"); }
 
 //// ok: a name of the outcome
@@ -1356,7 +1356,7 @@ export function g(v: unknown): v is [string, string] { if (!Array.isArray(v)) re
 //// STC0082: a loop that some ways pass
 export function g(v: unknown, q: boolean): v is string[] { if (!Array.isArray(v)) return false; if (q) { for (const e of v) { if (typeof e !== "string") return false; } } return true; }
 
-//// STC0082: a flag, which no proof follows
+//// ok: a flag
 export function g(v: unknown): v is string[] { if (!Array.isArray(v)) return false; let ok = true; for (const e of v) { if (typeof e !== "string") ok = false; } return ok; }
 
 //// ok: a guard of the element
@@ -1478,6 +1478,904 @@ fn guards_of_a_wide_union_are_joined() {
         ));
     }
     assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+/// What a name of a condition tells is followed back to where it was given,
+/// and what the body tests twice (I-900, D-1358): a flag, and a union whose
+/// types are tested one after another.
+#[test]
+fn a_name_of_a_condition_is_followed_where_the_body_tests_it() {
+    check(
+        r#"
+//// ok: two `if`s one after another
+type U = { k: "a"; x: number } | { k: "b"; y: string };
+export function is(v: unknown): v is U {
+  if (typeof v !== "object" || v === null) return false;
+  const o = v as Record<string, unknown>;
+  const k = o.k;
+  if (k !== "a" && k !== "b") return false;
+  if (k === "a") { if (typeof o.x !== "number") return false; }
+  if (k === "b") { if (typeof o.y !== "string") return false; }
+  return true;
+}
+
+//// ok: two `if`s of joined conditions
+type U = { k: "a"; x: number } | { k: "b"; y: string };
+export function is(v: unknown): v is U {
+  if (typeof v !== "object" || v === null) return false;
+  const o = v as Record<string, unknown>;
+  if (o.k !== "a" && o.k !== "b") return false;
+  if (o.k === "a" && typeof o.x !== "number") return false;
+  if (o.k === "b" && typeof o.y !== "string") return false;
+  return true;
+}
+
+//// ok: each type by a `||`
+type U = { k: "a"; x: number } | { k: "b"; y: string };
+export function is(v: unknown): v is U {
+  if (typeof v !== "object" || v === null || !("k" in v)) return false;
+  if (v.k !== "a" && v.k !== "b") return false;
+  return (v.k !== "a" || ("x" in v && typeof v.x === "number")) && (v.k !== "b" || ("y" in v && typeof v.y === "string"));
+}
+
+//// STC0082: two `if`s, one of another type's member
+type U = { k: "a"; x: number } | { k: "b"; y: string };
+export function is(v: unknown): v is U {
+  if (typeof v !== "object" || v === null) return false;
+  const o = v as Record<string, unknown>;
+  const k = o.k;
+  if (k !== "a" && k !== "b") return false;
+  if (k === "a") { if (typeof o.x !== "number") return false; }
+  if (k === "a") { if (typeof o.y !== "string") return false; }
+  return true;
+}
+
+//// ok: a flag of a loop
+export function is(v: unknown): v is string[] {
+  if (!Array.isArray(v)) return false;
+  let ok = true;
+  for (const e of v) { if (typeof e !== "string") ok = false; }
+  return ok;
+}
+
+//// ok: a flag and a `break`
+export function is(v: unknown): v is string[] {
+  if (!Array.isArray(v)) return false;
+  let ok = true;
+  for (const e of v) { if (typeof e !== "string") { ok = false; break; } }
+  return ok;
+}
+
+//// ok: a flag of what is wrong
+export function is(v: unknown): v is string[] {
+  if (!Array.isArray(v)) return false;
+  let bad = false;
+  for (const e of v) { if (typeof e !== "string") { bad = true; break; } }
+  return !bad;
+}
+
+//// ok: a flag of members
+export function is(v: unknown): v is { a: string; b: number } {
+  if (typeof v !== "object" || v === null) return false;
+  const o = v as Record<string, unknown>;
+  let ok = true;
+  if (typeof o.a !== "string") ok = false;
+  if (typeof o.b !== "number") ok = false;
+  return ok;
+}
+
+//// ok: a flag set to `true`
+export function is(v: unknown): v is string {
+  let ok = false;
+  if (typeof v === "string") ok = true;
+  return ok;
+}
+
+//// ok: a flag given a test
+export function is(v: unknown): v is { a: string } {
+  let ok = false;
+  if (typeof v === "object" && v !== null && "a" in v) { ok = typeof v.a === "string"; }
+  return ok;
+}
+
+//// STC0082: a flag that each turn gives anew
+export function is(v: unknown): v is string[] {
+  if (!Array.isArray(v)) return false;
+  let ok = true;
+  for (const e of v) { ok = typeof e === "string"; }
+  return ok;
+}
+
+//// STC0082: a flag set back
+export function is(v: unknown): v is string[] {
+  if (!Array.isArray(v)) return false;
+  let ok = true;
+  for (const e of v) { if (typeof e !== "string") ok = false; }
+  if (v.length > 3) ok = true;
+  return ok;
+}
+
+//// STC0083: a `return` before the flag
+export function f(v: unknown[]): v is string[] { if (v.every((e) => typeof e === "string")) return false; let ok = true; for (const e of v) { if (typeof e !== "string") ok = false; } return ok; }
+
+//// STC0083: a `return` of `false` by nothing of the value
+export function f(v: unknown[], n: number): v is string[] { if (n > 0) return false; let ok = true; for (const e of v) { if (typeof e !== "string") ok = false; } return ok; }
+
+//// STC0082: a flag that a later loop sets
+export function f(v: unknown[]): v is string[] { let ok = true; for (const e of v) { ok = ok && typeof e === "string"; } for (const e of v) { ok = true; } return ok; }
+
+//// STC0082: a flag that a later loop sets where it is not
+export function f(v: unknown[]): v is string[] { let ok = true; for (const e of v) { ok = ok && typeof e === "string"; } for (const e of v) { if (!ok) ok = true; } return ok; }
+
+//// STC0082: a flag set on both ways of another name
+export function f(v: unknown[]): v is string[] { let ok = true; for (const e of v) { ok = ok && typeof e === "string"; } for (const e of v) { const c = typeof e === "string"; if (!c || c) ok = true; } return ok; }
+
+//// STC0082: a flag set on both ways of a name of nothing
+export function f(v: unknown[], n: number): v is string[] { let ok = true; for (const e of v) { ok = ok && typeof e === "string"; } for (const e of v) { const c = n > 0; if (c || !c) ok = true; } return ok; }
+
+//// STC0082: a flag set on one way of a name
+export function f(v: unknown[]): v is string[] { let ok = true; for (const e of v) { ok = ok && typeof e === "string"; } for (const e of v) { const c = typeof e === "string"; if (!c) ok = true; } return ok; }
+
+//// STC0082: a flag set on both ways of a name, in the loop
+export function f(v: unknown[]): v is string[] { let ok = false; for (const e of v) { const c = typeof e === "string"; if (c || !c) ok = true; } return ok; }
+
+"#,
+    );
+}
+
+/// A flag of several tests, that another name or a function may give, and of
+/// the members of an element (D-1358).
+#[test]
+fn a_flag_of_several_tests_is_followed() {
+    check(
+        r#"
+//// ok: `&&=`, and a name of the name
+export function f(v: { a: unknown; b: unknown }): v is { a: string; b: string } { let ok = typeof v.a === "string"; ok &&= typeof v.b === "string"; const no = !ok; return !no; }
+
+//// ok: `||=` of what is wrong
+export function f(v: { a: unknown; b: unknown }): v is { a: string; b: string } { let no = typeof v.a !== "string"; no ||= typeof v.b !== "string"; return !no; }
+
+//// STC0082: a flag that a function within assigns
+export function f(v: unknown): v is string { let ok = true; const set = () => { ok = true; }; if (typeof v !== "string") ok = false; set(); return ok; }
+
+//// STC0082: a flag of one of two members
+export function f(v: { a: unknown; b: unknown }): v is { a: string; b: string } { let ok = false; if (typeof v.a === "string") ok = true; if (typeof v.b === "string") ok = true; return ok; }
+
+//// ok: a flag of each member of an element
+export function f(v: { a: unknown; b: unknown }[]): v is { a: string; b: number }[] { let ok = true; for (const e of v) { if (typeof e.a !== "string") ok = false; ok = ok && typeof e.b === "number"; } return ok; }
+
+//// STC0082: a flag of an element whose other member is open
+export function f(v: { a: unknown; b: unknown }[]): v is { a: string; b: number }[] { let ok = true; for (const e of v) { if (typeof e.a !== "string") ok = false; } return ok; }
+
+"#,
+    );
+}
+
+/// A loop by an index from the first element to the last, and `every` by its
+/// index (I-900, D-1359).
+#[test]
+fn a_loop_by_an_index_is_one_over_the_elements() {
+    check(
+        r#"
+//// ok: a loop by an index
+export function is(v: unknown): v is string[] {
+  if (!Array.isArray(v)) return false;
+  for (let i = 0; i < v.length; i++) { if (typeof v[i] !== "string") return false; }
+  return true;
+}
+
+//// ok: the element named
+export function is(v: unknown): v is { a: string }[] {
+  if (!Array.isArray(v)) return false;
+  for (let i = 0; i < v.length; i += 1) {
+    const e: unknown = v[i];
+    if (typeof e !== "object" || e === null || !("a" in e) || typeof e.a !== "string") return false;
+  }
+  return true;
+}
+
+//// STC0082: one that starts late
+export function is(v: unknown): v is string[] {
+  if (!Array.isArray(v)) return false;
+  for (let i = 1; i < v.length; i++) { if (typeof v[i] !== "string") return false; }
+  return true;
+}
+
+//// STC0082: one that ends early
+export function is(v: unknown): v is string[] {
+  if (!Array.isArray(v)) return false;
+  for (let i = 0; i < v.length - 1; i++) { if (typeof v[i] !== "string") return false; }
+  return true;
+}
+
+//// ok: `every` by its index
+export function is(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((_, i) => typeof v[i] === "string");
+}
+
+//// STC0082: one of each second element
+export function f(v: unknown[]): v is string[] { for (let i = 0; i < v.length; i += 2) { if (typeof v[i] !== "string") return false; } return true; }
+
+//// STC0082: one that steps in its body too
+export function f(v: unknown[]): v is string[] { for (let i = 0; i < v.length; i++) { if (typeof v[i] !== "string") return false; i++; } return true; }
+
+//// STC0082: one that leaves by a `break`
+export function f(v: unknown[]): v is string[] { for (let i = 0; i < v.length; i++) { if (i === 3) break; if (typeof v[i] !== "string") return false; } return true; }
+
+//// STC0082: one that passes over an element
+export function f(v: unknown[]): v is string[] { for (let i = 0; i < v.length; i++) { if (v[i] === null) continue; if (typeof v[i] !== "string") return false; } return true; }
+
+//// STC0082: one over another array
+export function f(v: unknown[], w: unknown[]): v is string[] { for (let i = 0; i < w.length; i++) { if (typeof v[i] !== "string") return false; } return true; }
+
+//// STC0082: one that tests another element
+export function f(v: unknown[]): v is string[] { for (let i = 0; i < v.length; i++) { if (typeof v[0] !== "string") return false; } return true; }
+
+//// ok: by a name of the length, from the other side, of a member
+export function f(v: { xs: unknown[] }): v is { xs: string[] } { const n = v.xs.length; for (let i = 0; n > i; ++i) { if (typeof v.xs[i] !== "string") return false; } return true; }
+
+//// STC0082: a name of the length before a push
+export function f(v: unknown[]): v is string[] { const n = v.length; v.push(1); for (let i = 0; i < n; i++) { if (typeof v[i] !== "string") return false; } return true; }
+
+//// STC0082: `every` by the next index
+export function f(v: unknown[]): v is string[] { return v.every((_, i) => typeof v[i + 1] === "string"); }
+
+//// STC0082: `every` by the index of another array
+export function f(v: unknown[], w: unknown[]): v is string[] { return v.every((_, i) => typeof w[i] === "string"); }
+
+//// ok: one in another
+export function f(v: unknown[]): v is string[][] { for (let i = 0; i < v.length; i++) { const r = v[i]; if (!Array.isArray(r)) return false; for (let j = 0; j < r.length; j++) { if (typeof r[j] !== "string") return false; } } return true; }
+
+"#,
+    );
+}
+
+/// The calls that throw nothing (I-900, D-1360): the `catch` past them never
+/// runs.
+#[test]
+fn a_catch_is_run_by_what_may_throw() {
+    check(
+        r#"
+//// ok: a call
+function isText(v: unknown): v is string { return typeof v === "string"; }
+export function is(v: unknown): v is string {
+  try { return isText(v); } catch { return false; }
+}
+
+//// ok: a call of `every`
+export function is(v: unknown): v is string[] {
+  try { return Array.isArray(v) && v.every((e) => typeof e === "string"); } catch { return false; }
+}
+
+//// STC0083: a member read
+export function is(v: unknown): v is { a: string } {
+  if (typeof v !== "object" || v === null || !("a" in v)) return false;
+  try { return typeof v.a === "string"; } catch { return false; }
+}
+
+//// STC0083: a function that throws
+function isText(v: unknown): v is string { if (typeof v === "string" && v.length > 3) throw new Error("x"); return typeof v === "string"; }
+export function is(v: unknown): v is string {
+  try { return isText(v); } catch { return false; }
+}
+
+//// STC0083: a function that calls itself
+function t(x: unknown): boolean { return x === 1 ? t(x) : false; }
+export function f(v: unknown): v is string { try { t(v); return typeof v === "string"; } catch { return false; } }
+
+//// STC0083: a `const` before its declaration
+export function f(v: unknown): v is string { try { return t(v); } catch { return false; } }
+const t = (x: unknown): x is string => typeof x === "string";
+
+//// ok: a `const` past it
+const t = (x: unknown): x is string => typeof x === "string";
+export const f = (v: unknown): v is string => { try { return t(v); } catch { return false; } };
+
+//// ok: a loop over an array
+function all(v: unknown[]): boolean { let ok = true; for (const e of v) { if (typeof e !== "string") { ok = false; } } return ok; }
+export function f(v: unknown[]): v is string[] { try { return v.every((e) => typeof e === "string"); } catch { all(v); return false; } }
+
+//// STC0083: a loop over what is no array
+function all(v: Set<unknown>): boolean { for (const e of v) { if (typeof e !== "string") return false; } return true; }
+export function f(v: unknown, s: Set<unknown>): v is string { try { all(s); return typeof v === "string"; } catch { return false; } }
+
+//// STC0083: a cast within
+export function f(v: unknown): v is string { try { const n = v as number; return typeof v === "string"; } catch { return false; } }
+
+//// STC0083: a method of an object
+export function f(v: unknown, o: { m(): boolean }): v is string { try { o.m(); return typeof v === "string"; } catch { return false; } }
+
+//// STC0083: a function a parameter holds
+export function f(v: unknown, m: () => boolean): v is string { try { m(); return typeof v === "string"; } catch { return false; } }
+
+//// STC0083: an order of what is no number
+function less(a: unknown): boolean { return (a as number) < 1; }
+export function f(v: unknown): v is string { try { less(v); return typeof v === "string"; } catch { return false; } }
+
+//// STC0083: a pattern of a parameter
+function h({ a }: { a: unknown }): boolean { return a === 1; }
+export function f(v: unknown, o: { a: unknown }): v is string { try { h(o); return typeof v === "string"; } catch { return false; } }
+
+"#,
+    );
+}
+
+/// A write between tests of members, and one that did not run where the
+/// name returned is `true` (I-900, D-1361).
+#[test]
+fn a_write_counts_on_the_ways_that_a_value_takes() {
+    check(
+        r#"
+//// ok: a member given a value of its type
+export function g(v: { a: unknown; b: unknown }): v is { a: string; b: unknown } { const ok = typeof v.a === "string"; if (!ok) return false; v.a = "x"; return true; }
+
+//// ok: a write where the name is `false`
+export function g(v: { x: number | null }, o: { x: number | null }): v is { x: number } { const c = v.x !== null; if (!c) { o.x = null; } return c; }
+
+//// STC0082: a write where the name is `true`
+function hasX(v: { x: number | null }): v is { x: number } { return v.x !== null; }
+export function f(v: { x: number | null }, o: { x: number | null }): v is { x: number } { const c = hasX(v); if (c) { o.x = null; } return c; }
+
+//// ok: two `return`s
+function hasX(v: { x: number | null }): v is { x: number } { return v.x !== null; }
+export function f(v: { x: number | null }, o: { x: number | null }): v is { x: number } { const c = hasX(v); if (!c) { o.x = null; } if (c) return true; return false; }
+
+//// STC0082: a name that is changed past the write
+function hasX(v: { x: number | null }): v is { x: number } { return v.x !== null; }
+export function f(v: { x: number | null }, o: { x: number | null }): v is { x: number } { let c = hasX(v); if (!c) { o.x = null; c = true; } return c; }
+
+//// ok: `false` past a write, of a guard and an `in`
+type U = { x: number | null; y: number | null } | { z: number };
+function hasX(v: { x: number | null }): v is { x: number } { return v.x !== null; }
+export function f(v: U, o: { y: number | null }): v is { x: number; y: number | null } { if (!("x" in v && hasX(v))) { o.y = 1; return false; } o.y = null; return true; }
+
+//// STC0083: the same, of the member the guard tests
+type U = { x: number | null; y: number | null } | { z: number };
+function hasX(v: { x: number | null }): v is { x: number } { return v.x !== null; }
+export function f(v: U, o: { x: number | null }): v is { x: number; y: number | null } { if (!("x" in v && hasX(v))) { o.x = 1; return false; } return true; }
+
+//// ok: the name of a `typeof`
+export function f(v: { x: number | null }, o: { x: number | null }): v is { x: number } { const c = typeof v.x === "number"; if (!c) { o.x = null; } return c; }
+
+//// STC0082: a write whatever the name is
+function hasX(v: { x: number | null }): v is { x: number } { return v.x !== null; }
+export function f(v: { x: number | null }, o: { x: number | null }): v is { x: number } { const c = hasX(v); o.x = null; return c; }
+
+//// STC0083: a write that makes it one
+function hasX(v: { x: number | null }): v is { x: number } { return v.x !== null; }
+export function f(v: { x: number | null }, o: { x: number | null }): v is { x: number } { const c = hasX(v); if (!c) { o.x = 1; } return c; }
+
+//// ok: a write of another type before `false`
+export function f(v: { x: number | null }, o: { x: number | null }): v is { x: number } { if (typeof v.x !== "number") { o.x = null; return false; } return true; }
+
+//// STC0083: a write of its type before `false`
+export function f(v: { x: number | null }, o: { x: number | null }): v is { x: number } { if (typeof v.x !== "number") { o.x = 1; return false; } return true; }
+
+//// STC0082: a pattern right past the name of a test
+type W = { a: string | number };
+function isA(v: W): v is { a: string } { return typeof v.a === "string"; }
+export function g(v: W, w: W): v is { a: string } { const ok = isA(v); [w.a] = [1]; if (!ok) return false; return true; }
+
+//// STC0082: a member given a value of another type
+export function g(v: { a: unknown }): v is { a: string } { if (typeof v.a !== "string") return false; v.a = 1; return true; }
+
+"#,
+    );
+}
+
+/// A write of the value through a cast, a `length` that is written, and a loop
+/// whose target is a member (I-1644, I-1645, D-1362).
+#[test]
+fn what_a_cast_and_a_cut_write_is_told() {
+    check(
+        r#"
+//// STC0083: a cast in place writes the kind
+type A = { kind: "a" }; type B = { kind: "b" };
+export function g(v: A | B): v is A { if (v.kind === "b") { (v as { kind: "a" | "b" }).kind = "a"; return false; } return true; }
+
+//// STC0082: a name of a cast pushes
+function all(v: (string | number)[]): v is string[] { return v.every((e) => typeof e === "string"); }
+export function g(v: (string | number)[]): v is string[] { const w = v as unknown[]; if (!all(v)) return false; w.push(null); return true; }
+
+//// ok: a push into another list
+function isTexts(v: unknown): v is string[] { return Array.isArray(v) && v.every((e) => typeof e === "string"); }
+export function g(v: unknown, n: number[]): v is string[] { if (!isTexts(v)) return false; n.push(1); return true; }
+
+//// STC0083: two guards and a write
+interface O { code: number | null }
+function isErr(v: unknown): v is { message: string } { return typeof v === "object" && v !== null && "message" in v && typeof v.message === "string"; }
+function hasCode(v: unknown): v is { code: number } { return typeof v === "object" && v !== null && "code" in v && typeof v.code === "number"; }
+function mustCode(v: unknown): asserts v is { code: number } { if (!hasCode(v)) throw new Error("no"); }
+export function f(v: unknown, o: O): v is { message: string } | { code: number } { if (isErr(v)) { o.code = null; if (!hasCode(v)) return false; } mustCode(v); return true; }
+
+//// ok: a loop's target before the test
+export function f(v: { a: unknown }, w: { a: unknown }, o: unknown[]): v is { a: string } { for (w.a of o) {} return typeof v.a === "string"; }
+
+//// STC0083: a name of a cast writes the kind
+type A = { kind: "a" }; type B = { kind: "b" };
+export function g(v: A | B): v is A { const w = v as { kind: "a" | "b" }; if (v.kind === "b") { w.kind = "a"; return false; } return true; }
+
+//// ok: a cast writes what the declared type takes
+type A = { kind: "a"; n: number }; type B = { kind: "b"; n: number };
+export function g(v: A | B): v is A { if (v.kind === "b") { (v as { n: number }).n = 2; return false; } return true; }
+
+//// ok: a name of a cast pushes one of the type
+function all(v: (string | number)[]): v is string[] { return v.every((e) => typeof e === "string"); }
+export function g(v: (string | number)[]): v is string[] { const w = v as unknown[]; if (!all(v)) return false; w.push("a"); return true; }
+
+//// ok: another list emptied
+function all(v: (string | number)[]): v is string[] { return v.every((e) => typeof e === "string"); }
+export function f(v: (string | number)[], w: number[]): v is string[] { if (!all(v)) { w.length = 0; return false; } return true; }
+
+//// STC0083: emptied before `false`
+function all(v: (string | number)[]): v is string[] { return v.every((e) => typeof e === "string"); }
+export function f(v: (string | number)[]): v is string[] { if (!all(v)) { v.length = 0; return false; } return true; }
+
+//// STC0083: the same past `every`
+export function f(v: (string | number)[]): v is string[] { if (!v.every((e) => typeof e === "string")) { v.length = 0; return false; } return true; }
+
+//// STC0082: a loop's target past the test
+export function f(v: { a: unknown }, w: { a: unknown }, o: unknown[]): v is { a: string } { if (typeof v.a !== "string") return false; for (w.a of o) {} return true; }
+
+"#,
+    );
+}
+
+/// `this is` of a class that is no base and no subclass of the method's
+/// (I-1645, D-1363).
+#[test]
+fn a_method_of_an_unrelated_class_is_run_by_no_value_of_the_type() {
+    check(
+        r"
+//// ok: a sibling
+abstract class Nd { abstract isLf(): this is Lf; }
+class Br extends Nd { isLf(): this is Lf { return false; } }
+class Lf extends Nd { v = 1; isLf(): this is Lf { return true; } }
+export const xs: Nd[] = [new Br(), new Lf()];
+
+//// ok: a sibling, and a subclass of the type
+abstract class Nd { abstract isLf(): this is Lf; }
+class Br extends Nd { isLf(): this is Lf { return false; } }
+class Lf extends Nd { v = 1; isLf(): this is Lf { return true; } }
+class Lg extends Lf { isLf(): this is Lf { return true; } }
+export const xs: Nd[] = [new Br(), new Lf(), new Lg()];
+
+//// STC0083: a base
+class Nd { isLf(): this is Lf { return false; } }
+class Lf extends Nd { v = 1; }
+export const xs: Nd[] = [new Nd(), new Lf()];
+
+//// STC0083: a subclass
+class Nd { isLf(): this is Nd { return true; } }
+class Lf extends Nd { v = 1; isLf(): this is Nd { return false; } }
+export const xs: Nd[] = [new Nd(), new Lf()];
+
+",
+    );
+}
+
+/// A member that each type of a declared union has (D-1358).
+#[test]
+fn each_type_of_a_declared_union_is_asked_apart() {
+    check(
+        r#"
+//// ok: by a kind
+type D = { k: "x"; a: string | null } | { k: "y"; a: string | null };
+export function f(v: D): v is D & { a: string } { return typeof v.a === "string"; }
+
+//// ok: of no kind
+type D = { x: number; a: string | null } | { y: number; a: string | null };
+export function f(v: D): v is D & { a: string } { return typeof v.a === "string"; }
+
+//// ok: by `null`
+type D = { k: "x"; a: string | null } | { k: "y"; a: string | null };
+export function f(v: D): v is D & { a: string } { return v.a !== null; }
+
+//// STC0082: of one type alone
+type D = { k: "x"; a: string | null } | { k: "y"; a: string | null };
+export function f(v: D): v is D & { a: string } { return v.k === "x" || typeof v.a === "string"; }
+
+//// STC0083: a guard before, of a union of which one type alone is left
+type D = { k: "x"; a: string | null; p: unknown } | { k: "y"; a: string | null; q: number | null };
+function isA(v: { a: string | null }): v is { a: string } { return typeof v.a === "string"; }
+export function f(v: D): v is D & { k: "x"; p: string } { if (isA(v)) return false; return v.k === "x" && typeof v.p === "string"; }
+
+//// ok: of a member
+type A = { k: "x"; a: string | null }; type B = { k: "y"; a: string | null };
+export function f(v: { u: A | B }): v is { u: (A | B) & { a: string } } { return typeof v.u.a === "string"; }
+
+//// ok: interfaces
+interface X { k: "x"; a: string | null } interface Y { k: "y"; a: string | null; z: number }
+export function f(v: X | Y): v is (X & { a: string }) | (Y & { a: string }) { return typeof v.a === "string"; }
+
+"#,
+    );
+}
+
+#[test]
+fn a_kind_is_ruled_out_by_no_flag_that_is_given_later() {
+    check(
+        r#"
+//// STC0082: kind by switch
+type U = { k: "a"; x: number } | { k: "b"; y: string };
+export function isU(v: unknown): v is U {
+  if (typeof v !== "object" || v === null) return false;
+  const o = v as Record<string, unknown>;
+  let ok = false;
+  switch (o.k) { case "a": ok = typeof o.x === "number"; break; case "b": ok = o.y !== undefined; break; }
+  return ok;
+}
+
+//// ok: kind by switch, right
+type U = { k: "a"; x: number } | { k: "b"; y: string };
+export function isU(v: unknown): v is U {
+  if (typeof v !== "object" || v === null) return false;
+  const o = v as Record<string, unknown>;
+  let ok = false;
+  switch (o.k) { case "a": ok = typeof o.x === "number"; break; case "b": ok = typeof o.y === "string"; break; }
+  return ok;
+}
+
+//// STC0082: or
+type U = { k: "a"; x: number } | { k: "b"; y: string };
+export function isU(v: { k: "a" | "b"; x?: unknown; y?: unknown }, q: boolean): v is U { let ok = false; if (v.k === "a" && typeof v.x === "number") ok = true; if (v.k === "b" && (q || typeof v.y === "string")) ok = true; return ok; }
+
+//// ok: or, right
+type U = { k: "a"; x: number } | { k: "b"; y: string };
+export function isU(v: { k: "a" | "b"; x?: unknown; y?: unknown }, q: boolean): v is U { let ok = false; if (v.k === "a" && typeof v.x === "number") ok = true; if (v.k === "b" && typeof v.y === "string") ok = true; return ok; }
+
+//// STC0082: not boolean
+type U = { k: "a"; x: number } | { k: "b"; y: string };
+export function isU(o: { k: "a" | "b"; x?: unknown; y?: unknown }): o is U { let ok = false; if (o.k === "a" && typeof o.x === "number") ok = true; if (o.k === "b") { if (typeof o.y !== "boolean") ok = true; } return ok; }
+
+//// STC0082: elements
+type U = { k: "a"; x: number } | { k: "b"; y: string };
+export function f(v: { k: "a" | "b"; x?: unknown; y?: unknown }[]): v is U[] { for (const e of v) { let ok = false; const y = e.y; if (e.k !== "a" || typeof e.x === "number") ok = true; if (!ok) return false; } return true; }
+"#,
+    );
+}
+
+#[test]
+fn a_flag_is_what_it_was_where_it_is_read() {
+    check(
+        r#"
+//// STC0082: const of a flag
+export function f(v: unknown): v is string { let ok = true; const c = ok; ok = typeof v === "string"; return c; }
+
+//// ok: const of a flag, right
+export function f(v: unknown): v is string { let ok = true; ok = typeof v === "string"; const c = ok; return c; }
+
+//// STC0082: const of a flag, assigned after, as at the base
+export function f(v: unknown): v is string { let ok = true; ok = typeof v === "string"; const c = ok; ok = true; return c; }
+
+//// STC0083: const that reads one assigned later
+export function f(v: unknown): v is string { let a = true; const c = a && typeof v === "string"; a = false; return c; }
+
+//// STC0082: loop
+export function f(v: unknown[]): v is string[] { let ok = true; const c = ok; for (const e of v) { if (typeof e !== "string") ok = false; } return c; }
+
+//// STC0082: negated
+export function f(v: unknown): v is string { let bad = false; const good = !bad; bad = typeof v !== "string"; return good; }
+
+//// STC0082: operand
+export function f(v: unknown): v is string { let a = true; const c = a && typeof v !== "number"; a = typeof v === "string"; return c; }
+
+//// STC0082: every
+export function f(v: unknown[]): v is string[] { return v.every((e) => { let ok = true; const c = ok; ok = typeof e === "string"; return c; }); }
+
+//// STC0082: assigned in condition
+export function f(v: unknown): v is string { if (typeof v === "string") return true; let ok = false; return (ok = v === null) && ok; }
+
+//// STC0082: conditional
+export function f(v: unknown): v is string { if (typeof v === "string") return true; let ok = false; return (ok = true) ? ok : false; }
+
+//// STC0082: shorthand pattern
+export function f(v: unknown): v is string { if (typeof v === "string") return true; let ok = false; const o = { ok: true }; ({ ok } = o); return ok; }
+
+//// STC0082: array pattern in the condition
+export function f(v: unknown): v is string { if (typeof v === "string") return true; let ok = false; return ([ok] = [true]).length > 0 && ok; }
+"#,
+    );
+}
+
+#[test]
+fn a_write_is_ruled_out_only_where_no_value_comes() {
+    check(
+        r#"
+//// STC0082: a write on a way that a later value takes
+export function f(v: { x: number | null }, o: { x: number | null }, q: boolean, r: boolean): v is { x: number } {
+  if (v.x === null) return false; let c = r; if (!c) { o.x = null; } if (q) { c = true; } if (!c) throw new Error("c"); return true; }
+
+//// STC0084: assertion
+export function f(v: { x: number | null }, o: { x: number | null }, q: boolean, r: boolean): asserts v is { x: number } {
+  if (v.x === null) throw new Error("x"); let c = r; if (!c) { o.x = null; } if (q) { c = true; } if (!c) throw new Error("c"); }
+
+//// STC0083: false side
+export function f(v: { x: number | null }, o: { x: number | null }, q: boolean, r: boolean): v is { x: number } {
+  if (v.x !== null) return true; let c = r; if (!c) { o.x = 1; } if (q) { c = true; } if (c) return false; throw new Error("c"); }
+
+//// ok: right
+export function f(v: { x: number | null }, o: { x: number | null }, r: boolean): v is { x: number } {
+  if (v.x === null) return false; let c = r; if (!c) { o.x = null; } if (!c) throw new Error("c"); return true; }
+"#,
+    );
+}
+
+#[test]
+fn a_write_through_a_cast_may_make_the_value_one() {
+    check(
+        r#"
+//// STC0083: destructured cast
+type A = { u: { kind: "a" } }; type B = { u: { kind: "b" } };
+export function g(v: A | B): v is A { const { u } = v as { u: { kind: string } }; if (v.u.kind === "b") { u.kind = "a"; return false; } return true; }
+
+//// STC0083: let of a cast
+type A = { u: { kind: "a" } }; type B = { u: { kind: "b" } };
+export function g(v: A | B): v is A { let w = v as { u: { kind: string } }; if (v.u.kind === "b") { w.u.kind = "a"; return false; } return true; }
+
+//// STC0083: cast in an object
+type A = { u: { kind: "a" } }; type B = { u: { kind: "b" } };
+export function g(v: A | B): v is A { const o = { w: v as { u: { kind: string } } }; if (v.u.kind === "b") { o.w.u.kind = "a"; return false; } return true; }
+
+//// STC0083: cast as an argument
+type A = { u: { kind: "a" } }; type B = { u: { kind: "b" } };
+function set(o: { u: { kind: string } }): void { o.u.kind = "a"; }
+export function g(v: A | B): v is A { if (v.u.kind === "b") { set(v as { u: { kind: string } }); return false; } return true; }
+
+//// STC0083: cast in the callee
+function set(w: unknown): void { (w as { a: unknown }).a = "s"; }
+export function g(v: { a: string } | { a: number }): v is { a: string } { if (typeof v.a === "number") { set(v); return false; } return true; }
+
+//// STC0082: stale copy
+export function f(v: { u: { a: unknown } }, w: { u: { a: unknown } }): v is { u: { a: string } } {
+  const u = v.u; v.u = w.u; u.a = "x"; if (v.u.a === null) return false; return true; }
+
+//// STC0082: a member written by a name of what holds it, as at the base
+export function f(v: { u: { a: unknown; b: unknown } }): v is { u: { a: string; b: number } } {
+  const u = v.u; u.a = "x"; u.b = 1; return true; }
+
+//// ok: errors of a class
+class P { errors: string[] = []; check(v: (string | number)[]): v is string[] {
+  if (!v.every((e) => typeof e === "string")) { this.errors.length = 0; return false; } return true; } }
+export const p = new P();
+
+//// ok: a parameter
+export function f(v: (string | number)[], log: string[]): v is string[] { if (!v.every((e) => typeof e === "string")) { log.length = 0; return false; } return true; }
+
+//// ok: a member of a parameter
+export function f(v: (string | number)[], o: { log: string[] }): v is string[] { if (!v.every((e) => typeof e === "string")) { o.log.length = 0; return false; } return true; }
+
+//// ok: a method that resets
+class P { errors: string[] = []; reset(): void { this.errors.length = 0; } check(v: (string | number)[]): v is string[] {
+  if (!v.every((e) => typeof e === "string")) { this.reset(); return false; } return true; } }
+export const p = new P();
+
+//// STC0083: the array itself
+export function f(v: (string | number)[]): v is string[] { if (!v.every((e) => typeof e === "string")) { v.length = 0; return false; } return true; }
+
+//// STC0083: the array itself by a cast
+export function f(v: (string | number)[]): v is string[] { if (!v.every((e) => typeof e === "string")) { (v as string[]).length = 0; return false; } return true; }
+"#,
+    );
+}
+
+#[test]
+fn a_name_of_a_replaced_object_and_a_cut_list_tell_nothing() {
+    check(
+        r#"
+//// STC0082: a name of a name of an object that is replaced
+export function f(v: { u: { t: { a: unknown } } }, w: { t: { a: unknown } }): v is { u: { t: { a: string } } } {
+  const u = v.u; v.u = w; const t = u.t; t.a = "x"; if (v.u.t.a === null) return false; return true; }
+
+//// STC0082: destructured
+export function f(v: { u: { t: { a: unknown } } }, w: { t: { a: unknown } }): v is { u: { t: { a: string } } } {
+  const u = v.u; v.u = w; const { t } = u; t.a = "x"; if (v.u.t.a === null) return false; return true; }
+
+//// STC0082: replaced on one way
+export function f(v: { u: { t: { a: unknown } } }, w: { t: { a: unknown } }, q: boolean): v is { u: { t: { a: string } } } {
+  const u = v.u; if (q) v.u = w; const t = u.t; t.a = "x"; if (v.u.t.a === null) return false; return true; }
+
+//// STC0082: three names
+export function f(v: { u: { t: { s: { a: unknown } } } }, w: { t: { s: { a: unknown } } }): v is { u: { t: { s: { a: string } } } } {
+  const u = v.u; v.u = w; const t = u.t; const s = t.s; s.a = "x"; if (v.u.t.s.a === null) return false; return true; }
+
+//// STC0082: a name of a name, never replaced, as at the base
+export function f(v: { u: { t: { a: unknown } } }): v is { u: { t: { a: string } } } { const u = v.u; const t = u.t; t.a = "x"; return true; }
+
+//// STC0082: destructured, never replaced, as at the base
+export function f(v: { u: { t: { a: unknown } } }): v is { u: { t: { a: string } } } { const { u } = v; const { t } = u; t.a = "x"; return true; }
+
+//// STC0082: replaced before the names, as at the base
+export function f(v: { u: { t: { a: unknown } } }, w: { t: { a: unknown } }): v is { u: { t: { a: string } } } { v.u = w; const u = v.u; const t = u.t; t.a = "x"; return true; }
+
+//// ok: a tuple's guard that empties a list
+function isT(v: unknown): v is [string, string] { return Array.isArray(v) && v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string"; }
+class P { errors: string[] = []; check(v: unknown): v is [string, string] { if (!isT(v)) { this.errors.length = 0; return false; } return true; } }
+export const p = new P();
+
+//// ok: by a parameter
+function isT(v: unknown): v is [string, string] { return Array.isArray(v) && v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string"; }
+export function f(v: unknown, log: string[]): v is [string, string] { if (!isT(v)) { log.length = 0; return false; } return true; }
+
+//// ok: a type that holds the pair
+function isT(v: unknown): v is { at: [string, string] } { if (typeof v !== "object" || v === null) return false; const at = (v as Record<string, unknown>).at; return Array.isArray(at) && at.length === 2 && typeof at[0] === "string" && typeof at[1] === "string"; }
+export function f(v: unknown, log: string[]): v is { at: [string, string] } { if (!isT(v)) { log.length = 0; return false; } return true; }
+
+//// STC0083: cut to as many as the tuple has
+function isT(v: unknown): v is [string] { return Array.isArray(v) && v.length === 1 && typeof v[0] === "string"; }
+export function f(v: unknown, log: string[]): v is [string] { if (!isT(v)) { log.length = 1; return false; } return true; }
+
+//// STC0083: cut to a number that is not told
+function isT(v: unknown): v is [string] { return Array.isArray(v) && v.length === 1 && typeof v[0] === "string"; }
+export function f(v: unknown, log: string[], n: number): v is [string] { if (!isT(v)) { log.length = n; return false; } return true; }
+"#,
+    );
+}
+
+#[test]
+fn an_object_replaced_by_any_write_and_a_cut_of_a_pair_are_told() {
+    check(
+        r#"
+//// STC0082: an object replaced by a pattern
+type W = { u: { a: unknown; b: unknown } };
+export function f(v: W, w: W): v is W & { u: { a: string } } { const u = v.u; [v.u] = [w.u]; const t = u; t.a = "x"; return true; }
+
+//// STC0082: an object replaced by an object pattern
+type W = { u: { a: unknown; b: unknown } };
+export function f(v: W, w: W): v is W & { u: { a: string } } { const u = v.u; ({ u: v.u } = w); const t = u; t.a = "x"; return true; }
+
+//// STC0082: an object replaced by a cast
+type W = { u: { a: unknown; b: unknown } };
+export function f(v: W, w: W): v is W & { u: { a: string } } { const u = v.u; (v as W).u = w.u; const t = u; t.a = "x"; return true; }
+
+//// STC0082: an object replaced by `satisfies`
+type W = { u: { a: unknown; b: unknown } };
+export function f(v: W, w: W): v is W & { u: { a: string } } { const u = v.u; (v satisfies W).u = w.u; const t = u; t.a = "x"; return true; }
+
+//// STC0082: an object replaced by a `??=`
+type W = { u: { a: unknown; b: unknown } };
+export function f(v: W, w: W): v is W & { u: { a: string } } { const u = v.u; (v as { u?: unknown }).u ??= w.u; const t = u; t.a = "x"; return true; }
+
+//// STC0082: an object replaced by an `undefined`
+type W = { u: { a: unknown; b: unknown } };
+export function f(v: W, w: W): v is W & { u: { a: string } } { const u = v.u; (v as { u: unknown }).u = undefined; const t = u; t.a = "x"; return true; }
+
+//// STC0082: an object replaced by a `delete`
+type W = { u: { a: unknown; b: unknown } };
+export function f(v: W, w: W): v is W & { u: { a: string } } { const u = v.u; delete (v as { u?: unknown }).u; const t = u; t.a = "x"; return true; }
+
+//// STC0082: a member written, then its object replaced by a pattern
+type W = { u: { a: unknown; b: unknown } };
+export function f(v: W, w: W): v is W & { u: { a: string } } { v.u.a = "x"; [v.u] = [w.u]; return true; }
+
+//// STC0082: a member written, then its object replaced by an object pattern
+type W = { u: { a: unknown; b: unknown } };
+export function f(v: W, w: W): v is W & { u: { a: string } } { v.u.a = "x"; ({ u: v.u } = w); return true; }
+
+//// STC0082: a member written, then its object replaced by a cast
+type W = { u: { a: unknown; b: unknown } };
+export function f(v: W, w: W): v is W & { u: { a: string } } { v.u.a = "x"; (v as W).u = w.u; return true; }
+
+//// ok: a member written by the value's own path
+type W = { u: { a: unknown; b: unknown } };
+export function f(v: W): v is W & { u: { a: string } } { v.u.a = "x"; return true; }
+
+//// ok: the array cut to 0
+function isP(v: (string | number)[]): v is [string, string] { return v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string"; }
+export function f(v: (string | number)[], w: (string | number)[]): v is [string, string] { if (!isP(v)) { v.length = 0; return false; } return true; }
+
+//// ok: another cut to 0
+function isP(v: (string | number)[]): v is [string, string] { return v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string"; }
+export function f(v: (string | number)[], w: (string | number)[]): v is [string, string] { if (!isP(v)) { w.length = 0; return false; } return true; }
+
+//// ok: the array cut to 1
+function isP(v: (string | number)[]): v is [string, string] { return v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string"; }
+export function f(v: (string | number)[], w: (string | number)[]): v is [string, string] { if (!isP(v)) { v.length = 1; return false; } return true; }
+
+//// ok: another cut to 1
+function isP(v: (string | number)[]): v is [string, string] { return v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string"; }
+export function f(v: (string | number)[], w: (string | number)[]): v is [string, string] { if (!isP(v)) { w.length = 1; return false; } return true; }
+
+//// ok: the array cut to 3
+function isP(v: (string | number)[]): v is [string, string] { return v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string"; }
+export function f(v: (string | number)[], w: (string | number)[]): v is [string, string] { if (!isP(v)) { v.length = 3; return false; } return true; }
+
+//// ok: another cut to 3
+function isP(v: (string | number)[]): v is [string, string] { return v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string"; }
+export function f(v: (string | number)[], w: (string | number)[]): v is [string, string] { if (!isP(v)) { w.length = 3; return false; } return true; }
+
+//// STC0083: the array cut to 2
+function isP(v: (string | number)[]): v is [string, string] { return v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string"; }
+export function f(v: (string | number)[], w: (string | number)[]): v is [string, string] { if (!isP(v)) { v.length = 2; return false; } return true; }
+
+//// STC0083: another cut to 2
+function isP(v: (string | number)[]): v is [string, string] { return v.length === 2 && typeof v[0] === "string" && typeof v[1] === "string"; }
+export function f(v: (string | number)[], w: (string | number)[]): v is [string, string] { if (!isP(v)) { w.length = 2; return false; } return true; }
+
+//// STC0083: an array beside a pair, cut
+function isT(v: { xs: (string | number)[]; at: (string | number)[] }): v is { xs: string[]; at: (string | number)[] } { return v.xs.every((e) => typeof e === "string"); }
+export function f(v: { xs: (string | number)[]; at: (string | number)[] }): v is { xs: string[]; at: (string | number)[] } { if (!isT(v)) { v.xs.length = 0; return false; } return true; }
+"#,
+    );
+}
+
+#[test]
+fn a_loop_by_an_index_whose_header_writes_is_none() {
+    check(
+        r#"
+//// STC0082: push in the header
+export function f(v: unknown[]): v is string[] { for (let i = 0, n = v.length, z = v.push(1); i < n; i++) { if (typeof v[i] !== "string") return false; } return true; }
+
+//// STC0082: push by a function in the header
+function p(v: unknown[]): number { return v.push(1); }
+export function f(v: unknown[]): v is string[] { for (let i = 0, n = v.length, z = p(v); i < n; i++) { if (typeof v[i] !== "string") return false; } return true; }
+
+//// STC0082: another array in the header
+export function f(v: { xs: unknown[] }, w: unknown[]): v is { xs: string[] } { for (let i = 0, n = v.xs.length, z = (v.xs = w); i < n; i++) { if (typeof v.xs[i] !== "string") return false; } return true; }
+
+//// ok: right
+export function f(v: unknown[]): v is string[] { for (let i = 0, n = v.length; i < n; i++) { if (typeof v[i] !== "string") return false; } return true; }
+
+//// STC0082: index moved in the header
+export function f(v: unknown[]): v is string[] { for (let i = 0, j = (i = 3); i < v.length; i++) { if (typeof v[i] !== "string") return false; } return true; }
+
+//// STC0082: index moved in a pattern of the header
+export function f(v: unknown[]): v is string[] { for (let i = 0, [j] = [(i = 3)]; i < v.length; i++) { if (typeof v[i] !== "string") return false; } return true; }
+
+//// STC0082: a function moves it
+export function f(v: unknown[]): v is string[] { for (let i = 0; i < v.length; i++) { const g = () => { i++; }; if (typeof v[i] !== "string") return false; g(); } return true; }
+
+//// STC0082: a pattern moves it
+export function f(v: unknown[]): v is string[] { for (let i = 0; i < v.length; i++) { if (typeof v[i] !== "string") return false; [i] = [i + 1]; } return true; }
+
+//// STC0082: a loop moves it
+export function f(v: unknown[]): v is string[] { for (let i = 0; i < v.length; i++) { if (typeof v[i] !== "string") return false; for (i of [7]) {} } return true; }
+
+//// STC0082: the callback's index
+export function f(v: unknown[]): v is string[] { return v.every((_, i) => { i = 0; return typeof v[i] === "string"; }); }
+
+//// STC0082: push under a named length
+export function f(v: unknown[]): v is string[] { const n = v.length; for (let i = 0; i < n; i++) { if (typeof v[i] !== "string") return false; v.push(1); } return true; }
+"#,
+    );
+}
+
+#[test]
+fn an_assertion_is_proved_by_a_flag() {
+    check(
+        r#"
+//// ok: assertion by a flag
+export function f(v: { a: unknown }): asserts v is { a: string } { let ok = true; if (typeof v.a !== "string") ok = false; if (!ok) throw new Error("a"); }
+
+//// STC0084: assertion by a flag, wrong
+export function f(v: { a: unknown }): asserts v is { a: string } { let ok = true; if (typeof v.a === "string") ok = false; if (!ok) throw new Error("a"); }
+
+//// ok: assertion by names
+export function f(v: { a: string | null }): asserts v is { a: string } { const ok = v.a !== null; if (!ok) { v.a = null; } if (!ok) throw new Error("a"); }
+"#,
+    );
+}
+
+/// A callback that calls a guard, in the value a loop's flag is given: the
+/// tree has the call's predicate (D-1364).
+#[test]
+fn a_call_of_a_guard_in_a_flag_lowers() {
+    check(
+        r#"
+//// ok: an expression
+function isS(e: unknown): e is string { return typeof e === "string"; }
+export function f(v: unknown[]): boolean { let ok = true; for (const x of v) { ok = ok && v.some((e) => isS(e)); } return ok; }
+
+//// ok: a block
+function isS(e: unknown): e is string { return typeof e === "string"; }
+export function f(v: unknown[]): boolean { let ok = true; for (const x of v) { ok = ok && v.some((e) => { return isS(e); }); } return ok; }
+
+//// ok: a flag of a written type
+function isS(e: unknown): e is string { return typeof e === "string"; }
+export function f(v: unknown[]): boolean { let ok: boolean = true; for (const x of v) { ok = ok && v.some((e) => isS(e)); } return ok; }
+
+"#,
+    );
 }
 
 #[test]
@@ -1628,6 +2526,77 @@ fn the_proofs_of_large_programs_are_checked_in_bounded_time() {
             ),
         ),
     ]);
+    let programs = programs.chain(
+        [
+            (
+                "a flag joined by many tests",
+                format!(
+                    "export function f(v: {{\n{}}}): v is {{\n{}}} {{\n  let ok = true;\n{}  return ok;\n}}\n",
+                    members(60, "unknown"),
+                    members(60, "string"),
+                    lines(60, &|at| format!("  ok = ok && typeof v.a{at} === \"string\";"))
+                ),
+            ),
+            (
+                "a flag set in many loops",
+                format!(
+                    "export function f(v: {{\n{}}}): v is {{\n{}}} {{\n  let ok = true;\n{}  return ok;\n}}\n",
+                    members(40, "unknown[]"),
+                    members(40, "string[]"),
+                    lines(40, &|at| format!(
+                        "  for (const e of v.a{at}) {{ if (typeof e !== \"string\") ok = false; }}"
+                    ))
+                ),
+            ),
+            (
+                "loops by an index",
+                format!(
+                    "export function f(v: {{\n{}}}): v is {{\n{}}} {{\n{}  return true;\n}}\n",
+                    members(40, "unknown[]"),
+                    members(40, "string[]"),
+                    lines(40, &|at| format!(
+                        "  for (let i = 0; i < v.a{at}.length; i++) {{ if (typeof v.a{at}[i] !== \"string\") return false; }}"
+                    ))
+                ),
+            ),
+            (
+                "writes where a name is `false`",
+                format!(
+                    "export function f(v: {{ a: unknown }}, w: {{ a: unknown }}, n: number): v is {{ a: string }} {{\n  const c = typeof v.a === \"string\";\n{}  return c;\n}}\n",
+                    lines(600, &|at| format!("  if (!c && n > {at}) {{ w.a = {at}; }}"))
+                ),
+            ),
+            (
+                "a `try` around calls of calls",
+                format!(
+                    "{}{}",
+                    lines(1_500, &|at| {
+                        let calls = if at % 8 == 0 {
+                            "typeof v === \"string\"".to_string()
+                        } else {
+                            let before = at - 1;
+                            format!("h{before}(v) && h{before}(v)")
+                        };
+                        format!("function h{at}(v: unknown): boolean {{ return {calls}; }}")
+                    }),
+                    lines(1_500, &|at| format!(
+                        "export function f{at}(v: unknown): v is string {{ try {{ h{at}(v); return typeof v === \"string\"; }} catch {{ return false; }} }}"
+                    ))
+                ),
+            ),
+            (
+                "a `try` around calls, each of many",
+                format!(
+                    "function h0(v: unknown): boolean {{ return typeof v === \"string\"; }}\n{}export function f(v: unknown): v is string {{ try {{ h7(v); return typeof v === \"string\"; }} catch {{ return false; }} }}",
+                    lines(7, &|at| format!(
+                        "function h{}(v: unknown): boolean {{ {}return true; }}",
+                        at + 1,
+                        format!("h{at}(v); ").repeat(60)
+                    ))
+                ),
+            ),
+        ],
+    );
     for (what, source) in programs {
         let started = Instant::now();
         check(&format!("//// ok: {what}\n{source}"));
@@ -1665,7 +2634,24 @@ fn the_proofs_of_large_programs_are_checked_in_bounded_time() {
             lines(140, &|at| format!("  p{at}?: string;"))
         ))
     );
-    for program in [names, everies, union] {
+    // Flags of many tests, each asked about at the last `return`.
+    let flags = [(12, 30, ""), (16, 8, "false; if (v.b > 0) c = "), (2, 600, "")].map(
+        |(count, tests, first)| {
+            let of = |at: usize| {
+                let from = at * tests;
+                let tests: Vec<String> = (from..from + tests)
+                    .map(|value| format!("v.b === {value}"))
+                    .collect();
+                format!("{}{}", first.replace("c =", &format!("c{at} =")), tests.join(" || "))
+            };
+            format!(
+                "//// STC0082: flags of many tests\nexport function f(v: {{ a: unknown; b: number }}): v is {{ a: string; b: number }} {{\n{}{}  return true;\n}}\n",
+                lines(count, &|at| format!("  let c{at} = {};", of(at))),
+                lines(count, &|at| format!("  if (!c{at}) return false;"))
+            )
+        },
+    );
+    for program in [names, everies, union].into_iter().chain(flags) {
         let started = Instant::now();
         check(&program);
         assert!(started.elapsed() < Duration::from_secs(20));
