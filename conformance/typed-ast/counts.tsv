@@ -50,7 +50,7 @@ refused-construct	a call of a value of type `…`	INT-098	1
 refused-construct	a class expression	EXT-001	66
 refused-construct	a function with properties	EXT-001	33
 refused-construct	a re-export of a module's namespace (`…`) from a package	EXT-001	15
-refused-construct	a rest parameter of the type `…`	INT-124	1
+refused-construct	a rest parameter of the type `…`	INT-098	1
 refused-construct	a use of `…` before `…`, which it needs, is declared	INT-098	1
 refused-construct	a value of the type `…` used as `…`	INT-098	1
 refused-construct	a value of the type `…`, which may hold a generic function, passed to a member of a union	INT-047	1
@@ -103,10 +103,11 @@ refused-construct	the reference to `…`	INT-098	11
 refused-construct	the spread of a value of type `…`	INT-098	1
 refused-construct	the static member `…` that no class declares, written as `…`	INT-098	2
 refused-construct	the static member that no class declares, written as `…`	INT-098	2
-refused-construct	the type `…`	INT-098	318
+refused-construct	the type `…`	INT-098	315
 refused-construct	the type `…` & `…`	INT-098	1
 refused-construct	the type `…`, of `any`	INT-116	79
 refused-construct	the type `…`, of `symbol`	EXT-001	50
+refused-construct	the type `…`, of two variadic elements	EXT-001	7
 refused-construct	the type argument `…` for `…`	INT-098	1
 refused-construct	the type of a tagged template's strings	EXT-001	3
 syntax-error			567

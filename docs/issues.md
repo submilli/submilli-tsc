@@ -6269,8 +6269,8 @@ INT-030.
   `861_variadic_tuple_values.ts`, `862_variadic_tuple_rest_calls.ts`).
   Left: two variadic elements or an optional element after one
   (`[...T, ...U]`, `[...U, B?]`), which the contract's tuple cannot write
-  (CD-034, `Proposed`, owner INT-124), and a rest element (`[...number[],
-  B]`, row `tuple-rest`: the syntax gate's error since PRF-001 with the
+  (CD-034, rejected for now, D-728; owner EXT-001, moved by INT-124), and a
+  rest element (`[...number[], B]`, row `tuple-rest`: the syntax gate's error since PRF-001 with the
   feature `tuple-rest` off; its contract form with the feature on, owner
   EXT-001).
 
@@ -19440,3 +19440,20 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   left out (D-1368).
 - Fix: `check_references` follows the binders of a type.
 - Owner: HRD-002.
+
+## I-1974 — A rest parameter of an interface over an array is refused
+
+- Program (found by INT-124, 2026-12-28, of the pin's case
+  `restParametersOfNonArrayTypes2`, whose refusal `owners.tsv` named INT-124 as if it were
+  a variadic tuple's): `interface L<T> extends Array<T> {} function f(...x: L<string>):
+  number { return x.length; }` called `f("a", "b")`; a method's the same. So
+  are an interface over a readonly array (`extends ReadonlyArray<string>`) and one over a
+  tuple (`type Tup = [number, string]; interface T extends Tup {}`, `...x: T` called
+  `f(1, "b")`).
+- TypeScript: accepted. JavaScript: `2` for each.
+- Ours: STC0025 "a rest parameter of the type `L<string>`" (`calls::rest_packing_of` packs
+  for an array, a tuple, or an alias of one).
+- The pinned back end takes no interface whose base is an array type (row `array-base`,
+  SUB-2390), so the program does not run lowered either until that is fixed.
+- Owner: INT-098 (the audit of the full lowering's refusals): pack the arguments as
+  the base takes them, an array of its element type or its tuple, held at the interface.

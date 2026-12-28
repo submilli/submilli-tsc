@@ -3681,7 +3681,7 @@ validator rejected a `SuperMethodCall` with type arguments until
 INT-071 lowered them (CD-026 `Implemented`, D-734: the call's resolved
 type arguments, checked against the method's type parameters) and checks a constrained `infer`'s constraint in its scope; the renderer
 failed on one until INT-079 (D-1308), which writes it. Two variadic elements and an optional element
-after one have no form (CD-034, `Proposed`).
+after one have no form (CD-034, rejected for now, D-728; EXT-001).
 
 ## 22. Drift, 465e9495 to 4df3e80e (surveyed 2026-12-05)
 

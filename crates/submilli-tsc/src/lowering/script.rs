@@ -4082,8 +4082,8 @@ impl Lowerer<'_, '_> {
                     _ => "the runtime's typed AST has a tuple of one variadic element with \
                           required elements alone after it (`[string, ...U, boolean]`), and no \
                           form for two variadic elements or an optional element after one \
-                          (`[...T, ...U]`, `[...U, number?]`; proposed as CD-034, owner \
-                          INT-124); give the value the array type its elements are of \
+                          (`[...T, ...U]`, `[...U, number?]`; the operator's decision on \
+                          CD-034, owner EXT-001); give the value the array type its elements are of \
                           (`unknown[]`), or one variadic element"
                         .to_string(),
                 };

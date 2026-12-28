@@ -271,9 +271,11 @@ fn outcome_of(
 }
 
 /// The construct of an STC0025 error, in the class the counts group it by
-/// (`owners::construct_class`).
+/// (`owners::refusal_class`).
 fn refused_construct(diagnostic: &Diagnostic) -> Option<String> {
-    corpus::refused_construct(&diagnostic.message).map(owners::construct_class)
+    let construct = corpus::refused_construct(&diagnostic.message)?;
+    let notes = diagnostic.notes.iter().map(|(_, note)| note.as_str());
+    Some(owners::refusal_class(construct, notes))
 }
 
 /// A failure's message as the counts group it: its first line, with what

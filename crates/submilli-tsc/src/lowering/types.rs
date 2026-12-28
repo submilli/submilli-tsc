@@ -84,7 +84,8 @@ pub(super) enum Outside {
     /// It is or holds a tuple of two variadic elements or of an optional
     /// element after one (`[...T, ...U]`, `[...U, number?]`), which the
     /// contract's tuple (one variadic element and required ones after it,
-    /// CD-032) has no form for (CD-034, `Proposed`; INT-124).
+    /// CD-032) has no form for (CD-034, rejected for now, D-728: owner
+    /// EXT-001).
     VariadicTuple,
     /// It is or holds a tuple of a rest element (`[...number[], boolean]`),
     /// which row `tuple-rest` puts behind a Cargo feature, off (O-65,

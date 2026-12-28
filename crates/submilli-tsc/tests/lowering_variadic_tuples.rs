@@ -292,7 +292,12 @@ fn two_variadic_elements_and_a_rest_element_are_refused_with_their_notes() {
         (
             "function f<T extends readonly unknown[], U extends readonly unknown[]>(t: T, u: U): number { const v: [...T, ...U] = [...t, ...u]; return v.length; }\nfunction main(): void {}\n",
             "[...T, ...U]",
-            "CD-034, owner INT-124",
+            "CD-034, owner EXT-001",
+        ),
+        (
+            "function f<U extends readonly unknown[]>(u: U): number { const v: [...U, number?] = [...u]; return v.length; }\nfunction main(): void {}\n",
+            "[...U, (number | undefined)?]",
+            "CD-034, owner EXT-001",
         ),
         (
             "function f<U extends readonly unknown[]>(...args: [...U, ...number[]]): number { return args.length; }\nfunction main(): void {}\n",
@@ -327,6 +332,19 @@ fn two_variadic_elements_and_a_rest_element_are_refused_with_their_notes() {
                 .any(|(_, message)| *message == not_lowered(&format!("the type `{ty}`"))),
             "{with_error}: {found:#?}"
         );
+    }
+}
+
+#[test]
+fn the_repair_of_a_refused_variadic_tuple_is_lowered() {
+    // What the note of CD-034's refusal says to write: the array type the
+    // elements are of, or one variadic element.
+    for source in [
+        "function f<T extends readonly unknown[], U extends readonly unknown[]>(t: T, u: U): unknown[] { return [...t, ...u]; }\nfunction main(): void { f([1], [\"a\"]); }\n",
+        "function f<T extends readonly unknown[], U extends readonly unknown[]>(t: T, u: U): (T[number] | U[number])[] { return [...t, ...u]; }\nfunction main(): void { f([1], [\"a\"]); }\n",
+        "function f<U extends readonly unknown[]>(u: U, n: number): [...U, number] { return [...u, n]; }\nfunction main(): void { f<[number]>([1], 2); }\n",
+    ] {
+        assert_eq!(located(source), [], "{source}");
     }
 }
 

@@ -31,7 +31,7 @@ a call of a value of type `…`	INT-098	a call of a value the lowering does not 
 a class expression	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
 a function with properties	EXT-001	a property a declaration merged with the function gives (a namespace's: Cargo feature `namespaces`, on in the run); a written one is row `function-expando`'s error (PRF-013)
 a re-export of a module's namespace (`…`) from a package	EXT-001	`export * as ns from`: a module namespace object, which the contract has no form for (D-411)
-a rest parameter of the type `…`	INT-124	variadic rest parameters
+a rest parameter of the type `…`	INT-098	a rest parameter of an interface over an array (I-1974)
 a use of `…` before `…`, which it needs, is declared	INT-098	a use before a declaration it needs
 a value of the type `…` used as `…`	INT-098	a value used at a type the lowering does not convert
 a value of the type `…`, which may hold a generic function, passed to a member of a union	INT-047	row `generic-value-conversions`
@@ -86,6 +86,7 @@ the static member `…` that no class declares, written as `…`	INT-098	a stati
 the static member that no class declares, written as `…`	INT-098	a static member no class declares
 the type `…`	INT-098	a type the lowering does not express: conditional, template and constructor types, `typeof` a class, and others
 the type `…` & `…`	INT-098	a type the lowering does not express
+the type `…`, of two variadic elements	EXT-001	a tuple of two variadic elements, or of an optional element after one (CD-034, rejected for now, D-728)
 the type `…`, of `any`	INT-116	an `any` beside another error that row `any-ban`'s error does not cover (I-761)
 the type `…`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run)
 the type argument `…` for `…`	INT-098	a type argument the lowering does not express

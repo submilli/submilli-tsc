@@ -336,8 +336,8 @@ fn a_generic_mapped_array_type_in_an_intersection_is_the_contracts_intersection(
 fn a_variadic_tuple_of_a_type_parameter_is_lowered_and_one_the_contract_lacks_is_refused() {
     // (INT-091.) `[...U]` is the contract's variadic tuple (CD-032,
     // `Implemented`), lowered with no diagnostic; two variadic elements
-    // or an optional element after one has no form (CD-034, `Proposed`,
-    // owner INT-124), and a rest element (`[...number[], boolean]`) is
+    // or an optional element after one has no form (CD-034, rejected for
+    // now, D-728: owner EXT-001), and a rest element (`[...number[], boolean]`) is
     // row `tuple-rest`'s (O-65; its contract form EXT-001's): each refused with its
     // note, one refusal at its type.
     let lowered_source = "function f<U extends number[]>(u: U): number {\n  const t: [...U] = [...u];\n  return t.length;\n}\nfunction main(): void {}\n";
@@ -346,12 +346,12 @@ fn a_variadic_tuple_of_a_type_parameter_is_lowered_and_one_the_contract_lacks_is
         (
             "function f<T extends number[], U extends number[]>(t: T, u: U): number {\n  const v: [...T, ...U] = [...t, ...u];\n  return v.length;\n}\nfunction main(): void {}\n",
             "[...T, ...U]",
-            "CD-034, owner INT-124",
+            "CD-034, owner EXT-001",
         ),
         (
             "function f<U extends number[]>(u: U): number {\n  const v: [...U, number?] = [...u];\n  return v.length;\n}\nfunction main(): void {}\n",
             "[...U, (number | undefined)?]",
-            "CD-034, owner INT-124",
+            "CD-034, owner EXT-001",
         ),
         (
             "function f(xs: number[]): number {\n  const v: [...number[], boolean] = [...xs, true];\n  return v.length;\n}\nfunction main(): void {}\n",
@@ -875,7 +875,7 @@ fn a_variadic_tuple_in_an_alias_pair_is_left_to_the_alias_that_holds_it() {
     );
     let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
     assert!(
-        diagnostics[0].notes[0].1.contains("CD-034, owner INT-124"),
+        diagnostics[0].notes[0].1.contains("CD-034, owner EXT-001"),
         "{diagnostics:#?}"
     );
     // A rest element (`...ChildPaths<T[K]>[]`) left to the alias too, with

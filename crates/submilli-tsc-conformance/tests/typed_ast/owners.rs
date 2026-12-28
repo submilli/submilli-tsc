@@ -72,6 +72,25 @@ pub(super) fn construct_class(construct: &str) -> String {
     class
 }
 
+/// The class of a refused type that holds a tuple of two variadic elements,
+/// or of an optional element after one: its owner is not the other types'.
+const VARIADIC_TUPLE_CLASS: &str = "the type `…`, of two variadic elements";
+
+/// The class of a refusal of `construct` with the notes `notes`: the
+/// construct's (`construct_class`), but for a type refused for a tuple the
+/// contract rejects (CD-034, D-728). An alias's name (`Add<A, B>`) does not
+/// say it holds one, and the refusal's note does.
+pub(super) fn refusal_class<'n>(
+    construct: &str,
+    mut notes: impl Iterator<Item = &'n str>,
+) -> String {
+    let class = construct_class(construct);
+    if class == "the type `…`" && notes.any(|note| note.contains("CD-034")) {
+        return VARIADIC_TUPLE_CLASS.to_string();
+    }
+    class
+}
+
 /// Whether the type `ty` writes the keyword type `keyword`: as a word, not
 /// part of a name (`Many`) or a property's name (`{ any: number }`).
 fn names_type(ty: &str, keyword: &str) -> bool {
@@ -174,6 +193,36 @@ mod tests {
         assert_eq!(
             construct_class("a rest parameter of the type `any[]`"),
             "a rest parameter of the type `…`"
+        );
+    }
+
+    #[test]
+    fn a_type_refused_for_a_variadic_tuple_is_classed_by_its_note() {
+        let note = "no form for two variadic elements (the operator's decision on CD-034, …)";
+        let class =
+            |construct: &str, notes: &[&str]| refusal_class(construct, notes.iter().copied());
+        assert_eq!(
+            class("the type `Add<A, B>`", &["another note", note]),
+            VARIADIC_TUPLE_CLASS
+        );
+        // Of no note, or of another, it is any type.
+        assert_eq!(class("the type `Add<A, B>`", &[]), "the type `…`");
+        assert_eq!(
+            class("the type `[...number[], T]`", &["row `tuple-rest`"]),
+            "the type `…`"
+        );
+        // Another construct keeps its class, and `any` and a symbol theirs.
+        assert_eq!(
+            class("the type `[...T, ...any[]]`", &[note]),
+            "the type `…`, of `any`"
+        );
+        assert_eq!(
+            class("the type `[...A, ...B, symbol]`", &[note]),
+            "the type `…`, of `symbol`"
+        );
+        assert_eq!(
+            class("the type argument `X` for `T`", &[note]),
+            "the type argument `…` for `…`"
         );
     }
 
