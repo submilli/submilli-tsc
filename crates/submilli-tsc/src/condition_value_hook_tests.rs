@@ -679,3 +679,73 @@ fn an_operand_narrowed_before_the_condition_is_asked_of_its_own_type() {
         );
     }
 }
+
+#[test]
+fn an_operand_whose_walk_is_told_is_asked_while_another_type_is_inferred() {
+    // The function's own result is inferred, or a `const`'s type within the
+    // clause: the operand is what TypeScript narrows it to, where the walk
+    // back to it asks for no type that is not told (I-1735).
+    let head = "function note(s: string): void { }\nfunction yes(): boolean { return true; }\n";
+    let clause = "switch (true) { case m || typeof x === \"string\": break; default: return x.toFixed(1); } return \"\";";
+    let of = |body: &str| {
+        format!(
+            "{head}function f(m: boolean | \"x\", c: boolean, n: number, x: string | number) {{ {body} {clause} }}"
+        )
+    };
+    for body in [
+        "if (m === \"x\") return \"\";",
+        "if (m == \"x\") { note(\"a\"); return \"\"; } note(\"b\");",
+        "note(\"a\"); if (typeof m !== \"boolean\") return \"\";",
+        "if (c && m === \"x\") return \"\"; if (!(m !== \"x\")) return \"\";",
+        "const isX = m === \"x\"; if (isX) return \"\";",
+        "switch (m) { case \"x\": return \"\"; }",
+        "let q = 1; q = 2; if (q > 1) { q = 3; } if (m === \"x\") return \"\";",
+    ] {
+        let source = of(body);
+        for checked in [pin(&source), submilli(&source)] {
+            assert_eq!(checked.diagnostics, Vec::<String>::new(), "{source}");
+        }
+    }
+    let within = format!(
+        "{head}function f(m: boolean | \"x\", x: string | number): void {{ if (m === \"x\") return; switch (true) {{ case m || typeof x === \"string\": break; default: {{ const probe = x; }} }} }}"
+    );
+    assert_eq!(pin(&within).probes, ["number"]);
+    assert_eq!(submilli(&within).probes, ["number"]);
+    // One that may be `"x"` there; and one of a walk that is not told: a loop,
+    // a `finally`, a comparison with another value or the function's own
+    // result, a guard's call, an assertion's: the stated type, as before.
+    for body in [
+        "",
+        "if (m === true) return \"\";",
+        "while (n-- > 0) { note(\"\"); } if (m === \"x\") return \"\";",
+        "try { note(\"\"); } finally { note(\"\"); } if (m === \"x\") return \"\";",
+        "if (m === (c ? \"x\" : \"x\")) return \"\";",
+        "if (((v: unknown): v is \"x\" => v === \"x\")(m)) return \"\";",
+    ] {
+        let source = of(body);
+        let ours = submilli(&source).diagnostics;
+        assert!(
+            matches!(ours.as_slice(), [one] if one.contains("toFixed")),
+            "{source}\n{ours:?}"
+        );
+    }
+    // A cycle that TypeScript has not is none here.
+    let source = "function g(m: boolean | \"x\") { return f(m, 1) + \"!\"; }\nfunction f(m: boolean | \"x\", x: string | number) { if (m === \"x\") return \"\"; if (m === (g(m) === \"!\")) return \"t\"; switch (true) { case m || typeof x === \"string\": break; default: return String(x); } return \"s\"; }";
+    assert_eq!(pin(source).diagnostics, Vec::<String>::new());
+    assert_eq!(submilli(source).diagnostics, Vec::<String>::new());
+}
+
+#[test]
+fn operands_past_many_tests_are_read_in_bounded_time() {
+    // Each of 300 clauses past 300 tests; the walk of each operand is read
+    // so far, and once.
+    let tests = "if (m === \"x\") { note(\"\"); } ".repeat(300);
+    let clauses =
+        "switch (true) { case m || typeof x === \"string\": break; default: break; } ".repeat(300);
+    let source = format!(
+        "function note(s: string): void {{ }}\nfunction f(m: boolean | \"x\", x: string | number) {{ {tests} {clauses} return 1; }}"
+    );
+    let (checked, elapsed) = timed(source);
+    assert_eq!(checked.diagnostics, Vec::<String>::new());
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}

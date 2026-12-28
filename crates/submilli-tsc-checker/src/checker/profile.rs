@@ -203,6 +203,7 @@ mod stability;
 mod stated_types;
 mod stored_reads;
 mod sure_functions;
+mod told_walks;
 mod undetermined;
 mod values_apart;
 mod void_members;
@@ -1061,6 +1062,11 @@ impl Checker<'_> {
             Some(MappedInstance::Held(held)) => held,
             None => 0,
         };
+        // (`Readonly<T>` is the primitive at one, which is no weak type,
+        // though its members are optional where `T`'s constraint's are.)
+        if fit.instance != 0 && matches!(mapped, Some(MappedInstance::Of(_))) {
+            fit.weak = false;
+        }
         for (primitive, bit) in primitives.into_iter().zip(PRIMITIVE_BITS) {
             if fit.assignable & bit != 0 && !self.is_type_assignable_to(primitive, t) {
                 fit.assignable &= !bit;

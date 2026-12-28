@@ -657,6 +657,62 @@ fn a_way_that_asks_for_the_function_being_inferred_makes_no_cycle() {
 }
 
 #[test]
+fn a_value_that_asks_for_the_function_being_inferred_within_it_makes_no_cycle() {
+    // The call is an operand of the value, or one of a method (I-1735:
+    // TS7023 before, where TypeScript has no error).
+    let flag = "function flag(n: number): \"a\" | \"\" | null { return n > 1 ? \"a\" : null; }\n";
+    let rest = "if ((y &&= flag(n))?.toString()) { return y; } return null;";
+    for source in [
+        format!(
+            "function f(n: number) {{ if (n < 0) return null; let y: \"a\" | \"\" | null = n > 0 ? f(n - 1) : null; {rest} }}"
+        ),
+        format!(
+            "function f(n: number) {{ if (n < 0) return null; let y: \"a\" | \"\" | null; y = f(n - 1) ?? null; {rest} }}"
+        ),
+        format!(
+            "class C {{ f(n: number) {{ if (n < 0) return null; let y: \"a\" | \"\" | null = this.f(n - 1); {rest} }} }}"
+        ),
+        format!(
+            "class C {{ static f(n: number) {{ if (n < 0) return null; let y: \"a\" | \"\" | null = C.f(n - 1); {rest} }} }}"
+        ),
+        // A function within the value asks for what it returns.
+        format!(
+            "function f(n: number) {{ if (n < 0) return null; const g = (h: () => \"a\" | \"\" | null): \"a\" | \"\" | null => h(); let y: \"a\" | \"\" | null = g(() => f(n - 1)); {rest} }}"
+        ),
+    ] {
+        let source = format!("{flag}{source}");
+        assert_eq!(pin(&source).diagnostics, Vec::<String>::new(), "{source}");
+        assert_eq!(
+            submilli(&source).diagnostics,
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+    // Through another function it is a cycle still.
+    let source = format!(
+        "{flag}function h(n: number) {{ return f(n - 1); }}\nfunction f(n: number) {{ if (n < 0) return null; let y: \"a\" | \"\" | null = h(n); {rest} }}"
+    );
+    assert_eq!(pin(&source).diagnostics, Vec::<String>::new());
+    let ours = submilli(&source).diagnostics;
+    assert!(
+        !ours.is_empty() && ours.iter().all(|one| one.contains("implicitly")),
+        "{ours:?}"
+    );
+}
+
+#[test]
+fn a_long_value_before_a_way_is_read_in_bounded_time() {
+    let value = "g(1) + ".repeat(3_000);
+    let source = format!(
+        "function g(n: number): string {{ return \"\"; }}\nfunction f(n: number) {{ let y: string | null = {value} \"\"; {} return null; }}",
+        "if ((y &&= g(n))?.toString()) { return y; } ".repeat(200)
+    );
+    let (checked, elapsed) = timed(source);
+    assert_eq!(checked.diagnostics, Vec::<String>::new());
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}
+
+#[test]
 fn a_value_assigned_before_a_way_is_asked_in_any_order_of_the_functions() {
     // `h` has no written result: its call is asked, though nothing has asked
     // for it before.

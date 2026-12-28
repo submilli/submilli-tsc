@@ -19134,7 +19134,20 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: TypeScript's, but for the one.
 - Fix: read the called function's body where the program holds it (as `predicate_rules` does), or keep
   TypeScript's typing.
-- Owner: PRF-145.
+- **Closed by PRF-145 (2026-12-28, D-1408):** the body is read, and a read of a value each of whose
+  origins has the setter alone is STC0118; so are a method of a generic class, a view in a view, one in a
+  `let` nothing assigns, in a pattern's rest or a `for…of` over a literal, a callback's result, and one
+  read straight off what a call, a `new`, a literal or its cast gives (`wrap(o).value.w`). A result that
+  holds a `T[K]` is told where its body reads one (`{ value: o[k] }`). What stays TypeScript's, as a value
+  may have the property there: a view in a variable that is assigned; one kept in a field, or in an object
+  or an array that a name holds, `readonly` or not (`const h = wrap(o); h.value.w`), which an
+  `Object.assign` or a cast may write; a parameter's default; a value of a class's type that a class below
+  gives a getter, and of an interface's; `first` and `pluck` (a loop or a callback may read none); a view
+  of a union (`ro(u).w`), a cast of a union, and what 32 steps do not reach; a cast through `unknown` is
+  row `cast-erased`'s. The error in the branch that never runs (`!(r instanceof W)`) stays: TypeScript
+  types `r` as the view there. A literal's member that is a view at a type that is itself a view
+  (`const h: { m: Pick<W, "w"> } = { m: part(o, {}) }`) has two errors, TS2322 and this one, as `ro(o)` has
+  at the base. Tests: `tests/setter_origins.rs`; parity `1300`.
 
 ## I-1735 — What a condition's operands and a `case`'s writes are while another type is inferred
 
@@ -19165,7 +19178,28 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: the narrower type.
 - Fix: ask again once the inference ends, with the errors that depend on it.
 - Repair: a written result; a condition of its own.
-- Owner: PRF-145.
+- **Restated by PRF-145 (2026-12-28, D-1409, D-1410).** Right now: an operand tested against literals
+  alone before the condition, in a function whose result is inferred; `KEYS["first"]`; the value
+  assigned before a way that calls the function by name or as a method within another expression; the
+  truth of a `T extends Readonly<T> & { a?: number }`. Tests: `condition_value_hook_tests.rs`,
+  `left_way_hook_tests.rs`, `loop_condition_hook_tests.rs`, `profile_hook_tests.rs`; parity `1301`.
+  What stays, each the wider type, an error with a repair and never a wrong value:
+  - by D-1300, whatever is being inferred: the target of a `??=`, a property, a variable something
+    assigns, one that may be an object. TypeScript's narrowing of these may be stale, and to take it
+    stopped programs that JavaScript runs;
+  - while another type is inferred: an operand past a loop, a `finally`, a guard's call, a comparison
+    with another value, or a `const` whose first value is not told (`const m: boolean | "x" = yes() ?
+    k > 1 : "x"`), which may ask for the type under way;
+  - a `case`'s key that only a function of an inferred result tells, and a call of the function being
+    inferred through another function (TS7023): both ask for a result that is not there yet;
+  - a call of the method being inferred by a way that names neither it nor its class on `this`:
+    `self.f(…)` of a `const self = this`, `this["f"](…)`, `new C().f(…)` (TS7023);
+  - a `case`'s key off an `as const` object whose member is a string or a number (`{ "first": "a" }`,
+    `{ 1: "a" }`), a tuple's element (`KEYS[0]`), and one in further parentheses or with a `!`.
+  The one general fix is to check the function again once its result is inferred, which TypeScript's
+  checker does nowhere.
+- Pick up: a program of the corpus or of upstream's suites that needs one of them.
+- Owner: EXT-001.
 
 ## I-1736 — An index of `Object.assign`'s value misses the target's own element where the source may add nothing
 
@@ -19176,7 +19210,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   JavaScript: `f(undefined, 0)` is `"boolean"`. Ours: the back end throws a `TypeError` (`expected number,
   got boolean`) at the read.
 - Fix: row `object-assign-nullish-source` (O-216) keeps the target's elements beside the array's.
-- Owner: PRF-145.
+- **Closed by PRF-145 (2026-12-28, D-1411):** `r[i]` is a `number | boolean`, and the program an error
+  (TS2322); with `a: number | boolean | undefined` it runs as JavaScript's. The same of an array that is
+  always there and has no such element, and of a tuple. Tests: `tests/copy_rules.rs`; parity `1302`. Of
+  a `Record` in the array's place: I-2064.
 
 ## I-1737 — A wide object pattern with defaults takes time and memory quadratic in its names
 
@@ -19673,3 +19710,54 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Beside it (the Rust review's): `const j: { from: <T>(s: { readonly length: number }) => T[] } =
   Array;`, which the checker rejects, has the lowering's STC0025 at the same place as a second error.
 - Owner: PRF-185.
+
+## I-2064 — A key read off `Object.assign`'s value with a `Record` gives the target's member at the signature's type
+
+- Found by PRF-145 (2026-12-28), at the base too: `function f(t?: { [k: string]: number }): string { const r =
+  Object.assign({ z: "a" }, t); const k: string = "z"; const v = r[k]; return typeof v; }`. The same of a
+  `t: { [k: string]: number } = {}` that is always there, of `for (const k in r) { r[k]; }`, and with no
+  `Object.assign`, of a cast (`o as { z: string } & { [k: string]: number }`).
+- TypeScript: accepts it, `v: number` (an intersection's index signature is not asked to hold its other
+  part's members). JavaScript: `"string"`. Ours: the back end throws a `TypeError` (`expected number, got
+  string`) at the read.
+- `Proposed` row `object-assign-record-source`.
+- Owner: PRF-112 (the operator's decision first).
+
+## I-2065 — What the origins of a setter alone ask of a function's body is not kept
+
+- Found by PRF-145's rust review (2026-12-28), by reading: `absent_member_rules/origins.rs` walks a function's
+  body for its `return`s at each call it follows, and an object literal's properties at each member it reads. Each
+  question is bounded (32 steps deep, 256 in all), so many reads through one long function cost its length
+  each: more than the source, but it ends. Only a program that declares a setter with no getter asks.
+- Program (`rev-rust/gen.py bigretE N` of its scratch): one function of N statements, called N times. 4,000:
+  0.54 s at the base, 0.62 s here; 8,000: 1.6 s and 1.9 s; 16,000: 5.8 s and 6.8 s.
+- Owner: HRD-002: keep the returns of a function by its node.
+
+## I-2066 — What else an element or a member off `Object.assign`'s value may be
+
+- Found by PRF-145's review (2026-12-28); each at the base too, TypeScript accepts each, and the back end
+  stops with a `TypeError` where JavaScript goes on:
+  1. By a literal: `function g(xs: number[]): string { const r = Object.assign({ 0: true }, xs); const v =
+     r[0]; return typeof v; }` types `v` a `boolean`; `g([5])` is `"number"`. (Row `object-assign-index-source`,
+     `Proposed`, is the same of what the target's own name reads after the call.)
+  2. Through a generic: `function h<T extends object>(t: T, xs: number[]) { return Object.assign(t, xs); }`
+     and `h({ 0: true }, [])[i]` of an `i: number` that is 0 is typed `number`, and is `true`.
+  3. An argument whose member's type is inferred: `function made() { return [1].length > 0; } class Q { 5 =
+     made(); }` and `Object.assign(new Q(), xs)[i]` is a `number`, not a `number | boolean` as D-1411 has it,
+     unless something before asked for the field's type (a function above that reads `q[5]`): to ask for it
+     while the call's type is resolved may meet the call itself. The same of a mapped type that maps no
+     other type: `o: Record<0, boolean>` or `{ [K in 0]: boolean }` in `Object.assign({}, o, xs)[i]`.
+- (1) is in the `Proposed` row `object-assign-index-source`, (2) in `object-assign-record-source`.
+- Owner: PRF-112, with I-2064.
+
+## I-2067 — A view of a setter alone at a union told apart by `in` gives a silent `undefined`
+
+- Found by PRF-145's review (fix check 1, 2026-12-28): `class W { v = 1; set w(n: number) { this.v = n; } }`,
+  `function ro<T>(x: T): Readonly<T> { return x; }`, `function z(p: { readonly v: number } | { readonly v:
+  number; readonly w: number }): number { return "w" in p ? p.w : 5; }` and `z(ro(new W()))`, an `undefined`
+  typed `number`. TypeScript accepts it.
+- `z(new W())` is the same with no view, at the base too: a setter alone answers `in`. The base refused the
+  view, by a rule that refused each right program of the form too: `g(ro(o))` of a `g(p: { readonly v: number }
+  | P)` that reads `p.v` (D-1408 (3)).
+- `Proposed` row `setter-only-in-test`.
+- Owner: PRF-112 (the operator's decision first).

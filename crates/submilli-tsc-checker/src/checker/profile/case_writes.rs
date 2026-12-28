@@ -490,16 +490,16 @@ impl Checker<'_> {
                 _ if is_string_or_numeric_literal_like(ast, at) => {
                     Written::One(ast.names.intern(at.text(ast)))
                 }
-                SyntaxKind::Identifier | SyntaxKind::PropertyAccessExpression => {
-                    match self.value_as_written(at) {
-                        Value::Is(value) => {
-                            pending.push(value);
-                            continue;
-                        }
-                        Value::OfType(written) => self.names_of_written_type(written),
-                        Value::Untold => return Written::Untold,
+                SyntaxKind::Identifier
+                | SyntaxKind::PropertyAccessExpression
+                | SyntaxKind::ElementAccessExpression => match self.value_as_written(at) {
+                    Value::Is(value) => {
+                        pending.push(value);
+                        continue;
                     }
-                }
+                    Value::OfType(written) => self.names_of_written_type(written),
+                    Value::Untold => return Written::Untold,
+                },
                 _ => return Written::Untold,
             };
             told = match (told, one) {
@@ -512,13 +512,15 @@ impl Checker<'_> {
         told.unwrap_or(Written::Untold)
     }
 
-    /// The value the entity name `name` stands for, as it is written.
+    /// The value that `name`, an entity name or an element read by a literal
+    /// (`KEYS["first"]`), stands for, as it is written.
     fn value_as_written(&mut self, name: Node) -> Value {
         let ast = self.ast;
-        if !is_entity_name_expression(ast, name) {
-            return Value::Untold;
-        }
-        let symbol = self.resolve_entity_name(name, SymbolFlags::VALUE, true, false, Node::NIL);
+        let symbol = if is_entity_name_expression(ast, name) {
+            self.resolve_entity_name(name, SymbolFlags::VALUE, true, false, Node::NIL)
+        } else {
+            SymbolId::NIL
+        };
         if symbol.is_some() {
             let declaration = self.sym(symbol).value_declaration;
             let is_member = self.sym(symbol).flags.intersects(SymbolFlags::ENUM_MEMBER);
@@ -547,9 +549,15 @@ impl Checker<'_> {
             };
         }
         // A member of a `const` object written `as const`.
-        if name.kind(ast) != SyntaxKind::PropertyAccessExpression {
-            return Value::Untold;
-        }
+        let member = match name.kind(ast) {
+            SyntaxKind::PropertyAccessExpression => name.name(ast),
+            SyntaxKind::ElementAccessExpression
+                if is_string_or_numeric_literal_like(ast, name.argument_expression(ast)) =>
+            {
+                name.argument_expression(ast)
+            }
+            _ => return Value::Untold,
+        };
         let of = name.expression(ast);
         if of.kind(ast) != SyntaxKind::Identifier {
             return Value::Untold;
@@ -571,7 +579,7 @@ impl Checker<'_> {
         if object.kind(ast) != SyntaxKind::ObjectLiteralExpression {
             return Value::Untold;
         }
-        let member = name.name(ast).text(ast);
+        let member = member.text(ast);
         let mut value = Value::Untold;
         for property in object.properties(ast).iter() {
             if property.kind(ast) != SyntaxKind::PropertyAssignment
@@ -604,7 +612,7 @@ impl Checker<'_> {
     /// signature and no type parameter, whose result is told: the pin gives
     /// such a call's type by its result alone
     /// (`getReturnTypeOfSingleNonGenericCallSignature`).
-    fn is_call_of_a_told_result(&mut self, value: Node) -> bool {
+    pub(super) fn is_call_of_a_told_result(&mut self, value: Node) -> bool {
         let ast = self.ast;
         if value.kind(ast) != SyntaxKind::CallExpression {
             return false;

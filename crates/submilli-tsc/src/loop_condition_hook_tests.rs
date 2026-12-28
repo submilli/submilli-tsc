@@ -862,6 +862,7 @@ fn a_key_written_as_literals_is_told_while_its_type_is_not() {
         ": Key = n > 1 ? \"a\" : \"b\"",
         " = KEY",
         " = KEYS.first",
+        " = KEYS[\"first\"]",
         " = E.A",
         " = (n > 1 ? \"a\" : \"b\") as Key",
         " = n > 1 ? KEY : (\"b\" satisfies Key)",
@@ -874,6 +875,7 @@ fn a_key_written_as_literals_is_told_while_its_type_is_not() {
         )
     };
     kept(&looped("\"a\" : \"b\""), "string");
+    kept(&looped("KEYS[\"first\"] : KEYS[\"second\"]"), "string");
     // The key's one name is `q`.
     changed(&looped("\"q\" : \"q\""), "string", "string | null");
     for key in [" = n > 1 ? \"q\" : \"q\"", " = \"q\" as \"q\""] {

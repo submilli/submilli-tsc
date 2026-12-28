@@ -1013,6 +1013,43 @@ fn a_type_parameter_bounded_by_its_own_view_alone_may_be_any_primitive() {
 }
 
 #[test]
+fn a_bound_of_its_own_view_and_another_part_lets_through_what_the_part_takes() {
+    // `g<boolean>` of the first takes a `false`, and a `T extends Readonly<T>
+    // & { readonly length: number }` a string (I-1735): TypeScript has `!t`
+    // `false`.
+    for bound in [
+        "Readonly<T> & { a?: number }",
+        "Readonly<T> & { readonly length: number }",
+        "Readonly<T> & Partial<T>",
+        "Readonly<T> & { valueOf(): unknown }",
+        "(Readonly<T> & { toFixed(): string }) | object",
+    ] {
+        let source =
+            format!("export function f<T extends {bound}>(t: T): void {{ const probe = !t; }}");
+        let pinned = pin(&source);
+        assert_eq!(pinned.diagnostics, Vec::<String>::new(), "{source}");
+        assert_eq!(pinned.probes, ["false"], "{source}");
+        let ours = submilli(&source);
+        assert_eq!(ours.diagnostics, Vec::<String>::new(), "{source}");
+        assert_eq!(ours.probes, ["boolean"], "{source}");
+    }
+    // A part that no primitive is of, or that shares a member of another type.
+    for bound in [
+        "Readonly<T> & { a: number }",
+        "Readonly<T> & { a?: number } & { b: string }",
+        "Readonly<T> & { readonly length: number; toFixed(): string }",
+        "{ a?: number } & { b: string }",
+    ] {
+        let source =
+            format!("export function f<T extends {bound}>(t: T): void {{ const probe = !t; }}");
+        for checked in [pin(&source), submilli(&source)] {
+            assert_eq!(checked.diagnostics, Vec::<String>::new(), "{source}");
+            assert_eq!(checked.probes, ["false"], "{source}");
+        }
+    }
+}
+
+#[test]
 fn the_facts_of_many_types_that_name_type_parameters_cost_what_their_relation_does() {
     // 2,000 types of type parameters, tested once each, and a type of 2,000
     // members tested 2,000 times: each type is asked once.

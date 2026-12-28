@@ -509,7 +509,7 @@ impl<'a> Checker<'a> {
     /// Whether the properties of `t`, no union and no intersection, may be
     /// asked for here, with its class's bases; those of a mapped type by the
     /// type it maps and its keys.
-    fn properties_are_told(&mut self, t: TypeId) -> bool {
+    pub(super) fn properties_are_told(&mut self, t: TypeId) -> bool {
         let mut read = t;
         for _ in 0..MAPPED_IN_ANOTHER {
             let flags = self.ty(read).object_flags;
@@ -622,7 +622,7 @@ impl<'a> Checker<'a> {
     /// Whether the type of `property` may be asked here: where no other is
     /// being resolved, or it is known, or stated by types that ask for no
     /// expression's.
-    fn type_stated_is_told(&mut self, property: SymbolId) -> bool {
+    pub(super) fn type_stated_is_told(&mut self, property: SymbolId) -> bool {
         let mut property = property;
         for _ in 0..MAPPED_IN_ANOTHER {
             match self.is_type_known(property) {

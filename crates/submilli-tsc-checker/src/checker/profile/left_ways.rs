@@ -61,6 +61,9 @@ use super::stated_types::{Stated, StatedTypes, Truth};
 use super::walk_ends::EndKind;
 use crate::prelude::*;
 
+/// Most expressions read of an assigned value for the calls it asks for.
+const VALUE_STEPS: usize = 256;
+
 /// What the rows of a condition's operands ask of them, once told.
 #[derive(Debug, Default)]
 pub(crate) struct LeftWays {
@@ -126,10 +129,11 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether the walk `f` came past a way of an operand to `written`, a
-    /// declaration or a target of an assignment, whose value is a call of the
-    /// function whose result is being resolved: TypeScript's walk does not
-    /// come there, and to ask for it is a cycle (`let y: 0 | 1 | null = f(n);
-    /// if ((y &&= g())?.toString()) { return y; }` within `f`, I-1196).
+    /// declaration or a target of an assignment, whose value asks for the
+    /// result of a function whose result is being resolved: TypeScript's walk
+    /// does not come there, and to ask for it is a cycle (`let y: 0 | 1 | null
+    /// = f(n); if ((y &&= g())?.toString()) { return y; }` within `f`,
+    /// I-1196; `= n > 0 ? this.f(n - 1) : null`, I-1735).
     pub(crate) fn hook_untold_past_left_way(&mut self, f: &FlowState<'a>, written: Node) -> bool {
         if !f.past_left_way || self.type_resolutions.is_empty() {
             return false;
@@ -144,36 +148,100 @@ impl<'a> Checker<'a> {
             }
             parent.right(ast)
         };
-        value.is_some() && self.calls_what_is_resolved(skip_parentheses(ast, value))
+        value.is_some() && self.asks_what_is_resolved(value)
     }
 
-    /// Whether `value` is a call, by its name, of a function whose result is
-    /// being resolved.
+    /// Whether the type of `value` asks for the result of a function whose
+    /// result is being resolved, by a call within `value` of that function's
+    /// name or of the method so named of `this`. A call of a written result
+    /// asks for no argument's type, where it is the value itself
+    /// (`getTypeOfExpression`); a function within `value` for what it returns.
+    fn asks_what_is_resolved(&mut self, value: Node) -> bool {
+        let ast = self.ast;
+        let value = skip_parentheses(ast, value);
+        if self.is_call_of_a_told_result(value) {
+            return false;
+        }
+        let mut pending = vec![value];
+        let mut left = VALUE_STEPS;
+        while let Some(at) = pending.pop() {
+            let Some(next) = left.checked_sub(1) else {
+                return false;
+            };
+            left = next;
+            if self.calls_what_is_resolved(at) {
+                return true;
+            }
+            if !is_function_like(ast, at) && !is_class_like(ast, at) {
+                at.for_each_child(ast, |child| {
+                    pending.push(child);
+                    false
+                });
+            }
+        }
+        false
+    }
+
+    /// Whether `value` is a call, by its name or as a method of `this` or a
+    /// static of a class by its name, of a function whose result is being resolved.
     fn calls_what_is_resolved(&mut self, value: Node) -> bool {
         let ast = self.ast;
         if value.kind(ast) != SyntaxKind::CallExpression {
             return false;
         }
         let callee = skip_parentheses(ast, value.expression(ast));
-        if callee.kind(ast) != SyntaxKind::Identifier {
-            return false;
+        match callee.kind(ast) {
+            SyntaxKind::Identifier => {
+                let symbol = self.get_resolved_symbol(callee);
+                if symbol.is_nil() {
+                    return false;
+                }
+                let mut function = self.sym(symbol).value_declaration;
+                if function.is_some()
+                    && function.kind(ast) == SyntaxKind::VariableDeclaration
+                    && function.initializer(ast).is_some()
+                {
+                    function = skip_parentheses(ast, function.initializer(ast));
+                }
+                function.is_some()
+                    && self.is_result_resolving(|_, declaration| declaration == function)
+            }
+            SyntaxKind::PropertyAccessExpression => {
+                let receiver = skip_parentheses(ast, callee.expression(ast));
+                let class = match receiver.kind(ast) {
+                    SyntaxKind::ThisKeyword => get_containing_class(ast, value),
+                    // (A static, by the class's name.)
+                    SyntaxKind::Identifier => {
+                        let symbol = self.get_resolved_symbol(receiver);
+                        if symbol.is_nil() || !self.sym(symbol).flags.intersects(SymbolFlags::CLASS)
+                        {
+                            return false;
+                        }
+                        self.sym(symbol).value_declaration
+                    }
+                    _ => return false,
+                };
+                let name = callee.name(ast).text_name(ast);
+                class.is_some()
+                    && self.is_result_resolving(|ast, declaration| {
+                        declaration.kind(ast) == SyntaxKind::MethodDeclaration
+                            && declaration.parent(ast) == class
+                            && declaration.name(ast).kind(ast) == callee.name(ast).kind(ast)
+                            && declaration.name(ast).text_name(ast) == name
+                    })
+            }
+            _ => false,
         }
-        let symbol = self.get_resolved_symbol(callee);
-        if symbol.is_nil() {
-            return false;
-        }
-        let mut function = self.sym(symbol).value_declaration;
-        if function.is_some()
-            && function.kind(ast) == SyntaxKind::VariableDeclaration
-            && function.initializer(ast).is_some()
-        {
-            function = skip_parentheses(ast, function.initializer(ast));
-        }
-        function.is_some()
-            && self.type_resolutions.iter().any(|resolution| {
-                matches!(resolution.target, TypeSystemEntity::Signature(signature)
-                    if self.sig(signature).declaration == function)
-            })
+    }
+
+    /// Whether the result of a function whose declaration `is_it` is being
+    /// resolved.
+    fn is_result_resolving(&self, is_it: impl Fn(&Ast, Node) -> bool) -> bool {
+        self.type_resolutions.iter().any(|resolution| {
+            matches!(resolution.target, TypeSystemEntity::Signature(signature)
+                if self.sig(signature).declaration.is_some()
+                    && is_it(self.ast, self.sig(signature).declaration))
+        })
     }
 
     /// Whether the way of an operand `data` is one a run may take: its value

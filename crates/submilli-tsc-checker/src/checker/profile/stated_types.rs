@@ -16,10 +16,11 @@
 //!
 //! An operand that its stated type leaves open is asked of the type it has
 //! where it is read ([`Checker::operand_may`], I-1196): by a flow walk of its
-//! own, asked where the answer cannot depend on the walk around it, as while
-//! nothing else is being resolved and no loop is being analyzed, and not within
-//! another such walk. Asked elsewhere, the stated type stands: wider, never
-//! wrong.
+//! own, asked where the answer cannot depend on the walk around it: while no
+//! loop is being analyzed, not within another such walk, and, while another
+//! type is being resolved, only where the walk asks for none that is not told
+//! ([`super::told_walks`], I-1735). Asked elsewhere, the stated type stands:
+//! wider, never wrong.
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
 //! profile hooks' module, with no counterpart in the pin; Go: none.
@@ -64,6 +65,8 @@ pub(super) struct StatedTypes {
     /// What the values of an operand may be: told, or left open by its
     /// stated type and waiting for a walk of its own (`None`).
     answers: FxHashMap<(Node, Truth), Option<bool>>,
+    /// By operand, whether its walk asks for no type that is not told.
+    told_walks: FxHashMap<Node, bool>,
     /// By the name of a property access, the type stated for the property,
     /// once told.
     properties: FxHashMap<Node, Stated>,
@@ -262,8 +265,8 @@ impl Checker<'_> {
             }
         }
         if self.left_ways.stated.is_asking
-            || !self.type_resolutions.is_empty()
             || !self.flow_loop_stack.is_empty()
+            || !self.type_resolutions.is_empty() && !self.is_walk_told(operand)
         {
             return None;
         }
@@ -274,6 +277,16 @@ impl Checker<'_> {
         let answers = &mut self.left_ways.stated.answers;
         answers.insert((operand, truth), told);
         told
+    }
+
+    /// [`Self::walk_is_told`], read once for each operand.
+    fn is_walk_told(&mut self, operand: Node) -> bool {
+        if let Some(&known) = self.left_ways.stated.told_walks.get(&operand) {
+            return known;
+        }
+        let is_told = self.walk_is_told(operand);
+        self.left_ways.stated.told_walks.insert(operand, is_told);
+        is_told
     }
 
     /// Whether `operand`'s stated type leaves `truth` open, and a walk of its
@@ -436,7 +449,7 @@ impl Checker<'_> {
     /// where it is neither known yet nor written as a type that asks for no
     /// expression's. To infer it could ask for the other in turn, a cycle
     /// that TypeScript, which does not ask, has not.
-    fn is_told(&mut self, symbol: SymbolId) -> bool {
+    pub(super) fn is_told(&mut self, symbol: SymbolId) -> bool {
         // (The deferred type of a union's property is of types known since the
         // property was made.)
         if self.type_resolutions.is_empty()

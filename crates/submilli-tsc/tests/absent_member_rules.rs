@@ -1195,8 +1195,8 @@ fn a_setter_read_off_what_a_call_makes_of_its_type_is_write_only() {
         // A view of a union with a member that has the property.
         "const r = ro(u); if (!(r instanceof W)) { console.log(r.w, take(r)); }",
         "const r = pick(u, \"v\", \"w\"); if (r instanceof W) { return; } const { w } = r; console.log(w);",
-        // The function may be given the value, or no `W` at all.
-        "console.log(patched(o, { w: 3 }).w, made<W>(\"\")?.w);",
+        // The function gives no `W` at all, or may be given an `X`.
+        "console.log(made<W>(\"\")?.w, patched(o, { w: 3 }).w);",
         // The write runs the setter; the value is a `W`.
         "Object.assign(o, { w: 3 }); const r: W = Object.assign(o, { w: 3 }); r.w = 4; const s = Object.assign(o, { w: 3 }); s.w = 5; console.log(r.v, s.v);",
         "console.log(Object.assign({ w: 1 }, { w: 3 }).w, Object.assign(new X(), { w: 3 }).w);",

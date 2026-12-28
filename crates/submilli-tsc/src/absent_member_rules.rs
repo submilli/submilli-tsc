@@ -20,7 +20,7 @@
 //! `undefined`; so is the read of a compound assignment or an update
 //! (`o.w += 1`). (Such a value at a type whose `w` reads is the strict
 //! relation's error, `hook_member_variance`; at one a cast or a generic's
-//! call makes, `setters`.)
+//! call makes, `setters`, by where the value comes from, `origins`.)
 //!
 //! **An object literal's type** (STC0093), which TypeScript takes to list
 //! every property its value has:
@@ -76,6 +76,7 @@
 )]
 
 mod operands;
+mod origins;
 mod setters;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -96,6 +97,7 @@ use crate::sources::{Files, port_text, text_of};
 use crate::span_sets::Inners;
 use crate::type_parts::{recorded_type, union_members};
 use operands::{Operand, Step};
+use origins::{Extending, Origins, SetterNames};
 
 /// The names every JavaScript object inherits from `Object.prototype`
 /// (ECMA-262 §20.1.3 and Annex B.2.2), which a value read by name may hold
@@ -289,6 +291,9 @@ struct Found {
     rule: Rule,
     message: String,
     literal: Option<Node>,
+    /// The expressions that a value of a setter alone was followed through: an
+    /// error at one of them is this one.
+    through: Vec<Node>,
 }
 
 /// The STC0093, STC0094 and STC0118 errors of the caller's sources, in the caller's
@@ -307,6 +312,7 @@ pub(crate) fn check(
     let ast = program.ast();
     let checker = pool.checker();
     checker.begin_query();
+    let sources = crate::program::source_files(program);
     let mut rules = Rules {
         checker,
         ast,
@@ -316,21 +322,40 @@ pub(crate) fn check(
         held: FxHashMap::default(),
         calls: FxHashMap::default(),
         viewed: FxHashMap::default(),
+        setter_names: SetterNames::of(ast, &sources),
+        origins: FxHashMap::default(),
+        extending: None,
+        declared_below: FxHashMap::default(),
+        kept_below: FxHashMap::default(),
+        sources,
         found: Vec::new(),
     };
-    let mut diagnostics = Vec::new();
+    // (Where a value with a setter alone comes from is asked only where the
+    // program declares one.)
+    let has_setters = !rules.setter_names.is_empty();
+    let mut by_root = Vec::new();
     for root in files.roots() {
-        // (The uses of a call's value with a setter alone are read only where
-        // a call gives one.)
-        let mut gives_setter = false;
-        for_each_node(ast, root, |node| {
-            gives_setter |= rules.read(root, node);
-        });
-        if gives_setter {
+        for_each_node(ast, root, |node| rules.read(root, node));
+        if has_setters {
             for_each_node(ast, root, |node| rules.use_of_setter(node));
         }
+        by_root.push((root, std::mem::take(&mut rules.found)));
+    }
+    let reported: FxHashSet<Node> = by_root
+        .iter()
+        .flat_map(|(_, found)| found.iter().map(|found| found.at))
+        .collect();
+    let mut diagnostics = Vec::new();
+    for (root, all) in by_root {
         let mut placed: Vec<(Span, Found)> = Vec::new();
-        for found in std::mem::take(&mut rules.found) {
+        for found in all {
+            if found
+                .through
+                .iter()
+                .any(|&node| node != found.at && reported.contains(&node))
+            {
+                continue;
+            }
             let start = get_token_pos_of_node(ast, found.at, root, false);
             let span = files.span(root, start, found.at.end(ast))?;
             if !pin_errors.any_within(span) {
@@ -533,18 +558,32 @@ struct Rules<'r, 'c, 'a> {
     /// initializes, has a setter alone of, asked once.
     calls: FxHashMap<Node, setters::Names>,
     viewed: FxHashMap<SymbolId, setters::Names>,
+    /// The names of the setters the program declares.
+    setter_names: SetterNames,
+    /// Where each value asked about comes from, `None` of one not told.
+    origins: FxHashMap<Node, Option<Rc<Origins>>>,
+    /// The classes that extend another by the names of their members, read
+    /// when first asked; and the members asked for one so named below them.
+    extending: Option<Extending>,
+    declared_below: FxHashMap<Node, bool>,
+    /// The names a type has a setter alone of in each class below it too.
+    kept_below: FxHashMap<TypeId, setters::Names>,
+    /// The files of the program.
+    sources: Vec<Node>,
     found: Vec<Found>,
 }
 
 impl Rules<'_, '_, '_> {
     /// Adds the errors of the reads that `node`, of the source `root`, is.
-    /// Whether it is a call whose value has a property with a setter alone
-    /// that its type may read (`setters`).
-    fn read(&mut self, root: Node, node: Node) -> bool {
+    fn read(&mut self, root: Node, node: Node) {
         let ast = self.ast;
         match node.kind(ast) {
-            SyntaxKind::CallExpression => return self.call_of_setter(node),
-            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => {
+            SyntaxKind::CallExpression if !self.setter_names.is_empty() => {
+                self.call_of_setter(node);
+            }
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+                if !self.setter_names.is_empty() =>
+            {
                 self.cast_of_setter(node);
             }
             SyntaxKind::PropertyAccessExpression => {
@@ -591,7 +630,6 @@ impl Rules<'_, '_, '_> {
             }
             _ => {}
         }
-        false
     }
 
     /// The type of the values a `for…of` over `expression` gives.
@@ -737,7 +775,16 @@ impl Rules<'_, '_, '_> {
             rule: Rule::SetterOnly,
             message: format!("property `{name}` is write-only (no getter)"),
             literal: None,
+            through: Vec::new(),
         });
+    }
+
+    /// [`Self::setter_only`] of a value followed through `through`.
+    fn setter_only_through(&mut self, at: Node, name: &str, through: &[Node]) {
+        self.setter_only(at, name);
+        if let Some(found) = self.found.last_mut() {
+            found.through = through.to_vec();
+        }
     }
 
     fn optional_inherited(&mut self, at: Node, name: &str) {
@@ -749,6 +796,7 @@ impl Rules<'_, '_, '_> {
                 "`{name}` of a value that may have no own property of the name, which JavaScript reads from `Object.prototype`"
             ),
             literal: None,
+            through: Vec::new(),
         });
     }
 
@@ -761,6 +809,7 @@ impl Rules<'_, '_, '_> {
                 "TypeScript types `{name}` of {of} as `undefined` where it is an object literal written without the property, but the object may have been given a `{name}` since"
             ),
             literal,
+            through: Vec::new(),
         });
     }
 
@@ -774,6 +823,7 @@ impl Rules<'_, '_, '_> {
                 "TypeScript types `{name}` by the object literal written here, which lacks it, but the value may be one of the type `{beside}` instead, which does not list `{name}` and may hold any"
             ),
             literal: None,
+            through: Vec::new(),
         });
     }
 
@@ -1165,6 +1215,7 @@ impl Rules<'_, '_, '_> {
                     rule,
                     message,
                     literal: None,
+                    through: Vec::new(),
                 });
                 return;
             }
@@ -1243,6 +1294,7 @@ impl Rules<'_, '_, '_> {
             rule: Rule::HeldDefault,
             message,
             literal: held,
+            through: Vec::new(),
         });
         true
     }

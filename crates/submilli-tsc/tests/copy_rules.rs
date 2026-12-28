@@ -666,6 +666,79 @@ fn an_element_of_a_tuple_that_may_add_nothing_is_read_off_the_value() {
 }
 
 #[test]
+fn an_element_read_by_an_index_is_the_arrays_or_the_members_so_named() {
+    // The value keeps the target's own element, or an earlier source's, where
+    // the array has none (I-1736).
+    let of = |body: &str| {
+        format!(
+            "class P {{ x = 1; 7(): string {{ return \"\"; }} }}\nfunction f(xs: number[] | undefined, ys: number[], t: [number, number] | undefined, m: Record<string, number>, i: number, k: string, p: P): void {{ {body} }}\n"
+        )
+    };
+    for body in [
+        "const a: number | boolean | undefined = Object.assign({ 0: true, z: \"a\" }, xs)[i]; console.log(a);",
+        "const a: number | boolean | undefined = Object.assign({ 0: true }, ys)[i]; console.log(a);",
+        "const a: number | boolean | undefined = Object.assign({ 5: true }, t)[i]; console.log(a);",
+        "const a: number | string | undefined = Object.assign({}, { 1: \"s\" }, ys)[i]; console.log(a);",
+        // An element of the target that may be absent adds its type alone.
+        "const o: { 0?: string } = {}; const a: number | string | undefined = Object.assign(o, ys)[i]; console.log(a);",
+        // Names no index reads, a member of the same type, a method, which
+        // is no own property: the array's type alone.
+        "const a: number | undefined = Object.assign({ z: \"a\", \"1x\": \"b\" }, xs)[i]; console.log(a);",
+        "const a: number | undefined = Object.assign({ 0: 1 }, xs)[i]; console.log(a);",
+        "const a: number | undefined = Object.assign({}, p, xs)[i]; console.log(a);",
+        // (What a `Record` gives by a key is TypeScript's, whose value may be
+        // the target's: row `object-assign-record-source`.)
+        "const a: number | undefined = Object.assign({ z: \"a\" }, m)[k]; console.log(a);",
+    ] {
+        accepted(&of(body));
+    }
+    for (body, held) in [
+        (
+            "const a: number | undefined = Object.assign({ 0: true, z: 1 }, xs)[i]; console.log(a);",
+            "Type 'number | boolean'",
+        ),
+        (
+            "const a: number | undefined = Object.assign({ 0: true, z: 1 }, ys)[i]; console.log(a);",
+            "Type 'number | boolean'",
+        ),
+        (
+            "const a: number | undefined = Object.assign({ 5: true }, t)[i]; console.log(a);",
+            "Type 'number | boolean'",
+        ),
+        (
+            "const a: number | undefined = Object.assign({}, { 1: \"s\" }, ys)[i]; console.log(a);",
+            "Type 'string | number'",
+        ),
+    ] {
+        let found = found(&of(body));
+        assert!(
+            matches!(found.as_slice(), [one] if one.3.contains(held)),
+            "{body}\n{found:#?}"
+        );
+    }
+    // A member that a mapped type gives, or whose first value is a literal,
+    // is told while the call's own type is, with nothing before it.
+    for (target, parameter) in [
+        ("Object.assign({}, m, xs)", "m: Readonly<{ 0: boolean }>"),
+        ("Object.assign({}, m, xs)", "m: Partial<{ 0: boolean }>"),
+        (
+            "Object.assign({}, m, xs)",
+            "m: Pick<{ 0: boolean; z: string }, 0>",
+        ),
+        ("Object.assign(new Q(), xs)", "m: Q"),
+    ] {
+        let source = format!(
+            "class Q {{ 5 = true; }}\nfunction f(xs: number[], i: number, {parameter}): void {{ const r = {target}; const a: number | undefined = r[i]; console.log(a, m); }}\n"
+        );
+        let found = found(&source);
+        assert!(
+            matches!(found.as_slice(), [one] if one.3.contains("Type 'number | boolean'")),
+            "{source}\n{found:#?}"
+        );
+    }
+}
+
+#[test]
 fn a_member_that_a_source_may_not_write_keeps_the_type_it_has() {
     // O-216: what may add nothing leaves the member as it is, so the type of
     // the source's is not the value's. (Of the first two TypeScript has the

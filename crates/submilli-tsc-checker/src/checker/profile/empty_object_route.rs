@@ -297,18 +297,52 @@ impl Checker<'_> {
     }
 
     /// The primitives ([`PRIMITIVE_BITS`]) that the constraint of
-    /// `parameter` lets through as its own view, all of them: `T extends
-    /// Readonly<T>` bounds nothing, as `Readonly<number>` is `number`
-    /// (I-1469). (Read as it is written: the constraint at a primitive, which
-    /// the program does not ask for, may be an error of its own.)
+    /// `parameter` lets through as its own view: all of them, as `T extends
+    /// Readonly<T>` bounds nothing (`Readonly<number>` is `number`, I-1469);
+    /// of an intersection with that view (`Readonly<T> & { a?: number }`),
+    /// those each other part takes (I-1735). (Read as it is written: the
+    /// constraint at a primitive, which the program does not ask for, may be
+    /// an error of its own.)
     fn primitives_of_own_view(&mut self, parameter: TypeId) -> u8 {
         let constraint = self.get_constraint_of_type_parameter(parameter);
-        let is_own_view = constraint.is_some()
-            && self
-                .members_of_union(constraint)
+        if constraint.is_nil() {
+            return 0;
+        }
+        let mut held = 0;
+        for member in self.members_of_union(constraint) {
+            let parts = if self.ty(member).flags.intersects(TypeFlags::INTERSECTION) {
+                self.ty(member).types().to_vec()
+            } else {
+                vec![member]
+            };
+            let (views, others): (Vec<TypeId>, Vec<TypeId>) = parts
                 .into_iter()
-                .any(|member| self.is_view_of(member, parameter));
-        if is_own_view { 0b1111 } else { 0 }
+                .partition(|&part| self.is_view_of(part, parameter));
+            if views.is_empty() {
+                continue;
+            }
+            held |= others.into_iter().fold(0b1111, |held, part| {
+                held & self.primitives_a_part_takes(part)
+            });
+        }
+        held
+    }
+
+    /// The primitives ([`PRIMITIVE_BITS`]) that `part`, of an intersection
+    /// whose other parts each one is of, takes: a weak type takes one it
+    /// shares no property with, as the relation to an intersection has it.
+    /// None of a type variable, or a view of one, which is not told: to ask
+    /// would go from one parameter's bound to the next, however many.
+    fn primitives_a_part_takes(&mut self, part: TypeId) -> u8 {
+        if self.is_generic_mapped_type(part) {
+            return 0;
+        }
+        if !self.is_related_object(part) {
+            return self.primitives_of_kind(part);
+        }
+        let fit = self.primitive_fit(part);
+        let unshared = if fit.weak { !fit.common & 0b1111 } else { 0 };
+        fit.assignable | fit.instance | unshared
     }
 
     /// Whether `t` is a mapped type over the properties of `parameter`, or

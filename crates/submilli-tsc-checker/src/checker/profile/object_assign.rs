@@ -22,7 +22,9 @@
 //!   method or accessor, no private or protected member, and nothing the
 //!   prelude declares, which JavaScript has on a prototype or not
 //!   enumerable (an error's `message`, an array's `length`). An array's
-//!   elements are, by their index.
+//!   elements are, by their index, beside the members so named of the other
+//!   arguments, which the value keeps where the array has no element:
+//!   `Object.assign({ 0: true }, xs)[i]` is a `number | boolean` (I-1736).
 //!
 //! What stays TypeScript's: a source of an object type or an interface
 //! (one that declares a method is the layer's error, row
@@ -135,9 +137,14 @@ impl Checker<'_> {
     pub fn assigned_parts(&mut self, signature: SignatureId) -> Vec<TypeId> {
         let target = self.get_type_at_position(signature, 0);
         let mut parts = vec![self.assigned_onto(target)];
-        for position in 1..self.get_parameter_count(signature) {
-            let source = self.get_type_at_position(signature, position);
-            let added = self.added_by_source(target, &parts, source);
+        let sources: Vec<TypeId> = (1..self.get_parameter_count(signature))
+            .map(|position| self.get_type_at_position(signature, position))
+            .collect();
+        for (at, &source) in sources.iter().enumerate() {
+            let mut beside = vec![target];
+            beside.extend(sources.iter().take(at));
+            beside.extend(sources.iter().skip(at.saturating_add(1)));
+            let added = self.added_by_source(target, (&parts, &beside), source);
             parts.push(added);
         }
         parts
@@ -193,11 +200,17 @@ impl Checker<'_> {
     }
 
     /// The type of what a `source` adds to a value of the type `target`, onto
-    /// which the sources before it made a value of each of `held`. Of one that
+    /// which the sources before it made a value of each of `held`, `beside` the
+    /// types of the call's other arguments. Of one that
     /// may add nothing (`Opts | undefined`), the members are optional where
     /// that one type says it ([`Self::if_added`]), and else `{}` stands beside
     /// the type, as a spread of a union has it.
-    fn added_by_source(&mut self, target: TypeId, held: &[TypeId], source: TypeId) -> TypeId {
+    fn added_by_source(
+        &mut self,
+        target: TypeId,
+        (held, beside): (&[TypeId], &[TypeId]),
+        source: TypeId,
+    ) -> TypeId {
         let mut kept = Vec::new();
         let mut may_add_nothing = false;
         let mut is_pins = true;
@@ -219,7 +232,7 @@ impl Checker<'_> {
                     Added::Whole => kept.push(part),
                     Added::Own => {
                         let own = self.own_properties(part);
-                        kept.push(own);
+                        kept.push(self.indexed_beside(own, beside));
                     }
                 }
             }
@@ -238,6 +251,72 @@ impl Checker<'_> {
             }
         }
         self.get_union_type(&kept)
+    }
+
+    /// The type `own` of the own properties of a source, its index signatures
+    /// of the types too of the members they name that an argument of a type of
+    /// `beside` has: the value keeps those where the source has no element, or
+    /// they are written over the source's (I-1736). `own` itself where a
+    /// member's type may not be asked for ([`Self::is_told`],
+    /// [`Self::type_stated_is_told`]), as it may be
+    /// one that is being inferred from the call.
+    fn indexed_beside(&mut self, own: TypeId, beside: &[TypeId]) -> TypeId {
+        let infos = self.get_index_infos_of_type(own).to_vec();
+        if infos.is_empty() {
+            return own;
+        }
+        let mut members = Vec::new();
+        for &part in beside {
+            let bound = self.get_base_constraint_or_type(part);
+            if !self.members_are_told(bound) && !self.properties_are_told(bound) {
+                return own;
+            }
+            for member in self.members_of(bound) {
+                if !self.adds_nothing(member) {
+                    members.extend(self.get_properties_of_type(member).iter().copied());
+                }
+            }
+        }
+        let mut is_wider = false;
+        let mut wider = Vec::with_capacity(infos.len());
+        for &info in &infos {
+            let (key, value, is_readonly) = {
+                let info = self.index_info(info);
+                (info.key_type, info.value_type, info.is_readonly)
+            };
+            let mut values = vec![value];
+            for &member in &members {
+                if !self.is_own_member_named_by(member, key) {
+                    continue;
+                }
+                if !self.is_told(member) && !self.type_stated_is_told(member) {
+                    return own;
+                }
+                let held = self.get_type_of_symbol(member);
+                values.push(self.get_type_with_facts(held, TypeFacts::NE_UNDEFINED));
+            }
+            let held = self.get_union_type(&values);
+            is_wider |= held != value;
+            wider.push(self.new_index_info(key, held, is_readonly, Node::NIL, &[]));
+        }
+        if !is_wider {
+            return own;
+        }
+        let members = self.symbols.new_table();
+        for property in self.get_properties_of_type(own) {
+            let name = self.sym(property).name;
+            self.symbols.set(members, &name, property);
+        }
+        self.new_anonymous_type(SymbolId::NIL, members, &[], &[], &wider)
+    }
+
+    /// Whether `member`, a property of an argument, is one of the value's own
+    /// that an index signature of keys of the type `key` names.
+    fn is_own_member_named_by(&mut self, member: SymbolId, key: TypeId) -> bool {
+        let is_named = key == self.string_type && !self.is_known_symbol(member)
+            || key == self.number_type
+                && is_numeric_literal_name(self.ast.names.text(&self.sym(member).name));
+        is_named && self.is_spreadable_property(member) && !self.is_declared_by_prelude(member)
     }
 
     /// The type of what a source of the type `added`, which may add nothing,

@@ -281,6 +281,8 @@ is the row's own proposal.
 | `object-assign-held-instance` | `Object.assign({}, p).m()` of an instance held at an object type | build: O-182's rule |
 | `generic-mapped-copy` | `{ ...t }` of a `Partial<T>` whose `T` may be an array | build: O-133's rule |
 | `object-assign-index-source` | `Object.assign(c, m)` of a `Record` onto a named member | build: O-174's rule |
+| `object-assign-record-source` | `Object.assign({ z: "a" }, m)[k]` of a `Record<string, number>` gives the `"a"` | build: D-1411's type, as of an array (PRF-145) |
+| `setter-only-in-test` | `"w" in p ? p.w : 5` of a `W` with a setter alone of `w` gives an `undefined` | TypeScript's: a rule would refuse each right use at the union (PRF-145) |
 | `object-assign-inferred-source` | a source's property that a call or a function gives, which was inferred alone | build: O-174's check over the call inferred again |
 | `object-assign-member-leftover` | a member of a union over another that lacks an optional property | build, with the spread of the same |
 | `written-undefined-copy` | `{ a: 1, ...o }` of `o = { a: undefined }` | keep TypeScript's: a rule would reject `{ ...defaults, ...options }` |
