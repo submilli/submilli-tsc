@@ -1,0 +1,5 @@
+types: 0 of 6 tsc entries compared, 0 differ
+
+errors:
+line commentOnAmbientVariable2_1.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line commentOnAmbientVariable2_2.ts:2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

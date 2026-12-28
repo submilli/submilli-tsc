@@ -1,0 +1,5 @@
+types: 13 of 24 tsc entries compared, 1 differ
+
+line asserts.ts:2: obj
+  tsc:  T & ({} | null)
+  ours: (T & {}) | T & null

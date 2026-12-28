@@ -1,0 +1,16 @@
+types: 3 of 111 tsc entries compared, 0 differ
+
+errors:
+line expando.ts:4: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line expando.ts:5: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line expando.ts:8: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line expando.ts:9: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line expando.ts:10: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line expando.ts:11: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line expando.ts:12: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line expando.ts:13: ours: Properties on functions are excluded from this language profile. (tsc accepts)
+line ns.ts:2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line ns.ts:3: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line ns.ts:4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line ns.ts:7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line ns.ts:11: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

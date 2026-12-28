@@ -1,0 +1,6 @@
+types: 8 of 19 tsc entries compared, 0 differ
+
+errors:
+line a.ts:1: ours: `export default` is not supported (tsc accepts)
+line b1.ts:6: ours: Spread types may only be created from object types. (tsc accepts)
+line b2.ts:6: ours: Spread types may only be created from object types. (tsc accepts)

@@ -1,0 +1,5 @@
+types: 2 of 7 tsc entries compared, 0 differ
+
+errors:
+line bar.ts:4: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line bar.ts:5: ours: The type 'any' is excluded from this language profile. (tsc accepts)

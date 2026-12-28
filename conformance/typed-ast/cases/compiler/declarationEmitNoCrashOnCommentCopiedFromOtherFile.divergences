@@ -1,0 +1,4 @@
+types: 3 of 8 tsc entries compared, 0 differ
+
+errors:
+line export.ts:11: ours: the guard says `_item is boolean`, but its body does not narrow `_item` to `boolean`: at `true`, `true` is returned here with `_item` of type `unknown` (tsc accepts)

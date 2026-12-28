@@ -1,0 +1,5 @@
+types: 0 of 14 tsc entries compared, 0 differ
+
+errors:
+line collisionExportsRequireAndAlias_file2.ts:4: ours: CommonJS 'require' calls are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAlias_file2.ts:7: ours: CommonJS 'module.exports' and 'exports' are excluded from this language profile. (tsc accepts)

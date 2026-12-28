@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 use crate::compare::{Difference, Side};
+use crate::corpus::Place;
 
 /// The header of the hook table's placement table.
 const HEADER: &str = "| Row | Class | Decision | Placement | Site | Status |";
@@ -152,7 +153,7 @@ pub struct Explanation {
     pub case: String,
     pub side: Side,
     pub code: String,
-    pub line: usize,
+    pub place: Place,
     pub row: String,
 }
 
@@ -162,13 +163,14 @@ impl Explanation {
         self.case == case
             && self.side == difference.side
             && self.code == difference.code
-            && self.line == difference.line
+            && self.place == difference.place
     }
 }
 
 /// The explanations of `text` (the content of `explained.tsv`: comment
 /// lines start with `#`; each other line is `case`, `missing`, `extra` or `message`,
-/// the code, the line and the row, tab-separated), and the problems: a
+/// the code, the line (`b.ts:3` in a case of several files) and the row,
+/// tab-separated), and the problems: a
 /// malformed line, a row the hook table does not place, or one that is not
 /// a built `model` or `relax` row placed at a Submilli site (only those may
 /// explain a difference, D-852).
@@ -184,12 +186,12 @@ pub fn read_explained(text: &str, table: &HookTable) -> (Vec<Explanation>, Vec<S
         let parsed =
             match fields.as_slice() {
                 [case, side, code, line, row] => Side::parse(side)
-                    .zip(line.parse::<usize>().ok())
-                    .map(|(side, line)| Explanation {
+                    .zip(line.parse::<Place>().ok())
+                    .map(|(side, place)| Explanation {
                         case: (*case).to_string(),
                         side,
                         code: (*code).to_string(),
-                        line,
+                        place,
                         row: (*row).to_string(),
                     }),
                 _ => None,
@@ -319,15 +321,16 @@ mod tests {
             a.ts\textra\tTS2339\t4\tno-such-row\n\
             a.ts\tgone\tTS2339\t4\tcatch-binding-error\n\
             a.ts\textra\tTS2339\tfour\tcatch-binding-error\n\
-            a.ts\tmessage\tTS2322\t5\tcatch-binding-error\n\
+            a.ts\tmessage\tTS2322\tb.ts:5\tcatch-binding-error\n\
             a.ts\tmissing\tTS2322\t6\tbuilt-unsited\n\
             \n\
             a.ts\textra\tTS2339\t4\n\
             a.ts\textra\tTS2339\t4\tcatch-binding-error\tx\n";
         let (explanations, problems) = read_explained(text, &table);
         assert_eq!(explanations.len(), 2);
-        assert_eq!(explanations[0].line, 3);
+        assert_eq!(explanations[0].place, Place::from(3));
         assert_eq!(explanations[1].side, Side::Message);
+        assert_eq!(explanations[1].place.to_string(), "b.ts:5");
         assert_eq!(problems.len(), 8, "{problems:?}");
         assert!(problems[5].contains("built-unsited"), "{problems:?}");
         assert!(problems[6].contains("not `case<TAB>"), "{problems:?}");
@@ -340,11 +343,11 @@ mod tests {
             case: "a.ts".to_string(),
             side: Side::Missing,
             code: "TS18046".to_string(),
-            line: 3,
+            place: Place::from(3),
             row: "catch-binding-error".to_string(),
         };
         let difference = Difference {
-            line: 3,
+            place: Place::from(3),
             side: Side::Missing,
             code: "TS18046".to_string(),
             rule: None,
@@ -352,10 +355,18 @@ mod tests {
         };
         assert!(explanation.explains("a.ts", &difference));
         assert!(!explanation.explains("b.ts", &difference));
+        let in_a_file = "b.ts:3".parse().unwrap();
         assert!(!explanation.explains(
             "a.ts",
             &Difference {
-                line: 4,
+                place: in_a_file,
+                ..difference.clone()
+            }
+        ));
+        assert!(!explanation.explains(
+            "a.ts",
+            &Difference {
+                place: Place::from(4),
                 ..difference.clone()
             }
         ));

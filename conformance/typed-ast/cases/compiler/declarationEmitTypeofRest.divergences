@@ -1,0 +1,21 @@
+types: 6 of 17 tsc entries compared, 4 differ
+
+line v1.ts:1: v1
+  tsc:  (n: "n", a: "a") => { a: typeof a; }
+  ours: (...arg0: ["n", "a"]) => { a: ["n", "a"] }
+
+line v1.ts:1: (...a: [n: "n", a: "a"]): { /** r rest param */ a: typeof a, } => { return null! }
+  tsc:  (n: "n", a: "a") => { a: typeof a; }
+  ours: (...arg0: ["n", "a"]) => { a: ["n", "a"] }
+
+line v2.ts:2: v2
+  tsc:  (n: "n", a: "a") => { a: typeof a; n: typeof n; }
+  ours: (...arg0: ["n", "a"]) => { a: ["n", "a"]; n: <error> }
+
+line v2.ts:2: (...a: [n: "n", a: "a"]): { /** r rest param */ a: typeof a, /** module var */ n: typeof n, } => { return null! }
+  tsc:  (n: "n", a: "a") => { a: typeof a; n: typeof n; }
+  ours: (...arg0: ["n", "a"]) => { a: ["n", "a"]; n: <error> }
+
+errors:
+line v1.ts:3: ours: 'typeof a' names the parameter 'a' inside its own signature; this is excluded from this language profile. (tsc accepts)
+line v2.ts:4: ours: 'typeof a' names the parameter 'a' inside its own signature; this is excluded from this language profile. (tsc accepts)

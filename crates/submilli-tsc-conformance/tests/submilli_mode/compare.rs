@@ -4,19 +4,18 @@
 //! chain; both sides print types in full). A pin diagnostic `submilli` mode
 //! lacks is `Missing`, one it adds is `Extra`, and one both report whose
 //! message differs is `Message`; each names the line of the case it is on
-//! (0 for a diagnostic of no line of the case) and, for an extra diagnostic
-//! of a Submilli rule, the rule's row.
+//! (with its file, in a case of several; 0 for a diagnostic of no line of the
+//! case) and, for an extra diagnostic of a Submilli rule, the rule's row.
 //!
 //! What it does not own: what explains a difference (`documents`), and the
 //! runner.
 
 use std::collections::BTreeMap;
 
-use submilli_front_end::{FileId, Severity, Span};
+use submilli_front_end::{Severity, Span};
 use submilli_tsc::diagnostic::Code;
 
-/// The case's file id (`submilli_tsc::oracle`'s script).
-const CASE_FILE: FileId = FileId(0);
+use super::corpus::{CaseText, Place};
 
 /// Which side a difference is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -65,9 +64,9 @@ pub struct Reported {
 /// A diagnostic one side reports and the other does not.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Difference {
-    /// The 1-based line of the case the diagnostic starts on; 0 for a
-    /// diagnostic of another file or of none.
-    pub line: usize,
+    /// The line of the case the diagnostic starts on; 0 for a diagnostic of
+    /// another file or of none.
+    pub place: Place,
     pub side: Side,
     pub code: String,
     pub rule: Option<&'static str>,
@@ -77,8 +76,8 @@ pub struct Difference {
 }
 
 /// The differences of `ours` (`submilli` mode) and `pin`, of a case whose
-/// text is `source`, in line order.
-pub fn differences(source: &str, ours: &[Reported], pin: &[Reported]) -> Vec<Difference> {
+/// text is `text`, in the order of their places.
+pub fn differences(text: &CaseText<'_>, ours: &[Reported], pin: &[Reported]) -> Vec<Difference> {
     type Key = (Code, u32, u32, u32, bool);
     let key = |reported: &Reported| -> Key {
         (
@@ -111,15 +110,15 @@ pub fn differences(source: &str, ours: &[Reported], pin: &[Reported]) -> Vec<Dif
     let mut found = Vec::new();
     for reported in unmatched {
         match remaining.get_mut(&key(reported)).and_then(Vec::pop) {
-            Some(ours) => found.push(difference(source, ours, Side::Message)),
+            Some(ours) => found.push(difference(text, ours, Side::Message)),
             // (Missing from the product's side alone: a dynamic import asks
             // for `Promise` in both modes.)
-            None if is_probe_of_promise(source, reported) => {}
-            None => found.push(difference(source, reported, Side::Missing)),
+            None if is_probe_of_promise(text, reported) => {}
+            None => found.push(difference(text, reported, Side::Missing)),
         }
     }
     for reported in remaining.into_values().flatten() {
-        found.push(difference(source, reported, Side::Extra));
+        found.push(difference(text, reported, Side::Extra));
     }
     found.sort();
     found
@@ -132,46 +131,46 @@ pub fn differences(source: &str, ours: &[Reported], pin: &[Reported]) -> Vec<Dif
 /// not. `submilli` mode makes no such probe (I-883). In a case that names
 /// `async` the type may be missing for the construct itself, and is
 /// compared.
-fn is_probe_of_promise(source: &str, reported: &Reported) -> bool {
+fn is_probe_of_promise(text: &CaseText<'_>, reported: &Reported) -> bool {
     reported.message == "Cannot find global type 'Promise'."
         && reported.span.start == reported.span.end
-        && !source.contains("async")
+        && !text.files.values().any(|source| source.contains("async"))
 }
 
-fn difference(source: &str, reported: &Reported, side: Side) -> Difference {
-    let line = line_of(source, reported.span);
-    let text = line
-        .checked_sub(1)
-        .and_then(|index| source.lines().nth(index))
-        .map(|text| text.trim().chars().take(80).collect())
-        .unwrap_or_default();
+/// The place of the line `span` starts on in `case`, and the line's text:
+/// line 0, of no text, when the span is in no file of the case or past its
+/// text. (A line ends at `\n` alone.)
+fn line_at<'a>(case: &CaseText<'a>, span: Span) -> (Place, &'a str) {
+    let found = case.files.get(&span.file).and_then(|source| {
+        let before = source.get(..usize::try_from(span.start).ok()?)?;
+        let index = before.matches('\n').count();
+        let text = source.lines().nth(index).unwrap_or_default();
+        Some((Place::of(case.names, span.file, index + 1), text))
+    });
+    found.unwrap_or((Place::from(0), ""))
+}
+
+fn difference(text: &CaseText<'_>, reported: &Reported, side: Side) -> Difference {
+    let (place, line) = line_at(text, reported.span);
     Difference {
-        line,
+        place,
         side,
         code: reported.code.to_string(),
         rule: reported.rule,
-        text,
-    }
-}
-
-/// The 1-based line `span` starts on in the case's `source`, or 0 when it
-/// is of another file or past the text.
-fn line_of(source: &str, span: Span) -> usize {
-    if span.file != CASE_FILE {
-        return 0;
-    }
-    let Ok(start) = usize::try_from(span.start) else {
-        return 0;
-    };
-    match source.get(..start) {
-        Some(before) => before.matches('\n').count() + 1,
-        None => 0,
+        text: line.trim().chars().take(80).collect(),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::corpus::{CASE_FILE, CasePackage};
     use super::*;
+    use submilli_front_end::FileId;
+
+    /// The differences of a script of the text `source`.
+    fn differences(source: &str, ours: &[Reported], pin: &[Reported]) -> Vec<Difference> {
+        super::differences(&CaseText::of_script(source), ours, pin)
+    }
 
     fn at(code: Code, start: u32, end: u32) -> Reported {
         Reported {
@@ -204,7 +203,7 @@ mod tests {
         let sides: Vec<Side> = found.iter().map(|d| d.side).collect();
         assert_eq!(sides, [Side::Message]);
         assert_eq!(found[0].code, "TS2322");
-        assert_eq!(found[0].line, 1);
+        assert_eq!(found[0].place, Place::from(1));
     }
 
     #[test]
@@ -248,7 +247,7 @@ mod tests {
         assert_eq!(
             differences(source, &ours, &pin),
             [Difference {
-                line: 2,
+                place: Place::from(2),
                 side: Side::Missing,
                 code: "TS2322".to_string(),
                 rule: None,
@@ -316,11 +315,47 @@ mod tests {
             ..at(Code::Ts(2318), 0, 0)
         };
         let found = differences("x", &[], &[other]);
-        assert_eq!((found[0].line, found[0].text.as_str()), (0, ""));
-        assert_eq!(differences("x", &[], &[at(Code::Ts(1), 9, 9)])[0].line, 0);
         assert_eq!(
-            differences("x\ny", &[], &[at(Code::Ts(1), 2, 3)])[0].line,
-            2
+            (&found[0].place, found[0].text.as_str()),
+            (&Place::from(0), "")
         );
+        assert_eq!(
+            differences("x", &[], &[at(Code::Ts(1), 9, 9)])[0].place,
+            Place::from(0)
+        );
+        assert_eq!(
+            differences("x\ny", &[], &[at(Code::Ts(1), 2, 3)])[0].place,
+            Place::from(2)
+        );
+    }
+
+    #[test]
+    fn a_line_of_a_package_is_named_by_its_file() {
+        let package = CasePackage::new(&[("/a.ts", "x\ny async"), ("b.ts", "\nz ")]);
+        let text = CaseText::of_package(&package);
+        let of_file = |file: u32, start: u32| Reported {
+            span: Span {
+                file: FileId(file),
+                start,
+                end: start,
+            },
+            ..at(Code::Ts(2318), 0, 0)
+        };
+        let pin = [of_file(1, 1), of_file(0, 2), of_file(7, 0)];
+        let found: Vec<(String, String)> = super::differences(&text, &[], &pin)
+            .into_iter()
+            .map(|d| (d.place.to_string(), d.text))
+            .collect();
+        let expected = [("0", ""), ("/a.ts:2", "y async"), ("b.ts:2", "z")];
+        assert_eq!(
+            found,
+            expected.map(|(place, text)| (place.to_string(), text.to_string()))
+        );
+        // The same span in another file is another diagnostic's.
+        let found = super::differences(&text, &[of_file(0, 0)], &[of_file(1, 0)]);
+        assert_eq!(found.len(), 2);
+        // The probe of `Promise` is compared where any file names `async`.
+        let promise = saying("Cannot find global type 'Promise'.", &of_file(7, 0));
+        assert_eq!(super::differences(&text, &[], &[promise]).len(), 1);
     }
 }

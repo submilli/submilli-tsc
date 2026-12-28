@@ -1,0 +1,5 @@
+types: 0 of 11 tsc entries compared, 0 differ
+
+errors:
+line EnumExample.ts:5: ours: `export default` is not supported (tsc accepts)
+line index.ts:3: ours: `export default` is not supported (tsc accepts)

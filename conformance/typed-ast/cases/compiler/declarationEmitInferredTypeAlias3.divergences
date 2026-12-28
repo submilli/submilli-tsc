@@ -1,0 +1,8 @@
+types: 1 of 8 tsc entries compared, 1 differ
+
+line 0.ts:3: obj
+  tsc:  string | boolean
+  ours: Data
+
+errors:
+line 1.ts:2: ours: `export default` is not supported (tsc accepts)

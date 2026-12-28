@@ -1,0 +1,4 @@
+types: 0 of 5 tsc entries compared, 0 differ
+
+errors:
+line variable.ts:1: ours: `globalThis` is not available in Submilli (tsc accepts)

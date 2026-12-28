@@ -1,0 +1,9 @@
+types: 3 of 14 tsc entries compared, 2 differ
+
+line index.ts:4: fn
+  tsc:  (w: Widget) => keyof Widget
+  ours: (arg0: Widget) => "id" | "name"
+
+line index.ts:4: getWidget()
+  tsc:  (w: Widget) => keyof Widget
+  ours: (arg0: Widget) => "id" | "name"

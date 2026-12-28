@@ -1,0 +1,33 @@
+types: 8 of 28 tsc entries compared, 8 differ
+
+line a.ts:10: fn
+  tsc:  (v: O['prop'], p: Omit<O, 'prop'>, key: keyof O, p2: Omit<O, keyof I>) => void
+  ours: (arg0: string, arg1: Omit<O, "prop">, arg2: "prop" | "prop2", arg3: Omit<O, "prop">) => void
+
+line a.ts:10: (v: O['prop'], p: Omit<O, 'prop'>, key: keyof O, p2: Omit<O, keyof I>) => {}
+  tsc:  (v: O['prop'], p: Omit<O, 'prop'>, key: keyof O, p2: Omit<O, keyof I>) => void
+  ours: (arg0: string, arg1: Omit<O, "prop">, arg2: "prop" | "prop2", arg3: Omit<O, "prop">) => void
+
+line aExp.ts:10: fnExp
+  tsc:  (v: O['prop'], p: Omit<O, 'prop'>, key: keyof O, p2: Omit<O, keyof I>) => void
+  ours: (arg0: string, arg1: Omit<O, "prop">, arg2: "prop" | "prop2", arg3: Omit<O, "prop">) => void
+
+line aExp.ts:10: (v: O['prop'], p: Omit<O, 'prop'>, key: keyof O, p2: Omit<O, keyof I>) => {}
+  tsc:  (v: O['prop'], p: Omit<O, 'prop'>, key: keyof O, p2: Omit<O, keyof I>) => void
+  ours: (arg0: string, arg1: Omit<O, "prop">, arg2: "prop" | "prop2", arg3: Omit<O, "prop">) => void
+
+line b.ts:3: f
+  tsc:  (v: string, p: Omit<{ prop: string; prop2: string; }, 'prop'>, key: keyof { prop: string; prop2: string; }, p2: Omit<{ prop: string; prop2: string; }, "prop">) => void
+  ours: (arg0: string, arg1: Omit<O, "prop">, arg2: "prop" | "prop2", arg3: Omit<O, "prop">) => void
+
+line b.ts:3: fn
+  tsc:  (v: string, p: Omit<{ prop: string; prop2: string; }, 'prop'>, key: keyof { prop: string; prop2: string; }, p2: Omit<{ prop: string; prop2: string; }, "prop">) => void
+  ours: (arg0: string, arg1: Omit<O, "prop">, arg2: "prop" | "prop2", arg3: Omit<O, "prop">) => void
+
+line b.ts:4: fExp
+  tsc:  (v: import("./aExp").O['prop'], p: Omit<import("./aExp").O, 'prop'>, key: keyof import("./aExp").O, p2: Omit<import("./aExp").O, keyof import("./aExp").I>) => void
+  ours: (arg0: string, arg1: Omit<O, "prop">, arg2: "prop" | "prop2", arg3: Omit<O, "prop">) => void
+
+line b.ts:4: fnExp
+  tsc:  (v: import("./aExp").O['prop'], p: Omit<import("./aExp").O, 'prop'>, key: keyof import("./aExp").O, p2: Omit<import("./aExp").O, keyof import("./aExp").I>) => void
+  ours: (arg0: string, arg1: Omit<O, "prop">, arg2: "prop" | "prop2", arg3: Omit<O, "prop">) => void

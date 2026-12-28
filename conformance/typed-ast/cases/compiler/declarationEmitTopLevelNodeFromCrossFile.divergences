@@ -1,0 +1,25 @@
+types: 8 of 15 tsc entries compared, 6 differ
+
+line a.ts:2: fn
+  tsc:  { o: (a?: (X | undefined)[]) => void; }
+  ours: { o: (arg0?: (string | undefined)[]) => void }
+
+line a.ts:2: { o: (a?: (X | undefined)[]) => {} }
+  tsc:  { o: (a?: (X | undefined)[]) => void; }
+  ours: { o: (arg0?: (string | undefined)[]) => void }
+
+line a.ts:2: (a?: (X | undefined)[]) => {}
+  tsc:  (a?: (X | undefined)[]) => void
+  ours: (arg0?: (string | undefined)[]) => void
+
+line b.ts:10: x
+  tsc:  { p: { o: (a?: (import("./a").X | undefined)[]) => void; }; }
+  ours: { p: { o: (arg0?: (string | undefined)[]) => void } }
+
+line b.ts:10: { p: fn }
+  tsc:  { p: { o: (a?: (import("./a").X | undefined)[]) => void; }; }
+  ours: { p: { o: (arg0?: (string | undefined)[]) => void } }
+
+line b.ts:10: fn
+  tsc:  { o: (a?: (import("./a").X | undefined)[]) => void; }
+  ours: { o: (arg0?: (string | undefined)[]) => void }

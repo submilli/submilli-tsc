@@ -1,0 +1,10 @@
+types: 0 of 35 tsc entries compared, 0 differ
+
+errors:
+line server.ts:2: ours: `export default` is not supported (tsc accepts)
+line client.ts:2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line client.ts:4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line client.ts:6: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line client.ts:8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line client.ts:10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line client.ts:12: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

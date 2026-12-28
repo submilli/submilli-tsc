@@ -1,0 +1,17 @@
+types: 20 of 70 tsc entries compared, 4 differ
+
+line index.ts:4: aliased
+  tsc:  import("./aliased").Alias
+  ours: Aliased
+
+line index.ts:4: makeAliased()
+  tsc:  import("./aliased").Alias
+  ours: Aliased
+
+line index.ts:6: assigned
+  tsc:  import("./assigned")
+  ours: Assigned
+
+line index.ts:6: makeAssigned()
+  tsc:  import("./assigned")
+  ours: Assigned

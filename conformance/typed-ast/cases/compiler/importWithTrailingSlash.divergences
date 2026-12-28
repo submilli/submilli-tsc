@@ -1,0 +1,5 @@
+types: 0 of 22 tsc entries compared, 0 differ
+
+errors:
+line /a.ts:1: ours: `export default` is not supported (tsc accepts)
+line /a/index.ts:1: ours: `export default` is not supported (tsc accepts)

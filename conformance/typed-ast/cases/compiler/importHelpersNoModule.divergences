@@ -1,0 +1,9 @@
+types: 0 of 18 tsc entries compared, 0 differ
+
+errors:
+line external.ts:4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line external.ts:6: ours: Decorators are excluded from this language profile. (tsc accepts)
+line external.ts:8: ours: Decorators are excluded from this language profile. (tsc accepts)
+line script.ts:4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line script.ts:6: ours: Decorators are excluded from this language profile. (tsc accepts)
+line script.ts:8: ours: Decorators are excluded from this language profile. (tsc accepts)

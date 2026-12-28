@@ -3,8 +3,8 @@
 # `relax` row of docs/divergences.md that makes it: case, `missing` (a pin
 # diagnostic `submilli` mode does not report), `extra` (one it adds) or
 # `message` (one both report, with another message), the code, the line of
-# the script (the case's text as the pin's runner reads
-# it, without its directive lines; 0 for no line of it) and the row. A
+# the case (its text as the pin's runner reads it, without its directive
+# lines; `b.ts:3` in a case of several files; 0 for no line of it) and the row. A
 # difference no line explains, and a line that explains no difference,
 # fail the `conformance` stage; a line explains one difference, so two
 # alike are two lines.

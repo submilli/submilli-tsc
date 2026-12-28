@@ -1,0 +1,5 @@
+types: 3 of 17 tsc entries compared, 0 differ
+
+errors:
+line exportDefault.ts:3: ours: `export default` is not supported (tsc accepts)
+line exportDefaultArrow.ts:1: ours: `export default` is not supported (tsc accepts)

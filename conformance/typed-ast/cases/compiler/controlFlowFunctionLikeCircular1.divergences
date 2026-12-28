@@ -1,0 +1,51 @@
+types: 43 of 149 tsc entries compared, 11 differ
+
+line controlFlowFunctionLikeCircular_2.ts:2: (a: number) => ({}) as typeof Date
+  tsc:  (a: number) => typeof Date
+  ours: (arg0: number) => DateConstructor
+
+line controlFlowFunctionLikeCircular_5.ts:4: fn
+  tsc:  () => typeof arg
+  ours: () => number | string
+
+line controlFlowFunctionLikeCircular_5.ts:5: fn
+  tsc:  () => typeof arg
+  ours: () => number | string
+
+line controlFlowFunctionLikeCircular_6.ts:4: fn
+  tsc:  () => typeof arg
+  ours: () => string
+
+line controlFlowFunctionLikeCircular_6.ts:4: (): typeof arg => arg
+  tsc:  () => typeof arg
+  ours: () => string
+
+line controlFlowFunctionLikeCircular_6.ts:5: fn
+  tsc:  () => typeof arg
+  ours: () => string
+
+line controlFlowFunctionLikeCircular_7.ts:4: fn
+  tsc:  () => typeof arg
+  ours: () => number | string
+
+line controlFlowFunctionLikeCircular_7.ts:5: fn
+  tsc:  () => typeof arg
+  ours: () => number | string
+
+line controlFlowFunctionLikeCircular_9.ts:4: o
+  tsc:  { [k: string]: () => typeof arg; x: (() => typeof Date) | (() => void); }
+  ours: { x: (() => void) | (() => DateConstructor); [key: string]: () => number | string }
+
+line controlFlowFunctionLikeCircular_9.ts:5: o.x
+  tsc:  (() => typeof Date) | (() => void)
+  ours: (() => void) | (() => DateConstructor)
+
+line controlFlowFunctionLikeCircular_9.ts:5: o
+  tsc:  { [k: string]: () => typeof arg; x: (() => typeof Date) | (() => void); }
+  ours: { x: (() => void) | (() => DateConstructor); [key: string]: () => number | string }
+
+errors:
+line controlFlowFunctionLikeCircular_2.ts:2: ours: `Date` is not available in Submilli, except `Date.UTC` (tsc accepts)
+line controlFlowFunctionLikeCircular_8.ts:1: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line controlFlowFunctionLikeCircular_9.ts:1: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line controlFlowFunctionLikeCircular_10.ts:1: ours: The type 'any' is excluded from this language profile. (tsc accepts)

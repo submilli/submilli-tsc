@@ -6,6 +6,7 @@
 //! `exactOptionalPropertyTypes` taken out (`submilli` mode's options never
 //! set it).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// A literal written in the source. `tsc` gives each one its own literal type
@@ -117,11 +118,133 @@ pub(super) fn same_type(text: &str, tsc_ty: &str, our_ty: &str) -> bool {
         return true;
     }
     let ours = normalize_side(our_ty, true);
+    let tsc_ty = &unqualified(tsc_ty, our_ty);
     // (Ours.) `tsc`'s type as it prints it too, not only with its
     // `NonNullable`s expanded: a `NonNullable<T>` we print by that name is
     // the same type.
     normalize_side(tsc_ty, false) == ours
         || normalize_side(&expand_non_nullable(tsc_ty), false) == ours
+}
+
+/// (Ours.) `tsc_ty` with each qualified name spelled as `our_ty` spells it.
+/// `tsc` prints a declaration of another module as the file it prints for
+/// reaches it (`import("./b").Named`, `types.A`, `keys.E1.A`), and the
+/// contract's printer prints its own name (`Named`, `A`, `E1.A`). Only a
+/// name that `our_ty` holds takes the place of a longer one, the longest
+/// such, so an enum's member keeps its enum. Two names of `tsc`'s that would
+/// both become one of ours (`a.A | b.A`) stay as written: they may be two
+/// declarations, of which our text may have lost one. What our text cannot
+/// tell is not compared: that a lone `A` of ours is the declaration that
+/// `a.A` names, and not another module's, or no enum's member `A`.
+fn unqualified(tsc_ty: &str, our_ty: &str) -> String {
+    let ours: BTreeSet<&str> = pieces(our_ty).iter().filter_map(Piece::name).collect();
+    let parts = pieces(tsc_ty);
+    let mut written: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for name in parts.iter().filter_map(Piece::name) {
+        written
+            .entry(name_among(&ours, name))
+            .or_default()
+            .insert(name);
+    }
+    parts
+        .iter()
+        .map(|part| match part {
+            Piece::Other(text) => text,
+            Piece::Name(name) => {
+                let short = name_among(&ours, name);
+                match written.get(short) {
+                    Some(names) if names.len() == 1 => short,
+                    _ => name,
+                }
+            }
+        })
+        .collect()
+}
+
+/// (Ours.) The longest end of the qualified name `name` that is one of
+/// `ours`, or `name`.
+fn name_among<'a>(ours: &BTreeSet<&str>, name: &'a str) -> &'a str {
+    // (After its `import("…")`, whose specifier may hold a `.`.)
+    let path = match name.rfind(')') {
+        Some(close) => name[close + 1..].trim_start_matches('.'),
+        None => name,
+    };
+    std::iter::successors(Some(path), |path| {
+        path.split_once('.').map(|(_, rest)| rest)
+    })
+    .find(|path| ours.contains(path))
+    .unwrap_or(name)
+}
+
+/// (Ours.) A part of a type's text: a name with its qualifiers
+/// (`import("./b").N.A`, `N.A`, `A`), or the text between two (a string
+/// literal's whole text among it).
+enum Piece<'a> {
+    Name(&'a str),
+    Other(&'a str),
+}
+
+impl<'a> Piece<'a> {
+    fn name(&self) -> Option<&'a str> {
+        match self {
+            Piece::Name(name) => Some(name),
+            Piece::Other(_) => None,
+        }
+    }
+}
+
+/// (Ours.) The parts of `ty`, whose texts joined are `ty`.
+fn pieces(ty: &str) -> Vec<Piece<'_>> {
+    let mut found = Vec::new();
+    let mut rest = ty;
+    while let Some(first) = rest.chars().next() {
+        let (piece, end) = if is_name_start(first) {
+            let end = qualified_name_len(rest);
+            (Piece::Name(&rest[..end]), end)
+        } else {
+            // A number's letters (`1e5`, `0x1F`, `10n`) are no name.
+            let end = if matches!(first, '"' | '\'' | '`') {
+                closing_quote(&rest[1..], first).map_or(rest.len(), |close| close + 2)
+            } else if first.is_ascii_digit() {
+                name_len(rest)
+            } else {
+                first.len_utf8()
+            };
+            (Piece::Other(&rest[..end]), end)
+        };
+        found.push(piece);
+        rest = &rest[end..];
+    }
+    found
+}
+
+fn is_name_start(c: char) -> bool {
+    c.is_alphabetic() || matches!(c, '_' | '$')
+}
+
+/// (Ours.) How long the letters and digits at the start of `text` are.
+fn name_len(text: &str) -> usize {
+    text.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .unwrap_or(text.len())
+}
+
+/// (Ours.) How long the name at the start of `text` is with its qualifiers.
+fn qualified_name_len(text: &str) -> usize {
+    const IMPORT: &str = "import(\"";
+    let mut end = match text.strip_prefix(IMPORT) {
+        // (Past the specifier's closing quote and the `)`.)
+        Some(after) => match closing_quote(after, '"') {
+            Some(close) if after[close + 1..].starts_with(')') => IMPORT.len() + close + 2,
+            _ => name_len(text),
+        },
+        None => name_len(text),
+    };
+    while let Some(member) = text[end..].strip_prefix('.')
+        && member.starts_with(is_name_start)
+    {
+        end += 1 + name_len(member);
+    }
+    end
 }
 
 /// `tsc_ty` with each `NonNullable<T>` of a type parameter spelled as what the
@@ -1020,6 +1143,82 @@ mod tests {
             normalize_type("(() => number) | string"),
             normalize_type("() => number | string")
         );
+    }
+
+    #[test]
+    fn a_name_tsc_qualifies_is_the_name_we_print() {
+        for (tsc, ours) in [
+            ("import(\"./b\").Named", "Named"),
+            ("import(\"./a.b\").N.A | undefined", "A | undefined"),
+            ("types.A", "A"),
+            // An enum's member keeps its enum.
+            ("keys.E1.A", "E1.A"),
+            ("import(\"./keys\").E1.A", "E1.A"),
+            (
+                "(p: things.A, q: import(\"./b\").B<things.A>) => C",
+                "(arg0: A, arg1: B<A>) => C",
+            ),
+            ("{ [k: string]: a.b.C[]; }", "{ [key: string]: C[] }"),
+            ("\"a.B\" | n.B", "B | \"a.B\""),
+            ("import(\"./b\").\u{e9}t\u{e9}", "\u{e9}t\u{e9}"),
+        ] {
+            assert!(same_type("x", tsc, ours), "{tsc} / {ours}");
+        }
+    }
+
+    #[test]
+    fn a_bare_name_of_ours_does_not_say_whose_it_is() {
+        // The limit of `unqualified` (D-1219): our printer writes `A` of
+        // each of these.
+        assert!(same_type("x", "{ x: a.A; y: a.A; }", "{ x: A; y: A }"));
+        assert!(same_type("x", "E.A", "A"));
+        // Two names of `tsc`'s stay a difference to be explained.
+        assert!(!same_type("x", "{ x: a.A; y: b.A; }", "{ x: A; y: A }"));
+    }
+
+    #[test]
+    fn a_name_tsc_qualifies_is_no_other_name() {
+        for (tsc, ours) in [
+            ("import(\"./b\").Named", "Other"),
+            ("types.A", "types"),
+            ("keys.E1.A", "E1.B"),
+            ("keys.E1.A", "E2.A"),
+            // Only `tsc` qualifies a name.
+            ("A", "types.A"),
+            // Two names that would both be ours may be two declarations.
+            ("import(\"./a\").A | import(\"./b\").A", "A"),
+            ("a.A & b.A", "A"),
+            ("A | b.A", "A"),
+            // A string is no name.
+            ("\"n.B\"", "\"B\""),
+            ("n.B", "\"B\""),
+            // A module's own type is no name it holds.
+            ("import(\"./b\")", "b"),
+            ("import(\"./b", "b"),
+        ] {
+            assert!(!same_type("x", tsc, ours), "{tsc} / {ours}");
+        }
+    }
+
+    #[test]
+    fn the_pieces_of_a_type_join_to_its_text() {
+        for ty in [
+            "import(\"./b\").N.A<1e5, 0x1F, 10n> | \"a.B\\\"\" | `n.${x.Y}`",
+            "a. b",
+            "...x.y",
+            "\"open",
+            "import(\"open",
+            "import(\"./b\"",
+            "",
+        ] {
+            let joined: String = pieces(ty)
+                .into_iter()
+                .map(|piece| match piece {
+                    Piece::Name(text) | Piece::Other(text) => text,
+                })
+                .collect();
+            assert_eq!(joined, ty);
+        }
     }
 
     #[test]

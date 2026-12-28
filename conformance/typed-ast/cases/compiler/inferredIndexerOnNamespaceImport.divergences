@@ -1,0 +1,4 @@
+types: 3 of 11 tsc entries compared, 0 differ
+
+errors:
+line bar.ts:7: ours: Argument of type 'typeof import("/foo")' is not assignable to parameter of type '{ [k: string]: number; }'. (tsc accepts)

@@ -1,0 +1,5 @@
+types: 0 of 7 tsc entries compared, 0 differ
+
+errors:
+line ImportExport.ts:2: ours: `export default` is not supported (tsc accepts)
+line ReExport.ts:1: ours: an export of the name `default` is a default export, which is not supported (tsc accepts)

@@ -1,0 +1,8 @@
+types: 1 of 12 tsc entries compared, 0 differ
+
+errors:
+line /test1.ts:3: ours: `export default` is not supported (tsc accepts)
+line /test2.ts:3: ours: `export default` is not supported (tsc accepts)
+line /test3.ts:2: ours: `export default` is not supported (tsc accepts)
+line /test4.ts:2: ours: Cannot find module './doesntexist' or its corresponding type declarations. (tsc accepts)
+line /test4.ts:3: ours: `export default` is not supported (tsc accepts)

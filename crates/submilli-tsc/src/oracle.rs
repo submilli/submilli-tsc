@@ -1,8 +1,8 @@
 //! The oracle of the `TypedAst`'s TypeScript conformance (INT-028, D-233),
 //! for tests only (`test-support`): TypeScript's check of a script of no
-//! test owner, the program [`crate::TscFrontEnd`] checks for it with the
-//! same options, the
-//! same global scope and the same resolution, in `pin` mode. The
+//! test owner, or of a package, the program [`crate::TscFrontEnd`] checks
+//! for it with the same options, the same global scope and the same
+//! resolution, in `pin` mode. The
 //! conformance runner (`submilli-tsc-conformance`'s `typed_ast` test)
 //! writes the types the pin's checker gives each expression of that
 //! program, as the pin's harness writes a `.types` baseline, and compares
@@ -71,45 +71,96 @@ pub fn check_pin<R: Send>(
     source: &str,
     request: &ScriptRequest<'_>,
     read: impl for<'p, 'a> FnOnce(&'p mut CheckerPool<'a>, &[Diagnostic]) -> R + Send,
-) -> Result<(R, Vec<(i32, Diagnostic)>), CompileError> {
+) -> Result<PinChecked<R>, CompileError> {
     crate::compile_thread::run("submilli-tsc-oracle", || {
         check_pin_here(source, request, read)
     })
     .unwrap_or_else(|failure| Err(failure.into()))
 }
 
+/// What a reader of a program checked in `pin` mode read, and the program's
+/// diagnostics, each with its code.
+pub type PinChecked<R> = (R, Vec<(i32, Diagnostic)>);
+
 fn check_pin_here<R>(
     source: &str,
     request: &ScriptRequest<'_>,
     read: impl for<'p, 'a> FnOnce(&'p mut CheckerPool<'a>, &[Diagnostic]) -> R,
-) -> Result<(R, Vec<(i32, Diagnostic)>), CompileError> {
+) -> Result<PinChecked<R>, CompileError> {
     let file = FileId(0);
     let (tree, _) = SyntaxTree::parse(source, file)?;
     tree.validate_source(source, file)
         .map_err(|error| error.into_compiler_failure(CompilerStage::Infer))?;
-    // The pin's default truncation: in `pin` mode no budget bounds types
-    // printed in full (D-827), and only whether there are errors is read.
-    let options = crate::prelude::CompilerOptions {
-        profile: Profile::Pin,
+    with_script_program(
+        &tree,
+        file,
+        request,
+        default_length_pin_options(),
+        |modules, _, options| read_pin_program(modules, options, read),
+    )
+}
+
+/// `submilli` mode's options in `pin` mode, with types printed at the pin's
+/// default length: in `pin` mode no budget bounds types printed in full
+/// (D-827), and only whether there are errors is read.
+fn default_length_pin_options() -> crate::prelude::CompilerOptions {
+    crate::prelude::CompilerOptions {
         no_error_truncation: crate::prelude::Tristate::Unknown,
-        ..crate::front_end::submilli_options()
-    };
-    with_script_program(&tree, file, request, options, |modules, _, options| {
-        let checked =
-            crate::boundary::check_program_with_checker(options, |program, pool, diagnostics| {
-                let files = Files::of(program, modules, CompilerStage::Infer)?;
-                let projected = crate::diagnostic::project_all(&files.project_all(diagnostics)?);
-                let read = read(pool, &projected);
-                let coded = diagnostics
-                    .iter()
-                    .map(crate::prelude::Diagnostic::code)
-                    .zip(projected)
-                    .collect();
-                Ok::<_, CompilerFailure>((read, coded))
+        ..pin_options()
+    }
+}
+
+/// What `read` reads of the checked program `options` over `modules`, and
+/// its diagnostics, projected, each with its code.
+fn read_pin_program<R>(
+    modules: &[SourceModule<'_>],
+    options: ProgramOptions,
+    read: impl for<'p, 'a> FnOnce(&'p mut CheckerPool<'a>, &[Diagnostic]) -> R,
+) -> Result<PinChecked<R>, CompileError> {
+    let checked =
+        crate::boundary::check_program_with_checker(options, |program, pool, diagnostics| {
+            let files = Files::of(program, modules, CompilerStage::Infer)?;
+            let projected = crate::diagnostic::project_all(&files.project_all(diagnostics)?);
+            let read = read(pool, &projected);
+            let coded = diagnostics
+                .iter()
+                .map(crate::prelude::Diagnostic::code)
+                .zip(projected)
+                .collect();
+            Ok::<_, CompilerFailure>((read, coded))
+        })
+        .map_err(|failure| crate::front_end::located(failure, modules))?;
+    Ok(checked?)
+}
+
+/// The program paths of a package's modules, each with its file, in the
+/// program's order: the names the type writer finds them by.
+pub type ModulePaths = [(FileId, String)];
+
+/// [`check_pin`] of the package `request`: TypeScript's check of the program
+/// [`crate::TscFrontEnd`] checks for it. `read` is given the program paths
+/// of its modules too. `None` for a package with a syntax error or of no
+/// root module, whose check stops there.
+///
+/// # Errors
+///
+/// The program's failure: an internal failure or a limit.
+pub fn check_pin_package<R: Send>(
+    request: &PackageRequest<'_>,
+    read: impl for<'p, 'a> FnOnce(&'p mut CheckerPool<'a>, &ModulePaths, &[Diagnostic]) -> R + Send,
+) -> Result<Option<PinChecked<R>>, CompileError> {
+    crate::compile_thread::run("submilli-tsc-oracle", || {
+        with_pin_package(request, default_length_pin_options(), |modules, options| {
+            let paths: Vec<(FileId, String)> = modules
+                .iter()
+                .map(|module| (module.file, module.path.to_string()))
+                .collect();
+            read_pin_program(modules, options, |pool, diagnostics| {
+                read(pool, &paths, diagnostics)
             })
-            .map_err(|failure| crate::front_end::located(failure, modules))?;
-        Ok(checked?)
+        })
     })
+    .unwrap_or_else(|failure| Err(failure.into()))
 }
 
 /// [`check_pin`]'s program and diagnostics, each structured
@@ -260,14 +311,19 @@ pub fn check_pin_package_structured(
     request: &PackageRequest<'_>,
 ) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
     crate::compile_thread::run("submilli-tsc-oracle", || {
-        check_pin_package_structured_here(request)
+        with_pin_package(request, pin_options(), check_pin_program)
     })
     .unwrap_or_else(|failure| Err(failure.into()))
 }
 
-fn check_pin_package_structured_here(
+/// The program of the package `request` with `compiler_options`, given to
+/// `check`: the modules and the program's options. `None` for a package with
+/// a syntax error or of no root module.
+fn with_pin_package<T>(
     request: &PackageRequest<'_>,
-) -> Result<Option<Vec<crate::diagnostic::Diagnostic>>, CompileError> {
+    compiler_options: crate::prelude::CompilerOptions,
+    check: impl FnOnce(&[SourceModule<'_>], ProgramOptions) -> Result<T, CompileError>,
+) -> Result<Option<T>, CompileError> {
     with_package(request, |modules, importable, transitive| {
         crate::typechecker::infer::with_package_modules(
             request.name,
@@ -280,10 +336,10 @@ fn check_pin_package_structured_here(
                 let options = program_options_with(
                     modules,
                     Library::Declarations(scope),
-                    pin_options(),
+                    compiler_options,
                     &resolution,
                 )?;
-                check_pin_program(modules, options)
+                check(modules, options)
             },
         )
     })

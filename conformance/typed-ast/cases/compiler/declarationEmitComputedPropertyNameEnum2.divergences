@@ -1,0 +1,9 @@
+types: 4 of 12 tsc entries compared, 2 differ
+
+line index.ts:3: foo
+  tsc:  { x?: { [Enum.A]: 0; }; }
+  ours: { x?: { [key: number]: 0 } }
+
+line index.ts:3: { ...({} as Type) }
+  tsc:  { x?: { [Enum.A]: 0; }; }
+  ours: { x?: { [key: number]: 0 } }

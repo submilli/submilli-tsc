@@ -1,0 +1,5 @@
+types: 5 of 37 tsc entries compared, 1 differ
+
+line class.ts:13: { [TestEnum.Test1]: '123', [TestEnum.Test2]: '123', }
+  tsc:  { [TestEnum.Test1]: string; [TestEnum.Test2]: string; }
+  ours: { "123123": string; "12312312312": string }

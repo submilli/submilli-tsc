@@ -1,0 +1,4 @@
+types: 8 of 17 tsc entries compared, 0 differ
+
+errors:
+line MyComponent.ts:4: ours: `export default` is not supported (tsc accepts)

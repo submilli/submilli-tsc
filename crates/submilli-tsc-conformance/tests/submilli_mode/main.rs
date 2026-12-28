@@ -1,14 +1,16 @@
-//! The harness's `submilli` mode (PRF-000, D-852): each single-file case of
-//! the pin's corpus checked as the product checks a script, its
-//! diagnostics against TypeScript's of the same program.
+//! The harness's `submilli` mode (PRF-000, D-852): each case of the pin's
+//! corpus checked as the product checks its program, its diagnostics against
+//! TypeScript's of the same program.
 //!
-//! The cases are the `typed_ast` test's (`corpus`): a case of one `.ts`
-//! file is a script, checked through the product's check
-//! (`submilli_tsc::oracle::check_submilli`: `submilli` mode's options, the
-//! runtime's declarations as the global scope, the hooks, the rules after
-//! the check and the lowering) and through the oracle
-//! (`submilli_tsc::oracle::check_pin_structured`), the same program, options and
-//! global scope in `pin` mode. The product reads no option of a case, so
+//! The cases are the `typed_ast` test's (`corpus`): one `.ts` file is a
+//! script, or, a module a script may not be, a package of that file; several
+//! are a package of them (INT-129). Each is checked through the product's
+//! check (`submilli_tsc::oracle::check_submilli` and
+//! `check_submilli_package`: `submilli` mode's options, the runtime's
+//! declarations as the global scope, the hooks, the rules after the check and
+//! the lowering) and through the oracle (`check_pin_structured` and
+//! `check_pin_package_structured`), the same program, options and global
+//! scope in `pin` mode. The product reads no option of a case, so
 //! the two are always of one program, and the case's own options only
 //! classify it (`options`).
 //!
@@ -28,9 +30,9 @@
 //! `excluded:<row>` (a rejection, a feature off, a planned refusal),
 //! `strict:<row>` (a rule that only adds diagnostics), `model:<row>` or
 //! `relax:<row>`. The other outcomes are those of the `typed_ast` test: a
-//! syntax error (of which TypeScript checks nothing), a limit, several
-//! files (owner INT-129), not a script, not text; an internal failure
-//! always fails. `counts.tsv` holds the counts, and of each row the cases
+//! syntax error (of which TypeScript checks nothing), a limit, not a
+//! script (a case with a file that is no `.ts` source), not text; an
+//! internal failure always fails. `counts.tsv` holds the counts, and of each row the cases
 //! whose differences name it; any change fails.
 //!
 //! Run: `cargo test --release -p submilli-tsc-conformance --test
@@ -56,15 +58,11 @@ use submilli_front_end::compiler_error::{CompileError, CompilerFailure};
 use submilli_tsc::diagnostic::Diagnostic;
 
 use compare::{Difference, Reported, Side};
-use corpus::{Case, CaseFile};
+use corpus::{Case, CaseFile, CasePackage, CaseProgram, CaseScript, CaseText};
 use documents::{Explanation, HookTable, Label};
 
 /// The committed files of the runner, under the repository root.
 const DATA: &str = "conformance/submilli";
-
-/// The row that checks a case of several files as a package of its files
-/// (D-715), which owns them.
-const MULTI_FILE_OWNER: &str = "INT-129";
 
 #[test]
 fn submilli_mode() {
@@ -163,39 +161,73 @@ enum Outcome {
     Limit,
     /// An internal failure of either side, which no program may cause.
     Failed(String),
-    /// A case of several files: not checked until INT-129.
-    MultiFile,
-    /// A file that is no Submilli script, by its extension.
+    /// A case with a file that is no Submilli source, by its extension.
     NotScript(String),
     /// A case whose text the API cannot take.
     NotText,
 }
 
 fn run_case(case: &Case, request: &ScriptRequest<'_>) -> Outcome {
-    match corpus::read_script(case) {
-        CaseFile::Script { text, settings } => check_case(&text, &settings, request),
-        CaseFile::MultiFile => Outcome::MultiFile,
+    match corpus::read_case(case) {
+        CaseFile::Program { program, settings } => match program {
+            CaseProgram::Script(script) => check_script(&script, &settings, request),
+            CaseProgram::Package(package) => check_package(&package, &settings, request),
+        },
         CaseFile::NotScript(kind) => Outcome::NotScript(kind),
         CaseFile::NotText => Outcome::NotText,
     }
 }
 
-/// A script's outcome: its two checks and their differences.
-fn check_case(source: &str, settings: &[(String, String)], request: &ScriptRequest<'_>) -> Outcome {
+/// A script's outcome: its two checks and their differences. One refused
+/// because it is a module is checked as a package of its file.
+fn check_script(
+    script: &CaseScript,
+    settings: &[(String, String)],
+    request: &ScriptRequest<'_>,
+) -> Outcome {
+    let source = &script.text;
+    let ours = submilli_tsc::oracle::check_submilli(source, request);
+    if let Ok(Some(ours)) = &ours
+        && script.is_stopped_as_module(ours.iter().map(|d| d.message.as_str()))
+    {
+        return check_package(&script.as_package(), settings, request);
+    }
     outcome_of(
-        submilli_tsc::oracle::check_submilli(source, request),
+        ours,
         || submilli_tsc::oracle::check_pin_structured(source, request),
-        source,
+        &CaseText::of_script(source),
         settings,
     )
 }
 
+/// A package's outcome, as a script's.
+fn check_package(
+    package: &CasePackage,
+    settings: &[(String, String)],
+    request: &ScriptRequest<'_>,
+) -> Outcome {
+    package.with_request(request, |request| {
+        outcome_of(
+            submilli_tsc::oracle::check_submilli_package(request),
+            || {
+                // (`None` is a syntax error's, which the product found none of.)
+                submilli_tsc::oracle::check_pin_package_structured(request)?.ok_or(CompileError {
+                    diagnostics: Vec::new(),
+                    fatal: None,
+                })
+            },
+            &CaseText::of_package(package),
+            settings,
+        )
+    })
+}
+
 /// The outcome of `ours`, the product's check, and of `pin`, the oracle's,
-/// which runs only when the product checked the script.
+/// which runs only when the product checked the program `text`.
 fn outcome_of(
     ours: Result<Option<Vec<Diagnostic>>, CompileError>,
     pin: impl FnOnce() -> Result<Vec<Diagnostic>, CompileError>,
-    source: &str,
+    text: &CaseText<'_>,
     settings: &[(String, String)],
 ) -> Outcome {
     let ours = match ours {
@@ -225,7 +257,7 @@ fn outcome_of(
     let pin: Vec<Reported> = pin.iter().map(reported).collect();
     Outcome::Checked {
         mismatch: options::mismatches(settings),
-        differences: compare::differences(source, &ours, &pin),
+        differences: compare::differences(text, &ours, &pin),
     }
 }
 
@@ -277,7 +309,6 @@ fn judge(case: &str, outcome: &Outcome, table: &HookTable, explanations: &[Expla
         } => (*mismatch, differences),
         Outcome::Syntax => return other("syntax", ""),
         Outcome::Limit => return other("limit", ""),
-        Outcome::MultiFile => return other("multi-file", MULTI_FILE_OWNER),
         Outcome::NotScript(kind) => return other("not-a-script", kind),
         Outcome::NotText => return other("not-text", ""),
         Outcome::Failed(message) => {
@@ -302,14 +333,14 @@ fn judge(case: &str, outcome: &Outcome, table: &HookTable, explanations: &[Expla
                      docs/divergences.md places at no Submilli site (`pin`, `engine` or `none`)",
                     difference.side.name(),
                     difference.code,
-                    difference.line,
+                    difference.place,
                 )),
                 None => failures.push(format!(
                     "--- {case} ---\n{} {} on line {} names row `{rule}`, which the hook table of \
                      docs/divergences.md does not place",
                     difference.side.name(),
                     difference.code,
-                    difference.line,
+                    difference.place,
                 )),
             }
             continue;
@@ -338,11 +369,11 @@ fn judge(case: &str, outcome: &Outcome, table: &HookTable, explanations: &[Expla
                  (a line `{case}\t{}\t{}\t{}\t<row>` of conformance/submilli/explained.tsv)",
                 difference.side.name(),
                 difference.code,
-                difference.line,
+                difference.place,
                 difference.text,
                 difference.side.name(),
                 difference.code,
-                difference.line,
+                difference.place,
             )),
         }
     }
@@ -398,7 +429,7 @@ fn stale(explanations: &[Explanation], used: &BTreeSet<usize>) -> Vec<String> {
                 e.case,
                 e.side.name(),
                 e.code,
-                e.line,
+                e.place,
                 e.row
             )
         })
@@ -477,10 +508,11 @@ fn check_counts(path: &Path, counts: &Counts, update: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use corpus::Place;
 
     fn difference(side: Side, code: &str, line: usize, rule: Option<&'static str>) -> Difference {
         Difference {
-            line,
+            place: Place::from(line),
             side,
             code: code.to_string(),
             rule,
@@ -503,9 +535,18 @@ mod tests {
             case: "a.ts".to_string(),
             side,
             code: code.to_string(),
-            line,
+            place: Place::from(line),
             row: row.to_string(),
         }
+    }
+
+    /// The outcome of a case of one file of the text `source`.
+    fn check_source(
+        source: &str,
+        settings: &[(String, String)],
+        request: &ScriptRequest<'_>,
+    ) -> Outcome {
+        check_script(&CaseScript::new("a.ts", source), settings, request)
     }
 
     fn checked(mismatch: bool, differences: Vec<Difference>) -> Outcome {
@@ -767,11 +808,6 @@ mod tests {
 
     #[test]
     fn other_outcomes_are_counted_and_a_failure_fails() {
-        let judged = judge("a.ts", &Outcome::MultiFile, &table(), &[]);
-        assert_eq!(
-            (judged.counted.outcome, judged.counted.detail.as_str()),
-            ("multi-file", "INT-129")
-        );
         let judged = judge("a.ts", &Outcome::Failed("boom".to_string()), &table(), &[]);
         assert_eq!(judged.failures.len(), 1);
         for (outcome, name, detail) in [
@@ -813,14 +849,14 @@ mod tests {
         let Outcome::Checked {
             mismatch,
             differences,
-        } = check_case(source, &[], request)
+        } = check_source(source, &[], request)
         else {
             panic!("not checked");
         };
         assert!(!mismatch);
         let found: Vec<(usize, Side, &str, Option<&str>)> = differences
             .iter()
-            .map(|d| (d.line, d.side, d.code.as_str(), d.rule))
+            .map(|d| (d.place.line, d.side, d.code.as_str(), d.rule))
             .collect();
         // `e` is `Error` (TS2339) where the pin's is `unknown` (TS18046);
         // `throw 1` is STC0043 of `throw-error-only`; TS2322 is both's.
@@ -835,11 +871,46 @@ mod tests {
         assert_eq!(differences[0].text, "e.foo;");
         let settings = [("strict".to_string(), "false".to_string())];
         assert!(matches!(
-            check_case(source, &settings, request),
+            check_source(source, &settings, request),
             Outcome::Checked { mismatch: true, .. }
         ));
         assert!(matches!(
-            check_case("const = ;", &[], request),
+            check_source("const = ;", &[], request),
+            Outcome::Syntax
+        ));
+
+        // A script may export; one that imports itself is a package of its
+        // file, and several files are one, whose lines name their file.
+        let found = |outcome: Outcome| match outcome {
+            Outcome::Checked { differences, .. } => differences
+                .iter()
+                .map(|d| format!("{} {} {}", d.place, d.side.name(), d.code))
+                .collect::<Vec<_>>(),
+            _ => panic!("not checked"),
+        };
+        let module = format!("export const n = 1;\n{source}");
+        assert_eq!(
+            found(check_source(&module, &[], request)),
+            ["4 missing TS18046", "4 extra TS2339", "6 extra STC0043"]
+        );
+        let own = "export const n = 1;\nimport { n as m } from \"./a\";\nm;\n";
+        assert_eq!(found(check_source(own, &[], request)), ["2 extra STC0029"]);
+        let files = CasePackage::new(&[
+            ("/a.ts", module.as_str()),
+            ("/b.ts", "import { n } from \"./a\";\nexport default n;\n"),
+        ]);
+        assert_eq!(
+            found(check_package(&files, &[], request)),
+            [
+                "/a.ts:4 missing TS18046",
+                "/a.ts:4 extra TS2339",
+                "/a.ts:6 extra STC0043",
+                "/b.ts:2 extra STC0115"
+            ]
+        );
+        let broken = CasePackage::new(&[("a.ts", "const = ;"), ("b.ts", "export {};")]);
+        assert!(matches!(
+            check_package(&broken, &[], request),
             Outcome::Syntax
         ));
 
@@ -856,7 +927,7 @@ mod tests {
             }),
             ..*request
         };
-        let Outcome::Failed(message) = check_case(source, &[], &test) else {
+        let Outcome::Failed(message) = check_source(source, &[], &test) else {
             panic!("a test's script checked");
         };
         assert!(
@@ -949,7 +1020,7 @@ mod tests {
         let sides = |ours: Diagnostic, pin: Diagnostic| match outcome_of(
             Ok(Some(vec![ours])),
             || Ok(vec![pin]),
-            "x",
+            &CaseText::of_script("x"),
             &[],
         ) {
             Outcome::Checked { differences, .. } => {
@@ -1034,7 +1105,12 @@ mod tests {
             }
             .into())
         };
-        let Outcome::Failed(message) = outcome_of(Ok(Some(Vec::new())), internal, "x", &[]) else {
+        let Outcome::Failed(message) = outcome_of(
+            Ok(Some(Vec::new())),
+            internal,
+            &CaseText::of_script("x"),
+            &[],
+        ) else {
             panic!("an internal failure of the oracle is no failure");
         };
         assert!(message.starts_with("the oracle: "), "{message}");
@@ -1048,23 +1124,27 @@ mod tests {
             .into())
         };
         assert!(matches!(
-            outcome_of(Ok(Some(Vec::new())), limit, "x", &[]),
+            outcome_of(Ok(Some(Vec::new())), limit, &CaseText::of_script("x"), &[]),
             Outcome::Limit
         ));
         let unreached = || -> Result<Vec<Diagnostic>, CompileError> {
             panic!("the oracle runs only after the product checked the script")
         };
         assert!(matches!(
-            outcome_of(Ok(None), unreached, "x", &[]),
+            outcome_of(Ok(None), unreached, &CaseText::of_script("x"), &[]),
             Outcome::Syntax
         ));
-        let Outcome::Failed(message) = outcome_of(internal().map(|_| None), unreached, "x", &[])
-        else {
+        let Outcome::Failed(message) = outcome_of(
+            internal().map(|_| None),
+            unreached,
+            &CaseText::of_script("x"),
+            &[],
+        ) else {
             panic!("an internal failure of the product is no failure");
         };
         assert!(message.starts_with("the product: "), "{message}");
         assert!(matches!(
-            outcome_of(Ok(Some(Vec::new())), || Ok(Vec::new()), "x", &[]),
+            outcome_of(Ok(Some(Vec::new())), || Ok(Vec::new()), &CaseText::of_script("x"), &[]),
             Outcome::Checked { mismatch: false, ref differences } if differences.is_empty()
         ));
     }

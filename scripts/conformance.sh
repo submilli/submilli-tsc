@@ -3,8 +3,8 @@
 # corpus in pin mode and compares the results with the fork point's
 # (conformance/baseline.tsv.gz) and the recorded exclusions
 # (conformance/exclusions.tsv) through scripts/conformance-compare.py; then
-# the corpus in submilli mode (PRF-000, D-852): each single-file case through
-# the product against the same program in pin mode, classified, with the
+# the corpus in submilli mode (PRF-000, D-852): each case of `.ts` files
+# through the product against the same program in pin mode, classified, with the
 # inclusion invariant checked (the `submilli_mode` test, conformance/submilli).
 set -uo pipefail
 
@@ -70,7 +70,7 @@ compare() {
 # caller's environment would read as lost cases.
 submilli() {
   mkdir -p "$out" || return 1
-  echo "submilli mode: the single-file cases through the product against the same program in pin mode"
+  echo "submilli mode: the cases of .ts files through the product against the same program in pin mode"
   local started=$SECONDS
   env -u SUBMILLI_MODE_FILTER -u UPDATE_SUBMILLI_MODE \
     cargo test --release --locked -p submilli-tsc-conformance --test submilli_mode -- --nocapture \

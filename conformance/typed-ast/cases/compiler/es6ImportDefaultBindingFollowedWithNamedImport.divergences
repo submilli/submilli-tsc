@@ -1,0 +1,13 @@
+types: 0 of 34 tsc entries compared, 0 differ
+
+errors:
+line es6ImportDefaultBindingFollowedWithNamedImport_0.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportDefaultBindingFollowedWithNamedImport_0.ts:2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportDefaultBindingFollowedWithNamedImport_0.ts:3: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportDefaultBindingFollowedWithNamedImport_0.ts:4: ours: `export default` is not supported (tsc accepts)
+line es6ImportDefaultBindingFollowedWithNamedImport_1.ts:3: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportDefaultBindingFollowedWithNamedImport_1.ts:5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportDefaultBindingFollowedWithNamedImport_1.ts:7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportDefaultBindingFollowedWithNamedImport_1.ts:8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportDefaultBindingFollowedWithNamedImport_1.ts:10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportDefaultBindingFollowedWithNamedImport_1.ts:12: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

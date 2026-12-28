@@ -1,0 +1,21 @@
+types: 9 of 21 tsc entries compared, 5 differ
+
+line a.ts:4: o
+  tsc:  () => { [n]: string; foo: string; [poz]: number; [neg]: number; }
+  ours: () => { "-1": number; "1": number; A: string; foo: string }
+
+line a.ts:4: () => null! as { [n]: string, foo: string, [poz]: number, [neg]: number }
+  tsc:  () => { [n]: string; foo: string; [poz]: number; [neg]: number; }
+  ours: () => { "-1": number; "1": number; A: string; foo: string }
+
+line a.ts:4: null! as { [n]: string, foo: string, [poz]: number, [neg]: number }
+  tsc:  { A: string; foo: string; 1: number; [-1]: number; }
+  ours: { "-1": number; "1": number; A: string; foo: string }
+
+line b.ts:2: g
+  tsc:  () => { A: string; foo: string; 1: number; [-1]: number; }
+  ours: () => { "-1": number; "1": number; A: string; foo: string }
+
+line b.ts:2: o
+  tsc:  () => { A: string; foo: string; 1: number; [-1]: number; }
+  ours: () => { "-1": number; "1": number; A: string; foo: string }

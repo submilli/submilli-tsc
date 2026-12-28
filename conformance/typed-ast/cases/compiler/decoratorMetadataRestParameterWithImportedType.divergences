@@ -1,0 +1,7 @@
+types: 0 of 28 tsc entries compared, 0 differ
+
+errors:
+line main.ts:5: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line main.ts:9: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line main.ts:12: ours: Decorators are excluded from this language profile. (tsc accepts)
+line main.ts:20: ours: Decorators are excluded from this language profile. (tsc accepts)

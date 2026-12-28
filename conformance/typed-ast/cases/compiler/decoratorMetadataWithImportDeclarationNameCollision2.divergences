@@ -1,0 +1,4 @@
+types: 0 of 23 tsc entries compared, 0 differ
+
+errors:
+line service.ts:5: ours: Decorators are excluded from this language profile. (tsc accepts)

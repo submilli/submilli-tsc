@@ -1,0 +1,9 @@
+types: 11 of 33 tsc entries compared, 2 differ
+
+line file2.ts:4: p
+  tsc:  (ip: T | undefined, v: number) => void
+  ours: (arg0: number | undefined, arg1: number) => void
+
+line file2.ts:4: (ip = 10 as T, v: number): void => {}
+  tsc:  (ip: T | undefined, v: number) => void
+  ours: (arg0: number | undefined, arg1: number) => void

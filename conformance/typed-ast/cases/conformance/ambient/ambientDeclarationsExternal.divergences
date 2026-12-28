@@ -1,0 +1,7 @@
+types: 0 of 12 tsc entries compared, 0 differ
+
+errors:
+line decls.ts:4: ours: 'export =' assignments are excluded from this language profile. (tsc accepts)
+line decls.ts:8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line consumer.ts:7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line consumer.ts:8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

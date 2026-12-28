@@ -18767,3 +18767,31 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   primitive satisfies it.
 - Fix: where no other member of the constraint is left, every primitive.
 - Owner: PRF-111.
+
+## I-1494 — An import or a re-export with import attributes is refused, though it type checks
+
+- Program (the pin's `conformance/importAttributes/importAttributes3.ts`, found by INT-129):
+  `import type { I } from "./0" with { type: "json" };`, `export type { I } from "./0" with {
+  type: "json" };` and, of a value, `import a from "./a" with { a: "a" };`.
+- TypeScript: accepted; the attributes are checked against `ImportAttributes` (I-063), and
+  type nothing. JavaScript: the types' statements are erased; a value's import passes the
+  attributes to the host.
+- Ours: STC0025 "an `ImportDeclaration`" and "an `ExportDeclaration`"
+  (`lowering/exports.rs`, `note_dependency`, whose comment says that the pin reports them,
+  TS2823: under the product's fixed module options it does not).
+- Fix: lower a statement TypeScript erases (`Load::Erased`) as one with no attributes, and
+  decide what a value's import does with them.
+- Owner: INT-098.
+
+## I-1495 — A `declare` of a type in a package is refused
+
+- Program (the pin's `conformance/declarationEmit/libReferenceNoLib.ts`, found by INT-129), a
+  package's module: `export declare interface HTMLElement { field: string; }`.
+- TypeScript: accepted; the `declare` says nothing of an interface. A script's `declare` is
+  row `ambient-declarations`' error (O-86); a package takes it as TypeScript does.
+- Ours: STC0025 "an `InterfaceDeclaration`", alone. (A `declare` of a value, `declare const`
+  or `declare function`, in a module other than `config`, names nothing that exists at run
+  time, and is refused as a `VariableStatement` or a `FunctionDeclaration`.)
+- Fix: take `declare` on an interface of a package (and on a type alias, which the same check,
+  `only_exported`, refuses) as no modifier.
+- Owner: INT-098.

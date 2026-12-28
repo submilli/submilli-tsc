@@ -1,0 +1,17 @@
+types: 9 of 15 tsc entries compared, 4 differ
+
+line /a.ts:3: a
+  tsc:  any
+  ours: unknown
+
+line /a.ts:3: b
+  tsc:  any
+  ours: unknown
+
+line /a.ts:4: a
+  tsc:  any
+  ours: unknown
+
+line /a.ts:4: b
+  tsc:  any
+  ours: unknown

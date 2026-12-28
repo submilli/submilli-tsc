@@ -1,0 +1,5 @@
+types: 1 of 12 tsc entries compared, 1 differ
+
+line consumer.ts:4: new e.w()
+  tsc:  e.w
+  ours: Widget1

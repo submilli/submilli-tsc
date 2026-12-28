@@ -1,0 +1,5 @@
+types: 0 of 8 tsc entries compared, 0 differ
+
+errors:
+line es6ImportNameSpaceImportMergeErrors_0.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNameSpaceImportMergeErrors_1.ts:8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

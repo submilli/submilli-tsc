@@ -1,0 +1,5 @@
+types: 2 of 13 tsc entries compared, 0 differ
+
+errors:
+line types.ts:11: ours: `export default` is not supported (tsc accepts)
+line reexport.ts:2: ours: `export default` is not supported (tsc accepts)

@@ -42,7 +42,7 @@ Stages, in order:
   baselines    the suites of the `baselines` test other than the corpus (support,
                units_*, project_checks)
   typed        the TypeScript conformance on the `TypedAst` (INT-028, D-233): the
-               pin's single-file cases through TscFrontEnd against the pin's
+               pin's cases of `.ts` files through TscFrontEnd against the pin's
                `.types`, ratcheted by conformance/typed-ast/ (the `typed_ast` test);
                the unit tests of the `submilli_mode` runner
   soak         1,000 corpus configurations in one process: resident memory

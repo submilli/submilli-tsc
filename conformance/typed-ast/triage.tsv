@@ -135,6 +135,7 @@ extra	*	`this` is only valid inside a class method or constructor body			row thi
 extra	*	a `this` parameter is not supported: the function runs with any `this` once it is read off its object			row this-outside-class a `this` parameter (O-60, STC0113)
 extra	*	the class `*` cannot merge with an interface of its name			row interface-merging an interface merged with a class (O-73, STC0114)
 extra	*	`export default` is not supported			row default-exports a default export (O-74, STC0115)
+extra	*	an export of the name `default` is a default export, which is not supported			row default-exports an export of the name `default` (O-74, STC0115)
 extra	*	the static field `*` must be initialized			row static-field-init a static field of no initializer (O-08, STC0116)
 extra	*	the static field `*` cannot be optional			row static-field-init an optional static field (O-08, STC0116)
 extra	*	property `*` is write-only (no getter)			row setter-only-read a read of a property a setter alone declares (O-120, STC0118)
@@ -146,3 +147,49 @@ type	*	!*	true	boolean	artifact the tree types a `!` whose operand may be of ano
 type	*	!*	false	boolean	artifact the tree types a `!` whose operand may be of another value than its type (D-1046) `boolean`
 type	conformance/parser/ecmascript5/Statements/parserForStatement9.ts	x = !x	true	boolean	artifact the value of such a `!` (D-1046), which the assignment gives on
 type	conformance/expressions/nullishCoalescingOperator/nullishCoalescingOperator1.ts	maybeBool ?? true	false	unknown	artifact the tree types an operator of which no more than the truth is used, and whose right operand TypeScript leaves out, `unknown` (D-1046)
+#
+# INT-129: the cases of several files, and the modules, checked as packages.
+extra	*	circular import: *			row import-cycles a circular import between a package's modules (O-92, STC0029)
+extra	*	CommonJS '*' calls are excluded from this language profile.			row require a `require` (O-79, STC0011, the syntax gate)
+extra	*	CommonJS '*' and '*' are excluded from this language profile.			row require a `module.exports` (O-79, STC0011, the syntax gate)
+extra	compiler/isolatedModulesExportDeclarationType.ts	Cannot find module './doesntexist' or its corresponding type declarations.			row suppression-directives an error a `@ts-expect-error` hides in tsc (O-10)
+extra	compiler/unusedImportWithSpread.ts	Spread types may only be created from object types.			row suppression-directives an error a `@ts-ignore` hides in tsc (O-10)
+extra	compiler/declarationEmitPrivateSymbolCausesVarDeclarationEmit2.ts	Class 'D' incorrectly extends base class 'C'.			row index-variance a mutable index signature of `12` over one of `number` (O-47); the member named by `Symbol()`, which the runtime does not have, is an index signature
+extra	compiler/inferredIndexerOnNamespaceImport.ts	Argument of type 'typeof import(*)' is not assignable to parameter of type '*'.			row readonly-member-view a module's exports, which are read-only, at a mutable index signature (O-22)
+extra	conformance/externalModules/exportAssignmentTopLevelEnumdule.ts	Type 'number' is not assignable to type 'foo'.			row nominal-enums a number of no enum, a literal or a `number`, at a numeric enum (O-31)
+extra	conformance/externalModules/typeOnly/generic.ts	Type '*' is not assignable to type 'A<*>'.			row nominal-classes an object literal at a class (O-30)
+# What tsc prints as the author wrote it, and the tree holds resolved: a type query, an alias, a
+# `keyof`, an indexed access and a computed name.
+type	compiler/controlFlowFunctionLikeCircular1.ts	*	*typeof *	*DateConstructor*	artifact tsc prints a type query as written; the tree holds the type of the value it names
+type	compiler/controlFlowFunctionLikeCircular1.ts	*	() => typeof arg	() => number | string	artifact tsc prints a type query as written; the tree holds the type of the value it names
+type	compiler/controlFlowFunctionLikeCircular1.ts	*	() => typeof arg	() => string	artifact tsc prints a type query as written; the tree holds the type of the value it names
+type	compiler/declarationEmitPartialNodeReuseTypeOf.ts	*	*typeof *	*{ bar: "private"; baz: "nNotImported"; foo: "nImported" }	artifact tsc prints a type query as written; the tree holds the type of the value it names
+type	compiler/declarationEmitTypeofRest.ts	*	(n: "n", a: "a") => { a: typeof a; }	(...arg0: ["n", "a"]) => { a: ["n", "a"] }	artifact tsc prints a type query as written; the tree holds the type of the value it names
+type	compiler/declarationEmitTypeofRest.ts	*	(n: "n", a: "a") => { a: typeof a; n: typeof n; }	(...arg0: ["n", "a"]) => { a: ["n", "a"]; n: <error> }	artifact tsc prints a type query as written; the tree holds the type of the value it names (of `Symbol()`, which the runtime does not have, row `absent-globals`)
+type	compiler/declarationEmitAliasInlineing.ts	*	*keyof *	(arg0: string, arg1: Omit<O, "prop">, arg2: "prop" | "prop2", arg3: Omit<O, "prop">) => void	artifact tsc prints an alias, an indexed access or a `keyof` as written; the tree holds the type it means
+type	compiler/declarationMapCrossFileNodeReuse.ts	*	(w: Widget) => keyof Widget	(arg0: Widget) => "id" | "name"	artifact tsc prints an alias, an indexed access or a `keyof` as written; the tree holds the type it means
+type	compiler/declarationEmitTopLevelNodeFromCrossFile.ts	*	*X | undefined)[]*	*(arg0?: (string | undefined)[]) => void*	artifact tsc prints an alias, an indexed access or a `keyof` as written; the tree holds the type it means
+type	compiler/isolatedDeclarationsAddUndefined.ts	*	(ip: T | undefined, v: number) => void	(arg0: number | undefined, arg1: number) => void	artifact tsc prints an alias, an indexed access or a `keyof` as written; the tree holds the type it means
+type	compiler/trackedSymbolsNoCrash.ts	*	*ast.Node | null | undefined*	*Node0 | Node1 | *	artifact tsc prints an alias, an indexed access or a `keyof` as written; the tree holds the type it means (the alias of a union of a hundred interfaces)
+type	compiler/declarationEmitInferredTypeAlias1.ts	obj	string | boolean	Data	artifact the tree keeps the alias a declaration is written at; tsc prints the union `boolean` is a part of, whose alias it loses
+type	compiler/declarationEmitInferredTypeAlias2.ts	obj	string | boolean	Data	artifact the tree keeps the alias a declaration is written at; tsc prints the union `boolean` is a part of, whose alias it loses
+type	compiler/declarationEmitInferredTypeAlias3.ts	obj	string | boolean	Data	artifact the tree keeps the alias a declaration is written at; tsc prints the union `boolean` is a part of, whose alias it loses
+type	compiler/declarationEmitInferredTypeAlias6.ts	obj	string | boolean	Data	artifact the tree keeps the alias a declaration is written at; tsc prints the union `boolean` is a part of, whose alias it loses
+type	compiler/fixCrashAliasLookupForDefauledImport.ts	*	Foo*	Foo<unknown>	artifact an alias's argument for a parameter its body does not name is `unknown` in the tree (`at_unnamed_parameters`)
+type	compiler/assertionFunctionWildcardImport2.ts	obj	T & ({} | null)	(T & {}) | T & null	artifact tsc prints the intersection of a union as it was written; the tree holds it distributed
+type	compiler/declarationEmitPartialReuseComputedProperty.ts	*	*	*{ "-1": number; "1": number; A: string; foo: string }	artifact tsc prints a computed name as written; the tree holds the member's name
+type	compiler/declarationEmitStringEnumUsedInNonlocalSpread.ts	*	{ [TestEnum.Test1]: string; [TestEnum.Test2]: string; }	{ "123123": string; "12312312312": string }	artifact tsc prints a computed name as written; the tree holds the member's name
+type	compiler/duplicateObjectLiteralProperty_computedName3.ts	*	{ [keys.E1.A]: number; }	{ ENUM_KEY: number }	artifact tsc prints a computed name as written; the tree holds the member's name
+type	compiler/duplicateObjectLiteralProperty_computedName3.ts	*	{ [keys.E2.B]: number; }	{ "0": number }	artifact tsc prints a computed name as written; the tree holds the member's name
+type	compiler/declarationEmitComputedPropertyNameEnum2.ts	*	{ x?: { [Enum.A]: 0; }; }	{ x?: { [key: number]: 0 } }	artifact a computed name that is an error (TS2304), which tsc prints as written, is an index signature in the checker's type
+type	compiler/declarationEmitReadonlyComputedProperty.ts	*	{ [SYMBOL]: string; }	{ [key: number]: string }	row absent-globals a member named by `Symbol()`, which the runtime does not have: with no type of the name, the member is an index signature
+# A declaration another module exports under another name: tsc prints the name the file it prints
+# for reaches it by, the tree the declaration's own.
+type	compiler/constEnumNoEmitReexport.ts	*	MyConstEnum1.Foo	MyConstEnum.Foo	artifact tsc prints the name an export or an import gives the declaration, the tree its own
+type	compiler/declarationEmitAlternativeContainingModules.ts	*	import("./aliased").Alias	Aliased	artifact tsc prints the name an export or an import gives the declaration, the tree its own
+type	compiler/declarationEmitAlternativeContainingModules.ts	*	import("./assigned")	Assigned	artifact tsc prints the name an export or an import gives the declaration, the tree its own
+type	compiler/declarationImportTypeAliasInferredAndEmittable.ts	c	import("./foo")	Conn	artifact tsc prints the name an export or an import gives the declaration, the tree its own
+type	compiler/exportImport.ts	*	e.w	Widget1	artifact tsc prints the name an export or an import gives the declaration, the tree its own
+type	conformance/externalModules/typeOnly/chained.ts	d	D	A	artifact tsc prints the name an export or an import gives the declaration, the tree its own
+type	conformance/externalModules/typeOnly/renamed.ts	d	D	A	artifact tsc prints the name an export or an import gives the declaration, the tree its own
+type	conformance/externalModules/typeOnly/exportNamespace5.ts	__	C	B	artifact tsc prints the name an export or an import gives the declaration, the tree its own

@@ -1,0 +1,7 @@
+types: 2 of 19 tsc entries compared, 0 differ
+
+errors:
+line monorepo/core/src/application.ts:2: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line monorepo/core/src/usage.ts:4: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line monorepo/context/src/value-promise.ts:1: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line monorepo/context/src/bindingkey.ts:4: ours: The type 'any' is excluded from this language profile. (tsc accepts)

@@ -4,24 +4,28 @@
 //!
 //! The cases are the pin's corpus (`testdata/tests/cases/compiler` and
 //! `conformance` of `TS_PIN_DIR`), read as the pin's compiler runner reads
-//! them (`compiler_runner::test_case_parser`). A case of one `.ts` file is a
-//! script: its text goes through `TscFrontEnd` as the engine checks a
-//! script against the runtime's declarations (`submilli` mode's fixed
-//! options; the case's own options are not read), and through the oracle
-//! (`submilli_tsc::oracle`), the same program in `pin` mode, whose checker
-//! writes the `.types` the pin's harness writes (`baseline::type_symbol`).
-//! So the oracle and the lowering see one program.
+//! them (`compiler_runner::test_case_parser`), each one program (`corpus`):
+//! one `.ts` file is a script, or, a module a script may not be, a package
+//! of that file; several are a package of them (INT-129). The program goes
+//! through
+//! `TscFrontEnd` as the engine checks it against the runtime's declarations
+//! (`submilli` mode's fixed options; the case's own options are not read),
+//! and through the oracle (`submilli_tsc::oracle`), the same program in
+//! `pin` mode, whose checker writes the `.types` the pin's harness writes
+//! (`baseline::type_symbol`). So the oracle and the lowering see one
+//! program.
 //!
 //! Each case ends one way (`Outcome`): lowered and compared (with or
 //! without errors: programs with errors are lowered since INT-026),
 //! refused (an STC0025 "cannot lower … yet", counted by construct and the
 //! owner row `owners.tsv` gives it), with no tree (a syntax error, of which
-//! TypeScript checks nothing, or a limit), failed (an internal failure), of
-//! several files (not checked until INT-129) or not a script (`.tsx`, `.js`,
-//! `.d.ts`). `counts.tsv` holds the counts; any change of a count fails.
+//! TypeScript checks nothing, or a limit), failed (an internal failure) or
+//! not a script (a case with a file that is `.tsx`, `.js`, `.d.ts`, …).
+//! `counts.tsv` holds the counts; any change of a count fails.
 //!
 //! A compared case pairs each `.types` entry with our expression of the
-//! same text on the same line (`compare`), and the two sides' error lines.
+//! same text on the same line (`compare`), and the two sides' error lines;
+//! the lines of a case of several files are named by their file (`b.ts:12`).
 //! Every place they disagree is written to the case's `.divergences`, and
 //! each must be explained, by a rule of `triage.tsv` or the case's
 //! `.triage` (`triage`): a `docs/divergences.md` row, an owner row of
@@ -57,32 +61,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use submilli_front_end::compiler_error::CompilerFailure;
-use submilli_front_end::{Diagnostic, FileId, FrontEnd, ScriptRequest, Severity};
+use submilli_front_end::{
+    Diagnostic, FileId, FrontEnd, PackageRequest, ScriptRequest, Severity, TypedAst,
+};
 use submilli_tsc::{FeaturedFrontEnd, Features};
 use submilli_tsc_conformance::baseline::type_symbol::{TypeWriterResult, new_type_writer_walker};
 
-use corpus::{Case, CaseFile};
+use compare::CaseLines;
+use corpus::{CASE_FILE, Case, CaseFile, CasePackage, CaseProgram, CaseScript, CaseText};
 
 /// `TscFrontEnd` with every feature on: these tests read what the lowering
 /// does with the forms the gate rejects while a feature is off (D-857).
 const FRONT_END: FeaturedFrontEnd = FeaturedFrontEnd(Features::ALL);
 
-/// The file id of a case's script.
-pub(crate) const CASE_FILE: FileId = FileId(0);
-
 /// The committed files of the runner, under the repository root.
 const DATA: &str = "conformance/typed-ast";
-
-/// The row that checks a case of several files as a package of its files
-/// (D-715), which owns them.
-const MULTI_FILE_OWNER: &str = "INT-129";
-
-/// The message of an STC0025 error, around its construct
-/// (`lowering::not_lowered`).
-const REFUSAL: (&str, &str) = (
-    "this compiler cannot lower ",
-    " to the runtime's typed AST yet",
-);
 
 #[test]
 fn typed_ast_conformance() {
@@ -103,7 +96,6 @@ fn typed_ast_conformance() {
     failures.extend(rules.problems().iter().cloned());
     let mut counts = Counts::default();
     let mut totals = Totals::default();
-    failures.extend(check_multi_file_owner(&documents));
     for (case, outcome) in &results {
         counts.add(outcome, &owners);
         failures.extend(outcome_failure(case, outcome));
@@ -142,17 +134,6 @@ fn typed_ast_conformance() {
         failures.len(),
         failures.join("\n\n"),
     );
-}
-
-/// A failure when the owner of the cases of several files is no row of
-/// `docs/plan.md` that is not done.
-fn check_multi_file_owner(documents: &triage::Documents) -> Option<String> {
-    (!documents.is_plan_row(MULTI_FILE_OWNER)).then(|| {
-        format!(
-            "--- counts.tsv ---\nthe owner of multi-file cases, `{MULTI_FILE_OWNER}`, \
-             is no row of docs/plan.md that is not done"
-        )
-    })
 }
 
 /// A failure for a case that ends in an internal failure, in every mode:
@@ -196,10 +177,7 @@ enum Outcome {
     /// An internal failure of the front end or of the oracle, which no
     /// program may cause.
     Failed(String),
-    /// A case of several files: not checked until INT-129 checks it as a
-    /// package of its files.
-    MultiFile,
-    /// A file that is no Submilli script, by its extension.
+    /// A case with a file that is no Submilli source, by its extension.
     NotScript(String),
     /// A case whose text the API cannot take: it holds an unpaired UTF-16
     /// surrogate, which no `String` does.
@@ -207,47 +185,87 @@ enum Outcome {
 }
 
 fn run_case(case: &Case, request: &ScriptRequest<'_>) -> Outcome {
-    match corpus::read_script(case) {
-        CaseFile::Script { text, .. } => check_case(&text, request),
-        CaseFile::MultiFile => Outcome::MultiFile,
+    match corpus::read_case(case) {
+        CaseFile::Program { program, .. } => match program {
+            CaseProgram::Script(script) => check_script(&script, request),
+            CaseProgram::Package(package) => check_package(&package, request),
+        },
         CaseFile::NotScript(kind) => Outcome::NotScript(kind),
         CaseFile::NotText => Outcome::NotText,
     }
 }
 
 /// A script's outcome: its check through `TscFrontEnd`, and for a tree
-/// with no refusal, the oracle's and the comparison.
-fn check_case(source: &str, request: &ScriptRequest<'_>) -> Outcome {
-    let parsed = FRONT_END.parse_script(source.to_string(), CASE_FILE);
-    let syntax = parsed
-        .diagnostics()
-        .iter()
-        .any(|d| d.severity == Severity::Error);
-    let (typed, ours) = match parsed.check(request) {
-        Ok(checked) => (checked.typed_ast, checked.diagnostics),
-        Err(error) => {
-            return match error.fatal {
-                None if syntax => Outcome::Syntax,
-                None => Outcome::Failed("no tree, with no syntax error or failure".to_string()),
-                Some(CompilerFailure::Limit { .. }) => Outcome::Limit,
-                Some(failure) => Outcome::Failed(failure_class(&failure.to_string())),
-            };
+/// with no refusal, the oracle's and the comparison. One refused because it
+/// is a module is checked as a package of its file.
+fn check_script(script: &CaseScript, request: &ScriptRequest<'_>) -> Outcome {
+    let source = &script.text;
+    let parsed = FRONT_END.parse_script(source.clone(), CASE_FILE);
+    let syntax = has_errors(parsed.diagnostics());
+    let checked = parsed
+        .check(request)
+        .map(|checked| (checked.typed_ast, checked.diagnostics))
+        .map_err(|error| (error.fatal, syntax));
+    if let Ok((_, ours)) = &checked
+        && script.is_stopped_as_module(ours.iter().map(|d| d.message.as_str()))
+    {
+        return check_package(&script.as_package(), request);
+    }
+    outcome_of(checked, &CaseLines::of(CaseText::of_script(source)), || {
+        oracle(source, request)
+    })
+}
+
+/// A package's outcome, as a script's.
+fn check_package(package: &CasePackage, request: &ScriptRequest<'_>) -> Outcome {
+    package.with_request(request, |request| {
+        let checked = FRONT_END
+            .check_package(request)
+            .map(|checked| (checked.typed_ast, checked.diagnostics))
+            // (With a root module, a package has no tree and no failure for
+            // a syntax error alone.)
+            .map_err(|error| {
+                let syntax = has_errors(&error.diagnostics);
+                (error.fatal, syntax)
+            });
+        outcome_of(
+            checked,
+            &CaseLines::of(CaseText::of_package(package)),
+            || package_oracle(request),
+        )
+    })
+}
+
+fn has_errors(diagnostics: &[Diagnostic]) -> bool {
+    diagnostics.iter().any(|d| d.severity == Severity::Error)
+}
+
+/// The outcome of the program `text`, `checked` by the front end: its tree
+/// and diagnostics, or its failure and whether it has a syntax error.
+/// `oracle` is asked of a tree with no refusal.
+fn outcome_of(
+    checked: Result<(TypedAst, Vec<Diagnostic>), (Option<CompilerFailure>, bool)>,
+    text: &CaseLines<'_>,
+    oracle: impl FnOnce() -> Result<OracleResult, String>,
+) -> Outcome {
+    let (typed, ours) = match checked {
+        Ok(checked) => checked,
+        Err((None, true)) => return Outcome::Syntax,
+        Err((None, false)) => {
+            return Outcome::Failed("no tree, with no syntax error or failure".to_string());
         }
+        Err((Some(CompilerFailure::Limit { .. }), _)) => return Outcome::Limit,
+        Err((Some(failure), _)) => return Outcome::Failed(failure_class(&failure.to_string())),
     };
     let refused: BTreeSet<String> = ours.iter().filter_map(refused_construct).collect();
     if !refused.is_empty() {
         return Outcome::Refused(refused);
     }
-    match oracle(source, request) {
-        Ok((results, tsc)) => {
-            let errors = tsc
-                .iter()
-                .any(|(_, d)| d.severity == Severity::Error && d.span.file == CASE_FILE);
-            Outcome::Compared {
-                errors,
-                report: compare::compare_case(source, &typed, &ours, &results, &tsc),
-            }
-        }
+    match oracle() {
+        Ok((results, tsc)) => Outcome::Compared {
+            errors: text.has_error(tsc.iter().map(|(_, diagnostic)| diagnostic)),
+            report: compare::compare_case(text, &typed, &ours, &results, &tsc),
+        },
         Err(message) => Outcome::Failed(format!("the oracle: {}", failure_class(&message))),
     }
 }
@@ -255,11 +273,7 @@ fn check_case(source: &str, request: &ScriptRequest<'_>) -> Outcome {
 /// The construct of an STC0025 error, in the class the counts group it by
 /// (`owners::construct_class`).
 fn refused_construct(diagnostic: &Diagnostic) -> Option<String> {
-    let construct = diagnostic
-        .message
-        .strip_prefix(REFUSAL.0)?
-        .strip_suffix(REFUSAL.1)?;
-    Some(owners::construct_class(construct))
+    corpus::refused_construct(&diagnostic.message).map(owners::construct_class)
 }
 
 /// A failure's message as the counts group it: its first line, with what
@@ -268,21 +282,37 @@ fn failure_class(message: &str) -> String {
     owners::construct_class(message.lines().next().unwrap_or_default())
 }
 
-/// What the oracle gives of a case: `tsc`'s type-writer results, and its
-/// diagnostics each with its code.
-type OracleResult = (Vec<TypeWriterResult>, Vec<(i32, Diagnostic)>);
+/// What the oracle gives of a case: `tsc`'s type-writer results of each
+/// file, and its diagnostics each with its code.
+type OracleResult = (Vec<(FileId, Vec<TypeWriterResult>)>, Vec<(i32, Diagnostic)>);
 
-/// The oracle's type-writer results and diagnostics of `source`.
+/// The oracle's type-writer results and diagnostics of the script `source`.
 fn oracle(source: &str, request: &ScriptRequest<'_>) -> Result<OracleResult, String> {
     submilli_tsc::oracle::check_pin(source, request, |pool, diagnostics| {
-        let had_errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
-        let mut walker = new_type_writer_walker(pool, had_errors);
-        walker.get_types(submilli_tsc::oracle::ORACLE_SCRIPT_PATH)
+        let mut walker = new_type_writer_walker(pool, has_errors(diagnostics));
+        let results = walker.get_types(submilli_tsc::oracle::ORACLE_SCRIPT_PATH);
+        vec![(CASE_FILE, results)]
     })
-    .map_err(|error| match error.fatal {
-        Some(failure) => failure.to_string(),
-        None => "no program".to_string(),
+    .map_err(|error| oracle_failure(error.fatal))
+}
+
+/// The oracle's type-writer results and diagnostics of the package
+/// `request`.
+fn package_oracle(request: &PackageRequest<'_>) -> Result<OracleResult, String> {
+    submilli_tsc::oracle::check_pin_package(request, |pool, paths, diagnostics| {
+        // (One walker for the program, as the pin's harness has.)
+        let mut walker = new_type_writer_walker(pool, has_errors(diagnostics));
+        paths
+            .iter()
+            .map(|(file, path)| (*file, walker.get_types(path)))
+            .collect()
     })
+    .map_err(|error| oracle_failure(error.fatal))?
+    .ok_or_else(|| oracle_failure(None))
+}
+
+fn oracle_failure(fatal: Option<CompilerFailure>) -> String {
+    fatal.map_or_else(|| "no program".to_string(), |failure| failure.to_string())
 }
 
 /// A path with `suffix` after its last component.
@@ -429,7 +459,6 @@ impl Counts {
             Outcome::Syntax => count("syntax-error", "", ""),
             Outcome::Limit => count("limit", "", ""),
             Outcome::Failed(message) => count("failed", message, ""),
-            Outcome::MultiFile => count("multi-file", "", MULTI_FILE_OWNER),
             Outcome::NotScript(kind) => count("not-a-script", kind, ""),
             Outcome::NotText => count("not-text", "", ""),
         }
@@ -589,6 +618,108 @@ mod tests {
         }
     }
 
+    /// `f` of a script's request against the runtime's declarations.
+    fn with_runtime(f: impl FnOnce(&ScriptRequest<'_>)) {
+        with_request(&runtime_declarations(), f);
+    }
+
+    /// The `.divergences` of a compared case.
+    fn rendered(outcome: &Outcome) -> String {
+        match outcome {
+            Outcome::Compared { report, .. } => report.render(),
+            Outcome::Refused(refused) => panic!("refused: {refused:?}"),
+            Outcome::Failed(message) => panic!("failed: {message}"),
+            _ => panic!("no comparison"),
+        }
+    }
+
+    #[test]
+    fn the_files_of_a_package_are_compared_each_with_its_own_types() {
+        with_runtime(|request| {
+            // One expression at one line and column of each file, of another
+            // type in each; and an error of ours in one.
+            let package = CasePackage::new(&[
+                (
+                    "/a.ts",
+                    "export const n = 1 as number;\nexport { n as x };\n",
+                ),
+                (
+                    "/b.ts",
+                    "import { n } from \"./a\";\nexport const s = `${n}` as string;\nvar t = s;\n",
+                ),
+            ]);
+            let outcome = check_package(&package, request);
+            assert!(matches!(outcome, Outcome::Compared { errors: false, .. }));
+            let rendered = rendered(&outcome);
+            assert!(rendered.contains("0 differ\n"), "{rendered}");
+            assert!(!rendered.starts_with("types: 0 of"), "{rendered}");
+            assert!(
+                rendered.contains("\nline /b.ts:3: ours: 'var' declarations"),
+                "{rendered}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_module_a_script_may_not_be_is_checked_as_a_package() {
+        with_runtime(|request| {
+            // An import with a phase, which a script's lowering refuses: a
+            // package's takes it. The line has no file: the case has one.
+            let source = "import source a from \"./a.wasm\";\nvar t = 1;\nexport {};\n";
+            let module = CaseScript::new("a.ts", source);
+            let parsed = FRONT_END.parse_script(module.text.clone(), CASE_FILE);
+            let refused = parsed.check(request).expect("a tree").diagnostics;
+            assert!(refused.iter().any(|d| refused_construct(d).is_some()));
+            let rendered = rendered(&check_script(&module, request));
+            assert!(rendered.contains("\nline 2: ours: 'var'"), "{rendered}");
+            // One that imports itself finds itself, a cycle of one module.
+            let source = "export const n = 1;\nimport { n as m } from \"./a\";\nm;\n";
+            let own = CaseScript::new("a.ts", source);
+            let rendered = self::rendered(&check_script(&own, request));
+            assert!(
+                rendered.contains("line 2: ours: circular import: a -> a"),
+                "{rendered}"
+            );
+            // A script stays one: a `declare`, which a package may hold, is
+            // its error.
+            let script = CaseScript::new("a.ts", "declare const n: number;\nn;\n");
+            let rendered = self::rendered(&check_script(&script, request));
+            assert!(
+                rendered.contains("line 1: ours: `declare` is not allowed in a script"),
+                "{rendered}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_package_ends_refused_or_with_a_syntax_error_as_a_script_does() {
+        with_runtime(|request| {
+            let refused = CasePackage::new(&[
+                ("a.ts", "export const n = 1;"),
+                ("b.ts", "export * as ns from \"./a\";"),
+            ]);
+            let Outcome::Refused(constructs) = check_package(&refused, request) else {
+                panic!("not refused")
+            };
+            assert_eq!(
+                constructs,
+                BTreeSet::from([
+                    "a re-export of a module's namespace (`…`) from a package".to_string()
+                ])
+            );
+            // In any file, the root or not.
+            for files in [
+                [("a.ts", "const = ;"), ("b.ts", "export {};")],
+                [("a.ts", "export {};"), ("b.ts", "const = ;")],
+            ] {
+                assert!(matches!(
+                    check_package(&CasePackage::new(&files), request),
+                    Outcome::Syntax
+                ));
+            }
+        });
+    }
+
     #[test]
     fn a_change_of_a_count_fails_unless_updated() {
         let dir = scratch("counts");
@@ -671,14 +802,6 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_of_multi_file_cases_is_work_to_do() {
-        let planned = documents("| ID | Status |\n|---|---|\n| INT-129 | Planned | x |\n");
-        assert!(check_multi_file_owner(&planned).is_none());
-        let done = documents("| ID | Status |\n|---|---|\n| INT-129 | Done | x |\n");
-        assert!(check_multi_file_owner(&done).is_some());
-    }
-
-    #[test]
     fn an_internal_failure_fails_its_case() {
         let failed = Outcome::Failed("lowering: boom".to_string());
         assert!(
@@ -712,6 +835,7 @@ mod tests {
         assert_eq!(codes, [2322]);
         let typed: Vec<String> = results
             .iter()
+            .flat_map(|(_, results)| results)
             .map(|result| format!("{}: {}", result.source_text, result.typ))
             .collect();
         assert!(typed.iter().any(|t| t == "b: number[]"), "{typed:?}");

@@ -17,39 +17,89 @@ use std::fmt::Write as _;
 
 use submilli_front_end::syntax::BinOp;
 use submilli_front_end::{
-    Diagnostic, ExprId, Intrinsic, Member, PostfixTarget, Severity, Span, StmtId, Type, TypedAst,
-    TypedExpr, TypedExprKind, TypedStmtKind,
+    Diagnostic, ExprId, FileId, Intrinsic, Member, PostfixTarget, Severity, Span, StmtId, Type,
+    TypedAst, TypedExpr, TypedExprKind, TypedStmtKind,
 };
 use submilli_tsc_conformance::baseline::type_symbol::TypeWriterResult;
 
+use super::corpus::{CaseText, Place};
 use super::normalize::{collapse_whitespace, is_identifier, is_literal, same_type};
 use super::triage;
 use super::typed_reachability;
 
+/// A line of a case: its file and its 1-based number there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Line {
+    file: FileId,
+    number: usize,
+}
+
+/// The files of a case, in which a span has its text and its line.
+pub(super) struct CaseLines<'a> {
+    text: CaseText<'a>,
+    lines: BTreeMap<FileId, Lines>,
+}
+
+impl<'a> CaseLines<'a> {
+    pub(super) fn of(text: CaseText<'a>) -> Self {
+        let lines = text
+            .files
+            .iter()
+            .map(|(file, source)| (*file, Lines::of(source)))
+            .collect();
+        CaseLines { text, lines }
+    }
+
+    /// Whether one of `diagnostics` is an error in a file of the case.
+    pub(super) fn has_error<'d>(
+        &self,
+        mut diagnostics: impl Iterator<Item = &'d Diagnostic>,
+    ) -> bool {
+        diagnostics.any(|diagnostic| error_line(self, diagnostic).is_some())
+    }
+
+    /// The source text of `span`; none of an empty one, or of a span in no
+    /// file of the case.
+    fn text_of(&self, span: Span) -> Option<&'a str> {
+        let source = self.text.files.get(&span.file)?;
+        let (start, end) = (span.start as usize, span.end as usize);
+        (start < end).then(|| source.get(start..end)).flatten()
+    }
+
+    /// The line `span` starts on; none of a span in no file of the case (a
+    /// declaration file's of the global scope).
+    fn line_of(&self, span: Span) -> Option<Line> {
+        let lines = self.lines.get(&span.file)?;
+        Some(Line {
+            file: span.file,
+            number: lines.line_of(span.start as usize),
+        })
+    }
+}
+
 /// An error `tsc` reports: the oracle's, at its line of the case.
 pub(super) struct BaselineError {
-    line: usize,
+    line: Line,
     code: i32,
     message: String,
 }
 
 /// The case's comparison: `typed` and `ours` are the front end's tree and
-/// diagnostics, `results` and `tsc` the type writer's results and the
-/// oracle's diagnostics with their codes, all of `source`.
+/// diagnostics, `results` and `tsc` the type writer's results of each file
+/// and the oracle's diagnostics with their codes, all of `text`.
 pub(super) fn compare_case(
-    source: &str,
+    text: &CaseLines<'_>,
     typed: &TypedAst,
     ours: &[Diagnostic],
-    results: &[TypeWriterResult],
+    results: &[(FileId, Vec<TypeWriterResult>)],
     tsc: &[(i32, Diagnostic)],
 ) -> Report {
-    let lines = Lines::of(source);
     let baseline = baseline_entries(results);
-    let ours_by_line = entries_by_line(typed, source, &lines);
-    let our_errors = errors_by_line(&lines, ours.iter());
-    let tsc_errors = baseline_errors(&lines, tsc);
+    let ours_by_line = entries_by_line(typed, text);
+    let our_errors = errors_by_line(text, ours.iter());
+    let tsc_errors = baseline_errors(text, tsc);
     let agreed_lines = agreed_lines(&tsc_errors, &our_errors);
-    let our_error_lines: BTreeSet<usize> = our_errors.keys().copied().collect();
+    let our_error_lines: BTreeSet<Line> = our_errors.keys().copied().collect();
     let (compared, type_divergences) = compare_types(
         &baseline,
         &ours_by_line,
@@ -60,6 +110,7 @@ pub(super) fn compare_case(
     );
     let (missed_errors, extra_errors) = compare_errors(tsc_errors, &our_errors, &agreed_lines);
     Report {
+        names: text.text.names.to_vec(),
         baseline_entries: baseline.values().map(Vec::len).sum(),
         compared,
         type_divergences,
@@ -68,12 +119,16 @@ pub(super) fn compare_case(
     }
 }
 
-/// The type writer's entries, keyed by the 1-based line they start on, in
-/// the writer's order.
-fn baseline_entries(results: &[TypeWriterResult]) -> EntriesByLine {
+/// The type writer's entries, keyed by the line they start on, in the
+/// writer's order.
+fn baseline_entries(results: &[(FileId, Vec<TypeWriterResult>)]) -> EntriesByLine {
     let mut entries = EntriesByLine::new();
-    for result in results {
-        let line = usize::try_from(result.line).map_or(0, |line| line + 1);
+    let of_files = results
+        .iter()
+        .flat_map(|(file, results)| results.iter().map(|result| (*file, result)));
+    for (file, result) in of_files {
+        let number = usize::try_from(result.line).map_or(0, |line| line + 1);
+        let line = Line { file, number };
         entries.entry(line).or_default().push(Entry {
             text: collapse_whitespace(&result.source_text),
             ty: result.typ.clone(),
@@ -84,13 +139,12 @@ fn baseline_entries(results: &[TypeWriterResult]) -> EntriesByLine {
 }
 
 /// `tsc`'s errors in the case, the first of each line.
-fn baseline_errors(lines: &Lines, tsc: &[(i32, Diagnostic)]) -> Vec<BaselineError> {
+fn baseline_errors(text: &CaseLines<'_>, tsc: &[(i32, Diagnostic)]) -> Vec<BaselineError> {
     let mut errors: Vec<BaselineError> = Vec::new();
     for (code, diagnostic) in tsc {
-        if !is_case_error(diagnostic) {
+        let Some(line) = error_line(text, diagnostic) else {
             continue;
-        }
-        let line = lines.line_of(diagnostic.span.start as usize);
+        };
         if errors.iter().any(|e| e.line == line) {
             continue;
         }
@@ -105,26 +159,32 @@ fn baseline_errors(lines: &Lines, tsc: &[(i32, Diagnostic)]) -> Vec<BaselineErro
 
 /// Our errors in the case, the first of each line.
 fn errors_by_line<'d>(
-    lines: &Lines,
+    text: &CaseLines<'_>,
     diagnostics: impl Iterator<Item = &'d Diagnostic>,
-) -> BTreeMap<usize, String> {
+) -> BTreeMap<Line, String> {
     let mut errors = BTreeMap::new();
-    for diagnostic in diagnostics.filter(|d| is_case_error(d)) {
-        errors
-            .entry(lines.line_of(diagnostic.span.start as usize))
-            .or_insert_with(|| diagnostic.message.clone());
+    for diagnostic in diagnostics {
+        if let Some(line) = error_line(text, diagnostic) {
+            errors
+                .entry(line)
+                .or_insert_with(|| diagnostic.message.clone());
+        }
     }
     errors
 }
 
-/// An error in the case's file: one in a declaration file of the global
-/// scope, or of no file, is no line of the case.
-fn is_case_error(diagnostic: &Diagnostic) -> bool {
-    diagnostic.severity == Severity::Error && diagnostic.span.file == super::CASE_FILE
+/// The line of an error in a file of the case: one in a declaration file of
+/// the global scope, or of no file, is on no line of the case.
+fn error_line(text: &CaseLines<'_>, diagnostic: &Diagnostic) -> Option<Line> {
+    (diagnostic.severity == Severity::Error)
+        .then(|| text.line_of(diagnostic.span))
+        .flatten()
 }
 
 /// Everything one case disagrees with `tsc` about.
 pub(super) struct Report {
+    /// The names of the case's files, by id (`CaseText::names`).
+    names: Vec<String>,
     baseline_entries: usize,
     /// How many `tsc` entries were compared.
     compared: usize,
@@ -141,12 +201,18 @@ impl Report {
     #[cfg(test)]
     pub(super) fn of_counts(baseline_entries: usize, compared: usize) -> Self {
         Report {
+            names: Vec::new(),
             baseline_entries,
             compared,
             type_divergences: Vec::new(),
             missed_errors: Vec::new(),
             extra_errors: Vec::new(),
         }
+    }
+
+    /// `line` as the committed files name it.
+    fn place(&self, line: Line) -> Place {
+        Place::of(&self.names, line.file, line.number)
     }
 
     pub(super) fn render(&self) -> String {
@@ -160,7 +226,10 @@ impl Report {
             let _ = write!(
                 out,
                 "\nline {}: {}\n  tsc:  {}\n  ours: {}\n",
-                d.line, d.text, d.tsc, d.ours
+                self.place(d.line),
+                d.text,
+                d.tsc,
+                d.ours
             );
         }
         if !self.missed_errors.is_empty() || !self.extra_errors.is_empty() {
@@ -170,11 +239,18 @@ impl Report {
             let _ = writeln!(
                 out,
                 "line {}: tsc TS{}: {} (we accept)",
-                e.line, e.code, e.message
+                self.place(e.line),
+                e.code,
+                e.message
             );
         }
         for e in &self.extra_errors {
-            let _ = writeln!(out, "line {}: ours: {} (tsc accepts)", e.line, e.message);
+            let _ = writeln!(
+                out,
+                "line {}: ours: {} (tsc accepts)",
+                self.place(e.line),
+                e.message
+            );
         }
         out
     }
@@ -196,7 +272,7 @@ impl Report {
     pub(super) fn subjects(&self) -> Vec<(triage::Divergence, triage::Subject)> {
         let types = self.type_divergences.iter().map(|d| {
             (
-                (d.line, triage::Kind::Type),
+                (self.place(d.line), triage::Kind::Type),
                 triage::Subject::Type {
                     text: d.text.clone(),
                     tsc: d.tsc.clone(),
@@ -206,13 +282,13 @@ impl Report {
         });
         let missed = self.missed_errors.iter().map(|m| {
             (
-                (m.line, triage::Kind::Missed),
+                (self.place(m.line), triage::Kind::Missed),
                 triage::Subject::Error(format!("TS{}: {}", m.code, m.message)),
             )
         });
         let extra = self.extra_errors.iter().map(|e| {
             (
-                (e.line, triage::Kind::Extra),
+                (self.place(e.line), triage::Kind::Extra),
                 triage::Subject::Error(e.message.clone()),
             )
         });
@@ -221,12 +297,12 @@ impl Report {
 }
 
 struct ExtraError {
-    line: usize,
+    line: Line,
     message: String,
 }
 
 struct TypeDivergence {
-    line: usize,
+    line: Line,
     text: String,
     tsc: String,
     ours: String,
@@ -241,8 +317,8 @@ pub(super) struct Entry {
     pub(super) slot: bool,
 }
 
-/// Entries keyed by the 1-based line they start on, in source order.
-pub(super) type EntriesByLine = BTreeMap<usize, Vec<Entry>>;
+/// Entries keyed by the line they start on, in source order.
+pub(super) type EntriesByLine = BTreeMap<Line, Vec<Entry>>;
 
 /// How many `tsc` entries were compared, and those whose type differs from
 /// ours.
@@ -256,13 +332,13 @@ pub(super) type EntriesByLine = BTreeMap<usize, Vec<Entry>>;
 fn compare_types(
     baseline: &EntriesByLine,
     ours: &EntriesByLine,
-    our_error_lines: &BTreeSet<usize>,
-    agreed_lines: &BTreeSet<usize>,
+    our_error_lines: &BTreeSet<Line>,
+    agreed_lines: &BTreeSet<Line>,
     tsc_has_errors: bool,
     ours_has_errors: bool,
 ) -> (usize, Vec<TypeDivergence>) {
     let error_type = Type::Error.to_string();
-    let is_recovery = |line: &usize, text: &str, tsc_ty: &str, our_ty: &str| {
+    let is_recovery = |line: &Line, text: &str, tsc_ty: &str, our_ty: &str| {
         (our_ty.contains(&error_type) && our_error_lines.contains(line))
             || (tsc_ty == "any" && agreed_lines.contains(line))
             || recovered(ours_has_errors, tsc_has_errors, text, tsc_ty, our_ty)
@@ -313,8 +389,8 @@ fn compare_types(
 /// The lines where our error agrees with `tsc`'s: both reject the line.
 fn agreed_lines(
     tsc_errors: &[BaselineError],
-    our_errors: &BTreeMap<usize, String>,
-) -> BTreeSet<usize> {
+    our_errors: &BTreeMap<Line, String>,
+) -> BTreeSet<Line> {
     tsc_errors
         .iter()
         .filter(|e| our_errors.contains_key(&e.line))
@@ -326,8 +402,8 @@ fn agreed_lines(
 /// `tsc`'s. Ours agrees with an error `tsc` reports on the same line.
 fn compare_errors(
     tsc_errors: Vec<BaselineError>,
-    our_errors: &BTreeMap<usize, String>,
-    agreed: &BTreeSet<usize>,
+    our_errors: &BTreeMap<Line, String>,
+    agreed: &BTreeSet<Line>,
 ) -> (Vec<BaselineError>, Vec<ExtraError>) {
     let extra = our_errors
         .iter()
@@ -346,7 +422,7 @@ fn compare_errors(
 
 /// Our type for every expression and every name a declaration or assignment
 /// binds.
-fn entries_by_line(typed: &TypedAst, source: &str, lines: &Lines) -> EntriesByLine {
+fn entries_by_line(typed: &TypedAst, case: &CaseLines<'_>) -> EntriesByLine {
     let reachable = typed_reachability::Reachable::collect(typed);
     let mut slots = uninitialized_slots(typed);
     slots.extend(initialized_parameters(typed));
@@ -361,7 +437,7 @@ fn entries_by_line(typed: &TypedAst, source: &str, lines: &Lines) -> EntriesByLi
         if is_union_call_signature_cast(typed, e) {
             return None;
         }
-        let text = span_text(source, e.span)?;
+        let text = case.text_of(e.span)?;
         let retained = reachable.expressions.contains(&id);
         // (Ours.) A piece the lowering writes at a construct's span is none
         // of the source's expressions, nor is a literal it writes where the
@@ -386,26 +462,28 @@ fn entries_by_line(typed: &TypedAst, source: &str, lines: &Lines) -> EntriesByLi
     let names = bindings(typed, &reachable)
         .into_iter()
         .filter_map(|(span, ty, retained)| {
-            Some((span, span_text(source, span)?, Claim::Binding(retained), ty))
+            Some((span, case.text_of(span)?, Claim::Binding(retained), ty))
         });
     let assignments = assignment_statements(typed, &reachable)
         .into_iter()
-        .filter_map(|(span, ty)| Some((span, span_text(source, span)?, Claim::AssignedValue, ty)));
+        .filter_map(|(span, ty)| Some((span, case.text_of(span)?, Claim::AssignedValue, ty)));
     let mut nodes: Vec<(Span, &str, Claim, Type)> =
         expressions.chain(names).chain(assignments).collect();
-    nodes.sort_by_key(|(span, _, claim, _)| (span.start, Reverse(span.end), Reverse(*claim)));
-    nodes.dedup_by(|a, b| a.0.start == b.0.start && a.0.end == b.0.end);
+    nodes.sort_by_key(|(span, _, claim, _)| {
+        (span.file, span.start, Reverse(span.end), Reverse(*claim))
+    });
+    nodes.dedup_by(|a, b| a.0 == b.0);
 
     let mut by_line = EntriesByLine::new();
     for (span, text, _, ty) in nodes {
-        by_line
-            .entry(lines.line_of(span.start as usize))
-            .or_default()
-            .push(Entry {
-                text: collapse_whitespace(text),
-                ty: ty.to_string(),
-                slot: slots.contains(&span),
-            });
+        let Some(line) = case.line_of(span) else {
+            continue;
+        };
+        by_line.entry(line).or_default().push(Entry {
+            text: collapse_whitespace(text),
+            ty: ty.to_string(),
+            slot: slots.contains(&span),
+        });
     }
     by_line
 }
@@ -833,12 +911,7 @@ fn group_by_text(entries: &[Entry]) -> Vec<(&str, Vec<&str>)> {
     groups
 }
 
-fn span_text(source: &str, span: Span) -> Option<&str> {
-    let (start, end) = (span.start as usize, span.end as usize);
-    (start < end).then(|| source.get(start..end)).flatten()
-}
-
-/// Where each line of a case starts, as the type writer counts lines
+/// Where each line of a file starts, as the type writer counts lines
 /// (`getECMALineOfPosition`): a line ends at `\n`, at a `\r` not followed by
 /// one, and at U+2028 and U+2029.
 struct Lines(Vec<usize>);
@@ -861,7 +934,7 @@ impl Lines {
     }
 
     /// The 1-based line of the byte `offset`.
-    pub(super) fn line_of(&self, offset: usize) -> usize {
+    fn line_of(&self, offset: usize) -> usize {
         self.0.partition_point(|&start| start <= offset)
     }
 }
@@ -875,11 +948,19 @@ fn tree_id(i: usize) -> u32 {
 mod tests {
     use super::*;
 
-    /// Our entries of `source`'s line `line`, each `text: type`.
-    fn ours(source: &str, line: usize) -> Vec<String> {
+    /// The line `number` of a script.
+    fn line(number: usize) -> Line {
+        Line {
+            file: super::super::CASE_FILE,
+            number,
+        }
+    }
+
+    /// Our entries of `source`'s line `number`, each `text: type`.
+    fn ours(source: &str, number: usize) -> Vec<String> {
         let typed = super::super::lower(source);
-        entries_by_line(&typed, source, &Lines::of(source))
-            .remove(&line)
+        entries_by_line(&typed, &CaseLines::of(CaseText::of_script(source)))
+            .remove(&line(number))
             .unwrap_or_default()
             .into_iter()
             .map(|entry| format!("{}: {}", entry.text, entry.ty))
@@ -1015,11 +1096,11 @@ mod tests {
         );
     }
 
-    /// The texts of `source`'s line `line` whose entry is a slot.
-    fn slots(source: &str, line: usize) -> Vec<String> {
+    /// The texts of `source`'s line `number` whose entry is a slot.
+    fn slots(source: &str, number: usize) -> Vec<String> {
         let typed = super::super::lower(source);
-        entries_by_line(&typed, source, &Lines::of(source))
-            .remove(&line)
+        entries_by_line(&typed, &CaseLines::of(CaseText::of_script(source)))
+            .remove(&line(number))
             .unwrap_or_default()
             .into_iter()
             .filter(|entry| entry.slot)
@@ -1078,9 +1159,9 @@ mod tests {
             ty: ty.to_string(),
             slot,
         };
-        let baseline = EntriesByLine::from([(1, vec![entry("number", false)])]);
+        let baseline = EntriesByLine::from([(line(1), vec![entry("number", false)])]);
         let compare = |ours: Entry| {
-            let ours = EntriesByLine::from([(1, vec![ours])]);
+            let ours = EntriesByLine::from([(line(1), vec![ours])]);
             let none = BTreeSet::new();
             compare_types(&baseline, &ours, &none, &none, false, false)
         };
@@ -1208,7 +1289,7 @@ mod tests {
         let reachable = typed_reachability::Reachable::collect(&typed);
         let bound: Vec<&str> = bindings(&typed, &reachable)
             .into_iter()
-            .filter_map(|(span, _, _)| span_text(source, span))
+            .filter_map(|(span, _, _)| CaseLines::of(CaseText::of_script(source)).text_of(span))
             .collect();
         // Each name, as a global and as its assignment.
         assert_eq!(bound, ["p", "q", "p", "q"]);

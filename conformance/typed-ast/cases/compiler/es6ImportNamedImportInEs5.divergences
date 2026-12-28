@@ -1,0 +1,23 @@
+types: 0 of 61 tsc entries compared, 0 differ
+
+errors:
+line es6ImportNamedImportInEs5_0.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_0.ts:2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_0.ts:3: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_0.ts:4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_0.ts:5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_0.ts:6: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_0.ts:7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_0.ts:8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_1.ts:3: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_1.ts:5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_1.ts:7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_1.ts:8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_1.ts:10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_1.ts:12: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_1.ts:14: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_1.ts:15: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_1.ts:17: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_1.ts:18: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_1.ts:20: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportNamedImportInEs5_1.ts:22: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

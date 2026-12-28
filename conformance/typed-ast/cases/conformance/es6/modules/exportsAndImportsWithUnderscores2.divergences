@@ -1,0 +1,6 @@
+types: 0 of 12 tsc entries compared, 0 differ
+
+errors:
+line m1.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line m1.ts:2: ours: `export default` is not supported (tsc accepts)
+line m1.ts:4: ours: `__proto__` sets the prototype of the object literal, and objects have no prototype to set (tsc accepts)

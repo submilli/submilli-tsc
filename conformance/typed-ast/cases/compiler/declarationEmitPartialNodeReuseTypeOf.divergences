@@ -1,0 +1,25 @@
+types: 13 of 36 tsc entries compared, 6 differ
+
+line a.ts:4: o
+  tsc:  (p1: typeof nImported, p2: typeof nNotImported, p3: typeof nPrivate) => { foo: typeof nImported; bar: typeof nPrivate; baz: typeof nNotImported; }
+  ours: (arg0: "nImported", arg1: "nNotImported", arg2: "private") => { bar: "private"; baz: "nNotImported"; foo: "nImported" }
+
+line a.ts:4: (p1: typeof nImported, p2: typeof nNotImported, p3: typeof nPrivate) => null! as { foo: typeof nImported, bar: typeof nPrivate, baz: typeof nNotImported }
+  tsc:  (p1: typeof nImported, p2: typeof nNotImported, p3: typeof nPrivate) => { foo: typeof nImported; bar: typeof nPrivate; baz: typeof nNotImported; }
+  ours: (arg0: "nImported", arg1: "nNotImported", arg2: "private") => { bar: "private"; baz: "nNotImported"; foo: "nImported" }
+
+line a.ts:4: null! as { foo: typeof nImported, bar: typeof nPrivate, baz: typeof nNotImported }
+  tsc:  { foo: typeof nImported; bar: typeof nPrivate; baz: typeof nNotImported; }
+  ours: { bar: "private"; baz: "nNotImported"; foo: "nImported" }
+
+line b.ts:2: g
+  tsc:  (p1: typeof nImported, p2: typeof import("./a").nNotImported, p3: "private") => { foo: typeof nImported; bar: "private"; baz: typeof import("./a").nNotImported; }
+  ours: (arg0: "nImported", arg1: "nNotImported", arg2: "private") => { bar: "private"; baz: "nNotImported"; foo: "nImported" }
+
+line b.ts:2: o
+  tsc:  (p1: typeof nImported, p2: typeof import("./a").nNotImported, p3: "private") => { foo: typeof nImported; bar: "private"; baz: typeof import("./a").nNotImported; }
+  ours: (arg0: "nImported", arg1: "nNotImported", arg2: "private") => { bar: "private"; baz: "nNotImported"; foo: "nImported" }
+
+line c.ts:2: g
+  tsc:  (p1: typeof a.nImported, p2: typeof a.nNotImported, p3: "private") => { foo: typeof a.nImported; bar: "private"; baz: typeof a.nNotImported; }
+  ours: (arg0: "nImported", arg1: "nNotImported", arg2: "private") => { bar: "private"; baz: "nNotImported"; foo: "nImported" }

@@ -1,0 +1,8 @@
+types: 0 of 4 tsc entries compared, 0 differ
+
+errors:
+line exportDefaultObject.ts:2: ours: `export default` is not supported (tsc accepts)
+line exportDefaultFunction.ts:2: ours: `export default` is not supported (tsc accepts)
+line exportDefaultClass.ts:2: ours: `export default` is not supported (tsc accepts)
+line exportDefaultLiteral.ts:2: ours: `export default` is not supported (tsc accepts)
+line exportDefaultNull.ts:2: ours: `export default` is not supported (tsc accepts)

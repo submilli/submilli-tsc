@@ -1,0 +1,7 @@
+types: 0 of 13 tsc entries compared, 0 differ
+
+errors:
+line ambientExternalModuleMerging_use.ts:3: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line ambientExternalModuleMerging_use.ts:4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line ambientExternalModuleMerging_declare.ts:2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line ambientExternalModuleMerging_declare.ts:7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

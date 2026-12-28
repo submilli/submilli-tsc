@@ -1,0 +1,6 @@
+types: 0 of 122 tsc entries compared, 0 differ
+
+errors:
+line commalist.ts:1: ours: `export default` is not supported (tsc accepts)
+line comma.ts:1: ours: `export default` is not supported (tsc accepts)
+line functionexpression.ts:1: ours: `export default` is not supported (tsc accepts)

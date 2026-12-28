@@ -1,0 +1,5 @@
+types: 1 of 15 tsc entries compared, 1 differ
+
+line bug.ts:8: { [SYMBOL]: '' }
+  tsc:  { [SYMBOL]: string; }
+  ours: { [key: number]: string }

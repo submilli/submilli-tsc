@@ -1,0 +1,5 @@
+types: 0 of 43 tsc entries compared, 0 differ
+
+errors:
+line http-client.ts:17: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line http-client.ts:18: ours: The type 'any' is excluded from this language profile. (tsc accepts)

@@ -1,0 +1,17 @@
+types: 0 of 20 tsc entries compared, 0 differ
+
+errors:
+line collisionExportsRequireAndAmbientVar_externalmodule.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_externalmodule.ts:2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_externalmodule.ts:4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_externalmodule.ts:5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_externalmodule.ts:8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_externalmodule.ts:9: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_externalmodule.ts:10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_globalFile.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_globalFile.ts:2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_globalFile.ts:4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_globalFile.ts:5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_globalFile.ts:8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_globalFile.ts:9: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line collisionExportsRequireAndAmbientVar_globalFile.ts:10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

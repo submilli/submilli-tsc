@@ -1,0 +1,12 @@
+types: 4 of 18 tsc entries compared, 2 differ
+
+line usage.ts:6: c
+  tsc:  import("./foo")
+  ours: Conn
+
+line usage.ts:7: c
+  tsc:  import("./foo")
+  ours: Conn
+
+errors:
+line usage.ts:2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

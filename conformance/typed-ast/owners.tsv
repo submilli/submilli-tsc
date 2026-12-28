@@ -31,6 +31,7 @@ a call of a value of type `…`	INT-098	a call of a value the lowering does not 
 a call that packs its arguments into `…`	INT-126	variadic tuples' call forms
 a class expression	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
 a function with properties	EXT-001	a property a declaration merged with the function gives (a namespace's: Cargo feature `namespaces`, on in the run); a written one is row `function-expando`'s error (PRF-013)
+a re-export of a module's namespace (`…`) from a package	EXT-001	`export * as ns from`: a module namespace object, which the contract has no form for (D-411)
 a rest parameter of the type `…`	INT-124	variadic rest parameters
 a use of `…` before `…`, which it needs, is declared	INT-098	a use before a declaration it needs
 a value of the type `…` used as `…`	INT-098	a value used at a type the lowering does not convert
@@ -40,11 +41,12 @@ an `AsyncKeyword`	EXT-001	Cargo feature `async` (on in the run)
 an `AwaitExpression`	EXT-001	Cargo feature `async` (on in the run)
 an `AwaitKeyword`	EXT-001	Cargo feature `async` (on in the run)
 an `EnumDeclaration`	EXT-001	Cargo feature `enum-forms` (on in the run; row `enum-forms`, O-66)
-an `ExportKeyword`	INT-129	an export of a script: a case that is a module is checked as a package of its file by INT-129
+an `ExportDeclaration`	INT-098	a re-export with import attributes (I-1494)
+an `ExportKeyword`	INT-098	an `export` of a statement in a block, beside the pin's error (TS1184)
 an `Identifier`	INT-098	an empty `var` loop head (the pin's TS1123), the gate's `var` error beside it
-an `ImportDeclaration`	INT-129	an import a script cannot load: a case that is a module is checked as a package of its file by INT-129
+an `ImportDeclaration`	INT-098	an import with import attributes (I-1494)
 an `ImportKeyword`	INT-098	an `import` the pin rejects (TS1326, type arguments) beside its error
-an import of the relative module `…`	INT-129	a script's relative import, refused at its specifier, where the pin's TS2307 covers it (since INT-134; before, at the statement); a case that is a module is checked as a package of its file by INT-129
+an `InterfaceDeclaration`	INT-098	a `declare interface` of a package (I-1495)
 an index signature of the class `…`	EXT-001	row `class-forms`
 an instantiation expression of a value of type `…`	INT-101	instantiation expressions
 the base `…` of the class `…`, which names no class	EXT-001	row `class-forms`: a base that is no class declaration
@@ -59,12 +61,15 @@ the enum `…` as a value	EXT-001	an enum's object read as a value (D-214, row `
 the enum `…` declared as the body of a statement	EXT-001	an enum declared as the body of a statement (D-214, row `enum-forms`)
 the enum `…` of number and string members	EXT-001	Cargo feature `enum-forms` (on in the run; row `enum-forms`, O-66)
 the enum member `…` computed at run time	EXT-001	an enum member computed at run time (D-214, row `enum-forms`)
+the export of `…`, a module's namespace import, from a package	EXT-001	an exported `import * as ns`: a module namespace object, which the contract has no form for (D-411)
+the export of `…`, a name no module declares, from a package	INT-098	an export of `globalThis` under another name, beside its error (row `absent-globals`)
 the index signatures of the interface `…`	INT-098	several index signatures of an interface
 the member `…` of a base read through `…`	INT-098	a base's member read through `super`
 the member `…` of a union of types	INT-098	a member read of a union the lowering does not express
 the member `…` of a utility type over a type parameter	INT-101	utility views over a type parameter
 the member `…` of an instance of a class	INT-098	an instance member read the lowering does not express
 the member `…` of an object type	INT-098	a member read the lowering does not express, such as one of `any`
+the member `…` that the class `…` does not declare, written	EXT-001	a member a `declare module` adds to a class (Cargo feature `namespaces`, on in the run; row `interface-merging`)
 the method `…` of a value of the type `…` read as a value	INT-098	a method of a value read as a value
 the method `…` of the class `…` read as a value	EXT-001	Cargo feature `class-values` (on in the run)
 the method `…` read as a value	INT-098	a method read as a value
@@ -81,8 +86,8 @@ the spread of a value of type `…`	INT-098	a union whose members make one objec
 the static member `…` that no class declares, written as `…`	INT-098	a static member no class declares
 the static member that no class declares, written as `…`	INT-098	a static member no class declares
 the type `…`	INT-098	a type the lowering does not express: conditional, template and constructor types, `typeof` a class, and others
+the type `…` & `…`	INT-098	a type the lowering does not express
 the type `…`, of `any`	INT-116	an `any` beside another error that row `any-ban`'s error does not cover (I-761)
 the type `…`, of `symbol`	EXT-001	Cargo feature `symbols` (on in the run)
-the type `…` & `…`	INT-098	a type the lowering does not express
 the type argument `…` for `…`	INT-098	a type argument the lowering does not express
 the type of a tagged template's strings	EXT-001	row `tagged-templates`: `TemplateStringsArray` (D-341)

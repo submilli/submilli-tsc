@@ -14,6 +14,7 @@
 //! ```text
 //! line 12 type: row narrowing-across-calls the read after the call keeps no narrowing
 //! line 14, 17-19 missed: owner INT-007 I-123 the error of an export TypeScript reports
+//! line b.ts:3-4, c.ts:1 extra: row var a `var`, in the files of a case of several
 //! ```
 //!
 //! An explanation is a `docs/divergences.md` row, by its id, that makes the
@@ -40,6 +41,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::path::Path;
+
+use super::corpus::Place;
 
 /// What diverges on a line, as `.divergences` groups it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -75,7 +78,7 @@ impl fmt::Display for Kind {
 }
 
 /// A line of a case and what diverges on it.
-pub(super) type Divergence = (usize, Kind);
+pub(super) type Divergence = (Place, Kind);
 
 /// The ids an explanation may name: the rows of `docs/divergences.md` and
 /// of `docs/plan.md`.
@@ -161,12 +164,11 @@ pub(super) fn read_explained(
         let entry = parse_entry(line, documents)
             .map_err(|e| format!("line {} of the triage: {e}", i + 1))?;
         for divergence in entry {
-            if !explained.insert(divergence) {
-                return Err(format!(
-                    "line {} {} is explained twice",
-                    divergence.0, divergence.1
-                ));
+            let (place, kind) = &divergence;
+            if explained.contains(&divergence) {
+                return Err(format!("line {place} {kind} is explained twice"));
             }
+            explained.insert(divergence);
         }
     }
     Ok(explained)
@@ -177,10 +179,13 @@ pub(super) fn read_explained(
 const MAX_RANGE: usize = 100_000;
 
 /// `line <n>[-<n>][, …] <kind>: <explanation>`: lines, or inclusive ranges
-/// of lines, each of fewer than `MAX_RANGE` lines.
+/// of lines, each of fewer than `MAX_RANGE` lines. In a case of several
+/// files each names its file (`b.ts:12-14`).
 fn parse_entry(entry: &str, documents: &Documents) -> Result<Vec<Divergence>, String> {
-    let malformed = || format!("`{entry}` is not `line <n>[-<n>][, …] <kind>: <explanation>`");
-    let (head, explanation) = entry.split_once(':').ok_or_else(malformed)?;
+    let malformed =
+        || format!("`{entry}` is not `line [<file>:]<n>[-<n>][, …] <kind>: <explanation>`");
+    // (A file's name may hold a `:`, never one before a space.)
+    let (head, explanation) = entry.split_once(": ").ok_or_else(malformed)?;
     let (lines, kind) = head
         .strip_prefix("line ")
         .and_then(|h| h.rsplit_once(' '))
@@ -191,7 +196,11 @@ fn parse_entry(entry: &str, documents: &Documents) -> Result<Vec<Divergence>, St
     check_explanation(explanation.trim(), documents)?;
     let mut divergences = Vec::new();
     for item in lines.split(',').map(str::trim) {
-        let (first, last) = item.split_once('-').unwrap_or((item, item));
+        let (file, range) = match item.rsplit_once(':') {
+            Some((file, range)) => (Some(file.to_string()), range),
+            None => (None, item),
+        };
+        let (first, last) = range.split_once('-').unwrap_or((range, range));
         let (Ok(first), Ok(last)) = (first.parse::<usize>(), last.parse::<usize>()) else {
             return Err(malformed());
         };
@@ -203,7 +212,10 @@ fn parse_entry(entry: &str, documents: &Documents) -> Result<Vec<Divergence>, St
                 "`{item}` is a range of more lines than a case has ({MAX_RANGE} or more)"
             ));
         }
-        divergences.extend((first..=last).map(|n| (n, kind)));
+        divergences.extend((first..=last).map(|line| {
+            let file = file.clone();
+            (Place { file, line }, kind)
+        }));
     }
     Ok(divergences)
 }
@@ -379,12 +391,12 @@ pub(super) fn check_case(
     explained: &BTreeSet<Divergence>,
     rules: &Rules,
 ) -> Vec<String> {
-    let describe = |&(n, kind): &Divergence| format!("line {n} {kind}");
-    let divergent: BTreeSet<Divergence> = subjects.iter().map(|(d, _)| *d).collect();
+    let describe = |(place, kind): &Divergence| format!("line {place} {kind}");
+    let divergent: BTreeSet<Divergence> = subjects.iter().map(|(d, _)| d.clone()).collect();
     let mut unexplained = BTreeSet::new();
     for (divergence, subject) in subjects {
         if !explained.contains(divergence) && !rules.explains(case, divergence.1, subject) {
-            unexplained.insert(*divergence);
+            unexplained.insert(divergence.clone());
         }
     }
     let new = unexplained.iter().map(|d| {
@@ -436,19 +448,46 @@ mod tests {
         let documents = documents();
         assert_eq!(
             parse_entry("line 3, 7 extra: row var a `var` is rejected", &documents),
-            Ok(vec![(3, Kind::Extra), (7, Kind::Extra)]),
+            Ok(vec![(3.into(), Kind::Extra), (7.into(), Kind::Extra)]),
         );
         assert_eq!(
             parse_entry(
                 "line 5 type: owner INT-007 I-12 an export's type",
                 &documents
             ),
-            Ok(vec![(5, Kind::Type)]),
+            Ok(vec![(5.into(), Kind::Type)]),
         );
         assert_eq!(
             parse_entry("line 6 type: artifact `tsc` prints the alias", &documents),
-            Ok(vec![(6, Kind::Type)]),
+            Ok(vec![(6.into(), Kind::Type)]),
         );
+    }
+
+    #[test]
+    fn an_entry_of_a_case_of_several_files_names_the_file_of_each_line() {
+        let documents = documents();
+        let at = |file: &str, line: usize| {
+            let file = Some(file.to_string());
+            (Place { file, line }, Kind::Extra)
+        };
+        assert_eq!(
+            parse_entry("line b.ts:3-4, C:/c.ts:1 extra: row var a: b", &documents),
+            Ok(vec![at("b.ts", 3), at("b.ts", 4), at("C:/c.ts", 1)]),
+        );
+        // Another file's line is not explained.
+        let subjects = vec![(at("a.ts", 3), Subject::Error("x".to_string()))];
+        let explained = BTreeSet::from([at("b.ts", 3)]);
+        let failures = check_case("c.ts", &subjects, &explained, &Rules::parse("", &documents));
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        assert!(failures[0].starts_with("line a.ts:3 extra diverges"));
+        assert!(failures[1].starts_with("line b.ts:3 extra is explained"));
+        for entry in [
+            "line b.ts: extra: row var x",
+            "line b.ts extra: row var x",
+            "line b.ts:4-3 extra: row var x",
+        ] {
+            assert!(parse_entry(entry, &documents).is_err(), "{entry}");
+        }
     }
 
     #[test]
@@ -485,18 +524,21 @@ mod tests {
 
     #[test]
     fn every_divergence_is_explained_and_no_explanation_goes_stale() {
-        let set = |items: &[Divergence]| items.iter().copied().collect::<BTreeSet<_>>();
+        let set = |items: &[Divergence]| items.iter().cloned().collect::<BTreeSet<_>>();
         let no_rules = Rules::parse("", &documents());
         let subjects = vec![
-            ((1, Kind::Type), ty("x", "number", "string")),
-            ((2, Kind::Missed), Subject::Error("TS2322: x".to_string())),
+            ((1.into(), Kind::Type), ty("x", "number", "string")),
+            (
+                (2.into(), Kind::Missed),
+                Subject::Error("TS2322: x".to_string()),
+            ),
         ];
-        let divergent = set(&[(1, Kind::Type), (2, Kind::Missed)]);
+        let divergent = set(&[(1.into(), Kind::Type), (2.into(), Kind::Missed)]);
         assert!(check_case("c.ts", &subjects, &divergent, &no_rules).is_empty());
         let failures = check_case(
             "c.ts",
             &subjects,
-            &set(&[(1, Kind::Type), (3, Kind::Extra)]),
+            &set(&[(1.into(), Kind::Type), (3.into(), Kind::Extra)]),
             &no_rules,
         );
         assert_eq!(failures.len(), 2, "{failures:#?}");
@@ -509,10 +551,10 @@ mod tests {
         assert_eq!(
             parse_entry("line 3-5, 9 type: row var x", &documents()),
             Ok(vec![
-                (3, Kind::Type),
-                (4, Kind::Type),
-                (5, Kind::Type),
-                (9, Kind::Type)
+                (3.into(), Kind::Type),
+                (4.into(), Kind::Type),
+                (5.into(), Kind::Type),
+                (9.into(), Kind::Type)
             ]),
         );
         for entry in [

@@ -1,0 +1,10 @@
+types: 0 of 38 tsc entries compared, 0 differ
+
+errors:
+line index.ts:5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line index.ts:8: ours: Decorators are excluded from this language profile. (tsc accepts)
+line index.ts:11: ours: Decorators are excluded from this language profile. (tsc accepts)
+line index.ts:14: ours: Decorators are excluded from this language profile. (tsc accepts)
+line index.ts:17: ours: Decorators are excluded from this language profile. (tsc accepts)
+line index.ts:20: ours: Decorators are excluded from this language profile. (tsc accepts)
+line index.ts:23: ours: Decorators are excluded from this language profile. (tsc accepts)

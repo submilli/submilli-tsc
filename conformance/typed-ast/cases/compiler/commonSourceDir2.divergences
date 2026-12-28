@@ -1,0 +1,5 @@
+types: 0 of 2 tsc entries compared, 0 differ
+
+errors:
+line A:/foo/bar.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line B:/foo/baz.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

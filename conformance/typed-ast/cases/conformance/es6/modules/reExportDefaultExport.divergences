@@ -1,0 +1,4 @@
+types: 0 of 8 tsc entries compared, 0 differ
+
+errors:
+line m1.ts:1: ours: `export default` is not supported (tsc accepts)

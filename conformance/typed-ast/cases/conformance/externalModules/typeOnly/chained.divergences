@@ -1,0 +1,5 @@
+types: 2 of 17 tsc entries compared, 1 differ
+
+line /d.ts:3: d
+  tsc:  D
+  ours: A

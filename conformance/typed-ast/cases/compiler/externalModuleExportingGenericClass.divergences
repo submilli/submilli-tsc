@@ -1,0 +1,5 @@
+types: 0 of 17 tsc entries compared, 0 differ
+
+errors:
+line externalModuleExportingGenericClass_file1.ts:3: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line externalModuleExportingGenericClass_file1.ts:4: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

@@ -1,0 +1,4 @@
+types: 0 of 3 tsc entries compared, 0 differ
+
+errors:
+line module.ts:1: ours: circular import: index -> module -> index (tsc accepts)

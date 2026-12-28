@@ -1,0 +1,15 @@
+types: 2 of 49 tsc entries compared, 0 differ
+
+errors:
+line expString.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line expNumber.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line expBoolean.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line expArray.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line expObject.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line expAny.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line consumer.ts:2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line consumer.ts:5: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line consumer.ts:8: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line consumer.ts:11: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line consumer.ts:14: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line consumer.ts:20: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

@@ -1,0 +1,6 @@
+types: 0 of 12 tsc entries compared, 0 differ
+
+errors:
+line aliasUsedAsNameValue_0.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line aliasUsedAsNameValue_1.ts:1: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line aliasUsedAsNameValue_2.ts:6: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

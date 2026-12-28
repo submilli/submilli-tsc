@@ -644,14 +644,16 @@ names the row on each error a directive would hide at the pin.
 
 The harness's `submilli` mode (PRF-000, D-852) holds the whole to that:
 the `submilli_mode` test of `submilli-tsc-conformance` checks each
-single-file corpus case through `oracle::check_submilli` (the product's
-check, structured) and `oracle::check_pin_structured` (the same program in `pin`
-mode), and fails on a pin diagnostic the product lacks, one whose message
+corpus case of `.ts` files through `oracle::check_submilli` or, a case of
+several files and a module, `check_submilli_package` (the product's check,
+structured) and `check_pin_structured` or `check_pin_package_structured`
+(the same program in `pin` mode), and fails on a pin diagnostic the product lacks, one whose message
 differs, or an added one
 that names no placed row, unless `conformance/submilli/explained.tsv`
 explains it by a built `model` or `relax` row; its classes are ratcheted
 in `conformance/submilli/counts.tsv`. The test and the `typed_ast` test
-read the corpus through one module (`tests/corpus`).
+read the corpus through one module (`tests/corpus`), which decides the
+program a case is (INT-129, D-1218).
 
 The crate-private `typechecker::infer::infer_with_transitive_for_owner_checked`
 is upstream's owner-aware script inference: the owner sees its own

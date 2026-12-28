@@ -1,0 +1,5 @@
+types: 0 of 8 tsc entries compared, 0 differ
+
+errors:
+line es6ImportDefaultBindingFollowedWithNamespaceBindingInEs5_0.ts:1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line es6ImportDefaultBindingFollowedWithNamespaceBindingInEs5_1.ts:2: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
