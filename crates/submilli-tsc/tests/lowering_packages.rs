@@ -966,6 +966,100 @@ fn an_imported_enums_reverse_mapping_is_row_enum_forms_error_with_the_feature_of
     );
 }
 
+#[test]
+fn the_constraints_a_package_implies_never_take_its_caller_past_a_limit() {
+    // `Id` leaves no trace of itself, so each name of `F` is given a copy of
+    // the 300 parts of `Keys` (INT-079). In the caller the declaration
+    // writes them: two instances of `F` in one type pass its 65,536 parts,
+    // as do 45 such aliases the package's whole declaration.
+    let keys: Vec<String> = (0..300).map(|key| format!("\"k{key}\"")).collect();
+    let package = |names: usize, aliases: usize| {
+        let names: Vec<String> = (0..names)
+            .map(|name| format!("Id<infer A{name}>"))
+            .collect();
+        let aliases: Vec<String> = (0..aliases)
+            .map(|alias| {
+                format!(
+                    "export type F{alias}<T> = T extends [{}] ? A0 : never;\n",
+                    names.join(", ")
+                )
+            })
+            .collect();
+        format!(
+            "export type Id<X extends {}> = X;\n{}",
+            keys.join(" | "),
+            aliases.concat()
+        )
+    };
+    let script = "import type { F0 } from \"@acme/p\";\n\
+                  function g<T>(x: { a: F0<T | 0>; b: F0<T | 1> } | null): boolean {\n\
+                    return x === null;\n}\n";
+    for (names, aliases) in [(150, 1), (200, 45)] {
+        let package = package(names, aliases);
+        assert_eq!(
+            script_messages(&[("lib", &package)], script),
+            [] as [&str; 0]
+        );
+    }
+    // A smaller one's caller has the constraint.
+    let one = package(1, 1);
+    assert_eq!(
+        script_messages(
+            &[("lib", &one)],
+            "import type { F0 } from \"@acme/p\";\n\
+             const a: F0<[\"k1\"]> = \"k1\";\nconst b: F0<[\"z\"]> = \"z\";\n"
+        ),
+        ["Type '\"z\"' is not assignable to type 'never'."]
+    );
+}
+
+#[test]
+fn a_package_keeps_the_constraints_its_dependency_states_past_a_limit() {
+    // `G` takes the package past what its types may hold of constraints
+    // that `Big`'s declaration states. None is left out, as `S`'s, which its
+    // author wrote, would be too: a caller of `H` would accept a wrong
+    // program (I-1767).
+    let keys: Vec<String> = (0..300).map(|key| format!("\"k{key}\"")).collect();
+    let names: Vec<String> = (0..150).map(|name| format!("Id<infer A{name}>")).collect();
+    let dependency = lowered(&[(
+        "lib",
+        &format!(
+            "export type Keys = {};\nexport type Id<X extends Keys> = X;\n\
+             export type Big<T> = T extends [{}] ? A0 : never;\n\
+             export type S<T> = T extends [infer A extends string] ? A : never;\n",
+            keys.join(" | "),
+            names.join(", ")
+        ),
+    )])
+    .declaration;
+    let check = |big: &str| {
+        let source = format!(
+            "import type {{ Big, S }} from \"@acme/p\";\n\
+             export type G<T> = {big};\nexport type H<T> = S<T>;\n"
+        );
+        check_against("@acme/q", &[("lib", &source)], None, &[&dependency])
+    };
+    let past = check("{ a: Big<T>; b: Big<T | 1>; c: Big<T | 2> }");
+    let failure = format!("{:?}", past.err());
+    assert!(failure.contains("65536 parts"), "{failure}");
+    let checked = check("Big<T>").unwrap();
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    let Some(TypeKind::Alias {
+        ty: Type::Conditional {
+            infer_constraints, ..
+        },
+        ..
+    }) = checked
+        .declaration
+        .types
+        .get("H")
+        .map(|symbol| &symbol.kind)
+    else {
+        panic!("{:?}", checked.declaration.types.get("H"));
+    };
+    assert_eq!(infer_constraints, &[Some(Type::String)]);
+}
+
 /// The tree of the script `source` checked against the declaration of the
 /// package `@acme/p` of `modules`, which must lower.
 fn script_tree(modules: &[(&str, &str)], source: &str) -> submilli_front_end::TypedAst {

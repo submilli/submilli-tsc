@@ -530,8 +530,10 @@ parameter, SUB-2142), and since 1459060e (SUB-2265, CD-004) `Mapped{key,
 constraint, name: Option<Box<Type>>, template, optional, readonly}` (with
 `MappedModifier::{Keep, Add, Remove}`; `key` the variable `name` and
 `template` name as `TypeVar(key)`), `Conditional{check, extends, infers:
-Vec<String>, true_ty, false_ty}` (each name of `infers` a `TypeVar` in
-`extends` and `true_ty`), present only while they mention a type
+Vec<String>, infer_constraints: Vec<Option<Type>>, true_ty, false_ty}` (each
+name of `infers` a `TypeVar` in `extends` and `true_ty`; `infer_constraints`,
+since 041ff024, SUB-2508, CD-031, its constraint by position, empty where no
+name has one), present only while they mention a type
 parameter, and `Intersection(Vec<Type>)` (at least two members, flat,
 deduplicated in operand order, built by `Type::intersection`; one with a
 primitive member is used as that primitive: `peel` reads `string & {
@@ -3678,7 +3680,7 @@ overloads and binds a call by the one TypeScript resolved. The
 validator rejected a `SuperMethodCall` with type arguments until
 INT-071 lowered them (CD-026 `Implemented`, D-734: the call's resolved
 type arguments, checked against the method's type parameters) and checks a constrained `infer`'s constraint in its scope; the renderer
-fails on one (INT-079's). Two variadic elements and an optional element
+failed on one until INT-079 (D-1308), which writes it. Two variadic elements and an optional element
 after one have no form (CD-034, `Proposed`).
 
 ## 22. Drift, 465e9495 to 4df3e80e (surveyed 2026-12-05)

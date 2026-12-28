@@ -12,14 +12,28 @@
 //! use shares it (the contract's rule: substituting a scope's type
 //! parameters passes through the bound names).
 
+use std::collections::BTreeSet;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::Type;
+use submilli_front_end::compiler_limits::MAX_TYPE_NODES;
+use submilli_front_end::type_size::TypeTooLarge;
 use submilli_front_end::types::MappedModifier;
 
 use super::script::Lowerer;
-use super::types::{Lowered, Outside, Walk};
-use crate::prelude::{MappedTypeModifiers, SyntaxKind, TypeData, TypeId};
+use super::types::{Lowered, NotLowered, Outside, Walk};
+use super::validate::Binders;
+use crate::ast::{get_source_file_of_node, is_node_descendant_of};
+use crate::global_scope::type_variables;
+use crate::prelude::{
+    MappedTypeModifiers, MapperId, Node, SymbolFlags, SyntaxKind, TypeData, TypeId,
+};
 use crate::sources::literal_text;
+
+/// The most nodes of constraints that may be left out a program's types
+/// may hold ([`Lowerer::charge_implied_constraint`]): as many as one
+/// type may have.
+pub(super) const MAX_IMPLIED_CONSTRAINT_NODES: u64 = MAX_TYPE_NODES;
 
 impl Lowerer<'_, '_> {
     /// `{ [K in C as N]: X }` while its constraint names a type parameter
@@ -73,15 +87,15 @@ impl Lowerer<'_, '_> {
 
     /// `C extends E ? X : Y` that the checker defers (its check type names
     /// a type parameter): its check and `extends` types as the checker
-    /// instantiates them, the names `infer` declares in `extends`, and its
-    /// branches.
+    /// instantiates them, the names `infer` declares in `extends` with
+    /// their constraints, and its branches.
     pub(super) fn lower_conditional_type(
         &mut self,
         t: TypeId,
         depth: u32,
         walk: &mut Walk,
     ) -> Lowered {
-        let (check, extends, infers) = match &self.checker.ty(t).data {
+        let (check, extends, mapper, parameters, node) = match &self.checker.ty(t).data {
             TypeData::Conditional(conditional) => {
                 // A defence: the checker never holds a root borrowed
                 // across a query.
@@ -91,33 +105,14 @@ impl Lowerer<'_, '_> {
                 (
                     conditional.check_type,
                     conditional.extends_type,
+                    conditional.mapper,
                     root.infer_type_parameters.clone(),
+                    root.node,
                 )
             }
             _ => return Err(Outside::Unexpressed.into()),
         };
-        // An `infer N extends C`: its constraint is the contract's
-        // `Conditional.infer_constraints` at the pin (CD-031, SUB-2508),
-        // which INT-079 writes; until then refused, as dropping it changes
-        // the type (`infer U extends string` matches fewer types).
-        let ast = self.ast;
-        let constrained = infers.iter().any(|parameter| {
-            let symbol = self.checker.ty(*parameter).symbol;
-            !symbol.is_nil()
-                && self
-                    .checker
-                    .sym(symbol)
-                    .declarations
-                    .iter()
-                    .any(|declaration| {
-                        declaration.kind(ast) == SyntaxKind::TypeParameter
-                            && !declaration.constraint(ast).is_nil()
-                    })
-        });
-        if constrained {
-            return Err(Outside::ConstrainedInfer.into());
-        }
-        let infers: Vec<String> = infers
+        let infers: Vec<String> = parameters
             .iter()
             .map(|parameter| self.binder_name(*parameter))
             .collect();
@@ -127,16 +122,208 @@ impl Lowerer<'_, '_> {
         self.charge_nodes(walk, 1)?;
         let check = self.lower_type_within(check, below, walk)?;
         let extends = self.lower_type_within(extends, below, walk)?;
+        let infer_constraints =
+            self.lower_infer_constraints(&parameters, (node, mapper), &extends, below, walk)?;
         let true_ty = self.lower_type_within(true_ty, below, walk)?;
         let false_ty = self.lower_type_within(false_ty, below, walk)?;
         Ok(Type::Conditional {
-            infer_constraints: Vec::new(),
             check: Box::new(check),
             extends: Box::new(extends),
             infers,
+            infer_constraints,
             true_ty: Box::new(true_ty),
             false_ty: Box::new(false_ty),
         })
+    }
+
+    /// The constraint of each of the `infer` names `parameters` of the
+    /// conditional type written at `node`, by position
+    /// (`Conditional.infer_constraints`, CD-031), at the instance `mapper`
+    /// gives; empty where none has one to write.
+    ///
+    /// It is the constraint TypeScript gives the name, written (`infer N
+    /// extends C`) or implied by the place that holds it (a template, a
+    /// rest element, `Box<infer N>` of a `Box<X extends string>`), unless
+    /// `extends`, the type as lowered, keeps that place
+    /// ([`Self::keeps_places`]). A name with no constraint that `extends`
+    /// does not hold at all has `unknown`, which says so.
+    ///
+    /// A written constraint with no form is the type's. An implied one with
+    /// none (it holds an `any` or a symbol) is left out (I-1764), and so is
+    /// each that may be where the program meets a limit with them (`states_implied_constraints`, I-1767). One that names a
+    /// type variable bound inside the `extends` type has no form (CD-163,
+    /// I-1765).
+    fn lower_infer_constraints(
+        &mut self,
+        parameters: &[TypeId],
+        (node, mapper): (Node, MapperId),
+        extends: &Type,
+        depth: u32,
+        walk: &mut Walk,
+    ) -> Result<Vec<Option<Type>>, NotLowered> {
+        let mut held: Option<BTreeSet<&str>> = None;
+        let mut constraints = Vec::with_capacity(parameters.len());
+        for parameter in parameters {
+            let constraint = self.checker.get_constraint_of_type_parameter(*parameter);
+            if constraint.is_nil() {
+                let name = self.binder_name(*parameter);
+                let held = held.get_or_insert_with(|| type_variables(extends));
+                constraints.push((!held.contains(name.as_str())).then_some(Type::Unknown));
+                continue;
+            }
+            let written = self.checker.get_constraint_declaration(*parameter);
+            // One a dependency's declaration writes may be its author's or
+            // only have been implied there. A script may leave out both, as
+            // no caller reads its types; a package keeps it (I-1767).
+            let may_leave_out = written.is_nil()
+                || self.modules.root_module().is_none()
+                    && !self
+                        .modules
+                        .is_root(get_source_file_of_node(self.ast, written));
+            if may_leave_out {
+                let is_kept = written.is_nil() && self.keeps_places(*parameter, node);
+                if !self.states_implied_constraints || is_kept {
+                    constraints.push(None);
+                    continue;
+                }
+                self.charge_implied_constraint(1)?;
+            }
+            let nodes_before = walk.nodes();
+            let constraint = if mapper.is_some() {
+                self.checker.instantiate_type(constraint, mapper)
+            } else {
+                constraint
+            };
+            let lowered = self
+                .lower_type_within(constraint, depth, walk)
+                .and_then(|lowered| {
+                    if self.names_a_binder_within_extends(&lowered, parameters, node) {
+                        Err(Outside::Unexpressed.into())
+                    } else {
+                        Ok(lowered)
+                    }
+                });
+            if may_leave_out {
+                self.charge_implied_constraint(walk.nodes().saturating_sub(nodes_before))?;
+            }
+            constraints.push(match lowered {
+                Ok(lowered) => Some(lowered),
+                Err(NotLowered::Outside(_)) if written.is_nil() => None,
+                Err(stopped) => return Err(stopped),
+            });
+        }
+        if constraints.iter().all(Option::is_none) {
+            constraints.clear();
+        }
+        Ok(constraints)
+    }
+
+    /// Charges `nodes` of a constraint that may be left out:
+    /// past [`MAX_IMPLIED_CONSTRAINT_NODES`] over the whole program, it is
+    /// lowered again without them (`script`'s
+    /// `Walked::WithoutImpliedConstraints`), so that their copies neither
+    /// take the parts of the types that hold them nor grow a package's
+    /// declaration past what a caller's scope may be.
+    fn charge_implied_constraint(&mut self, nodes: u64) -> Result<(), NotLowered> {
+        self.implied_constraint_nodes = self.implied_constraint_nodes.saturating_add(nodes);
+        if self.implied_constraint_nodes > MAX_IMPLIED_CONSTRAINT_NODES {
+            return Err(NotLowered::Limit(TypeTooLarge::Nodes.into()));
+        }
+        Ok(())
+    }
+
+    /// Whether the `extends` type of the conditional type at `node` keeps,
+    /// as lowered, each place that declares the `infer` name `parameter`:
+    /// between the two are only types the lowering writes as they are. An
+    /// alias may forget its argument, or be its argument alone; a union, an
+    /// operator and a mapped type may reduce to a type without the place.
+    fn keeps_places(&mut self, parameter: TypeId, node: Node) -> bool {
+        let ast = self.ast;
+        let extends = node.extends_type(ast);
+        let symbol = self.checker.ty(parameter).symbol;
+        if symbol.is_nil() {
+            return false;
+        }
+        let declarations = self.checker.sym(symbol).declarations.clone();
+        for declaration in declarations {
+            // (The type parameter's `infer` type, whose place is its
+            // parent.)
+            let mut place = declaration.parent(ast);
+            while place != extends {
+                place = place.parent(ast);
+                let is_kept = match place.kind(ast) {
+                    SyntaxKind::ParenthesizedType
+                    | SyntaxKind::ArrayType
+                    | SyntaxKind::TupleType
+                    | SyntaxKind::NamedTupleMember
+                    | SyntaxKind::OptionalType
+                    | SyntaxKind::RestType
+                    | SyntaxKind::TemplateLiteralType
+                    | SyntaxKind::TemplateLiteralTypeSpan
+                    | SyntaxKind::TypeLiteral
+                    | SyntaxKind::PropertySignature
+                    | SyntaxKind::MethodSignature
+                    | SyntaxKind::FunctionType
+                    | SyntaxKind::Parameter => true,
+                    SyntaxKind::TypeReference => {
+                        let referenced = self.checker.get_symbol_from_type_reference(place);
+                        !referenced.is_nil()
+                            && self
+                                .checker
+                                .sym(referenced)
+                                .flags
+                                .intersects(SymbolFlags::INTERFACE | SymbolFlags::CLASS)
+                    }
+                    _ => false,
+                };
+                if !is_kept {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether `constraint` names a type variable that something inside the
+    /// `extends` type of the conditional type at `node` binds, other than
+    /// its own `infer` names `parameters`: a mapped type's key (`{ [P in
+    /// keyof T as infer U extends P]: … }`). The contract holds a
+    /// constraint beside the clause's names, outside that binder. By the
+    /// declaration, as an instance's `extends` type binds a copy.
+    fn names_a_binder_within_extends(
+        &self,
+        constraint: &Type,
+        parameters: &[TypeId],
+        node: Node,
+    ) -> bool {
+        let extends = node.extends_type(self.ast);
+        let mut binders = Binders::default();
+        let mut pending = vec![(constraint, 0)];
+        while let Some((ty, scope)) = pending.pop() {
+            if let Type::TypeVar(name) = ty
+                && !binders.binds(scope, name)
+                && let Some(binder) = self.binders.get(name)
+                && !parameters.contains(binder)
+                && self.is_declared_within(*binder, extends)
+            {
+                return true;
+            }
+            binders.push_children(ty, scope, &mut pending);
+        }
+        false
+    }
+
+    /// Whether a declaration of the type parameter `parameter` is inside
+    /// `node`.
+    fn is_declared_within(&self, parameter: TypeId, node: Node) -> bool {
+        let symbol = self.checker.ty(parameter).symbol;
+        !symbol.is_nil()
+            && self
+                .checker
+                .sym(symbol)
+                .declarations
+                .iter()
+                .any(|declaration| is_node_descendant_of(self.ast, *declaration, node))
     }
 
     /// An intersection of `members` that normalizes to neither an object
@@ -191,6 +378,7 @@ impl Lowerer<'_, '_> {
             own
         };
         self.binder_names.insert(parameter, name.clone());
+        self.binders.insert(name.clone(), parameter);
         name
     }
 

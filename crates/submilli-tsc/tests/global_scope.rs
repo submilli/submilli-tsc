@@ -3824,6 +3824,94 @@ fn a_generic_alias_in_a_template_is_its_body() {
 }
 
 #[test]
+fn a_template_keeps_the_operators_that_stay_generic() {
+    // TypeScript keeps a generic type in a template until it is resolved
+    // (`getTemplateLiteralType`): each alias of `T` over `x${…}`, of the
+    // substitution given, and the script's use of it at an argument.
+    let var = |name: &str| Type::TypeVar(name.to_string());
+    let conditional = Type::Conditional {
+        check: Box::new(var("T")),
+        extends: Box::new(Type::String),
+        infers: Vec::new(),
+        infer_constraints: Vec::new(),
+        true_ty: Box::new(var("T")),
+        false_ty: Box::new(Type::StringLiteral("none".to_string())),
+    };
+    let template = |substitution: Type| Type::TemplateLiteral {
+        parts: vec!["x".to_string(), String::new()],
+        substitutions: vec![substitution],
+    };
+    let mut dep = PackageDeclaration::with_package("@acme/ops");
+    let access = Type::indexed_access(var("T"), Type::StringLiteral("k".to_string()));
+    let keys = Type::intersection(vec![Type::KeyOf(Box::new(var("T"))), Type::String]);
+    for (name, body) in [
+        ("Keys", template(keys)),
+        ("Read", template(access)),
+        ("Picked", template(conditional.clone())),
+        ("Or", conditional),
+        (
+            "Named",
+            template(alias_ref("@acme/ops", "Or", vec![var("T")])),
+        ),
+        // A utility type of the prelude is TypeScript's own text.
+        (
+            "Cut",
+            template(alias_ref(
+                "submilli:prelude",
+                "Exclude",
+                vec![var("T"), Type::String],
+            )),
+        ),
+        (
+            "Mapped",
+            template(alias_ref("submilli:prelude", "Partial", vec![var("T")])),
+        ),
+        // An object is none, in an intersection too.
+        (
+            "Objects",
+            template(Type::intersection(vec![
+                Type::Unknown,
+                Type::Array(Box::new(var("T"))),
+            ])),
+        ),
+    ] {
+        dep.types.insert(
+            name.to_string(),
+            alias_symbol("@acme/ops", name, &["T"], body),
+        );
+    }
+    let found = |uses: &str| {
+        infer_with(
+            &format!(
+                "import type {{ Keys, Read, Picked, Named, Cut, Mapped, Objects }} from \"@acme/ops\";\n{uses}\n"
+            ),
+            vec![dep.clone()],
+            &[],
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        found(
+            "const a: Keys<{ z: 1 }> = \"xz\";\nconst b: Read<{ k: \"q\" }> = \"xq\";\n\
+             const c: Picked<1> = \"xnone\";\nconst d: Named<\"q\"> = \"xq\";\n\
+             const e: Cut<1 | \"a\"> = \"x1\";"
+        ),
+        []
+    );
+    assert_eq!(
+        found(
+            "const a: Keys<{ z: 1 }> = \"xk\";\nconst b: Read<{ k: \"q\" }> = \"x\";\n\
+             const c: Picked<1> = \"x1\";\nconst d: Named<\"q\"> = \"xnone\";\n\
+             const e: Cut<1 | \"a\"> = \"xa\";"
+        )
+        .len(),
+        5
+    );
+    assert!(!found("const f: Objects<string> = \"x\";").is_empty());
+    assert!(!found("const g: Mapped<string> = \"x\";").is_empty());
+}
+
+#[test]
 fn a_prelude_type_of_an_encoded_key_is_hidden_not_unknown() {
     let mut prelude = runtime()
         .into_iter()
@@ -4807,48 +4895,48 @@ fn a_new_of_a_packages_class_calls_its_constructor_and_of_a_generic_one_with_its
 }
 
 #[test]
-fn a_constrained_infer_name_of_a_package_is_an_internal_failure_until_int_079() {
-    // The pin's `Conditional.infer_constraints` (CD-031): no declaration
-    // the renderer writes holds one until INT-079 renders `infer N extends
-    // C`; one is the renderer's internal failure, never a silent drop of
-    // the constraint.
+fn a_constrained_infer_name_of_a_package_is_its_constraint_s_to_a_script() {
+    // The pin's `Conditional.infer_constraints` (CD-031, INT-079): `T
+    // extends (infer N extends string)[] ? N : never` is `never` at a
+    // `number[]`, and `number` without the constraint (I-585).
     let pkg = "@acme/inf";
-    let conditional = |infer_constraints: Vec<Option<Type>>| Type::Conditional {
-        check: Box::new(Type::TypeVar("T".to_string())),
-        extends: Box::new(Type::Array(Box::new(Type::TypeVar("N".to_string())))),
-        infers: vec!["N".to_string()],
-        infer_constraints,
-        true_ty: Box::new(Type::TypeVar("N".to_string())),
-        false_ty: Box::new(Type::Never),
-    };
-    for constraints in [Vec::new(), vec![Some(Type::String)]] {
+    let messages = |infer_constraints: Vec<Option<Type>>| {
+        let body = Type::Conditional {
+            check: Box::new(Type::TypeVar("T".to_string())),
+            extends: Box::new(Type::Array(Box::new(Type::TypeVar("N".to_string())))),
+            infers: vec!["N".to_string()],
+            infer_constraints,
+            true_ty: Box::new(Type::TypeVar("N".to_string())),
+            false_ty: Box::new(Type::Never),
+        };
+        let get = |name: &str, element: Type| {
+            function(
+                pkg,
+                name,
+                Vec::new(),
+                alias_ref(pkg, "First", vec![Type::Array(Box::new(element))]),
+            )
+        };
         let mut dep = package_of(
             pkg,
-            vec![function(
-                pkg,
-                "get",
-                Vec::new(),
-                alias_ref(pkg, "First", vec![Type::Array(Box::new(Type::String))]),
-            )],
+            vec![get("text", Type::String), get("count", Type::Number)],
         );
         dep.types.insert(
             "First".to_string(),
-            alias_symbol(pkg, "First", &["T"], conditional(constraints.clone())),
+            alias_symbol(pkg, "First", &["T"], body),
         );
-        let found = infer_with(
-            "import { get } from \"@acme/inf\";\nconst n: string = get();\n",
+        infer_with(
+            "import { text, count } from \"@acme/inf\";\nconst s: string = text();\nconst n: never = count();\n",
             vec![dep],
             &[],
-        );
-        if constraints.is_empty() {
-            assert_eq!(found.unwrap(), Vec::new());
-        } else {
-            let failure = found.unwrap_err();
-            assert!(
-                format!("{:?}", failure.fatal)
-                    .contains("render: a constrained `infer` name (INT-079)"),
-                "{failure:?}"
-            );
-        }
-    }
+        )
+        .unwrap()
+        .into_iter()
+        .map(|(message, _)| message)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(messages(vec![Some(Type::String)]), Vec::<String>::new());
+    let unconstrained = ["Type 'number' is not assignable to type 'never'."];
+    assert_eq!(messages(vec![None]), unconstrained);
+    assert_eq!(messages(Vec::new()), unconstrained);
 }

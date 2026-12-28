@@ -10110,9 +10110,8 @@ said:
   `a_constrained_infer_name_of_a_package_is_an_internal_failure_until_int_079`,
   `crates/submilli-tsc/tests/global_scope.rs`): nothing is published, the
   constraint is never dropped silently.
-- Owner: INT-079, whose acceptance renders `infer N extends C` in a
-  package's declaration (CD-031); it replaces the failure with the
-  rendering.
+- Fixed in INT-079 (D-1308): the renderer writes the constraint. Test
+  `a_constrained_infer_name_of_a_package_is_its_constraint_s_to_a_script`.
 
 ## I-586 — A method's, a call signature's or a constructor's variadic rest at an array is refused
 
@@ -19191,4 +19190,91 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: no error, as ours; the time is uses × names × members, beside what the base spends there.
 - Fix: in `used_view` (`absent_member_rules/setters.rs`), ask `reader_of` for the context first, or keep the
   answer by type and name.
+
+## I-1764 — A constraint with no form that a type reference implies for an `infer` name is left out
+
+- Program (found by INT-079): `T extends Record<infer K, infer V> ? K : V`. TypeScript
+  implies `K`'s constraint, `string | number | symbol`, by the reference, and the
+  contract has no type for a symbol (row `symbols`).
+- Ours: `Conditional.infer_constraints` holds `None` for `K`, as before INT-079, where a
+  constraint of a form is written. A constraint the program writes itself (`infer K
+  extends string | symbol`) is refused (STC0025).
+- Effect: small. A package's declaration loses the constraint only where the tree keeps
+  no reference that states it (`type Key<K extends string | symbol> = K; T extends { k:
+  Key<infer K> } ? K : never`, `never` at a `{ k: true }`), and such an alias is itself
+  refused, as it writes a type with no form. A mapped type's key that an alias forgets
+  (`T extends K<{ [P in infer N]: 1 }> ? N : null` of a `type K<X> = string`) is refused
+  in a consumer ("the type `N`"), as before INT-079.
+- Owner: EXT-001, with the contract's type of a symbol. Test
+  `an_infer_constraint_with_no_form_is_refused_where_the_program_writes_it`.
+
+## I-1765 — An `infer` name's constraint that names a type variable bound inside the `extends` type
+
+- Program (the pin's case `inferTypesWithExtends1`, `X18`; found by INT-079): `T extends {
+  [P in keyof T as infer U extends P]: 1 } ? 1 : 0`. TypeScript accepts it.
+- Ours: refused (STC0025, "the type `…`"), as before INT-079: the contract holds a
+  constraint beside the clause's names, where `P` is not in scope. The one a type
+  reference implies (`type Of<X extends Y, Y> = X; { [P in keyof T as Of<infer U, P>]: 1
+  }`) is left out, as before INT-079, so a caller of a package reads the type without it:
+  of a `type Entry<K, V extends [K, unknown]> = V`, `T extends { [P in keyof T]: Entry<P,
+  infer V> } ? V : never` is `3` at a `{ a: 3 }` (TypeScript `never`).
+- The same of a generic function type's own type parameter, and of a name that a nested
+  conditional type's `infer` declares: `type S<A, B extends A> = B; T extends { m: <X>(x:
+  X) => S<X, infer U> } ? [U] : null` is `[1]` at a `{ m: <X>(x: X) => 1 }` (TypeScript
+  `[X] | null`), and `T extends { q: X extends infer A ? S<A, infer U> : never }`.
+- Fix: CD-163 (`Proposed`), then the lowering and `global_scope/render.rs`, which writes a
+  constraint where the name is first used.
+- Owner: EXT-001. Test
+  `an_infer_constraint_that_names_a_binder_inside_the_extends_type_has_no_form`.
+
+## I-1766 — A homomorphic check type written by an alias reads otherwise to a consumer
+
+- Program (found by INT-079's behavior review), a package's `type M<T> = { [P in keyof T]:
+  T[P] }; export type F<T> = M<T> extends { [P in keyof T]: infer U } ? [U] : null`, and
+  a consumer's `F<{}>`.
+- TypeScript: `[unknown]`, and `[never]` with the mapped type written out in `M<T>`'s
+  place, as it then implies `U`'s constraint, `T[keyof T]`.
+- Ours: `[never]` for both, before INT-079 too; in one file `[unknown]` and `[never]`.
+- Owner: INT-274.
+
+## I-1767 — Constraints of `infer` names a package's declaration leaves out or states loosely
+
+- Program (INT-079's Rust review): 400 names each in an `Id<infer A0>` of a `type Id<X
+  extends Keys> = X`, `Keys` a union of 300 literals. `Id` leaves no trace of itself, and
+  with a copy of `Keys` for each name the type is past the contract's 65,536 parts.
+- Ours: a program whose types meet a limit with the implied constraints of `infer` names,
+  or that has more than 65,536 parts of them, is lowered again with none of them
+  (`states_implied_constraints`), as before INT-079: a caller of a package then reads each
+  such name of the whole package without it. A script leaves out those its dependencies'
+  declarations state, too, as no caller reads its types.
+- A package that uses a dependency's type of such a size more than once in one type (`{ a:
+  Big<T>; b: Big<T | 1>; c: Big<T | 2> }` of a `Big` of 150 names) is refused, "type is
+  larger than the compiler limit of 65536 parts", where it compiled before INT-079 and
+  TypeScript accepts it: the dependency's declaration does not tell a constraint its
+  author wrote from one implied, and leaving out a written one would accept wrong
+  programs.
+- The budget counts parts, not bytes: a package of 200 names over a union of 300 literals
+  of 300 characters each still renders to more than 16 MiB, and its caller is refused.
+- And: `type Box<T extends string> = T[]; T extends [infer M extends string, infer N
+  extends Box<M>] ? N : never` is rendered by `type __submilli_infer_0<M, N extends
+  Box<M>> = N`, where `M` has no constraint: TS2344 in the internal file, which nobody
+  sees (the library is not checked). No effect on a caller found.
+- Fix: a named reference for a large constraint, whatever implies it; the constraint of each name the reserved
+  alias takes.
+- Owner: INT-274.
+
+## I-1768 — Types with many nested or shared `infer` names cost more than their size
+
+- Programs (INT-079's Rust review, `rev-r` of its scratch), for HRD-002:
+  - a chain `type Bi<Z, X extends (Z extends Bi-1<Z, infer P> ? [P] : unknown)> = …` holds
+    a copy of the levels below at each, as a chain `type Ai<Z> = { x: Ai-1<Z> }` does (300
+    aliases: 4.9 s and 6.4 GB at INT-079's base). The budget of I-1767 ends the first;
+  - `T extends (infer Ai extends <the previous level>)[] ? Ai : never`, nested, is about
+    the fourth power of its depth in the ported checker: 1.8 s at 100 levels, 11 s at 160;
+  - `global_scope/render.rs` (`type_variables`) walks the `extends` type of each nested
+    conditional type again: 40 aliases of a 60,000-element tuple under 500 levels take
+    4.5 s, 0.6 s at INT-079's base;
+  - a caller's use of a type of `n` names whose constraints all name one other (`I0[]`)
+    is quadratic, as each reserved alias declares `infer I0` again: 4 s at 8,000 names.
+- Each ends, by the contract's limits. TypeScript's results.
 - Owner: HRD-002.

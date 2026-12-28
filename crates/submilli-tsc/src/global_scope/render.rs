@@ -52,7 +52,8 @@ use super::names;
 
 /// Deeper than any type or namespace `check_declaration_types` admits
 /// (`type_size`'s 512 levels, `MAX_NAMESPACE_DEPTH`'s 128), so
-/// a defence.
+/// a defence, but for a chain of aliases in a template
+/// (`takes_substitution`).
 pub(super) const MAX_DEPTH: usize = 1024;
 
 /// The most bytes of declaration source and side-table paths one compile's
@@ -105,6 +106,12 @@ const MODULE_ALIAS_PREFIX: &str = "__submilli_m_";
 const PARENT_PREFIX: &str = "__submilli_parent_";
 /// The start of the global alias that names an interface's base.
 const BASE_PREFIX: &str = "__submilli_base_";
+/// The start of the global alias that stands for an `infer` name whose
+/// constraint names others of its clause.
+const INFER_PREFIX: &str = "__submilli_infer_";
+/// The global alias that declares the `infer` names an `extends` type
+/// holds no use of ([`Renderer::extends_type`]): its first type argument.
+const FORGOTTEN_INFERS: &str = "__submilli_infer";
 /// A mapped type's variable.
 const MAPPED_KEY: &str = "__submilli_key";
 /// The start of a parameter's name where the caller's is taken.
@@ -305,6 +312,19 @@ enum ReadonlyTarget<'t> {
     Itself,
 }
 
+/// How a name that an open `extends` clause declares is written there.
+enum InferName {
+    /// `infer N`.
+    Plain,
+    /// `infer N extends <constraint>` the first time and `infer N` after
+    /// it: one declaration of a name states its constraint for all, so a
+    /// name written many times copies it once.
+    Constrained(String),
+    /// By this reference the first time and `infer N` after it: a
+    /// constraint that names others of the clause ([`Renderer::infer_alias`]).
+    Reference(String),
+}
+
 /// The renderer of one compile's declarations.
 pub(super) struct Renderer<'d> {
     places: BTreeMap<&'d str, Places<'d>>,
@@ -316,9 +336,9 @@ pub(super) struct Renderer<'d> {
     in_scope: BTreeMap<String, usize>,
     /// The names the `extends` clauses of the conditional types being
     /// written declare with `infer` (each `Type::TypeVar` of one there is
-    /// written `infer N`), with how many open clauses declare each: a
-    /// lookup is a map read.
-    infers: BTreeMap<String, usize>,
+    /// written `infer N`), each with what its declarations are in the open
+    /// clauses that declare it, innermost last: a lookup is a map read.
+    infers: BTreeMap<String, Vec<InferName>>,
     /// The ids of the names the modules' own declarations are written by, so
     /// that whether a name around a reference shadows its place is a lookup
     /// by id.
@@ -354,6 +374,11 @@ pub(super) struct Renderer<'d> {
     /// bases ([`Self::interface_bases`]), by their declarations' mangled
     /// names; their declarations go with the parents'.
     bases: BTreeMap<&'d str, String>,
+    /// How many aliases of `infer` names the internal file declares
+    /// ([`Self::infer_alias`]); their declarations go with the parents'.
+    infer_aliases: usize,
+    /// Whether a file names the alias [`FORGOTTEN_INFERS`].
+    declares_forgotten: bool,
     parent_declarations: String,
     /// The read-only views the internal file declares, with their numbers
     /// of type parameters.
@@ -541,6 +566,8 @@ impl<'d> Renderer<'d> {
             unimplemented_abstract: BTreeMap::new(),
             parents: BTreeMap::new(),
             bases: BTreeMap::new(),
+            infer_aliases: 0,
+            declares_forgotten: false,
             parent_declarations: String::new(),
             views: BTreeMap::new(),
             module_aliases: Vec::new(),
@@ -2711,20 +2738,8 @@ impl<'d> Renderer<'d> {
             Type::Error => out.push_str("any"),
             Type::Never => out.push_str("never"),
             Type::NonPrimitive => out.push_str("object"),
-            // A name the `extends` clause around it declares: `infer N`,
-            // which binds tighter than nothing, so an array of it is
-            // `(infer N)[]`.
-            Type::TypeVar(name) if self.is_infer(name) => {
-                let wrap = position == Position::Element;
-                if wrap {
-                    out.push('(');
-                }
-                out.push_str("infer ");
-                out.push_str(&names::binding(name));
-                if wrap {
-                    out.push(')');
-                }
-            }
+            // A name the `extends` clause around it declares.
+            Type::TypeVar(name) if self.is_infer(name) => self.infer_name(out, name, position),
             // A type variable no declaration around it declares means nothing
             // a program may use: `unknown`, which upstream's unbound
             // variable is as much.
@@ -2766,15 +2781,6 @@ impl<'d> Renderer<'d> {
                 true_ty,
                 false_ty,
             } => {
-                // `infer N extends C` is written by INT-079 (CD-031); until
-                // then no declaration this compiler renders holds one.
-                if !infer_constraints.is_empty() {
-                    return Err(CompilerFailure::Internal {
-                        stage: CompilerStage::Infer,
-                        span: None,
-                        message: "render: a constrained `infer` name (INT-079)".to_string(),
-                    });
-                }
                 // It binds looser than a union, an intersection or an array.
                 let wrap = position != Position::Top;
                 if wrap {
@@ -2782,8 +2788,8 @@ impl<'d> Renderer<'d> {
                 }
                 self.ty(out, check, ctx, Position::Member, depth)?;
                 out.push_str(" extends ");
-                self.enter_infers(infers);
-                let extended = self.ty(out, extends, ctx, Position::Member, depth);
+                self.enter_infers(out.len(), infers, infer_constraints, ctx, depth)?;
+                let extended = self.extends_type(out, extends, infers, ctx, depth);
                 self.leave_infers(infers);
                 extended?;
                 out.push_str(" ? ");
@@ -3391,7 +3397,10 @@ impl<'d> Renderer<'d> {
     /// (`getTemplateLiteralType`): a string, number, bigint, boolean, `null`
     /// or `undefined` type, their literals, an enum this file declares, a
     /// type variable in scope, a template (which renders as a string, a
-    /// valid one or a branded unknown one), or a union or alias of those.
+    /// valid one or a branded unknown one), an operator that stays generic
+    /// (`keyof T`, `T[K]`, a conditional type), which TypeScript keeps
+    /// until it is resolved, an intersection with one of those (`T &
+    /// string`), or a union or alias of those.
     fn takes_substitutions(
         &mut self,
         substitutions: &[Type],
@@ -3412,7 +3421,11 @@ impl<'d> Renderer<'d> {
         ctx: &Context,
         depth: usize,
     ) -> Result<bool, CompilerFailure> {
-        let depth = deeper(depth)?;
+        // (Past it, as a chain of aliases may be: a type nothing relates to,
+        // as any substitution TypeScript does not take.)
+        let Ok(depth) = deeper(depth) else {
+            return Ok(false);
+        };
         Ok(match ty {
             Type::String
             | Type::Number
@@ -3427,7 +3440,8 @@ impl<'d> Renderer<'d> {
             | Type::BooleanLiteral(_)
             | Type::TemplateLiteral { .. } => true,
             Type::TypeVar(name) | Type::GenericParam { name, .. } => {
-                self.in_scope.contains_key(name)
+                // (`${infer N}` is one: TypeScript implies its `string`.)
+                self.is_infer(name) || self.in_scope.contains_key(name)
             }
             Type::NumberEnum {
                 mangled, member, ..
@@ -3445,6 +3459,17 @@ impl<'d> Renderer<'d> {
                 }
                 all
             }
+            Type::KeyOf(_) | Type::IndexedAccess { .. } | Type::Conditional { .. } => true,
+            Type::Intersection(members) => {
+                let mut any = false;
+                for member in members {
+                    if self.takes_substitution(member, ctx, depth)? {
+                        any = true;
+                        break;
+                    }
+                }
+                any
+            }
             Type::Refined { original, .. } => self.takes_substitution(original, ctx, depth)?,
             // The body an alias carries is what it means, written as a
             // reference or not.
@@ -3455,9 +3480,9 @@ impl<'d> Renderer<'d> {
     }
 
     /// Whether the alias a reference to `mangled` with `args` names is a
-    /// substitution TypeScript takes: a non-generic one's body, once per
-    /// placed alias; a generic one, whose body would need its arguments,
-    /// is none.
+    /// substitution TypeScript takes: its body, once per placed alias, a
+    /// type parameter of its own taken for one (an argument that is none
+    /// gives TypeScript's `string`).
     fn alias_takes(
         &mut self,
         mangled: &MangledName,
@@ -3469,15 +3494,24 @@ impl<'d> Renderer<'d> {
             return Ok(false);
         };
         let target = place.target;
+        // A utility type of the prelude is TypeScript's text, not its
+        // declared body, which names itself.
+        if let (None, [key]) = (node.1, place.path.as_slice())
+            && super::internal::is_utility_alias(key, target)
+        {
+            return Ok(!super::internal::is_mapping_utility(key));
+        }
         if let Some(known) = self.template_aliases.get(&node) {
             return Ok(*known);
         }
-        let TypeKind::Alias { generics, ty, .. } = &target.kind else {
+        let TypeKind::Alias {
+            generics: own_generics,
+            ty,
+            ..
+        } = &target.kind
+        else {
             return Ok(false);
         };
-        if !generics.is_empty() {
-            return Ok(false);
-        }
         // Judged once, in the alias's own place, with no type parameter of
         // the reference's around it. Assumed not, until known: a cycle
         // through templates is none.
@@ -3489,7 +3523,11 @@ impl<'d> Renderer<'d> {
         let generics = std::mem::take(&mut self.generics);
         let in_scope = std::mem::take(&mut self.in_scope);
         let shadowed = std::mem::take(&mut self.shadowed_names);
+        let infers = std::mem::take(&mut self.infers);
+        let scope = self.enter_generics(own_generics);
         let known = self.takes_substitution(ty, &own, depth);
+        self.leave_generics(scope);
+        self.infers = infers;
         self.generics = generics;
         self.in_scope = in_scope;
         self.shadowed_names = shadowed;
@@ -3790,21 +3828,275 @@ impl<'d> Renderer<'d> {
         self.infers.contains_key(name)
     }
 
-    /// Opens an `extends` clause that declares `names` with `infer`.
-    fn enter_infers(&mut self, names: &[String]) {
-        for name in names {
-            let count = self.infers.entry(name.clone()).or_insert(0);
-            *count = count.saturating_add(1);
+    /// Writes a use of `name`, which an open `extends` clause declares: a
+    /// declaration of it, `infer N` or `infer N extends C`. Both bind
+    /// tighter than nothing, so an array of one is `(infer N)[]`; a
+    /// constrained one is wrapped wherever a type may follow it, where its
+    /// constraint would take the rest (`infer N extends C | D`).
+    fn infer_name(&mut self, out: &mut String, name: &str, position: Position) {
+        let declared = self
+            .infers
+            .get_mut(name)
+            .and_then(|open| open.last_mut())
+            .map_or(InferName::Plain, |declared| {
+                std::mem::replace(declared, InferName::Plain)
+            });
+        let constraint = match declared {
+            InferName::Plain => None,
+            InferName::Constrained(constraint) => Some(constraint),
+            InferName::Reference(reference) => {
+                out.push_str(&reference);
+                return;
+            }
+        };
+        let wrap = match position {
+            Position::Top => false,
+            Position::Member => constraint.is_some(),
+            Position::Element => true,
+        };
+        if wrap {
+            out.push('(');
         }
+        out.push_str("infer ");
+        out.push_str(&names::binding(name));
+        if let Some(constraint) = constraint {
+            out.push_str(" extends ");
+            out.push_str(&constraint);
+        }
+        if wrap {
+            out.push(')');
+        }
+    }
+
+    /// Opens an `extends` clause that declares `names` with `infer`, each
+    /// with its constraint of `constraints`, by position (none has one
+    /// where that is empty), after `pending` bytes of the text.
+    fn enter_infers(
+        &mut self,
+        pending: usize,
+        names: &[String],
+        constraints: &[Option<Type>],
+        ctx: &Context,
+        depth: usize,
+    ) -> Result<(), CompilerFailure> {
+        // A constraint is written outside every clause: TypeScript finds
+        // no name an open `extends` clause declares there, but the
+        // constrained name itself.
+        let around = std::mem::take(&mut self.infers);
+        let declared = self.infer_names(pending, names, constraints, ctx, depth);
+        self.infers = around;
+        for (name, declared) in names.iter().zip(declared?) {
+            self.infers.entry(name.clone()).or_default().push(declared);
+        }
+        Ok(())
+    }
+
+    /// How each of `names` is declared, given `constraints`
+    /// ([`Self::enter_infers`]).
+    fn infer_names(
+        &mut self,
+        pending: usize,
+        names: &[String],
+        constraints: &[Option<Type>],
+        ctx: &Context,
+        depth: usize,
+    ) -> Result<Vec<InferName>, CompilerFailure> {
+        let mut declared = Vec::with_capacity(names.len());
+        let mut constraints = constraints.iter();
+        let mut siblings: Option<BTreeSet<&str>> = None;
+        for name in names {
+            let Some(constraint) = constraints.next().and_then(Option::as_ref) else {
+                declared.push(InferName::Plain);
+                continue;
+            };
+            let siblings =
+                siblings.get_or_insert_with(|| names.iter().map(String::as_str).collect());
+            let named = type_variables(constraint);
+            declared.push(
+                if named
+                    .iter()
+                    .any(|other| *other != name.as_str() && siblings.contains(other))
+                {
+                    self.infer_alias(name, constraint, &named, siblings, depth)?
+                } else {
+                    let scope = self.enter_generics(std::slice::from_ref(name));
+                    let text = self.aside(pending, |renderer, out| {
+                        renderer.ty(out, constraint, ctx, Position::Member, depth)
+                    });
+                    self.leave_generics(scope);
+                    InferName::Constrained(text?)
+                },
+            );
+        }
+        Ok(declared)
+    }
+
+    /// What `write` writes, on its own: a part of the text whose first
+    /// `pending` bytes are written, which the budget counts meanwhile.
+    fn aside(
+        &mut self,
+        pending: usize,
+        write: impl FnOnce(&mut Self, &mut String) -> Result<(), CompilerFailure>,
+    ) -> Result<String, CompilerFailure> {
+        self.charged = self.charged.saturating_add(pending);
+        let mut text = String::new();
+        let written = write(self, &mut text);
+        self.charged = self.charged.saturating_sub(pending);
+        written.map(|()| text)
+    }
+
+    /// The reference that declares the `infer` name `name` with a
+    /// `constraint` that names others of its clause (`siblings`): the
+    /// second name of a `Pick<infer T, infer K>`, whose constraint is
+    /// `keyof T`. TypeScript implies such a constraint by the type
+    /// reference that holds the names, and has no syntax for it
+    /// (`infer K extends keyof T` finds no `T`). So the name is written by
+    /// a reference that implies it, to a global alias of a reserved name
+    /// that the internal file declares: `__submilli_infer_N<infer T, infer
+    /// K>` of a `type __submilli_infer_N<T, K extends keyof T> = K`, whose
+    /// type is `K` alone. `named` are the type variables the constraint
+    /// names: those in scope are type arguments too.
+    fn infer_alias(
+        &mut self,
+        name: &str,
+        constraint: &Type,
+        named: &BTreeSet<&str>,
+        siblings: &BTreeSet<&str>,
+        depth: usize,
+    ) -> Result<InferName, CompilerFailure> {
+        let alias = format!("{INFER_PREFIX}{}", self.infer_aliases);
+        self.infer_aliases = self.infer_aliases.saturating_add(1);
+        let mut parameters: Vec<String> = Vec::new();
+        let mut arguments = String::new();
+        for other in named.iter().copied().filter(|other| *other != name) {
+            let is_sibling = siblings.contains(other);
+            if !is_sibling && !self.in_scope.contains_key(other) {
+                continue;
+            }
+            if is_sibling {
+                arguments.push_str("infer ");
+            }
+            arguments.push_str(&names::binding(other));
+            arguments.push_str(", ");
+            parameters.push(other.to_string());
+        }
+        let own = names::binding(name);
+        let mut declaration = format!("type {alias}<");
+        for parameter in &parameters {
+            declaration.push_str(&names::binding(parameter));
+            declaration.push_str(", ");
+        }
+        declaration.push_str(&own);
+        declaration.push_str(" extends ");
+        parameters.push(name.to_string());
+        // In the internal file's scope, where the alias's own type
+        // parameters alone are.
+        let in_scope = std::mem::take(&mut self.in_scope);
+        let generics = std::mem::take(&mut self.generics);
+        let shadowed = std::mem::take(&mut self.shadowed_names);
+        let scope = self.enter_generics(&parameters);
+        let written = self.ty(
+            &mut declaration,
+            constraint,
+            &Context::global(super::INTERNAL_INDEX),
+            Position::Top,
+            depth,
+        );
+        self.leave_generics(scope);
+        self.in_scope = in_scope;
+        self.generics = generics;
+        self.shadowed_names = shadowed;
+        written?;
+        declaration.push_str("> = ");
+        declaration.push_str(&own);
+        declaration.push_str(";\n");
+        self.charge(declaration.len())?;
+        self.parent_declarations.push_str(&declaration);
+        Ok(InferName::Reference(format!(
+            "globalThis.{alias}<{arguments}infer {own}>"
+        )))
+    }
+
+    /// Writes the `extends` type of a conditional type that declares
+    /// `names` with `infer`. An alias may forget its argument (`K<infer
+    /// N>` of a `type K<X> = string` is `string`), and the type then holds
+    /// no declaration of the name, which the true branch may still use:
+    /// such names are declared in the second type argument of a global
+    /// alias of a reserved name that forgets it, too
+    /// (`__submilli_infer<string, [infer N extends unknown]>`). One with no
+    /// constraint stated is left undeclared, and its uses unresolved: a
+    /// declaration states `unknown` for a name of none, so the name has one
+    /// that the contract has no form for.
+    fn extends_type(
+        &mut self,
+        out: &mut String,
+        extends: &Type,
+        names: &[String],
+        ctx: &Context,
+        depth: usize,
+    ) -> Result<(), CompilerFailure> {
+        let held = if names.is_empty() {
+            BTreeSet::new()
+        } else {
+            type_variables(extends)
+        };
+        let forgotten: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !held.contains(name) && self.has_stated_constraint(name))
+            .collect();
+        if forgotten.is_empty() {
+            return self.ty(out, extends, ctx, Position::Member, depth);
+        }
+        self.declares_forgotten = true;
+        // Inside a tuple, which stays one: TypeScript defers `[T] extends
+        // [U]` by the two tuples it sees written (`isSimpleTupleType`).
+        let (start, holder, rest, end) = match extends {
+            Type::Tuple(tuple) if tuple.optional == 0 && tuple.variadic.is_none() => {
+                match tuple.elements.split_first() {
+                    Some((first, rest)) => ("[", first, rest, "]"),
+                    None => ("", extends, [].as_slice(), ""),
+                }
+            }
+            _ => ("", extends, [].as_slice(), ""),
+        };
+        out.push_str(start);
+        out.push_str("globalThis.");
+        out.push_str(FORGOTTEN_INFERS);
+        out.push('<');
+        self.ty(out, holder, ctx, Position::Top, depth)?;
+        out.push_str(", [");
+        for (index, name) in forgotten.into_iter().enumerate() {
+            if index > 0 {
+                out.push_str(", ");
+            }
+            self.infer_name(out, name, Position::Top);
+        }
+        out.push_str("]>");
+        for element in rest {
+            out.push_str(", ");
+            self.ty(out, element, ctx, Position::Top, depth)?;
+        }
+        out.push_str(end);
+        Ok(())
+    }
+
+    /// Whether the innermost open clause that declares `name`, which no use
+    /// has been written of, states a constraint of it.
+    fn has_stated_constraint(&self, name: &str) -> bool {
+        self.infers
+            .get(name)
+            .and_then(|open| open.last())
+            .is_some_and(|declared| !matches!(declared, InferName::Plain))
     }
 
     /// Closes the clause [`Self::enter_infers`] opened for `names`.
     fn leave_infers(&mut self, names: &[String]) {
         for name in names {
-            if let Some(count) = self.infers.get_mut(name) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    self.infers.remove(name);
+            if let btree_map::Entry::Occupied(mut open) = self.infers.entry(name.clone()) {
+                open.get_mut().pop();
+                if open.get().is_empty() {
+                    open.remove();
                 }
             }
         }
@@ -4279,9 +4571,15 @@ impl<'d> Renderer<'d> {
     }
 
     /// `declare var <alias>: typeof <parent>;` of each parent class, at the
-    /// top of a global file, where the parent names the class itself.
+    /// top of a global file, where the parent names the class itself, and
+    /// the aliases of interface bases and `infer` names.
     pub(super) fn parent_declarations(&self, out: &mut String) {
         out.push_str(&self.parent_declarations);
+        if self.declares_forgotten {
+            out.push_str("type ");
+            out.push_str(FORGOTTEN_INFERS);
+            out.push_str("<T, U> = T;\n");
+        }
     }
 
     /// The placeholder of the unknown type `key` of `arity` type
@@ -4313,6 +4611,19 @@ impl<'d> Renderer<'d> {
             });
         out.push_str(name);
     }
+}
+
+/// The names of the type variables in `ty`, those it binds itself too.
+pub(crate) fn type_variables(ty: &Type) -> BTreeSet<&str> {
+    let mut names = BTreeSet::new();
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if let Type::TypeVar(name) | Type::GenericParam { name, .. } = ty {
+            names.insert(name.as_str());
+        }
+        submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
+    }
+    names
 }
 
 /// Where a type is written, for the parentheses it needs.

@@ -101,10 +101,6 @@ pub(super) enum Outside {
     /// repeated call signatures), which row `overloads` puts behind a
     /// Cargo feature, off (O-48, PRF-001).
     Overloads,
-    /// It is or holds a conditional type of an `infer N extends C`, whose
-    /// constraint the contract's `Conditional` holds since `041ff024`
-    /// (`infer_constraints`, CD-031), which INT-079 writes.
-    ConstrainedInfer,
     /// It is or holds the checker's error type where a question the
     /// lowering asked reached the checker's instantiation depth or count
     /// (TS2589, I-108, D-907): the checker's error is reported at the
@@ -175,6 +171,11 @@ pub(super) struct Walk {
 impl Walk {
     fn new() -> Self {
         Self::default()
+    }
+
+    /// The nodes of the type built so far.
+    pub(super) fn nodes(&self) -> u64 {
+        self.nodes
     }
 
     /// Whether the checker's type `t` is being lowered around this place.

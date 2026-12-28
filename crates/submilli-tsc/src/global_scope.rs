@@ -85,7 +85,7 @@ use submilli_tsc_core::options::{ClassAccessor, ClassInterface, SubmilliScope};
 pub(crate) use entries::{Entries, Entry, Key, Meaning, Symbol, path_of};
 pub(crate) use internal::{CHECKER_ONLY, PLACEHOLDER_PREFIX};
 pub(crate) use names::RESERVED_PREFIX;
-pub(crate) use render::{HIDDEN_PREFIX, Hidden, viewed_collection};
+pub(crate) use render::{HIDDEN_PREFIX, Hidden, type_variables, viewed_collection};
 pub(crate) use runtime::RuntimeDeclarations;
 pub(crate) use well_formed::check_well_formed;
 

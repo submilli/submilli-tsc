@@ -4126,6 +4126,375 @@ fn many_infer_names_are_looked_up_in_linear_time() {
     );
 }
 
+/// The tuple of `elements`, each required.
+fn required_tuple(elements: Vec<Type>) -> Type {
+    Type::Tuple(TupleType {
+        elements,
+        optional: 0,
+        variadic: None,
+    })
+}
+
+/// A caller's package `@acme/infers` of aliases of one type parameter `T`,
+/// each `T extends <extends> ? <true> : never` of the `infer` names given
+/// with their constraints (INT-079).
+fn infer_forms(forms: Vec<(&str, Type, Vec<(&str, Option<Type>)>, Type)>) -> PackageDeclaration {
+    use submilli_front_end::{FileId, Span, TypeSymbol};
+    const INFERS: &str = "@acme/infers";
+    let mut package = PackageDeclaration::with_package(INFERS);
+    for (name, extends, infers, true_ty) in forms {
+        let conditional = Type::Conditional {
+            check: Box::new(Type::TypeVar("T".to_string())),
+            extends: Box::new(extends),
+            infers: infers.iter().map(|(name, _)| (*name).to_string()).collect(),
+            infer_constraints: infers.into_iter().map(|(_, bound)| bound).collect(),
+            true_ty: Box::new(true_ty),
+            false_ty: Box::new(Type::Never),
+        };
+        package.types.insert(
+            name.to_string(),
+            TypeSymbol {
+                name: name.to_string(),
+                mangled_name: submilli_front_end::mangle::package_symbol(INFERS, name),
+                declaration_span: Span::at(FileId(0)),
+                kind: TypeKind::Alias {
+                    generics: GenericParameters {
+                        names: vec!["T".to_string()],
+                        constraints: Box::default(),
+                        defaults: Box::default(),
+                    },
+                    ty: conditional,
+                    doc: None,
+                },
+                type_only: false,
+            },
+        );
+    }
+    package
+}
+
+#[test]
+fn an_infer_name_renders_with_its_constraint() {
+    let var = |name: &str| Type::TypeVar(name.to_string());
+    let tuple = required_tuple;
+    let array = |element: Type| Type::Array(Box::new(element));
+    let or_null = |ty: Type| Type::union(vec![ty, Type::Null]);
+    let forms = infer_forms(vec![
+        // An array's element is wrapped, as is a union's member, whose
+        // constraint would take the rest of the union.
+        (
+            "First",
+            array(var("N")),
+            vec![("N", Some(Type::String))],
+            var("N"),
+        ),
+        (
+            "Some",
+            tuple(vec![or_null(var("N"))]),
+            vec![("N", Some(Type::String))],
+            var("N"),
+        ),
+        // A constraint that is a conditional type is wrapped, and may name
+        // the type parameters in scope and the name itself.
+        (
+            "Nested",
+            tuple(vec![var("N")]),
+            vec![(
+                "N",
+                Some(Type::Conditional {
+                    check: Box::new(var("T")),
+                    extends: Box::new(var("M")),
+                    infers: vec!["M".to_string()],
+                    infer_constraints: Vec::new(),
+                    true_ty: Box::new(array(or_null(var("N")))),
+                    false_ty: Box::new(Type::Never),
+                }),
+            )],
+            var("N"),
+        ),
+        // A name written twice states it once.
+        (
+            "Twice",
+            tuple(vec![var("N"), var("N")]),
+            vec![("N", Some(Type::String))],
+            var("N"),
+        ),
+        // A template's substitution, constrained or not.
+        (
+            "Digits",
+            Type::TemplateLiteral {
+                parts: vec!["v".to_string(), ".".to_string(), String::new()],
+                substitutions: vec![var("N"), var("M")],
+            },
+            vec![("N", Some(Type::Number)), ("M", None)],
+            tuple(vec![var("N"), var("M")]),
+        ),
+        // A constraint that names another name of the clause, and a type
+        // parameter in scope: by an alias that implies it.
+        (
+            "Within",
+            tuple(vec![var("A"), var("B")]),
+            vec![
+                ("A", None),
+                ("B", Some(Type::union(vec![var("A"), var("T")]))),
+            ],
+            var("B"),
+        ),
+        // Names the `extends` type holds no use of.
+        (
+            "Forgotten",
+            Type::String,
+            vec![("N", Some(Type::Number)), ("M", Some(Type::Unknown))],
+            tuple(vec![var("N"), var("M")]),
+        ),
+        (
+            "ForgottenInTuple",
+            tuple(vec![var("A"), Type::Number]),
+            vec![("A", None), ("N", Some(Type::Unknown))],
+            tuple(vec![var("A"), var("N")]),
+        ),
+    ]);
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    packages.push(&forms);
+    let scope = GlobalScope::new(&packages, &[]).unwrap();
+    let text: String = scope
+        .files()
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    for expected in [
+        "T extends (infer N extends string)[] ? N : never",
+        "T extends [null | (infer N extends string)] ? N : never",
+        "T extends [infer N extends (T extends infer M ? (null | N)[] : never)] ? N : never",
+        "T extends [infer N extends string, infer N] ? N : never",
+        "T extends `v${infer N extends number}.${infer M}` ? [N, M] : never",
+        "T extends [infer A, globalThis.__submilli_infer_0<infer A, T, infer B>] ? B : never",
+        "type __submilli_infer_0<A, T, B extends A | T> = B;",
+        "T extends globalThis.__submilli_infer<string, [infer N extends number, infer M extends unknown]> ? [N, M] : never",
+        "T extends [globalThis.__submilli_infer<infer A, [infer N extends unknown]>, number] ? [A, N] : never",
+        "type __submilli_infer<T, U> = T;",
+    ] {
+        assert!(text.contains(expected), "no `{expected}` in\n{text}");
+    }
+    // Clean TypeScript, of the types TypeScript gives the same
+    // conditional types written out (`Within` by `Sub<infer A, infer B>`,
+    // `Forgotten` by an alias that forgets its argument).
+    assert_eq!(
+        library_diagnostics(&packages, &[]),
+        library_diagnostics(&runtime.packages(), &[])
+    );
+    let messages = |uses: &str| {
+        let script = format!(
+            "import type {{ First, Some, Twice, Digits, Within, Forgotten, ForgottenInTuple }} from \"@acme/infers\";\nexport {{}};\n{uses}\n"
+        );
+        program_diagnostics(&packages, &[], &script)
+            .into_iter()
+            .filter(|(file, _)| file.ends_with(crate::front_end::SCRIPT_PATH))
+            .map(|(_, message)| message)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        messages(
+            "const a: First<\"a\"[]> = \"a\";\n\
+             const b: Some<[\"a\"]> = \"a\";\n\
+             const c: Twice<[\"a\", \"b\"]> = \"b\";\n\
+             const d: Digits<\"v12.x\"> = [12, \"x\"];\n\
+             const e: Within<[string, \"a\"]> = \"a\";\n\
+             const f: Forgotten<\"a\"> = [1, {}];\n\
+             const g: ForgottenInTuple<[1, 2]> = [1, {}];"
+        ),
+        Vec::<String>::new()
+    );
+    let never = |of: &str| format!("Type '{of}' is not assignable to type 'never'.");
+    assert_eq!(
+        messages(
+            "const a: First<1[]> = 1;\n\
+             const b: Some<[2]> = 2;\n\
+             const c: Twice<[\"a\", 3]> = 3;\n\
+             const d: Digits<\"vx.x\"> = 4;\n\
+             const e: Within<[string, 5]> = 5;\n\
+             const f: Forgotten<\"a\"> = [\"a\", 1];"
+        ),
+        [
+            never("1"),
+            never("2"),
+            never("3"),
+            never("4"),
+            never("5"),
+            "Type 'string' is not assignable to type 'number'.".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn an_infer_clause_of_an_odd_declaration_renders() {
+    // What a hand-built declaration may hold: more or fewer constraints
+    // than names, a name twice, constraints that name each other, and the
+    // names the renderer reserves or cannot write.
+    let var = |name: &str| Type::TypeVar(name.to_string());
+    let array = |name: &str| Some(Type::Array(Box::new(var(name))));
+    let mut forms = infer_forms(vec![
+        (
+            "Twice",
+            required_tuple(vec![var("N"), var("N")]),
+            vec![("N", Some(Type::String)), ("N", Some(Type::Number))],
+            var("N"),
+        ),
+        (
+            "Cycle",
+            required_tuple(vec![var("A"), var("B")]),
+            vec![("A", array("B")), ("B", array("A"))],
+            var("B"),
+        ),
+        (
+            "Names",
+            required_tuple(vec![
+                var("__submilli_infer"),
+                var("__submilli_infer_0"),
+                var("globalThis"),
+                var(""),
+                var("a-b"),
+            ]),
+            vec![
+                ("__submilli_infer", array("__submilli_infer_0")),
+                ("__submilli_infer_0", array("a-b")),
+                ("globalThis", array("")),
+                ("", Some(Type::String)),
+                ("a-b", array("globalThis")),
+            ],
+            var("a-b"),
+        ),
+        (
+            "Fewer",
+            required_tuple(vec![var("A"), var("B")]),
+            vec![("A", Some(Type::String)), ("B", Some(Type::Number))],
+            var("A"),
+        ),
+        (
+            "More",
+            required_tuple(vec![var("A"), var("B")]),
+            vec![("A", Some(Type::String)), ("B", None)],
+            var("A"),
+        ),
+    ]);
+    for (name, length) in [("Fewer", 1), ("More", 4)] {
+        let Some(submilli_front_end::TypeSymbol {
+            kind:
+                TypeKind::Alias {
+                    ty:
+                        Type::Conditional {
+                            infer_constraints, ..
+                        },
+                    ..
+                },
+            ..
+        }) = forms.types.get_mut(name)
+        else {
+            panic!("{name}");
+        };
+        infer_constraints.resize(length, Some(Type::Number));
+    }
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    packages.push(&forms);
+    let scope = GlobalScope::new(&packages, &[]).unwrap();
+    let text: String = scope
+        .files()
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    let both = "T extends [infer A extends string, infer B] ? A : never";
+    assert_eq!(text.matches(both).count(), 2, "{text}");
+    // Clean TypeScript, but what a circular constraint is to it.
+    let mut found = library_diagnostics(&packages, &[]);
+    let clean = library_diagnostics(&runtime.packages(), &[]);
+    found.retain(|diagnostic| !clean.contains(diagnostic));
+    assert_eq!(found, []);
+}
+
+#[test]
+fn a_chain_of_aliases_in_a_template_is_within_the_renderers_bound() {
+    // Past `MAX_DEPTH` aliases the template is a type nothing relates to;
+    // the package is still rendered.
+    use submilli_front_end::{FileId, Span, TypeSymbol};
+    const CHAIN: &str = "@acme/chain";
+    let mut package = PackageDeclaration::with_package(CHAIN);
+    let next = |index: usize| Type::AliasRef {
+        mangled: submilli_front_end::mangle::package_symbol(CHAIN, &format!("C{index}")),
+        package: submilli_front_end::Package(CHAIN.to_string()),
+        name: format!("C{index}"),
+        args: vec![Type::TypeVar("T".to_string())],
+    };
+    let mut alias = |name: String, ty: Type| {
+        let symbol = TypeSymbol {
+            name: name.clone(),
+            mangled_name: submilli_front_end::mangle::package_symbol(CHAIN, &name),
+            declaration_span: Span::at(FileId(0)),
+            kind: TypeKind::Alias {
+                generics: GenericParameters {
+                    names: vec!["T".to_string()],
+                    constraints: Box::default(),
+                    defaults: Box::default(),
+                },
+                ty,
+                doc: None,
+            },
+            type_only: false,
+        };
+        package.types.insert(name, symbol);
+    };
+    for index in 0..1_200 {
+        alias(format!("C{index}"), next(index + 1));
+    }
+    alias(
+        "C1200".to_string(),
+        Type::KeyOf(Box::new(Type::TypeVar("T".to_string()))),
+    );
+    alias(
+        "X".to_string(),
+        Type::TemplateLiteral {
+            parts: vec!["x".to_string(), String::new()],
+            substitutions: vec![next(0)],
+        },
+    );
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    packages.push(&package);
+    assert!(GlobalScope::new(&packages, &[]).is_ok());
+}
+
+#[test]
+fn many_constrained_infer_names_render_in_linear_time() {
+    // 30,000 names, each of a constraint that names the next one, and each
+    // used 4 times: a constraint is written once and its alias names what
+    // it names alone.
+    let names: Vec<String> = (0..30_000).map(|index| format!("I{index}")).collect();
+    let uses = names
+        .iter()
+        .flat_map(|name| std::iter::repeat_n(Type::TypeVar(name.clone()), 4))
+        .collect();
+    let infers = names
+        .iter()
+        .zip(names.iter().skip(1).chain(names.first()))
+        .map(|(name, next)| {
+            let bound = Type::Array(Box::new(Type::TypeVar(next.clone())));
+            (name.as_str(), Some(bound))
+        })
+        .collect();
+    let forms = infer_forms(vec![("Many", required_tuple(uses), infers, Type::Number)]);
+    let runtime = RuntimeDeclarations::read().unwrap();
+    let mut packages: Vec<&PackageDeclaration> = runtime.packages();
+    packages.push(&forms);
+    let started = std::time::Instant::now();
+    assert!(GlobalScope::new(&packages, &[]).is_ok());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 /// A caller's package of the class forms the re-pin of INT-123 brings
 /// (D-703): private names and abstract members (SUB-2503, SUB-2507), and a
 /// class beside a value of its name (SUB-2580's form).

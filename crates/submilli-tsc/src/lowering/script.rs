@@ -461,6 +461,15 @@ pub(super) struct Lowerer<'l, 'a> {
     /// (`operators`), by the checker's type parameter, and the names of the
     /// script's own type parameters they avoid, found once.
     pub(super) binder_names: FxHashMap<TypeId, String>,
+    /// Whether an `infer` name's constraint that a place implies, or in a
+    /// script one that a dependency's declaration writes, is written
+    /// (`operators`), and the nodes of those written, each counted wherever
+    /// it is built: they are left out of a program that meets a limit with
+    /// them, which is lowered again without.
+    pub(super) states_implied_constraints: bool,
+    pub(super) implied_constraint_nodes: u64,
+    /// Whose name each of `binder_names` is.
+    pub(super) binders: FxHashMap<String, TypeId>,
     pub(super) script_type_parameters: std::cell::OnceCell<super::operators::ScriptNames>,
     /// The names the lowering gave type variables (`operators`), and the
     /// next suffix to try for each own name.
@@ -738,10 +747,13 @@ pub(super) struct Work {
 }
 
 /// What a walk of the program by a rule of `shared_arguments` gives: what it
-/// lowered, or the rule to lower the program again by.
+/// lowered, or the rule to lower the program again by; or that the program
+/// met a limit with constraints written that places imply
+/// (`states_implied_constraints`), to lower it again without them.
 enum Walked {
     Lowered(Box<(Lowered, Work)>),
     Again(super::shared_arguments::Rule),
+    WithoutImpliedConstraints,
 }
 
 /// [`lower_script`], with the work it did.
@@ -754,12 +766,15 @@ pub(super) fn lower_script_counting<'a>(
     covering: Covering,
     check_again: super::CheckAgain,
 ) -> Result<(Lowered, Work), LoweringFailure> {
-    // (Twice at most: only the walk by the first rule asks for another.)
+    // (Three times at most: only the walk by the first rule asks for
+    // another, and only one with implied constraints for one without.)
     let mut rule = super::shared_arguments::Rule::default();
+    let mut states_implied_constraints = true;
     loop {
         let (library, covering) = (library.unread(), covering.clone());
         match lower_script_by(
             rule,
+            states_implied_constraints,
             ast,
             checker,
             files,
@@ -770,13 +785,16 @@ pub(super) fn lower_script_counting<'a>(
         )? {
             Walked::Lowered(lowered) => return Ok(*lowered),
             Walked::Again(next) => rule = next,
+            Walked::WithoutImpliedConstraints => states_implied_constraints = false,
         }
     }
 }
 
-/// [`lower_script_counting`] by the rule `rule`.
+/// [`lower_script_counting`] by the rule `rule`, with the constraints that
+/// places imply written or not.
 fn lower_script_by<'a>(
     rule: super::shared_arguments::Rule,
+    states_implied_constraints: bool,
     ast: &'a Ast,
     checker: &mut Checker<'a>,
     files: &Files<'_>,
@@ -794,11 +812,19 @@ fn lower_script_by<'a>(
     let mut lowerer = Lowerer::new(ast, checker, files, library, modules, covering);
     lowerer.stored_reads.check_again = check_again == super::CheckAgain::Allowed;
     lowerer.sharing = super::shared_arguments::Sharing::of(rule);
+    lowerer.states_implied_constraints = states_implied_constraints;
     let walked = lowerer.lower_root();
     // A call whose arguments the bodies of a copied static member cannot
     // share decides how the whole program shares them.
     if let Some(rule) = lowerer.sharing.lowered_again_by() {
         return Ok(Walked::Again(rule));
+    }
+    // (A type asked about for a check of the lowering's own may meet the
+    // limit with no failure.)
+    let meets_a_limit = matches!(walked, Err(CompilerFailure::Limit { .. }))
+        || lowerer.implied_constraint_nodes > super::operators::MAX_IMPLIED_CONSTRAINT_NODES;
+    if meets_a_limit && lowerer.implied_constraint_nodes > 0 {
+        return Ok(Walked::WithoutImpliedConstraints);
     }
     // A failure keeps the errors the lowering reported before it.
     if let Err(failure) = walked {
@@ -849,6 +875,9 @@ fn lower_script_by<'a>(
     }
     let declaration = match lowerer.package_declaration() {
         Ok(declaration) => declaration,
+        Err(CompilerFailure::Limit { .. }) if lowerer.implied_constraint_nodes > 0 => {
+            return Ok(Walked::WithoutImpliedConstraints);
+        }
         Err(failure) => {
             return Err(LoweringFailure {
                 failure,
@@ -1319,6 +1348,9 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             argument_positions: crate::generic_conversions::ArgumentPositions::default(),
             rule_memo: crate::generic_conversions::WalkMemo::default(),
             binder_names: FxHashMap::default(),
+            states_implied_constraints: true,
+            implied_constraint_nodes: 0,
+            binders: FxHashMap::default(),
             script_type_parameters: std::cell::OnceCell::new(),
             generated_names: FxHashSet::default(),
             next_name_suffix: FxHashMap::default(),
@@ -3994,8 +4026,7 @@ impl Lowerer<'_, '_> {
             super::types::Outside::VariadicTuple
             | super::types::Outside::RestTuple
             | super::types::Outside::RestElementInstance
-            | super::types::Outside::Overloads
-            | super::types::Outside::ConstrainedInfer => {
+            | super::types::Outside::Overloads => {
                 // (A tuple of a rest element a reference row `tuple-rest`'s
                 // rule reported is, a use of an alias of it far from the
                 // reference: that error's, D-867.)
@@ -4021,13 +4052,6 @@ impl Lowerer<'_, '_> {
                          EXT-001's, and the Cargo feature `overloads` lifts the syntax gate \
                          only); call an overloaded function where it is named, or use a \
                          function type of one signature"
-                            .to_string()
-                    }
-                    super::types::Outside::ConstrainedInfer => {
-                        "a conditional type of an `infer` name with a constraint (`infer U \
-                         extends string`) is not lowered yet: the runtime's typed AST holds the \
-                         constraint (CD-031), which this compiler does not write yet (owner \
-                         INT-079); give the value a type that names no constrained `infer`"
                             .to_string()
                     }
                     super::types::Outside::RestElementInstance => format!(

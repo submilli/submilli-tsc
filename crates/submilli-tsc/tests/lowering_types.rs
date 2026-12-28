@@ -2325,26 +2325,244 @@ fn a_conditional_types_branch_that_names_its_check_type_is_that_type() {
     );
 }
 
+/// The text of the lowered parameter `x` of a function of the type
+/// parameters `generics`, after the declarations `before`.
+fn annotated_after(before: &str, generics: &str, annotation: &str) -> String {
+    let source = format!("{before}\nfunction f{generics}(x: {annotation}): void {{}}\n");
+    lowered(&source).functions[0].params[0]
+        .ty
+        .peel()
+        .to_string()
+}
+
 #[test]
-fn an_infer_name_with_a_constraint_has_no_form() {
-    // The contract's `Conditional` holds the constraint at the pin
-    // (`infer_constraints`, CD-031), which this compiler does not write
-    // yet: dropping it would change the type (at `number[]` TypeScript
-    // gives `never`), so the type is refused with a note naming its owner,
-    // INT-079 (INT-091's review, round 1).
-    let source = "function f<T>(x: T extends (infer U extends string)[] ? U : never): void {}\n";
+fn an_infer_name_keeps_the_constraint_the_program_writes() {
+    // `Conditional.infer_constraints` (CD-031, INT-079), by position: at
+    // `number[]` TypeScript gives `never`, and a template's `infer N
+    // extends number` reads a number.
+    let of = |annotation: &str| annotated("<T>", annotation);
+    let Type::Conditional {
+        infers,
+        infer_constraints,
+        ..
+    } = of("T extends [infer A, infer B extends string] ? [A, B] : never")
+    else {
+        panic!("a conditional type");
+    };
+    assert_eq!(infers, ["A", "B"]);
+    assert_eq!(infer_constraints, [None, Some(Type::String)]);
+    for text in [
+        "T extends (infer U extends string)[] ? U : never",
+        "T extends `v${infer N extends number}` ? N : never",
+        // A constraint that names its own name.
+        "T extends { a: (infer U extends { b: U } | null) } ? U : never",
+    ] {
+        assert_eq!(of(text).to_string(), text);
+    }
+    // No constraint of any name: the contract's empty list.
+    let Type::Conditional {
+        infer_constraints, ..
+    } = of("T extends [infer A, infer B] ? [A, B] : never")
+    else {
+        panic!("a conditional type");
+    };
+    assert_eq!(infer_constraints, []);
+}
+
+#[test]
+fn an_infer_constraint_is_the_one_of_the_instance() {
+    // The constraint names the alias's type parameter, which each use of
+    // the alias gives an argument.
+    let has = "type Has<T, C> = T extends { v: infer U extends C } ? U : never;";
     assert_eq!(
-        refused(source),
-        [no_type("T extends (infer U extends string)[] ? U : never")]
+        annotated_after(has, "<X, K extends string>", "Has<X, K[]>"),
+        "X extends { v: (infer U extends K[]) } ? U : never"
     );
-    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+}
+
+#[test]
+fn an_infer_name_keeps_the_constraint_a_type_reference_implies() {
+    // TypeScript implies a name's constraint by the reference that holds
+    // it, and an alias may leave no trace of itself: `Id<infer U>` is
+    // `infer U`, whose constraint is still `string`. It may name another
+    // name of the clause, which a program cannot write.
+    let aliases = "type Id<X extends string> = X;\ntype Sub<A, B extends A> = B;\ninterface Box<X extends string> { v: X }";
+    let of = |annotation: &str| annotated_after(aliases, "<T>", annotation);
+    assert_eq!(
+        of("T extends { v: Id<infer U> } ? U : never"),
+        "T extends { v: (infer U extends string) } ? U : never"
+    );
+    assert_eq!(
+        of("T extends [infer P, Sub<infer P, infer Q>] ? Q : never"),
+        "T extends [infer P, (infer Q extends P)] ? Q : never"
+    );
+    // One a place implies that the tree keeps is that place's.
+    for text in [
+        "T extends Box<infer U> ? U : never",
+        "T extends { v: [Box<infer U>] } ? U : never",
+        "T extends `v${infer N}` ? N : never",
+        "T extends ((...arg0: infer R) => void) ? R : never",
+    ] {
+        assert_eq!(of(text), text);
+    }
+    // Declared twice, the constraint is of both places.
+    assert_eq!(
+        of("T extends [Box<infer U>, Id<infer U>] ? U : never"),
+        "T extends [Box<(infer U extends string)>, (infer U extends string)] ? U : never"
+    );
+    // One of a place that an alias forgets, or a union.
+    let aliases = "type K<X> = string;";
+    let bounds_of = |annotation: &str| {
+        let source = format!("{aliases}\nfunction f<T>(x: {annotation}): void {{}}\n");
+        let Type::Conditional {
+            extends,
+            infer_constraints,
+            ..
+        } = lowered(&source).functions[0].params[0].ty.clone()
+        else {
+            panic!("a conditional type");
+        };
+        (*extends, infer_constraints)
+    };
+    let unknowns = Type::Array(Box::new(Type::Unknown));
+    assert_eq!(
+        bounds_of("T extends string | `${infer N}` ? N : never"),
+        (Type::String, vec![Some(Type::String)])
+    );
+    assert_eq!(
+        bounds_of("T extends K<`${infer N}`> ? N : never"),
+        (Type::String, vec![Some(Type::String)])
+    );
+    assert_eq!(
+        bounds_of("T extends K<[...infer N]> ? N : never"),
+        (Type::String, vec![Some(unknowns.clone())])
+    );
+    assert_eq!(
+        bounds_of("T extends K<(...a: infer N) => void> ? N : never"),
+        (Type::String, vec![Some(unknowns)])
+    );
+    // A forgotten name with no constraint says so; one whose constraint
+    // has no form (a mapped type's key, which may be a symbol) has none
+    // stated (I-1764).
+    assert_eq!(
+        bounds_of("T extends K<infer N> ? N : never"),
+        (Type::String, vec![Some(Type::Unknown)])
+    );
+    assert_eq!(
+        bounds_of("T extends K<{ [P in infer N]: 1 }> ? N : never"),
+        (Type::String, vec![])
+    );
+}
+
+#[test]
+fn a_constraint_a_place_implies_is_left_out_where_the_types_meet_a_limit_with_it() {
+    let keys: Vec<String> = (0..300).map(|key| format!("\"k{key}\"")).collect();
+    let names = |of: &str| {
+        let names: Vec<String> = (0..400)
+            .map(|name| format!("{of}<infer A{name}>"))
+            .collect();
+        format!(
+            "function f<T>(x: T extends [{}] ? A0 : never): void {{}}\n",
+            names.join(", ")
+        )
+    };
+    // Each copy of `Keys` is 300 of the 65,536 parts a type may have. An
+    // interface states the constraint; `Id` leaves no trace of itself, and
+    // the program is lowered without what it implies.
+    for (holder, of) in [
+        ("interface Bx<X extends Keys> { x: X }", "Bx"),
+        ("type Id<X extends Keys> = X;", "Id"),
+    ] {
+        let source = format!("type Keys = {};\n{holder}\n{}", keys.join(" | "), names(of));
+        let typed_ast = lowered(&source);
+        let Type::Conditional {
+            infer_constraints, ..
+        } = &typed_ast.functions[0].params[0].ty
+        else {
+            panic!("a conditional type");
+        };
+        assert_eq!(infer_constraints, &[], "{of}");
+    }
+    // Constraints that double at each of 13 levels.
+    let levels: String = (1..=13)
+        .map(|level| {
+            let below = format!("B{}<Z, infer", level - 1);
+            format!(
+                "type B{level}<Z, X extends (Z extends [{below} P>, {below} Q>] ? [P, Q] : unknown)> \
+                 = {{ x: X; z: Z }};\n"
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    let source = format!(
+        "type B0<Z, X extends string> = {{ x: X; z: Z }};\n{levels}\
+         function f<T>(x: (T extends [B13<T, infer P>, B13<T, infer Q>] ? [P, Q] : never) \
+         | null): void {{}}\n"
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(lowered(&source).functions.len(), 1);
     assert!(
-        diagnostics[0]
-            .notes
-            .iter()
-            .any(|(_, note)| note.contains("CD-031") && note.contains("owner INT-079")),
-        "{diagnostics:#?}"
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
     );
+}
+
+#[test]
+fn an_infer_constraint_with_no_form_is_refused_where_the_program_writes_it() {
+    // A symbol has no form in the contract: a constraint that holds one is
+    // part of the type the program writes. The one that `Record` implies
+    // (`string | number | symbol`) is left out, as `Record` states it
+    // (I-1764).
+    let written = "T extends { [P in infer K extends string | symbol]: number; } ? K : never";
+    assert_eq!(
+        refused(&format!("function f<T>(x: {written}): void {{}}\n")),
+        [no_type(written)]
+    );
+    let implied = annotated_after("", "<T>", "T extends Record<infer K, infer V> ? K : null");
+    assert!(!implied.contains("infer K extends"), "{implied}");
+}
+
+#[test]
+fn an_infer_constraint_that_names_a_binder_inside_the_extends_type_has_no_form() {
+    // The contract holds a constraint beside the clause's names (CD-163):
+    // a mapped type's key inside the `extends` type is not in scope there.
+    let own = "T extends { [P in keyof T as infer U extends P]: 1; } ? 1 : 0";
+    assert_eq!(
+        refused(&format!("function f<T>(x: {own}): void {{}}\n")),
+        [no_type(own)]
+    );
+    // An alias of one is refused once, at its declaration.
+    let refusals = refused(
+        "function g<T>(t: T): void {\n\
+           type M<A> = A extends { [P in keyof A as infer U extends P]: 1 } ? 1 : 0;\n\
+           let x: M<{ t: T }> | null = null;\n\
+         }\n",
+    );
+    assert_eq!(refusals, [no_type("M<A>")]);
+    // One a type reference implies is left out, as one with no form is
+    // (I-1765).
+    let implied = annotated_after(
+        "type Of<X extends Y, Y> = X;\n",
+        "<T>",
+        "T extends { [P in keyof T as Of<infer U, P>]: 1; } ? 1 : null",
+    );
+    assert!(implied.contains("as infer U]"), "{implied}");
+    // A key bound around the conditional type, and one bound inside the
+    // constraint, are in scope.
+    for (written, constraint) in [
+        (
+            "{ [P in keyof T]: T[P] extends (infer U extends P)[] ? U : null; }",
+            "infer U extends P)[]",
+        ),
+        (
+            "T extends { v: infer U extends { [Q in keyof T]: Q; }; } ? U : null",
+            "infer U extends { [Q in keyof T]: Q",
+        ),
+    ] {
+        let lowered = annotated_after("", "<T>", written);
+        assert!(lowered.contains(constraint), "{lowered}");
+    }
 }
 
 #[test]

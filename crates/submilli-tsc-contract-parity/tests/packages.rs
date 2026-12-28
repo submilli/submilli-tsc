@@ -56,7 +56,7 @@ use submilli_tsc_contract_parity::up;
 const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/packages");
 
 /// How many cases there are at least: one that goes missing is noticed.
-const CASES_AT_LEAST: usize = 129;
+const CASES_AT_LEAST: usize = 130;
 
 /// The outcomes of upstream's fixtures that do not run to the end.
 const OUTCOMES: &str = concat!(

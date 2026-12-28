@@ -1,0 +1,6 @@
+# `infer N extends C` in a package's declaration (CD-031, INT-079): a
+# constraint the program writes, one a type reference implies (which names
+# another name of its clause), and names an alias forgets. The script holds
+# each type at an argument that matches and at one that does not.
+@test/matching   matching   -
+main             app        @test/matching   root

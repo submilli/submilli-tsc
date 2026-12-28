@@ -274,6 +274,16 @@ pub(super) fn is_utility_alias(key: &str, symbol: &TypeSymbol) -> bool {
     })
 }
 
+/// Whether the utility type `key` ([`UTILITY_TYPES`]) is an object type, a
+/// mapped type's: the others are conditional types, an intersection or
+/// intrinsics.
+pub(super) fn is_mapping_utility(key: &str) -> bool {
+    matches!(
+        key,
+        "Record" | "Partial" | "Required" | "Readonly" | "Pick" | "Omit"
+    )
+}
+
 /// What arrays have beyond the prelude's `Array` declaration, of the
 /// element type `ELEMENT` (the prelude's own type parameter, as the merged
 /// declaration must name it): indexed by number and iterable

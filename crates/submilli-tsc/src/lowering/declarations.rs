@@ -3912,7 +3912,6 @@ impl Lowerer<'_, '_> {
                 | Outside::RestTuple
                 | Outside::RestElementInstance
                 | Outside::Overloads
-                | Outside::ConstrainedInfer
         ) || !self.leave_to_aliases
         {
             return outside;

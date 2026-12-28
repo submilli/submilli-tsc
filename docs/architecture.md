@@ -712,7 +712,11 @@ entries (INT-012, D-111, D-127; `FlatArray` too since INT-029, D-240). An
 interface's call and construct signatures (its `call` and `construct`
 since the re-pin of INT-029) are TypeScript's signatures, apart from its
 methods, and a generic function type is written with its type parameters;
-what the prelude declares since SUB-2202 and the internal file declared
+a conditional type's `infer` name is written with its constraint the first
+time (INT-079, D-1308), and by a reserved alias of the internal file where
+TypeScript has no syntax for it: a constraint that names another name of the
+clause (`__submilli_infer_N`), and a name the `extends` type holds no use of
+(`__submilli_infer`); what the prelude declares since SUB-2202 and the internal file declared
 before, the internal file adds only where a prelude lacks it. Before a
 scope is built from a caller's declarations, `global_scope::well_formed`
 rejects malformed ones with an internal failure that names them (INT-133,
