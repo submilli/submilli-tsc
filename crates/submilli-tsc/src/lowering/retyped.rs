@@ -13,7 +13,8 @@
 //!
 //! TypeScript's own errors are the first check's, which types every read as
 //! TypeScript does: each is reported as it is there, whatever a later check
-//! makes of it ([`Retyping::keep_first_errors`]). An error of a later check
+//! makes of it ([`Retyping::keep_first_errors`]). An error of the profile's own
+//! relations is the last check's. An error of a later check
 //! that the first has not is a use at `T` of a value TypeScript inferred from
 //! such a read (`id(G) + 1`): the rule's error, STC0041
 //! ([`Retyping::name_errors`]).
@@ -68,6 +69,8 @@ const MAX_READS_LOOKED_AT: usize = 64;
 #[derive(Clone, Debug)]
 pub(crate) struct UndefinedRead {
     pub(super) node: Node,
+    /// The function the read is in, but for one of the top level.
+    pub(super) function: Option<Span>,
     /// The read as a message names it.
     pub(super) quoted: String,
     /// The rule's error at the read, for a use at `T` of the read itself.
@@ -81,7 +84,8 @@ pub(crate) struct UndefinedReads {
     pub(super) typing: Vec<UndefinedRead>,
     /// The reads of the operands before one of them (the `G` of `id(G ??
     /// H)`), without whose `undefined` TypeScript takes the operator to give
-    /// nothing of the read ([`Lowerer::note_operands_before`]).
+    /// nothing of the read, or that operator
+    /// ([`Lowerer::note_operands_before`]).
     operands: Vec<Node>,
 }
 
@@ -90,6 +94,171 @@ impl UndefinedReads {
     pub(super) fn is_empty(&self) -> bool {
         self.typing.is_empty()
     }
+
+    /// Leaves out the reads in a function that holds one of `errors`, and
+    /// those of the top level: whether it left some out, and not all.
+    fn leave_out_functions_of(&mut self, errors: &[Diagnostic]) -> bool {
+        let before = self.typing.len();
+        // (By file and start, each with the end: a function holds an error
+        // where the first that starts in it ends in it too.)
+        let place_of = |span: &Span| (span.file, span.start);
+        let mut errors: Vec<Span> = errors.iter().map(|error| error.span).collect();
+        errors.sort_by_key(place_of);
+        self.typing.retain(|read| {
+            read.function.is_some_and(|function| {
+                let first = errors.partition_point(|error| place_of(error) < place_of(&function));
+                errors
+                    .get(first)
+                    .is_none_or(|error| error.file != function.file || function.end <= error.start)
+            })
+        });
+        !self.typing.is_empty() && self.typing.len() < before
+    }
+}
+
+/// The reads of a program that compiles by which TypeScript infers a type
+/// through what holds them, where a missing value throws, or is read at `T`
+/// in silence, as the program stands. Another check is tried with each typed
+/// `T | undefined` ([`Trial`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TriedReads {
+    /// Those a function's own local holds (`const v = G; id(v)`, I-1555).
+    pub(super) held: UndefinedReads,
+    /// Those stored where TypeScript types the place by its stores: in an
+    /// array declared empty, or a member of an array in a variable of no type
+    /// (`a.push(G); a[0] + 1`, I-1558).
+    pub(super) stored: UndefinedReads,
+}
+
+impl TriedReads {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.held.is_empty() && self.stored.is_empty()
+    }
+}
+
+/// The checks tried of a program that compiles, with the reads that locals and
+/// arrays hold ([`TriedReads`]) typed with `undefined`: the program is the one
+/// of the first that gives no error. Where one gives an error, the reads of its
+/// function stay as they were (a missing value throws where the local is read),
+/// but where TypeScript finds a use at `T` of what an array declared empty holds:
+/// that is the rule's error. One that changes what a package declares is not taken:
+/// the declaration is TypeScript's.
+///
+/// Three at most: with every read; with those of arrays alone; and without those
+/// that gave the errors, by function. Each may be followed by checks of its own,
+/// as the first is ([`MAX_CHECKS`]).
+pub(crate) struct Trial {
+    tried: TriedReads,
+    stage: Stage,
+}
+
+/// Which reads a trial is of.
+enum Stage {
+    All,
+    /// Those of arrays, after a check of all that gave these errors.
+    Stored(Vec<Diagnostic>),
+    WithoutErrors,
+}
+
+/// What a tried check says of the program.
+pub(crate) enum Verdict {
+    /// The program is as the check has it.
+    Taken,
+    /// The program is refused, with these errors of the check.
+    Refused(Vec<Diagnostic>),
+    /// Another check is to be tried of the program as this one has it.
+    TakenAndNext(Trial),
+    /// Another check is to be tried of the program as it was.
+    Next(Trial),
+    /// The program stays as it was.
+    AsItWas,
+}
+
+impl Trial {
+    /// The first trial of the reads `tried`, which are some.
+    pub(crate) fn new(tried: TriedReads) -> Self {
+        let stage = if tried.held.is_empty() {
+            Stage::Stored(Vec::new())
+        } else {
+            Stage::All
+        };
+        Self { tried, stage }
+    }
+
+    /// The checks of the program with this trial's reads, those before it
+    /// being `retyping`.
+    pub(crate) fn retyping(&self, retyping: &Retyping) -> Retyping {
+        let mut tried = retyping.clone();
+        if !matches!(self.stage, Stage::Stored(_)) {
+            tried.add(self.tried.held.clone());
+        }
+        tried.add(self.tried.stored.clone());
+        tried
+    }
+
+    /// What follows from the check of this trial's reads, with the
+    /// diagnostics `reported`. `is_as_declared` is whether a package declares
+    /// what it did.
+    pub(crate) fn verdict(self, reported: Vec<Diagnostic>, is_as_declared: bool) -> Verdict {
+        let Self { mut tried, stage } = self;
+        let mut errors = reported;
+        errors.retain(Diagnostic::is_error);
+        match stage {
+            Stage::All if errors.is_empty() && is_as_declared => Verdict::Taken,
+            Stage::All if !tried.stored.is_empty() => {
+                let stage = Stage::Stored(errors);
+                Verdict::Next(Self { tried, stage })
+            }
+            Stage::All => match tried.held.leave_out_functions_of(&errors) {
+                true => Verdict::Next(Self::without_errors(tried)),
+                false => Verdict::AsItWas,
+            },
+            Stage::Stored(mut of_all) => {
+                // (An element that is tested and read again is an error of the
+                // profile only: TypeScript narrows it. The program stays as it
+                // was.)
+                if errors.iter().any(is_use_at_type) {
+                    errors.retain(is_use_at_type);
+                    return Verdict::Refused(errors);
+                }
+                let own: FxHashSet<(Span, Code)> = errors
+                    .iter()
+                    .map(|error| (error.span, error.code))
+                    .collect();
+                let is_taken = errors.is_empty() && is_as_declared;
+                if errors.is_empty() && !is_as_declared {
+                    // (Which of them a package's inferred declaration names is not
+                    // looked for.)
+                    tried.stored = UndefinedReads::default();
+                } else {
+                    tried.stored.leave_out_functions_of(&errors);
+                }
+                of_all.retain(|error| !own.contains(&(error.span, error.code)));
+                let is_next = !tried.held.is_empty()
+                    && (!is_taken || !of_all.is_empty())
+                    && (of_all.is_empty() || tried.held.leave_out_functions_of(&of_all));
+                match (is_taken, is_next) {
+                    (true, true) => Verdict::TakenAndNext(Self::without_errors(tried)),
+                    (false, true) => Verdict::Next(Self::without_errors(tried)),
+                    (true, false) => Verdict::Taken,
+                    (false, false) => Verdict::AsItWas,
+                }
+            }
+            Stage::WithoutErrors if errors.is_empty() && is_as_declared => Verdict::Taken,
+            Stage::WithoutErrors => Verdict::AsItWas,
+        }
+    }
+
+    /// The last trial, of the reads `tried`.
+    fn without_errors(tried: TriedReads) -> Self {
+        let stage = Stage::WithoutErrors;
+        Self { tried, stage }
+    }
+}
+
+/// Whether `error` is the rule's, of a use at `T`.
+fn is_use_at_type(error: &Diagnostic) -> bool {
+    error.code == Code::Stc(Stc::StoredMissingRead)
 }
 
 /// Whether the program may be checked again for the reads a lowering finds.
@@ -101,7 +270,7 @@ pub(crate) enum CheckAgain {
 }
 
 /// What the checks of a program so far found.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Retyping {
     reads: UndefinedReads,
     checks: usize,
@@ -131,7 +300,10 @@ impl Retyping {
     /// with its hints): those of the first check take the place of a later
     /// one's at the same place of the same code, and none of them is lost
     /// where the wider types of a later check leave it out (`let r = id(G);
-    /// r = undefined`).
+    /// r = undefined`). An error of the profile's own relations at the type
+    /// TypeScript gives a read (`const b: Map<string, number | undefined> = a` of
+    /// an `a` that holds one) is lost where the read's own type satisfies them
+    /// (I-1559).
     pub(crate) fn keep_first_errors(&mut self, reported: &mut Vec<Diagnostic>) {
         if self.checks == 0 {
             self.first.clone_from(reported);
@@ -140,13 +312,21 @@ impl Retyping {
                 .map(|diagnostic| (diagnostic.span, diagnostic.code))
                 .collect();
         } else {
+            let later: FxHashSet<(Span, Code)> = reported
+                .iter()
+                .map(|diagnostic| (diagnostic.span, diagnostic.code))
+                .collect();
+            let mut first = self.first.clone();
+            first.retain(|diagnostic| {
+                diagnostic.rule.is_none() || later.contains(&(diagnostic.span, diagnostic.code))
+            });
             reported.retain(|diagnostic| {
                 !self
                     .first_places
                     .contains(&(diagnostic.span, diagnostic.code))
             });
-            let later = std::mem::replace(reported, self.first.clone());
-            reported.extend(later);
+            let added = std::mem::replace(reported, first);
+            reported.extend(added);
         }
         self.checks = self.checks.saturating_add(1);
     }
@@ -256,22 +436,19 @@ fn name_error(diagnostic: &mut Diagnostic, reads: &[&UndefinedRead], names: usiz
 }
 
 impl<'a> Lowerer<'_, 'a> {
-    /// Notes, for each read the next check types with `undefined` that is
-    /// the right operand of a `??` or a `||`, or in one, the stored reads of
-    /// the left operand. TypeScript types `G ?? H` as `G` alone where the type
-    /// of `G` has no `undefined`, so `H`'s would be lost where `G` is missing
-    /// too: the next check types both with it. Where the left operand may be
-    /// missing by any other value (an element's read, a local that holds a
-    /// read, a text `JSON.stringify` does not give), which no check types so,
-    /// the read's error is given here. Each left operand is walked once,
-    /// whatever reads come after it.
-    pub(super) fn note_operands_before(&mut self) -> Vec<Diagnostic> {
+    /// Notes, for each read of `reads` that is the right operand of a `??` or
+    /// a `||`, or in one, the stored reads of the left operand. TypeScript
+    /// types `G ?? H` as `G` alone where the type of `G` has no `undefined`, so
+    /// `H`'s would be lost where `G` is missing too: the next check types both
+    /// with it. Where the left operand may be missing by any other value (an
+    /// element's read, a local that holds a read, a text `JSON.stringify` does
+    /// not give), which no check types so, the operator itself is. Each left
+    /// operand is walked once, whatever reads come after it.
+    pub(super) fn note_operands_before(&mut self, reads: &mut UndefinedReads) {
         let ast = self.ast;
-        let mut diagnostics = Vec::new();
-        let mut walked: FxHashMap<Node, bool> = FxHashMap::default();
-        for read in std::mem::take(&mut self.stored_reads.undefined_reads.typing) {
+        let mut walked: FxHashSet<Node> = FxHashSet::default();
+        for read in &reads.typing {
             let mut node = read.node;
-            let mut is_typed = true;
             loop {
                 let (child, parent) = super::stored_reads::outside_parentheses(ast, node);
                 if !self.is_carried(child, parent) {
@@ -282,28 +459,20 @@ impl<'a> Lowerer<'_, 'a> {
                         parent.operator_token(ast).kind(ast),
                         SyntaxKind::QuestionQuestionToken | SyntaxKind::BarBarToken
                     )
+                    && walked.insert(parent)
+                    && !self.note_missing_operand(parent.left(ast), &mut reads.operands)
                 {
-                    let left = parent.left(ast);
-                    let known = walked.get(&left).copied();
-                    let typed = known.unwrap_or_else(|| self.note_missing_operand(left));
-                    walked.insert(left, typed);
-                    is_typed &= typed;
+                    reads.operands.push(parent);
                 }
                 node = parent;
             }
-            if is_typed {
-                self.stored_reads.undefined_reads.typing.push(read);
-            } else {
-                diagnostics.push(read.error);
-            }
         }
-        diagnostics
     }
 
-    /// Notes the stored reads among the values the operand `operand` may be
-    /// ([`Self::note_operands_before`]), and whether the next check types
-    /// every value by which it may be missing.
-    fn note_missing_operand(&mut self, operand: Node) -> bool {
+    /// Notes in `operands` the stored reads among the values the operand
+    /// `operand` may be ([`Self::note_operands_before`]), and whether the next
+    /// check types every value by which it may be missing.
+    fn note_missing_operand(&mut self, operand: Node, operands: &mut Vec<Node>) -> bool {
         let ast = self.ast;
         let mut is_typed = true;
         let mut pending = vec![operand];
@@ -337,7 +506,7 @@ impl<'a> Lowerer<'_, 'a> {
                     _ => is_typed &= !self.may_hold_missing_read(node),
                 },
                 _ if self.stored_reads.checked.contains(&node) => {
-                    self.stored_reads.undefined_reads.operands.push(node);
+                    operands.push(node);
                 }
                 // (A chain's own read, whose `?.`s are noted above.)
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {

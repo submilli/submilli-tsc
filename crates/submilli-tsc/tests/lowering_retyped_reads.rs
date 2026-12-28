@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use common::typecheck_to_typed_ast;
-use submilli_front_end::{Diagnostic, FileId};
+use submilli_front_end::{Diagnostic, ExprId, FileId, Type};
 
 const FILE: FileId = FileId(3);
 
@@ -259,6 +259,197 @@ fn an_array_declared_empty_takes_the_read() {
     ));
 }
 
+/// What an array declared empty holds, read at `T` with nothing that tests it, is
+/// the rule's error, which names the read put into it (I-1558).
+#[test]
+fn a_use_at_its_type_of_what_an_empty_array_holds_is_rejected() {
+    for (body, at) in [
+        ("const a = []; a.push(G); return a[0] + 1;", "a[0]"),
+        ("const a = []; a[0] = G; return a[0] + 1;", "a[0]"),
+        ("const a = []; a.push([G]); return a[0][0] + 1;", "a[0][0]"),
+        ("K = [G]; return K[0] + 1;", "K[0]"),
+        // (A local's read there throws at the run, whatever is beside it.)
+        ("const v = G; id(v); K = [G]; return K[0] + 1;", "K[0]"),
+    ] {
+        rejected(&format!("let K;\n{PREFIX}{body}\n}}"), at);
+    }
+    for body in [
+        "const a = []; a.push(G); return a[0] ?? 1;",
+        "const a = []; a.push(xs.length); return a[0] + 1;",
+        "const a = []; const v = G; a.push(v ?? 3); return a[0] + 1;",
+    ] {
+        accepted(&format!("{PREFIX}{body}\n}}"));
+    }
+}
+
+/// The types of the expressions of `source` whose text is `text`.
+fn types_of(source: &str, text: &str) -> Vec<Type> {
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:#?}");
+    let place = |at: u32| usize::try_from(at).unwrap();
+    (0..typed_ast.exprs_len())
+        .map(|index| typed_ast.try_expr(ExprId(u32::try_from(index).unwrap())))
+        .map(Result::unwrap)
+        .filter(|expr| source.get(place(expr.span.start)..place(expr.span.end)) == Some(text))
+        .map(|expr| expr.ty.clone())
+        .collect()
+}
+
+/// A use whose type TypeScript infers from a local that holds a stored read is
+/// typed with the read's `undefined` (I-1555), in each function that has no error
+/// at those types: another's keeps its local's read, which throws at the run.
+#[test]
+fn a_use_inferred_from_a_holding_local_is_typed_by_the_read_in_each_function() {
+    let maybe = Type::union(vec![Type::Number, Type::Undefined]);
+    let taken = "function a(xs: number[]): number { G = xs[5]; const v = G; return id(v) ?? 2; }";
+    // (`+ 1` is an error at `number | undefined`, and `a[0].toFixed(1)` one of the
+    // profile's: neither program has an error as TypeScript types it.)
+    let at_type = "function b(xs: number[]): number { G = xs[5]; const w = G; return id(w) + 1; }";
+    let tested = "function c(xs: number[]): string { G = xs[5]; const a = []; a.push(G); if (a[0] !== undefined) { return a[0].toFixed(1); } return \"\"; }";
+    let nested = "function d(xs: number[]): number { const g = (): number => { G = xs[5]; const z = G; return id(z) + 1; }; return g(); }";
+    let prefix = "let G: number | undefined = 0;\nfunction id<T>(x: T): T { return x; }\n";
+    for others in [
+        vec![],
+        vec![at_type],
+        vec![tested],
+        vec![nested],
+        vec![at_type, tested, nested],
+    ] {
+        for is_first in [true, false] {
+            let mut functions = others.clone();
+            functions.insert(if is_first { 0 } else { others.len() }, taken);
+            let source = format!("{prefix}{}\n", functions.join("\n"));
+            assert_eq!(
+                types_of(&source, "id(v)"),
+                std::slice::from_ref(&maybe),
+                "{source}"
+            );
+            for (other, call) in [(at_type, "id(w)"), (nested, "id(z)")] {
+                if others.contains(&other) {
+                    assert_eq!(types_of(&source, call), [Type::Number], "{source}");
+                }
+            }
+        }
+    }
+    // An array's is an error of the program's, whatever is beside it.
+    let stored =
+        "function e(xs: number[]): number { G = xs[5]; const a = []; a.push(G); return a[0] + 1; }";
+    for others in [
+        vec![taken],
+        vec![taken, at_type],
+        vec![at_type],
+        vec![taken, tested],
+    ] {
+        let source = format!("{prefix}{}\n{stored}\n", others.join("\n"));
+        rejected(&source, "a[0]");
+    }
+}
+
+/// The strict comparison of a first check that a read's own type satisfies is no
+/// error of the program's (I-1559); TypeScript's own is, and so is one the wider
+/// type does not satisfy.
+#[test]
+fn a_strict_comparison_is_made_at_the_types_of_the_last_check() {
+    for body in [
+        "const a = [G]; const b: (number | undefined)[] = a; return b[0] ?? 1;",
+        "const a = { x: G }; const b: { x?: number } = a; return b.x ?? 1;",
+        "const a = new Map([[\"a\", G]]); const b: Map<string, number | undefined> = a; return b.get(\"a\") ?? 1;",
+        "const wide = (y: (number | undefined)[]): number => y.length; const a = [G]; return wide(a);",
+    ] {
+        accepted(&format!("{PREFIX}{body}\n}}"));
+    }
+    for (body, at) in [
+        (
+            "const b: (number | undefined)[] = xs; id(G); return b.length;",
+            "b",
+        ),
+        (
+            "const a = [G]; const b: string[] = a; return b.length;",
+            "b",
+        ),
+    ] {
+        let source = format!("{PREFIX}{body}\n}}");
+        let found = found(&source);
+        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+        assert_eq!(found[0].0, at, "{source}\n{found:#?}");
+    }
+}
+
+/// A read found by the last check of a program that would need another is a
+/// planned refusal (STC0025): each link of this chain is found by one check more.
+#[test]
+fn a_read_past_the_last_check_is_refused() {
+    let program = |links: usize| {
+        let mut source = String::from(
+            "let G: number | undefined = 1;\nconst xs: number[] = [];\nfunction id<T>(x: T): T { return x; }\nG = xs[5];\nlet v0 = id(G); v0 = xs[5];\n",
+        );
+        for link in 1..links {
+            writeln!(source, "let v{link} = id(v{}); v{link} = xs[5];", link - 1).unwrap();
+        }
+        writeln!(source, "let last; last = v{};", links - 1).unwrap();
+        source
+    };
+    for links in [1, 2] {
+        accepted(&program(links));
+    }
+    let found = found(&program(3));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0, "v2", "{found:#?}");
+    assert!(
+        found[0].1.starts_with("this compiler cannot lower `v2`"),
+        "{found:#?}"
+    );
+}
+
+/// A program whose tree meets a limit only at the types of a trial (`id(v)?.n`
+/// tests a value that TypeScript types as always there, a level more) compiles as
+/// it did before the trial.
+#[test]
+fn a_limit_a_trial_meets_leaves_the_program_as_it_was() {
+    let program = |additions: usize| {
+        format!(
+            "let G: {{ n: number }} | undefined = {{ n: 1 }};\nfunction id<T>(x: T): T {{ return x; }}\nfunction f(xs: {{ n: number }}[]): number {{ G = xs[5]; const v = G; return {}(id(v)?.n ?? 2){}; }}\n",
+            "0 + (".repeat(additions),
+            ")".repeat(additions)
+        )
+    };
+    let source = program(1017);
+    accepted(&source);
+    let found = found(&program(1019));
+    assert_eq!(found.len(), 1, "{found:#?}");
+}
+
+/// Many functions whose locals hold a stored read by which TypeScript infers a
+/// type, each with an error at the read's type or none, take time linear in them.
+#[test]
+fn many_holding_locals_checked_again_take_linear_time() {
+    let program = |functions: usize| {
+        let mut source =
+            String::from("let G: number | undefined = 0;\nfunction id<T>(x: T): T { return x; }\n");
+        for function in 0..functions {
+            let last = ["?? 1", "+ 1"][function % 2];
+            writeln!(
+                source,
+                "function f{function}(xs: number[]): number {{ G = xs[5]; const v = G; const w = v; const a = []; a.push(G); return (id(w) {last}) + (a[0] ?? 1); }}"
+            )
+            .unwrap();
+        }
+        source
+    };
+    let time = |functions: usize| {
+        let source = program(functions);
+        let start = Instant::now();
+        accepted(&source);
+        start.elapsed()
+    };
+    let small = time(250);
+    let large = time(2_000);
+    assert!(
+        large < small * 24 + Duration::from_secs(2),
+        "{small:?} for 250, {large:?} for 2000"
+    );
+}
+
 /// TypeScript's own errors stay TypeScript's in a program checked again,
 /// once each; and what a store that is always there reaches keeps its type.
 #[test]
@@ -380,8 +571,8 @@ function f(xs: O[], ns: number[]): void {{
         "const n: O = r; use(n);",
     ));
     // An element's read (whatever its key), a local that holds a read, a cast
-    // of a read, and a text, which no check types so: the rule's error at the
-    // read.
+    // of a read, and a text, beside a stored read: the check that types both
+    // with their `undefined` takes them where the use does (I-1555).
     for operand in [
         "xs[7]",
         "xs[ns.length]",
@@ -393,25 +584,20 @@ function f(xs: O[], ns: number[]): void {{
         "[xs[3]][0]",
         "(xs[7] ?? G)",
     ] {
-        let source = program(
-            " const l = G;",
-            &format!("({operand} ?? H)"),
-            "id(E)",
-            "use(r);",
-        );
-        let found = found(&source);
-        assert!(
-            found.iter().any(|(at, message)| at == "H"
-                && message.contains("may hold the missing value of a read stored into it")),
-            "{source}\n{found:#?}"
-        );
+        for form in ["id(E)", "[E]", "({ a: E }).a"] {
+            accepted(&program(
+                " const l = G;",
+                &format!("({operand} ?? H)"),
+                form,
+                "use(r);",
+            ));
+        }
     }
-    rejected(&program("", "(xs[7]?.k ?? N)", "id(E)", "use(r);"), "N");
-    rejected(
+    accepted(&program("", "(xs[7]?.k ?? N)", "id(E)", "use(r);"));
+    accepted(
         "let S: string | undefined = \"\";
 function id<T>(x: T): T { return x; }
 function f(u: unknown, ss: string[]): void { S = ss[5]; const r = id(JSON.stringify(u) ?? S); }",
-        "S",
     );
 }
 

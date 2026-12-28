@@ -613,7 +613,7 @@ impl Lowerer<'_, '_> {
             WriteKind::Compound {
                 op: BinOp::Add,
                 value,
-            } if *ty == Type::String => {
+            } if *ty == Type::String || self.is_concatenation(node) => {
                 let lhs = self.lower_plus_operand(target, value)?;
                 let rhs = self.lower_plus_operand(value, target)?;
                 Ok(TypedExprKind::Binary { op, lhs, rhs })

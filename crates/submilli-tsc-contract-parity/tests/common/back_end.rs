@@ -267,6 +267,17 @@ pub fn trusts_its_guards(source: &str) -> bool {
         .any(|line| line.starts_with("// trusts its guards: "))
 }
 
+/// Whether the script `source` states in its leading comment lines (`//
+/// checked again: <why>`) that its first check has an error of the profile's
+/// that the check after it, which it is lowered from, has not (row
+/// `missing-read-storage`, D-1278).
+pub fn is_checked_again(source: &str) -> bool {
+    source
+        .lines()
+        .take_while(|line| line.starts_with("//"))
+        .any(|line| line.starts_with("// checked again: "))
+}
+
 /// The warnings the script `source` states in its leading comment lines
 /// (`// warns: <message>`): the check gives each and no other, and the script
 /// runs (row `to-string-shape`, a warning's alone).

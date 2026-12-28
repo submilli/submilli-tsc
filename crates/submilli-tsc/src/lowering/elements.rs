@@ -277,6 +277,16 @@ impl<'l> Lowerer<'l, '_> {
         if let Some(stop) = self.refuse_unviewed_utility(node, node.expression(self.ast)) {
             return Err(stop);
         }
+        // An element of a value TypeScript has none of (`xs ?? xs[0]` of an
+        // array, I-920), which it types `never`: the receiver and the key run,
+        // and a value found there after all has no element to read.
+        let receiver = node.expression(self.ast);
+        if self.is_never(receiver) {
+            let key = node.argument_expression(self.ast);
+            return self.after_receiver_effects(node, &[receiver, key], |lowerer| {
+                lowerer.unreached_read(node)
+            });
+        }
         // A member of a `this` narrowed to no subclass that its class does
         // not declare, by a literal key (`this["z"]`, `this[0]`), as by name
         // (`narrowed_this`, INT-065), before the routes of a type

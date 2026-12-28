@@ -164,7 +164,9 @@ TypeScript infers a type from such a read, the lowering stops before it lowers
 anything and `front_end::check` checks the same loaded program again, by a new
 checker that types those reads `T | undefined` (`lowering/retyped`, INT-147,
 D-1238; four checks at most), keeps the first check's TypeScript errors, and
-makes a later check's new ones the rule's.
+makes a later check's new ones the rule's. A program that compiles, whose
+locals or arrays declared empty hold such reads, is tried so too, and stays as it
+was where that gives an error (`Trial`, INT-148, D-1278).
 Beside the rule, `lowering/stored_locals` takes the reads of a local that holds
 a stored read (D-1239) and `lowering/stored_texts` says which `JSON.stringify`
 that gives no text is a store (D-1240). And it
@@ -368,8 +370,9 @@ lowering converts by the static type; PRF-034, D-1021),
 `ruled_out` (the values TypeScript rules out by the truth of a `!` whose
 operand may be missing or stale: a pass over the script before the lowering
 gives the `!`, the operators over it, the locals, and the functions nothing but
-calls by name take, the types they have where it is a `boolean`; a value is
-tested only where the back end reads it by its place's type; INT-161, D-1046),
+calls by name take, the types they have where it is a `boolean`; a value not of
+its place goes there as a `never`, and is tested only where it is called or
+iterated; INT-161, INT-148, D-1046, D-1280),
 `literals` (object, array and tuple literals: an object's members in
 source order and its fields' origins in canonical order, a spread's
 properties as sources of their own, a computed key's literal built by

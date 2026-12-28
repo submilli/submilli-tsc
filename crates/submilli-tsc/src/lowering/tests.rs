@@ -19592,6 +19592,37 @@ fn a_virtual_call_names_a_called_function_at_its_arity_and_is_checked_at_its_res
     );
 }
 
+/// A value TypeScript rules out is held at `unknown` and read at `never`, as a
+/// value of any type (`ruled_out`, I-984): the validator takes neither at another
+/// type.
+#[test]
+fn a_value_of_any_type_is_held_at_unknown_and_read_at_never() {
+    let source = "type U = { id: string };\nfunction take(x: string): string { return x; }\nfunction f(us: Record<string, U>, p: U, s: string): string { return take((!us[\"z\"] && p) || s); }";
+    let (typed_ast, _) = lowered_tree(source);
+    let is_any = |ident: &Ident| ident.name.starts_with("#any_");
+    let read = expression_ids(
+        &typed_ast,
+        |expr| matches!(&expr.kind, TypedExprKind::LocalRef { ident, .. } if is_any(ident)),
+    )[0];
+    let held = statement_ids(
+        &typed_ast,
+        |kind| matches!(kind, TypedStmtKind::Const { name, .. } if is_any(name)),
+    )[0];
+    assert_eq!(typed_ast.try_expr(read).unwrap().ty, Type::Never);
+    assert_eq!(
+        defect_after(source, |t| t.try_expr_mut(read).unwrap().ty = Type::String),
+        "a temporary is read at another type than its own"
+    );
+    assert_eq!(
+        defect_after(source, |t| {
+            if let TypedStmtKind::Const { ty, .. } = &mut t.try_stmt_mut(held).unwrap().kind {
+                *ty = Type::String;
+            }
+        }),
+        "a temporary is read at another type than its own"
+    );
+}
+
 #[test]
 fn a_switch_on_a_read_that_may_miss_states_its_unmatched_cases_as_written() {
     // Row `missing-value` (INT-010): the `switch` states its discriminant

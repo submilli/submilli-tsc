@@ -225,11 +225,11 @@ fn a_value_is_tested_only_where_the_back_end_reads_it_by_the_type_of_its_place()
         ("const g = (): false => !u;", "!u", None),
         ("const g = (x: false): void => {}; g(!u);", "!u", None),
         ("new Set([!u]);", "!u", None),
-        // The library reads an optional parameter by its type.
+        // The library's parameter of a primitive type takes it converted.
         (
             "const w = !u; if (w) { \"abc\".slice(w || n); }",
             "w || n",
-            Some("number|undefined"),
+            None,
         ),
         // An assertion to a number is checked.
         (
@@ -239,15 +239,36 @@ fn a_value_is_tested_only_where_the_back_end_reads_it_by_the_type_of_its_place()
         ),
         // A `throw` takes an error alone.
         ("const w = !u; if (w) { throw w; }", "w", Some("never")),
-        // Arithmetic computes with its type.
-        ("const w = !u || n; any(w * 2);", "w", Some("number")),
-        ("any((!u || n) > 2);", "(!u || n)", Some("number")),
-        ("const w = (!u && p) || n; any(w * 2);", "w", Some("number")),
+        // Arithmetic computes with what it is, but a `bigint`'s.
+        ("const w = !u || n; any(w * 2);", "w", None),
+        ("any((!u || n) > 2);", "(!u || n)", None),
+        ("const w = (!u && p) || n; any(w * 2);", "w", None),
+        ("const w = !u || 1n; any(w * 2n);", "w", Some("1n")),
+        ("const w = !u || 1n; any(w + 2n);", "w", Some("1n")),
         // (An object beside it of a read that may find no value is followed.)
         ("const w = (!u && us[\"b\"]) || n; any(w * 2);", "w", None),
         // What a member is read of is found at the run; one called or iterated is
-        // tested.
+        // tested, and so is a function or an iterable the library takes.
         ("const w = !u || p; any(w.id);", "w", None),
+        ("const w = !u || p; any(w.id.length);", "w", None),
+        ("const w = !u || id; any(w.trim());", "w", Some("string")),
+        (
+            "const w = !u || h; [1].map(w);",
+            "w",
+            Some("(arg0: number, arg1: number, arg2: number[]) => string"),
+        ),
+        (
+            "const w = !u || [n]; Math.max(...w);",
+            "w",
+            Some("number[]"),
+        ),
+        (
+            "const w = !u || [n]; for (const x of w) {}",
+            "w",
+            Some("number[]"),
+        ),
+        ("const w = !u || p; [p].push(w);", "w", None),
+        ("const w = !u || p; any(Object.keys(w));", "w", None),
         ("const w = !u || h; any(w());", "w", Some("() => string")),
         ("const w = !u || [n]; any([...w]);", "w", Some("number[]")),
         ("const w = !u || p; any({ ...w });", "w", None),
@@ -295,10 +316,7 @@ fn what_a_place_is_taken_as_is_no_matter_of_the_functions_before_it() {
             .collect::<Vec<String>>()
     };
     let alone = casts(0);
-    assert!(
-        alone.iter().any(|cast| cast == "number number"),
-        "{alone:?}"
-    );
+    assert!(alone.iter().any(|cast| cast == "never "), "{alone:?}");
     for before in 1..=12 {
         assert_eq!(casts(before), alone, "{before} functions before");
     }

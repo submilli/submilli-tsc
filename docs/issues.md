@@ -13075,10 +13075,8 @@ said:
   carrier the post-pass follows (`note_carrier` needs a decided type), so
   the `??` keeps no missing path for it. A cast with no check around it
   is fixed (INT-145: `(xs[0] as number) ?? 5`).
-- Owner: INT-148: a `never` carrier of such reads typed as its widened
-  parts (as `note_carrier` types one around a place's plain read, I-704),
-  its written type recorded so that the validator's widened-read rule
-  holds; with a parity script, missing and present.
+- Fixed in INT-148 (D-1279): such a conditional, and a comma, is typed as its parts
+  and takes the missing path. Parity `1267_*`.
 
 ## I-727 — A `switch` with no `default` on a stored read narrowed to `never` is the rule's error
 
@@ -13092,9 +13090,9 @@ said:
   `default` (`is_at_check`), so the read narrowed to `never` is at no
   check and no use that takes `undefined`: an over-refusal, no unsound
   tree.
-- Owner: INT-148 (a check's missing path): a `switch` with no `default`
-  whose discriminant is a stored read takes the missing value as a
-  comparison does, its cases' `===` deciding it; with a test.
+- Fixed in INT-148 (D-1279): such a `switch` takes the missing value, which no case
+  matches. One whose cases cover every value of the place's type stays the rule's
+  error (its end gives no result). Parity `1267_*`, `tests/lowering_stored_reads.rs`.
 
 ## I-728 — A read that may find no value assigned to a `case` clause's `let v;` throws
 
@@ -13110,10 +13108,8 @@ said:
   end did not load ("type mismatch: expected anyref, found i32"). A `let`
   outside a clause holds it (INT-145). Sound (it throws), not
   JavaScript's result.
-- Owner: INT-148: hold the read in a clause's guarded slot (the slot,
-  its ready flag and the `maybe_missing_locals` entry the back end
-  loads), with the rule's stored-read form (I-724's clause `let v;`) in
-  turn; with a parity script, missing and present.
+- Fixed in INT-148 (D-1279): the clause's guarded slot holds the read, a stored one
+  too. Parity `1267_*`, `tests/lowering_stored_reads.rs`.
 
 ## I-729 — A function's own local that holds a stored read throws where its use takes `undefined`
 
@@ -13157,10 +13153,8 @@ said:
   not exhaustive (absorbing it without that built a tree the validator
   rejected for a `switch` with no `default`, INT-145's fix check). Sound
   (it throws), not JavaScript's result.
-- Owner: INT-148 (a check's missing path): take a held discriminant of a
-  `switch` with a `default` as the `switch` arm takes a plain one, with a
-  test of each form with and without a `default` and a parity script,
-  missing and present.
+- Fixed in INT-148 (D-1279): the discriminant is held with `undefined`, with a
+  `default` and without. Parity `1267_*`.
 
 ## I-730 — A stored read as a shorthand member's default in an assignment pattern is never taken
 
@@ -13218,9 +13212,8 @@ said:
   `p` (`?.` is a check), but the chain's held value of the widened slot is
   then read as the missing value rather than taken as `undefined`. Sound
   (it throws), not JavaScript's result.
-- Owner: INT-148 (a check's missing path): take the held value of a `?.`
-  that tests a checked stored read as `undefined`, with a test and a parity
-  script, missing and present.
+- Fixed in INT-148 (D-1279), a contextually typed arrow's parameter too. Parity
+  `1267_*`.
 
 ## I-734 — A `?.` of a local that holds a read that may find no value throws inside a conversion
 
@@ -13232,8 +13225,7 @@ said:
   tests the read `a` holds (INT-140, D-775) and gives `undefined` there,
   but the local's own read into the chain's held value is decided as a
   read at `number`. Sound, not JavaScript's result.
-- Owner: INT-148 (a check's missing path), with a test and a parity
-  script, missing and present.
+- Fixed in INT-148 (D-1279), in a template too. Parity `1267_*`, `969_*`, `1241_*`.
 
 ## I-735 — The `path-narrowing-across-calls` detector fires on a call in another branch
 
@@ -17019,6 +17011,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   canonical numeric key", where JavaScript reads `undefined`. `b.a.concat([3])`
   of an array that is now a string ends the run with "internal host error".
   Upstream's front end writes the same trees and runs the same.
+- And of a value TypeScript rules out by a `!` that a place of a stated type holds
+  (INT-148, D-1280): `static cut(n: number) { return "abc".slice(n); }` given
+  `!users["z"] || 4`, a static field, a result; and of an operator's right operand
+  that TypeScript leaves out (`[1, 2].join(ks[3] ?? n)` of a missing `ks[3]` and a
+  number `n`, INT-148's generated programs; at the base too). The first held by `tests/ruled_out.rs` of the
+  parity crate.
 - Cause: the calls' arguments and receivers skip the test a live narrowed read
   makes at a use (`b.v.toUpperCase()` of a number and `Math.max(b.n, 1)` make
   it, and throw a `TypeError`).
@@ -17078,8 +17076,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   folded away and never lowered; now it is (D-1021 (3)), so a construct the
   lowering does not reach is refused there as anywhere else (`xs ?? JSON`, a
   literal with a getter, each by its own row). A property of a `never` lowers.
-- Owner: INT-148 (reads TypeScript narrows to `never` at a check): lower an
-  element of a `never` as its property is lowered; with a test.
+- Fixed in INT-148 (D-1279): the receiver and the key run and the element is a
+  `never`, as a property is. Parity `1267_*`. Left: `v?.["n"] ?? 6` past `v === undefined`
+  of a `const v = xs[5]` throws `MissingValueError` (JavaScript `6`; refused before):
+  the operator is a `never` too, and would be typed as its right operand. Owner:
+  INT-262.
 
 ## I-921 — A missing element in a condition that TypeScript types `unknown` throws
 
@@ -17093,8 +17094,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `decided_type`), so the read is checked where it is. The operators PRF-034
   types `unknown` itself mark their operands (`tested_parts`); TypeScript's own
   `unknown` does not.
-- Owner: INT-148: take the parts of a tested `unknown` operator as `undefined`;
-  with a test of each operator.
+- Fixed in INT-148 (D-1279, D-1280), with the two forms below: the parts of such an
+  operator are taken as `undefined`, and an operand TypeScript leaves out goes to its
+  place as a `never`. Parity `1267_*`, `1269_*`, `tests/lowering_narrowing.rs`. (A local
+  of the type `unknown`, `const v = c ? xs[5] : u`, throws by row `missing-value`.)
 - Two more of PRF-034's review (round 3's fix checks), each a `TypeError` or a `MissingValueError` with
   nothing stale, where JavaScript and the review base give the value:
   - `(m["q"] as number | string) ?? true` of a `Record<string, string>` without
@@ -17117,9 +17120,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - `const o = { q: (xs[0] && bx.off) ?? n }; const v = o.q; String(v || 5)` of an
     empty `xs`, a `bx.off` that is `false` and an `n` of 3: `"3"`. The value
     given in place of the missing one is of no type of the field's.
-  Fix: the operator's own slot takes what it may give (its type, the right
-  operand's and `undefined`), and each use of it tests that, as a missing read's
-  does; a test of each, with a falsy and a `null` right operand.
 
 ## I-922 — A `Record<string, undefined>` does not compile
 
@@ -17340,7 +17340,14 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `stale-library-values`, the library's own (I-917, SUB-2828).
 - `const o = { a: m || 5 }` of a pattern's name `m` typed `false`, whose member is
   read again in a condition past a test of it, throws, as at the base.
-- Owner: INT-148, with a test of each form above.
+- Fixed in INT-148 (D-1280), but for what throws by the back end's own reading, each
+  held in `tests/ruled_out.rs` of the parity crate: a member, an element or a record's
+  value of a value of another kind, a callback and an iterable the library takes past a
+  place of their type (I-1676); an element's key and an assertion's test (O-40), and a
+  `throw` (O-19); a library's call of what a place of its type holds, which traps
+  (I-917); and a union of an object and another kind joined to a string (`"a" +
+  (!users[k] || ann)`), whose module does not load (SUB-2376, row
+  `plus-object-operand`). Parity `1269_*`, the package case `ruled_out_booleans`.
 
 ## I-985 — An override with no stated result beside a pattern with a hole and a default: an internal failure
 
@@ -18721,11 +18728,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: `MissingValueError` at `v`, as at INT-147's review base (row
   `missing-value`): sound, not JavaScript's result. `id(G) ?? 2` itself runs
   (D-1238), and so does `show(v)` (D-1239).
-- Fix: check the program again with the local's read typed `T | undefined`, as
-  D-1238 does a stored read's, and go back to the check before it where that
-  gives an error: a program that is accepted now (`id(v) + 1`, right where the
-  value is there) must stay so without an operator's decision.
-- Owner: INT-148.
+- Fixed in INT-148 (D-1278 (3) for the operators): each gives JavaScript's result where
+  the check typed so has no error in the function; otherwise it throws as before
+  (`v!`, by O-42, and a `` `${v}` `` at a `` `${number}` `` do). Parity `1268_*`,
+  `tests/lowering_retyped_reads.rs`. An error in another function: I-1675.
 
 ## I-1556 — `x || undefined` and `x ?? undefined` of a missing object are read at its type in silence
 
@@ -18740,9 +18746,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: the same, `undefined` read at `{ k: number }` with no error, where row
   `missing-value` throws at such a use. The operator's missing path gives a value
   that its type leaves out (I-725's class).
-- Fix: an operator whose right operand is `undefined` beside a read that may find
-  no value is itself such a read, decided where it is used.
-- Owner: INT-148.
+- Fixed in INT-148 (D-1279): the operator is itself such a read, and throws
+  `MissingValueError` where it is read at `T`. Parity `1268_*`.
 
 ## I-1557 — A call that infers one type parameter from many arguments of distinct object types takes time that grows faster than the source
 
@@ -18766,13 +18771,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: the same, in silence. The place's row (`missing-read-storage`, O-137) says a
   read of `G` at `T` is an error, and the slot here has no type of its own. A local
   that holds the read throws there (`a.push(v)`).
-- Tried in INT-147: the program checked again with `G` typed `number | undefined`
-  (D-1238) gives the error, but refuses programs that run right, whose element is
-  tested and read again (`if (a[0] !== undefined) { return a[0].toFixed(1); }`), by
-  the rule of an element's read; and those of `a.push(v ?? G)`.
-- Fix: check again as D-1238 does, once the operator decides whether the tested
-  element is then refused as one of a `(number | undefined)[]` is.
-- Owner: INT-148.
+- Fixed in INT-148 (D-1278 (1)): a use of the element at `T` is STC0041; a program that
+  tests the element by a constant index and reads it again, or stores `v ?? G`, is
+  accepted as before; one that tests it as TypeScript does not narrow (`a.filter(
+  Boolean).map(v => v + 1)`) is rejected, as of a declared `(number | undefined)[]`. A
+  package's function that returns such an array declares `number[]`, TypeScript's, as
+  before, and is read at it: I-1675. Parity `1268_*`, `tests/lowering_retyped_reads.rs`.
 
 ## I-1559 — An error of the strict comparison stays where the read's own type would satisfy it
 
@@ -18783,9 +18787,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: "Type 'number[]' is not assignable to type '(number | undefined)[]'", the
   profile's strict comparison of the first check, though in the check again `a` is a
   `(number | undefined)[]`. The review base gives this error and STC0041.
-- Fix: `Retyping::keep_first_errors` keeps the errors that are the pin's own, which
-  needs the strict comparison's to be told apart where they are reported.
-- Owner: INT-148.
+- Fixed in INT-148 (D-1278 (4)): the strict comparison's errors are the last check's.
+  Parity `1268_*`, `tests/lowering_retyped_reads.rs`.
 
 ## I-1584 — `this[k]` of several names is refused where a class below redeclares a host class's static
 
@@ -18827,6 +18830,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (D-1253). Where it also uses a static that a class inherits from a built-in's
   constructor (`this.from(x)`), the call is STC0025; the base refused that program at
   the static.
+- Since INT-148 (D-1278; its landing's rust review) this also shows where a throw hid it:
+  `static g(i: number, s: string): string { G = xs[i]; const v = G; return f(this.F) +
+  o.join(this.k(s) + (id(v) ?? 2)); }` of a missing `xs[i]` threw a `MissingValueError` at
+  `v`, and now gives the last body's `this.k` in the list of each.
 - Fix: such arguments held in temporaries of the same names in every body, in the
   order written; or, as a contract extension, a list keyed by the call's expression.
 - Owner: INT-250.
@@ -18929,7 +18936,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `Narrowed(o.v → X).x` under the test of `o`. The step's own type (`chains`'
   `step_type`) has lost the constraint's `undefined`. Right: `o.v?.x`, `(o?.v)?.x`,
   `const h = o?.v; h?.x`, and the type written out.
-- Owner: INT-148.
+- Fixed in INT-148 (D-1279): the step's type keeps the constraint's `undefined`. Parity
+  `1267_*`.
 
 ## I-1616 — Node's type stripping drops the parentheses of a chain another `?.` follows
 
@@ -18993,3 +19001,84 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - **For the operator:** row `guard-drops-member` (O-437, `Proposed`): a guard's `true` keeps each
   member that is comparable to its type, narrowed to both.
 - Owner: PRF-133.
+
+## I-1674 — A chain of locals each typed by the one before it is refused past the fourth check
+
+- Program (INT-148): `let G: number | undefined = 1; const xs: number[] = []; function
+  id<T>(x: T): T { return x; } G = xs[5]; let v0 = id(G); v0 = xs[5]; let v1 = id(v0);
+  v1 = xs[5]; let v2 = id(v1); v2 = xs[5]; let last; last = v2;`.
+- TypeScript: accepted; JavaScript runs it.
+- Ours: STC0025, "this compiler cannot lower `v2`": each check finds the next local's
+  reads, and a program is checked four times at most (D-1238 (3)). Two such locals run.
+- Fix: a check for each round that finds a read it has not typed, within the program's
+  own work budget, in place of the constant; the time stays the checks' number times
+  one check's.
+- Owner: HRD-002 (budgets). Test: `a_read_past_the_last_check_is_refused`.
+
+## I-1675 — An error in another function leaves every local that holds a stored read at its throw
+
+- Program (INT-148): `let G: number | undefined = 1; const xs: number[] = []; function
+  id<T>(x: T): T { return x; } function g() { G = xs[5]; const v = G; return id(v); }
+  function h(): number { return g() + 1; } function k(): number { G = xs[5]; const v =
+  G; return id(v) ?? 2; } function main(): number { return k(); }`.
+- TypeScript: accepted; JavaScript `2` (without `h`, ours too).
+- Ours: `MissingValueError` at `v`, as before INT-148. Typed `T | undefined`, `g`'s
+  inferred result is an error in `h`, which holds none of the reads; the trial leaves
+  out the reads of the functions its errors are in (D-1278), so none is left out and the
+  program stays as it was.
+- So does a package's exported function whose inferred result such a read types, with
+  no error (INT-148's behavior review): `export function f() { G = xs[5]; const v = G;
+  return id(v); }` beside `export function h(): number { G = xs[5]; const v = G; return
+  id(v) ?? 2; }`. The trial changes `f`'s declaration, so it is not taken, and `h()`
+  throws. And `export function f() { G = xs[5]; const a = []; a.push(G); return a; }`
+  declares `number[]`, whose element a consumer reads as `undefined` in silence, as
+  before INT-148 (I-1558).
+- Fix: leave out the reads of the functions whose inferred results the error's function
+  calls, or split the reads in halves until those that give the error are found.
+- Owner: INT-262.
+
+## I-1676 — Upstream: a value of another kind than its static type is read by the static type
+
+- Program (INT-148; row `stale-negation`): `function spare(): string[] { return
+  !users["z"] || ["a"]; } String(spare().length)` of a user that is missing, and
+  `spare()[0]`, `["b"][!users["z"] || n]`, a `Record<string, string>`'s value that is
+  `true`, `[1].map(call)` and `new Set(all)` of values stored in a static field.
+- JavaScript: `undefined` for the reads, `"boolean"` for the `typeof` of the record's
+  value, a `TypeError` for the callback and the iterable.
+- The back end: "TypeError: Member is not callable" and "type mismatch: expected …", and
+  an `Error` for the last two. All can be caught. (A library's call of such a value
+  off a parameter, a static field or a result traps: I-917.) Likewise
+  `"a,b".split(value)`, `"abc".replace("b", value)`, `Number(value)` and
+  `encodeURIComponent(value)` of an object or a boolean, `(5).toFixed(NaN)` (a
+  `RangeError`; JavaScript `"5"`), `(12.5).toPrecision(NaN)` (`"12.5"`; JavaScript a
+  `RangeError`) and `Array.from({ length: true })`.
+- A nested array pattern gives an `Error` for JavaScript's `TypeError` too (INT-148's
+  first fix check): `const [[a]] = [!users[k] || "sq"]`, `const { w: [a] } = …`, such a
+  pattern of a parameter, and `for (const [a] of …)`.
+- `const user = users["k"]; RegExp.escape((!users[k] && user) || "a")`, an object, gives `"\[object\x20Object\]"` for
+  JavaScript's `TypeError`, as before INT-148 (found at its landing).
+- One form traps, "cast failure", which no `catch` sees (the same check; as before
+  INT-148): a member read of a static method's result or parameter of a class's type.
+  `class C { id = "c"; } class M { static of(k: string): C { return !users[k] || new C();
+  } }`, `String(M.of("z").id)` of a missing user, and `static of(c: C): string { return
+  String(c.id); }` given `true`. JavaScript gives `"undefined"`.
+- Fix (a runtime change): `prelude/closure.rs` and the `Set`'s and `Map`'s constructors
+  throw a `TypeError`; a data member or an element of a receiver of another kind gives
+  that kind's own, or `undefined`.
+- Upstream issue: SUB-2875. Held by `tests/ruled_out.rs` of the parity crate.
+
+## I-1677 — A member of an operator over a value TypeScript rules out and a class's instance
+
+- Program (INT-148's first fix check): `type U = { id: string }; class C { a: number = 3;
+  } function f(us: Record<string, U>, c: C): number { return (!us["z"] || c).a; }` of a
+  user that is there. So do a write, a `++`, a getter, a setter and a subclass's field;
+  and `((!us["z"] && p) || c).a` of a missing user traps, "cast failure".
+- TypeScript: accepted, as `!us["z"]` is `false` to it; JavaScript `3`.
+- Ours: the module does not load, "type mismatch: expected (ref $type), found (ref
+  $type)", as before INT-148. The operator is typed `C` over a left operand typed
+  `boolean`. With an object type in place of the class it gives `3`, and so does `const l
+  = !us["z"] || c; l.a`, whose operator is typed `true | C`.
+- Fix: type the operator by what its operands may be, and read the member of it held at
+  the place's type, as `Input::Receiver` does of the other receivers; if the back end
+  still builds no module of that tree, the note is upstream's.
+- Owner: INT-262.

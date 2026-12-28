@@ -200,7 +200,7 @@ use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
 pub(crate) use auto_accessors::is_auto_accessor_storage;
 pub(crate) use evaluations::take_evaluation;
-pub(crate) use retyped::{CheckAgain, Retyping, UndefinedReads};
+pub(crate) use retyped::{CheckAgain, Retyping, Trial, TriedReads, UndefinedReads, Verdict};
 use rustc_hash::FxHashMap;
 pub(crate) use script::LoweringFailure;
 pub(crate) use stored_reads::is_dropped;
@@ -222,9 +222,14 @@ pub(crate) enum Unit<'u> {
 
 /// What [`lower`] gives.
 pub(crate) enum Lowering {
-    /// The tree, of a package its declaration, and the lowering's own
-    /// errors.
-    Tree(TypedAst, Option<PackageDeclaration>, Vec<Diagnostic>),
+    /// The tree, of a package its declaration, the lowering's own errors, and
+    /// the reads another check may be tried with (`retyped`).
+    Tree(
+        TypedAst,
+        Option<PackageDeclaration>,
+        Vec<Diagnostic>,
+        TriedReads,
+    ),
     /// Nothing is lowered: TypeScript infers types from these reads that may
     /// hold a stored missing value, so the program is checked again with
     /// each typed so (`retyped`).
@@ -336,6 +341,7 @@ pub(crate) fn lower(
         declaration,
         with_errors,
         undefined_reads,
+        tried,
     } = script::lower_script(
         ast,
         checker,
@@ -366,7 +372,7 @@ pub(crate) fn lower(
             diagnostics: refusals,
         });
     }
-    Ok(Lowering::Tree(typed_ast, declaration, refusals))
+    Ok(Lowering::Tree(typed_ast, declaration, refusals, tried))
 }
 
 /// `diagnostic`, a refusal of the lowering's, with each name it quotes in

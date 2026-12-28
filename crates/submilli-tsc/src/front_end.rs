@@ -52,7 +52,7 @@ use crate::flags::ModuleDetectionKind;
 use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY};
 use crate::hashing::KeyedState;
-use crate::lowering::{Lowering, Retyping, UndefinedReads};
+use crate::lowering::{Lowering, Retyping, Trial, TriedReads, UndefinedReads, Verdict};
 use crate::memory_fs::MemoryFs;
 use crate::modules::{Modules, Resolution};
 use crate::prelude::{CompilerOptions, Node, SyntaxKind, Tristate};
@@ -60,6 +60,7 @@ use crate::program::{self, CheckerPool, Program};
 pub use crate::sources::SourceModule;
 use crate::sources::{Edit, Files, before_edits, literal_text};
 use crate::syntax_tree::SyntaxTree;
+use submilli_tsc_core::budget::Spent;
 use submilli_tsc_core::byte_text::{port_form_from_utf8, text_byte_offset};
 use submilli_tsc_core::options::{Profile, SubmilliScope};
 
@@ -204,36 +205,47 @@ pub fn check(
         unit,
         features,
     };
-    // One check, and another for each round of reads that may hold a stored
-    // missing value by which TypeScript infers a type (row
-    // `missing-read-storage`, `lowering`'s `retyped`).
-    let mut retyping = Retyping::default();
     let budget = program.ast().budget();
     let loaded = budget.spent_so_far();
+    let mut retyping = Retyping::default();
+    let (mut kept, tried) = compile.check(&program, &loaded, &mut retyping)?;
+    if tried.is_empty() || kept.2.iter().any(crate::diagnostic::Diagnostic::is_error) {
+        return Ok(kept);
+    }
+    // The program compiles: what may be typed better is tried.
+    let mut trial = Trial::new(tried);
     loop {
-        let checked = boundary::check_loaded_with_undefined_reads(
-            &program,
-            retyping.reads(),
-            |program, pool, diagnostics| compile.lower(program, pool, diagnostics, &mut retyping),
-        )
-        // (A later check that fails loses none of the first's errors.)
-        .map_err(|failure| {
-            located(failure, modules)
-                .with_prior_diagnostics(&crate::diagnostic::project_all(retyping.first_errors()))
-        })?;
-        match checked.map_err(CompileError::from)?? {
-            Round::Done(checked) => return Ok(checked),
-            Round::CheckAgain(reads) => {
-                retyping.add(reads);
-                budget.return_to(&loaded);
+        budget.return_to(&loaded);
+        let mut retyping = trial.retyping(&retyping);
+        let checked = match compile.check(&program, &loaded, &mut retyping) {
+            Ok((checked, _)) => checked,
+            // (A limit the wider types meet is no error of the program's.)
+            Err(CompileError {
+                fatal: Some(CompilerFailure::Limit { .. }),
+                ..
+            }) => return Ok(kept),
+            Err(failure) => return Err(failure),
+        };
+        match trial.verdict(checked.2.clone(), checked.1 == kept.1) {
+            Verdict::Taken => return Ok(checked),
+            Verdict::Refused(errors) => {
+                kept.2.extend(errors);
+                return Ok(kept);
             }
+            Verdict::TakenAndNext(next) => {
+                kept = checked;
+                trial = next;
+            }
+            Verdict::Next(next) => trial = next,
+            Verdict::AsItWas => return Ok(kept),
         }
     }
 }
 
 /// What one check of a compile's program gives ([`CheckedCompile::lower`]).
 enum Round {
-    Done(Checked),
+    /// The program checked, and the reads another check may be tried with.
+    Done(Checked, TriedReads),
     /// The reads the next check types with `undefined`.
     CheckAgain(UndefinedReads),
 }
@@ -249,6 +261,39 @@ struct CheckedCompile<'c> {
 }
 
 impl CheckedCompile<'_> {
+    /// Checks and lowers the program, with one check, and another for each
+    /// round of reads that may hold a stored missing value by which TypeScript
+    /// infers a type (row `missing-read-storage`, `lowering`'s `retyped`),
+    /// each with the allowances `loaded` of a loaded program. `retyping` is
+    /// what the checks before these found.
+    fn check(
+        &self,
+        program: &Program,
+        loaded: &Spent,
+        retyping: &mut Retyping,
+    ) -> Result<(Checked, TriedReads), CompileError> {
+        loop {
+            let checked = boundary::check_loaded_with_undefined_reads(
+                program,
+                retyping.reads(),
+                |program, pool, diagnostics| self.lower(program, pool, diagnostics, retyping),
+            )
+            // (A later check that fails loses none of the first's errors.)
+            .map_err(|failure| {
+                located(failure, self.modules).with_prior_diagnostics(
+                    &crate::diagnostic::project_all(retyping.first_errors()),
+                )
+            })?;
+            match checked.map_err(CompileError::from)?? {
+                Round::Done(checked, tried) => return Ok((checked, tried)),
+                Round::CheckAgain(reads) => {
+                    retyping.add(reads);
+                    program.ast().budget().return_to(loaded);
+                }
+            }
+        }
+    }
+
     /// The program's diagnostics and its typed AST, from the check that
     /// `pool` holds, or the reads it is checked again for. `retyping` is what
     /// the checks before this one found.
@@ -277,7 +322,10 @@ impl CheckedCompile<'_> {
         // A program TypeScript checked nothing of has no tree (D-235).
         if syntax_errors {
             let tree = TypedAst::with_package(self.package_name);
-            return Ok(Ok(Round::Done((tree, None, projected))));
+            return Ok(Ok(Round::Done(
+                (tree, None, projected),
+                TriedReads::default(),
+            )));
         }
         // The check is over: the questions after it keep its records
         // (D-392).
@@ -324,11 +372,11 @@ impl CheckedCompile<'_> {
         );
         drop(covering);
         Ok(match lowered {
-            Ok(Lowering::Tree(typed_ast, declaration, mut lowered)) => {
+            Ok(Lowering::Tree(typed_ast, declaration, mut lowered, tried)) => {
                 gate.recover(&mut lowered);
                 retyping.name_errors(&mut projected);
                 projected.extend(lowered);
-                Ok(Round::Done((typed_ast, declaration, projected)))
+                Ok(Round::Done((typed_ast, declaration, projected), tried))
             }
             Ok(Lowering::CheckAgain(reads)) => Ok(Round::CheckAgain(reads)),
             Err(crate::lowering::LoweringFailure {

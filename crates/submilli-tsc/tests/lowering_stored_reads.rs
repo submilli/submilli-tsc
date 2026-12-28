@@ -251,13 +251,13 @@ fn clauses_assertions_and_never_calls_end_the_path_where_they_take_undefined_out
     for body in [
         "switch (G) { case 1: return G + 1; default: return 0; }",
         "switch (typeof G) { case \"undefined\": return 0; } return G + 1;",
+        "switch (G) { case 1: return 1; } return 0;",
     ] {
         accepted(&format!("{prefix}  {body}\n}}"));
     }
     for body in [
         "switch (xs.length) { case 1: return G + 1; default: return 0; }",
         "log(G); return G + 1;",
-        "switch (G) { case 1: return 1; } return 0;",
     ] {
         let source = format!("{prefix}  {body}\n}}");
         assert!(!rejected(&source).is_empty(), "{source}");
@@ -2893,10 +2893,10 @@ fn a_held_discriminant_takes_the_checked_read() {
         .map(|diagnostic| diagnostic.message.as_str())
         .collect();
     assert_eq!(messages, ["Cannot find name 'nope'."]);
-    // (A `switch` with no `default`, or an exhaustive one, takes no stored
-    // read as a check: the rule's error at `T`; a read of row
-    // `missing-value` held there stays the local's, with no failure of
-    // the tree, I-731.)
+    // (An exhaustive `switch` with no `default` takes no stored read as a
+    // check: the rule's error at `T`. Any other goes on past its cases, as one
+    // with a `default` does, I-727, and so does a read of row `missing-value`
+    // held there, I-731.)
     let exhaustive = "type K = 1 | 2;\nconst one: 1 = 1;\n";
     assert_eq!(
         rejected(&format!(
@@ -2904,12 +2904,9 @@ fn a_held_discriminant_takes_the_checked_read() {
         )),
         ["H"]
     );
-    assert_eq!(
-        rejected(&format!(
-            "{prefix}function f(xs: number[], k: number): number {{ G = xs[5]; switch (G) {{ case k: return 1; }} return 9; }}\n"
-        )),
-        ["G"]
-    );
+    accepted(&format!(
+        "{prefix}function f(xs: number[], k: number): number {{ G = xs[5]; switch (G) {{ case k: return 1; }} return 9; }}\n"
+    ));
     accepted(&format!(
         "{prefix}{exhaustive}function f(ks: K[]): number {{ const v = ks[5]; switch (v) {{ case one: return 1; case 2: return 2; }} }}\n"
     ));
@@ -3086,10 +3083,9 @@ fn template_literal_types_used_assignments_and_held_arguments_take_the_read() {
     }
 }
 
-/// A `case` clause's `let` of no type and no initializer is no local that
-/// holds a read in either pass (the lowering may declare it around the
-/// `switch`): TypeScript types it `T | undefined` by a stored read assigned
-/// to it (INT-147); one with a written type takes it.
+/// A `case` clause's `let` of no type and no initializer holds a stored read
+/// assigned to it, though the lowering may declare it around the `switch`
+/// (I-728): a use at `T` throws, as one of any other local does.
 #[test]
 fn a_case_clauses_let_takes_the_read() {
     // (Past a `switch` with a `default` that returns, a `return` is
@@ -3109,11 +3105,7 @@ fn a_case_clauses_let_takes_the_read() {
         for tail in [hoisted, ""] {
             let source = program(clause, "", tail);
             accepted(&source);
-            assert_eq!(
-                rejected_as_inferred(&source.replace("v ?? 21", "v")),
-                ["return"],
-                "{source}"
-            );
+            accepted(&source.replace("v ?? 21", "v"));
             accepted(&program(clause, ": number | undefined", tail));
         }
     }
@@ -3549,4 +3541,20 @@ fn a_value_typed_by_the_read_and_a_held_one_take_it() {
         ["Cannot find name 'nope'."],
         "{source}"
     );
+}
+
+/// An operator whose right operand is `undefined` past a read that may find no value
+/// is such a read (I-1556, D-1279): stored into a place TypeScript narrows, its
+/// reads at `T` are the rule's error, as those of the read alone are.
+#[test]
+fn an_operator_that_gives_undefined_past_a_read_is_a_store_of_the_rule() {
+    let program = |value: &str, used: &str| {
+        format!(
+            "let H: {{ n: number }} | undefined;\nfunction f(os: {{ n: number }}[]): number {{ H = {value}; return {used}; }}\n"
+        )
+    };
+    for value in ["os[0]", "os[0] || undefined", "os[0] ?? undefined"] {
+        assert_eq!(rejected(&program(value, "H.n")).len(), 1, "{value}");
+        accepted(&program(value, "H?.n ?? 1"));
+    }
 }

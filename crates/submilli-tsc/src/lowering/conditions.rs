@@ -404,11 +404,6 @@ impl Lowerer<'_, '_> {
             return Ok((rhs, Type::Unknown));
         }
         let taken = self.left_out_operand(node, (rhs, rhs_ty), reached)?;
-        // (Nothing follows a value through its cast, unless the back end
-        // follows the left one's, and the operator's with it.)
-        if taken != rhs && !self.is_followed(left) {
-            self.hold_value(node);
-        }
         let ty = self.held_parts_type((node, node), ty, &[lhs, taken], construct)?;
         Ok((taken, ty))
     }
@@ -420,22 +415,14 @@ impl Lowerer<'_, '_> {
     /// takes it only where the left operand does not have its type:
     /// - of a read that may find no value, it is held as it is: the
     ///   operator takes it by the value (row `missing-value`,
-    ///   `missing_reads`);
-    /// - of a read whose value may be of another type than TypeScript's and
-    ///   that the back end follows as one of any type (`stale_reads`'
-    ///   `is_followed`), it is seen as an `unknown`, which every value is:
-    ///   the operator gives it as it is, as JavaScript does, and a use that
-    ///   needs the type checks it there;
-    /// - of any other, whose value had its type when it was held or cast,
-    ///   it is a cast checked at the operator's type, which throws a
-    ///   `TypeError` for a value that came past the types. (Not an
-    ///   `unknown`: the back end takes the operator's value for one of its
-    ///   type, an object always truthy, and converts one it takes for a
-    ///   string, a number or a boolean.) Of a type whose test the back end
-    ///   cannot make, a function's, it is tested as a `never`, which no
-    ///   value is. A `!x` typed `false` by the narrowing of a stale `x` is
-    ///   a `true`, so of the type `false` or `true` the test is of any
-    ///   boolean: `!b.v && other()` is what `other()` gives.
+    ///   `missing_reads`), and an `undefined` it may be as the read's
+    ///   missing value ([`Self::missing_operand`], I-1556);
+    /// - of any other, whose value came past TypeScript's types, it goes as the
+    ///   `never` it is to TypeScript (`ruled_out`'s `value_of_any_type`), and
+    ///   so does the operator's value on from it. Of the type `false` or
+    ///   `true` it is as it is where it is any boolean: a `!x` typed `false` by
+    ///   the narrowing of a stale `x` is a `true`, and `!b.v && other()` is
+    ///   what `other()` gives.
     pub(super) fn left_out_operand(
         &mut self,
         node: Node,
@@ -443,52 +430,47 @@ impl Lowerer<'_, '_> {
         reached: u32,
     ) -> Step<ExprId> {
         let (left, right) = (node.left(self.ast), node.right(self.ast));
+        if self.is_left_out(right) && rhs_ty.names_undefined() && self.may_hold_missing_read(left) {
+            return self.missing_operand(node, (rhs, rhs_ty), reached);
+        }
         if !self.is_left_out(right)
             || self.may_hold_missing_read(left)
             || self.is_typed_one_boolean(left) && self.may_give_no_value(right)
         {
             return Ok(rhs);
         }
-        let result = self.recorded_type(node)?;
-        let target_ty = self.left_out_type(left, result);
-        if target_ty == rhs_ty {
+        if self.recorded_type(node)? == rhs_ty {
             return Ok(rhs);
         }
-        // (A union is tested as it is: one of an object and a `true` is taken
-        // for always truthy.)
-        let check = match &target_ty {
-            Type::Unknown => None,
-            union @ Type::Union(_) => Some(Box::new(union.clone())),
-            tested => Some(Box::new(super::stale_reads::tested_as(tested))),
-        };
-        self.sink(right, reached, 1)?;
-        // (The cast is the operator's: the right operand's span is its own
-        // value's, of its own type.)
-        let span = self.span(node)?;
-        let seen = self.push_expr(
-            TypedExprKind::Cast {
-                value: rhs,
-                check,
-                target_ty: target_ty.clone(),
-            },
-            span,
-            target_ty,
-        )?;
-        self.externals.casts.insert(seen);
-        Ok(seen)
+        self.sink(right, reached, 2)?;
+        // (The span of the operator token: the operator and its right operand each
+        // have the type TypeScript gives them at their own.)
+        self.value_of_any_type(node.operator_token(self.ast), rhs)
     }
 
-    /// The type a right operand TypeScript leaves out is cast to beside the
-    /// left operand `left`, in an operator of the type `result`
-    /// ([`Self::left_out_operand`]).
-    pub(super) fn left_out_type(&mut self, left: Node, result: Type) -> Type {
-        if self.is_followed(left) || self.is_ruled_out_never(left) {
-            Type::Unknown
-        } else if self.untested_part(&result).is_some() {
-            Type::Never
-        } else {
-            result
+    /// The right operand `rhs` of the `??` or `||` `node`, `reached` levels
+    /// deep, which may be the `undefined` that TypeScript leaves out of the
+    /// operator's type, where the left one may be a read that finds no value:
+    /// held as a chain's missing value is (`chains`' `missing_value`), so that
+    /// a use decides it as that read's.
+    fn missing_operand(
+        &mut self,
+        node: Node,
+        (rhs, rhs_ty): (ExprId, Type),
+        reached: u32,
+    ) -> Step<ExprId> {
+        let (left, right) = (node.left(self.ast), node.right(self.ast));
+        let ty = match super::structures::without_undefined(rhs_ty.peel().clone()) {
+            Type::Undefined | Type::Void | Type::Never => self.recorded_type(node)?,
+            present => present,
+        };
+        if ty.holds_undefined() {
+            return Ok(rhs);
         }
+        self.sink(right, reached, 2)?;
+        let span = self.span(left)?;
+        let name_span = self.span(node.operator_token(self.ast))?;
+        self.missing_value(node, (span, name_span), &ty, |_| Ok(rhs))
     }
 
     /// Whether the expression `value` is an operand TypeScript leaves out of

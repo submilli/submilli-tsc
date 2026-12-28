@@ -449,7 +449,13 @@ impl<'a> Checker<'a> {
                 if operator == SyntaxKind::BarBarEqualsToken {
                     self.check_assignment_operator(left, operator, right, left_type, right_type);
                 }
-                result_type
+                // SUBMILLI INTERVENTION (O-137): an operator whose left
+                // operand may be missing by a read that has no type with
+                // `undefined`, and whose right one holds a stored missing
+                // value, gives it where the program is checked again for that
+                // (`hook_undefined_read`, row `missing-read-storage`); Go:
+                // checker/checker.go:checkBinaryLikeExpressionWorker
+                self.hook_undefined_read(error_node, result_type)
             }
             SyntaxKind::QuestionQuestionToken | SyntaxKind::QuestionQuestionEqualsToken => {
                 if operator == SyntaxKind::QuestionQuestionToken {
@@ -468,7 +474,10 @@ impl<'a> Checker<'a> {
                 if operator == SyntaxKind::QuestionQuestionEqualsToken {
                     self.check_assignment_operator(left, operator, right, left_type, right_type);
                 }
-                result_type
+                // SUBMILLI INTERVENTION (O-137): as of the `||` above
+                // (`hook_undefined_read`, row `missing-read-storage`); Go:
+                // checker/checker.go:checkBinaryLikeExpressionWorker
+                self.hook_undefined_read(error_node, result_type)
             }
             SyntaxKind::EqualsToken => {
                 self.check_assignment_operator(left, operator, right, left_type, right_type);

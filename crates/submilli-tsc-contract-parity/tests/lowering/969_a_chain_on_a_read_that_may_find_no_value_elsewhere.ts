@@ -4,9 +4,9 @@
 // `missing-value`, INT-140, D-775), the chain is itself a missing read: it
 // throws `MissingValueError`, which names the read, where the read finds
 // none, as upstream's chain does (JavaScript would give `undefined`): a
-// value of `number`, an operand, a template, a local a closure captures
-// (which holds no read), a use of a local that holds it. A chain of a type
-// parameter's type is one too (INT-143): `undefined` in a result of `T |
+// value of `number`, an operand, a local a closure captures (which holds no
+// read), a use of a local that holds it; a template takes the `undefined`
+// (INT-148). A chain of a type parameter's type is one too (INT-143): `undefined` in a result of `T |
 // undefined`. An asserted chain's `!` throws `TypeError`. A conditional base whose
 // branches may each miss is named whole; a chain that is a `??`'s right
 // operand is a check where the `??` is one (`a ?? b?.x ?? 8`). A class
@@ -62,7 +62,7 @@ function main(): number {
   const r: Record<string, P> = {};
   check(missing(() => { const n: number = xs[i]?.x; console.log(n); }) === "`xs[i]` on line 63 found no value", "a number");
   check(missing(() => { console.log(r.k?.x + 1); }) === "`r.k` on line 64 found no value", "an operand");
-  check(missing(() => { console.log(`${xs[i]?.x}`); }) !== "none", "a template");
+  check(`${xs[i]?.x}` === "undefined", "a template");
   check(missing(() => { const h = xs[i]?.x; const read = (): number => h; console.log(read()); }) !== "none", "a captured local");
   check(missing(() => { const h = xs[i]?.x; console.log(h + 1); }) === "`h` is missing: `xs[i]` on line 67 found no value", "a held local's use");
   check(missing(() => { const v = xs[i]; const n: number = v?.x; console.log(n); }) === "`xs[i]` on line 68 found no value", "a held local's chain");

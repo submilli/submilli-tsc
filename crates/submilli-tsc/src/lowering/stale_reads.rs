@@ -175,9 +175,10 @@ impl Lowerer<'_, '_> {
                 Question::Stale | Question::Followed,
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression,
             ) => self.is_narrowed_access(node) || self.is_assumed_assigned(node),
-            (Question::Stale | Question::Followed | Question::LeftOut, _) => {
-                self.is_missing_path(node)
+            (Question::Stale | Question::Followed, _) => {
+                self.is_missing_path(node) || self.gives_any_type(node)
             }
+            (Question::LeftOut, _) => self.is_missing_path(node),
             (Question::NoValue, _) => self.may_give_no_value(node),
             (Question::Unsure, SyntaxKind::Identifier) => {
                 let symbol = self.symbol_at(node);
@@ -356,9 +357,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// Whether the lowering will write a cast of the value of `node`, whose
-    /// parts are decided: of an assertion to another type (`casts`'
-    /// `cast_value`), or of a right operand TypeScript leaves out beside a left
-    /// one that is not followed (`conditions`' `value_operands`).
+    /// parts are decided: of an assertion to another type (`casts`' `cast_value`).
     fn is_cast_foreseen(&mut self, node: Node) -> bool {
         let ast = self.ast;
         match node.kind(ast) {
@@ -368,30 +367,26 @@ impl Lowerer<'_, '_> {
                 let operand = skip_parentheses(ast, node.expression(ast));
                 self.foreseen_type(node) != self.foreseen_type(operand)
             }
-            SyntaxKind::BinaryExpression
-                if is_value_operator(ast, node) && self.sole_left_operand(node).is_none() =>
-            {
-                self.is_right_cast_foreseen(node, node.left(ast), node.right(ast))
-            }
             _ => false,
         }
     }
 
-    /// Whether the right operand of the operator `node` will be cast beside a
-    /// left one that is not followed (`conditions`' `value_operands`).
-    fn is_right_cast_foreseen(&mut self, node: Node, left: Node, right: Node) -> bool {
-        if !self.is_left_out(right)
-            || is_tested(self.ast, node)
-            || self.may_hold_missing_read(left)
-            || self.is_followed(left)
+    /// Whether the operator `node` may give a right operand that TypeScript leaves
+    /// out of its type, past a left one that is not of that one's, where nothing
+    /// tests it: a value of any type (`conditions`' `left_out_operand`).
+    fn gives_any_type(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        if node.kind(ast) != SyntaxKind::BinaryExpression
+            || !is_value_operator(ast, node)
+            || self.sole_left_operand(node).is_some()
         {
             return false;
         }
-        let Some(result) = self.foreseen_type(node) else {
-            return false;
-        };
-        let target = self.left_out_type(left, result);
-        self.foreseen_type(right) != Some(target)
+        let (left, right) = (node.left(ast), node.right(ast));
+        self.is_left_out(right)
+            && !is_tested(ast, node)
+            && !self.may_hold_missing_read(left)
+            && self.foreseen_type(right) != self.foreseen_type(node)
     }
 
     /// The contract's type of the expression `node`, if it has one.

@@ -2755,9 +2755,10 @@ fn a_json_text_that_may_be_missing_is_taken_as_undefined() {
             "String(!JSON.stringify(v, null, 2))",
             vec!["JSON.stringify(v, null, 2)"],
         ),
+        // (The chain's own missing value too, which `String` takes, I-734.)
         (
             "String(JSON.stringify(v)?.length)",
-            vec!["JSON.stringify(v)"],
+            vec!["JSON.stringify(v)", "JSON.stringify(v)?.length"],
         ),
         (
             "(JSON.stringify(v) satisfies string) ?? \"d\"",

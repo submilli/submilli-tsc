@@ -114,6 +114,10 @@ pub(super) struct MissingFacts {
     /// more than their truth is used (`conditions`' `value_operands`): each
     /// takes a missing value as `undefined`.
     pub(super) tested_parts: FxHashSet<ExprId>,
+    /// The discriminants held in `#switch_n` of the `switch`es that go on past
+    /// their cases for a value none of them is (`switches`): each is a check
+    /// (I-731).
+    pub(super) checked_discriminants: FxHashSet<ExprId>,
     /// The right operands of the logical assignments (`??=`, `||=`,
     /// `&&=`) of a name: the operator of a local's is its stored value.
     pub(super) logical_rights: FxHashSet<ExprId>,
@@ -1212,27 +1216,59 @@ impl Pass<'_, '_> {
     /// of `parts`: a missing read where a part may be one and its type has
     /// no room for `undefined`. One TypeScript typed `never` whose part is
     /// a place's plain read (`read_place_plainly`) is typed as its parts
-    /// together, and is such a read in turn (I-704).
+    /// together, and is such a read in turn (I-704), with those of its other
+    /// parts that may find no value taken as `undefined`. One of only parts
+    /// that may find none is a missing read typed as them once it is taken
+    /// ([`Self::type_as_its_parts`], I-726).
     fn note_carrier(&mut self, id: ExprId, parts: &[ExprId]) -> Result<(), CompilerFailure> {
         let ty = &self.ast.try_expr(id).map_err(arena)?.ty;
         if matches!(ty.peel(), Type::Never)
             && parts.iter().any(|part| self.plain_places.contains(part))
         {
-            let mut types = Vec::with_capacity(parts.len());
             for part in parts {
-                types.push(self.ast.try_expr(*part).map_err(arena)?.ty.clone());
+                self.absorb(*part)?;
             }
+            let ty = self.type_of_parts(parts)?;
             let expr = self.ast.try_expr_mut(id).map_err(arena)?;
-            expr.ty = Type::union(types);
+            expr.ty = ty;
             self.written.push((expr.ty.clone(), expr.span));
             self.retyped.insert(id);
             self.plain_places.insert(id);
             return Ok(());
         }
         let ty = &self.ast.try_expr(id).map_err(arena)?.ty;
-        if Self::decided_type(ty) && parts.iter().any(|part| self.may_be_missing(*part)) {
+        if (Self::decided_type(ty) || matches!(ty.peel(), Type::Never))
+            && parts.iter().any(|part| self.may_be_missing(*part))
+        {
             self.missable.insert(id);
         }
+        Ok(())
+    }
+
+    /// The type of a value that is one of `parts`.
+    fn type_of_parts(&self, parts: &[ExprId]) -> Result<Type, CompilerFailure> {
+        let mut types = Vec::with_capacity(parts.len());
+        for part in parts {
+            types.push(self.ast.try_expr(*part).map_err(arena)?.ty.clone());
+        }
+        Ok(Type::union(types))
+    }
+
+    /// Types the value `id`, one of parts that may find no value which
+    /// [`Self::widen`] took, as those parts together where TypeScript typed
+    /// it `never` (a read past a check of itself, `(c ? xs[0] : xs[0]) ?? 5`):
+    /// what [`Self::unnarrow`] does for the read alone (I-726).
+    fn type_as_its_parts(&mut self, id: ExprId) -> Result<(), CompilerFailure> {
+        let expr = self.ast.try_expr(id).map_err(arena)?;
+        if !matches!(expr.ty.peel(), Type::Never) {
+            return Ok(());
+        }
+        let parts = carried_parts(&expr.kind);
+        if parts.is_empty() {
+            return Ok(());
+        }
+        let ty = self.type_of_parts(&parts)?;
+        self.ast.try_expr_mut(id).map_err(arena)?.ty = ty;
         Ok(())
     }
 
@@ -1349,13 +1385,27 @@ impl Pass<'_, '_> {
 
     // ----- Decisions -----
 
-    /// Takes a missing value of `id` as `undefined`, if it may be one.
+    /// Takes a missing value of `id` as `undefined`, if it may be one. One of
+    /// a type that holds `undefined` without naming it (`unknown`, `any`) is no
+    /// read the row decides (`decided_type`), but may be such a read's value:
+    /// that is taken, and the type is as it was (I-921). (A check is above the
+    /// values it takes, and none of them above a check: each is walked once.)
     fn absorb(&mut self, id: ExprId) -> Result<bool, CompilerFailure> {
-        if !self.may_be_missing(id) {
-            return Ok(false);
+        if self.may_be_missing(id) {
+            self.widen(id)?;
+            return Ok(true);
         }
-        self.widen(id)?;
-        Ok(true)
+        let expr = self.ast.try_expr(id).map_err(arena)?;
+        if expr.ty.holds_undefined() {
+            let parts = carried_parts(&expr.kind);
+            self.enter()?;
+            let absorbed = parts
+                .into_iter()
+                .try_for_each(|part| self.absorb(part).map(|_| ()));
+            self.leave();
+            absorbed?;
+        }
+        Ok(false)
     }
 
     /// [`Self::absorb`] in a test: through `&&`, `||` and `!`.
@@ -1547,11 +1597,15 @@ impl Pass<'_, '_> {
         let widened = self.widen_parts(id);
         self.leave();
         widened?;
+        let before = self.ast.try_expr(id).map_err(arena)?.ty.clone();
         self.unnarrow(id)?;
+        self.type_as_its_parts(id)?;
         let expr = self.ast.try_expr_mut(id).map_err(arena)?;
         let written = expr.ty.clone();
         if !written.holds_undefined() {
             expr.ty = Type::union(vec![written.clone(), Type::Undefined]);
+        }
+        if expr.ty != before {
             self.written.push((expr.ty.clone(), expr.span));
             self.retyped.insert(id);
         }
@@ -1989,16 +2043,32 @@ impl Pass<'_, '_> {
         discriminant: ExprId,
     ) -> Result<(), CompilerFailure> {
         let span = self.ast.try_stmt(id).map_err(arena)?.span;
+        // A held one's written type is what its unmatched cases state, as a
+        // plain one's is that `widen` lists.
+        if self.holds_checked_read(discriminant)?
+            && let TypedStmtKind::Switch {
+                discriminant_ty, ..
+            } = &self.ast.try_stmt(id).map_err(arena)?.kind
+            && !discriminant_ty.holds_undefined()
+            && !matches!(discriminant_ty.peel(), Type::Never)
+        {
+            let written = discriminant_ty.clone();
+            self.ast.widened_missing_reads.insert(discriminant, written);
+        }
         // A discriminant TypeScript narrowed to `never` by a check of the
         // same read (`xs[0] === undefined` around it) is the plain read
         // now (I-669, `unnarrow`): the switch states its type.
         let plain = self.ast.try_expr(discriminant).map_err(arena)?.ty.clone();
+        let is_listed = self.ast.widened_missing_reads.contains_key(&discriminant);
         if let TypedStmtKind::Switch {
-            discriminant_ty, ..
+            discriminant_ty,
+            unmatched,
+            ..
         } = &mut self.ast.try_stmt_mut(id).map_err(arena)?.kind
             && !discriminant_ty.holds_undefined()
         {
-            let stated = if matches!(discriminant_ty.peel(), Type::Never) {
+            let is_never = matches!(discriminant_ty.peel(), Type::Never);
+            let stated = if is_never {
                 plain
             } else {
                 discriminant_ty.clone()
@@ -2008,6 +2078,14 @@ impl Pass<'_, '_> {
             } else {
                 Type::union(vec![stated, Type::Undefined])
             };
+            // (Its cases leave `never` unmatched of either type; those of a
+            // discriminant that is no listed read, a cast of one, state its
+            // type.)
+            if (is_never || !is_listed)
+                && let Some(unmatched) = unmatched
+            {
+                unmatched.discriminant_ty = discriminant_ty.clone();
+            }
             self.written.push((discriminant_ty.clone(), span));
         }
         Ok(())
@@ -2076,9 +2154,16 @@ impl Pass<'_, '_> {
             let read = self.chain_reads.get(&tested).copied().unwrap_or(tested);
             let message = self.message_for(&name, span, read);
             self.ast.widened_bindings.insert(span);
-            self.ast
-                .widened_missing_reads
-                .insert(value, Type::Undefined);
+            // (A right operand that may be one, `conditions`'
+            // `missing_operand`, tells it by its value.)
+            if matches!(
+                self.ast.try_expr(value).map_err(arena)?.kind,
+                TypedExprKind::Undefined
+            ) {
+                self.ast
+                    .widened_missing_reads
+                    .insert(value, Type::Undefined);
+            }
             if let Some(local) = self.bindings.get_mut(index) {
                 local.widened_storage = true;
             }
@@ -2096,20 +2181,24 @@ impl Pass<'_, '_> {
         // room for `undefined` (the call's is their intersection), so the
         // temporary is its type with `undefined`, each use taking it.
         // So is a `switch`'s discriminant held for its labels that are no
-        // literal (`#switch_n`) where the rule checked the stored read there
-        // (a `switch` with a `default`, the rule's criterion): the `switch`
-        // states the type with `undefined` (`widen_discriminant`). (A read
-        // of row `missing-value` held there stays the local's, I-731.)
+        // literal (`#switch_n`) where a value none of them is goes on past
+        // them (`checked_discriminants`, I-731): the `switch` states the type
+        // with `undefined` (`widen_discriminant`).
+        let is_plain = self.plain_places.contains(&value);
         if (is_role(&name, super::dispatch::ARGUMENT_TEMPORARY)
             && self.facts.taken.contains(&value))
-            || (is_role(&name, super::switches::SWITCH_TEMPORARY)
-                && self.deciding()
-                && self.facts.stored_reads.contains(&value)
-                && self.may_be_missing(value))
+            || (self.facts.checked_discriminants.contains(&value)
+                && (is_plain || self.may_be_missing(value)))
         {
             self.absorb(value)?;
             if !ty.holds_undefined() {
-                let retyped = Type::union(vec![ty, Type::Undefined]);
+                // (One TypeScript typed `never` is of the type of its value.)
+                let held = if matches!(ty.peel(), Type::Never) {
+                    self.ast.try_expr(value).map_err(arena)?.ty.clone()
+                } else {
+                    ty
+                };
+                let retyped = Type::union(vec![held, Type::Undefined]);
                 if let TypedStmtKind::Let { ty, .. } | TypedStmtKind::Const { ty, .. } =
                     &mut self.ast.try_stmt_mut(id).map_err(arena)?.kind
                 {
@@ -2512,10 +2601,10 @@ fn carried_parts(kind: &TypedExprKind) -> Vec<ExprId> {
 
 /// Whether the declarator `declaration` is a `let`'s with no written
 /// type and no initializer in a declaration list (no `for…in` or
-/// `for…of` head's, whose type is the loop's; no `case` clause's, which
-/// the lowering may declare around the `switch`, `guarded`), whose slot
-/// holds what is assigned to it (the lowering's `lower_local`, the
-/// rule's holding local: one criterion in both passes).
+/// `for…of` head's, whose type is the loop's), whose slot holds what is
+/// assigned to it (the lowering's `lower_local`, or `declare_guarded` for a
+/// `case` clause's declared around its `switch`; the rule's holding local:
+/// one criterion in both passes).
 pub(super) fn is_auto_typed(ast: &crate::ast::Ast, declaration: Node) -> bool {
     let list = declaration.parent(ast);
     declaration.kind(ast) == SyntaxKind::VariableDeclaration
@@ -2523,10 +2612,6 @@ pub(super) fn is_auto_typed(ast: &crate::ast::Ast, declaration: Node) -> bool {
         && !matches!(
             list.parent(ast).kind(ast),
             SyntaxKind::ForInStatement | SyntaxKind::ForOfStatement
-        )
-        && !matches!(
-            list.parent(ast).parent(ast).kind(ast),
-            SyntaxKind::CaseClause | SyntaxKind::DefaultClause
         )
         && declaration.name(ast).kind(ast) == SyntaxKind::Identifier
         && !declaration.type_(ast).is_some()
@@ -3504,6 +3589,13 @@ impl Lowerer<'_, '_> {
     /// ([`Self::reads_declared_members`]), or it is a union's read through
     /// an index signature ([`Self::union_read_may_miss`]).
     pub(super) fn read_may_miss(&mut self, node: Node) -> bool {
+        // (A value TypeScript has none of has no element: `elements` reads none.)
+        let access = super::expressions::skip_parentheses(self.ast, node);
+        if access.kind(self.ast) == SyntaxKind::ElementAccessExpression
+            && self.is_never(access.expression(self.ast))
+        {
+            return false;
+        }
         (self.may_find_no_value(node) && !self.reads_declared_members(node))
             || self.union_read_may_miss(node)
     }
@@ -3737,6 +3829,27 @@ impl Lowerer<'_, '_> {
         (!declaration.is_nil()).then_some(declaration)
     }
 
+    /// Whether `node` is a `??` or a `||` whose right operand may be an
+    /// `undefined` that TypeScript leaves out of its type, by the left one's
+    /// (`xs[5] ?? undefined`, `conditions`' `missing_operand`).
+    pub(super) fn leaves_out_undefined(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        if node.kind(ast) != SyntaxKind::BinaryExpression
+            || !matches!(
+                node.operator_token(ast).kind(ast),
+                SyntaxKind::QuestionQuestionToken | SyntaxKind::BarBarToken
+            )
+        {
+            return false;
+        }
+        let right =
+            self.typescript_type(super::expressions::skip_parentheses(ast, node.right(ast)));
+        let (Some(right), Some(own)) = (right, self.typescript_type(node)) else {
+            return false;
+        };
+        self.checker_names_undefined(right) && !self.may_hold_undefined(own)
+    }
+
     /// Whether the values of the expressions `roots` may be a read that
     /// may find no value by themselves (one, or a local a pattern binds),
     /// and the declarations of the other locals they may be the value of.
@@ -3837,6 +3950,12 @@ impl Lowerer<'_, '_> {
                         | SyntaxKind::QuestionQuestionToken
                         | SyntaxKind::BarBarToken => {
                             pending.push((node.right(ast), from));
+                            // (One that TypeScript gives no `undefined`, which
+                            // its right operand may be, is one where its left
+                            // operand is, I-1556.)
+                            if self.leaves_out_undefined(node) {
+                                pending.push((node.left(ast), from));
+                            }
                         }
                         SyntaxKind::AmpersandAmpersandToken
                         | SyntaxKind::QuestionQuestionEqualsToken

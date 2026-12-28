@@ -1579,8 +1579,8 @@ fn an_operator_whose_right_operand_typescript_leaves_out_keeps_it() {
     // it is never truthy. The left operand may be a read narrowed to a type
     // it no longer has (rows `narrowing-across-calls` and
     // `path-narrowing-across-calls`, D-1021), so the node holds both; a
-    // right operand of no type of the operator's, beside a value that had
-    // its type when it was held, is checked at the operator's type.
+    // right operand of no type of the operator's goes as the `never` it is to
+    // TypeScript, which the back end takes as any value (I-921).
     for (params, check, expression, ty) in [
         ("s: string | null", "s === null", "s ?? 5", Type::String),
         (
@@ -1598,10 +1598,13 @@ fn an_operator_whose_right_operand_typescript_leaves_out_keeps_it() {
         );
         let typed_ast = lowered(&source);
         let whole = last_span(&source, expression);
-        // (The cast of the right operand is the operator's too.)
+        // (What holds the right operand has the operator's span too.)
         let node = only(&typed_ast, |expr| {
-            let cast = matches!(expr.kind, TypedExprKind::Cast { .. });
-            (expr.span == whole && !cast).then_some(expr)
+            let operator = matches!(
+                expr.kind,
+                TypedExprKind::NullishCoalesce { .. } | TypedExprKind::Binary { .. }
+            );
+            (expr.span == whole && operator).then_some(expr)
         });
         assert_eq!(node.ty, ty, "{expression}");
         let (TypedExprKind::NullishCoalesce { lhs, rhs }
@@ -1618,16 +1621,8 @@ fn an_operator_whose_right_operand_typescript_leaves_out_keeps_it() {
             matches!(expr(lhs).kind, TypedExprKind::Narrowed { .. }),
             "{expression}"
         );
-        let TypedExprKind::Cast {
-            value,
-            check: Some(check),
-            ..
-        } = &expr(rhs).kind
-        else {
-            panic!("{:?}", expr(rhs));
-        };
-        assert_eq!((&expr(rhs).ty, &**check), (&ty, &ty), "{expression}");
-        assert_eq!(expr(value).kind, TypedExprKind::Number(5.0));
+        let value = held_as_any(&typed_ast, expr(rhs)).expect(expression);
+        assert_eq!(expr(&value).kind, TypedExprKind::Number(5.0));
     }
 }
 
@@ -1938,22 +1933,40 @@ fn an_element_a_fallback_reads_is_read_with_no_narrowing_where_the_operator_take
     }
 }
 
+/// The value `expr` holds at `unknown` and reads at `never`, as a value of any
+/// type (`ruled_out`'s `value_of_any_type`), if it is one.
+fn held_as_any(typed_ast: &TypedAst, expr: &TypedExpr) -> Option<ExprId> {
+    let TypedExprKind::Sequence { stmts, result } = &expr.kind else {
+        return None;
+    };
+    let [stmt] = stmts.as_slice() else {
+        return None;
+    };
+    let TypedStmtKind::Const {
+        ty: Type::Unknown,
+        value,
+        ..
+    } = &typed_ast.try_stmt(*stmt).unwrap().kind
+    else {
+        return None;
+    };
+    let types = [&expr.ty, &typed_ast.try_expr(*result).unwrap().ty];
+    (types == [&Type::Never; 2]).then_some(*value)
+}
+
 /// How the tree holds the right operand of an operator TypeScript leaves
 /// it out of.
 #[derive(Debug, PartialEq)]
 enum RightOperand {
     /// As it is.
     Plain,
-    /// Seen as an `unknown`.
-    Unknown,
-    /// Checked at the operator's type.
-    Checked,
-    Never,
+    /// As a value of any type (`held_as_any`).
+    Any,
 }
 
 #[test]
 fn a_right_operand_left_out_beside_a_stale_read_is_seen_as_it_is() {
-    use RightOperand::{Checked, Never, Plain, Unknown};
+    use RightOperand::{Any, Plain};
     let program = |test: &str, expression: &str| {
         format!(
             "type Box = {{ v: string | null; o: {{ a: number }} | null; n: number; f: (() => string) | null }};\nclass Late {{\n  late!: string;\n  early = \"a\";\n}}\nlet g: string | null = \"a\";\nfunction call(): string {{\n  g = null;\n  return \"a\";\n}}\nfunction f(b: Box, c: boolean, xs: string[], u: unknown, h: () => string, k: Late): number {{\n  let own: string | null = c ? \"a\" : null;\n  let set: string | null = c ? \"a\" : null;\n  let read: string | null = c ? \"a\" : null;\n  const clear = (): string | null => {{\n    set = null;\n    return read;\n  }};\n  if ({test}) {{\n    return 0;\n  }}\n  own;\n  clear();\n  const t = {expression};\n  return 1;\n}}\n"
@@ -1962,60 +1975,63 @@ fn a_right_operand_left_out_beside_a_stale_read_is_seen_as_it_is() {
     for (test, expression, held) in [
         // A path, a global, and a local a closure reads: read again, but a
         // local nothing assigns, or no closure reads.
-        ("b.v === null", "b.v ?? 5", Unknown),
-        ("b[\"v\"] === null", "b[\"v\"] ?? 5", Unknown),
-        ("g === null", "g ?? 5", Unknown),
-        ("set === null", "set ?? 5", Unknown),
-        ("read === null", "read ?? 5", Checked),
-        ("own === null", "own ?? 5", Checked),
+        ("b.v === null", "b.v ?? 5", Any),
+        ("b[\"v\"] === null", "b[\"v\"] ?? 5", Any),
+        ("g === null", "g ?? 5", Any),
+        ("set === null", "set ?? 5", Any),
+        ("read === null", "read ?? 5", Any),
+        ("own === null", "own ?? 5", Any),
         // A path nothing narrowed, and a call's value.
-        ("c", "b.n ?? null", Checked),
-        ("c", "call() ?? null", Checked),
-        ("b.v === null", "b.v.trim() ?? null", Checked),
+        ("c", "b.n ?? null", Any),
+        ("c", "call() ?? null", Any),
+        ("b.v === null", "b.v.trim() ?? null", Any),
         // Beside a boolean TypeScript does not know of, whose operator is
         // typed with both operands' types.
         ("b.o === null", "!b.o && 5", Plain),
         // Through the operators whose value is an operand's, not `!`, whose
         // value is its own.
-        ("b.v === null", "(b.v) ?? 5", Unknown),
-        ("b.v === null", "(c ? \"x\" : b.v) ?? 5", Unknown),
-        ("b.v === null", "(c ? b.v : \"x\") ?? 5", Unknown),
-        ("own === null", "(c ? own : \"x\") ?? 5", Checked),
-        ("b.v === null", "(call(), b.v) ?? 5", Unknown),
-        ("b.v === null", "(b.v, call()) ?? 5", Checked),
-        ("b.v === null", "(b.v ?? call()) ?? 5", Unknown),
-        ("b.v === null", "(call() || b.v) ?? 5", Unknown),
-        ("b.v === null", "(c && b.v) ?? 5", Unknown),
+        ("b.v === null", "(b.v) ?? 5", Any),
+        ("b.v === null", "(c ? \"x\" : b.v) ?? 5", Any),
+        ("b.v === null", "(c ? b.v : \"x\") ?? 5", Any),
+        ("own === null", "(c ? own : \"x\") ?? 5", Any),
+        ("b.v === null", "(call(), b.v) ?? 5", Any),
+        ("b.v === null", "(b.v, call()) ?? 5", Any),
+        ("b.v === null", "(b.v ?? call()) ?? 5", Any),
+        ("b.v === null", "(call() || b.v) ?? 5", Any),
+        ("b.v === null", "(c && b.v) ?? 5", Any),
         // Of an `unknown`, and of a type of the operator's.
-        ("b.v === null", "b.v ?? u", Plain),
-        ("own === null", "own ?? u", Checked),
+        ("b.v === null", "b.v ?? u", Any),
+        ("own === null", "own ?? u", Any),
         ("b.v === null", "b.v ?? \"x\"", Plain),
         // A read that may find no value, by its value (row `missing-value`).
         ("c", "xs[0] ?? 5", Plain),
         // A field declared `x!: T`, which may be read before it is assigned
         // (row `definite-assignment-field`), and one that is not.
-        ("c", "k.late ?? 5", Unknown),
-        ("c", "k[\"late\"] ?? 5", Unknown),
-        ("c", "k.early ?? 5", Checked),
+        ("c", "k.late ?? 5", Any),
+        ("c", "k[\"late\"] ?? 5", Any),
+        ("c", "k.early ?? 5", Any),
         // A type whose test the back end cannot make, which nothing it is
         // left out for is of; beside a stale one, as any.
-        ("c", "h ?? 5", Never),
-        ("c", "b ?? 5", Never),
-        ("b.f === null", "b.f ?? 5", Unknown),
+        ("c", "h ?? 5", Any),
+        ("c", "b ?? 5", Any),
+        ("b.f === null", "b.f ?? 5", Any),
         // Past a cast of a stale read, which gives a value of its type; an
         // assertion of the read's own type is the read.
-        ("b.v === null", "(b.v as \"a\") ?? 5", Checked),
-        ("b.v === null", "(c ? (b.v as \"a\") : \"b\") ?? 5", Checked),
-        ("b.v === null", "(c ? (b.v as \"a\") : b.v) ?? 5", Unknown),
-        ("b.v === null", "(b.v as string) ?? 5", Unknown),
+        ("b.v === null", "(b.v as \"a\") ?? 5", Any),
+        ("b.v === null", "(c ? (b.v as \"a\") : \"b\") ?? 5", Any),
+        ("b.v === null", "(c ? (b.v as \"a\") : b.v) ?? 5", Any),
+        ("b.v === null", "(b.v as string) ?? 5", Any),
     ] {
         let source = program(test, expression);
         let typed_ast = lowered(&source);
         let whole = last_span(&source, expression);
-        // (The cast of the right operand is the operator's too.)
+        // (What holds the right operand has the operator's span too.)
         let node = only(&typed_ast, |expr| {
-            let cast = matches!(expr.kind, TypedExprKind::Cast { .. });
-            (expr.span == whole && !cast).then_some(expr)
+            let operator = matches!(
+                expr.kind,
+                TypedExprKind::NullishCoalesce { .. } | TypedExprKind::Binary { .. }
+            );
+            (expr.span == whole && operator).then_some(expr)
         });
         let (TypedExprKind::NullishCoalesce { rhs, .. }
         | TypedExprKind::Binary {
@@ -2027,23 +2043,10 @@ fn a_right_operand_left_out_beside_a_stale_read_is_seen_as_it_is() {
             panic!("{expression}: {node:?}");
         };
         let rhs = typed_ast.try_expr(*rhs).unwrap();
-        let found = match &rhs.kind {
-            TypedExprKind::Cast {
-                check: None,
-                target_ty: Type::Unknown,
-                ..
-            } => Unknown,
-            TypedExprKind::Cast {
-                check: Some(check),
-                target_ty,
-                ..
-            } if *target_ty == node.ty && **check == node.ty => Checked,
-            TypedExprKind::Cast {
-                check: Some(check),
-                target_ty: Type::Never,
-                ..
-            } if **check == Type::Never => Never,
-            _ => Plain,
+        let found = if held_as_any(&typed_ast, rhs).is_some() {
+            Any
+        } else {
+            Plain
         };
         assert_eq!(found, held, "{expression}: {rhs:?}");
     }
@@ -2841,38 +2844,38 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 138] = [
     (
         "const t = k || (c && `u ${k}`);",
         "c && `u ${k}`",
-        "false|string as \"a\"|\"b\"",
+        "false|string as any value",
     ),
     (
         "const t = k || (c ? n : `u ${k}`);",
         "c ? n : `u ${k}`",
-        "number|string as \"a\"|\"b\"",
+        "number|string as any value",
     ),
     (
         "const t = k || (c ? s : `u ${k}`);",
         "c ? s : `u ${k}`",
-        "null|string as \"a\"|\"b\"",
+        "null|string as any value",
     ),
     (
         "const t = k || (c ? u : `u ${k}`);",
         "c ? u : `u ${k}`",
-        "unknown as \"a\"|\"b\"",
+        "unknown as any value",
     ),
     (
         "const t = k || (y && `u ${k}`);",
         "y && `u ${k}`",
-        "false|string as \"a\"|\"b\"",
+        "false|string as any value",
     ),
     (
         "const t = k || (c ? `u ${k}` : `v ${k}`);",
         "c ? `u ${k}` : `v ${k}`",
-        "string as \"a\"|\"b\"",
+        "string as any value",
     ),
     ("if (k || (c && `u ${k}`)) {}", "c && `u ${k}`", "unknown"),
     (
         "const t = k || (ys[0] && `u ${k}`);",
         "ys[0] && `u ${k}`",
-        "string|undefined as \"a\"|\"b\"|undefined",
+        "string as any value",
     ),
     // A tested one typed `false` has room for a `true`, beside the
     // `undefined` a missing value is taken as.
@@ -2898,7 +2901,7 @@ const UNKNOWN_BOOLEANS: [(&str, &str, &str); 138] = [
     (
         "const t = k || (c ? xs[0] : `u ${k}`);",
         "c ? xs[0] : `u ${k}`",
-        "number|string|undefined as \"a\"|\"b\"|undefined",
+        "number|string as any value",
     ),
     // An operator whose right operand is cast to its type gives no missing
     // value: one that takes it is of what the two may be.
@@ -3153,14 +3156,18 @@ fn operator_as_tested(typed_ast: &TypedAst, source: &str, expression: &str) -> S
         );
         (expr.span == whole && operator).then_some(expr)
     });
+    let is_operator = |value: ExprId| std::ptr::eq(typed_ast.try_expr(value).unwrap(), operator);
     let cast = expressions(typed_ast)
         .into_iter()
         .find_map(|expr| match &expr.kind {
+            TypedExprKind::Sequence { .. } => held_as_any(typed_ast, expr)
+                .filter(|value| is_operator(*value))
+                .map(|_| " as any value".to_string()),
             TypedExprKind::Cast {
                 value,
                 target_ty,
                 check,
-            } if std::ptr::eq(typed_ast.try_expr(*value).unwrap(), operator) => {
+            } if is_operator(*value) => {
                 let tested = match check.as_deref() {
                     None => ", untested".to_string(),
                     Some(Type::Boolean) => ", a boolean".to_string(),
@@ -3313,15 +3320,11 @@ const RULED_OUT_APART: [(&str, &str, Option<&str>); 33] = [
     // (A missing element past a test of it is no boolean.)
     ("if (!first) { any(first as () => number); }", "first", None),
     ("const t = (c ? last : n) satisfies unknown;", "last", None),
-    // An optional parameter of the library's reads it as its type: a `never`
-    // every other place takes.
-    ("\"abc\".slice(last);", "last", Some("number|undefined")),
-    (
-        "\"abc\".slice(last as never);",
-        "last as never",
-        Some("number|undefined"),
-    ),
-    ("\"abc\".slice(last!);", "last!", Some("number|undefined")),
+    // The library's own parameter of a primitive type takes it converted, as
+    // JavaScript's does (I-984).
+    ("\"abc\".slice(last);", "last", None),
+    ("\"abc\".slice(last as never);", "last as never", None),
+    ("\"abc\".slice(last!);", "last!", None),
     ("perhaps(last);", "last", None),
     ("take(last);", "last", None),
     ("any(last);", "last", None),

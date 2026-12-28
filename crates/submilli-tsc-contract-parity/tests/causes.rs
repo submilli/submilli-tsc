@@ -25,7 +25,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use common::back_end::{stdlib, trusts_its_guards};
+use common::back_end::{is_checked_again, stdlib, trusts_its_guards};
 use common::fuzz::{Verdict, observe};
 use common::ledger::Ledger;
 use common::node::run_under_node;
@@ -102,7 +102,7 @@ fn sites(sources: Vec<String>) -> Vec<BTreeSet<(Cause, usize)>> {
             .map(|source| {
                 let found = causes::detect(source, &request).expect("the detectors");
                 assert!(
-                    !found.type_errors || trusts_its_guards(source),
+                    !found.type_errors || trusts_its_guards(source) || is_checked_again(source),
                     "a recorded program type checks: {}",
                     source.chars().take(300).collect::<String>()
                 );

@@ -410,7 +410,7 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         // Each step's own read, without the chain's `undefined`.
         for &step in steps {
-            let read = self.step_read_type(step)?;
+            let read = self.step_read_type(step, top)?;
             self.chains.types.insert(step, read);
         }
         // The values the `?.`s test: of each `?.` whose value TypeScript
@@ -1629,8 +1629,10 @@ impl Lowerer<'_, '_> {
     /// through an index signature keep it: the back end decides such a read
     /// of a missing key by the type it is read at (row `missing-value`),
     /// and the chain's `undefined` is TypeScript's type at that use, which
-    /// gives `undefined` there, as JavaScript does.
-    fn step_read_type(&mut self, step: Node) -> Step<TypeId> {
+    /// gives `undefined` there, as JavaScript does. So does a step the next
+    /// `?.` of the chain that ends at `top` tests, of a type parameter whose
+    /// constraint holds `undefined` (I-1615).
+    fn step_read_type(&mut self, step: Node, top: Node) -> Step<TypeId> {
         let recorded = self.raw_type(step)?;
         if !is_outermost_optional_chain(self.ast, step) {
             return Ok(self.checker.remove_optional_type_marker(recorded));
@@ -1648,9 +1650,14 @@ impl Lowerer<'_, '_> {
             return Ok(recorded);
         }
         let holds_undefined = match self.unnarrowed_step_type(step)? {
-            Some(unnarrowed) => self
-                .checker
-                .maybe_type_of_kind(unnarrowed, TypeFlags::UNDEFINED),
+            Some(unnarrowed) => {
+                self.checker
+                    .maybe_type_of_kind(unnarrowed, TypeFlags::UNDEFINED)
+                    || step != top
+                        && self
+                            .checker
+                            .has_type_facts(unnarrowed, TypeFacts::EQ_UNDEFINED)
+            }
             // A defence: a step of no type before narrowing is read as
             // recorded, which is the wider.
             None => true,
@@ -1798,10 +1805,12 @@ impl Lowerer<'_, '_> {
                 ));
             }
         };
-        // A defence: TypeScript types such a chain as that value alone.
+        // A defence: TypeScript types such a chain as that value alone, or an
+        // element of a `never` as one (`v?.[0]` past a check of `v`, I-920).
         if end == ChainEnd::Value {
             let recorded = self.raw_type(top)?;
-            if self.lower_type_at(recorded, top)? != ty {
+            let recorded = self.lower_type_at(recorded, top)?;
+            if recorded != ty && !matches!(recorded.peel(), Type::Never) {
                 return Err(self.refuse_kind(top));
             }
         }
@@ -1957,7 +1966,7 @@ impl Lowerer<'_, '_> {
     /// `#chain_n === <absent>` at the current level (the value `read`
     /// reads, compared with `absent` of its type), its operands a level
     /// below it.
-    fn equals_absent(
+    pub(super) fn equals_absent(
         &mut self,
         node: Node,
         span: Span,
@@ -2148,31 +2157,43 @@ impl Lowerer<'_, '_> {
     /// (`widened_missing_reads`, CD-047), which tells it from a present
     /// `undefined` of a type parameter's type (INT-143).
     fn missing_absent(&mut self, node: Node, span: Span, ty: &Type, step: Node) -> Step<ExprId> {
-        let held_ty = Type::union(vec![ty.clone(), Type::Undefined]);
         let name_span = self.span(step.question_dot_token(self.ast))?;
+        self.missing_value(node, (span, name_span), ty, |lowerer| {
+            lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined)
+        })
+    }
+
+    /// [`Self::missing_absent`]'s missing value, of what `value` builds, which
+    /// may be it: its declaration spanned by `span`, its name by `name_span`.
+    pub(super) fn missing_value(
+        &mut self,
+        node: Node,
+        (span, name_span): (Span, Span),
+        ty: &Type,
+        value: impl FnOnce(&mut Self) -> Step<ExprId>,
+    ) -> Step<ExprId> {
+        let held_ty = Type::union(vec![ty.clone(), Type::Undefined]);
         let name = self.temporary(MISSING_TEMPORARY, name_span);
         self.enter(node)?;
-        let built = self
-            .push_expr(TypedExprKind::Undefined, span, Type::Undefined)
-            .and_then(|undefined| {
-                let stmt = self.push_stmt(
-                    TypedStmtKind::Const {
-                        name: name.clone(),
-                        ty: held_ty,
-                        value: undefined,
-                        doc: None,
-                    },
-                    span,
-                )?;
-                let read = self.read_temporary(
-                    span,
-                    &Temporary {
-                        name,
-                        ty: ty.clone(),
-                    },
-                )?;
-                Ok((stmt, read))
-            });
+        let built = value(self).and_then(|value| {
+            let stmt = self.push_stmt(
+                TypedStmtKind::Const {
+                    name: name.clone(),
+                    ty: held_ty,
+                    value,
+                    doc: None,
+                },
+                span,
+            )?;
+            let read = self.read_temporary(
+                span,
+                &Temporary {
+                    name,
+                    ty: ty.clone(),
+                },
+            )?;
+            Ok((stmt, read))
+        });
         self.leave();
         let (stmt, read) = built?;
         self.push_expr(

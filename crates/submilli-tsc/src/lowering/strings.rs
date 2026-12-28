@@ -43,8 +43,7 @@ enum Part {
 impl Lowerer<'_, '_> {
     /// Whether the checker typed the `+` `node` `string`: a concatenation.
     pub(super) fn is_concatenation(&self, node: Node) -> bool {
-        self.expression_facts(node)
-            .is_some_and(|facts| facts.ty == self.checker.string_type)
+        self.typescript_type(node) == Some(self.checker.string_type)
     }
 
     /// `a + b` of the type `string`: the concatenation of its operands,
@@ -75,6 +74,11 @@ impl Lowerer<'_, '_> {
     /// conversion is of `+` of a string alone (JavaScript's `x + 1` is a
     /// sum where `x` holds a number).
     pub(super) fn lower_plus_operand(&mut self, node: Node, other: Node) -> Step<ExprId> {
+        // (A value TypeScript rules out may be of any kind, and `+` beside it a
+        // sum.)
+        if self.is_of_any_type(node) || self.is_of_any_type(other) && !self.is_surely_string(node) {
+            return Ok(self.lower_expression(node)?.0);
+        }
         if self.is_string_like(node)
             && self.is_converted_beside_string(other)
             && !self.is_surely_string(node)
@@ -93,7 +97,7 @@ impl Lowerer<'_, '_> {
     /// Whether `+` of a string and the value of `node` has the value
     /// converted by the lowering ([`Self::lower_plus_operand`]).
     pub(super) fn is_converted_beside_string(&mut self, node: Node) -> bool {
-        !self.is_string_like(node) && !self.may_hold_object(node)
+        !self.is_string_like(node) && !self.may_hold_object(node) && !self.is_of_any_type(node)
     }
 
     /// The operand `node` of a concatenation, a level below the current

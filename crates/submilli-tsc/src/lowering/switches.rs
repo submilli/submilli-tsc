@@ -177,6 +177,7 @@ impl Form {
 /// The discriminant held in `#switch_<n>`.
 struct Held {
     statement: StmtId,
+    value: ExprId,
     name: Ident,
     ty: Type,
 }
@@ -279,6 +280,7 @@ impl<'l> Lowerer<'l, '_> {
             })?,
             None => discriminant,
         };
+        let held_value = held.as_ref().map(|held| held.value);
         let parts = Parts {
             statement,
             discriminant,
@@ -286,10 +288,16 @@ impl<'l> Lowerer<'l, '_> {
             held,
             hoisted,
         };
-        match form {
+        let switch = match form {
             Form::Direct => self.direct_switch(parts, lowered),
             Form::RunsOn => self.switch_that_runs_on(parts, lowered),
+        }?;
+        if let Some(value) = held_value
+            && !self.typed_ast.exhaustive_switches.contains(&discriminant)
+        {
+            self.missing_facts.checked_discriminants.insert(value);
         }
+        Ok(switch)
     }
 
     /// Each group's labels, then its body, of a `switch` of the form
@@ -366,6 +374,7 @@ impl<'l> Lowerer<'l, '_> {
         )?;
         Ok(Held {
             statement,
+            value,
             name,
             ty,
         })
@@ -797,8 +806,13 @@ impl Lowerer<'_, '_> {
         let is_exhaustive = default.is_none() && unmatched.is_none();
         let default = if is_exhaustive && self.may_match_no_clause(statement.expression(self.ast)) {
             // (A value TypeScript rules out matches none of the cases of all it
-            // knows of.)
-            Some(self.push_stmt(TypedStmtKind::Block(Vec::new()), span)?)
+            // knows of, and a function that ends there gives none.)
+            let end = if self.ends_without_a_result(statement) {
+                vec![self.return_of_nothing(statement, span)?]
+            } else {
+                Vec::new()
+            };
+            Some(self.push_stmt(TypedStmtKind::Block(end), span)?)
         } else {
             if is_exhaustive {
                 self.keep_exhaustive_switch(discriminant);
@@ -815,6 +829,18 @@ impl Lowerer<'_, '_> {
             },
             span,
         )
+    }
+
+    /// The `return` of the `undefined` that a function gives past the `switch`
+    /// `statement`, by a value TypeScript rules out: of any type, as that one is.
+    fn return_of_nothing(&mut self, statement: Node, span: Span) -> Step<StmtId> {
+        self.enter(statement)?;
+        let value = self.below(statement, 2, |lowerer| {
+            lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined)
+        });
+        let value = value.and_then(|value| self.value_of_any_type(statement, value));
+        self.leave();
+        self.push_stmt(TypedStmtKind::Return(Some(value?)), span)
     }
 
     /// What the cases of the `switch` `statement`, which has no `default`,

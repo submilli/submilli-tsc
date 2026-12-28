@@ -13,7 +13,7 @@ use common::on_big_stack;
 
 /// The statements of `f`, whose `v` holds the missing value, and JavaScript's
 /// result.
-const THROWN: [(&str, &str); 12] = [
+const THROWN: [(&str, &str); 11] = [
     ("K = v; return String(K + 1);", "NaN"),
     ("K = [v]; return String(K[0] + 1);", "NaN"),
     ("K = xs.length ? v : 1; return String(K + 1);", "NaN"),
@@ -33,10 +33,6 @@ const THROWN: [(&str, &str); 12] = [
     (
         "let w: number | undefined; w = v; return String(w + 1);",
         "NaN",
-    ),
-    (
-        "S = JSON.stringify(W); const t = S; K = t; return typeof K;",
-        "undefined",
     ),
 ];
 

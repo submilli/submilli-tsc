@@ -2330,8 +2330,15 @@ impl<'t> Validator<'t> {
     /// where it is a temporary: the one declared, or, of one that holds a
     /// read that may find no value, the type written before `undefined`
     /// joined it. (That type is rebuilt from the storage, which names no
-    /// alias of a union: a read at the alias is at its type, I-714.)
+    /// alias of a union: a read at the alias is at its type, I-714.) One that
+    /// holds a value TypeScript rules out, of any type, is read as the `never`
+    /// the value is to TypeScript (`ruled_out`, I-984).
     fn reads_temporary(&self, name: &str, ty: &Type) -> bool {
+        if is_role(name, super::ruled_out::ANY_TEMPORARY)
+            && self.temporaries.get(name) == Some(&&Type::Unknown)
+        {
+            return *ty == Type::Never;
+        }
         self.temporaries
             .get(name)
             .is_none_or(|declared| *declared == ty)
@@ -8532,6 +8539,7 @@ fn is_temporary(name: &str) -> bool {
         super::chains::ABSENT_TEMPORARY,
         super::chains::MISSING_TEMPORARY,
         super::chains::CALLED_TEMPORARY,
+        super::ruled_out::ANY_TEMPORARY,
         super::static_copies::REDECLARED_TEMPORARY,
         super::narrowed_this::OWN_TEMPORARY,
         super::private_names::BRAND_TEMPORARY,

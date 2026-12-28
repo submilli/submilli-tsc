@@ -2,9 +2,9 @@
 // Where a chain of a type parameter's type whose `?.` tests a read that may
 // find no value is read at that type, and the read finds none, it throws the
 // chain's `MissingValueError`, which names the read (row `missing-value`,
-// INT-143), as a chain of any other type does (JavaScript would give
-// `undefined`): a result, an argument, a template, a local a closure captures,
-// a use of a local that holds it; of an instance that has `undefined` too.
+// INT-143), as a chain of any other type does (JavaScript gives `undefined`, as a
+// template does, INT-148): a result, an argument, a local a closure captures, a
+// use of a local that holds it; of an instance that has `undefined` too.
 let failures = 0;
 function check(ok: boolean, what: string): void {
   if (!ok) {
@@ -56,7 +56,7 @@ function main(): number {
   check(missing(() => result<N>([], 0)) === "`vs[i]` on line 29 found no value", "a result of an instance with `undefined`");
   check(missing(() => constrained([], 0)) === "`vs[i]` on line 32 found no value", "an operand");
   check(missing(() => argument<number>([], 0)) === "`vs[i]` on line 35 found no value", "an argument");
-  check(missing(() => template<N>([], 0)) === "`vs[i]` on line 38 found no value", "a template");
+  check(template<N>([], 0) === "undefined", "a template");
   check(missing(() => captured<number>([], 0)) === "`vs[i]` on line 41 found no value", "a captured local");
   check(missing(() => held<N>([], 0)) === "`h` is missing: `vs[i]` on line 45 found no value", "a held local's use");
   check(missing(() => element<number>([], 0)) === "`vs[i]` on line 49 found no value", "an element");

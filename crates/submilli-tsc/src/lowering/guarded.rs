@@ -34,7 +34,7 @@ use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
 use submilli_front_end::{ExprId, Ident, StmtId, Type, UnOp};
 
 use super::script::{Lowerer, Step, binding_kind};
-use crate::prelude::{ModifierFlags, Node, SymbolId, SyntaxKind};
+use crate::prelude::{Ast, ModifierFlags, Node, SymbolId, SyntaxKind};
 
 /// The role of the `let` that says whether a guarded local's declaration
 /// has run, `#ready_<n>`.
@@ -103,6 +103,9 @@ pub(super) struct GuardTest {
     pub(super) name: String,
     /// The name of its slot where that is not its own (a loop head's).
     pub(super) slot: Option<String>,
+    /// Whether the slot holds a read assigned to it that may find no value
+    /// (`missing_reads::is_auto_typed`).
+    pub(super) holds_reads: bool,
 }
 
 impl GuardTest {
@@ -127,6 +130,23 @@ enum Declared {
     /// A loop's head, the iterated value's (or the object's) positions: a
     /// use inside them is a closure's read before the name exists.
     Head { loop_: Node, start: i32, end: i32 },
+}
+
+/// Whether the declaration `declaration` is nothing but the name it declares.
+fn name_is_its_declaration(ast: &Ast, declaration: Node) -> bool {
+    match declaration.kind(ast) {
+        SyntaxKind::VariableDeclaration => {
+            declaration.type_(ast).is_nil()
+                && declaration.initializer(ast).is_nil()
+                && declaration.exclamation_token(ast).is_nil()
+        }
+        SyntaxKind::BindingElement => {
+            declaration.property_name(ast).is_nil()
+                && declaration.initializer(ast).is_nil()
+                && declaration.dot_dot_dot_token(ast).is_nil()
+        }
+        _ => false,
+    }
 }
 
 impl Lowerer<'_, '_> {
@@ -310,6 +330,10 @@ impl Lowerer<'_, '_> {
             GuardKind::Head => (self.temporary(HEAD_TEMPORARY, span), None),
             GuardKind::Clause { .. } => (source.clone(), self.binding_doc(declaration)?),
         };
+        if super::missing_reads::is_auto_typed(ast, declaration) {
+            // (It holds a read assigned to it, as `lower_local`'s does, I-728.)
+            self.missing_facts.auto_typed.insert(span);
+        }
         let value = self.below(declaration, 1, |lowerer| {
             lowerer.push_expr(TypedExprKind::Undefined, span, Type::Undefined)
         })?;
@@ -341,7 +365,15 @@ impl Lowerer<'_, '_> {
         statements: &mut Vec<StmtId>,
     ) -> Step<()> {
         let span = self.span(at)?;
-        let ready = self.temporary(READY_TEMPORARY, span);
+        // (A declarator that is its name alone, `let v`, has that name's span,
+        // which the back end knows a local that holds a read by: the flag's
+        // name has that of the list around it, I-728.)
+        let ready_span = if name_is_its_declaration(self.ast, at) {
+            self.span(at.parent(self.ast))?
+        } else {
+            span
+        };
+        let ready = self.temporary(READY_TEMPORARY, ready_span);
         let value = self.below(at, 1, |lowerer| {
             lowerer.push_expr(TypedExprKind::Boolean(false), span, Type::Boolean)
         })?;
@@ -355,7 +387,12 @@ impl Lowerer<'_, '_> {
             },
             span,
         )?);
-        let test = GuardTest { ready, name, slot };
+        let test = GuardTest {
+            ready,
+            name,
+            slot,
+            holds_reads: super::missing_reads::is_auto_typed(self.ast, at),
+        };
         if matches!(kind, GuardKind::Clause { .. }) {
             self.guards.clause_symbols.push(symbol);
         }
@@ -602,6 +639,19 @@ impl Lowerer<'_, '_> {
         reached: u32,
     ) -> Step<StmtId> {
         let span = self.span(node)?;
+        // (A slot that holds a read that may find none takes it through the
+        // temporary, at the value's own type: `missing_reads`' `local` decides
+        // none held at a type with `undefined`, I-728.)
+        let value_ty = self.expression(value)?.ty.clone();
+        let held_ty = if test.holds_reads
+            && target_ty.holds_undefined()
+            && !value_ty.holds_undefined()
+            && !matches!(value_ty.peel(), Type::Never | Type::Error)
+        {
+            value_ty
+        } else {
+            target_ty.clone()
+        };
         // The value sits a level deeper, in the block's `const`.
         self.sink(node, reached, 1)?;
         let held = self.temporary(super::assignments::ASSIGNED_TEMPORARY, span);
@@ -609,7 +659,7 @@ impl Lowerer<'_, '_> {
             let hold = lowerer.push_stmt(
                 TypedStmtKind::Const {
                     name: held.clone(),
-                    ty: target_ty.clone(),
+                    ty: held_ty.clone(),
                     value,
                     doc: None,
                 },
@@ -623,7 +673,7 @@ impl Lowerer<'_, '_> {
                         boxed: false,
                     },
                     span,
-                    target_ty.clone(),
+                    held_ty,
                 )
             })?;
             let write = lowerer.push_stmt(

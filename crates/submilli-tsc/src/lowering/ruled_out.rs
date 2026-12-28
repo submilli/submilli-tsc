@@ -25,10 +25,13 @@
 //! type the program or another expression gives it. The value is stored there as
 //! it is, as JavaScript stores it, since the back end finds what it is where it is
 //! used ([`RuledOut::untested`]); and an operator that takes a read of such a
-//! place sees any boolean in it ([`RuledOut::views`]). A value is tested, and
-//! throws a `TypeError`, only where the back end reads it by the type of its place
-//! ([`Lowerer::is_laid_out_by_type`], [`Lowerer::is_library_input`]) and where an
-//! operator computes with it ([`RuledOut::taken`]).
+//! place sees any boolean in it ([`RuledOut::views`]). Where the back end reads a
+//! value by the type of its place ([`Lowerer::is_laid_out_by_type`]), or an operator
+//! computes with it ([`RuledOut::taken`]), the value goes there as the `never` it
+//! is to TypeScript ([`Lowerer::value_of_any_type`]), which is of every type; and
+//! the library's own function gets a primitive it converts ([`Primitive`]). It is
+//! tested, and throws a `TypeError`, only where JavaScript throws one or the back
+//! end has no reading of it ([`Input::Tested`]).
 
 #![deny(
     clippy::unwrap_used,
@@ -51,9 +54,10 @@
 use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use submilli_front_end::typed_ast::TypedExprKind;
-use submilli_front_end::{ExprId, Type};
+use submilli_front_end::typed_ast::{TypedExprKind, TypedStmtKind};
+use submilli_front_end::{ExprId, Ident, StmtId, Type, UnOp};
 
+use super::dispatch::Temporary;
 use super::expressions::skip_parentheses;
 use super::script::{Lowerer, Step, present};
 use super::stale_reads::{comma_result, is_value_operator};
@@ -68,6 +72,10 @@ use crate::prelude::{
 /// Most members the type of an expression or of a slot has beside those TypeScript
 /// gives it: one with more is an `unknown`, which any value is.
 const MOST_MEMBERS: usize = 32;
+
+/// The role of the temporary that holds a value TypeScript rules out, whatever
+/// it is ([`Lowerer::value_of_any_type`]).
+pub(super) const ANY_TEMPORARY: &str = "any";
 
 /// The types the lowering gives in place of TypeScript's.
 #[derive(Default)]
@@ -102,6 +110,29 @@ pub(super) struct RuledOut {
     /// Those that go to their place as they are, though not of its type: the back
     /// end finds what each is where it is used.
     untested: FxHashSet<Node>,
+}
+
+/// How a place that the back end reads by its type takes a value that is not of it.
+#[derive(Clone, Copy)]
+enum Input {
+    /// As the `never` the value is to TypeScript, of any type.
+    Any,
+    /// So, seen at the type of the place: an element is read by it.
+    Receiver,
+    /// Converted to this primitive, as JavaScript's own function converts it.
+    Converted(Primitive),
+    /// Tested, a `TypeError`: as JavaScript's own for what is called or iterated
+    /// ([`Lowerer::is_used_by_kind`]) or has a member updated that may be absent; what is thrown is an `Error` (O-19), and the
+    /// back end finds an element by a number or a name.
+    Tested,
+}
+
+/// A primitive that a function of JavaScript's converts its argument to.
+#[derive(Clone, Copy)]
+enum Primitive {
+    String,
+    Number,
+    Boolean,
 }
 
 /// The nodes of the script the walk asks about.
@@ -197,6 +228,11 @@ impl Lowerer<'_, '_> {
             if spread.has_escaped || self.is_declared_outside(node) {
                 self.see_as_boolean(node, &mut spread);
             }
+            if let Some(escaped) = spread.escaped
+                && self.ruled_out.views.contains(&node)
+            {
+                self.give(node, escaped, &mut spread);
+            }
         }
         self.spread(&mut spread);
         self.settle_places();
@@ -240,11 +276,6 @@ impl Lowerer<'_, '_> {
             let (value, holder) = self.holder(node);
             let place = match self.place_taking(value, holder) {
                 Place::Any => {
-                    if holder.kind(self.ast) == SyntaxKind::SwitchStatement
-                        && self.ends_without_a_result(holder)
-                    {
-                        self.ruled_out.taken.insert(node);
-                    }
                     // (An object beside another kind, joined to a string, is of
                     // a union the back end writes no module of. The back end finds
                     // what one is that it follows the value of, or that may be an
@@ -745,15 +776,6 @@ impl Lowerer<'_, '_> {
             || !self.checker.has_type_facts(place, TypeFacts::TRUTHY)
     }
 
-    /// Whether `place` is of `true` or of `false`, or of objects whose members the
-    /// back end finds by name, which it finds none of in the other boolean.
-    fn is_one_boolean_or_objects(&mut self, place: TypeId) -> bool {
-        members(self.checker, place).into_iter().all(|member| {
-            let flags = self.checker.ty(member).flags;
-            flags.intersects(TypeFlags::BOOLEAN_LITERAL) || self.is_open_object(member)
-        })
-    }
-
     /// Whether what holds the read `node`, of a place of the type `place`,
     /// decides by its type: an operator, a condition or a local, of one that is
     /// always truthy, or always falsy. A `true` or a `false` alone is seen as a
@@ -884,8 +906,51 @@ impl Lowerer<'_, '_> {
                     let own = self.typescript_type(node);
                     spread.has_escaped |=
                         own.is_some_and(|own| self.holds_the_other_boolean(ty, own));
+                    if is_plus(self.ast, holder) {
+                        self.add(holder, spread);
+                    }
                 }
             }
+        }
+    }
+
+    /// Gives the `+` or the `+=` `node`, an operand of which may be another kind of
+    /// value than TypeScript's, what it may be, whichever TypeScript says: a text
+    /// where an operand is one or an object, a sum where neither is.
+    fn add(&mut self, node: Node, spread: &mut Spread) {
+        let (number, string) = (self.checker.number_type, self.checker.string_type);
+        // (An operator on a `bigint` tests its operands: `is_used_by_kind`.)
+        let bigint = self.checker.bigint_type;
+        let own = self.typescript_type(node);
+        if own.is_some_and(|own| self.checker.is_type_assignable_to(own, bigint)) {
+            return;
+        }
+        let operands = [node.left(self.ast), node.right(self.ast)];
+        let (mut is_text, mut is_sum) = (false, true);
+        for operand in operands {
+            let Some(ty) = self.lowered_at(operand) else {
+                return;
+            };
+            let texts: Vec<bool> = members(self.checker, ty)
+                .into_iter()
+                .map(|member| {
+                    self.holds_an_object(member)
+                        || self.checker.is_type_assignable_to(member, string)
+                })
+                .collect();
+            is_text |= texts.contains(&true);
+            is_sum &= texts.contains(&false);
+        }
+        let sum = match (is_text, is_sum) {
+            (true, false) => string,
+            (false, _) => number,
+            (true, true) => self.checker.get_union_type(&[number, string]),
+        };
+        self.give(node, sum, spread);
+        if node.operator_token(self.ast).kind(self.ast) == SyntaxKind::PlusEqualsToken
+            && let Place::Slot(declaration) = self.target_place(node)
+        {
+            self.store(node, sum, declaration, spread);
         }
     }
 
@@ -1325,48 +1390,142 @@ impl Lowerer<'_, '_> {
         )
     }
 
+    /// Whether `holder` calls `value` or a method of it, or takes what it iterates
+    /// over: JavaScript throws a `TypeError` for a value of another kind.
+    fn is_run(&self, value: Node, holder: Node) -> bool {
+        let ast = self.ast;
+        match holder.kind(ast) {
+            SyntaxKind::SpreadElement | SyntaxKind::ForOfStatement => true,
+            SyntaxKind::VariableDeclaration
+            | SyntaxKind::Parameter
+            | SyntaxKind::BindingElement => {
+                holder.name(ast).kind(ast) == SyntaxKind::ArrayBindingPattern
+            }
+            SyntaxKind::BinaryExpression => {
+                holder.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+                    && holder.right(ast) == value
+                    && skip_parentheses(ast, holder.left(ast)).kind(ast)
+                        == SyntaxKind::ArrayLiteralExpression
+            }
+            SyntaxKind::NewExpression | SyntaxKind::CallExpression => {
+                holder.expression(ast) == value
+            }
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                let (member, around) = self.holder(holder);
+                holder.expression(ast) == value && is_call_of(ast, member, around)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the back end takes `value` in `holder`, at a place of the type
+    /// `place`, for a value of that type's own kind: what it runs
+    /// ([`Self::is_run`]), a function or an iterable that the library's function
+    /// takes, an operand of a `bigint`'s operator.
+    fn is_used_by_kind(&mut self, value: Node, holder: Node, place: TypeId) -> bool {
+        let is_operand = matches!(
+            holder.kind(self.ast),
+            SyntaxKind::BinaryExpression
+                | SyntaxKind::PrefixUnaryExpression
+                | SyntaxKind::PostfixUnaryExpression
+        );
+        let bigint = self.checker.bigint_type;
+        self.is_run(value, holder)
+            || is_operand
+                && matches!(self.place_taking(value, holder), Place::Own)
+                && self.checker.is_type_assignable_to(place, bigint)
+            || !self.is_primitive(place)
+                && self
+                    .library_parameter(value, holder)
+                    .is_some_and(|parameter| {
+                        let flags = self.checker.ty(parameter).flags;
+                        !flags.intersects(TypeFlags::TYPE_PARAMETER)
+                    })
+                && members(self.checker, place)
+                    .into_iter()
+                    .any(|member| !self.is_open_object(member))
+    }
+
     /// Whether `value` is an argument of the library's function `holder` calls,
     /// or a member of a literal that is one, of the type `place` of one kind of
     /// primitive that the function states: the back end reads it as that. One of
     /// a type argument (`words.includes(value)`) is read for what it is.
     fn is_library_input(&mut self, value: Node, holder: Node, place: TypeId) -> bool {
+        self.is_primitive(place)
+            && self
+                .library_parameter(value, holder)
+                .is_some_and(|parameter| {
+                    if !self.checker.could_contain_type_variables(parameter) {
+                        return true;
+                    }
+                    // (`flat`'s depth is a type parameter bounded by `number`.)
+                    let bound = self.checker.get_base_constraint_of_type(parameter);
+                    !bound.is_nil()
+                        && !self.checker.could_contain_type_variables(bound)
+                        && self.is_primitive(bound)
+                })
+    }
+
+    /// Whether the library's function that `holder` calls with `value` throws a
+    /// `TypeError` at any value but a string, where every other one converts it.
+    fn takes_strings_only(&mut self, value: Node, holder: Node) -> bool {
+        let ast = self.ast;
+        let (_, call) = self.outside_literals(value, holder);
+        let Some(signature) = self.resolved_signature(call) else {
+            return false;
+        };
+        let method = self.checker.sig(signature).declaration;
+        if method.is_nil() || method.kind(ast) != SyntaxKind::MethodSignature {
+            return false;
+        }
+        let name = method.name(ast);
+        if name.is_nil() || name.kind(ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let interface = method.parent(ast);
+        let is_of = |name: &str| {
+            interface.kind(ast) == SyntaxKind::InterfaceDeclaration
+                && interface.name(ast).text(ast) == name
+        };
+        match name.text(ast) {
+            "escape" => is_of("RegExpConstructor"),
+            "fromBase64" | "fromHex" => is_of("Uint8ArrayConstructor"),
+            _ => false,
+        }
+    }
+
+    /// The type that the library's function `holder` calls states of the parameter
+    /// that takes `value`, or the literal it is a member of.
+    fn library_parameter(&mut self, value: Node, holder: Node) -> Option<TypeId> {
         let ast = self.ast;
         let (argument, call) = self.outside_literals(value, holder);
-        let is_call = matches!(
+        if !matches!(
             call.kind(ast),
             SyntaxKind::CallExpression | SyntaxKind::NewExpression
-        );
-        if !is_call || !self.is_primitive(place) {
-            return false;
+        ) {
+            return None;
         }
         if argument != value {
             let flags = ContextFlags::SKIP_BINDING_PATTERNS;
             let stated = self.checker.get_contextual_type_exported(value, flags);
             if stated.is_nil() {
-                return false;
+                return None;
             }
         }
-        let Some(signature) = self.resolved_signature(call) else {
-            return false;
-        };
+        let signature = self.resolved_signature(call)?;
         let (declaration, target) = {
             let signature = self.checker.sig(signature);
             (signature.declaration, signature.target)
         };
         if declaration.is_nil() || self.is_script_declaration(declaration) {
-            return false;
+            return None;
         }
-        if target.is_nil() {
-            return true;
-        }
-        let index = call.arguments(ast).iter().position(|own| own == argument);
-        let parameters = self.checker.sig(target).parameters.clone();
+        let stated = if target.is_nil() { signature } else { target };
+        let index = call.arguments(ast).iter().position(|own| own == argument)?;
         // (The last one is a rest parameter's, of an array of the type argument.)
-        let parameter = index.and_then(|index| parameters.get(index).or(parameters.last()));
-        parameter.is_some_and(|&parameter| {
-            let ty = self.checker.get_type_of_symbol(parameter);
-            !self.checker.could_contain_type_variables(ty)
-        })
+        let parameters = &self.checker.sig(stated).parameters;
+        let parameter = *parameters.get(index).or(parameters.last())?;
+        Some(self.checker.get_type_of_symbol(parameter))
     }
 
     /// `value` and what holds it, or the literal it is a member of and what holds
@@ -1445,18 +1604,7 @@ impl Lowerer<'_, '_> {
         };
         let is_name = node.kind(ast) == SyntaxKind::Identifier;
         let (value, holder) = self.holder(node);
-        let is_run = match holder.kind(ast) {
-            SyntaxKind::SpreadElement
-            | SyntaxKind::ForOfStatement
-            | SyntaxKind::NewExpression
-            | SyntaxKind::CallExpression => true,
-            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
-                let (member, around) = self.holder(holder);
-                holder.expression(ast) == value && is_call_of(ast, member, around)
-            }
-            _ => false,
-        };
-        if is_run || !is_name && operands(ast, node).is_empty() {
+        if self.is_run(value, holder) || !is_name && operands(ast, node).is_empty() {
             return false;
         }
         let present = self.checker.get_non_nullable_type(own);
@@ -1552,7 +1700,7 @@ impl Lowerer<'_, '_> {
     /// Whether the end of a function whose end TypeScript finds is not reached
     /// follows the `switch` `statement`, which has a clause for each value it knows
     /// of and no `default`: past them there is nothing to go on with.
-    fn ends_without_a_result(&mut self, statement: Node) -> bool {
+    pub(super) fn ends_without_a_result(&mut self, statement: Node) -> bool {
         let ast = self.ast;
         let clauses = statement.case_block(ast).clauses(ast).nodes(ast);
         clauses
@@ -1692,15 +1840,6 @@ impl Lowerer<'_, '_> {
             || matches!(members(self.checker, present).as_slice(), &[one] if !self.is_open_object(one))
     }
 
-    /// Whether the place `holder` puts `value` in is a parameter or a result that the
-    /// back end lays out by its type, and so reads as no other boolean.
-    fn is_read_by_type(&mut self, value: Node, holder: Node) -> bool {
-        matches!(
-            holder.kind(self.ast),
-            SyntaxKind::CallExpression | SyntaxKind::ReturnStatement
-        ) && self.is_laid_out_by_type(value, holder)
-    }
-
     /// Whether the argument `value` of `call` goes to a rest parameter, an array.
     fn is_rest_argument(&mut self, value: Node, call: Node, signature: SignatureId) -> bool {
         let count = self.checker.sig(signature).parameters.len();
@@ -1814,22 +1953,27 @@ impl Lowerer<'_, '_> {
             | SyntaxKind::QuestionQuestionEqualsToken
                 if holder.right(ast) == value =>
             {
-                let target = skip_parentheses(ast, holder.left(ast));
-                let facts = self.recorded_facts(target);
-                let declaration = facts
-                    .filter(|_| target.kind(ast) == SyntaxKind::Identifier)
-                    .and_then(|facts| facts.symbol)
-                    .map(|symbol| self.checker.sym(symbol).value_declaration);
-                match (declaration, facts) {
-                    (Some(declaration), _)
-                        if self.is_local(declaration) || self.is_called_parameter(declaration) =>
-                    {
-                        Place::Slot(declaration)
-                    }
-                    (_, Some(facts)) => self.place_at(facts.declared.unwrap_or(facts.ty)),
-                    _ => Place::Own,
-                }
+                self.target_place(holder)
             }
+            _ => Place::Own,
+        }
+    }
+
+    /// The place the assignment `node` writes.
+    fn target_place(&mut self, node: Node) -> Place {
+        let target = skip_parentheses(self.ast, node.left(self.ast));
+        let facts = self.recorded_facts(target);
+        let declaration = facts
+            .filter(|_| target.kind(self.ast) == SyntaxKind::Identifier)
+            .and_then(|facts| facts.symbol)
+            .map(|symbol| self.checker.sym(symbol).value_declaration);
+        match (declaration, facts) {
+            (Some(declaration), _)
+                if self.is_local(declaration) || self.is_called_parameter(declaration) =>
+            {
+                Place::Slot(declaration)
+            }
+            (_, Some(facts)) => self.place_at(facts.declared.unwrap_or(facts.ty)),
             _ => Place::Own,
         }
     }
@@ -1844,20 +1988,27 @@ impl Lowerer<'_, '_> {
             self.ruled_out.taken.insert(inner);
         }
         let (lowered, reached) = lowered?;
+        match self.input_taking(inner, place) {
+            Input::Any => {
+                self.sink(node, reached, 2)?;
+                return Ok((self.value_of_any_type(node, lowered.0)?, Type::Never));
+            }
+            Input::Receiver => {
+                self.sink(node, reached, 4)?;
+                self.enter(node)?;
+                let value = self.value_of_any_type(node, lowered.0);
+                self.leave();
+                let target = self.lower_type_at(place, node)?;
+                let seen = self.held_at(node, value?, (&target, &target))?;
+                return Ok((seen, target));
+            }
+            Input::Converted(primitive) => {
+                return self.converted_input(node, (lowered.0, reached), (place, primitive));
+            }
+            Input::Tested => {}
+        }
         let target = self.lower_type_at(place, node)?;
-        // (A boolean TypeScript rules out is one of its place where each read of the
-        // place is seen as one: [`Self::see_as_boolean`].)
-        let (outer, holder) = self.holder(inner);
-        // (A `!` alone goes as it is: a test of the place finds its truth.)
-        let is_exact = is_value_operator(self.ast, comma_result(self.ast, inner))
-            && self.is_read_by_type(outer, holder)
-            && !self.is_decided(place)
-            && !self.is_one_boolean_or_objects(place);
-        let tested = if is_exact {
-            target.clone()
-        } else {
-            super::stale_reads::tested_as(&target)
-        };
+        let tested = super::stale_reads::tested_as(&target);
         self.sink(node, reached, 1)?;
         let (value, ty) = self.cast_to(node, lowered.clone(), target, Some(tested))?;
         if value != lowered.0 {
@@ -1867,6 +2018,211 @@ impl Lowerer<'_, '_> {
             self.missing_facts.wider_values.insert(lowered.0);
         }
         Ok((value, ty))
+    }
+
+    /// How the place of the type `place` takes the value of the expression `node`
+    /// that is not of it.
+    fn input_taking(&mut self, node: Node, place: TypeId) -> Input {
+        let ast = self.ast;
+        let (value, holder) = self.holder(node);
+        let is_key = holder.kind(ast) == SyntaxKind::ElementAccessExpression
+            && holder.argument_expression(ast) == value;
+        if is_key || holder.kind(ast) == SyntaxKind::ThrowStatement {
+            return Input::Tested;
+        }
+        if self.is_used_by_kind(value, holder, place) {
+            return Input::Tested;
+        }
+        if matches!(
+            holder.kind(ast),
+            SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression
+        ) {
+            // (`x.n += 1` fails in JavaScript at a boolean's member; a read of a
+            // member that may be absent would throw its own error first.)
+            let updates = get_assignment_target_kind(ast, holder) == AssignmentKind::COMPOUND;
+            return if updates && self.read_may_miss(holder) {
+                Input::Tested
+            } else {
+                Input::Receiver
+            };
+        }
+        // (A name of any type: `true in xs` asks for the member "true".)
+        if holder.kind(ast) == SyntaxKind::BinaryExpression
+            && holder.operator_token(ast).kind(ast) == SyntaxKind::InKeyword
+            && holder.left(ast) == value
+        {
+            return Input::Converted(Primitive::String);
+        }
+        if !self.is_library_input(value, holder, place) {
+            return Input::Any;
+        }
+        if self.takes_strings_only(value, holder) {
+            return Input::Tested;
+        }
+        let present = self.checker.get_non_nullable_type(place);
+        let primitives = [
+            (self.checker.string_type, Primitive::String),
+            (self.checker.number_type, Primitive::Number),
+            (self.checker.boolean_type, Primitive::Boolean),
+        ];
+        // (No other value converts to a bigint without an error.)
+        primitives
+            .into_iter()
+            .find(|&(primitive, _)| self.checker.is_type_assignable_to(present, primitive))
+            .map_or(Input::Tested, |(_, primitive)| Input::Converted(primitive))
+    }
+
+    /// The value `value` of the expression `node`, `reached` levels deep, converted
+    /// to `primitive` as JavaScript's own function converts its
+    /// argument: but for the `undefined` that a place of the type `place` takes as
+    /// no argument.
+    fn converted_input(
+        &mut self,
+        node: Node,
+        (value, reached): (ExprId, u32),
+        (place, primitive): (TypeId, Primitive),
+    ) -> Step<(ExprId, Type)> {
+        let missing = self.checker.undefined_type;
+        let takes_none = self.checker.is_type_assignable_to(missing, place);
+        let levels = match primitive {
+            Primitive::String | Primitive::Number if !takes_none => 1,
+            _ => 2,
+        };
+        self.sink(node, reached, levels)?;
+        if !takes_none {
+            return self.convert_to_primitive(node, value, primitive);
+        }
+        // (So is a missing value one.)
+        self.missing_facts.taken.insert(value);
+        let span = self.span(node)?;
+        let name = self.temporary(ANY_TEMPORARY, span);
+        let held = Temporary {
+            name: name.clone(),
+            ty: Type::Never,
+        };
+        self.enter(node)?;
+        let built = self.input_or_none(node, (name, value), (&held, primitive));
+        self.leave();
+        let (stmt, result, ty) = built?;
+        let sequence = TypedExprKind::Sequence {
+            stmts: vec![stmt],
+            result,
+        };
+        Ok((self.push_expr(sequence, span, ty.clone())?, ty))
+    }
+
+    /// The declaration of the temporary `name` that holds the value `value` of the
+    /// expression `node`, and what [`Self::converted_input`] gives of it, `held`,
+    /// with its type.
+    fn input_or_none(
+        &mut self,
+        node: Node,
+        (name, value): (Ident, ExprId),
+        (held, primitive): (&Temporary, Primitive),
+    ) -> Step<(StmtId, ExprId, Type)> {
+        let span = self.span(node)?;
+        let stmt = self.push_stmt(
+            TypedStmtKind::Const {
+                name,
+                ty: Type::Unknown,
+                value,
+                doc: None,
+            },
+            span,
+        )?;
+        self.enter(node)?;
+        let parts = self
+            .equals_absent(
+                node,
+                span,
+                (TypedExprKind::Undefined, Type::Undefined),
+                &mut |lowerer| lowerer.read_temporary(span, held),
+            )
+            .and_then(|cond| {
+                let then_ = self.push_expr(TypedExprKind::Undefined, span, Type::Undefined)?;
+                self.enter(node)?;
+                let read = self.read_temporary(span, held);
+                self.leave();
+                let (else_, ty) = self.convert_to_primitive(node, read?, primitive)?;
+                Ok((cond, then_, else_, ty))
+            });
+        self.leave();
+        let (cond, then_, else_, ty) = parts?;
+        let ty = Type::union(vec![ty, Type::Undefined]);
+        let result = TypedExprKind::Ternary { cond, then_, else_ };
+        Ok((stmt, self.push_expr(result, span, ty.clone())?, ty))
+    }
+
+    /// `value`, of the expression `node`, converted to `primitive` a level above
+    /// it, or two for a boolean.
+    fn convert_to_primitive(
+        &mut self,
+        node: Node,
+        value: ExprId,
+        primitive: Primitive,
+    ) -> Step<(ExprId, Type)> {
+        let span = self.span(node)?;
+        let unary = |op, operand| TypedExprKind::Unary { op, operand };
+        match primitive {
+            Primitive::String => Ok((self.convert_to_string(node, value)?, Type::String)),
+            Primitive::Number => {
+                let number = self.push_expr(unary(UnOp::Pos, value), span, Type::Number)?;
+                Ok((number, Type::Number))
+            }
+            Primitive::Boolean => {
+                let falsy = self.push_expr(unary(UnOp::Not, value), span, Type::Boolean)?;
+                let truth = self.push_expr(unary(UnOp::Not, falsy), span, Type::Boolean)?;
+                Ok((truth, Type::Boolean))
+            }
+        }
+    }
+
+    /// Whether the value of the expression `node` goes to its place as a value of
+    /// any type ([`Self::value_of_any_type`]).
+    pub(super) fn is_of_any_type(&mut self, node: Node) -> bool {
+        let inner = skip_parentheses(self.ast, node);
+        self.narrower_place(inner)
+            .is_some_and(|place| matches!(self.input_taking(inner, place), Input::Any))
+    }
+
+    /// The value `value` of the expression `node`, two levels above it, as the
+    /// `never` it is to TypeScript, which rules it out: held in a temporary
+    /// that holds any value, and read at `never`. A `never` is of every type, so
+    /// each place takes what the value is, as it takes a read that TypeScript
+    /// types so.
+    pub(super) fn value_of_any_type(&mut self, node: Node, value: ExprId) -> Step<ExprId> {
+        self.held_at(node, value, (&Type::Unknown, &Type::Never))
+    }
+
+    /// The value `value` of the expression `node`, two levels above it, held in a
+    /// temporary of the type `slot` and read at `read`.
+    fn held_at(&mut self, node: Node, value: ExprId, (slot, read): (&Type, &Type)) -> Step<ExprId> {
+        let span = self.span(node)?;
+        let name = self.temporary(ANY_TEMPORARY, span);
+        self.enter(node)?;
+        let built = self
+            .push_stmt(
+                TypedStmtKind::Const {
+                    name: name.clone(),
+                    ty: slot.clone(),
+                    value,
+                    doc: None,
+                },
+                span,
+            )
+            .and_then(|stmt| {
+                let ty = read.clone();
+                let read = self.read_temporary(span, &Temporary { name, ty })?;
+                Ok((stmt, read))
+            });
+        self.leave();
+        let (stmt, result) = built?;
+        let stmts = vec![stmt];
+        self.push_expr(
+            TypedExprKind::Sequence { stmts, result },
+            span,
+            read.clone(),
+        )
     }
 
     /// The type of the place the value of the expression `node` goes to, where

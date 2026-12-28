@@ -708,6 +708,8 @@ pub(super) struct Lowered {
     /// The reads the program is checked again for (`retyped`): with any,
     /// nothing is lowered.
     pub(super) undefined_reads: super::UndefinedReads,
+    /// The reads another check may be tried with (`retyped`).
+    pub(super) tried: super::TriedReads,
 }
 
 /// What a lowering did that its bounds are stated in.
@@ -814,6 +816,7 @@ fn lower_script_by<'a>(
                 declaration: None,
                 with_errors,
                 undefined_reads: lowerer.stored_reads.undefined_reads,
+                tried: super::TriedReads::default(),
             },
             Work::default(),
         ))));
@@ -862,6 +865,7 @@ fn lower_script_by<'a>(
             declaration,
             with_errors,
             undefined_reads: super::UndefinedReads::default(),
+            tried: lowerer.stored_reads.tried,
         },
         work,
     ))))

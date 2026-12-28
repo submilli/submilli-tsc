@@ -84,7 +84,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 
 use super::expressions::skip_parentheses;
-use super::retyped::{UndefinedRead, UndefinedReads};
+use super::retyped::{TriedReads, UndefinedRead, UndefinedReads};
 use super::script::Lowerer;
 use super::stored_texts::StoredTexts;
 use crate::prelude::{
@@ -109,6 +109,9 @@ pub(super) struct StoredReads {
     pub(super) check_again: bool,
     /// Those reads, where it may: the lowering stops for them.
     pub(super) undefined_reads: UndefinedReads,
+    /// Those another check is tried with once the program compiles, where a
+    /// local holds them or an array declared empty (`retyped`).
+    pub(super) tried: TriedReads,
     /// The `JSON.stringify` calls the rule takes as reads that may find no
     /// value (`stored_texts`).
     pub(super) texts: StoredTexts,
@@ -209,6 +212,11 @@ pub(super) struct StoredReads {
 }
 
 impl StoredReads {
+    /// Whether the value `value` was found to be a store of the rule.
+    pub(super) fn is_known_store(&self, value: Node) -> bool {
+        self.stores.get(&value) == Some(&true)
+    }
+
     /// The state before a run of the rule in a program that may be checked
     /// again (`check_again`), which takes the texts `texts`.
     pub(super) fn before_a_run(check_again: bool, texts: StoredTexts) -> Self {
@@ -581,6 +589,11 @@ impl<'a> Lowerer<'_, 'a> {
                             changed = true;
                         }
                         Decision::Taken(using) => {
+                            let (child, parent) = self.value_use(member.read);
+                            if self.is_typed_by_stores(child, parent) {
+                                let read = self.undefined_read(member, span, store)?;
+                                self.stored_reads.tried.stored.typing.push(read);
+                            }
                             self.stored_reads.checked.insert(member.read);
                             self.stored_reads.taken.insert(using);
                             changed = true;
@@ -622,13 +635,19 @@ impl<'a> Lowerer<'_, 'a> {
             }
         }
         diagnostics.extend(self.decide_reads_into_typed_locals(into_typed_locals)?);
-        self.take_held_reads();
+        self.take_held_reads(&nodes)?;
         // (The answers of `may_hold_missing_read` given before the checked
         // reads were known, which are such values, and before the lowering
         // declared the locals whose values it follows.)
         self.missing_facts.forget_values();
         self.stored_reads.is_decided = true;
-        diagnostics.extend(self.note_operands_before());
+        let mut reads = std::mem::take(&mut self.stored_reads.undefined_reads);
+        self.note_operands_before(&mut reads);
+        self.stored_reads.undefined_reads = reads;
+        let mut tried = std::mem::take(&mut self.stored_reads.tried);
+        self.note_operands_before(&mut tried.held);
+        self.note_operands_before(&mut tried.stored);
+        self.stored_reads.tried = tried;
         Ok(diagnostics)
     }
 
@@ -691,15 +710,51 @@ impl<'a> Lowerer<'_, 'a> {
         span: submilli_front_end::Span,
         store: Node,
     ) -> Result<(), CompilerFailure> {
-        let error = self.stored_read_error(candidate, span, store)?;
-        self.stored_reads
-            .undefined_reads
-            .typing
-            .push(UndefinedRead {
-                node: candidate.read,
-                quoted: self.quoted_read(candidate.read),
-                error,
-            });
+        let read = self.undefined_read(candidate, span, store)?;
+        self.stored_reads.undefined_reads.typing.push(read);
+        Ok(())
+    }
+
+    /// The read `candidate`, at `span`, reached by the store of `store`, as
+    /// another check is given it.
+    fn undefined_read(
+        &mut self,
+        candidate: &Candidate,
+        span: submilli_front_end::Span,
+        store: Node,
+    ) -> Result<UndefinedRead, CompilerFailure> {
+        let function = crate::ast::get_containing_function(self.ast, candidate.read);
+        let function = match function.is_some() {
+            true => Some(self.node_span(function)?),
+            false => None,
+        };
+        Ok(UndefinedRead {
+            node: candidate.read,
+            function,
+            quoted: self.quoted_read(candidate.read),
+            error: self.stored_read_error(candidate, span, store)?,
+        })
+    }
+
+    /// Notes the stored read `read`, which a local holds by which TypeScript
+    /// infers a type, for a check to try (`StoredReads::tried`).
+    pub(super) fn try_held_read(&mut self, read: Node) -> Result<(), CompilerFailure> {
+        let (Some(facts), Some(store)) = (
+            self.checker.typed_facts().expression(read).copied(),
+            self.stored_reads.reached_by.get(&read).copied(),
+        ) else {
+            return Ok(());
+        };
+        let candidate = Candidate {
+            read,
+            container: self.flow_container_of(read),
+            root: self.variable_of(read),
+            declared: facts.declared.unwrap_or(facts.ty),
+            narrowed: facts.ty,
+        };
+        let span = self.node_span(read)?;
+        let read = self.undefined_read(&candidate, span, store)?;
+        self.stored_reads.tried.held.typing.push(read);
         Ok(())
     }
 
@@ -2513,16 +2568,19 @@ impl<'a> Lowerer<'_, 'a> {
             SyntaxKind::ForStatement => parent.condition(ast) == child,
             // A `case` label, compared with the discriminant by `===`.
             SyntaxKind::CaseClause => parent.expression(ast) == child,
-            // (A `switch` without a `default` may cover every value, where
-            // the row reads its discriminant as it is.)
+            // (Not of one that covers every value with no `default`, where
+            // the row reads its discriminant as it is, I-727.)
             SyntaxKind::SwitchStatement => {
-                parent.expression(ast) == child
-                    && parent
-                        .case_block(ast)
-                        .clauses(ast)
-                        .nodes(ast)
+                parent.expression(ast) == child && {
+                    let clauses = parent.case_block(ast).clauses(ast).nodes(ast);
+                    clauses
                         .iter()
                         .any(|clause| clause.kind(ast) == SyntaxKind::DefaultClause)
+                        || {
+                            self.checker.begin_query();
+                            !self.checker.is_exhaustive_switch_statement(parent)
+                        }
+                }
             }
             SyntaxKind::PropertyAccessExpression
             | SyntaxKind::ElementAccessExpression
@@ -2676,7 +2734,8 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The refusal (STC0025), past the program's last check, of the read
     /// `candidate` where what holds it is typed by it, as `inferred` says
-    /// ([`Decision::Refused`]). No program is known to reach it (INT-148).
+    /// ([`Decision::Refused`]): a chain of locals, each typed `never` from the one
+    /// before it, reaches it (`a_read_past_the_last_check_is_refused`, I-1674).
     fn stored_read_refusal(
         &mut self,
         candidate: &Candidate,

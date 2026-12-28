@@ -39,7 +39,7 @@ use crate::prelude::*;
 impl Checker<'_> {
     /// Gives the checker, before it checks anything, the reads (names and
     /// property and element accesses) that hold `undefined` beside what the
-    /// flow walk finds.
+    /// flow walk finds, and the operators (`??`, `||`) that give one's.
     pub(crate) fn take_undefined_reads(&mut self, reads: FxHashSet<Node>) {
         self.undefined_reads = reads;
     }
@@ -47,7 +47,8 @@ impl Checker<'_> {
     /// Row `missing-read-storage`: the flow type `flow_type` of the
     /// reference `reference`, with `undefined` where the reference is one of
     /// the reads the checker was given. (A read TypeScript narrowed to
-    /// `never` is of the type `undefined`.)
+    /// `never` is of the type `undefined`.) So is the type of a `??` or a `||`
+    /// that is one of them.
     pub(crate) fn hook_undefined_read(&mut self, reference: Node, flow_type: TypeId) -> TypeId {
         if self.undefined_reads.is_empty() || !self.undefined_reads.contains(&reference) {
             return flow_type;

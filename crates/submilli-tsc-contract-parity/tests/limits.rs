@@ -351,8 +351,8 @@ fn nested_left_out_operand(k: usize) -> String {
 }
 
 /// [`nested_left_out_operand`] of a right operand of another type, a
-/// property's read: the operator, the cast of the right operand, the read
-/// and its receiver, `k + 6` levels.
+/// property's read: the operator, the block that holds the right operand, its
+/// declaration, the read and its receiver, `k + 7` levels.
 fn nested_cast_left_out_operand(k: usize) -> String {
     nested_after(
         "function f(x: number | null, y: { s: string }): number",
@@ -367,7 +367,7 @@ fn nested_cast_left_out_operand(k: usize) -> String {
 /// `(!found && n) as number` of a `found` a callback sets, below `k`
 /// additions: the cast of the operator, the operator, the boolean the
 /// negation is held to, the negation, the narrowed read and the binding's,
-/// `k + 7` levels (PRF-034).
+/// with the declaration that holds it, `k + 8` levels (PRF-034).
 fn nested_stale_negation(k: usize) -> String {
     nested_after(
         "function f(n: number): number",
@@ -375,6 +375,34 @@ fn nested_stale_negation(k: usize) -> String {
         k,
         "((!found && n) as number)",
         "f(7)",
+        "7",
+    )
+}
+
+/// An element read of a value TypeScript rules out, `k` additions around it: the
+/// operator, the read, two blocks that hold the value (at any type, and at the
+/// place's), each with its declaration, and the value (INT-148).
+fn nested_ruled_out_receiver(k: usize) -> String {
+    nested_ruled_out(k, "(((!us[\"z\"] && p) || ns)[0] ?? 2)")
+}
+
+/// [`nested_ruled_out_receiver`] of a string of the library's, converted.
+fn nested_ruled_out_string(k: usize) -> String {
+    nested_ruled_out(k, "\"abcdef\".concat((!us[\"z\"] && p) || \"g\").length")
+}
+
+/// [`nested_ruled_out_receiver`] of a number that may be left out, held first.
+fn nested_ruled_out_number(k: usize) -> String {
+    nested_ruled_out(k, "\"abcdefgh\".slice((!us[\"z\"] && p) || 1).length")
+}
+
+fn nested_ruled_out(k: usize, read: &str) -> String {
+    nested_after(
+        "function f(us: Record<string, { id: string }>, p: { id: string }, ns: number[]): number",
+        "",
+        k,
+        read,
+        "f({ z: { id: \"q\" } }, { id: \"a\" }, [7])",
         "7",
     )
 }
@@ -2806,7 +2834,7 @@ fn a_switch_is_within_the_contracts_height_and_runs_at_it() {
 
 #[test]
 fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
-    let limits: [Limit<'_>; 145] = [
+    let limits: [Limit<'_>; 148] = [
         ("typed height, left-deep", left_chain, 1022, TYPED_HEIGHT),
         (
             "typed height, right-nested",
@@ -2920,13 +2948,31 @@ fn at_each_bound_our_tree_runs_and_past_it_ours_is_the_limit() {
         (
             "typed height, a cast operand TypeScript leaves out",
             nested_cast_left_out_operand,
-            1018,
+            1017,
             TYPED_HEIGHT,
         ),
         (
             "typed height, an operator that may give a boolean",
             nested_stale_negation,
-            1017,
+            1016,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an element of a value TypeScript rules out",
+            nested_ruled_out_receiver,
+            1011,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, a string TypeScript rules out",
+            nested_ruled_out_string,
+            1013,
+            TYPED_HEIGHT,
+        ),
+        (
+            "typed height, an optional number TypeScript rules out",
+            nested_ruled_out_number,
+            1013,
             TYPED_HEIGHT,
         ),
         (

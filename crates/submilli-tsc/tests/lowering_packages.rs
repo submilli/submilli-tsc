@@ -5262,3 +5262,37 @@ fn an_inferred_result_of_a_stored_read_is_declared_with_undefined() {
         ]
     );
 }
+
+/// A package declares what TypeScript infers of a local or an array that holds a
+/// stored read (D-1278): the check tried of it with the read's `undefined` is not
+/// taken where it changes that. Where it does not, it is.
+#[test]
+fn a_tried_check_changes_no_declaration() {
+    let store = "let G: number | undefined = 0;\nfunction id<T>(x: T): T { return x; }\n";
+    let results = [
+        "{ G = xs[5]; const a = []; a.push(G); return a; }",
+        "{ G = xs[5]; const v = G; return id(v); }",
+        "{ G = xs[5]; const v = G; const a = []; a.push(G); return [id(v), a[0]]; }",
+    ];
+    for body in results {
+        let source = format!("{store}export function f(xs: number[]) {body}\n");
+        let checked = lowered(&[("lib", &source)]);
+        let declared = format!("{:?}", checked.declaration.values["f"].kind);
+        assert!(!declared.contains("Undefined"), "{body}: {declared}");
+    }
+    let taken = format!(
+        "{store}export function f(xs: number[]) {{ G = xs[5]; const v = G; const a = []; a.push(G); return (id(v) ?? 1) + (a[0] ?? 2); }}\n"
+    );
+    let checked = lowered(&[("lib", &taken)]);
+    let tree = &checked.typed_ast;
+    let is_typed = (0..tree.exprs_len())
+        .map(|index| {
+            tree.try_expr(submilli_front_end::ExprId(u32::try_from(index).unwrap()))
+                .unwrap()
+        })
+        .any(|expr| {
+            matches!(expr.kind, TypedExprKind::NullishCoalesce { lhs, .. }
+                if tree.try_expr(lhs).unwrap().ty.names_undefined())
+        });
+    assert!(is_typed, "{taken}");
+}
