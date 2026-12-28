@@ -6,10 +6,11 @@
 // place; a key's read into a place of `number`; a pattern name of two
 // types; a value of a class's place and of the intersection's cast;
 // writes (logical ones too); conditions and a comma's value; each arm of
-// a use's walk (`delete`, updates, a tagged template, `!`, `<T>`, a
+// a use's walk (`delete`, a tagged template, `!`, `<T>`, a
 // `for`'s and a `do`'s condition, `void`). (A generic class's members,
 // which TypeScript types by `any` type arguments, are row `any-ban`'s
-// error, STC0065.)
+// error, STC0065, and an update of a `never` is row
+// `generic-update-write`'s, STC0069.)
 // JavaScript never takes the branches: the methods return what follows
 // them, and the instances keep their fields. (`C` extends `Y`: a class's
 // place holds only its instances, row `nominal-classes`, PRF-019.)
@@ -105,7 +106,6 @@ class C extends Y {
   writes(): number {
     if (this instanceof Other) {
       if (this instanceof Third) {
-        this.a++;
         this.a ??= this.a;
         this.c = 9;
         return this.c;
@@ -117,7 +117,6 @@ class C extends Y {
     if (this instanceof Other) {
       if (this instanceof Third) {
         delete this.o;
-        --this.a;
         const t: number = this.tag`x`;
         for (; this.a; ) {
           break;
@@ -125,7 +124,6 @@ class C extends Y {
         do {} while (this.a);
         return [
           delete this.o,
-          this.a--,
           this.tag`x`,
           size(<never>this.a),
           t,

@@ -50,7 +50,7 @@ option-mismatch		2923
 pass		1558
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
-strict	any-ban	190
+strict	any-ban	189
 strict	array-invariance	1
 strict	assertion-predicates	2
 strict	cast-targets	1
@@ -59,6 +59,7 @@ strict	empty-object-type	1
 strict	eq-null	2
 strict	generic-limits	1
 strict	generic-spread	1
+strict	generic-update-write	1
 strict	guard-false-branch	5
 strict	index-variance	4
 strict	method-parameter-variance	5
@@ -120,6 +121,7 @@ row	function-expando	83
 row	generic-limits	35
 row	generic-rest	1
 row	generic-spread	5
+row	generic-update-write	2
 row	generic-value-conversions	48
 row	getter-narrowing	5
 row	guard-false-branch	19

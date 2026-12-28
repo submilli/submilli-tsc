@@ -920,7 +920,7 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "generic_operator_with_error",
-        "function main<T extends number>(t: T, o: { n: T }): number {\n  const a = t * missing;\n  const b: string = t + 1;\n  let n = 1;\n  n += nope;\n  o.n++;\n  return t < oops ? 1 : 0;\n}\n",
+        "function main<T extends number>(t: T, o: { n: T | number }): number {\n  const a = t * missing;\n  const b: string = t + 1;\n  let n = 1;\n  n += nope;\n  o.n++;\n  return t < oops ? 1 : 0;\n}\n",
         &["t * missing", "t + 1", "n += nope;", "oops"],
     ),
     // Callables read as values (INT-052): a function, a static method and

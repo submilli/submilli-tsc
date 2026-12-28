@@ -183,6 +183,10 @@ flag_set!(TypeFacts, u32 {
     IS_NULL = 0x2000000; // TypeFactsIsNull
     IS_UNDEFINED_OR_NULL = 0x3000000; // TypeFactsIsUndefinedOrNull
     ALL = 0x7ffffff; // TypeFactsAll
+    // SUBMILLI INTERVENTION (O-190): no fact of a type, but of who asks: what a
+    // type predicate shows, to which row `empty-object-route-truthiness` adds
+    // no fact (`hook_truth_in_walk`, D-1209); Go: checker/checker.go:TypeFacts
+    OF_PREDICATE = 0x8000000;
     BASE_STRING_STRICT_FACTS = 0x38fe01; // TypeFactsBaseStringStrictFacts
     BASE_STRING_FACTS = 0xbffe01; // TypeFactsBaseStringFacts
     STRING_STRICT_FACTS = 0xf8fe01; // TypeFactsStringStrictFacts

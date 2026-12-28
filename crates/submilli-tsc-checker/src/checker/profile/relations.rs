@@ -4075,7 +4075,10 @@ impl Checker<'_> {
             let holds = same_subject
                 && match (own_type.is_some(), at_type.is_some()) {
                     (true, true) => self.relate_predicate_types(compare_types, own_type, at_type),
-                    (true, false) => !self.has_type_facts(own_type, TypeFacts::FALSY),
+                    // (What a predicate says is without row
+                    // `empty-object-route-truthiness`, D-1209.)
+                    (true, false) => !self
+                        .has_type_facts(own_type, TypeFacts::FALSY.union(TypeFacts::OF_PREDICATE)),
                     (false, true) => false,
                     (false, false) => true,
                 };

@@ -307,6 +307,9 @@ impl<'a> Checker<'a> {
         flow_container: Node,
         flow_node: FlowNodeId,
     ) -> TypeId {
+        // SUBMILLI INTERVENTION (O-190): taken before the walk asks anything
+        // (`Checker::next_walk`); Go: checker/flow.go:getFlowTypeOfReferenceEx
+        let walk = std::mem::take(&mut self.next_walk);
         let mut f = FlowState {
             reference,
             reference_kind: reference.kind(self.ast),
@@ -324,6 +327,11 @@ impl<'a> Checker<'a> {
             // noted with the read where one did; Go:
             // checker/flow.go:getFlowTypeOfReferenceEx
             call_ends: self.hook_call_endings(reference),
+            // SUBMILLI INTERVENTION (O-190): the walk is one of what a type
+            // predicate's body shows, where `flow_type_of_predicate` asks
+            // (row `empty-object-route-truthiness`, D-1209); Go:
+            // checker/flow.go:getFlowTypeOfReferenceEx
+            walk,
             ..FlowState::default()
         };
         // SUBMILLI INTERVENTION (O-130): a question asked within a walk

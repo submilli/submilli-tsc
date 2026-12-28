@@ -1624,10 +1624,15 @@ impl<'a> Checker<'a> {
             }
         } else {
             // An empty object type is related to any mapped type that includes a '?' modifier.
+            // SUBMILLI INTERVENTION (O-33): in the strict assignability not to
+            // one of a member it lacks (`hook_partial_mapped_members`, row
+            // `optional-member-width`, D-1210); Go:
+            // checker/relater.go:structuredTypeRelatedToWorker
             if !relation_is(r, RelationKind::Subtype)
                 && !relation_is(r, RelationKind::StrictSubtype)
                 && self.is_partial_mapped_type(target)
                 && self.is_empty_object_type(source)
+                && !self.hook_partial_mapped_members(r, source, target)
             {
                 return Ternary::TRUE;
             }

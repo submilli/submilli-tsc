@@ -50,6 +50,18 @@ fn narrowed_any(ty: &str) -> String {
     )
 }
 
+/// The typed AST of `source`, whose one error is row `generic-update-write`'s
+/// (O-188) at `update`, of a member that no value is of (`never`): the program
+/// lowers beside it, a placeholder in place of the update.
+fn updating_never(source: &str, update: &str) -> TypedAst {
+    let operator = if update.contains("++") { "++" } else { "--" };
+    let message = format!(
+        "The result of '{operator}', of type 'number', is not assignable to the target's type 'never' in this language profile."
+    );
+    assert_eq!(located(source), [(update.to_string(), message)], "{source}");
+    typecheck_to_typed_ast(source, FILE).0
+}
+
 /// The type [`generic`]'s `this` is narrowed to.
 const GENERIC: &str = "this & Other<any>";
 
@@ -918,7 +930,7 @@ fn a_use_no_candidate_types_is_the_view_checked_at_its_type() {
             "{body}"
         );
     }
-    // Writes (`=`, compound, `++`) and a call for its effect: the view as
+    // Writes (`=`, compound) and a call for its effect: the view as
     // the statement, nothing written.
     for body in [
         "this.a = 5;\n      return 1;",
@@ -929,10 +941,10 @@ fn a_use_no_candidate_types_is_the_view_checked_at_its_type() {
         assert!(checked_uses(&typed_ast).is_empty(), "{body}");
         assert_eq!(this_narrowed_to(&typed_ast), ["Other"], "{body}");
     }
-    let typed_ast = lowered(&twice("this.a++;\n        return 1;"));
+    let typed_ast = updating_never(&twice("this.a++;\n        return 1;"), "this.a++");
     assert!(checked_uses(&typed_ast).is_empty());
-    // (The inner test's operand, then the write's view.)
-    assert_eq!(this_narrowed_to(&typed_ast), ["Other", "Other"]);
+    // (The inner test's operand alone: the error covers the update.)
+    assert_eq!(this_narrowed_to(&typed_ast), ["Other"]);
     // A member of no type parameter whose read a member's read takes (read
     // at the constraints, INT-086): the error covers each read of `this`,
     // the error's placeholder, no checked use.
@@ -1261,7 +1273,6 @@ fn each_arm_of_a_use_s_walk_lowers_its_form() {
     for (source, reads) in [
         (two("return delete this.o;"), 0),
         (generic_part("return delete this.o;"), 1),
-        (two("return this.a--;"), 0),
         (two("const t: number = this.tag`x`;\n        return t;"), 0),
         (two("return this.tag`x`;"), 0),
         (generic_part("return this.tag`x`;"), 1),
@@ -1272,12 +1283,13 @@ fn each_arm_of_a_use_s_walk_lowers_its_form() {
         let uses = checked_uses(&banned(&source, GENERIC, reads));
         assert_eq!(uses.len(), 1, "{source}\n{uses:?}");
     }
+    let typed_ast = updating_never(&two("return this.a--;"), "this.a--");
+    assert!(checked_uses(&typed_ast).is_empty());
     // Statements and conditions: the view alone, or a condition's
     // `unknown`.
     for (source, reads) in [
         (two("delete this.o;\n        return 1;"), 0),
         (generic_part("delete this.o;\n      return 1;"), 1),
-        (two("--this.a;\n        return 1;"), 0),
     ] {
         let typed_ast = banned(&source, GENERIC, reads);
         assert!(checked_uses(&typed_ast).is_empty(), "{source}");
@@ -1286,6 +1298,9 @@ fn each_arm_of_a_use_s_walk_lowers_its_form() {
             "{source}"
         );
     }
+    let typed_ast = updating_never(&two("--this.a;\n        return 1;"), "--this.a");
+    assert!(checked_uses(&typed_ast).is_empty());
+    assert!(this_narrowed_to(&typed_ast).contains(&"Other".to_string()));
     for source in [
         generic_part("for (; this.a; ) {\n        break;\n      }\n      return 1;"),
         generic_part("do {\n      } while (this.a);\n      return 1;"),

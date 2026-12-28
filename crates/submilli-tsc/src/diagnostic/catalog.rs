@@ -516,7 +516,7 @@ impl Stc {
             Stc::LooseNullishEquality => &["eq-null"],
             Stc::RelationalKinds => &["relational-same-type"],
             Stc::UnaryKind => &["unary-numeric"],
-            Stc::UpdateWrite => &["update-write-soundness"],
+            Stc::UpdateWrite => &["update-write-soundness", "generic-update-write"],
             Stc::GenericUpdateKind => &["generic-update-kind"],
             Stc::GenericArithmeticKind => &["generic-arithmetic-kind"],
             Stc::FunctionType => &["no-function-type"],

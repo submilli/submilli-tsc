@@ -4040,3 +4040,39 @@ fn a_setter_that_hides_its_base_s_getter_is_the_class_rule_s_error_alone() {
         assert_eq!(codes, ["STC0037"], "{source}");
     }
 }
+
+#[test]
+fn an_empty_object_at_a_mapped_type_of_optional_members_is_held_to_them() {
+    // The pin relates an empty object type to any mapped type of optional
+    // members before it reads one; `submilli` mode relates the members, as of
+    // the same type written out (D-1210).
+    for target in [
+        "Partial<Options>",
+        "{ [K in \"retries\" | \"name\"]?: number }",
+        "Partial<{ a: number }>",
+        "Partial<Pick<Options, \"retries\">>",
+    ] {
+        rejected(
+            &format!(
+                "interface Options {{ retries: number; name: string }}\nexport function f(e: {{}}): {target} {{\n  const o: {target} = e;\n  return o;\n}}\n"
+            ),
+            "TS2322",
+            "o",
+            "optional-member-width",
+        );
+    }
+}
+
+#[test]
+fn an_empty_literal_at_a_mapped_type_of_optional_members_is_accepted() {
+    // A literal declares what it leaves out, and a generic mapped type has no
+    // member to relate.
+    accepted(
+        "interface Options { retries: number; name: string }\nfunction take(o: Partial<Options> = {}): number { return o.retries ?? 0; }\nexport function f<T>(): Partial<T> {\n  const o: Partial<Options> = {};\n  const p: Partial<Record<string, number>> = {};\n  const e: {} = {};\n  const q: Partial<Record<string, number>> = e;\n  take({});\n  take(o);\n  const t: Partial<T> = {};\n  return t;\n}\n",
+    );
+    // Nor is a value of `{}` refused a type of no member it lacks: a key of no
+    // name, and a member every object has.
+    accepted(
+        "export function f(v: unknown): Partial<Record<string, number>> {\n  if (!v) { return {}; }\n  return v;\n}\nexport function g(e: {}): Partial<{ toString(): string }> { return e; }\n",
+    );
+}

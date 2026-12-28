@@ -71,15 +71,16 @@ enum Step {
 
 /// The work the walks of the rule's free type parameters may do in one
 /// program: the parts they expand (every part is walked once in the
-/// program), each reach of a part, the size of each union of sets they
-/// make (a set held whole is shared, not copied), and of a cycle through a
-/// binding signature, its parts and links once per type parameter bound in
-/// it that a part holds. Past it a type is undecided (D-899): the
-/// fail-safe, which takes it to hold the innermost literal's shared type
-/// parameters. Reaching it takes about a million parts, or as many type
-/// parameters joined (many distinct types each joining many type
-/// parameters from two or more parts), or a cycle of about a thousand
-/// parts each binding its own type parameter, held by a part.
+/// program), the type arguments of an instantiated one, each reach of a
+/// part, the size of each union of sets they make (a set held whole is
+/// shared, not copied), and of a cycle through a binding signature, its
+/// parts and links once per type parameter bound in it that a part holds.
+/// Past it a type is undecided (D-899): the fail-safe, which takes it to
+/// hold the innermost literal's shared type parameters. Reaching it takes
+/// about a million parts, or as many type parameters joined (many distinct
+/// types each joining many type parameters from two or more parts), or a
+/// cycle of about a thousand parts each binding its own type parameter,
+/// held by a part.
 const FREE_BUDGET: usize = 1 << 20;
 
 /// The free type parameters of a type, sorted, or none decided: the
@@ -345,21 +346,26 @@ impl Reference {
     }
 }
 
-/// A part of a type the walk of its free type parameters reaches: a type,
-/// or a signature, which binds its own type parameters.
+/// A part of a type the walk of its free type parameters reaches: a type; a
+/// signature, which binds its own type parameters; or, of an instantiated
+/// type, its declared one, which the instantiation binds in the type
+/// parameters it maps to other types.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Part {
     Type(TypeId),
     Signature(SignatureId),
+    DeclaredOf(TypeId),
 }
 
 /// A part being walked: the parts it holds, the next one to walk, its
 /// index (the order the walk entered it in), the lowest index of a part
 /// still open that a part below it reached back to, its own type
 /// parameter (of a type parameter) and the sets of those walked, shared,
-/// and how many parts waited for their cycle's root when it was entered.
+/// how many parts waited for their cycle's root when it was entered, and
+/// the type parameters it binds, sorted.
 struct Frame {
     part: Part,
+    bound: Vec<TypeId>,
     parts: Vec<Part>,
     next: usize,
     index: usize,
@@ -371,19 +377,21 @@ struct Frame {
 
 /// A part walked whose cycle's root is still being walked: its set so far
 /// (without what reaches it back through the cycle), the lowest index it
-/// reached back to, and, for its cycle's closure, the parts it holds and
-/// its own type parameter.
+/// reached back to, and itself, for its cycle's closure.
 struct Waiting {
-    part: Part,
     set: Rc<[TypeId]>,
     low: usize,
-    parts: Vec<Part>,
-    own: Vec<TypeId>,
+    member: Member,
 }
 
-/// A part of a cycle, for its closure: the part, the parts it holds and
-/// its own type parameter.
-type Member = (Part, Vec<Part>, Vec<TypeId>);
+/// A part of a cycle, for its closure: the part, the parts it holds, its own
+/// type parameter and those it binds, sorted.
+struct Member {
+    part: Part,
+    parts: Vec<Part>,
+    own: Vec<TypeId>,
+    bound: Vec<TypeId>,
+}
 
 /// The free type parameters of the types the rule's references read: of
 /// each part a type holds, each type parameter no signature between binds
@@ -398,8 +406,11 @@ type Member = (Part, Vec<Part>, Vec<TypeId>);
 /// conditional type the checker made with a mapper) is never expanded: its
 /// parts are the types its mapper gives its declaration's outer type
 /// parameters (`getObjectTypeInstantiation`'s key), so the walk makes no
-/// type. Each part's set is kept once final, so every part is walked once
-/// in the program, the work charged to [`FREE_BUDGET`].
+/// type. Of a type parameter it maps to itself (an enclosing function's, of a
+/// type declared in its body, which is given every one in scope, held or not)
+/// its declared type tells whether it is held ([`Part::DeclaredOf`]). Each
+/// part's set is kept once final, so every part is walked once in the program,
+/// the work charged to [`FREE_BUDGET`].
 struct FreeWalk {
     /// Each part's free type parameters, sorted, where final.
     known: FxHashMap<Part, Rc<[TypeId]>>,
@@ -475,6 +486,7 @@ impl FreeWalk {
             };
             let Frame {
                 part: done_part,
+                bound,
                 parts: done_parts,
                 index,
                 low,
@@ -484,8 +496,13 @@ impl FreeWalk {
                 ..
             } = done;
             on_stack.remove(&done_part);
-            let own = gathered.clone();
-            let Some(mut set) = self.settle(checker, done_part, gathered, sets) else {
+            let member = Member {
+                part: done_part,
+                parts: done_parts,
+                own: gathered.clone(),
+                bound,
+            };
+            let Some(mut set) = self.settle(&member.bound, gathered, sets) else {
                 return Free::Undecided;
             };
             if low >= index {
@@ -493,33 +510,25 @@ impl FreeWalk {
                 // are final.)
                 // (A part waits behind every frame below it: `waiting` is
                 // never shorter than a frame's mark while it is walked.)
-                let mut cycle: Vec<Waiting> = Vec::new();
+                let mut cycle: Vec<Member> = vec![member];
                 while waiting.len() > mark
-                    && let Some(member) = waiting.pop()
+                    && let Some(Waiting { member, .. }) = waiting.pop()
                 {
                     waiting_at.remove(&member.part);
                     cycle.push(member);
                 }
-                let bound = binds(checker, done_part)
-                    || cycle.iter().any(|member| binds(checker, member.part));
-                if bound {
-                    let mut members: Vec<Member> = vec![(done_part, done_parts, own)];
-                    members.extend(
-                        cycle
-                            .into_iter()
-                            .map(|member| (member.part, member.parts, member.own)),
-                    );
-                    let Some(closed) = self.close(checker, &members) else {
+                if cycle.iter().any(|member| !member.bound.is_empty()) {
+                    let Some(closed) = self.close(&cycle) else {
                         return Free::Undecided;
                     };
-                    for ((part, _, _), closed) in members.iter().zip(closed) {
-                        if *part == done_part {
+                    for (member, closed) in cycle.iter().zip(closed) {
+                        if member.part == done_part {
                             set = closed.clone();
                         }
-                        self.known.insert(*part, closed);
+                        self.known.insert(member.part, closed);
                     }
                 } else {
-                    for member in cycle {
+                    for member in cycle.iter().skip(1) {
                         if !self.charge(1) {
                             return Free::Undecided;
                         }
@@ -546,32 +555,25 @@ impl FreeWalk {
                     return Free::Undecided;
                 }
                 waiting_at.insert(done_part, waiting.len());
-                waiting.push(Waiting {
-                    part: done_part,
-                    set,
-                    low,
-                    parts: done_parts,
-                    own,
-                });
+                waiting.push(Waiting { set, low, member });
             }
         }
         Free::Undecided
     }
 
-    /// The set of `part`, sorted, of its own type parameter `gathered` and
-    /// the sets of the parts it holds, less those it binds; `None` past
+    /// The set of a part, sorted, of its own type parameter `gathered` and
+    /// the sets of the parts it holds, less those it binds, `bound`; `None` past
     /// the budget. Shared where one set is all of it (a part that binds
     /// none and holds one set of type parameters, any other empty, takes
     /// it as is): a set of many type parameters held by many types is
     /// kept once, and only a union is charged, by its size.
     fn settle(
         &mut self,
-        checker: &Checker<'_>,
-        part: Part,
+        bound: &[TypeId],
         gathered: Vec<TypeId>,
         sets: Vec<Rc<[TypeId]>>,
     ) -> Option<Rc<[TypeId]>> {
-        if gathered.is_empty() && !binds(checker, part) {
+        if gathered.is_empty() && bound.is_empty() {
             let mut held = sets.iter().filter(|set| !set.is_empty());
             match held.next() {
                 None => return Some(Rc::from([])),
@@ -591,7 +593,7 @@ impl FreeWalk {
         for set in &sets {
             all.extend(set.iter().copied());
         }
-        unbind(checker, part, &mut all);
+        unbind(bound, &mut all);
         all.sort_unstable();
         all.dedup();
         Some(all.into())
@@ -607,20 +609,20 @@ impl FreeWalk {
     /// backward search per such type parameter some part holds. The work
     /// charged; `None` past the budget, or of a part neither in the cycle
     /// nor final (none: a part reaching an open one is in its cycle).
-    fn close(&mut self, checker: &Checker<'_>, members: &[Member]) -> Option<Vec<Rc<[TypeId]>>> {
+    fn close(&mut self, members: &[Member]) -> Option<Vec<Rc<[TypeId]>>> {
         let at: FxHashMap<Part, usize> = members
             .iter()
             .enumerate()
-            .map(|(index, (part, _, _))| (*part, index))
+            .map(|(index, member)| (member.part, index))
             .collect();
         // (Of each member, what its own and outside parts hold, less what
         // it binds; and which members hold it.)
         let mut bases: Vec<Vec<TypeId>> = Vec::with_capacity(members.len());
         let mut holders: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
         let mut edges: usize = 0;
-        for (index, (part, parts, own)) in members.iter().enumerate() {
-            let mut base = own.clone();
-            for child in parts {
+        for (index, member) in members.iter().enumerate() {
+            let mut base = member.own.clone();
+            for child in &member.parts {
                 if let Some(member) = at.get(child).copied() {
                     holders.get_mut(member)?.push(index);
                     edges = edges.saturating_add(1);
@@ -632,24 +634,15 @@ impl FreeWalk {
                     base.extend(known.iter().copied());
                 }
             }
-            unbind(checker, *part, &mut base);
+            unbind(&member.bound, &mut base);
             base.sort_unstable();
             base.dedup();
             bases.push(base);
         }
-        let bound_by: Vec<Vec<TypeId>> = members
+        let mut bound: Vec<TypeId> = members
             .iter()
-            .map(|(part, _, _)| match part {
-                Part::Type(_) => Vec::new(),
-                Part::Signature(signature) => {
-                    let mut own = checker.sig(*signature).type_parameters.clone();
-                    own.sort_unstable();
-                    own.dedup();
-                    own
-                }
-            })
+            .flat_map(|member| member.bound.iter().copied())
             .collect();
-        let mut bound: Vec<TypeId> = bound_by.iter().flatten().copied().collect();
         bound.sort_unstable();
         bound.dedup();
         // (What the bases hold: a type parameter no member binds, in every
@@ -687,7 +680,11 @@ impl FreeWalk {
             }
             while let Some(member) = found.pop() {
                 for holder in holders.get(member)? {
-                    let binding = bound_by.get(*holder)?.binary_search(&parameter).is_ok();
+                    let binding = members
+                        .get(*holder)?
+                        .bound
+                        .binary_search(&parameter)
+                        .is_ok();
                     let seen = free.get_mut(*holder)?;
                     if !*seen && !binding {
                         *seen = true;
@@ -747,6 +744,7 @@ impl FreeWalk {
     ) -> Option<Frame> {
         let mut parts: Vec<Part> = Vec::new();
         let mut gathered: Vec<TypeId> = Vec::new();
+        let mut bound: Vec<TypeId> = Vec::new();
         match part {
             Part::Type(t) if checker.ty(t).flags.intersects(TypeFlags::TYPE_PARAMETER) => {
                 gathered.push(checker.get_non_distributed_type_parameter(t));
@@ -758,10 +756,36 @@ impl FreeWalk {
             Part::Type(t) => match instantiated_arguments(checker, t) {
                 Instantiated::No => type_parts(checker, t, &mut parts),
                 Instantiated::Arguments(arguments) => {
-                    parts.extend(arguments.into_iter().map(Part::Type));
+                    if !self.charge(arguments.len()) {
+                        return None;
+                    }
+                    let is_declared = declared(checker, t).is_some();
+                    let (kept, mapped): (Vec<_>, Vec<_>) = arguments
+                        .into_iter()
+                        .partition(|(parameter, argument)| is_declared && parameter == argument);
+                    parts.extend(mapped.into_iter().map(|(_, argument)| Part::Type(argument)));
+                    if !kept.is_empty() {
+                        parts.push(Part::DeclaredOf(t));
+                    }
                 }
                 Instantiated::Unknown => return None,
             },
+            Part::DeclaredOf(t) => {
+                match declared(checker, t)? {
+                    Declared::Type(declared) => parts.push(Part::Type(declared)),
+                    Declared::Members(declared) => member_parts(checker, declared, &mut parts),
+                }
+                // (It binds those the instantiation maps to other types.)
+                if let Instantiated::Arguments(arguments) = instantiated_arguments(checker, t) {
+                    if !self.charge(arguments.len()) {
+                        return None;
+                    }
+                    let mapped = arguments
+                        .into_iter()
+                        .filter(|(parameter, argument)| argument != parameter);
+                    bound.extend(mapped.map(|(parameter, _)| parameter));
+                }
+            }
             Part::Signature(signature) => {
                 parts.push(Part::Type(checker.get_return_type_of_signature(signature)));
                 let parameters = checker.sig(signature).parameters.clone();
@@ -778,12 +802,15 @@ impl FreeWalk {
                 // (Its own type parameters, whose constraints may hold
                 // another's: `<U extends T>`; `unbind` takes the own ones
                 // out.)
-                let own = checker.sig(signature).type_parameters.clone();
-                parts.extend(own.into_iter().map(Part::Type));
+                bound.clone_from(&checker.sig(signature).type_parameters);
+                parts.extend(bound.iter().copied().map(Part::Type));
             }
         }
+        bound.sort_unstable();
+        bound.dedup();
         self.charge(parts.len().saturating_add(1)).then_some(Frame {
             part,
+            bound,
             parts,
             next: 0,
             index,
@@ -795,44 +822,96 @@ impl FreeWalk {
     }
 }
 
-/// Whether `part` binds type parameters: a signature of its own.
-fn binds(checker: &Checker<'_>, part: Part) -> bool {
-    match part {
-        Part::Type(_) => false,
-        Part::Signature(signature) => !checker.sig(signature).type_parameters.is_empty(),
+/// Takes out of `set` the type parameters `bound`, sorted.
+fn unbind(bound: &[TypeId], set: &mut Vec<TypeId>) {
+    if !bound.is_empty() {
+        set.retain(|parameter| bound.binary_search(parameter).is_err());
     }
 }
 
-/// Takes out of `set` the type parameters `part` binds, of a signature.
-fn unbind(checker: &Checker<'_>, part: Part, set: &mut Vec<TypeId>) {
-    if let Part::Signature(signature) = part {
-        let bound: FxHashSet<TypeId> = checker
-            .sig(signature)
-            .type_parameters
-            .iter()
-            .copied()
-            .collect();
-        if !bound.is_empty() {
-            set.retain(|parameter| !bound.contains(parameter));
+/// What tells the type parameters an instantiated type holds as declared.
+enum Declared {
+    /// Its declared type.
+    Type(TypeId),
+    /// The members of its class or interface, whose declared type lists its
+    /// type parameters, held or not.
+    Members(TypeId),
+}
+
+/// What an instantiated type `t` ([`instantiated_arguments`]) is an instance
+/// of, where the checker keeps it: a class or an interface, an anonymous or a
+/// mapped object type, the array, tuple or conditional type a node writes.
+/// None of an instantiation expression's type. (It makes no type.)
+fn declared(checker: &Checker<'_>, t: TypeId) -> Option<Declared> {
+    let ty = checker.ty(t);
+    let node = if ty.object_flags.intersects(ObjectFlags::REFERENCE) {
+        let reference = ty.data.as_type_reference()?;
+        if reference.node.is_nil() {
+            return Some(Declared::Members(ty.target()));
         }
-    }
+        reference.node
+    } else if let TypeData::Conditional(conditional) = &ty.data {
+        conditional.root.try_borrow().ok()?.node
+    } else if ty
+        .object_flags
+        .intersects(ObjectFlags::INSTANTIATION_EXPRESSION_TYPE)
+    {
+        return None;
+    } else {
+        let declared = ty.data.as_object_type()?.target;
+        return (declared.is_some() && declared != t).then_some(Declared::Type(declared));
+    };
+    let declared = checker.type_node_links.try_get(node)?.resolved_type;
+    (declared.is_some() && declared != t).then_some(Declared::Type(declared))
 }
 
-/// Of a type, whether the checker made it by instantiation, with the types
-/// its mapper gives its declaration's outer type parameters.
+/// Of a type, whether the checker made it by instantiation, with its
+/// declaration's outer type parameters, each beside the type its mapper gives
+/// it.
 enum Instantiated {
     No,
-    Arguments(Vec<TypeId>),
+    Arguments(Vec<(TypeId, TypeId)>),
     /// Instantiated, of no declaration found.
     Unknown,
+}
+
+/// Of `t`, an object type of no mapper, its type arguments where it is of a
+/// class or an interface declared within a generic function (its declared type
+/// too), whose type parameters are those of the function and its own.
+fn enclosed_reference(checker: &mut Checker<'_>, t: TypeId) -> Instantiated {
+    let ty = checker.ty(t);
+    if !ty.object_flags.intersects(ObjectFlags::REFERENCE)
+        || ty
+            .data
+            .as_type_reference()
+            .is_none_or(|reference| reference.node.is_some())
+    {
+        return Instantiated::No;
+    }
+    let Some(target) = checker.ty(ty.target()).data.as_interface_type() else {
+        return Instantiated::No;
+    };
+    if target.outer_type_parameters().is_empty() {
+        return Instantiated::No;
+    }
+    let mut parameters = target.outer_type_parameters().to_vec();
+    parameters.extend(target.local_type_parameters());
+    let arguments = checker.get_type_arguments(t);
+    Instantiated::Arguments(
+        parameters
+            .into_iter()
+            .zip(arguments.iter().copied())
+            .collect(),
+    )
 }
 
 /// Of `t`, the type arguments of its instantiation (`Instantiated`): an
 /// object type with a mapper (an instantiated anonymous or mapped type, a
 /// deferred reference, an instantiation expression's type) by the outer
 /// type parameters of its declaration (`getObjectTypeInstantiation`'s,
-/// recorded when it was made; or, unrecorded, every one in scope), a
-/// conditional type with a mapper by its root's.
+/// recorded when it was made; or, unrecorded, every one in scope), one of a
+/// class or an interface declared within a generic function
+/// ([`enclosed_reference`]), a conditional type with a mapper by its root's.
 fn instantiated_arguments(checker: &mut Checker<'_>, t: TypeId) -> Instantiated {
     let flags = checker.ty(t).flags;
     let (mapper, outer) = if flags.intersects(TypeFlags::OBJECT) {
@@ -846,7 +925,7 @@ fn instantiated_arguments(checker: &mut Checker<'_>, t: TypeId) -> Instantiated 
         };
         let mapper = object.mapper;
         if mapper.is_nil() {
-            return Instantiated::No;
+            return enclosed_reference(checker, t);
         }
         let declaration = if object_flags.intersects(ObjectFlags::REFERENCE) {
             match data.as_type_reference() {
@@ -903,7 +982,7 @@ fn instantiated_arguments(checker: &mut Checker<'_>, t: TypeId) -> Instantiated 
     Instantiated::Arguments(
         outer
             .into_iter()
-            .map(|parameter| checker.get_mapped_type(parameter, mapper))
+            .map(|parameter| (parameter, checker.get_mapped_type(parameter, mapper)))
             .collect(),
     )
 }
@@ -946,19 +1025,25 @@ fn type_parts(checker: &mut Checker<'_>, t: TypeId, parts: &mut Vec<Part>) {
                     .filter(|part| part.is_some()),
             );
         } else if object_flags.intersects(ObjectFlags::ANONYMOUS | ObjectFlags::MAPPED) {
-            for property in checker.get_properties_of_type(t).iter() {
-                types.push(checker.get_type_of_symbol(*property));
-            }
-            for kind in [SignatureKind::CALL, SignatureKind::CONSTRUCT] {
-                for signature in checker.get_signatures_of_type(t, kind).iter() {
-                    parts.push(Part::Signature(*signature));
-                }
-            }
-            for info in checker.get_index_infos_of_type(t).iter() {
-                let info = checker.index_info(*info);
-                types.extend([info.key_type, info.value_type]);
-            }
+            member_parts(checker, t, parts);
         }
     }
     parts.extend(types.into_iter().map(Part::Type));
+}
+
+/// Lists the members of the object type `t` into `parts`: its properties'
+/// types, its signatures, its index signatures' types.
+fn member_parts(checker: &mut Checker<'_>, t: TypeId, parts: &mut Vec<Part>) {
+    for property in checker.get_properties_of_type(t).iter() {
+        parts.push(Part::Type(checker.get_type_of_symbol(*property)));
+    }
+    for kind in [SignatureKind::CALL, SignatureKind::CONSTRUCT] {
+        for signature in checker.get_signatures_of_type(t, kind).iter() {
+            parts.push(Part::Signature(*signature));
+        }
+    }
+    for info in checker.get_index_infos_of_type(t).iter() {
+        let info = checker.index_info(*info);
+        parts.extend([info.key_type, info.value_type].map(Part::Type));
+    }
 }

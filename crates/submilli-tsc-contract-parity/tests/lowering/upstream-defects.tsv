@@ -45,10 +45,9 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 320_plus_of_a_string_and_an_object.ts	SUB-2376	load	type mismatch: expected (ref $type)
 334_compound_write_of_a_built_in_expando.ts	SUB-2357	codegen	cannot assign to named property `extra` on an array
 366_object_assign_onto_an_array.ts	SUB-2391	codegen	cannot assign named property `extra` onto an array with `Object.assign`
-# 374, 459 and 496: since `e319ffe7` the back end tests a type parameter's
+# 459 and 496: since `e319ffe7` the back end tests a type parameter's
 # runtime type argument at a `Cast` of no check of an erased value (I-868,
 # SUB-2465's fix).
-374_arithmetic_on_type_parameters.ts	SUB-2465	throws	type mismatch: expected T & number, got number	(nothing)
 383_omitted_argument_through_a_function_type.ts	SUB-2115	result	1	1\n2\n3\n
 385_rest_closure_at_an_optional_type.ts	SUB-2115	result	1	1\n2\n
 386_fixed_function_in_a_dispatched_rest_field.ts	SUB-1828	throws	TypeError: type mismatch: expected (arg0: number, ...arg1: number[]) => number, got function	(nothing)
@@ -103,3 +102,5 @@ packages/modules/test_module_early_read	SUB-2852	result	0	(nothing)
 packages/modules/test_merged_type_and_const	SUB-2853	throws	unknown import: `@t/geo::mod:@t/geo#more#Own`	(nothing)
 packages/modules/test_function_identity	SUB-2854	result	2 false	(nothing)
 1190_a_type_argument_with_a_utility_part.ts	SUB-2856	throws	cannot validate an unresolved type operator at runtime	(nothing)
+1193_falsy_primitive_at_an_index_signature.ts	SUB-2762	result	1	1\n2\n3\n4\n5\n8\n
+1194_generic_interface_at_a_type_argument_of_its_own.ts	SUB-2858	codegen	per-name string global recorded for cast-target field

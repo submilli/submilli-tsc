@@ -1,0 +1,330 @@
+//! Row `empty-object-route-truthiness` (the operator's O-190, D-920; PRF-010,
+//! D-1209): the routes by which a primitive reaches an object type that none is
+//! assignable to, which `hook_object_type_truthiness` asks about:
+//!
+//! - **`{}`**, which holds any primitive and is assignable to a type of index
+//!   signatures (`const e: {} = 0; const r: Record<string, unknown> = e;`). A
+//!   weak type (`{ a?: number }`), to which TypeScript assigns it too, takes no
+//!   `{}` in `submilli` mode (row `optional-member-width`, O-33), nor does a
+//!   class (row `nominal-classes`, O-30), so their facts stay TypeScript's;
+//! - **a type parameter**, of which the relation knows no instance: a
+//!   homomorphic mapped type of a primitive is the primitive (`Readonly<T>` at
+//!   `T = number`), a mapped type of keys that may be none is `{}` (`Pick<T, K>`
+//!   at `K = never`), an intersection with one is its instance's (`T & W`), and
+//!   a type whose members name one may be of the primitive's
+//!   shape at some type (`interface Box<T> { valueOf(): T }`). It is asked of
+//!   the type parameter's constraint, and of any type where it has none, as
+//!   TypeScript's permissive instantiation asks what a deferred conditional
+//!   type may be.
+//!
+//! A type reached so may be falsy, and `typeof` says of it what TypeScript says:
+//! it keeps its object facts, so an `else` of `typeof x === "object"` loses it
+//! as before. What a type predicate's body shows is asked without the row (a
+//! walk of its own, [`WalkKind::Predicate`]).
+//!
+//! An intersection with a primitive (`string & { a?: number }`) is no route: in
+//! `submilli` mode it is not assignable to its object member's type.
+//!
+//! What it does not own: a value a cast says is of the type (a brand).
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::dbg_macro,
+    clippy::exit,
+    clippy::string_slice,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
+use std::rc::Rc;
+
+use super::{HeldPrimitive, PRIMITIVE_BITS, WalkKind};
+use crate::prelude::*;
+
+/// What a generic mapped type may be at a primitive ([`Checker::mapped_instance`]).
+#[derive(Clone, Copy)]
+pub(super) enum MappedInstance {
+    /// The primitive, where this type parameter is one.
+    Of(TypeId),
+    /// A type that holds these primitives ([`PRIMITIVE_BITS`]).
+    Held(u8),
+}
+
+impl Checker<'_> {
+    /// The flow type of `reference`, the parameter a type predicate names or
+    /// `this`, at `flow` in its function `container`, of a value of the type
+    /// `initial` at its start: what the body shows of it. The walk is one of
+    /// its own (`WalkKind::Predicate`) in `submilli` mode, in which row
+    /// `empty-object-route-truthiness` (O-190) makes no guard inexact
+    /// ([`Checker::hook_truth_in_walk`]).
+    pub fn flow_type_of_predicate(
+        &mut self,
+        reference: Node,
+        (declared, initial): (TypeId, TypeId),
+        container: Node,
+        flow: FlowNodeId,
+    ) -> TypeId {
+        if self.compiler_options.submilli_scope().is_some() {
+            self.next_walk = WalkKind::Predicate;
+        }
+        let t = self.get_flow_type_of_reference_ex(reference, declared, initial, container, flow);
+        self.next_walk = WalkKind::Reference;
+        t
+    }
+
+    /// Row `empty-object-route-truthiness` (O-190, D-1209): whether
+    /// `true_type`, what the test of a function's returned expression leaves of
+    /// its parameter `param`, an `init_type`, at `flow` in `function`, is
+    /// `never` by TypeScript's facts alone: the parameter may be there with the
+    /// row's (`(y: Record<string, unknown>) => !y` at `""`), so no type
+    /// predicate (`y is never`) is inferred. TypeScript infers none either,
+    /// as the expression's type is `false` to it.
+    pub(crate) fn hook_refines_to_nothing(
+        &mut self,
+        true_type: TypeId,
+        param: Node,
+        init_type: TypeId,
+        (function, flow): (Node, FlowNodeId),
+    ) -> bool {
+        if self.compiler_options.submilli_scope().is_none()
+            || !self.ty(true_type).flags.intersects(TypeFlags::NEVER)
+        {
+            return false;
+        }
+        let name = param.name(self.ast);
+        let left = self.get_flow_type_of_reference_ex(name, init_type, init_type, function, flow);
+        !self.ty(left).flags.intersects(TypeFlags::NEVER)
+    }
+
+    /// Row `empty-object-route-truthiness` (O-190, D-1209): the facts `truth`
+    /// asked of a tested value or member in the walk `f`, without what the row
+    /// adds (`TypeFacts::OF_PREDICATE`) where the walk is of what a type
+    /// predicate's body shows: a test leaves what TypeScript says it does, so
+    /// `!!v && typeof v === "object"` of a `v is Record<string, unknown>` is
+    /// exact and `rs.filter((r) => !!r.data)` keeps its members.
+    pub(crate) const fn hook_truth_in_walk(
+        &self,
+        f: &FlowState<'_>,
+        truth: TypeFacts,
+    ) -> TypeFacts {
+        match f.walk {
+            WalkKind::Predicate | WalkKind::PredicateMember => truth.union(TypeFacts::OF_PREDICATE),
+            _ => truth,
+        }
+    }
+
+    /// Row `empty-object-route-truthiness` (O-190): the type facts, of those
+    /// `caller_only_needs`, of the intersection `t` of object types and type
+    /// variables (`T & { a?: number }`), where its instance at a primitive's
+    /// type may hold that primitive: those of its base constraint, which has
+    /// lost the type variable, and may be falsy. `None` where the constraint's
+    /// own facts are the answer. In `submilli` mode only.
+    pub(crate) fn hook_type_parameter_intersection(
+        &mut self,
+        t: TypeId,
+        caller_only_needs: TypeFacts,
+    ) -> Option<TypeFacts> {
+        self.compiler_options.submilli_scope()?;
+        if caller_only_needs.intersects(TypeFacts::OF_PREDICATE)
+            || !self.needs_facts_of_an_object(caller_only_needs)
+        {
+            return None;
+        }
+        let mut variables = None;
+        let mut objects = Vec::new();
+        for member in self.ty(t).types().to_vec() {
+            if self.is_related_object(member) {
+                objects.push(member);
+            } else if self.ty(member).flags.intersects(TypeFlags::INSTANTIABLE) {
+                let held = self.primitives_of_variable(member);
+                variables = Some(variables.unwrap_or(0b1111) & held);
+            } else {
+                return None;
+            }
+        }
+        let variables = variables.filter(|&held| held != 0)?;
+        // (Of type variables alone (`T & U`) the constraint tells: of none,
+        // it is `unknown`, which has every fact.)
+        if objects.is_empty() {
+            return None;
+        }
+        self.primitive_held_by_all(&objects, Some(variables))?;
+        let constraint = self.get_base_constraint_of_type(t);
+        if constraint.is_nil() {
+            return None;
+        }
+        Some(self.get_type_facts(constraint, caller_only_needs) | TypeFacts::FALSY)
+    }
+
+    /// The primitives ([`PRIMITIVE_BITS`]) that a type argument of the type
+    /// variable `variable` may be though its constraint names none: of no
+    /// constraint, of `unknown` or `{}`, or of an object type one is of.
+    fn primitives_of_variable(&mut self, variable: TypeId) -> u8 {
+        let constraint = self.get_base_constraint_of_type(variable);
+        if constraint.is_nil() {
+            return 0b1111;
+        }
+        let mut held = 0;
+        for member in self.members_of_union(constraint) {
+            if self.ty(member).flags.intersects(TypeFlags::ANY_OR_UNKNOWN) {
+                return 0b1111;
+            }
+            if self.is_related_object(member) {
+                let fit = self.primitive_fit(member);
+                held |= fit.assignable | fit.instance;
+            }
+        }
+        held
+    }
+
+    /// The members of `t`, a union; else `t` alone.
+    fn members_of_union(&self, t: TypeId) -> Vec<TypeId> {
+        if self.ty(t).flags.intersects(TypeFlags::UNION) {
+            self.ty(t).types().to_vec()
+        } else {
+            vec![t]
+        }
+    }
+
+    /// Whether the type parameter `parameter` has no constraint, or `unknown`.
+    fn takes_any_type(&mut self, parameter: TypeId) -> bool {
+        let constraint = self.get_base_constraint_of_type(parameter);
+        constraint.is_nil() || self.ty(constraint).flags.intersects(TypeFlags::UNKNOWN)
+    }
+
+    /// Whether `{}` has what the object type `t` requires of its members, the
+    /// structural step of `submilli` mode's assignability before it reads a
+    /// member's type: each property of `t`, an optional one too (row
+    /// `optional-member-width`, O-33), is one that every object has, `t` has no
+    /// signature, and it is no class's (row `nominal-classes`, O-30). An index
+    /// signature requires nothing of a type of no member.
+    pub(super) fn takes_empty_object(&mut self, t: TypeId) -> bool {
+        let empty_object = self.empty_type_literal_type;
+        !self.is_class_instance(t)
+            && !self
+                .get_unmatched_property(empty_object, t, true, false)
+                .is_some()
+            && !self.type_has_call_or_construct_signatures(t)
+    }
+
+    /// The primitives ([`PRIMITIVE_BITS`]) that an instance of `t`, a generic
+    /// mapped type, may hold; `None` of any other type. One of `keyof` a type
+    /// parameter (`Readonly<T>`) is the primitive at a primitive. One of other
+    /// keys (`Pick<T, K>`, `{ [P in K]: V }`) is `{}` at `never`, which holds
+    /// any, but for the keys it names (`K | "host"`), which the primitive has to
+    /// have; and so may one be whose keys are renamed (`as`).
+    pub(super) fn mapped_instance(&mut self, t: TypeId) -> Option<MappedInstance> {
+        if !self.is_generic_mapped_type(t) {
+            return None;
+        }
+        if self.get_name_type_from_mapped_type(t).is_some() {
+            return Some(MappedInstance::Held(0b1111));
+        }
+        let parameter = self.get_homomorphic_type_variable(t);
+        if parameter.is_some() {
+            return Some(MappedInstance::Of(parameter));
+        }
+        let keys = self.get_constraint_type_from_mapped_type(t);
+        let mut held = 0b1111;
+        for key in self.members_of_union(keys) {
+            if !self
+                .ty(key)
+                .flags
+                .intersects(TypeFlags::STRING_OR_NUMBER_LITERAL)
+            {
+                continue;
+            }
+            let name = self.get_property_name_from_type_as_name(key);
+            for (primitive, bit) in self.primitives().into_iter().zip(PRIMITIVE_BITS) {
+                let apparent = self.get_apparent_type(primitive);
+                if self.get_property_of_type(apparent, &name).is_nil() {
+                    held &= !bit;
+                }
+            }
+        }
+        Some(MappedInstance::Held(held))
+    }
+
+    /// The primitives, as [`PRIMITIVE_BITS`] lists them.
+    pub(super) const fn primitives(&self) -> [TypeId; 4] {
+        [
+            self.number_type,
+            self.string_type,
+            self.boolean_type,
+            self.bigint_type,
+        ]
+    }
+
+    /// The primitives ([`PRIMITIVE_BITS`]) that `parameter`, whose properties
+    /// `mapped` maps, may be an instance at, by its constraint.
+    pub(super) fn primitives_an_instance_holds(&mut self, parameter: TypeId, mapped: TypeId) -> u8 {
+        let constraint = self.get_base_constraint_of_type(parameter);
+        if constraint.is_nil() {
+            return 0b1111;
+        }
+        let mut held = 0;
+        for member in self.members_of_union(constraint) {
+            // (`T extends Readonly<T> | string`: it adds nothing of its own.)
+            if member == mapped {
+                continue;
+            }
+            let flags = self.ty(member).flags;
+            if flags.intersects(TypeFlags::ANY_OR_UNKNOWN) {
+                return 0b1111;
+            }
+            if self.is_empty_anonymous_object_type(member)
+                || flags.intersects(TypeFlags::OBJECT) && self.held_primitive(member).is_some()
+            {
+                return 0b1111;
+            }
+            held |= self.primitives_of_kind(member);
+        }
+        held
+    }
+
+    /// The primitives whose type the type `t` is of: a literal, an enum or a
+    /// brand of one too.
+    fn primitives_of_kind(&mut self, t: TypeId) -> u8 {
+        if self.ty(t).flags.intersects(TypeFlags::NEVER) {
+            return 0;
+        }
+        let mut held = 0;
+        for (primitive, bit) in self.primitives().into_iter().zip(PRIMITIVE_BITS) {
+            if self.is_type_assignable_to(t, primitive) {
+                held |= bit;
+            }
+        }
+        held
+    }
+
+    /// Whether `primitive`, not assignable to the object type `t`, is
+    /// assignable to an instance of it: to `t` with each type parameter it
+    /// names at its constraint, or at any type where it has none.
+    pub(super) fn is_assignable_to_an_instance(&mut self, primitive: TypeId, t: TypeId) -> bool {
+        if !self.could_contain_type_variables(t) || self.is_generic_mapped_type(t) {
+            return false;
+        }
+        let at_constraints =
+            self.new_function_type_mapper(Rc::new(|c: &mut Checker, parameter: TypeId| {
+                if !c.ty(parameter).flags.intersects(TypeFlags::TYPE_PARAMETER) {
+                    return parameter;
+                }
+                if c.takes_any_type(parameter) {
+                    c.wildcard_type
+                } else {
+                    c.get_base_constraint_of_type(parameter)
+                }
+            }));
+        let instance = self.instantiate_type(t, at_constraints);
+        instance != t && self.is_type_assignable_to(primitive, instance)
+    }
+}

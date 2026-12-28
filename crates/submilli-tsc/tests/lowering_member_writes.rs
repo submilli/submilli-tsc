@@ -489,7 +489,7 @@ fn an_update_of_a_type_parameters_value_reads_it_through_its_bound() {
     // member's postfix update holds that number, PRF-034.)
     for update in ["--o.n", "--x"] {
         let typed_ast = lowered(&format!(
-            "function f<T extends number>(o: {{ n: T }}, x: T): void {{ {update}; }}"
+            "function f<T extends number>(o: {{ n: T | number }}, x: T | number): void {{ {update}; }}"
         ));
         assert!(
             expressions(&typed_ast).iter().any(|e| matches!(
@@ -503,8 +503,8 @@ fn an_update_of_a_type_parameters_value_reads_it_through_its_bound() {
             "{update}"
         );
     }
-    lowered("function f<T extends number>(x: T): number { x++; return x; }");
-    lowered("function f<T extends number>(x: T): number { ++x; return x; }");
+    lowered("function f<T extends number>(x: T | number): number { x++; return x; }");
+    lowered("function f<T extends number>(x: T | number): number { ++x; return x; }");
     // A string beside a converted operand, held to its type over the view.
     lowered("function f<T extends string>(x: T, n: number): string { return x + n; }");
     lowered(

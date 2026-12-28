@@ -777,24 +777,35 @@ impl<'a> Checker<'a> {
         }
         let true_condition =
             self.new_synthetic_flow_node(FlowFlags::TRUE_CONDITION, expr, antecedent);
-        let true_type = self.get_flow_type_of_reference_ex(
+        // SUBMILLI INTERVENTION (O-190): in `submilli` mode a walk of its own,
+        // to which a value's truth is TypeScript's (`flow_type_of_predicate`,
+        // row `empty-object-route-truthiness`, D-1209); Go:
+        // checker/checker.go:checkIfExpressionRefinesParameter
+        let true_type = self.flow_type_of_predicate(
             param.name(self.ast),
-            init_type,
-            init_type,
+            (init_type, init_type),
             fn_,
             true_condition,
         );
-        if true_type == init_type {
+        // SUBMILLI INTERVENTION (O-190): nor where the test refines nothing but
+        // to TypeScript, as `!y` of a `Record<string, unknown>`, whose type is
+        // `false` to it (`hook_refines_to_nothing`, row
+        // `empty-object-route-truthiness`, D-1209); Go:
+        // checker/checker.go:checkIfExpressionRefinesParameter
+        if true_type == init_type
+            || self.hook_refines_to_nothing(true_type, param, init_type, (fn_, true_condition))
+        {
             return TypeId::NIL;
         }
         // "x is T" means that x is T if and only if it returns true. If it returns false then x is not T.
         // This means that if the function is called with an argument of type trueType, there can't be anything left in the `else` branch. It must reduce to `never`.
         let false_condition =
             self.new_synthetic_flow_node(FlowFlags::FALSE_CONDITION, expr, antecedent);
-        let false_flow_type = self.get_flow_type_of_reference_ex(
+        // SUBMILLI INTERVENTION (O-190): as above; Go:
+        // checker/checker.go:checkIfExpressionRefinesParameter
+        let false_flow_type = self.flow_type_of_predicate(
             param.name(self.ast),
-            init_type,
-            true_type,
+            (init_type, true_type),
             fn_,
             false_condition,
         );

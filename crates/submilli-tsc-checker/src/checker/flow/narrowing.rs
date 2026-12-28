@@ -400,15 +400,21 @@ impl<'a> Checker<'a> {
     ) -> TypeId {
         let mut t = t;
         let reference = f.reference;
+        // SUBMILLI INTERVENTION (O-190): where the walk asks what a type
+        // predicate's body shows, the truth of a value or a member is
+        // TypeScript's (`hook_truth_in_walk`, row
+        // `empty-object-route-truthiness`, D-1209); Go:
+        // checker/flow.go:narrowTypeByTruthiness
+        let truth = self.hook_truth_in_walk(
+            f,
+            if assume_true {
+                TypeFacts::TRUTHY
+            } else {
+                TypeFacts::FALSY
+            },
+        );
         if self.is_matching_flow_reference(f, expr) {
-            return self.get_adjusted_type_with_facts(
-                t,
-                if assume_true {
-                    TypeFacts::TRUTHY
-                } else {
-                    TypeFacts::FALSY
-                },
-            );
+            return self.get_adjusted_type_with_facts(t, truth);
         }
         if self.strict_null_checks
             && assume_true
@@ -419,14 +425,7 @@ impl<'a> Checker<'a> {
         let access = self.get_discriminant_property_access(f, expr, t);
         if access.is_some() {
             return self.narrow_type_by_discriminant(t, access, &mut |c, t| {
-                c.get_type_with_facts(
-                    t,
-                    if assume_true {
-                        TypeFacts::TRUTHY
-                    } else {
-                        TypeFacts::FALSY
-                    },
-                )
+                c.get_type_with_facts(t, truth)
             });
         }
         t

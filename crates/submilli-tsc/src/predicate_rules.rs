@@ -664,10 +664,9 @@ impl Rules<'_, '_, '_> {
         // (The check is over: a function it left out of its flow analysis
         // stays so, and no other becomes one.)
         let disabled = std::mem::replace(&mut self.checker.flow_analysis_disabled, false);
-        let ty = self.checker.get_flow_type_of_reference_ex(
+        let ty = self.checker.flow_type_of_predicate(
             reference,
-            subject.declared,
-            initial,
+            (subject.declared, initial),
             function,
             flow,
         );

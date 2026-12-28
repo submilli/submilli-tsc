@@ -131,6 +131,7 @@ fixtures/diagnostic_counts/package_warnings_error	differs ours TS2322@main:3 ups
 fixtures/duplicate_parameter_names.ts	differs ours TS2300@27 TS2300@27 TS2300@29 TS2300@29 TS2300@34 TS2300@34 TS2300@36 TS2300@36 TS2300@38 TS2300@38 TS2300@41 TS2300@41 TS2300@44 TS2300@44 TS2300@45 TS2300@45 TS2300@48 TS2300@48 TS2300@48 TS2300@50 TS2300@50 TS2300@54 TS2300@54 upstream @27 @29 @34 @36 @38 @41 @44 @45 @48 @48 @50 @54	typescript TS2300
 fixtures/embedding_models.ts	rejected TS2352@10 TS2367@11	typescript TS2352; typescript TS2367
 fixtures/empty_array_infers_never.ts	rejected TS2345[array-invariance]@24 TS2345[array-invariance]@29	row array-invariance
+fixtures/empty_array_never.ts	rejected STC0069[generic-update-write]@56 STC0069[generic-update-write]@71	row generic-update-write
 fixtures/empty_object/primitive_into_weak_type.ts	rejected TS2322[optional-member-width]@16 TS2345[optional-member-width]@20 TS2322[optional-member-width]@24 TS2322[optional-member-width]@29 TS2322[optional-member-width]@34 TS2322[optional-member-width]@50 TS2322[optional-member-width]@52 TS2345[optional-member-width]@54 TS2345[optional-member-width]@55 TS2322[optional-member-width]@57 TS2322[optional-member-width]@59 TS2322[optional-member-width]@62 TS2322[optional-member-width]@73 TS2345[optional-member-width]@90	row optional-member-width
 fixtures/empty_object/spread_and_keys_of_strings_and_arrays.ts	rejected STC0174[generic-spread]@8	row generic-spread
 fixtures/enum_member_types.ts	rejected TS2322[nominal-enums]@49	row nominal-enums
@@ -645,6 +646,7 @@ typescript/statements/VariableStatements/everyTypeWithInitializer.ts	diverges ty
 typescript/statements/VariableStatements/validMultipleVariableDeclarations.ts	diverges TS7027@19 STC0086[cast-targets]@29 STC0086[cast-targets]@32 TS7027@39	row unreachable-code; row cast-targets
 typescript/statements/breakStatements/invalidSwitchBreakStatement.ts	diverges @4	row exhaustive-switch
 typescript/statements/continueStatements/invalidSwitchContinueStatement.ts	diverges @4	row exhaustive-switch
+typescript/statements/for-ofStatements/ES5For-of16.ts	diverges STC0069[generic-update-write]@7	row generic-update-write
 typescript/statements/forStatements/forStatements.ts	diverges TS7027@29 TS7027@35 TS7027@40	row unreachable-code
 typescript/statements/forStatements/forStatementsMultipleValidDecl.ts	diverges TS7027@7 TS7027@16 TS7027@24 TS7027@31	row unreachable-code
 typescript/statements/ifDoWhileStatements/ifDoWhileStatements.ts	diverges TS7027@45 TS7027@100 type@105(b: unknown) STC0065[any-ban]@106 STC0065[any-ban]@107 STC0065[any-ban]@108 type@110(c: unknown) STC0065[any-ban]@111 STC0065[any-ban]@112 STC0065[any-ban]@113 type@135(h: unknown[]) STC0065[any-ban]@136 STC0065[any-ban]@137 STC0065[any-ban]@138 TS7027@156	row unreachable-code; row any-ban; row no-evolving-any

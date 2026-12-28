@@ -65,6 +65,14 @@
 //!   type facts, so `!`, `||`, `&&`, a condition and `typeof` take its
 //!   value as the primitive it may be.
 //!
+//! The row of PRF-010 (`empty_object_route`):
+//!
+//! - `hook_type_parameter_intersection` and `hook_truth_in_walk` (row
+//!   `empty-object-route-truthiness`, O-190, D-1209), beside
+//!   `hook_object_type_truthiness`: an object type that a primitive reaches
+//!   through `{}` or a type parameter may be falsy too, but where a type
+//!   predicate's body is asked what it shows.
+//!
 //! The type row of PRF-007 (`match_arrays`):
 //!
 //! - `hook_match_array_spread` (row `match-array-elements`, O-122): an
@@ -162,6 +170,7 @@ pub(crate) use brand_members::BrandReads;
 mod case_truth;
 mod case_writes;
 mod context_places;
+mod empty_object_route;
 mod equal_objects;
 mod finished_loops;
 mod fresh_values;
@@ -206,6 +215,7 @@ pub(crate) use walk_ends::WalkNote;
 pub use walk_ends::{EndKind, WalkEnds, WalkKind};
 pub(crate) use written_types::WrittenNames;
 
+use self::empty_object_route::MappedInstance;
 use super::types::iteration::{IterationTypes, IterationTypesResolver};
 use crate::prelude::*;
 use submilli_tsc_core::literal_text::literal_text;
@@ -816,14 +826,21 @@ impl Checker<'_> {
                     if intersection.union_or_intersection.types.contains(&function)))
     }
 
-    /// Row `object-type-truthiness` (O-131, D-234, D-893): whether the
-    /// object type `t` (not `{}`, nor a function type, whose facts the
-    /// pin's arms give first), or the intersection `t` of object types, has
-    /// the type facts of `{}`. In `submilli` mode it has when a `number`, a
-    /// `string`, a `boolean` or a `bigint` is assignable to it (TypeScript's
-    /// relation): a value of it may then be a falsy primitive, and `typeof`
-    /// of it may name the primitive, where the pin's `ObjectStrictFacts`
-    /// take it as always truthy and an object.
+    /// Rows `object-type-truthiness` (O-131, D-234, D-893) and
+    /// `empty-object-route-truthiness` (O-190, D-920, D-1209): the type facts
+    /// in `submilli` mode of the object type `t` (not `{}`, nor a function
+    /// type, whose facts the pin's arms give first), or of the intersection
+    /// `t` of object types, where a value of it may be a primitive; none where
+    /// the pin's `ObjectStrictFacts`, which take it as always truthy and an
+    /// object, hold.
+    ///
+    /// It may be one by O-131 where a `number`, a `string`, a `boolean` or a
+    /// `bigint` is assignable to `t` (TypeScript's relation): the facts are
+    /// those of `{}`. It may by O-190 where `{}`, which holds any of them, is,
+    /// or where a primitive is in an instance of `t`
+    /// (`profile::empty_object_route`): the value may then be falsy, and to
+    /// `typeof` it stays an object, as TypeScript has it. The second is not
+    /// told a caller that asks `OF_PREDICATE` (`hook_truth_in_walk`).
     ///
     /// An intersection is related as the relation relates an intersection
     /// target: each member without its own weak-type check (`isRelatedTo`'s
@@ -838,10 +855,55 @@ impl Checker<'_> {
     /// object member's facts as the pin's (D-897).
     // Go: checker/relater.go:isRelatedTo (isPerformingCommonPropertyChecks),
     // checker/relater.go:structuredTypeRelatedToWorker (an intersection target)
-    pub(crate) fn hook_object_type_truthiness(&mut self, t: TypeId) -> bool {
-        if self.compiler_options.submilli_scope().is_none() {
-            return false;
+    pub(crate) fn hook_object_type_truthiness(
+        &mut self,
+        t: TypeId,
+        caller_only_needs: TypeFacts,
+    ) -> Option<TypeFacts> {
+        let held = self.held_primitive(t)?;
+        if held != HeldPrimitive::Assigned && caller_only_needs.intersects(TypeFacts::OF_PREDICATE)
+        {
+            return None;
         }
+        Some(self.facts_of_held(held))
+    }
+
+    /// The type facts of an object type that may hold a primitive as `held`
+    /// says: those of `{}`, or an object's, which may be falsy.
+    fn facts_of_held(&self, held: HeldPrimitive) -> TypeFacts {
+        let (of_empty_object, of_object) = if self.strict_null_checks {
+            (
+                TypeFacts::EMPTY_OBJECT_STRICT_FACTS,
+                TypeFacts::OBJECT_STRICT_FACTS,
+            )
+        } else {
+            (TypeFacts::EMPTY_OBJECT_FACTS, TypeFacts::OBJECT_FACTS)
+        };
+        match held {
+            HeldPrimitive::Assigned => of_empty_object,
+            HeldPrimitive::ThroughEmptyObject | HeldPrimitive::ThroughTypeParameter => {
+                of_object | TypeFacts::FALSY
+            }
+        }
+    }
+
+    /// Whether a caller of `get_type_facts` that needs `caller_only_needs`
+    /// needs a fact an object may have (the `possible_facts` with which
+    /// `type_facts_of_flags` asks of an object).
+    pub(crate) fn needs_facts_of_an_object(&self, caller_only_needs: TypeFacts) -> bool {
+        caller_only_needs.intersects(if self.strict_null_checks {
+            TypeFacts::EMPTY_OBJECT_STRICT_FACTS
+                | TypeFacts::FUNCTION_STRICT_FACTS
+                | TypeFacts::OBJECT_STRICT_FACTS
+        } else {
+            TypeFacts::EMPTY_OBJECT_FACTS | TypeFacts::FUNCTION_FACTS | TypeFacts::OBJECT_FACTS
+        })
+    }
+
+    /// How a value of the object type or intersection `t` may be a primitive
+    /// (`hook_object_type_truthiness`).
+    fn held_primitive(&mut self, t: TypeId) -> Option<HeldPrimitive> {
+        self.compiler_options.submilli_scope()?;
         if !self.ty(t).flags.intersects(TypeFlags::INTERSECTION) {
             // A member of an intersection takes the pin's facts in the
             // pin's walk of it, the intersection being related as a whole;
@@ -851,22 +913,55 @@ impl Checker<'_> {
                 && !self.members_resolving.contains_key(&t)
             {
                 self.facts_of_intersection_member = None;
-                return false;
+                return None;
             }
-            return self.is_related_object(t) && self.primitive_fit(t).assignable != 0;
+            if !self.is_related_object(t) {
+                return None;
+            }
+            let fit = self.primitive_fit(t);
+            return if fit.assignable != 0 {
+                Some(HeldPrimitive::Assigned)
+            } else if fit.empty_object {
+                Some(HeldPrimitive::ThroughEmptyObject)
+            } else {
+                (fit.instance != 0).then_some(HeldPrimitive::ThroughTypeParameter)
+            };
         }
         let members = self.ty(t).types().to_vec();
         if !members.iter().all(|&m| self.is_related_object(m)) {
-            return false;
+            return None;
         }
-        let fits: Vec<PrimitiveFit> = members.into_iter().map(|m| self.primitive_fit(m)).collect();
-        let all_weak = fits.iter().all(|fit| fit.weak);
-        PRIMITIVE_BITS.into_iter().any(|bit| {
-            let shares = |fit: &PrimitiveFit| fit.common & bit != 0;
-            fits.iter()
-                .all(|fit| fit.assignable & bit != 0 || (fit.weak && !shares(fit)))
-                && !(all_weak && !fits.iter().any(shares))
-        })
+        self.primitive_held_by_all(&members, None)
+    }
+
+    /// How a value of the intersection of the object types `members`, and of
+    /// type variables that may be at the primitives `variables`, may be a
+    /// primitive.
+    fn primitive_held_by_all(
+        &mut self,
+        members: &[TypeId],
+        variables: Option<u8>,
+    ) -> Option<HeldPrimitive> {
+        let fits: Vec<PrimitiveFit> = members.iter().map(|&m| self.primitive_fit(m)).collect();
+        let all_weak = variables.is_none() && fits.iter().all(|fit| fit.weak);
+        let takes = |bits: fn(&PrimitiveFit) -> u8| {
+            PRIMITIVE_BITS.into_iter().any(|bit| {
+                let shares = |fit: &PrimitiveFit| fit.common & bit != 0;
+                variables.is_none_or(|held| held & bit != 0)
+                    && fits
+                        .iter()
+                        .all(|fit| bits(fit) & bit != 0 || (fit.weak && !shares(fit)))
+                    && !(all_weak && !fits.iter().any(shares))
+            })
+        };
+        if variables.is_none() && takes(|fit| fit.assignable) {
+            Some(HeldPrimitive::Assigned)
+        } else if variables.is_none() && fits.iter().all(|fit| fit.empty_object) {
+            Some(HeldPrimitive::ThroughEmptyObject)
+        } else {
+            takes(|fit| fit.assignable | fit.instance)
+                .then_some(HeldPrimitive::ThroughTypeParameter)
+        }
     }
 
     /// Whether `hook_object_type_truthiness` relates the type `t`: an
@@ -919,19 +1014,17 @@ impl Checker<'_> {
             self.mark_primitive_fit_cycle(start);
             return PrimitiveFit::WHILE_MEMBERS_RESOLVE;
         }
-        let primitives = [
-            self.number_type,
-            self.string_type,
-            self.boolean_type,
-            self.bigint_type,
-        ];
+        let primitives = self.primitives();
         let apparent = primitives.map(|primitive| self.get_apparent_type(primitive));
         let mut fit = PrimitiveFit {
             weak: self.is_weak_type(t),
             common: 0,
             assignable: 0,
+            instance: 0,
+            empty_object: self.takes_empty_object(t),
             relating_from: None,
         };
+        let mapped = self.mapped_instance(t);
         for (apparent, bit) in apparent.into_iter().zip(PRIMITIVE_BITS) {
             if self.has_common_properties(apparent, t) {
                 fit.common |= bit;
@@ -941,14 +1034,27 @@ impl Checker<'_> {
             }
         }
         let pending = PrimitiveFit {
+            instance: mapped.map_or(0, |_| 0b1111),
             relating_from: Some(self.type_resolutions.len()),
             ..fit
         };
         self.primitive_object_types.insert(t, pending);
+        fit.instance = match mapped {
+            Some(MappedInstance::Of(parameter)) => self.primitives_an_instance_holds(parameter, t),
+            Some(MappedInstance::Held(held)) => held,
+            None => 0,
+        };
         for (primitive, bit) in primitives.into_iter().zip(PRIMITIVE_BITS) {
             if fit.assignable & bit != 0 && !self.is_type_assignable_to(primitive, t) {
                 fit.assignable &= !bit;
+                if self.is_assignable_to_an_instance(primitive, t) {
+                    fit.instance |= bit;
+                }
             }
+        }
+        if fit.empty_object {
+            let empty_object = self.empty_type_literal_type;
+            fit.empty_object = self.is_type_assignable_to(empty_object, t);
         }
         self.primitive_object_types.insert(t, fit);
         fit
@@ -1002,13 +1108,26 @@ impl PrimitiveFit {
         weak: false,
         common: 0b1111,
         assignable: 0b1111,
+        instance: 0,
+        empty_object: true,
         relating_from: None,
     };
 }
 
+/// How a value of an object type may be a primitive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeldPrimitive {
+    /// A primitive is assignable to the type (O-131).
+    Assigned,
+    /// None is, but `{}`, which holds one, is (O-190).
+    ThroughEmptyObject,
+    /// None is, but one is assignable to an instance of the type (O-190).
+    ThroughTypeParameter,
+}
+
 /// What an object type is to each primitive (see
-/// `Checker::primitive_fit`): each primitive's bit of `common` and
-/// `assignable` is its [`PRIMITIVE_BITS`].
+/// `Checker::primitive_fit`): each primitive's bit of `common`, `assignable`
+/// and `instance` is its [`PRIMITIVE_BITS`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PrimitiveFit {
     /// The type is weak (`isWeakType`).
@@ -1017,6 +1136,11 @@ pub(crate) struct PrimitiveFit {
     common: u8,
     /// The primitive is assignable to the type.
     assignable: u8,
+    /// The primitive, which is not, is in an instance of the type at types
+    /// for the type parameters it names (`profile::empty_object_route`).
+    instance: u8,
+    /// `{}` is assignable to the type, in `submilli` mode's assignability.
+    empty_object: bool,
     /// While the relation runs: how many entries the type-resolution stack
     /// held when it began.
     relating_from: Option<usize>,

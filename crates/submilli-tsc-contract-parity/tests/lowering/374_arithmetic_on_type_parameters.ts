@@ -2,10 +2,9 @@
 // An arithmetic, bitwise or relational operator on a type parameter's
 // value (`t * 2`, `T extends number`; I-193, INT-042): the value viewed
 // through its bound, as TypeScript reads it; the compound assignments and
-// updates of names, properties and elements that read one.
-// Since `e319ffe7` the back end tests a value viewed through its type
-// parameter's bound against the type argument (I-868, row
-// `erased-view-check`): in the ledger.
+// updates of names, properties and elements that read one, of storage that
+// holds their `number` (an update of a `T` is row `generic-update-write`'s
+// error, STC0069).
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -42,18 +41,19 @@ function compound<T extends number>(t: T): number {
   n *= t;
   return n;
 }
-function prefix<T extends number>(x: T): number {
+function prefix<T extends number>(t: T): number {
+  let x: T | number = t;
   ++x;
   const y = --x;
   return y * 10 + x;
 }
-function member<T extends number>(o: { n: T }): number {
+function member<T extends number>(o: { n: T | number }): number {
   const old = o.n++;
   --o.n;
   ++o.n;
   return old * 10 + o.n;
 }
-function element<T extends number>(xs: T[]): number {
+function element<T extends number>(xs: (T | number)[]): number {
   --xs[0];
   xs[1]++;
   return xs[0] * 10 + xs[1];

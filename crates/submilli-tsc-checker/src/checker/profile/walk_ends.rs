@@ -96,6 +96,13 @@ pub enum WalkKind {
     /// One made for a note after the check, which the rows end as they
     /// ended the check's: it keeps the ends it meets, and reports no error.
     Noted,
+    /// One that asks what a function's body shows of the value a type
+    /// predicate names (`Checker::flow_type_of_predicate`), as `Reference`
+    /// but for what a test of its truth leaves (O-190, D-1209).
+    Predicate,
+    /// One as `Predicate`, of a member of that value, which no row ends
+    /// (`Checker::flow_type_past_calls`).
+    PredicateMember,
 }
 
 /// A read whose walk met an end, with what a walk of it needs
@@ -226,7 +233,7 @@ impl<'a> FlowState<'a> {
     pub(crate) fn is_second(&self) -> bool {
         matches!(
             self.walk,
-            WalkKind::Unended | WalkKind::Pinned | WalkKind::Kept
+            WalkKind::Unended | WalkKind::Pinned | WalkKind::Kept | WalkKind::PredicateMember
         )
     }
 
@@ -243,11 +250,11 @@ impl<'a> FlowState<'a> {
     #[inline(never)]
     pub(crate) fn meet_end_at(&mut self, at: Node, kind: EndKind, reach: TypeId) {
         match self.walk {
-            WalkKind::Reference => self.ends.count(kind),
+            WalkKind::Reference | WalkKind::Predicate => self.ends.count(kind),
             // (Only a loop's end of the check's walk has no node.)
             WalkKind::Noted if at.is_some() => self.ends.keep(WalkEnd { at, kind, reach }),
             WalkKind::Noted => {}
-            WalkKind::Unended | WalkKind::Pinned | WalkKind::Kept => {}
+            WalkKind::Unended | WalkKind::Pinned | WalkKind::Kept | WalkKind::PredicateMember => {}
         }
     }
 
@@ -328,13 +335,15 @@ impl<'a> Checker<'a> {
         result: TypeId,
     ) -> TypeId {
         match f.walk {
-            WalkKind::Reference => {
+            WalkKind::Reference | WalkKind::Predicate => {
                 if self.outgrows_the_pin(analysis, types) {
                     f.meet_end_at(at, EndKind::Loop, result);
                 }
                 result
             }
-            WalkKind::Unended | WalkKind::Pinned | WalkKind::Kept => result,
+            WalkKind::Unended | WalkKind::Pinned | WalkKind::Kept | WalkKind::PredicateMember => {
+                result
+            }
             WalkKind::Noted => {
                 let key = FlowLoopKey {
                     walk: WalkKind::Reference,
@@ -597,7 +606,7 @@ impl<'a> Checker<'a> {
     /// The type of `reference` at the flow node `flow` of the function
     /// `container`, of a value of the type `initial` at its start and
     /// `declared` where the flow writes it, by a walk that no row ends
-    /// (`WalkKind::Unended`): for the layer's rules of a written type
+    /// (`WalkKind::PredicateMember`): for the layer's rules of a written type
     /// predicate (O-43, O-138), which ask it after the check, and only in a
     /// function whose calls and writes change no property. `None` where the
     /// walk meets the pin's limit.
@@ -617,7 +626,7 @@ impl<'a> Checker<'a> {
             initial_type: initial,
             flow_container: container,
             shared_flow_start: i32::try_from(start).unwrap_or(i32::MAX),
-            walk: WalkKind::Unended,
+            walk: WalkKind::PredicateMember,
             ..FlowState::default()
         };
         let disabled = std::mem::replace(&mut self.flow_analysis_disabled, false);

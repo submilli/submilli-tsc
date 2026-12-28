@@ -449,6 +449,59 @@ fn a_guard_that_an_array_is_assignable_to_is_rejected() {
     }
 }
 
+#[test]
+fn a_guard_of_a_record_by_its_truth_is_accepted() {
+    // A record may be falsy to `!` (O-190, a primitive held through `{}`);
+    // what a guard's body leaves is TypeScript's (D-1209).
+    for source in [
+        "export function g(v: unknown): v is Record<string, unknown> { return !!v && typeof v === \"object\"; }\n",
+        "export function g(v: unknown): v is Record<string, unknown> { if (!v || typeof v !== \"object\") { return false; } return true; }\n",
+        "export function g(v: string | Record<string, number>): v is Record<string, number> { return typeof v !== \"string\"; }\n",
+        "export function g(v: Record<string, unknown> | null): v is Record<string, unknown> { return v ? true : false; }\n",
+        "export function g(v: Record<string, string> | undefined): v is undefined { return !v; }\n",
+        "export function g(v: Record<string, string> | undefined): asserts v { if (!v) { throw new Error(\"none\"); } }\n",
+        "export function g(c: { env?: Record<string, string> }): c is { env: Record<string, string> } { return !!c.env; }\n",
+        // By a member that tells a union's types, written and inferred.
+        "type Ok = { data: Record<string, unknown>; error?: undefined };\ntype Res = Ok | { data?: undefined; error: string };\nexport function isOk(r: Res): r is Ok { return !!r.data; }\nexport function oks(rs: Res[]): Ok[] { return rs.filter((r) => !!r.data); }\n",
+        "type U = { t: \"a\"; h: Record<string, string> } | { t: \"b\"; h: null };\nexport function a(xs: U[]): \"a\"[] { return xs.filter((x) => !!x.h).map((x) => x.t); }\nexport function b(xs: U[]): \"b\"[] { return xs.filter((x) => !x.h).map((x) => x.t); }\n",
+        // Of a type parameter whose constraint is a record, a view or a member.
+        "export function has<T extends Record<string, unknown>>(y: T | undefined): y is T { return !!y; }\nexport function compact<T extends Record<string, unknown>>(v: (T | undefined)[]): T[] { return v.filter((x) => !!x); }\n",
+        "export function has<T, U extends Partial<T>>(y: U | undefined): y is U { return !!y; }\n",
+        "export function has<T>(y: (T & Record<string, unknown>) | undefined): y is T & Record<string, unknown> { return !!y; }\n",
+        "interface M { a: Record<string, unknown>; b: Record<string, number> }\nexport function has<K extends keyof M>(y: M[K] | undefined): y is M[K] { return !!y; }\n",
+    ] {
+        compiles(source);
+    }
+}
+
+#[test]
+fn a_guard_of_a_type_parameter_by_its_truth_is_rejected() {
+    // A type parameter may be a falsy primitive to TypeScript too: what a test
+    // of its truth leaves out is no `T & {}` told (D-1209).
+    for ty in ["T & {}", "NonNullable<T>"] {
+        let ty_text = format!("y is {ty}");
+        rejected(
+            &format!("export function present<T>(y: T | undefined): {ty_text} {{ return !!y; }}\n"),
+            &[error(&ty_text, FALSE_BRANCH)],
+        );
+    }
+}
+
+#[test]
+fn a_test_of_a_type_parameter_s_truth_infers_no_guard() {
+    for source in [
+        "function present<T>(y: T | undefined) { return !!y; }\nexport function f(m: number | undefined): undefined { if (present(m)) { return undefined; } return m; }\n",
+        "const p = <T,>(y: T | undefined | null) => !!y;\nexport function g(k: number | null): null { if (p(k)) { return null; } const u: null = k; return u; }\n",
+        "export function compact<T>(v: (T | undefined | null)[]): T[] { return v.filter((x) => !!x); }\n",
+    ] {
+        let (ours, pin) = both(source);
+        for diagnostics in [ours, pin] {
+            assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
+            assert_eq!(diagnostics[0].code.to_string(), "TS2322", "{source}");
+        }
+    }
+}
+
 /// Nor may one that leaves another object out, or whose type has an array.
 #[test]
 fn a_guard_of_a_record_that_leaves_another_value_out_is_rejected() {

@@ -568,7 +568,8 @@ fn a_primitive_is_assigned_to_an_object_type_by_typescripts_relation() {
     // primitive has or whose value no primitive's is assignable to
     // (`Record<number, Item>`, which a `String`'s index has a key for), and
     // a member of a type no primitive's is assignable to (`length:
-    // boolean`) stay the pin's, so `m && m[0]` is TypeScript's.
+    // boolean`) take none; an index signature takes one through `{}`
+    // (O-190), so its value may be falsy, and is an object to `typeof`.
     let source = "interface Item { n: number }\nexport function f(w: { toFixed?: unknown }, x: { a?: number }, i: { [k: number]: string }, r: Record<string, number>, bi: BigInt, l: { length: boolean }, n: Record<number, Item>): void {\n  const probe = !w;\n  const probe = !x;\n  const probe = !i;\n  const probe = !r;\n  const probe = !bi;\n  const probe = !l;\n  const probe = !n;\n}\nexport function first(m: Record<number, Item> | undefined): Item | undefined { return m && m[0]; }\nexport function g(m: Record<number, Item> | string): number { if (typeof m === \"object\") { return 0; } return m.length; }\n";
     let pin = pin(source);
     assert_eq!(
@@ -583,11 +584,293 @@ fn a_primitive_is_assigned_to_an_object_type_by_typescripts_relation() {
     assert_eq!(
         submilli.probes,
         [
-            "boolean", "false", "boolean", "false", "boolean", "false", "false"
+            "boolean", "false", "boolean", "boolean", "boolean", "false", "boolean"
         ]
     );
-    // The probes redeclare one name (TS2451), which is all.
-    assert!(submilli.diagnostics.iter().all(|d| d.starts_with("TS2451")));
+    // The probes redeclare one name (TS2451); `m && m[0]` may be the falsy
+    // `m`, which the return type does not hold.
+    let others: Vec<&String> = submilli
+        .diagnostics
+        .iter()
+        .filter(|d| !d.starts_with("TS2451"))
+        .collect();
+    assert_eq!(others.len(), 1, "{others:?}");
+    assert!(others[0].starts_with("TS2322"), "{others:?}");
+}
+
+// Row `empty-object-route-truthiness` (O-190, D-1209).
+
+/// The type of the probe `const probe = <expression>` in a function of
+/// `parameters`, in `submilli` mode; in `pin` mode it is `pin`.
+fn truth(before: &str, parameters: &str, expression: &str, expected: &str) -> String {
+    let source = format!(
+        "{before}\nexport function f{parameters}: void {{ const probe = {expression}; }}\n"
+    );
+    let pinned = pin(&source);
+    assert_eq!(pinned.diagnostics, Vec::<String>::new(), "{source}");
+    assert_eq!(pinned.probes, [expected], "{source}");
+    let ours = submilli(&source);
+    assert_eq!(ours.diagnostics, Vec::<String>::new(), "{source}");
+    ours.probes.first().cloned().unwrap()
+}
+
+#[test]
+fn an_object_type_that_holds_a_primitive_through_an_empty_object_may_be_falsy() {
+    for (before, parameters, expression, pinned, ours) in [
+        ("", "(r: Record<string, unknown>)", "!r", "false", "boolean"),
+        ("", "(r: { [k: string]: number })", "!r", "false", "boolean"),
+        (
+            "",
+            "(r: Record<string, number>, d: string)",
+            "r || d",
+            "Record<string, number>",
+            "string | Record<string, number>",
+        ),
+        (
+            "",
+            "(r: Record<string, number>, y: string)",
+            "r && y",
+            "string",
+            "string | Record<string, number>",
+        ),
+        (
+            "",
+            "(r: Record<string, number> & { [k: number]: number })",
+            "!r",
+            "false",
+            "boolean",
+        ),
+        // A type parameter: a homomorphic mapped type of a primitive is the
+        // primitive, and a type that names one may have a primitive's shape.
+        (
+            "",
+            "<T extends number>(r: Readonly<T>)",
+            "!r",
+            "false",
+            "boolean",
+        ),
+        ("", "<T>(r: Partial<T>)", "!r", "false", "boolean"),
+        (
+            "interface Box<T> { valueOf(): T }",
+            "<T>(r: Box<T>)",
+            "!r",
+            "false",
+            "boolean",
+        ),
+        (
+            "interface Indexed<T> { readonly length: number; readonly [i: number]: T }",
+            "<T>(r: Indexed<T>)",
+            "!r",
+            "false",
+            "boolean",
+        ),
+        ("", "<T>(r: T & { a?: number })", "!r", "false", "boolean"),
+        // One whose constraint takes a primitive, though it names none.
+        (
+            "",
+            "<T extends {}>(r: T & { a?: number })",
+            "!r",
+            "false",
+            "boolean",
+        ),
+        (
+            "",
+            "<T extends { k: number } | { toFixed(): string }>(r: T & { a?: number }, d: string)",
+            "!r",
+            "false",
+            "boolean",
+        ),
+        // A mapped type of keys that may be none, and one of renamed keys.
+        (
+            "",
+            "<T, K extends keyof T>(r: Pick<T, K>)",
+            "!r",
+            "false",
+            "boolean",
+        ),
+        (
+            "",
+            "<T extends string>(r: { readonly [K in T]: () => string })",
+            "!r",
+            "false",
+            "boolean",
+        ),
+        (
+            "",
+            "<T extends string>(r: { readonly [K in T | \"length\"]: number })",
+            "!r",
+            "false",
+            "boolean",
+        ),
+        (
+            "type Only<T> = { [K in keyof T as K extends \"a\" ? K : never]: T[K] };",
+            "<T extends { a: number }>(r: Only<T>)",
+            "!r",
+            "false",
+            "boolean",
+        ),
+    ] {
+        assert_eq!(
+            truth(before, parameters, expression, pinned),
+            ours,
+            "{parameters}"
+        );
+    }
+}
+
+#[test]
+fn an_object_type_that_holds_no_primitive_by_a_type_parameter_stays_truthy() {
+    for (before, parameters) in [
+        // A weak type and a class, at which `submilli` mode takes no `{}`
+        // (O-33, O-30).
+        ("", "(r: { a?: number })"),
+        ("class C { a?: number }", "(r: C)"),
+        ("", "<T extends { a?: number }>(r: T)"),
+        // A member no primitive has, an array, and a constraint that holds
+        // none.
+        ("interface Box<T> { value: T }", "<T>(r: Box<T>)"),
+        ("", "<T>(r: T[])"),
+        ("", "<T extends object>(r: Readonly<T>)"),
+        ("", "<T extends { k: number }>(r: Partial<T>)"),
+        ("", "<T extends object>(r: T & { a?: number })"),
+        ("", "<T>(r: T & { k: number })"),
+        ("", "<T extends string[]>(r: T & { a?: number })"),
+        // A key it names that no primitive has.
+        ("", "<T extends string>(r: { [K in T | \"host\"]: string })"),
+        ("", "(r: { [k: string]: number; a: number })"),
+        ("", "(r: { (): void; [k: string]: unknown })"),
+    ] {
+        assert_eq!(
+            truth(before, parameters, "!r", "false"),
+            "false",
+            "{parameters}"
+        );
+    }
+}
+
+#[test]
+fn typeof_of_an_object_type_that_holds_a_primitive_through_an_empty_object_is_typescripts() {
+    // `typeof` keeps the pin's facts (D-1209): the branches of a union with a
+    // record are TypeScript's.
+    let source = "export function f(x: string | Record<string, unknown>, h: (() => void) | Record<string, number>): string {\n  if (typeof h === \"function\") { h(); }\n  if (typeof x === \"object\") { return \"o\"; }\n  return x.toUpperCase();\n}\nexport function g(r: Record<string, unknown>): never[] {\n  if (typeof r === \"string\") { const n: never = r; return [n]; }\n  return [];\n}\n";
+    for checked in [pin(source), submilli(source)] {
+        assert_eq!(checked.diagnostics, Vec::<String>::new());
+    }
+}
+
+#[test]
+fn an_inferred_guard_of_a_record_is_typescripts() {
+    // What a test of truth leaves in a guard TypeScript infers is
+    // TypeScript's, so a filter still drops `undefined`, also past a loop
+    // that tests the parameter, and beside an ordinary read of it.
+    let source = "type R = Record<string, unknown>;\nexport function f(xs: (R | undefined)[]): R[] { return xs.filter(x => !!x); }\nexport function g(xs: (R | undefined)[]): undefined[] { return xs.filter(x => !x); }\nexport function h(xs: (R | null)[]): R[] {\n  return xs.filter(x => {\n    let n = 0;\n    while (n < 2 && x) { n += 1; }\n    const seen: boolean = !x;\n    return !!x;\n  });\n}\n";
+    for checked in [pin(source), submilli(source)] {
+        assert_eq!(checked.diagnostics, Vec::<String>::new());
+    }
+}
+
+#[test]
+fn an_intersection_of_type_variables_alone_has_every_fact() {
+    // It has no object member whose facts would hide the variables': its truth
+    // is TypeScript's, in expressions and in a condition's branches.
+    // (`&&` keeps the left operand by row `and-falsy-operand`, O-129.)
+    for (parameters, expression, pinned, ours) in [
+        ("<T, U>(t: T & U)", "!t", "boolean", "boolean"),
+        ("<A, B, C>(t: A & B & C)", "!t", "boolean", "boolean"),
+        (
+            "<T, K extends keyof T, U>(t: T[K] & U)",
+            "!t",
+            "boolean",
+            "boolean",
+        ),
+        (
+            "<T extends {}, U extends {}>(t: T & U)",
+            "!t",
+            "boolean",
+            "boolean",
+        ),
+        (
+            "<A, B>(t: (A & B) | null)",
+            "t && \"x\"",
+            "\"x\" | null",
+            "\"x\" | (A & B) | null",
+        ),
+        (
+            "<T, U>(t: T & U, d: string)",
+            "t || d",
+            "string | NonNullable<T & U>",
+            "string | NonNullable<T & U>",
+        ),
+        (
+            "<T, U>(t: T & U)",
+            "t ? t : 0",
+            "0 | NonNullable<T & U>",
+            "0 | NonNullable<T & U>",
+        ),
+    ] {
+        assert_eq!(
+            truth("", parameters, expression, pinned),
+            ours,
+            "{parameters}"
+        );
+    }
+}
+
+#[test]
+fn a_test_of_a_record_s_falsity_infers_no_guard() {
+    // To TypeScript `!r` is `false`, of which it infers no guard; nor may
+    // `submilli` mode, whose `!r` is a `boolean`, infer `r is never` (D-1209):
+    // the record a caller tests stays one.
+    for (parameters, value) in [
+        ("(r: Record<string, unknown>)", "Record<string, unknown>"),
+        ("<T>(r: Readonly<T>)", "Readonly<Env>"),
+        (
+            "<T extends Record<string, unknown>>(r: T)",
+            "Record<string, unknown>",
+        ),
+        ("<T>(r: T & { a?: number })", "Weak"),
+    ] {
+        let source = format!(
+            "interface Env {{ a: number }}\ninterface Weak {{ a?: number }}\nfunction none{parameters} {{ return !r; }}\nexport function f(v: {value}): string {{\n  if (none(v)) {{ const probe = v; }}\n  return \"\";\n}}\n"
+        );
+        for checked in [pin(&source), submilli(&source)] {
+            assert_eq!(checked.diagnostics, Vec::<String>::new(), "{source}");
+            assert_eq!(checked.probes, [value], "{source}");
+        }
+    }
+}
+
+#[test]
+fn a_type_parameter_whose_constraint_maps_itself_is_asked_once() {
+    // A constraint that names the type mapped over it, alone or by turns.
+    let source = "export function f<T extends Readonly<T> | string>(r: Readonly<T>): void { const probe = !r; }\nexport function g<A extends Partial<B>, B extends Partial<A>>(a: Partial<A>, b: Partial<B>): void { const probe = !a; const probe2 = !b; }\n";
+    assert_eq!(pin(source).diagnostics, Vec::<String>::new());
+    let ours = submilli(source);
+    assert_eq!(ours.diagnostics, Vec::<String>::new());
+    assert_eq!(ours.probes, ["boolean", "boolean"]);
+}
+
+#[test]
+fn the_facts_of_many_types_that_name_type_parameters_cost_what_their_relation_does() {
+    // 2,000 types of type parameters, tested once each, and a type of 2,000
+    // members tested 2,000 times: each type is asked once.
+    let mut source = String::from("interface Big<T> { valueOf(): T;");
+    for i in 0..2_000 {
+        write!(source, " m{i}?: Record<string, T>;").unwrap();
+    }
+    source.push_str(" }\n");
+    for i in 0..2_000 {
+        writeln!(
+            source,
+            "interface I{i}<T> {{ valueOf(): T; m{i}?: T }}\nexport function f{i}<T>(b: Big<T>, x: I{i}<T>): boolean {{ return !x || !b; }}"
+        )
+        .unwrap();
+    }
+    let started = std::time::Instant::now();
+    let checked = submilli(&source);
+    let time = started.elapsed();
+    assert_eq!(checked.diagnostics, Vec::<String>::new());
+    assert!(time < std::time::Duration::from_secs(10), "{time:?}");
 }
 
 #[test]

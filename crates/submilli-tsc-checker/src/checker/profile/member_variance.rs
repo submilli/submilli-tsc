@@ -2083,6 +2083,31 @@ impl Checker<'_> {
         true
     }
 
+    /// Row `optional-member-width` (O-33, D-1210): whether the pin's shortcut
+    /// that relates an empty object type to any mapped type of optional
+    /// members (`Partial<Options>`) is not taken: in the strict assignability,
+    /// where `source` lacks one of `target`'s members, which are then related
+    /// as the same members written out are
+    /// ([`Checker::hook_optional_member_width`]). A generic mapped type
+    /// (`Partial<T>`) has none that are known, and an index signature
+    /// (`Partial<Record<string, number>>`) none to lack.
+    /// Where the members may not be resolved yet
+    /// ([`Checker::hook_unresolved_members`]) the run is undecided.
+    pub(crate) fn hook_partial_mapped_members(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        source: TypeId,
+        target: TypeId,
+    ) -> bool {
+        if !self.member_hooks_run(r) || self.is_generic_mapped_type(target) {
+            return false;
+        }
+        self.hook_unresolved_members(Strictness::Strict, target, target)
+            || self
+                .get_unmatched_property(source, target, true, false)
+                .is_some()
+    }
+
     /// Whether the pin's shortcut for an empty array literal's type
     /// (`isEmptyArrayLiteralType`, related to any array) is not taken: in
     /// an aliased run of the strict assignability (D-933, I-766), where

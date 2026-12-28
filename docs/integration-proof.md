@@ -73,7 +73,9 @@ routing.
 The `tsc` configuration of `typescript`, `packages-each` and `workspace` run
 again on 2026-12-23. The rows of PRF-013 to PRF-029 landed since the first
 run, so the counts of `workspace` and its fixtures move with them too; those
-failures were not classed again, and PRF-010 restates them.
+failures were not classed again here: since INT-156 the gate holds each fixture
+to its line of `conformance/upstream/ledger.tsv`, whose reasons
+`docs/profile-closure.md` sums (PRF-010).
 
 - **SUB-2693** (the TypeScript conformance runner): its baselines are the
   pin's TypeScript's under this compiler's fixed options, its types are
@@ -131,7 +133,7 @@ in the table above.
 |---|---|---|---|
 | `wording`: the expected message is upstream's wording, ours is TypeScript's (and upstream's hints) | 35 | 701 | CD-002 (Approved): ported checks keep TypeScript's text. Adoption (SUB-2691, deferred upstream until DIA-005 and PRF-010): upstream's tests and fixtures match TypeScript's text plus the facts and repairs in `help` and `notes` (CD-002 adds no code to `Diagnostic`); DIA-001 to DIA-005 add the hints and close the parity table. Since PRF-012 the class holds the `expect-error` fixtures of rows `catch-binding-error` and `throw-error-only`, which upstream words its own way (`expected \`Error\`, got \`number\``, where ours gives TS2322 for the binding's write) |
 | `diagnostic-count`: an `expect-error` fixture's count differs (TypeScript reports its own set of errors) | — | 44 | CD-002; adoption as above |
-| `upstream-rejects`: an `expect-error` fixture TypeScript accepts | 1 | 125 | D-173: TypeScript is the target. I-682 (PRF-010): each restated or listed for the operator. Adoption: upstream's fixtures restated in TypeScript's terms |
+| `upstream-rejects`: an `expect-error` fixture TypeScript accepts | 1 | 125 | D-173: TypeScript is the target. Each has its row or its dropped row in `conformance/upstream/ledger.tsv` (`docs/profile-closure.md` §3). Adoption: upstream's fixtures restated in TypeScript's terms |
 | `planned:<row>`: a test or `expect-error` fixture whose rule is a `Planned` row of ours, which TypeScript's check lacks until its PRF row builds it | 2 | 47 | rows `user-predicates` (11), `narrowing-across-calls` (8), `setter-only-read` (6), `regex-features` (6), `tuple-mutators` (3), `host-generics` (2 tests, 2 fixtures; O-98, I-677), `generic-limits`, `cast-targets` (2 each), `update-write-soundness`, `unary-numeric`, `static-field-init`, `rest-and-overrides`, `relational-same-type`, `method-parameter-variance`, `cast-erased` (1 each) |
 | `ts-rejects`: TypeScript rejects the program (TS2352, TS2367, TS2415, TS2417, TS2612, TS2677, …) | 18 | 51 | D-173. Adoption: upstream's tests and fixtures rewritten in TypeScript |
 | `not-lowered`: STC0025 (a fixture whose only error is a refusal counts here, not as `wording`) | 29 | 80 | row `not-lowered`; each refusal names its owner row |
@@ -298,7 +300,7 @@ The earlier `Approved` rows are `Implemented` at the pin.
 - `upstream-rejects`: a fixture that expects an error TypeScript does not
   give is restated in TypeScript's terms, unless its rule is a row of
   ours: the `planned:<row>` fixtures keep their expected error, which our
-  PRF row builds, and I-682 lists the rest for the operator (PRF-010).
+  PRF row builds, and `docs/profile-closure.md` §3 lists the rest for the operator.
 - Done (SUB-2693): upstream's TypeScript conformance runner (§ "The
   TypeScript conformance"): baselines from the pin's TypeScript rather than `tsc`
   5.9.3; a same-span `Narrowed`'s `source` skipped as a parameter's input
@@ -356,5 +358,5 @@ conformance notes:
 The entries INT-009 found: I-670 to I-683 (I-672 and I-678 fixed here;
 I-673 to I-676, I-679, I-680 and I-683 owned by INT-142, which fixed them
 or, I-679's weak type and I-683, attributed them (D-784 to D-788); I-677 by
-PRF-009, which fixed it (row `host-generics`); I-682 by PRF-010; I-681 the pin's own, row
+PRF-009, which fixed it (row `host-generics`); I-682 by PRF-010, which closed it; I-681 the pin's own, row
 `binding-hole-implicit-any`).

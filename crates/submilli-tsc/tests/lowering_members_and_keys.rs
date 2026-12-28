@@ -457,15 +457,12 @@ fn a_write_by_a_type_parameters_key_of_one_name_is_its_members_write() {
 
 #[test]
 fn a_type_parameters_value_in_a_postfix_update_is_converted_to_a_number() {
-    // (`stale_reads`' `lower_updated`: `+x` takes the value as it is.) Its
-    // tree forms the validator counts as generic too:
-    // `NonNullable<T>` and a refinement.
+    // (`stale_reads`' `lower_updated`: `+x` takes the value as it is.)
     for source in [
-        "function f<T extends number>(o: { v: T }): number {\n  const r = o.v++;\n  return r;\n}\n",
-        "function f<T extends number | undefined>(o: { v: T }): number {\n  const r = o.v!++;\n  return r;\n}\n",
-        "function f<T extends number | undefined>(o: { v: T }): number {\n  const r = o.v!--;\n  return r;\n}\n",
-        "function f<T extends number>(o: { v: T & { b?: 1 } }): number {\n  const r = o.v++;\n  return r;\n}\n",
-        "function f<T extends number | undefined>(xs: T[]): number {\n  const r = xs[0]!++;\n  return r;\n}\n",
+        "function f<T extends number>(o: { v: T | number }): number {\n  const r = o.v++;\n  return r;\n}\n",
+        "function f<T extends number>(o: { v: T | number | undefined }): number {\n  const r = o.v!++;\n  return r;\n}\n",
+        "function f<T extends number>(o: { v: T | number | undefined }): number {\n  const r = o.v!--;\n  return r;\n}\n",
+        "function f<T extends number>(xs: (T | number | undefined)[]): number {\n  const r = xs[0]!++;\n  return r;\n}\n",
     ] {
         let typed_ast = lowered(source);
         assert!(

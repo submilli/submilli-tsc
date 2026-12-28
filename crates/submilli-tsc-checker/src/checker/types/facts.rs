@@ -65,6 +65,17 @@ impl<'a> Checker<'a> {
         let mut t = t;
         let mut flags = self.ty(t).flags;
         if flags.intersects(TypeFlags::INTERSECTION | TypeFlags::INSTANTIABLE) {
+            // SUBMILLI INTERVENTION (O-190): in `submilli` mode a value of an
+            // intersection with a type parameter of no constraint may be a
+            // falsy primitive, which its base constraint, the other members
+            // alone, does not tell (`hook_type_parameter_intersection`, row
+            // `empty-object-route-truthiness`, D-1209); Go:
+            // checker/checker.go:getTypeFactsWorker
+            if flags.intersects(TypeFlags::INTERSECTION)
+                && let Some(facts) = self.hook_type_parameter_intersection(t, caller_only_needs)
+            {
+                return facts;
+            }
             t = self.get_base_constraint_of_type(t);
             if t.is_nil() {
                 t = self.unknown_type;
@@ -256,14 +267,14 @@ impl<'a> Checker<'a> {
                 return TypeFacts::FUNCTION_FACTS;
             // SUBMILLI INTERVENTION (O-131): in `submilli` mode an object
             // type that a `number`, `string`, `boolean` or `bigint` is
-            // assignable to has `{}`'s facts, as a value of it may be a
-            // falsy primitive (`hook_object_type_truthiness`, row
-            // `object-type-truthiness`, D-234); Go: checker/checker.go:getTypeFactsWorker
-            } else if self.hook_object_type_truthiness(t) {
-                if strict {
-                    return TypeFacts::EMPTY_OBJECT_STRICT_FACTS;
-                }
-                return TypeFacts::EMPTY_OBJECT_FACTS;
+            // assignable to has `{}`'s facts, and one that a primitive reaches
+            // through `{}` or a type parameter (O-190) an object's, but may be
+            // falsy: a value of it may be a falsy primitive
+            // (`hook_object_type_truthiness`, rows
+            // `object-type-truthiness`, D-234, and
+            // `empty-object-route-truthiness`, D-1209); Go: checker/checker.go:getTypeFactsWorker
+            } else if let Some(facts) = self.hook_object_type_truthiness(t, caller_only_needs) {
+                return facts;
             } else if strict {
                 return TypeFacts::OBJECT_STRICT_FACTS;
             }
@@ -312,23 +323,18 @@ impl<'a> Checker<'a> {
     ) -> TypeFacts {
         // SUBMILLI INTERVENTION (O-131): in `submilli` mode an intersection
         // of object types that a `number`, `string`, `boolean` or `bigint`
-        // is assignable to has `{}`'s facts as a whole, as a value of it may
-        // be a falsy primitive, where the caller needs a fact an object may
+        // is assignable to has `{}`'s facts as a whole, and one that a
+        // primitive reaches through `{}` or a type parameter (O-190) an
+        // object's, but may be falsy: a value of it may be a falsy primitive.
+        // So where the caller needs a fact an object may
         // have (the `possible_facts` with which `type_facts_of_flags` asks of
-        // an object; `hook_object_type_truthiness`, row
-        // `object-type-truthiness`, D-893); Go: checker/checker.go:getIntersectionTypeFacts
-        let possible_facts = if self.strict_null_checks {
-            TypeFacts::EMPTY_OBJECT_STRICT_FACTS
-                | TypeFacts::FUNCTION_STRICT_FACTS
-                | TypeFacts::OBJECT_STRICT_FACTS
-        } else {
-            TypeFacts::EMPTY_OBJECT_FACTS | TypeFacts::FUNCTION_FACTS | TypeFacts::OBJECT_FACTS
-        };
-        if caller_only_needs.intersects(possible_facts) && self.hook_object_type_truthiness(t) {
-            if self.strict_null_checks {
-                return TypeFacts::EMPTY_OBJECT_STRICT_FACTS;
-            }
-            return TypeFacts::EMPTY_OBJECT_FACTS;
+        // an object; `hook_object_type_truthiness`, rows
+        // `object-type-truthiness`, D-893, and `empty-object-route-truthiness`,
+        // D-1209); Go: checker/checker.go:getIntersectionTypeFacts
+        if self.needs_facts_of_an_object(caller_only_needs)
+            && let Some(facts) = self.hook_object_type_truthiness(t, caller_only_needs)
+        {
+            return facts;
         }
         let mut buf: SharedListBuf<TypeId> = Default::default();
         let list = &self.ty(t).as_union_or_intersection_type().types;
@@ -517,7 +523,12 @@ impl<'a> Checker<'a> {
                     TypeFacts::IS_UNDEFINED,
                     undefined_type,
                 );
-            } else if facts == TypeFacts::NE_UNDEFINED_OR_NULL || facts == TypeFacts::TRUTHY {
+            // SUBMILLI INTERVENTION (O-190): who asks (`OF_PREDICATE`) is no
+            // fact (`hook_truth_in_walk`, row `empty-object-route-truthiness`,
+            // D-1209); Go: checker/checker.go:getAdjustedTypeWithFacts
+            } else if facts == TypeFacts::NE_UNDEFINED_OR_NULL
+                || facts & TypeFacts::ALL == TypeFacts::TRUTHY
+            {
                 return self.map_type(reduced, &mut |c: &mut Checker, t: TypeId| {
                     if c.has_type_facts(t, TypeFacts::EQ_UNDEFINED_OR_NULL) {
                         return c.get_global_non_nullable_type_instantiation(t);

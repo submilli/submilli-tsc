@@ -23,14 +23,14 @@
 //!   value but a symbol (and, for `+`, one that may be a bigint, TS2736);
 //!   `~` stays
 //!   TypeScript's, as the runtime takes any value there too;
-//! - **an update that writes what the target cannot hold** (row
-//!   `update-write-soundness`, O-09; STC0069): `++`, `--` and the compound
-//!   assignment of an arithmetic or bitwise operator or of `+` whose result
-//!   (the checker's type of the expression) is not assignable to the
-//!   target's declared type, where that type holds a literal type (D10's
-//!   literal-typed storage; a type parameter's, an indexed access's, a
-//!   branded number's and a `never` target are TypeScript's, row `generic-update-write` being
-//!   `Proposed`). TypeScript checks no update's result, and a
+//! - **an update that writes what the target cannot hold** (rows
+//!   `update-write-soundness`, O-09, of a target whose declared type holds a
+//!   literal type, D10's literal-typed storage, and `generic-update-write`,
+//!   O-188, of every other: a type parameter's, an indexed access's, a branded
+//!   number's, a template literal's and a `never`; STC0069): `++`, `--` and the
+//!   compound assignment of an arithmetic or bitwise operator or of `+` whose
+//!   result (the checker's type of the expression) is not assignable to the
+//!   target's declared type. TypeScript checks no update's result, and a
 //!   compound assignment's of a name against the base type of its narrowed
 //!   type: `let x: 1 | 2 = 1; x++` and `x += 1` type check, and `x` holds
 //!   `2`, then `3`;
@@ -98,7 +98,7 @@ const MAX_QUOTED: usize = 40;
 /// repair: a longer one is not copied (each finding's copy is bounded).
 const MAX_SCANNED: i32 = 256;
 
-/// The errors of the six rows over the caller's sources, in the caller's
+/// The errors of the rows over the caller's sources, in the caller's
 /// order and by position in each; none where the pin reports an error
 /// (`pin_errors`) within the operator's expression.
 ///
@@ -150,18 +150,23 @@ pub(crate) fn check(
         }
         found.sort_unstable_by_key(|(start, end, _)| (*start, *end));
         for (start, end, finding) in found {
-            diagnostics.push(
+            let mut diagnostic =
                 Diagnostic::stc(finding.code, files.span(root, start, end)?, finding.message)
-                    .with_note(finding.repair),
-            );
+                    .with_note(finding.repair);
+            if let Some(row) = finding.row {
+                diagnostic = diagnostic.with_rule(row);
+            }
+            diagnostics.push(diagnostic);
         }
     }
     Ok(diagnostics)
 }
 
-/// A finding: its code, message and repair.
+/// A finding: its code, its row where several share the code, its message and
+/// its repair.
 struct Finding {
     code: Stc,
+    row: Option<&'static str>,
     message: String,
     repair: String,
 }
@@ -359,6 +364,7 @@ fn eq_null(ast: &Ast, checker: &Checker<'_>, node: Node, operator: SyntaxKind) -
     };
     Some(Finding {
         code: Stc::LooseNullishEquality,
+        row: None,
         message,
         repair,
     })
@@ -444,6 +450,7 @@ fn relational(
     let symbol = token_text(operator);
     Some(Finding {
         code: Stc::RelationalKinds,
+        row: None,
         message: format!(
             "'{symbol}' compares two numbers, two bigints or two strings in this language profile, not '{}' and '{}'.",
             printed(checker, left),
@@ -509,6 +516,7 @@ fn unary_operand(
     };
     Some(Finding {
         code: Stc::UnaryKind,
+        row: None,
         message,
         repair,
     })
@@ -599,6 +607,7 @@ fn kind_finding(
         } else {
             Stc::GenericArithmeticKind
         },
+        row: None,
         message: format!(
             "TypeScript types '{}' of {operand_types} as '{}', though a value may be a {kind}; this is excluded from this language profile.",
             token_text(operator),
@@ -639,7 +648,7 @@ fn binary_kind(
 
 /// An update `++` or `--` (a postfix expression's operator is always one
 /// of them, a prefix one's is by [`finding`]): row `generic-update-kind`,
-/// then row `update-write-soundness`.
+/// then rows `update-write-soundness` and `generic-update-write`.
 fn update(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> Option<Finding> {
     let operator = node.operator(ast);
     let operand = typed(ast, checker, node.operand(ast))?;
@@ -647,12 +656,12 @@ fn update(ast: &Ast, checker: &mut Checker<'_>, node: Node) -> Option<Finding> {
         .or_else(|| write(ast, checker, node, operator))
 }
 
-/// Row `update-write-soundness`: the update or compound assignment `node`
-/// (`operator`) of literal-typed storage (a target whose declared type
-/// holds a literal type, D10, or an enum, O-31) whose result is not assignable to that
-/// type. A target of another type its result is not assignable to (a type
-/// parameter's, `x++` of a `T extends number`; an indexed access's; a
-/// branded number's; a `never`) is TypeScript's: row `generic-update-write` is `Proposed`.
+/// Rows `update-write-soundness` (a target whose declared type holds a literal
+/// type, D10, or an enum, O-31) and `generic-update-write` (O-188: every
+/// other, a type parameter's, `x++` of a `T extends number`; an indexed
+/// access's; a branded number's; a template literal's; a `never`): the update
+/// or compound assignment `node` (`operator`) whose result is not assignable
+/// to the target's declared type.
 fn write(
     ast: &Ast,
     checker: &mut Checker<'_>,
@@ -668,14 +677,19 @@ fn write(
     let declared = declared_type(ast, checker, target)?;
     // (The profile's assignability: a `number` result at a numeric enum,
     // of literal members or not, is row `nominal-enums`'s, O-31, D-907.)
-    if !checker.maybe_type_of_kind(declared, TypeFlags::LITERAL | TypeFlags::ENUM)
-        || checker.is_type_assignable_in_profile(result, declared)
-    {
+    if checker.is_type_assignable_in_profile(result, declared) {
         return None;
     }
+    let literal = checker.maybe_type_of_kind(declared, TypeFlags::LITERAL | TypeFlags::ENUM);
+    let row = if literal {
+        "update-write-soundness"
+    } else {
+        "generic-update-write"
+    };
     let result_text = printed(checker, result);
     Some(Finding {
         code: Stc::UpdateWrite,
+        row: Some(row),
         message: format!(
             "The result of '{}', of type '{result_text}', is not assignable to the target's type '{}' in this language profile.",
             token_text(operator),

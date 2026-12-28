@@ -866,6 +866,11 @@ pub struct Checker<'a> {
     /// `user-predicates`); empty at any other time and in `pin` mode; Go:
     /// checker.go:Checker.
     pub(crate) left_out_calls: super::profile::LeftOutCalls,
+    /// SUBMILLI INTERVENTION (O-190): which walk of its reference the next
+    /// one is (`flow_type_of_predicate`, row `empty-object-route-truthiness`,
+    /// D-1209); `Reference` at any other time and in `pin` mode; Go:
+    /// checker.go:Checker.
+    pub(crate) next_walk: super::profile::WalkKind,
     /// SUBMILLI INTERVENTION (O-132): by `switch` statement and reading
     /// function, whether the statement's expression or a `case` test holds
     /// a call that may run the function again (`tests_past_own_call`), so
@@ -1459,6 +1464,8 @@ impl<'a> Checker<'a> {
             call_node_skips: Default::default(),
             // SUBMILLI INTERVENTION (O-43): none left out; Go: checker.go:NewChecker.
             left_out_calls: Default::default(),
+            // SUBMILLI INTERVENTION (O-190): an ordinary one; Go: checker.go:NewChecker.
+            next_walk: Default::default(),
             // SUBMILLI INTERVENTION (O-132): none tested yet; Go: checker.go:NewChecker.
             switch_own_calls: FxHashMap::default(),
             // SUBMILLI INTERVENTION (O-205): not made yet; Go: checker.go:NewChecker.

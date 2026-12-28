@@ -467,14 +467,46 @@ fn an_update_the_target_holds_is_typescripts() {
 }
 
 #[test]
-fn an_update_of_storage_of_no_literal_type_is_typescripts() {
-    // Literal-typed storage only (O-09, D10): a type parameter's (`T
-    // extends number`, `T extends 1 | 2`), an indexed access's (`R[K]`), a
-    // branded number's and a `never` target take the update's `number`,
-    // which they do not hold, in TypeScript, as do a template literal's
-    // and a string mapping's `+=`; row `generic-update-write` (`Proposed`)
-    // asks the operator.
+fn an_update_of_storage_whose_type_does_not_hold_the_result_is_rejected() {
+    // Row `generic-update-write` (O-188): a type parameter's (`T extends
+    // number`, `T extends 1 | 2`), an indexed access's (`R[K]`), a branded
+    // number's and a `never` target do not hold the update's `number`,
+    // nor a template literal's and a string mapping's the `string` of `+=`.
     let source = "type Cents = number & { readonly brand: unique symbol };\ntype R = { a: 1 | 2; b: 3 | 4 };\nexport function f<T extends number, L extends 1 | 2, K extends keyof R>(t: T, l: L, c: Cents, o: { n: never }, s: `${number}`, u: Uppercase<string>, r: R, k: K): void {\n  t++;\n  l++;\n  c++;\n  o.n--;\n  r[k]++;\n  s += \"x\";\n  u += \"a\";\n}\n";
+    assert_eq!(
+        rules(source),
+        [
+            write("t++", "++", "number", "T"),
+            write("l++", "++", "number", "L"),
+            write("c++", "++", "number", "Cents"),
+            write("o.n--", "--", "number", "never"),
+            write("r[k]++", "++", "number", "R[K]"),
+            write("s += \"x\"", "+=", "string", "`${number}`"),
+            write("u += \"a\"", "+=", "string", "Uppercase<string>"),
+        ]
+    );
+    // A member of an intersection of conflicting classes is a `never`, where
+    // no value is.
+    let source = "class A {\n  a = 1;\n}\nclass B {\n  a = \"\";\n}\nexport function f(x: A | B): void {\n  if (x instanceof A && x instanceof B) {\n    x.a++;\n  }\n}\n";
+    assert_eq!(rules(source), [write("x.a++", "++", "number", "never")]);
+    // A class's field of its type parameter, and a map's value by a key of
+    // the map's own type.
+    let source = "export class C<T extends number> {\n  constructor(public v: T) {}\n  up(): void {\n    this.v++;\n  }\n}\nexport function f<T extends Record<string, number>>(m: T, k: keyof T): void {\n  m[k]++;\n}\n";
+    assert_eq!(
+        rules(source),
+        [
+            write("this.v++", "++", "number", "T"),
+            write("m[k]++", "++", "number", "T[keyof T]"),
+        ]
+    );
+}
+
+#[test]
+fn an_update_of_generic_storage_that_holds_the_result_is_typescripts() {
+    // A key's type parameter over members that all hold a `number`, and a
+    // generic container's own `number`: the value's type is no type
+    // parameter's.
+    let source = "type N = { a: number; b: number };\nexport function f<K extends keyof N, S extends string>(n: N, k: K, r: Record<S, number>, s: S, m: { [P in K]: number }): void {\n  n[k]++;\n  n[k] += 2;\n  r[s]++;\n  m[k] -= 1;\n}\nexport class Counter<T> {\n  seen: T[] = [];\n  count = 0;\n  add(t: T): void {\n    this.seen.push(t);\n    this.count++;\n  }\n}\n";
     assert_eq!(rules(source), []);
 }
 

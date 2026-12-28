@@ -557,6 +557,224 @@ fn a_reverse_mapped_type_is_decided_by_its_parts() {
     assert_eq!(rules(&source), []);
 }
 
+/// `id` whose body declares `declared`, holds a value `r` of the type `ty`
+/// (`value`), and reads it by `read` in a literal that takes `id`'s own type
+/// parameter.
+fn reading_local(declared: &str, (ty, value): (&str, &str), read: &str) -> String {
+    format!(
+        "function id<T>(x: T): T {{\n  {declared}\n  const r: {ty} = {value};\n  const b: typeof id = (y) => {{\n    const c = {read};\n    return y;\n  }};\n  return b(x);\n}}\nconsole.log(id(3));\n"
+    )
+}
+
+#[test]
+fn a_type_declared_in_the_function_is_decided_by_what_it_declares() {
+    // I-782: TypeScript maps each type parameter of the functions around a
+    // local type to itself in its instances, whether the type names it or
+    // not.
+    for (declared, held, read) in [
+        (
+            "type Box<V> = { v: V };",
+            ("Box<number>", "{ v: 1 }"),
+            "r.v",
+        ),
+        (
+            "type L<V> = { v: V; n: L<V> | null };",
+            ("L<number>", "{ v: 1, n: null }"),
+            "r.v",
+        ),
+        (
+            "interface Box<V> { v: V }",
+            ("Box<number>", "{ v: 1 }"),
+            "r.v",
+        ),
+        (
+            "interface N<V> { v: V; next?: N<V[]>; kids: N<V>[] }",
+            ("N<number>", "{ v: 1, kids: [] }"),
+            "r.v",
+        ),
+        (
+            "type Pair<V> = [V, { v: V }];",
+            ("Pair<number>", "[1, { v: 1 }]"),
+            "r[1]",
+        ),
+        (
+            "type F<V> = (v: V) => V;",
+            ("F<number>", "(n) => n"),
+            "r(1)",
+        ),
+        (
+            "type F<V> = <U>(v: V, u: U) => U;",
+            ("F<number>", "(n, u) => u"),
+            "r(1, 2)",
+        ),
+        (
+            "type P<A, B> = { a: A; b: B };",
+            ("P<string, number>", "{ a: \"\", b: 1 }"),
+            "r.b",
+        ),
+        (
+            "type M<V> = { [K in \"a\" | \"b\"]: { v: V } };",
+            ("M<number>", "{ a: { v: 1 }, b: { v: 2 } }"),
+            "r.a",
+        ),
+        (
+            "type C<V> = V extends string ? [V] : { v: V };",
+            ("C<number>", "{ v: 1 }"),
+            "r",
+        ),
+    ] {
+        let source = reading_local(declared, held, read);
+        assert_eq!(rules(&source), [], "{declared}");
+    }
+}
+
+#[test]
+fn a_type_declared_in_the_function_that_holds_its_type_parameter_is_rejected() {
+    for (declared, held, read) in [
+        // In its body, which its instance does not read.
+        (
+            "type Box<V> = { v: V; t: T };",
+            ("Box<number>", "{ v: 1, t: x }"),
+            "r.v",
+        ),
+        (
+            "interface Box<V> { v: V; t: T }",
+            ("Box<number>", "{ v: 1, t: x }"),
+            "r.v",
+        ),
+        (
+            "type L<V> = { v: V; n: L<V[]> | null; t?: T };",
+            ("L<number>", "{ v: 1, n: null, t: x }"),
+            "r.v",
+        ),
+        // By a base.
+        (
+            "interface A { t: T }\n  interface Box<V> extends A { v: V }",
+            ("Box<number>", "{ v: 1, t: x }"),
+            "r.v",
+        ),
+        // By a type argument.
+        ("type Box<V> = { v: V };", ("Box<T>", "{ v: x }"), "r.v"),
+        ("interface Box<V> { v: V }", ("Box<T>", "{ v: x }"), "r.v"),
+        (
+            "type P<A, B> = { a: A; b: B };",
+            ("P<T, number>", "{ a: x, b: 1 }"),
+            "r.b",
+        ),
+        (
+            "type M<V> = { [K in \"a\" | \"b\"]: { v: V; t: T } };",
+            ("M<number>", "{ a: { v: 1, t: x }, b: { v: 2, t: x } }"),
+            "r.a",
+        ),
+        (
+            "type C<V> = V extends string ? [V] : { v: V; t: T };",
+            ("C<number>", "{ v: 1, t: x }"),
+            "r",
+        ),
+    ] {
+        let source = reading_local(declared, held, read);
+        assert_eq!(rules(&source), [shared("r", "T")], "{declared}");
+    }
+}
+
+#[test]
+fn a_local_class_is_decided_by_its_members() {
+    // (A local class is not lowered: the rule alone is asked.)
+    for (members, expected) in [
+        ("n = 1; get(): number { return this.n; }", vec![]),
+        (
+            "constructor(readonly t: T) {} get(): T { return this.t; }",
+            vec![shared("r", "T")],
+        ),
+        (
+            "constructor(private t: T) {} n(): number { return this.t === undefined ? 0 : 1; }",
+            vec![shared("r", "T")],
+        ),
+    ] {
+        let value = if members.contains("constructor") {
+            "new Box(x)"
+        } else {
+            "new Box()"
+        };
+        let source = reading_local(&format!("class Box {{ {members} }}"), ("Box", value), "r");
+        assert_eq!(rules(&source), expected, "{members}");
+    }
+}
+
+#[test]
+fn a_local_type_of_two_type_parameters_tells_the_one_it_holds() {
+    // `id` has `T` and `S`; the type holds `S` alone, by its condition.
+    let source = "function id<T, S>(x: T, s: S): T {\n  type C<V> = S extends string ? V : null;\n  const r = null as unknown as C<number>;\n  const b: typeof id = (y, z) => {\n    const c = r;\n    return y;\n  };\n  return b(x, s);\n}\nconsole.log(id(3, 4));\n";
+    assert_eq!(rules(source), [shared("r", "S")]);
+}
+
+/// The type arguments of a local type, one for each type parameter of the
+/// functions around it, are charged to the walk's budget: many of many end in
+/// bounded time, decided or not.
+#[test]
+fn local_types_in_a_function_of_many_type_parameters_end() {
+    let mut source = String::from("function id<T");
+    for i in 0..1_000 {
+        let _ = write!(source, ", P{i}");
+    }
+    source.push_str(">(x: T): T {\n  type Box<V> = { v: V };\n");
+    for i in 0..2_000 {
+        let _ = writeln!(source, "  const r{i} = null as unknown as Box<{i}>;");
+    }
+    source.push_str("  const b: typeof id = (y) => {\n");
+    for i in 0..2_000 {
+        let _ = writeln!(source, "    const c{i} = r{i};");
+    }
+    source.push_str("    return y;\n  };\n  return x;\n}\n");
+    let started = Instant::now();
+    let _ = rules(&source);
+    let time = started.elapsed();
+    assert!(time < Duration::from_secs(20), "{time:?}");
+}
+
+/// `count` local generic types, each holding the next one, the last the first
+/// one where `ring`, and as many functions that each read a value of one.
+fn local_types(count: usize, ring: bool) -> String {
+    let mut source = String::from("function id<T>(x: T): T {\n");
+    for i in 0..count {
+        let next = match i + 1 {
+            next if next < count => format!("n?: N{next}<V[]>"),
+            _ if ring => String::from("n?: N0<V[]>"),
+            _ => String::new(),
+        };
+        let _ = writeln!(source, "  interface N{i}<V> {{ v: V; {next} }}");
+        let _ = writeln!(source, "  const r{i}: N{i}<number> = {{ v: {i} }};");
+    }
+    for i in 0..count {
+        let _ = writeln!(
+            source,
+            "  const b{i}: typeof id = (y) => {{ const c = r{i}.v; return y; }};"
+        );
+    }
+    source.push_str("  return b0(x);\n}\nconsole.log(id(3));\n");
+    source
+}
+
+#[test]
+fn many_local_types_are_decided_in_linear_time() {
+    let started = Instant::now();
+    assert_eq!(rules(&local_types(1_000, false)), []);
+    let time = started.elapsed();
+    assert!(time < Duration::from_secs(20), "{time:?}");
+}
+
+/// A cycle costs its parts by the type parameters it binds
+/// (`FreeWalk::close`): one past the budget keeps the rule's error, in bounded
+/// time.
+#[test]
+fn local_types_of_one_cycle_are_decided() {
+    assert_eq!(rules(&local_types(100, true)), []);
+    let started = Instant::now();
+    assert_ne!(rules(&local_types(1_000, true)), []);
+    let time = started.elapsed();
+    assert!(time < Duration::from_secs(20), "{time:?}");
+}
+
 #[test]
 fn an_instantiated_conditional_type_is_decided_by_its_type_arguments() {
     let before = "type C<U> = U extends string ? [U] : { u: U };\n";

@@ -12455,25 +12455,6 @@ said:
 - Owner: none while the pin has it; a re-pin onto a TypeScript that fixes
   it brings the fix.
 
-## I-682 — Upstream's `expect-error` fixtures that TypeScript accepts, not yet attributed to a row
-
-- Found by INT-009 (behavior review, rounds 1 and 2): 123 of upstream's
-  fixtures and 1 workspace test expect an error that TypeScript at the
-  pin does not give (class `upstream-rejects`, rows of
-  `docs/integration-proof-failures.tsv`). 49 others and 2 tests are
-  attributed to a `Planned` row of ours whose PRF row builds the error
-  (class `planned:<row>`, `docs/integration-proof.md`).
-- TypeScript is the target (D-173): none of these is a rule here without
-  an operator-approved row. Each is either upstream's dialect, or the
-  rule of a row of ours the attribution has not matched.
-- Since INT-156 the gate's ledger (`conformance/upstream/ledger.tsv`) gives
-  each such fixture its reason; PRF-032 (D-1036) wrote the `Proposed` rows of
-  those no decided row explained. What is left is the operator's decision on
-  the rows, and the lines INT-157 owns.
-- Owner: PRF-010 (its row lists the runtime suite's by-design rejections
-  for the operator): match each fixture to a row of
-  `docs/divergences.md` or list it for the operator.
-
 ## I-683 — Type lines of upstream's TypeScript conformance that no rule attributes
 
 - Found by INT-009: 194 distinct type lines of upstream's TypeScript
@@ -13846,7 +13827,7 @@ said:
   an inference that interns the same tuple) is covered while the other
   error stands.
 - Pin behavior: accepted.
-- Owner: PRF-010 (profile closure: one root diagnostic per cause), or
+- Owner: PRF-111 (profile closure: one root diagnostic per cause), or
   EXT-001 once it lowers class values and rest tuples and the covering
   goes.
 
@@ -14255,6 +14236,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   truthy, though it holds the primitive (`typeof o` is `"number"`) and the
   tree is the plain condition and both operands (row
   `object-type-truthiness`, O-131, D-892).
+- Since PRF-010 (row `empty-object-route-truthiness`, O-190) the same at a type
+  of index signatures and at `T & { a?: number }`, whose trees are now the plain
+  test and both operands: `const e: {} = 0; h(e)` of `h(r: Record<string,
+  unknown>)` returning `String(!r)` gives `"false"` (JavaScript `"true"`); parity
+  `1193_falsy_primitive_at_an_index_signature.ts` in the ledger, checks 1 to 5.
 - Cause: `emit_ref_truthiness` (`codegen/function_emitter/cast.rs`) tests
   the value's own truth for `Type::InterfaceRef` and `Void` only
   (SUB-1848's fix); every other object type is `AlwaysTruthy`.
@@ -14311,10 +14297,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   hold, for its own facts. For the operator with row
   `object-type-truthiness`: keep this residue, or have O-131 decided
   where no such cycle can arise.
-- Owner: PRF-010 (owner of the `Proposed` truthiness row
-  `empty-object-route-truthiness`, passed from PRF-004 by D-907): bring
-  the consequence to the operator with that row; a criterion that avoids the cycle must still be
-  TypeScript's relation (D-892).
+- PRF-010 (D-1209) relates `{}` beside the primitives by the same criterion:
+  only a type whose members, optional ones too, every object has is asked, so
+  the residue is no wider for it but where the type has index signatures alone.
+- Owner: PRF-112, with the operator (`docs/profile-closure.md` §4): keep the
+  residue, which PRF-010 recommends, or decide O-131 otherwise; a criterion that
+  avoids the cycle must still be TypeScript's relation (D-892).
 
 ## I-777 — A chain of relations nested through row `object-type-truthiness` meets the pin's per-push stack scan
 
@@ -14419,31 +14407,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   row `shared-type-parameter-assignment` in `submilli` mode
   (`tests/signature_hooks.rs`); `pin` mode keeps TypeScript's acceptance.
 
-
-## I-782 — STC0073 at a value of a local generic type instantiated with no shared type parameter
-
-- Program (PRF-017's round-3 rust review, 2026-12-16): `function
-  id<T>(x: T): T { type Box<V> = { v: V }; const r: Box<number> = { v: 1
-  }; const b: typeof id = (y) => { const c = r.v; return y; }; return
-  b(x); } console.log(id(3));` (and `type M = { [K in 'a' | 'b']: { k: K }
-  }; const r = {} as M;` declared inside `id`).
-- TypeScript (`tsc --strict`): no error; JavaScript logs `3`.
-- Ours (`submilli` mode): STC0073 at `r` ("holds a value of the enclosing
-  function's type parameter 'T'"), an over-refusal of row
-  `shared-contextual-type-parameters`. Declared at the top level, the same
-  types are accepted.
-- Cause: the rule's walk never expands an instantiated type (D-899); it
-  takes the types its mapper gives the declaration's outer type
-  parameters. For a declaration inside a function body the checker keeps
-  every outer type parameter (`isTypeParameterPossiblyReferenced`), and
-  the mapper maps `id`'s `T` to itself, so the value is taken to hold it.
-- Fix: of an outer type parameter the mapper maps to itself, count it
-  only where the declared, uninstantiated target holds it free (the
-  target has no mapper, so its walk makes no type); the walk of the
-  target is a nested walk, which needs its own depth bound and must not
-  share the open parts of the outer walk.
-- Owner: PRF-010 (profile closure: no unexplained `submilli` failure).
-  Pick up with PRF-010, or earlier if a corpus or fixture case shows it.
 
 ## I-783 — The strict check's error is not elaborated where the pin elaborates
 
@@ -15337,7 +15300,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   rejected the whole value.
 - Fix: block only an array literal on the assignment's own spine (its
   value or a part of it).
-- Owner: PRF-010 (profile closure, which classifies the corpus's
+- Owner: PRF-109 (profile closure, which classifies the corpus's
   over-refusals); pick up there.
 
 ## I-823 — A generic overload escaped the strict check's overload site
@@ -15424,7 +15387,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   operator's to decide): STC0078 at an `Object.assign` whose target's type
   has a method a source's property names; a generic setter reaches only by
   a rule at its calls.
-- Owner: PRF-010 (profile closure), once the operator decides the row.
+- Owner: PRF-112 (profile closure), once the operator decides the row.
 
 ## I-830 — An overload's return type is related to its implementation's either way
 
@@ -15438,7 +15401,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   a strict return check rejects the common implementation that returns
   the union of its overloads' results, which no static check tells from a
   wrong one.
-- Owner: PRF-010 (profile closure), once the operator decides the row.
+- Owner: PRF-112 (profile closure), once the operator decides the row.
 
 ## I-825 — An aliased run does not hold the fresh literal a function returns at its site alone
 
@@ -15456,7 +15419,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`thislessFunctionsNotContextSensitive1`, lines 230 and 234).
 - Fix: hold a fresh literal an arrow returns at each call at its site
   alone in an aliased run too, as D-933 does in a held one.
-- Owner: PRF-010 (profile closure, which classifies the corpus's
+- Owner: PRF-109 (profile closure, which classifies the corpus's
   over-refusals); pick up there.
 
 ## I-826 — An overload's TS2394 of the strict check names no parameter or member
@@ -16150,7 +16113,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `(c.g ?? 1) as string`, a cast of the operator's value; `d["s"].k`,
   `d.s["k"]`, `const { k } = d.s`, `const s: A | B = d.s; s.k` and
   `(d.s ?? new B()).k`, the same shared field by another form. Repair: read
-  the getter once into a `const` before the test. Owner: PRF-010.
+  the getter once into a `const` before the test. Owner: PRF-109.
 - Closed in part by PRF-030 (D-1000): each program above is accepted but those
   the back end would run otherwise than JavaScript: `c.g ?? "d"` of a getter
   tested not to be `null` (the lowering drops the right operand by the
@@ -16176,7 +16139,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the round 2 review's criterion).
 - Fix: follow the reads after the store, the literal's discriminants and
   the target's type.
-- Owner: PRF-010 (D-1011), for what is left.
+- Owner: PRF-109 (D-1011), for what is left.
 
 ## I-858 — Past a budget of flow queries a path a predicate names is rejected
 
@@ -16379,10 +16342,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   function part a descriptor of its parts' tests.
 - Upstream issue: to file (beside SUB-2465, whose fix brought it). Records:
   row `erased-view-check` (§12); parity
-  `374_arithmetic_on_type_parameters.ts`,
   `459_rest_parameter_of_a_type_parameter_in_its_scope.ts` and
   `496_intersection_callees.ts`, in the ledger under SUB-2465 until the
-  issue has an id.
+  issue has an id. The updates of (1) are errors of row `generic-update-write`
+  (STC0069) since PRF-010, so `374_arithmetic_on_type_parameters.ts` updates
+  storage of `T | number` and left the ledger; the `push` is still accepted.
 
 ## I-869 — A subclass's own static could be the contract's own slot
 
@@ -16651,7 +16615,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: ask the written literals, down their own members, whether each part
   the relation compares is a literal of the function's (as
   `is_written_literal` does of an argument).
-- Owner: PRF-010 (D-1011), for what is left; the rest was PRF-031's.
+- Owner: PRF-109 (D-1011), for what is left; the rest was PRF-031's.
 
 ## I-879 — A key named by a flow walk within a loop's unfinished analysis names no one property
 
@@ -16713,7 +16677,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: follow heritage clauses with their type arguments, a union's members
   and a nested literal; or decide the row after the check, from the recorded
   type of each assigned value, as the layer's rules do.
-- Owner: PRF-010 (D-1011), for what is left.
+- Owner: PRF-111 (D-1011), for what is left.
 
 ## I-882 — A read after an `instanceof` nested in an `in` test is an error
 
@@ -16851,7 +16815,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: relate the dropped member to the site's own target where the site's
   value holds the literal; `fresh_type` (`checker/profile/fresh_values.rs`)
   already builds the type of each way out apart.
-- Owner: PRF-010.
+- Owner: PRF-109.
 
 ## I-889 — A generic rest call whose arguments are a missing read and an optional value publishes nothing
 
@@ -16933,7 +16897,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`Checker::is_held_here`), whatever a later computed key writes.
 - Fix: a member written before a computed key of the same literal is held
   here only where the key's value is made there too.
-- Owner: PRF-010.
+- Owner: PRF-109.
 
 ## I-894 — The loop named for a read past many statements is looked for from the first one
 
@@ -16974,7 +16938,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   read as a value (STC0025), so neither runs yet.
 - Fix: a literal with a member whose function declares its `this` is held by
   that function; to be done with, or before, the `this` parameter's lowering.
-- Owner: PRF-010, beside I-893.
+- Owner: PRF-109, beside I-893.
 
 ## I-897 — Calls of the members of a large literal cost with its members at each call
 
@@ -16993,7 +16957,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   again with what is made there marked (`fresh_type`, `fresh_result`,
   `library_array`). Each asks the other at a few entries.
 - Fix: a module for each, with no change of behavior.
-- Owner: PRF-010, which works in both next.
+- Owner: PRF-109, which works in both next.
 
 ## I-899 — A large value beside a function of its own at each site is related at each
 
@@ -17060,7 +17024,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - `Boolean(v)` as the test of `null` (TypeScript narrows nothing by it).
 - (A value tested through an `&&=`, and the guard of a JSON object, are
   followed since PRF-035, D-1119, D-1121.)
-- Owner: PRF-010 (over-refusals of the profile's rules).
+- Owner: PRF-110 (over-refusals of the profile's rules).
 
 ## I-901 — The predicate rules take a flow walk for each question of a long or nested guard
 
@@ -17257,7 +17221,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Two parts: whether the type argument's constraint should hold a guard's type
   to O-21 at all (the guard alone, `if (isFull(i))`, narrows `i` to the same
   type and is accepted, so the rejection ends no aliasing that the guard does
-  not make): owner PRF-010, with the operator, as it is a form programs
+  not make): owner PRF-110, with the operator, as it is a form programs
   often write; and the diagnostic, which should name O-21's row and the
   repair: owner DIA-004.
 
@@ -17283,7 +17247,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`!row.some((c) => c === null)`).
 - Fix to decide: an assignability of a narrowed reference may hold by the type
   it had before the narrowing.
-- Owner: PRF-010, with the operator, as I-911's first part; the diagnostic's
+- Owner: PRF-110, with the operator, as I-911's first part; the diagnostic's
   repair: DIA-004.
 
 ## I-913 — A guard past a call of a user's guard of its array is rejected
@@ -17299,7 +17263,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   array's or a generic's argument is not asked so.
 - Repair that works: one `return true` past the test (`if (isS(v)) n += 1;
   return true;`), where the ways join at `unknown[]`.
-- Owner: PRF-010.
+- Owner: PRF-110.
 
 ## I-914 — A written guard rests on another guard of its array past a write
 
@@ -17317,7 +17281,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   elements or an object's members, by an argument the write may reach, is undone
   the same way (`narrowed_by_every`), for which the walk's left-out calls need
   only be told.
-- Owner: PRF-010 (row `user-predicates`). Row `every-narrowing-undone` is dropped
+- Owner: PRF-110 (row `user-predicates`). Row `every-narrowing-undone` is dropped
   (D-1025): the narrowing at a call of `every` itself stays TypeScript's.
 
 ## I-915 — A read narrowed to a class takes an instance of another class of the same layout
@@ -17518,7 +17482,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   of a `??` makes is held nowhere else. `for…of`, a spread, an index read and
   `const words: (string | undefined)[] = … ?? []` are accepted.
 - Repair for the program: `[...("ab cd".match(/\w+/g) ?? [])].filter(…)`.
-- Owner: PRF-010 (the profile's closure), with O-20's other over-refusals.
+- Owner: PRF-109 (the profile's closure), with O-20's other over-refusals.
 
 ## I-925 — A `Record`'s read by a name every object inherits differs from JavaScript
 
@@ -17551,7 +17515,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   undefined | null)[]`, at a `T extends readonly unknown[]`, and of `interface N
   extends Array<string> { tag?: number }`. An array at each is accepted.
 - Repair for the program: `n([..."a".match(/a/)!])`.
-- Owner: PRF-010, with O-20's other over-refusals (I-924).
+- Owner: PRF-109, with O-20's other over-refusals (I-924).
 
 ## I-927 — A value of a type parameter's or a `String` beside other values is not lowered
 
@@ -17605,7 +17569,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: read the pattern's own initializer: exempt where every value it makes is
   such a literal, with no computed key, in the rule and in the lowering.
 - Repair for the program: a type (`const o: { a?: number; b?: number } = …`).
-- Owner: PRF-010.
+- Owner: PRF-111.
 
 ## I-931 — A defaulted element by a key of a literal and `number`, of a literal with an index signature, is not lowered
 
@@ -17625,7 +17589,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: the same; row `match-array-elements` (O-122) wants TS2322.
   `match_array_under` (`checker/profile/match_arrays.rs`) reads an interface's bases
   and a bound, and no intersection's members.
-- Owner: PRF-010.
+- Owner: PRF-111.
 
 ## I-954 — A local TypeScript narrows to a type its value is not of traps
 
@@ -17645,7 +17609,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `TypeError` where a use needs the type (D-1021).
 - Fix: the rows, where the operator approves them; for a row that is dropped, a
   tested cast of the local, which throws a `TypeError`.
-- Owner: PRF-010, with the two rows.
+- Owner: PRF-111, with the two rows.
 
 - Owner: DIA-004.
 
@@ -17784,7 +17748,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   call that instantiates a mapped type or an intersection with a type of a setter alone
   relates the argument to the result's view of it; a cast to a type that reads such a
   member is refused with rows `cast-erased`'s.
-- Owner: PRF-010.
+- Owner: PRF-111.
 
 ## I-1046 — Second errors and a repair of the class and module rows in rare forms
 
@@ -18029,7 +17993,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   falsy); `f(false, "x")` is `"string"` in JavaScript.
 - Ours: TypeScript's, until the operator decides row
   `boolean-comparison-truthiness` (`Proposed`).
-- Owner: PRF-010 (the closure of the profile's rows).
+- Owner: PRF-112 (the closure of the profile's rows).
 
 ## I-1195 — An assigned condition is narrowed by an operand that tested a value a later one replaced
 
@@ -18043,7 +18007,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   JavaScript.
 - Ours: TypeScript's, until the operator decides row `later-operand-write`
   (`Proposed`).
-- Owner: PRF-010 (the closure of the profile's rows).
+- Owner: PRF-112 (the closure of the profile's rows).
 
 ## I-1196 — What an operand may be is asked of its stated type alone
 
@@ -18070,7 +18034,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: the narrower type.
 - Ours: an error only where the program needs the narrower type; a test of its
   own, or `!!(…)`, narrows.
-- Owner: PRF-010 (over-refusals of the profile's rules).
+- Owner: PRF-111 (over-refusals of the profile's rules).
 
 ## I-1197 — The `false` of a negated logical expression has no way into a member read
 
@@ -18080,7 +18044,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: no error; `f("x", "z")` is `"[x]"` in JavaScript.
 - Ours: TypeScript's, until the operator decides row
   `negated-chain-condition-narrowing` (`Proposed`).
-- Owner: PRF-010 (the closure of the profile's rows).
+- Owner: PRF-112 (the closure of the profile's rows).
 
 ## I-1198 — A write of a `case`'s test by a key whose type is being inferred is passed over
 
@@ -18105,7 +18069,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: take such a write for one of every property of its object, which rejects
   sound programs too; ask a written literal type for the name before the first
   value.
-- Owner: PRF-010 (the closure of the profile's rows).
+- Owner: PRF-111 (the closure of the profile's rows).
 
 ## I-1199 — Writes of `case`s' tests by a constant key that no literal gives are asked again at each reset node
 
@@ -18216,7 +18180,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: no error; JavaScript, and the lowered program, hold the object.
 - Fix: `hook_equal_objects` at `narrowTypeBySwitchOnDiscriminant`, once the
   operator approves the row.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1255 — A test for an object takes `void` out of a type
 
@@ -18226,7 +18190,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: no error; JavaScript, and the lowered program, read a member of
   another object than a `P`.
 - Fix: the facts of `void` for those tests, once the operator approves the row.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1256 — An accepted `push` or `unshift` moves an element of a tuple with a rest element
 
@@ -18236,7 +18200,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   The type of such a tuple is a planned refusal of the lowering, so no program
   runs so yet.
 - Fix: STC0092 there too, once the operator approves the row.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1257 — A property a literal's spread may hold is `undefined` in a union that lists it
 
@@ -18246,7 +18210,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   holds a `b: "s"`.
 - TypeScript: no error; JavaScript, and the lowered program, give the string.
 - Fix: STC0093 there too, once the operator approves the row.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1258 — A pattern's variables, told apart by one of them, get no note of a refused narrowing
 
@@ -18283,7 +18247,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   before the row.
 - Fix: tell the members of a mapped or an instantiated type by those it is
   made of, where these are written, and settle the others after the inference.
-- Owner: PRF-010.
+- Owner: PRF-111.
 
 ## I-1260 — A spread of a value that keeps `void` past a test gives an error with no note
 
@@ -18431,7 +18395,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   a `TypeError` at `length`, and `undefined`.
 - Ours: `2`; the `TypeError`; a refusal of the rest's type (STC0025).
 - `Proposed` row `instance-rest`.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1345 — A spread of an interface whose method is a property of a function type keeps a class's method
 
@@ -18442,7 +18406,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: the method's result. The object type of the same members is
   STC0037 (O-182).
 - `Proposed` row `interface-function-property-spread`.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1346 — A spread of an instance of a class that extends `Error` is typed with its `message`
 
@@ -18450,7 +18414,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `const o = { ...new E2("m") }; return o.message;`.
 - TypeScript: accepts it, a `string`. JavaScript and ours: `undefined`.
 - `Proposed` row `built-in-subclass-spread`.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1347 — `Object.assign` of an instance held at an object type keeps the class's methods
 
@@ -18464,7 +18428,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts them. JavaScript: `TypeError: … is not a function`.
 - Ours: `2`, as `Object.assign` of the back end copies an instance's methods.
 - `Proposed` row `object-assign-held-instance`.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1348 — A spread of a `Partial<T>` whose `T` is an array traps at the caller
 
@@ -18473,7 +18437,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts it, a `number`. JavaScript: `undefined`.
 - Ours: `cast failure` where the result is viewed as the array.
 - `Proposed` row `generic-mapped-copy`.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1349 — A spread of an optional element into the start of a union's rest leaves a tuple of no length of its type
 
@@ -18483,7 +18447,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts it; by its types `xs.length` is `1` or `2`. JavaScript
   and ours: `0`.
 - `Proposed` row `optional-spread-last`.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1350 — `Object.assign` onto a primitive throws in the back end
 
@@ -18534,7 +18498,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   Object.assign(c, m); c.n.toFixed(1);`.
 - TypeScript: accepts it. JavaScript and ours: a `TypeError`.
 - `Proposed` row `object-assign-index-source`.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1354 — A copy of an optional property that holds `undefined` is typed without it
 
@@ -18546,7 +18510,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   string }`, called with `{}`.
 - TypeScript: accepts them. JavaScript and ours: a `TypeError`.
 - `Proposed` row `written-undefined-copy`.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1355 — The rule of O-182 asks each class of a method for each type spread
 
@@ -18587,7 +18551,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `undefined` and `null` of the type written, which no context takes away,
   and look for a call at the property that does not fit alone.
 - `Proposed` row `object-assign-inferred-source`.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1358 — A union's member written over another leaves the other's optional property
 
@@ -18598,7 +18562,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts them, and a read of `x` as a `number` where `k` is
   `"b"`. JavaScript and ours: `"s"`, a `TypeError` at `x.toFixed(1)`.
 - `Proposed` row `object-assign-member-leftover`.
-- Owner: PRF-010 (the operator's decision first).
+- Owner: PRF-112 (the operator's decision first).
 
 ## I-1359 — An element of an optional array or tuple cannot be tested off the value of `Object.assign`
 
@@ -18609,7 +18573,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts it, and types `r[0]` a `number`. JavaScript: the
   element, or `"u"`.
 - A fix: an object type of optional elements for what a tuple may add.
-- Owner: PRF-010.
+- Owner: PRF-111.
 
 ## I-1404 — A package's class that inherits a protected constructor is taken for the one that declares it
 
@@ -18711,3 +18675,95 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   refusal: no rule rejects a spread of a value of the class's own type, which loses no member.
 - Fix: write the copy with the class's part as the object type of its fields.
 - Owner: INT-098.
+
+## I-1464 — A primitive that reached an object type through `{}` is an object to `typeof`, to a guard and at `object`
+
+- Programs (PRF-010, 2026-12-28), each with `const e: {} = 5`: `function g(r:
+  string[] | Record<string, unknown>): string { if (typeof r === "object") {
+  return "o"; } const n: never = r; return n; }` at `g(e)`; `const r:
+  Record<string, unknown> = e; const p: object = r;`; `const n: Object = 5; const
+  o: object = n;`; a guard `v is Record<string, unknown>` by `!Array.isArray(v)
+  && !!v`, `false` of a `0`; and `function w<T>(x: T & { a?: number }): { a?:
+  number } { return x; }` with `w("") || "d"`.
+- TypeScript: accepts each. JavaScript: `5` at the type `string`, a `number` at
+  `object`, a number taken for an array, and `"d"` where the type is the object.
+- Ours: as TypeScript. Row `empty-object-route-truthiness` (O-190) gives such a
+  value's truth `{}`'s facts, and its text names no other fact (D-1209).
+- Fix: the operator's decision on row `routed-primitive-view` (`Proposed`).
+- Owner: PRF-112.
+
+## I-1465 — A value of `{}` is assignable to a mapped type of optional members over a type parameter
+
+- Program (PRF-010, 2026-12-28): `function p<T>(e: {}): Partial<T> { return e; }
+  function main(): string { const o = p<{ a: number }>({ a: "x" }); return
+  String(o.a === undefined ? "u" : o.a.toFixed(1)); }`.
+- TypeScript: accepts it; JavaScript throws a `TypeError` (`toFixed` of a string).
+- Ours: the same. Row `optional-member-width` (O-33) holds `{}` to the members of
+  a mapped type where they are known (D-1210); a type parameter's are not.
+- Fix: the operator's decision on row `empty-object-at-generic-partial`
+  (`Proposed`).
+- Owner: PRF-112.
+
+## I-1466 — An update of a `!` of a union of a type parameter and `number` is refused
+
+- Programs (PRF-010, 2026-12-28): `function f<T extends number | undefined>(o: {
+  v: T | number }): number { const r = o.v!++; return r; }`, `xs[0]!--` of an
+  `xs: (T | number)[]`, and `o.v++` of a `v: (T & { b?: 1 }) | number`, `T
+  extends number`.
+- TypeScript: accepts them, and row `generic-update-write` (O-188) does, as the
+  storage holds a `number`.
+- Ours: STC0025, "the operator `++` on a value of type `number |
+  NonNullable<T>`", before PRF-010 too; `o.v! * 2` and `n += o.v!` lower.
+- Fix: `refuse_step_of` reads each member of a union through its bound, as
+  `step_views` does.
+- Owner: INT-098.
+
+## I-1467 — Upstream: a generic interface that names itself at a type argument with a field no other code names fails in codegen
+
+- Program (PRF-010's generated programs, 2026-12-28): `interface A<V> { v:
+  number; n?: A<{ q: number }> } function f(a: A<string>): number { return a.v; }
+  function main(): number { return f({ v: 1 }); }`.
+- JavaScript: `1`. The back end at `f354577a`: an internal failure, "per-name
+  string global recorded for cast-target field" (`emit_field_conformance`,
+  `codegen/cast_check.rs`), so nothing is published. It compiles where other code
+  names a field `q`, and where `A` does not name itself.
+- Upstream's own front end fails the same where no literal of the type is written
+  (`function f(a: A<string> | null)` called `f(null)`): its literals name the
+  absent `n?` with its type, which brings `q`. A longer cycle fails with
+  "recursive runtime validator pre-allocated during discovery".
+- Before PRF-010 the same; row `shared-contextual-type-parameters` (I-782) no
+  longer refuses such an interface declared in a generic function.
+- Fix (upstream): the collection of field names (`codegen/field_name_strings.rs`)
+  follows the type arguments of the instances that a declaration's members reach.
+- SUB-2858; row `self-named-type-argument-field` (§12); parity
+  `1194_generic_interface_at_a_type_argument_of_its_own.ts`, in the ledger.
+- Owner: upstream.
+
+## I-1468 — A mapped type whose `as` clause names the type itself overflows the compile stack
+
+- Program (PRF-010's rust review, 2026-12-28): `type M<T> = { [P in keyof T as P
+  extends keyof M<T> ? P : never]: T[P] }; export function f<T>(r: M<T>): void { }`.
+- Ours: "thread 'submilli-tsc-check' has overflowed its stack", and the process
+  aborts after some two seconds; at PRF-010's base `0800ef052` too. The keys of
+  `M<T>` ask its name type, which asks the keys of `M<T>` again: a recursion of
+  instantiation with no bound.
+- TypeScript: not run (no built `tsc` at the pin; Go grows its stack).
+- Fix: a bound at the recursion's shared entry, as I-010 states for the others.
+- Owner: SAF-010.
+
+## I-1469 — A type parameter bounded by its own view counts as always truthy
+
+- Programs (PRF-010's second fix check, 2026-12-28): `function g<T extends
+  Readonly<T>>(t: T & { a?: number }): false { return !t; }` at `g<number>(0)`,
+  and `function g<T extends Readonly<T>>(t: T, d: string): string { return
+  String(t || d); }` at `g<number>(0, "d")`.
+- JavaScript: `true` and `d`. TypeScript types them as ours.
+- Ours, as at PRF-010's base: both accepted; the first gives `false`, the second
+  traps ("type mismatch: expected T, got string"). It is a rest of row
+  `empty-object-route-truthiness` (O-190).
+- Cause: `primitives_an_instance_holds` (`profile/empty_object_route.rs`) passes
+  over a constraint that is the mapped type itself, as it adds nothing beside
+  others (`T extends Readonly<T> | string`). Alone it bounds nothing: every
+  primitive satisfies it.
+- Fix: where no other member of the constraint is left, every primitive.
+- Owner: PRF-111.
