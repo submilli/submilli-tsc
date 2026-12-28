@@ -529,23 +529,37 @@ impl<'l> Lowerer<'l, '_> {
         let TypeKind::Class { static_fields, .. } = &entry.kind else {
             return Vec::new();
         };
-        let Some(parent) = self.parent_class(entry) else {
-            return Vec::new();
-        };
         let mut early = Vec::new();
         for (name, sig) in static_fields {
-            let Some(inherited) = self.declared_static_along(parent, name) else {
+            if !self.may_run_before_initializer(entry, name) {
+                continue;
+            }
+            let Some(inherited) = self.static_above(entry, name) else {
                 continue;
             };
             let ty = submilli_front_end::ObjectField::widen_optional(sig.optional, sig.ty.clone());
-            if !self.may_run_before_initializer(entry, name)
-                || !self.reads_as_field(entry, inherited, name, &ty)
-            {
+            if !self.reads_as_field(entry, inherited, name, &ty) {
                 continue;
             }
             early.push((name.clone(), ty));
         }
         early
+    }
+
+    /// The static that the class `entry`'s own static `name` redeclares: the
+    /// nearest class's above that declares one, or the built-in's
+    /// constructor's at the root of the chain (`host_statics`).
+    fn static_above(&mut self, entry: &'l TypeSymbol, name: &str) -> Option<ClassMember<'l>> {
+        let parent = self.parent_class(entry)?;
+        self.declared_static_along(parent, name)
+            .or_else(|| self.host_static_method_above(entry, name))
+    }
+
+    /// The checker's symbol of the static `member` ([`Self::static_above`]).
+    fn redeclared_symbol(&mut self, member: ClassMember<'l>) -> Option<SymbolId> {
+        member
+            .declared_symbol
+            .or_else(|| self.static_symbol(member.owner, member.name()))
     }
 
     /// Whether the static `inherited`, which the class `entry`'s own static
@@ -575,8 +589,8 @@ impl<'l> Lowerer<'l, '_> {
             ClassMemberKind::StaticAccessor(_, accessor) if accessor.getter.is_none() => {
                 return false;
             }
-            ClassMemberKind::StaticMethod(method, sig) => {
-                let symbol = self.static_symbol(inherited.owner, method);
+            ClassMemberKind::StaticMethod(_, sig) => {
+                let symbol = self.redeclared_symbol(inherited);
                 // (Of a dependency's class, as its declaration says.)
                 if sig.reads_this
                     || symbol.is_some_and(|symbol| self.static_method_reads_this(symbol).is_some())
@@ -597,7 +611,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         let (Some(field), Some(base)) = (
             self.static_symbol(entry, name),
-            self.static_symbol(inherited.owner, name),
+            self.redeclared_symbol(inherited),
         ) else {
             return false;
         };
@@ -610,16 +624,16 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The message of the check of the inherited static the class
     /// `entry`'s own static field `name` reads before its initializer has
-    /// run, of the class `owner`, where TypeScript does not assign its type
-    /// to the field's (O-163, I-422); `None` where it does.
+    /// run, `inherited`, where TypeScript does not assign its type to the
+    /// field's (O-163, I-422); `None` where it does.
     fn narrowed_static_message(
         &mut self,
         entry: &'l TypeSymbol,
-        owner: &'l TypeSymbol,
+        inherited: ClassMember<'l>,
         name: &str,
     ) -> Option<String> {
         let field = self.static_symbol(entry, name)?;
-        let base = self.static_symbol(owner, name)?;
+        let base = self.redeclared_symbol(inherited)?;
         let field_ty = self.checker.get_type_of_symbol(field);
         let base_ty = self.checker.get_type_of_symbol(base);
         if self.checker.is_type_assignable_to(base_ty, field_ty) {
@@ -632,7 +646,7 @@ impl<'l> Lowerer<'l, '_> {
              `{class}.{name}: {field_text}` narrows the inherited `{base_owner}.{name}: {base_text}`, \
              which `{class}.{name}` reads until its initializer has run",
             class = entry.name,
-            base_owner = owner.name,
+            base_owner = inherited.owner.name,
         ))
     }
 
@@ -1267,11 +1281,8 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<Vec<StmtId>> {
         let ast = self.ast;
         let span = self.span(statement.name(ast))?;
-        let message = match self.parent_class(entry) {
-            Some(parent) => match self.declared_static_along(parent, name) {
-                Some(owner) => self.narrowed_static_message(entry, owner.owner, name),
-                None => None,
-            },
+        let message = match self.static_above(entry, name) {
+            Some(inherited) => self.narrowed_static_message(entry, inherited, name),
             None => None,
         };
         let Some(message) = message else {
@@ -1355,12 +1366,7 @@ impl<'l> Lowerer<'l, '_> {
         let ast = self.ast;
         let at = statement.name(ast);
         let span = self.span(at)?;
-        let Some(parent) = self.parent_class(entry) else {
-            return Err(Stop::Failed(internal(
-                "an own static field's class extends no class",
-            )));
-        };
-        let Some(inherited) = self.declared_static_along(parent, name) else {
+        let Some(inherited) = self.static_above(entry, name) else {
             return Err(Stop::Failed(internal(
                 "an own static field redeclares no static of the chain",
             )));
@@ -1400,7 +1406,7 @@ impl<'l> Lowerer<'l, '_> {
             ClassMemberKind::StaticMethod(method, sig) => {
                 // A defence: the walk notes no field over a method that
                 // reads `this` (`reads_as_field`).
-                let declaration = self.static_symbol(inherited.owner, method);
+                let declaration = self.redeclared_symbol(inherited);
                 if declaration.is_some_and(|symbol| self.static_method_reads_this(symbol).is_some())
                 {
                     return Err(Stop::Failed(internal(
@@ -1410,6 +1416,17 @@ impl<'l> Lowerer<'l, '_> {
                 let ty = self
                     .method_type(sig, &BTreeMap::new())
                     .map_err(|limit| Stop::Failed(limit.into_failure(None)))?;
+                // (A built-in's constructor's: the function its own name
+                // reads, `host_statics`.)
+                if !matches!(inherited.owner.kind, TypeKind::Class { .. }) {
+                    let function = Ident {
+                        name: method.to_string(),
+                        span,
+                    };
+                    let (kind, ty) =
+                        self.lower_static_method_value_at(at, inherited.owner, function, Some(ty))?;
+                    return self.push_expr(kind, span, ty);
+                }
                 let mangled = self.static_method_function(inherited.owner, method);
                 self.push_expr(
                     TypedExprKind::FunctionRef {

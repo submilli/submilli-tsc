@@ -720,6 +720,14 @@ impl<'l> Lowerer<'l, '_> {
             Some((_, ClassMemberKind::Field(..))) if self.super_accessor(callee).is_some() => {
                 self.lower_function_value_call(node, callee, None)
             }
+            // A static of a built-in's constructor (`super.from(s)`).
+            None if in_class && self.is_super_host_static(callee) => {
+                match self.super_host_static_method(callee) {
+                    Some((receiver, method)) => self.lower_method_call(node, receiver, &method),
+                    // A property that holds a function: its value called.
+                    None => self.lower_function_value_call(node, callee, None),
+                }
+            }
             // `Object`'s `toString`, which no class of the chain declares,
             // called through `super` in an instance's member of a class
             // whose chain is the script's: `Object.prototype.toString`
@@ -1417,7 +1425,7 @@ impl<'l> Lowerer<'l, '_> {
     fn refuse_half_accessor(
         &mut self,
         class: &str,
-        base: &TypeSymbol,
+        base: &'l TypeSymbol,
         at: Node,
         name: &str,
     ) -> Step<()> {
@@ -1446,15 +1454,36 @@ impl<'l> Lowerer<'l, '_> {
                 && self.class_member_name(member).as_deref() == Some(name))
             .then_some(kind == SyntaxKind::GetAccessor)
         }));
-        let TypeKind::Class { accessors, .. } = &base.kind else {
-            return Ok(());
+        // (Past the classes that declare an abstract setter alone, which
+        // hides no getter above it.)
+        let mut base = base;
+        let mut seen = rustc_hash::FxHashSet::default();
+        let inherited = loop {
+            let TypeKind::Class {
+                accessors, extends, ..
+            } = &base.kind
+            else {
+                return Ok(());
+            };
+            let mut declared = accessors.iter().filter(|accessor| accessor.name() == name);
+            let is_above = declared.clone().all(|accessor| {
+                accessor.abstract_member()
+                    && matches!(accessor, submilli_front_end::AccessorSig::Setter { .. })
+            });
+            if !is_above {
+                break halves(&mut declared.by_ref().map(|accessor| {
+                    matches!(accessor, submilli_front_end::AccessorSig::Getter { .. })
+                }));
+            }
+            let above = extends
+                .as_ref()
+                .filter(|_| seen.insert(&base.mangled_name))
+                .and_then(|extends| self.library.type_by_mangled(&extends.parent));
+            let Some((above, _)) = above else {
+                return Ok(());
+            };
+            base = above;
         };
-        let inherited = halves(
-            &mut accessors
-                .iter()
-                .filter(|accessor| accessor.name() == name)
-                .map(|accessor| matches!(accessor, submilli_front_end::AccessorSig::Getter { .. })),
-        );
         // (A getter over a pair is lowered with a setter that throws, as
         // JavaScript's write of a property of a getter alone does:
         // `classes`' `getter_only_properties`.)
@@ -1475,8 +1504,9 @@ impl<'l> Lowerer<'l, '_> {
     /// TS2416, which cover the refusal) or the contract has
     /// no form for it (a bodyless optional method over a base's method,
     /// I-386). What TypeScript accepts is lowered (CD-022, CD-030): a
-    /// field over a concrete method (`over_prototype`) or over an abstract
-    /// method or accessor (the instance's own property, D-733), an
+    /// field over a concrete method (`over_prototype`), over an abstract
+    /// method or accessor (the instance's own property, D-733) or over an
+    /// accessor of a class rendered beside a value of its name (I-637), an
     /// accessor over an abstract property; and a method over a base's
     /// bodyless optional method is upstream's own form.
     pub(super) fn refuse_redeclared_kinds(
@@ -1774,6 +1804,21 @@ impl<'l> Lowerer<'l, '_> {
                 // a property): the instance's own property over the
                 // prototype's method, its `over_prototype` (CD-022).
                 if kind == SlotKind::Field && !own_signature && inherited == SlotKind::Method {
+                    return Ok(());
+                }
+                // A field over an accessor of a class the global scope
+                // renders as an interface beside the value of its name
+                // (`RegExp`'s `source`, a `Temporal` type's `year`, D-703):
+                // TypeScript sees a property of an interface there, which
+                // a field may redeclare, where a class's accessor is its
+                // TS2610 (`Map`'s `size`). JavaScript defines the
+                // instance's own property over the prototype's accessor,
+                // the field's `over_prototype` (I-637).
+                if kind == SlotKind::Field
+                    && !own_signature
+                    && inherited == SlotKind::Accessor
+                    && self.library.value_by_mangled(&entry.mangled_name).is_some()
+                {
                     return Ok(());
                 }
                 // (A base's field of a bodyless optional method is named

@@ -370,7 +370,7 @@ impl<'l> Lowerer<'l, '_> {
         })?;
         // (The packed argument is the lowering's: the call's author wrote
         // the value alone, which the tree keeps by the call's span.)
-        self.keep_authored_arguments(span, vec![TypedArrayElement::Value(value)]);
+        self.keep_authored_list(span, vec![TypedArrayElement::Value(value)]);
         let facts = self.parameter_facts(&push.sig.params);
         let call = self.method_call(
             at,

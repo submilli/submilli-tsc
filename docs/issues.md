@@ -6659,7 +6659,14 @@ INT-030.
   JavaScript reads the inherited value (`class B<T> { static id<U>(u: U):
   U { return u; } } class D extends B<string> { static a = D.k(); static
   id = <U>(u: U): U => u; static k(): number { return D.id(5); } }`:
-  JavaScript `D.a === 5`).
+  JavaScript `D.a === 5`). The same over a generic static of a built-in's
+  constructor (INT-132's behavior review, round 1, 2026-12-28): `class E
+  extends Map<string, number> { static q = (() => typeof E.groupBy)(); static
+  override groupBy = Map.groupBy; }`, `E.q`: JavaScript `"function"`; one that
+  is not generic reads the constructor's (D-1249), but for a type guard's (its
+  behavior review, the first fix check): `class E extends Error { static q = (()
+  => typeof E.isError)(); static override isError = Error.isError; }`, the same
+  `ReferenceError`.
 - Owner: INT-047 (generic values run with their type arguments, row
   `generic-value-conversions`): the conversion of a generic value at the
   base's generic type.
@@ -10975,10 +10982,19 @@ said:
   host's accessor, through the subclass's own type too, though
   `Object.keys(f)` is `size`. With a script's base class in `Map`'s place
   the same tree gives `7`.
+- The same of a plain field or a parameter property over an accessor of
+  `RegExp` or a `Temporal` type (INT-132, D-1251, 2026-12-28; TypeScript takes it,
+  the library's member being a property of an interface): `class R extends
+  RegExp { source = "x"; }`, `class D extends Temporal.PlainDate { year =
+  5; }`, `constructor(public global: boolean)`: JavaScript reads `"x"`, `5`
+  and the argument through the subclass's type, the base's and in a method;
+  the back end the built-in's (`"a"`, `2020`, `false`). A write is SUB-2649's too: the
+  field is written, and read back as the built-in's.
 - Linear: SUB-2649 (filed 2026-12-06, the Submilli team's `interpreter`
-  project). Row `host-method-own-property` (§12); parity
-  `892_field_over_a_host_class_method.ts` and
-  `894_field_over_a_host_class_accessor.ts`, in the ledger.
+  project; the plain fields in a comment, 2026-12-28). Row
+  `host-method-own-property` (§12); parity
+  `892_field_over_a_host_class_method.ts`,
+  `894_field_over_a_host_class_accessor.ts` and 1250 to 1259, in the ledger.
 
 ## I-626 — `super.toString()` in a subclass of a host class is refused
 
@@ -11023,29 +11039,6 @@ said:
 - Owner: the upstream issues named (no new one: the defects are the
   operators', not the class value's); the rows hold them.
 
-## I-628 — The statics a subclass inherits from a host class rendered beside a value are refused
-
-- Programs (INT-071's behavior review, round 1, 2026-12-06): `class Day
-  extends Temporal.PlainDate {} function main(): number { return
-  Day.from("2020-01-02").year; }`; `class R extends RegExp {} function
-  main(): string { return R.escape("a.b"); }`; `this.from(s)` and
-  `super.from(s)` in a static method of `Day`.
-- TypeScript: accepted (the base constructor's statics are the
-  subclass's). JavaScript: `2020`, and `RegExp.escape`'s text.
-- Ours: STC0025 "the class `Day` read as a value" (the receiver of a
-  member no class of the chain declares as a static: the prelude renders
-  the class as an interface beside a value of its name, D-703, whose
-  statics are that value's members), and for `super.from(s)` "the call
-  of `super.from`, a method no class of the chain declares". A subclass
-  of a class the prelude declares on its own inherits its statics
-  (`C.groupBy` of a `C extends Map<string, number>` runs).
-- Upstream: SUB-2602 ("A subclass of a Temporal class has no statics"),
-  the back end's own gap for the same form.
-- Owner: INT-132 (D-738): the static of the base's value, called as the
-  base's (`Temporal.PlainDate.from`), which no `this` of the subclass
-  changes for the prelude's statics; with its run tests, or its ledger
-  entry under SUB-2602.
-
 ## I-629 — Upstream note: `lastIndex` of a `RegExp` is an accessor pair in the prelude
 
 - Program (INT-071's reviews, round 1, 2026-12-06; D-195): `class R
@@ -11061,10 +11054,19 @@ said:
   is its getter's call (the tree's `SuperGet` of `submilli:prelude#RegExp`,
   which is what the declaration says) and a subclass's accessor replaces
   the property.
-- Proposed fix (upstream): `lastIndex` as the instance's own data field.
+- A subclass's own field or parameter property of the name (INT-132's behavior
+  review, round 1, 2026-12-28): `class R extends RegExp { lastIndex = 3; }`,
+  `new R("a")`: JavaScript throws `TypeError: Cannot redefine property:
+  lastIndex` (the constructor defined it as not configurable); the back end
+  keeps both, and `r.lastIndex` is `0`. An accessor of the name in the
+  subclass stays a planned refusal (STC0025, owner INT-098).
+- Proposed fix (upstream): `lastIndex` as the instance's own data field, not
+  configurable.
 - Linear: SUB-2650 (filed 2026-12-06, the Submilli team's `interpreter`
-  project). Row `regexp-last-index-accessor` (§12); parity
-  `896_last_index_of_a_regexp_subclass.ts` with its ledger entry.
+  project; the field in a comment, 2026-12-28). Row
+  `regexp-last-index-accessor` (§12); parity
+  `896_last_index_of_a_regexp_subclass.ts` and
+  `1262_last_index_declared_over_regexp_s.ts` with their ledger entries.
 
 ## I-630 — Upstream note: a `RegExp` subclass's `exec` is not called by `test` or `replace`
 
@@ -11078,8 +11080,17 @@ said:
   The `Map` and `Set` constructors do call an overridden `set` and `add`.
 - Proposed fix (upstream): `test` and the string methods call a script
   subclass's `exec`.
-- Linear: SUB-2651 (filed 2026-12-06). Row `regexp-exec-override` (§12);
-  parity `897_exec_of_a_regexp_subclass.ts` with its ledger entry.
+- The same of `flags` (INT-132's generated programs, 2026-12-28; D-195), whose getter
+  reads the instance's `global` and the others: `class Quiet extends RegExp
+  { override get global(): boolean { return false; } }`, `new Quiet("a",
+  "g").flags`: JavaScript `""`, the back end `"g"`. And of `toString`, which
+  reads the instance's `source` and `flags` (its behavior review, round 1):
+  `class X extends RegExp { source = "x"; }`, `new X("a").toString()`:
+  JavaScript `"/x/"`, the back end `"/a/"`.
+- Linear: SUB-2651 (filed 2026-12-06; `flags` and `toString` in comments,
+  2026-12-28). Row
+  `regexp-exec-override` (§12); parity `897_exec_of_a_regexp_subclass.ts` and
+  `1261_regexp_flags_of_a_redeclared_property.ts` with their ledger entries.
 
 ## I-631 — Upstream note: JavaScript's objects of a null prototype are plain objects
 
@@ -11109,58 +11120,6 @@ said:
 - Closed by INT-150 (2026-12-23, D-996): fixed upstream at `e319ffe7` (SUB-2653).
   Row `map-set-type-argument-defaults` (§11) holds the program and what the back end gave before; parity
   `1064_subclass_of_map_with_no_type_arguments.ts`.
-
-## I-633 — The generic-conversions walk spends its budget on a dense cycle of types (the `Temporal` types)
-
-- Programs (INT-071's behavior review, round 1, 2026-12-06): `class Sub
-  extends Temporal.PlainDate {} function main(): number { const p:
-  Temporal.PlainDate = new Sub(2020, 1, 2); return p.year; }` (an
-  argument, a result and an array element the same; `Instant`,
-  `Duration` and the other `Temporal` types too); and, with no class of
-  INT-071's (the walk's code is the base's, unchanged by the issue),
-  `interface HasYear { year: number; add(d: string): Temporal.PlainDate;
-  } function f(h: HasYear): number { return h.add("P1Y").year; }` called
-  with a `Temporal.PlainDate`, and `interface Mine extends
-  Temporal.PlainDate { tag?: string }` passed to a `Temporal.PlainDate`
-  parameter.
-- TypeScript: accepted. JavaScript: `2020`, `2021`, the year.
-- Ours: STC0025 "a value of the type `Sub` used as `PlainDate`" (and
-  "`PlainDate` used as `HasYear`", "`Mine` used as `PlainDate`"): the
-  fail-safe default of row `generic-value-conversions` (D-339), whose
-  walk was cut short. Measured: `generic_conversions`' `Rule::holds`
-  spends the whole of `PROGRAM_BUDGET` (and then of the lowering's
-  `FLOW_BUDGET`) on the first such type. It keeps what a type holds only
-  once the type is explored in full; a type that reaches back to one
-  still on the path waits for that one, and until then every other path
-  to it explores it again. The `Temporal` types are one dense cycle
-  (each one's methods take and return the others), so the walk is
-  exponential in it, where a subclass of `RegExp` or `Map`, or a script's
-  interface that only holds a `Temporal` value, never asks it.
-- Proposed fix: one exploration per type, by the cycle's strongly
-  connected component (Tarjan's low link by discovery number in place of
-  the path index: a type met again while its component is open gives its
-  number and what it held so far, and the component's types are kept
-  together when its first type is done), with the depth bound re-checked
-  against the longest path of the `Temporal` types.
-- Owner: INT-132 (D-738).
-
-## I-634 — O-159's rule does not see a getter of a base rendered as an interface
-
-- Program (INT-071's behavior review, round 1, 2026-12-06): `class R
-  extends RegExp { set source(v: string) {} }`; `class D extends
-  Temporal.PlainDate { set year(v: number) {} }`.
-- TypeScript: accepted. The operator's O-159 (row `setter-over-getter`)
-  rejects a setter alone over an inherited getter.
-- Ours: rejected, but as the lowering's planned refusal (STC0025 "the
-  accessor `source` of the class `R` with no getter, over `RegExp`'s,
-  which has one"), where the same over `Map`'s `size` is the rule's own
-  error ("the setter `size` hides the getter `size` of `Map`"):
-  `class_rules`' `hidden_by_setter` reads a getter by its declaration in
-  a class, and the global scope renders `RegExp` and the `Temporal`
-  types as an interface beside a value (D-703), an accessor's property
-  as a property signature.
-- Owner: INT-132 (D-738): the rule reads the getter of such a base from
-  the global scope's entry, as the lowering does.
 
 ## I-635 — Upstream note: a write to a field that implements an abstract setter throws in a subclass of a host class
 
@@ -11221,32 +11180,6 @@ said:
   project). Row `host-subclass-internal-slot-name` (§12); parity
   `901_member_named_as_a_host_class_internal_slot.ts` with its ledger
   entry (stage `codegen`).
-
-## I-637 — A field over an accessor of a base rendered as an interface is refused
-
-- Program (INT-071's behavior review, round 2, 2026-12-06): `class R
-  extends RegExp { source = "x"; }`; `class D extends Temporal.PlainDate
-  { year = 5; }`; `class G extends RegExp { constructor(public global:
-  boolean) { super("a"); } }`.
-- TypeScript: accepted (the library declares `source`, `year` and
-  `global` as properties of an interface, which a field redeclares; the
-  global scope renders `RegExp` and the `Temporal` types as an interface
-  beside a value, D-703, so the checker here accepts them too).
-  JavaScript: `"x"`, `5`, `true` (the field is the instance's own
-  property, over the prototype's getter).
-- Ours: STC0025 "the field `source` of the class `R` over the accessor
-  `source` of `RegExp`" (PRF-002's text, `inheritance`'s
-  `refuse_redeclared_kind`): the contract's entry of the base has the
-  member as an accessor, and a field over an accessor of a class is the
-  pin's TS2610, which the refusal stands for where the checker reports
-  it. Here the checker reports nothing, so the program is one TypeScript
-  accepts and the lowering does not reach.
-- The form it needs: the field flagged `over_prototype` (D-733's, as a
-  field over an abstract accessor), the base's accessor left on the
-  prototype. Not tried against the back end; SUB-2649 (a field over a
-  host class's method) and SUB-2656 (I-635, a write to a field over a
-  host class's setter) are its neighbours there.
-- Owner: INT-132 (form (d), D-739).
 
 ## I-638 — Upstream note: a field `size` in a subclass of `Map` or `Set` is TS2610 under the prelude
 
@@ -18896,6 +18829,99 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: `Retyping::keep_first_errors` keeps the errors that are the pin's own, which
   needs the strict comparison's to be told apart where they are reported.
 - Owner: INT-148.
+
+## I-1584 — `this[k]` of several names is refused where a class below redeclares a host class's static
+
+- Program (INT-132, 2026-12-28): `class Day extends Temporal.PlainDate {
+  static pick(k: "compare" | "from"): string { return typeof this[k]; } }
+  class Q extends Day { static override compare(…): number { return 7; } }`,
+  `Q.pick("compare")`.
+- TypeScript: accepted. JavaScript: `Q`'s own `compare` for the one name, the
+  constructor's `from` for the other.
+- Ours: STC0025 "the element `this[k]` of a class" (as at INT-132's base, where every
+  static of such a class was refused). With no class redeclaring a name, a key of
+  several names lowers, as does `this[k]` of statics a script's class declares.
+- Fix: the choice by the key (`key_names`) takes a static of a script's class for one
+  name beside a built-in constructor's for another.
+- Owner: INT-098.
+
+## I-1585 — The written arguments of a call are one list for a static member and its copies
+
+- Programs (INT-132's rust review, round 1, 2026-12-28; the same at its base):
+  `interface Obj { opt(a: string, b?: string): string; }`, `class A {
+  static k(): string { return "a"; } static m(): string { const xs = ["p"]; const
+  x = xs[0]; return o.opt(x + this.k()); } } class B extends A { static override
+  k(): string { return "b"; } }`, `A.m() + B.m()`; the same of an `x` a pattern
+  binds, and in a closure of `m`; and `function none(): void
+  {}` called as `none(...e)` of an `e: []` in such a `m`.
+- JavaScript: `"paupbu"`; the others run.
+- Ours: `"pbupbu"` (a wrong result); in a closure the back end's "local `x` is not
+  defined"; and the internal failure "the typed AST is
+  invalid". `authored_arguments` is keyed by the call's span, which a static
+  member that reads `this` shares with its copies (`static_copies`), and the back
+  end evaluates the list for a method of an interface, a call signature and a
+  chain's call. Each body binds an argument that reads `this` to a closure of one
+  name, which the one list calls (`shared_arguments`, D-1252). No closure holds an
+  argument that also reads a local that may hold a missing value (row
+  `missing-value`), or a stored read that may find none (row
+  `missing-read-storage`: `G = xs[i]; o.opt(this.k(G))`, `f(this.F)`), nor those of calls nested more than 32 deep or near the tree's
+  height, nor of a member of more than 2,048 calls: a program with one is lowered as
+  at INT-132's base, the last body's list in every body, for its other calls too
+  (D-1253). Where it also uses a static that a class inherits from a built-in's
+  constructor (`this.from(x)`), the call is STC0025; the base refused that program at
+  the static.
+- Fix: such arguments held in temporaries of the same names in every body, in the
+  order written; or, as a contract extension, a list keyed by the call's expression.
+- Owner: INT-250.
+
+## I-1586 — A copy's call that leaves out a parameter the redeclared static requires is refused
+
+- Program (INT-132's behavior review, round 1, 2026-12-28; the same at its base):
+  `class Z { static from(a: string, b?: string): string { return a; } } class A
+  extends Z { static k(): string { return this.from("x"); } } class B extends A
+  { static override from(a: unknown, b: unknown): string { return "x" + b; } }`,
+  `B.k()`.
+- TypeScript: accepted (`b: unknown` takes the `undefined` of `b?: string`).
+  JavaScript: `"xundefined"`.
+- Ours: STC0025 "a `CallExpression`": the redeclared static's call is bound by its
+  own parameters, and the arity is refused. The same over a built-in's static
+  (`Temporal.PlainDate.from`).
+- Fix: `undefined` passed for a parameter the call as checked leaves out.
+- Owner: INT-250.
+
+## I-1587 — A key runs before the class it reads a static of is found uninitialized
+
+- Program (INT-132's behavior review, round 1, 2026-12-28; the same at its base):
+  `R[key()]`, `R[key()]("x")` and `typeof R[key()]` run before `class R extends P
+  {}` of the script, of a `static escape` of `P`'s or `R`'s own and a `key(): "escape"`
+  that counts its calls.
+- JavaScript: `ReferenceError`, and `key` has not run (`R` is evaluated first).
+- Ours: the same error after `key` has run; where `key` throws, its error in place of the
+  `ReferenceError`. The class has no value in the tree, and its check is the static's. Of a
+  built-in's static the constructor's value stands for `R` and is evaluated first
+  (`host_statics`' `after_host_class`).
+- Fix: a use of the class before the key.
+- Owner: INT-250.
+
+## I-1588 — The accessors of a class rendered as an interface are looked up by each declaration at each class
+
+- Programs (INT-132's performance review, the first fix check, 2026-12-28): N times
+  `interface B { p: number; }`, merged, `declare const K: new () => B;` and N
+  classes `class D<i> extends K { set p(v: number) {} }`; and an alias chain of more
+  than 512 levels, which the pin refuses, asked of row `generic-value-conversions`.
+- Ours: 0.08, 0.20 and 0.65 s for 500, 1,000 and 2,000 where INT-132's base took
+  0.04, 0.06 and 0.13 s: the rule of a setter alone (`class_rules`' `hidden_by_setter`)
+  and O-120's hook read, for each class, the declarations of the property
+  (`class_interface_accessor`), of which the merged interface has N. The chain of 800,
+  1,600 and 3,200 levels takes 1.9, 6.6 and 16.4 s where the base took 0.8, 2.6 and
+  5.7 s, both growing faster than the chain: the walk goes breadth first after the
+  depth bound stopped it (D-1248).
+  The closures of `shared_arguments` (D-1252) are linear: a copied static of
+  1,000 statements whose calls keep a list takes 0.42 s for 0.25 s; a program lowered
+  again (D-1253) takes its lowering twice.
+- Fix: the interface's accessor kept by its symbol, and the bound of HRD-002 on the
+  walk.
+- Owner: HRD-002.
 
 ## I-1614 — Upstream note: a local of a type parameter's type takes a present `undefined` as missing
 

@@ -652,7 +652,7 @@ impl<'l> Lowerer<'l, '_> {
             elements.push(element);
         }
         let span = self.span(node)?;
-        self.keep_authored_arguments(span, authored);
+        self.keep_authored_arguments(node, held.is_some(), authored)?;
         // A defence: the caller packs only for a rest parameter.
         let Some((element_ty, ty)) = callee.packing.spread_array() else {
             return Err(self.refuse_kind(node));
@@ -719,7 +719,7 @@ impl<'l> Lowerer<'l, '_> {
             if held.is_none() {
                 let elements = self.call_elements(arguments, None)?;
                 let span = self.span(node)?;
-                self.keep_authored_arguments(span, elements);
+                self.keep_authored_arguments(node, false, elements)?;
             }
             return Ok(Vec::new());
         }
@@ -847,7 +847,7 @@ impl<'l> Lowerer<'l, '_> {
         self.leave();
         let elements = built?;
         let span = self.span(node)?;
-        self.keep_authored_arguments(span, elements.clone());
+        self.keep_authored_arguments(node, held.is_some(), elements.clone())?;
         let collected = self.push_expr(
             TypedExprKind::ArrayLiteral {
                 elements,

@@ -156,6 +156,10 @@ pub(super) struct Externals {
     /// The classes of the global scope read as values (`classes`'
     /// `lower_class_value`, the contract's `ClassValue`, INT-071).
     pub(super) class_values: BTreeSet<MangledName>,
+    /// The built-in classes whose statics are the members of the interface
+    /// their constructor's value is declared at, by the class, where a class
+    /// that extends one reads or calls such a static (`host_statics`).
+    pub(super) constructor_interfaces: BTreeMap<MangledName, MangledName>,
     /// The classes of the global scope whose prototype's `toString`, which
     /// no class of the chain declares, a `super.toString()` calls
     /// (`inheritance`'s `lower_super_error_to_string`, CD-021 (c)).
@@ -4182,7 +4186,8 @@ impl<'t> Validator<'t> {
     /// The statics read or called through a subclass
     /// (`inherited_static_receivers`, `inheritance`, INT-063): each a read
     /// of a static field's global or a call of a static method's function
-    /// of the tree, of a class the listed class of the tree extends.
+    /// of the tree, of a class the listed class of the tree extends, or the
+    /// value of a built-in's constructor that it extends (`host_statics`).
     fn static_receiver_table(&self) -> Result<(), CompilerFailure> {
         for (id, subclass) in &self.typed_ast.inherited_static_receivers {
             let reached = usize::try_from(id.0)
@@ -4190,22 +4195,17 @@ impl<'t> Validator<'t> {
                 .and_then(|index| self.seen_exprs.get(index))
                 == Some(&true);
             let expression = self.typed_ast.try_expr(*id).map_err(arena)?;
-            let mangled = match &expression.kind {
-                TypedExprKind::GlobalRef { mangled, .. }
-                | TypedExprKind::Call { mangled, .. }
-                | TypedExprKind::FunctionRef { mangled, .. } => mangled,
-                _ => {
-                    return Err(invalid(
-                        "a static's receiver lists no static's read or call",
-                    ));
-                }
+            let Some(mangled) = super::script::static_use(&expression.kind) else {
+                return Err(invalid(
+                    "a static's receiver lists no static's read or call",
+                ));
             };
             if !reached || !self.class_properties.contains_key(subclass) {
                 return Err(invalid(
                     "a static's receiver lists no expression or no class of the tree",
                 ));
             }
-            if !self.inherits_static(subclass, mangled) {
+            if !self.inherits_static(subclass, &mangled) {
                 return Err(invalid(
                     "a static's receiver is no class that inherits the static",
                 ));
@@ -4216,7 +4216,8 @@ impl<'t> Validator<'t> {
 
     /// Whether `mangled` names a static of a class that `subclass`
     /// extends: of the tree's chain, or past it, of the global scope's
-    /// chain the lowering noted.
+    /// chain the lowering noted; or a built-in class's constructor's value,
+    /// or a method of the interface it is declared at (`host_statics`).
     fn inherits_static(&self, subclass: &MangledName, mangled: &MangledName) -> bool {
         let owner_of = |class: &MangledName| {
             let prefix = submilli_front_end::mangle::static_member(class, "");
@@ -4225,7 +4226,12 @@ impl<'t> Validator<'t> {
         let mut next = self.parent_of(subclass);
         let mut steps = 0usize;
         while let Some(class) = next {
-            if owner_of(class) {
+            let is_constructors = |interface: &MangledName| {
+                let method = submilli_front_end::mangle::extend(interface, "");
+                class == mangled || mangled.as_str().starts_with(method.as_str())
+            };
+            let interface = self.externals.constructor_interfaces.get(class);
+            if owner_of(class) || interface.is_some_and(is_constructors) {
                 return true;
             }
             if steps > self.chain_bound() {

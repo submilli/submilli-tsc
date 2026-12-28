@@ -1799,7 +1799,14 @@ impl Checker<'_> {
             && !is_auto_accessor_property_declaration(self.ast, declaration);
         if !abstract_property {
             let source_class = self.get_declaring_class(source_prop);
-            let target_class = self.get_declaring_class(target_prop);
+            // (A class's accessor that the global scope renders as an
+            // interface's property, `RegExp`'s `source`, is a class's.)
+            let target_class = if self.class_interface_accessor(target_prop).is_some() {
+                let class = self.get_parent_of_symbol(target_prop);
+                self.get_declared_type_of_symbol(class)
+            } else {
+                self.get_declaring_class(target_prop)
+            };
             if source_class.is_some()
                 && target_class.is_some()
                 && source_class != target_class

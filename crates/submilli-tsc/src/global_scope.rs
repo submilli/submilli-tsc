@@ -77,9 +77,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::mangle::PRELUDE_PACKAGE;
 use submilli_front_end::{
-    MangledName, ModulePath, PackageDeclaration, TypeKind, TypeSymbol, ValueKind, VirtualDispatch,
+    AccessorSig, MangledName, ModulePath, PackageDeclaration, TypeKind, TypeSymbol, ValueKind,
+    VirtualDispatch,
 };
-use submilli_tsc_core::options::SubmilliScope;
+use submilli_tsc_core::options::{ClassAccessor, ClassInterface, SubmilliScope};
 
 pub(crate) use entries::{Entries, Entry, Key, Meaning, Symbol, path_of};
 pub(crate) use internal::{CHECKER_ONLY, PLACEHOLDER_PREFIX};
@@ -542,31 +543,59 @@ type ScopePackages<'d> = (
 /// (D-703): each class entry with a value entry at its path of names in its
 /// file, as the renderer's `type_declaration` writes such a class
 /// (`class_interface`), by the file's program path (under
-/// [`LIBRARY_DIRECTORY`]) and the path: what the checker's row
-/// `nominal-classes` reads as a class (O-30, D-924,
-/// `SubmilliScope::class_interfaces`).
+/// [`LIBRARY_DIRECTORY`]) and the path, with its accessors: what the
+/// checker's row `nominal-classes` reads as a class (O-30, D-924,
+/// `SubmilliScope::class_interfaces`), and `class_rules` as a class's
+/// getter (O-159, INT-132).
 fn class_interfaces(
     entries: &Entries<'_>,
     files: &[DeclarationFile],
-) -> BTreeSet<(String, Vec<String>)> {
+) -> BTreeMap<(String, Vec<String>), ClassInterface> {
     entries
         .iter()
-        .filter(|((_, _, meaning), entry)| {
-            *meaning == Meaning::Type
-                && matches!(
-                    entry.symbol,
-                    Symbol::Type(TypeSymbol {
-                        kind: TypeKind::Class { .. },
-                        ..
-                    })
-                )
-        })
-        .filter(|((file, path, _), _)| entries.at(*file, path, Meaning::Value).is_some())
-        .filter_map(|((file, path, _), _)| {
-            let file = files.get(file)?;
-            Some((format!("{LIBRARY_DIRECTORY}/{}", file.name), path))
+        .filter_map(|((file, path, meaning), entry)| {
+            let Symbol::Type(TypeSymbol {
+                mangled_name,
+                kind: TypeKind::Class { accessors, .. },
+                ..
+            }) = entry.symbol
+            else {
+                return None;
+            };
+            if meaning != Meaning::Type || entries.at(file, &path, Meaning::Value).is_none() {
+                return None;
+            }
+            let name = format!("{LIBRARY_DIRECTORY}/{}", files.get(file)?.name);
+            Some(((name, path), class_interface(mangled_name, accessors)))
         })
         .collect()
+}
+
+/// The accessors that the prelude declares for what JavaScript has as a data
+/// property of each instance's own, by class and name (ECMA-262's
+/// `RegExpAlloc`; I-629).
+const OWN_DATA_PROPERTIES: [(&str, &str); 1] = [("RegExp", "lastIndex")];
+
+/// The accessors `accessors` of the class `class`, by name.
+fn class_interface(class: &MangledName, accessors: &[AccessorSig]) -> ClassInterface {
+    let mut by_name: BTreeMap<String, ClassAccessor> = BTreeMap::new();
+    for half in accessors {
+        let accessor = by_name
+            .entry(half.name().to_string())
+            .or_insert(ClassAccessor {
+                is_abstract: true,
+                ..ClassAccessor::default()
+            });
+        match half {
+            AccessorSig::Getter { .. } => accessor.getter = true,
+            AccessorSig::Setter { .. } => accessor.setter = true,
+        }
+        accessor.is_abstract &= half.abstract_member();
+        accessor.is_own_data = OWN_DATA_PROPERTIES.iter().any(|(owner, name)| {
+            *name == half.name() && *class == submilli_front_end::mangle::prelude(owner)
+        });
+    }
+    ClassInterface { accessors: by_name }
 }
 
 /// The packages a scope of `packages` and `transitive` holds, each by its

@@ -36,7 +36,7 @@ use crate::boundary;
 use crate::front_end::{Library, SourceModule, program_options_with, submilli_options};
 use crate::global_scope::{GlobalScope, RuntimeDeclarations};
 use crate::modules::{Modules, Resolution};
-use crate::prelude::{CompilerOptions, Node, SyntaxKind};
+use crate::prelude::{Checker, CompilerOptions, Node, SyntaxKind, TypeId};
 use crate::sources::{Files, text_of};
 
 /// What the check of a script gives: its diagnostics, as
@@ -63,6 +63,22 @@ fn checked(source: &str, profile: Profile) -> Checked {
 /// `source` checked as a script with the runtime's global scope and
 /// `options`.
 fn checked_with(source: &str, options: CompilerOptions) -> Checked {
+    with_probes(source, options, |checker, _, diagnostics, probes| Checked {
+        diagnostics,
+        probes: probes
+            .into_iter()
+            .map(|probe| checker.type_to_string(probe))
+            .collect(),
+    })
+}
+
+/// What `ask` answers of `source`, checked as [`checked_with`] checks it:
+/// of its checker, with its diagnostics and the types of its probes.
+pub(crate) fn with_probes<T>(
+    source: &str,
+    options: CompilerOptions,
+    ask: impl FnOnce(&mut Checker<'_>, &Ast, Vec<String>, Vec<TypeId>) -> T,
+) -> T {
     let modules = [SourceModule {
         path: "/script.ts",
         file: FileId(0),
@@ -105,14 +121,10 @@ fn checked_with(source: &str, options: CompilerOptions) -> Checked {
             .into_iter()
             .map(|declaration| {
                 let symbol = checker.get_symbol_of_declaration(declaration);
-                let t = checker.get_type_of_symbol(symbol);
-                checker.type_to_string(t)
+                checker.get_type_of_symbol(symbol)
             })
             .collect();
-        Checked {
-            diagnostics,
-            probes,
-        }
+        ask(checker, ast, diagnostics, probes)
     })
     .unwrap()
 }

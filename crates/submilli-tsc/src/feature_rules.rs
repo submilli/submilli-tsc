@@ -112,7 +112,7 @@ pub(crate) struct Findings {
 /// reads (D-867): a refusal far from the form, of a type that holds what
 /// it made (a function's inferred result, a use of an alias), is the
 /// form's error's.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Made {
     /// The classes whose constructor type a reported read or type query
     /// holds (row `class-values`).

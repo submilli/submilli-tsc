@@ -193,7 +193,7 @@ impl TokenStarts {
 /// The spans of the errors reported before the lowering, sorted, each by
 /// its file, start and end. An error of no extent (one placed at a file's
 /// start, `Span::at`) is at no node and covers none.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Covering {
     errors: Vec<(u32, u32, u32)>,
     /// The spans of the errors of a code no argument's own check reports
@@ -5017,7 +5017,7 @@ enum EntryKind {
 }
 
 /// A declaration of [`Declarations`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Declared {
     node: Node,
     /// The spans of the declaration and of its name.
@@ -5059,7 +5059,7 @@ struct Declared {
 
 /// The declarations of a script a read may name, as a tree of what holds
 /// what, and the reads that name each ([`Covering::add_recovered`]).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Declarations {
     /// Each declaration, by its index.
     entries: Vec<Declared>,
@@ -5131,7 +5131,7 @@ fn is_callee(ast: &Ast, node: Node) -> bool {
 
 /// A read of [`Declarations`]: its span, the declaration that holds it, if
 /// any, and whether the checker typed it `any` or with its error type.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Read {
     /// The read itself (a name, a member access).
     node: Node,
@@ -5786,7 +5786,7 @@ impl Declarations {
 /// A call of a type predicate ([`Declarations::guards`]): the read of the
 /// callee, the declaration of the reference it tests and that reference
 /// (the argument the predicate names).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Guard {
     callee: (u32, u32, u32),
     /// The span of the predicate its declaration writes (`u is T`), if

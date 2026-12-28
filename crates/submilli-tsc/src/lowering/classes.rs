@@ -2258,6 +2258,12 @@ impl Lowerer<'_, '_> {
     /// Whether `node` (in parentheses or under `!` too) is the receiver of
     /// a property's or an element's access.
     fn is_access_receiver(&self, node: Node) -> bool {
+        self.access_of_receiver(node).is_some()
+    }
+
+    /// The property's or element's access that `node` (in parentheses or
+    /// under `!` too) is the receiver of.
+    pub(super) fn access_of_receiver(&self, node: Node) -> Option<Node> {
         let ast = self.ast;
         let mut receiver = node;
         while matches!(
@@ -2267,10 +2273,11 @@ impl Lowerer<'_, '_> {
             receiver = receiver.parent(ast);
         }
         let access = receiver.parent(ast);
-        matches!(
+        (matches!(
             access.kind(ast),
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-        ) && access.expression(ast) == receiver
+        ) && access.expression(ast) == receiver)
+            .then_some(access)
     }
 
     /// The class `node` names read as a value (`lower_reference`): of the
@@ -2289,6 +2296,11 @@ impl Lowerer<'_, '_> {
     /// prototype's method). (A package's class read as a value is its
     /// import's reference, refused there.)
     pub(super) fn lower_class_value(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        // The receiver of a static the class inherits from a built-in's
+        // constructor (`Day.from`): that constructor (`host_statics`).
+        if let Some(receiver) = self.host_static_receiver(node) {
+            return self.lower_host_constructor(node, receiver);
+        }
         let symbol = self.symbol_at(node);
         let entry = if symbol.is_nil() {
             None
@@ -3890,6 +3902,10 @@ pub(super) struct ClassMember<'l> {
     /// resolved, its class and kind, at whose types the program was
     /// checked.
     pub(super) declared: Option<(&'l TypeSymbol, ClassMemberKind<'l>)>,
+    /// The checker's symbol of [`Self::declared`], where that is a static of
+    /// a built-in's constructor, which no class's declaration holds
+    /// (`host_statics`).
+    pub(super) declared_symbol: Option<crate::prelude::SymbolId>,
 }
 
 /// What a receiver that is no one class's instance is to a route of a
@@ -3983,6 +3999,7 @@ impl<'l> ClassMember<'l> {
             kind,
             runs_on: None,
             declared: None,
+            declared_symbol: None,
         }
     }
 
@@ -4208,7 +4225,7 @@ impl<'l> Lowerer<'l, '_> {
     /// `inherited_static_receivers` with the subclass, as upstream's front
     /// end writes it (a use of the subclass, which may not be initialized
     /// yet, as JavaScript reads it).
-    fn note_static_receiver(
+    pub(super) fn note_static_receiver(
         &mut self,
         node: Node,
         member: ClassMember<'l>,
@@ -4945,7 +4962,9 @@ impl<'l> Lowerer<'l, '_> {
             return Err(self.refused_member_stop(node, left, symbol));
         }
         let Some(member) = self.class_member(symbol) else {
-            return Ok(None);
+            // (A static of a built-in's constructor, which a class a copy
+            // runs on redeclares, `host_statics`.)
+            return self.redeclared_host_static(node, left, symbol);
         };
         match member.kind {
             ClassMemberKind::Field(..) | ClassMemberKind::Method(..) => {

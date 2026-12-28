@@ -118,6 +118,16 @@ impl<'l> Library<'l> {
             })
             .filter(|(file, _)| file.is_some())
             .collect();
+        Self::of(scope, files)
+    }
+
+    /// The same files, with nothing read of them.
+    pub(super) fn unread(&self) -> Self {
+        Self::of(self.scope, self.files.clone())
+    }
+
+    /// The rendered files `files` of `scope`, with nothing read of them.
+    fn of(scope: &'l GlobalScope<'l>, files: FxHashMap<Node, usize>) -> Self {
         Self {
             scope,
             files,

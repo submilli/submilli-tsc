@@ -25,7 +25,7 @@ fixtures/binding_scope/self_initialization.ts	differs ours TS2448@2 TS7022@2 ups
 fixtures/binding_scope/tdz.ts	differs ours TS2448@2 TS2454@2 upstream @2	typescript TS2448; typescript TS2454
 fixtures/bitwise/invalid.ts	differs ours TS2365@5 TS2365@6 TS2447@7 upstream @5 @6 @6 @7	typescript TS2365; typescript none
 fixtures/bitwise/live_values.ts	accepted upstream @9 @15	row narrowing-across-calls
-fixtures/built_in_method_writes.ts	refused STC0038[builtin-namespace-write]@77 STC0038[builtin-namespace-write]@83 TS2322[optional-member-width]@85 STC0038[builtin-namespace-write]@88 STC0038[builtin-namespace-write]@96 STC0025[not-lowered]@155 TS2322[writable-member-invariance]@155	row optional-member-width; row writable-member-invariance; row builtin-namespace-write; owner INT-098
+fixtures/built_in_method_writes.ts	rejected STC0038[builtin-namespace-write]@77 STC0038[builtin-namespace-write]@83 TS2322[optional-member-width]@85 STC0038[builtin-namespace-write]@88 STC0038[builtin-namespace-write]@96 TS2322[writable-member-invariance]@155	row optional-member-width; row writable-member-invariance; row builtin-namespace-write
 fixtures/builtin_interface_property_reads.ts	rejected TS2322[readonly-member-view]@10 TS2345[readonly-member-view]@14 TS2322[readonly-member-view]@16 TS2322[readonly-member-view]@24	row readonly-member-view
 fixtures/builtin_object_slots.ts	rejected TS2345[readonly-member-view]@32 TS2345[readonly-member-view]@33 TS2345[readonly-member-view]@47 TS2345[readonly-member-view]@49 TS2322[writable-member-invariance]@55 TS2345[readonly-member-view]@57	row readonly-member-view; row writable-member-invariance
 fixtures/callable_optional_property.ts	rejected STC0054[function-expando]@1 TS2345[readonly-member-view]@10 TS2322[writable-member-invariance]@11	row readonly-member-view; row writable-member-invariance; row function-expando
@@ -94,7 +94,6 @@ fixtures/classes/optional_method_override.ts	rejected STC0078[method-slot-write]
 fixtures/classes/private_constructor_packages	rejected TS2675@lib:13	typescript TS2675
 fixtures/classes/static_mutable_hidden_ancestor_cross_package	rejected TS2417[readonly-member-view]@lib:17	row readonly-member-view
 fixtures/classes/static_mutable_private.ts	rejected TS2341@12	typescript TS2341
-fixtures/classes/temporal_subclass.ts	refused STC0025[not-lowered]@63 STC0025[not-lowered]@65 STC0025[not-lowered]@87 STC0025[not-lowered]@91 STC0025[not-lowered]@101 STC0025[not-lowered]@101	owner INT-098
 fixtures/classes/transitive_dep_not_importable_cross_package	differs ours STC0028[type-only-transitive]@lib:3 upstream @lib:3 @lib:5	typescript none
 fixtures/closure_sig_accessor_dispatch.ts	rejected TS18046@13 TS18046@14	typescript TS18046
 fixtures/closures/function_arity_edges.ts	rejected STC0086[cast-targets]@103 STC0086[cast-targets]@107	row cast-targets
@@ -284,7 +283,6 @@ fixtures/imports/http_namespace_optional_args.subm	rejected TS7027@9	row unreach
 fixtures/imports/llm_package_typed_caller_generic	rejected TS2345[array-invariance]@lib:14	row array-invariance
 fixtures/inferred_literal_extra_fields.ts	rejected TS2322[writable-member-invariance]@68 TS2322[writable-member-invariance]@71	row writable-member-invariance
 fixtures/inherited_method_lift_substitutes.ts	refused STC0025[not-lowered]@57 TS2554@58 STC0025[not-lowered]@59 STC0025[not-lowered]@62 TS2554@63 STC0025[not-lowered]@67 STC0025[not-lowered]@70 STC0025[not-lowered]@73 STC0025[not-lowered]@76	owner EXT-001
-fixtures/interface_equals_and_hash_methods.ts	refused STC0025[not-lowered]@85	owner INT-098
 fixtures/interface_primitive_truthiness.ts	rejected TS2345[readonly-member-view]@13 TS2339@19 TS2339@20 TS2339@22 TS2339@23 TS2339@25 TS2339@26 TS2345[readonly-member-view]@34 TS2345[readonly-member-view]@35	row readonly-member-view; row and-falsy-operand	`e && e.a` of `interface Empty {}` whose value may be a falsy primitive
 fixtures/interfaces/expansive_recursive_assign.ts	rejected TS2322[readonly-member-view]@23 TS2322[readonly-member-view]@26 TS2345[readonly-member-view]@29	row readonly-member-view
 fixtures/interfaces/expect_error_generic_callable_alias_base.ts	accepted upstream @3 @3	dropped generic-function-inference

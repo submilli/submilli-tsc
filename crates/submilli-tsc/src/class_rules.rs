@@ -1514,6 +1514,24 @@ fn hidden_by_setter(
             };
             return Some((base, inherited, hidden));
         }
+        // An accessor of a class the global scope renders as an interface
+        // beside the value of its name (`RegExp`'s `source`, a `Temporal`
+        // type's `year`, D-703), which the interface writes as a property
+        // (I-634): that class's getter.
+        if let Some(accessor) = checker.class_interface_accessor(inherited)
+            && accessor.getter
+            // (The instance's own data property is read past the setter.)
+            && !accessor.is_own_data
+        {
+            let hidden = if accessor.is_abstract {
+                Hidden::AbstractGetter
+            } else {
+                Hidden::Getter {
+                    with_setter: accessor.setter,
+                }
+            };
+            return Some((base, inherited, hidden));
+        }
         if !is_abstract {
             return (is_static
                 && class_declares(checker, ast, inherited, SyntaxKind::PropertyDeclaration))
@@ -1660,6 +1678,16 @@ pub(crate) fn reads_this_of_its_own(
 /// or a static accessor's half (`reads_this`, CD-042).
 pub(crate) fn uses_own_this(ast: &Ast, declaration: Node) -> bool {
     any_own_this(ast, declaration, |_| true)
+}
+
+/// Whether the expression `node` may read the `this` or `super` of the member
+/// it is in (one within a function of its own counts where `node` is that
+/// function).
+pub(crate) fn reads_own_this(ast: &Ast, node: Node) -> bool {
+    matches!(
+        node.kind(ast),
+        SyntaxKind::ThisKeyword | SyntaxKind::SuperKeyword
+    ) || any_own_this(ast, node, |_| true)
 }
 
 /// Whether `found` holds of a `this` or a `super` (each a keyword's node)

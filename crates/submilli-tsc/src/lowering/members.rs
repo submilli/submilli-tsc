@@ -73,6 +73,11 @@ impl<'l> Lowerer<'l, '_> {
                 let name = self.ident(node)?;
                 return self.lower_intrinsic_value(node, name, intrinsic);
             }
+            // A package's class, the receiver of a static of a built-in's
+            // constructor (`host_statics`).
+            if let Some(receiver) = self.host_static_receiver(node) {
+                return self.lower_host_constructor(node, receiver);
+            }
             return Err(self.refuse_reference(node));
         };
         match &value.kind {
@@ -366,6 +371,11 @@ impl<'l> Lowerer<'l, '_> {
         left: Node,
         member: SymbolId,
     ) -> Result<Option<InterfaceMember<'l>>, NotOneInterface> {
+        // (A static that a class inherits from a built-in's constructor, whose
+        // value is the receiver, `host_statics`.)
+        if let Some(inherited) = self.inherited_host_static(left, member) {
+            return Ok(Some(inherited));
+        }
         match self.member_not_of_one_interface(left, member) {
             None => Ok(self
                 .interface_member(member)
@@ -425,6 +435,11 @@ impl<'l> Lowerer<'l, '_> {
                 .and_then(|facts| facts.symbol)
                 .map(|member| self.checker.sym(member).flags);
             if named.is_some_and(|flags| flags.intersects(SymbolFlags::CLASS)) {
+                // (The receiver of a static of a built-in's constructor,
+                // `m.Day.from(s)`, `host_statics`.)
+                if let Some(receiver) = self.host_static_receiver(node) {
+                    return self.lower_host_constructor(node, receiver);
+                }
                 return Err(self.refuse_class_value(node));
             }
             if named.is_some_and(|flags| flags.intersects(SymbolFlags::ENUM)) {
@@ -499,6 +514,18 @@ impl<'l> Lowerer<'l, '_> {
             if !is_entity_name_expression(ast, left) {
                 return Err(self.refuse_member(node, "the reference to"));
             }
+        }
+        // A package's class through its namespace import, the receiver of a
+        // static of a built-in's constructor (`days.Day.from(s)`,
+        // `host_statics`).
+        if self
+            .checker
+            .sym(member)
+            .flags
+            .intersects(SymbolFlags::CLASS)
+            && let Some(receiver) = self.host_static_receiver(node)
+        {
+            return self.lower_host_constructor(node, receiver);
         }
         // A member of a class, of the script or of the global scope
         // (`classes`, INT-024).

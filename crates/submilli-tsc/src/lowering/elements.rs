@@ -435,6 +435,15 @@ impl<'l> Lowerer<'l, '_> {
                     lowerer.lower_class_member_read_named(node, left, name, member, ty)
                 });
             }
+            // A static that a class inherits from a built-in's constructor
+            // (`Day["from"]`, `host_statics`).
+            if let Some(InterfaceMember {
+                owner,
+                kind: MemberKind::Method(MemberKey::Named(_), _),
+            }) = self.inherited_host_static(left, property)
+            {
+                return self.lower_method_read(node, left, owner, name, key);
+            }
             // A namespace's member or an intrinsic named by a literal key
             // (`Math["abs"]`, `Math["PI"]`, `JSON["parse"]`), read as its
             // property access is: a function or an intrinsic as a value

@@ -489,6 +489,13 @@ impl<'l> Lowerer<'l, '_> {
         self.copy_function(member, half).is_some()
     }
 
+    /// Whether the walk is in the body of a copy of a static member.
+    pub(super) fn in_static_copy(&self) -> bool {
+        self.class_context
+            .as_ref()
+            .is_some_and(|context| context.running.is_some())
+    }
+
     /// The class whose static member's body the walk is in, where it is a
     /// static member: the class a copy runs on, or the member's own.
     pub(super) fn running_class(&mut self) -> Option<&'l TypeSymbol> {
@@ -605,7 +612,9 @@ impl<'l> Lowerer<'l, '_> {
         };
         let name = member.name();
         let found_symbol = self.static_symbol(member.owner, name);
-        let declared_symbol = self.static_symbol(declared_owner, name);
+        let declared_symbol = member
+            .declared_symbol
+            .or_else(|| self.static_symbol(declared_owner, name));
         if let (Some(found), Some(expected)) = (found_symbol, declared_symbol) {
             let found_ty = self.checker.get_type_of_symbol(found);
             let expected_ty = self.checker.get_type_of_symbol(expected);
@@ -1134,6 +1143,10 @@ impl<'l> Lowerer<'l, '_> {
     /// at, as it does an argument to its parameter's (an array, an object
     /// or a function kept as the same value), so every type TypeScript
     /// assigns to the checker's is viewed so (I-352).
+    ///
+    /// Out of line, for the stack of a deep nesting of static calls, most of
+    /// which are viewed at no other type.
+    #[inline(never)]
     pub(super) fn view_redeclared(
         &mut self,
         node: Node,

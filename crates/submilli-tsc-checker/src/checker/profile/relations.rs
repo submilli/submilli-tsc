@@ -135,6 +135,7 @@ use super::member_variance::{SpineEntry, ValueHold};
 use super::shared_type_parameters::SHARED_TYPE_PARAMETER_ASSIGNMENT;
 use crate::diagnostics::Message;
 use crate::prelude::*;
+use submilli_tsc_core::options::{ClassAccessor, ClassInterface};
 
 /// Row `nominal-enums` (O-31).
 const NOMINAL_ENUMS: &str = "nominal-enums";
@@ -3607,39 +3608,66 @@ impl Checker<'_> {
     /// Whether an interface declaration of `symbol` is one the global
     /// scope renders for a class ([`Checker::is_class_type`]).
     fn is_class_interface(&self, symbol: SymbolId) -> bool {
-        let Some(scope) = self.compiler_options.submilli_scope() else {
-            return false;
-        };
-        if symbol.is_nil() || scope.class_interfaces.is_empty() {
-            return false;
-        }
+        symbol.is_some()
+            && self
+                .sym(symbol)
+                .declarations
+                .iter()
+                .any(|&declaration| self.class_interface(declaration).is_some())
+    }
+
+    /// The class that the interface declaration `declaration` is rendered
+    /// for by the global scope ([`Checker::is_class_type`]).
+    fn class_interface(&self, declaration: Node) -> Option<&ClassInterface> {
+        let scope = self.compiler_options.submilli_scope()?;
         let ast = self.ast;
-        self.sym(symbol).declarations.iter().any(|&declaration| {
-            if declaration.kind(ast) != SyntaxKind::InterfaceDeclaration {
-                return false;
-            }
-            let name = declaration.name(ast);
-            if name.kind(ast) != SyntaxKind::Identifier {
-                return false;
-            }
-            // (Its path of names, as the global scope's entries read it:
-            // the namespaces around it and its own; an ambient module's
-            // name is its file's.)
-            let mut path = vec![name.text(ast).to_string()];
-            let mut node = declaration.parent(ast);
-            while node.is_some() && node.kind(ast) != SyntaxKind::SourceFile {
-                if node.kind(ast) == SyntaxKind::ModuleDeclaration {
-                    let name = node.name(ast);
-                    if name.kind(ast) == SyntaxKind::Identifier {
-                        path.push(name.text(ast).to_string());
-                    }
+        if scope.class_interfaces.is_empty()
+            || declaration.kind(ast) != SyntaxKind::InterfaceDeclaration
+        {
+            return None;
+        }
+        let name = declaration.name(ast);
+        if name.kind(ast) != SyntaxKind::Identifier {
+            return None;
+        }
+        // (Its path of names, as the global scope's entries read it: the
+        // namespaces around it and its own; an ambient module's name is its
+        // file's.)
+        let mut path = vec![name.text(ast).to_string()];
+        let mut node = declaration.parent(ast);
+        while node.is_some() && node.kind(ast) != SyntaxKind::SourceFile {
+            if node.kind(ast) == SyntaxKind::ModuleDeclaration {
+                let name = node.name(ast);
+                if name.kind(ast) == SyntaxKind::Identifier {
+                    path.push(name.text(ast).to_string());
                 }
-                node = node.parent(ast);
             }
-            path.reverse();
-            let file = get_source_file_of_node(ast, declaration);
-            let file_path = source_file_info(ast, file).path.clone();
-            scope.class_interfaces.contains(&(file_path, path))
+            node = node.parent(ast);
+        }
+        path.reverse();
+        let file = get_source_file_of_node(ast, declaration);
+        let file_path = source_file_info(ast, file).path.clone();
+        scope.class_interfaces.get(&(file_path, path))
+    }
+
+    /// The accessor of a class that `property`, a property of the interface
+    /// the global scope renders for the class, stands for
+    /// ([`Checker::is_class_type`]; `RegExp`'s `source`): the interface
+    /// writes it as a property, and the class's prototype has it. `None`
+    /// for any other property.
+    #[must_use]
+    pub fn class_interface_accessor(&self, property: SymbolId) -> Option<ClassAccessor> {
+        if property.is_nil() {
+            return None;
+        }
+        let data = self.sym(property);
+        if !data.flags.intersects(SymbolFlags::PROPERTY) {
+            return None;
+        }
+        let name = self.ast.names.text(&data.name);
+        data.declarations.iter().find_map(|&declaration| {
+            let class = self.class_interface(declaration.parent(self.ast))?;
+            class.accessors.get(name).copied()
         })
     }
 

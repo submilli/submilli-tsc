@@ -24,6 +24,7 @@ use submilli_front_end::{BinOp, ExprId, GenericParameters, Ident, MangledName, T
 
 use super::higher_order::FreeCall;
 use super::script::{Binding, Lowerer, Step, Stop};
+use super::shared_arguments::Route;
 use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData, TypeFlags};
 use crate::scanner_util::token_to_string;
 use crate::sources::literal_text;
@@ -99,6 +100,11 @@ impl Lowerer<'_, '_> {
             let read = self.read_temporary(span, &held);
             self.leave();
             return Ok((read?, held.ty));
+        }
+        // An argument that a closure of the static member's body holds
+        // (`shared_arguments`): its call.
+        if let Some(read) = self.shared_argument_read(node) {
+            return read;
         }
         // The value an optional chain's `?.` tests, held before the rest of
         // the chain (`chains`): its read, viewed as present.
@@ -1245,6 +1251,14 @@ impl Lowerer<'_, '_> {
                     })?,
                     None => match self.lower_super_static_read(node)? {
                         Some(read) => read,
+                        // (A static of a built-in's constructor read as a
+                        // value, `host_statics`.)
+                        None if self.is_super_host_static(node) => match node.kind(ast) {
+                            SyntaxKind::PropertyAccessExpression => {
+                                self.lower_property_access(node)?
+                            }
+                            _ => self.lower_element_access(node)?,
+                        },
                         None => return Err(self.refuse_super_member(node)),
                     },
                 }
@@ -1264,10 +1278,14 @@ impl Lowerer<'_, '_> {
             SyntaxKind::SuperKeyword
                 if crate::class_rules::is_super_access(ast, node.parent(ast)) =>
             {
-                return Err(self.refuse_super_member(node.parent(ast)));
+                // (Of a static of a built-in's constructor, `host_statics`.)
+                match self.host_static_receiver(node) {
+                    Some(receiver) => self.lower_host_constructor(node, receiver)?,
+                    None => return Err(self.refuse_super_member(node.parent(ast))),
+                }
             }
             SyntaxKind::CallExpression => self.lower_call(node)?,
-            SyntaxKind::NewExpression => self.lower_new(node)?,
+            SyntaxKind::NewExpression => self.sharing_arguments(node, Route::New)?,
             SyntaxKind::PropertyAccessExpression => self.lower_property_access(node)?,
             SyntaxKind::ElementAccessExpression => self.lower_element_access(node)?,
             SyntaxKind::ObjectLiteralExpression => self.lower_object_literal(node)?,
@@ -2135,6 +2153,10 @@ impl Lowerer<'_, '_> {
     /// JavaScript passes every argument: the member's binding takes the
     /// call's arguments as JavaScript binds them where their count is
     /// not the member's (`calls`' `bind_packing`, I-395).
+    ///
+    /// Out of line, for the stack of a deep nesting of calls, few of which
+    /// have a cast's callee.
+    #[inline(never)]
     fn lower_cast_viewed_call(
         &mut self,
         node: Node,
@@ -2208,6 +2230,12 @@ impl Lowerer<'_, '_> {
     /// argument per parameter; or of a name or member of the global scope
     /// (`calls`). A tagged template is the call of its tag (`templates`).
     fn lower_call(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
+        self.sharing_arguments(node, Route::Call)
+    }
+
+    /// [`Self::lower_call`] below what its arguments are held by
+    /// (`shared_arguments`).
+    pub(super) fn lower_call_itself(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
         // A method of a circular read no criterion decides is that read's
         // refusal (`refuse_circular_receiver`).
@@ -2512,8 +2540,19 @@ impl Lowerer<'_, '_> {
                 Callee::Value(self.lower_expression(callee)?.0)
             }
         };
-        let args =
-            self.bind_by_function_type(node, &params, optional, has_rest, &generics.names, None)?;
+        let args = match &callee {
+            Callee::Function(_) => {
+                self.bind_named_function(node, &params, optional, has_rest, &generics.names)?
+            }
+            Callee::Value(_) => self.bind_by_function_type(
+                node,
+                &params,
+                optional,
+                has_rest,
+                &generics.names,
+                None,
+            )?,
+        };
         let result_ty = self.recorded_type(node)?;
         let kind = match callee {
             Callee::Function(mangled) => TypedExprKind::Call {
@@ -2531,6 +2570,27 @@ impl Lowerer<'_, '_> {
             },
         };
         Ok((kind, result_ty))
+    }
+
+    /// The arguments of the call `node` of a function by its name
+    /// ([`Self::bind_by_function_type`]), the list of its written ones taken
+    /// back where no copy of a static member needs it
+    /// ([`Self::forget_copied_list`]).
+    ///
+    /// Out of line, for the stack of a deep nesting ([`Self::sharing_arguments`]).
+    #[inline(never)]
+    fn bind_named_function(
+        &mut self,
+        node: Node,
+        params: &[Type],
+        optional: usize,
+        has_rest: bool,
+        generics: &[String],
+    ) -> Step<Vec<ExprId>> {
+        let mark = self.kept_mark();
+        let args = self.bind_by_function_type(node, params, optional, has_rest, generics, None)?;
+        self.forget_copied_list(node, mark, &args)?;
+        Ok(args)
     }
 
     /// The target of an assignment, `node`: a local or a global the subset

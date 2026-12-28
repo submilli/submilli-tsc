@@ -354,6 +354,79 @@ fn a_setter_alone_over_a_base_s_getter_is_rejected() {
 }
 
 #[test]
+fn a_setter_alone_over_a_getter_of_a_class_rendered_as_an_interface_is_rejected() {
+    // I-634 (O-159; O-156 of a pair): `RegExp` and the `Temporal` types,
+    // whose accessors the global scope writes as an interface's properties.
+    // The rule's error alone: no TS2415 of the setter's type, none of the
+    // lowering's.
+    for (base, class, name, ty) in [
+        ("RegExp", "RegExp", "source", "string"),
+        ("Temporal.PlainDate", "PlainDate", "year", "number"),
+        ("Temporal.Duration", "Duration", "days", "number"),
+        ("Temporal.Instant", "Instant", "epochMilliseconds", "number"),
+        ("Map<string, number>", "Map", "size", "number"),
+    ] {
+        for between in ["", "class M extends BASE {}\n"] {
+            let extended = if between.is_empty() { base } else { "M" };
+            let source = format!(
+                "{}class R extends {extended} {{\n  set {name}(v: {ty}) {{}}\n}}\nfunction main(): number {{ return 0; }}",
+                between.replace("BASE", base)
+            );
+            rejected(
+                &source,
+                &[(
+                    name,
+                    &format!(
+                        "the setter `{name}` hides the getter `{name}` of `{class}`: a read of `{name}` gives `undefined`"
+                    ),
+                    &format!(
+                        "declare the getter too: `override get {name}(): {ty} {{ return super.{name}; }}`"
+                    ),
+                )],
+            );
+        }
+    }
+    // With its getter it lowers; so does a getter alone, a setter of
+    // another name and a static of the name.
+    for member in [
+        "override get source(): string { return super.source; }\n  override set source(v: string) {}",
+        "override get source(): string { return \"s\"; }",
+        "set other(v: string) {}",
+        "static set source(v: string) {}",
+    ] {
+        lowered(&format!(
+            "class R extends RegExp {{\n  {member}\n}}\nfunction main(): number {{ return 0; }}"
+        ));
+    }
+    // `lastIndex` is an instance's own data property, which no accessor of
+    // a class hides (row `regexp-last-index-accessor`): the lowering's
+    // planned refusal alone (owner INT-098).
+    let found = messages(
+        "class R extends RegExp {\n  set lastIndex(v: number) {}\n}\nfunction main(): number { return 0; }",
+    );
+    assert!(
+        matches!(found.as_slice(), [only] if only.contains("cannot lower the accessor `lastIndex`")),
+        "{found:?}"
+    );
+    // A setter above that is abstract defines nothing, and hides no more.
+    let found = messages(
+        "abstract class A extends RegExp {\n  abstract set lastIndex(v: number);\n}\nclass R extends A {\n  set lastIndex(v: number) {}\n}\nfunction main(): number { return 0; }",
+    );
+    assert!(
+        matches!(found.as_slice(), [only] if only.contains("cannot lower the accessor `lastIndex`")),
+        "{found:?}"
+    );
+    // A method's name is the pin's error, no accessor's.
+    let found = messages(
+        "class R extends RegExp {\n  set exec(v: string) {}\n}\nfunction main(): number { return 0; }",
+    );
+    assert!(
+        !found.is_empty() && found.iter().all(|message| !message.contains("hides")),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn a_getter_an_interface_merged_with_the_class_declares_defines_nothing() {
     // I-345: the interface's getter is the merged symbol's, but JavaScript's
     // class defines the setter alone; the merge itself is O-73's rejection
@@ -729,6 +802,10 @@ fn each_rule_runs_in_a_program_with_errors_too() {
         (
             "class A {\n  get g(): number {\n    return 1;\n  }\n  set g(n: number) {}\n}\nclass S extends A {\n  set g(n: number) {}\n}\nfunction main(): number { return 0; }".to_string(),
             "the setter `g` hides the getter `g` of `A`: a read of `g` gives `undefined`",
+        ),
+        (
+            "class R extends RegExp {\n  set source(v: string) {}\n}\nfunction main(): number { return 0; }".to_string(),
+            "the setter `source` hides the getter `source` of `RegExp`: a read of `source` gives `undefined`",
         ),
         (
             format!("{STATIC_THIS}function main(): number {{\n  const f = C.m;\n  return f();\n}}"),

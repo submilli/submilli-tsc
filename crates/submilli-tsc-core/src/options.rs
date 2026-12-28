@@ -186,8 +186,31 @@ pub struct SubmilliScope {
     /// package's class beside a value of its name), by their file's
     /// program path and their path of names in it (the namespaces around
     /// them and their own): their instance types are classes' (row
-    /// `nominal-classes`, O-30, D-924).
-    pub class_interfaces: std::collections::BTreeSet<(String, Vec<String>)>,
+    /// `nominal-classes`, O-30, D-924), and their accessors, which the
+    /// interface writes as properties, are a prototype's (row
+    /// `setter-over-getter`, O-159).
+    pub class_interfaces: std::collections::BTreeMap<(String, Vec<String>), ClassInterface>,
+}
+
+/// What the interface rendered for a class
+/// ([`SubmilliScope::class_interfaces`]) does not say of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClassInterface {
+    /// The instance's accessors, by name.
+    pub accessors: std::collections::BTreeMap<String, ClassAccessor>,
+}
+
+/// The halves an accessor of a class declares.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClassAccessor {
+    pub getter: bool,
+    pub setter: bool,
+    /// Whether every half is abstract, which defines nothing.
+    pub is_abstract: bool,
+    /// Whether JavaScript has no such accessor, but a data property of each
+    /// instance's own (`RegExp`'s `lastIndex`), which nothing that a
+    /// prototype has hides.
+    pub is_own_data: bool,
 }
 
 impl CompilerOptions {

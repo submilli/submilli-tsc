@@ -575,6 +575,12 @@ impl Lowerer<'_, '_> {
     /// O-42, row `non-null`), of the type the checker gave it.
     pub(super) fn lower_non_null(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let operand = node.expression(self.ast);
+        // (Of a class's name, `Day!.from(s)`, which is never nullish: the
+        // class's own receiver, `host_statics`.)
+        let named = super::classes::skip_parentheses_and_assertions(self.ast, operand);
+        if let Some(receiver) = self.host_static_receiver(named) {
+            return self.lower_host_constructor(named, receiver);
+        }
         let (value, _) = self.lower_expression(operand)?;
         let ty = self.recorded_type(node)?;
         Ok((TypedExprKind::NonNullAssert { value }, ty))

@@ -110,3 +110,15 @@ packages/modules/test_function_identity	SUB-2854	result	2 false	(nothing)
 1193_falsy_primitive_at_an_index_signature.ts	SUB-2762	result	1	1\n2\n3\n4\n5\n8\n
 1194_generic_interface_at_a_type_argument_of_its_own.ts	SUB-2858	codegen	per-name string global recorded for cast-target field
 1242_a_local_of_a_type_parameters_type_holds_a_present_undefined.ts	SUB-2873	result	10	a chain\nan assigned chain\na conditional\na `??`\na comma\nan assignment's value\nan annotated local\nan absent member by a generic key\na member's assignment as a value\na `switch`\n
+1250_field_over_regexp_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
+1251_field_over_temporal_duration_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
+1252_field_over_temporal_instant_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
+1253_field_over_temporal_plain_date_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
+1254_field_over_temporal_plain_date_time_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
+1255_field_over_temporal_plain_month_day_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
+1256_field_over_temporal_plain_time_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
+1257_field_over_temporal_plain_year_month_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
+1258_field_over_temporal_zoned_date_time_accessor.ts	SUB-2649	result	4	4\n5\n6\n7\n8\n9\n
+1259_parameter_properties_over_host_class_accessors.ts	SUB-2649	result	3	3\n4\n6\n7\n8\n
+1261_regexp_flags_of_a_redeclared_property.ts	SUB-2651	result	1	1\n2\n4\n
+1262_last_index_declared_over_regexp_s.ts	SUB-2650	result	1	1\n2\n

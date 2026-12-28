@@ -9,9 +9,13 @@
 //! constructor and its methods through `super` and reads its accessors
 //! through `super`; a class of the global scope read as a value is the
 //! contract's `ClassValue`, an `unknown`; and `x instanceof Object` is the
-//! value's `typeof` test. The parity crate runs such programs through
-//! upstream's back end
-//! (`submilli-tsc-contract-parity/tests/lowering/883_*.ts` to `893`).
+//! value's `typeof` test. A subclass inherits the statics of a class the
+//! global scope renders as an interface beside its constructor's value
+//! (`Day.from` of a `Day extends Temporal.PlainDate`), and may declare a
+//! field over an accessor of one (INT-132). The parity crate runs such
+//! programs through upstream's back end
+//! (`submilli-tsc-contract-parity/tests/lowering/883_*.ts` to `893`, and
+//! `1211` to `1233`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -483,21 +487,6 @@ fn what_a_subclass_of_a_host_made_class_leaves_is_refused_with_its_owner() {
             "class R extends RegExp {\n  toString(): string {\n    return super.toString();\n  }\n}\nfunction main(): number { return 0; }",
             "the call of `super.toString`, a method no class of the chain declares",
         ),
-        // A field or a parameter property over an accessor of a base the
-        // global scope renders as an interface beside a value, which
-        // TypeScript accepts (I-637; owner INT-132, form (d)).
-        (
-            "class R extends RegExp {\n  source = \"x\";\n}\nfunction main(): number { return 0; }",
-            "the field `source` of the class `R` over the accessor `source` of `RegExp`",
-        ),
-        (
-            "class D extends Temporal.PlainDate {\n  year = 5;\n}\nfunction main(): number { return 0; }",
-            "the field `year` of the class `D` over the accessor `year` of `Temporal.PlainDate`",
-        ),
-        (
-            "class G extends RegExp {\n  constructor(public global: boolean) {\n    super(\"a\");\n  }\n}\nfunction main(): number { return 0; }",
-            "the field `global` of the class `G` over the accessor `global` of `RegExp`",
-        ),
         // A base the global scope declares as no class stays refused.
         (
             "class R extends Uint8Array {}\nfunction main(): number { return 0; }",
@@ -572,6 +561,622 @@ fn a_subclass_of_a_host_made_class_lowers_in_a_program_with_errors() {
     let found: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(found, ["Type 'number' is not assignable to type 'string'."]);
     assert!(class(&typed_ast, "Counter").extends.is_some());
+}
+
+// ---------------------------------------------------------------------
+// INT-132: a class the global scope renders as an interface beside a value
+// ---------------------------------------------------------------------
+
+/// The `Temporal` types, each with a constructor's arguments and an
+/// accessor of a number.
+const TEMPORAL: [(&str, &str, &str); 8] = [
+    ("Duration", "0, 0, 0, 1", "days"),
+    ("Instant", "1000000n", "epochMilliseconds"),
+    ("PlainDate", "2020, 1, 2", "day"),
+    ("PlainDateTime", "2020, 1, 2, 3", "hour"),
+    ("PlainMonthDay", "1, 2", "day"),
+    ("PlainTime", "3, 4", "minute"),
+    ("PlainYearMonth", "2020, 1", "month"),
+    ("ZonedDateTime", "1000000n, \"UTC\"", "epochMilliseconds"),
+];
+
+#[test]
+fn a_subclass_of_a_temporal_type_is_a_value_of_its_base() {
+    // I-633: the types' methods take and return each other, one cycle of
+    // types that row `generic-value-conversions`' rule decides.
+    for (name, arguments, read) in TEMPORAL {
+        lowered(&format!(
+            "class Sub extends Temporal.{name} {{}}\ninterface Like {{\n  readonly {read}: number;\n}}\ninterface Mine extends Temporal.{name} {{\n  readonly tag?: string;\n}}\nfunction f(v: Temporal.{name}): number {{\n  return v.{read};\n}}\nfunction g(v: Like): number {{\n  return v.{read};\n}}\nfunction h(v: Mine): number {{\n  return f(v);\n}}\nfunction made(): Temporal.{name} {{\n  return new Sub({arguments});\n}}\nfunction main(): number {{\n  const held: {{ v: Temporal.{name} }} = {{ v: new Sub({arguments}) }};\n  const list: Temporal.{name}[] = [new Sub({arguments})];\n  return f(new Sub({arguments})) + g(new Temporal.{name}({arguments})) + made().{read} + held.v.{read} + list.length;\n}}\n"
+        ));
+    }
+}
+
+#[test]
+fn a_field_over_an_accessor_of_a_class_rendered_beside_a_value_is_the_instance_s_own() {
+    // I-637: TypeScript sees a property of an interface, which a field
+    // redeclares; JavaScript's instance has its own property over the
+    // prototype's accessor.
+    let over = |source: &str, class_name: &str, field: &str| {
+        let typed_ast = lowered(source);
+        let declared = class(&typed_ast, class_name)
+            .fields
+            .iter()
+            .find(|declared| declared.name.name == field)
+            .unwrap_or_else(|| panic!("no field {field}"))
+            .over_prototype;
+        assert!(declared, "{source}");
+    };
+    over(
+        "class R extends RegExp {\n  source = \"x\";\n}\nfunction main(): string { return new R(\"a\").source; }",
+        "R",
+        "source",
+    );
+    over(
+        "class G extends RegExp {\n  constructor(public global: boolean) {\n    super(\"a\");\n  }\n}\nfunction main(): boolean { return new G(true).global; }",
+        "G",
+        "global",
+    );
+    // Below a class between that declares none.
+    over(
+        "class M extends RegExp {}\nclass R extends M {\n  readonly flags: string = \"x\";\n}\nfunction main(): string { return new R(\"a\").flags; }",
+        "R",
+        "flags",
+    );
+    for (name, arguments, read) in TEMPORAL {
+        over(
+            &format!(
+                "class D extends Temporal.{name} {{\n  {read} = 5;\n  above(): number {{\n    return super.{read} + this.{read};\n  }}\n}}\nfunction main(): number {{ return new D({arguments}).above(); }}"
+            ),
+            "D",
+            read,
+        );
+    }
+    // Over an accessor of a class between, the pin's TS2610 alone.
+    assert_eq!(
+        messages(
+            "class M extends RegExp {\n  override get source(): string { return \"m\"; }\n}\nclass R extends M {\n  source = \"x\";\n}\nfunction main(): number { return 0; }"
+        ),
+        [
+            "'source' is defined as an accessor in class 'M', but is overridden here in 'R' as an instance property."
+        ]
+    );
+    // A program with errors (INT-026): the checker's alone.
+    assert_eq!(
+        messages(
+            "const bad: number = \"x\";\nclass R extends RegExp {\n  source = \"x\";\n}\nfunction main(): number { return 0; }"
+        ),
+        ["Type 'string' is not assignable to type 'number'."]
+    );
+}
+
+/// The static uses of a built-in's constructor in the tree of `source`: the
+/// interface's method or the constructor each names, with the class
+/// `inherited_static_receivers` lists for it.
+fn host_static_uses(source: &str) -> Vec<(String, Option<String>)> {
+    let typed_ast = lowered(source);
+    let listed = &typed_ast.inherited_static_receivers;
+    let mut uses = Vec::new();
+    for index in 0..typed_ast.exprs_len() {
+        let id = ExprId(u32::try_from(index).unwrap());
+        let named = match &typed_ast.try_expr(id).unwrap().kind {
+            TypedExprKind::FunctionRef { mangled, .. } => mangled.as_str().to_string(),
+            TypedExprKind::MethodCall {
+                receiver,
+                iface,
+                member: submilli_front_end::Member::Named(name),
+                ..
+            }
+            | TypedExprKind::GenericMethodCall {
+                receiver,
+                iface,
+                member: submilli_front_end::Member::Named(name),
+                ..
+            } => {
+                assert!(
+                    matches!(
+                        typed_ast.try_expr(*receiver).unwrap().kind,
+                        TypedExprKind::GlobalRef { .. }
+                    ),
+                    "{source}"
+                );
+                format!("{}#{}", iface.as_str(), name.name)
+            }
+            _ => continue,
+        };
+        let class = listed.get(&id).map(|class| class.as_str().to_string());
+        uses.push((named, class));
+    }
+    uses
+}
+
+#[test]
+fn a_static_inherited_from_a_built_in_s_constructor_is_the_constructor_s() {
+    // I-628: by the class's name a use of the class (it may not be
+    // initialized yet), through `this` and `super` of a static member not.
+    let from = "submilli:prelude#Temporal#PlainDateConstructor#from".to_string();
+    let named = Some("main#Day".to_string());
+    for (body, class) in [
+        ("Day.from(\"2020-01-02\").year", &named),
+        ("(Day).from(\"2020-01-02\").year", &named),
+        ("Day!.from(\"2020-01-02\").year", &named),
+        ("Day[\"from\"](\"2020-01-02\").year", &named),
+        ("Day.from.length", &named),
+        ("Day[\"from\"].length", &named),
+        ("Temporal.PlainDate.from(\"2020-01-02\").year", &None),
+    ] {
+        let source = format!(
+            "class Day extends Temporal.PlainDate {{}}\nfunction main(): number {{ return {body}; }}"
+        );
+        assert_eq!(
+            host_static_uses(&source),
+            [(from.clone(), class.clone())],
+            "{source}"
+        );
+    }
+    for body in [
+        "this.from(s).year",
+        "super.from(s).year",
+        "(this)[\"from\"](s).year",
+        "super[\"from\"](s).year",
+        "this.from.length",
+        "super.from.length",
+    ] {
+        let source = format!(
+            "class Day extends Temporal.PlainDate {{\n  static m(s: string): number {{\n    return {body};\n  }}\n}}\nfunction main(): number {{ return Day.m(\"2020-01-02\"); }}"
+        );
+        assert_eq!(
+            host_static_uses(&source),
+            [(from.clone(), None)],
+            "{source}"
+        );
+    }
+    // Of `RegExp`, past a class between.
+    assert_eq!(
+        host_static_uses(
+            "class R extends RegExp {}\nclass S extends R {}\nfunction main(): string { return S.escape(\".\"); }"
+        ),
+        [(
+            "submilli:prelude#RegExpConstructor#escape".to_string(),
+            Some("main#S".to_string())
+        )]
+    );
+}
+
+#[test]
+fn a_static_declared_below_is_the_one_a_copy_s_this_reaches() {
+    let source = "class Day extends Temporal.PlainDate {\n  static m(s: string): number {\n    return this.from(s).year;\n  }\n}\ntype Item = Parameters<typeof Temporal.PlainDate.from>[0];\ntype Options = Parameters<typeof Temporal.PlainDate.from>[1];\nclass Own extends Day {\n  static override from(item: Item, options?: Options): Temporal.PlainDate {\n    return new Temporal.PlainDate(1999, 1, 1);\n  }\n}\nfunction main(): number { return Own.m(\"2020-01-02\") + Day.m(\"2020-01-02\"); }";
+    let typed_ast = lowered(source);
+    let called: Vec<&str> = exprs(&typed_ast)
+        .into_iter()
+        .filter_map(|expr| match &expr.kind {
+            TypedExprKind::Call { mangled, .. } if mangled.as_str().ends_with("#from") => {
+                Some(mangled.as_str())
+            }
+            // (A `new` of the built-in is a call of its construct signature.)
+            TypedExprKind::GenericMethodCall {
+                iface,
+                member: submilli_front_end::Member::Named(_),
+                ..
+            } if iface.as_str().ends_with("PlainDateConstructor") => Some(iface.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        called.len(),
+        2,
+        "one of `Own`'s and one of the built-in's: {called:?}"
+    );
+    assert!(called.iter().any(|name| name.contains("Own")), "{called:?}");
+    // One that takes other parameters than the built-in's is the error of
+    // its class.
+    let found = messages(
+        "class Day extends Temporal.PlainDate {\n  static m(s: string): number {\n    return this.from(s).year;\n  }\n}\nclass Own extends Day {\n  static from(item: number): Temporal.PlainDate {\n    return new Temporal.PlainDate(item, 1, 1);\n  }\n}\nfunction main(): number { return Own.m(\"2020-01-02\"); }",
+    );
+    assert!(
+        found[0].contains("static side"),
+        "the class's error: {found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .all(|message| !message.contains("cannot lower")),
+        "{found:?}"
+    );
+}
+
+/// The names of the functions of the tree of `source` that end in `suffix`.
+fn functions_named(typed_ast: &TypedAst, suffix: &str) -> usize {
+    typed_ast
+        .functions
+        .iter()
+        .filter(|function| function.name.name.ends_with(suffix))
+        .count()
+}
+
+#[test]
+fn an_own_static_field_read_early_gives_the_built_in_s_static() {
+    // Its getter returns the constructor's function until the field's
+    // initializer has run (`static_shadows`).
+    let of_escape = |field: &str| {
+        lowered(&format!(
+            "class A extends RegExp {{\n  static k(): string {{ return this.escape(\".\"); }}\n}}\nclass B extends A {{\n  {field}\n}}\nfunction main(): string {{ return B.k(); }}"
+        ))
+    };
+    let field = "static override escape = (s: string): string => \"E\" + s;";
+    let early = of_escape(&format!("static {{ this.k(); }}\n  {field}"));
+    assert_eq!(functions_named(&early, ".get escape"), 1);
+    let returned = early.functions.iter().any(|function| {
+        function.name.name.ends_with(".get escape")
+            && exprs(&early).iter().any(|expr| {
+                expr.span == function.span
+                    && matches!(&expr.kind, TypedExprKind::FunctionRef { mangled, .. }
+                        if mangled.as_str() == "submilli:prelude#RegExpConstructor#escape")
+            })
+    });
+    assert!(returned, "the getter reads the constructor's function");
+    // No code before the field: its global alone.
+    let late = of_escape(&format!("{field}\n  static {{ this.k(); }}"));
+    assert_eq!(functions_named(&late, ".get escape"), 0);
+    // (Of a generic static, whose value the getter would convert, I-426: the
+    // field keeps its global, whose guard throws.)
+    let generic = lowered(
+        "class E extends Map<string, number> {\n  static q = (() => typeof E.groupBy)();\n  static override groupBy = Map.groupBy;\n}\nfunction main(): string { return E.q; }",
+    );
+    assert_eq!(functions_named(&generic, ".get groupBy"), 0);
+}
+
+#[test]
+fn a_key_of_an_inherited_host_static_runs_after_its_class_is_used() {
+    // `R[k()]`: a use of `R`, which may not be initialized yet, then the key.
+    let source = |receiver: &str, key: &str| {
+        format!(
+            "function k(): \"escape\" {{ return \"escape\"; }}\nclass R extends RegExp {{\n  static m(): unknown {{ return {receiver}[{key}]; }}\n}}\nfunction main(): number {{ return R.m() === 1 ? 1 : 0; }}"
+        )
+    };
+    let used_first = |source: &str| {
+        let typed_ast = lowered(source);
+        exprs(&typed_ast)
+            .into_iter()
+            .filter(|expr| {
+                matches!(&expr.kind, TypedExprKind::EffectThen { effect, .. }
+                    if typed_ast.inherited_static_receivers.contains_key(effect)
+                        && matches!(&typed_ast.try_expr(*effect).unwrap().kind,
+                            TypedExprKind::GlobalRef { mangled, .. } if mangled.as_str().ends_with("RegExp")))
+            })
+            .count()
+    };
+    assert_eq!(used_first(&source("R", "k()")), 1);
+    assert_eq!(used_first(&source("(R)", "k()")), 1);
+    // A literal key runs no code, and `this` is no name of the class.
+    assert_eq!(used_first(&source("R", "\"escape\"")), 0);
+    assert_eq!(used_first(&source("this", "k()")), 0);
+}
+
+/// The names of the closures the written arguments of the calls of
+/// `typed_ast` call, one list for each call that keeps one: `None` for an
+/// argument that is no such call.
+fn closures_of_lists(typed_ast: &TypedAst) -> Vec<Vec<Option<String>>> {
+    typed_ast
+        .authored_arguments
+        .values()
+        .map(|list| {
+            list.iter()
+                .map(|element| {
+                    let argument = &typed_ast.try_expr(element.expr_id()).unwrap().kind;
+                    let TypedExprKind::CallClosure { callee, .. } = argument else {
+                        return None;
+                    };
+                    match &typed_ast.try_expr(*callee).unwrap().kind {
+                        TypedExprKind::LocalRef { ident, .. } => Some(ident.name.clone()),
+                        _ => None,
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// How often `typed_ast` declares each closure an argument is bound to, by
+/// its name.
+fn argument_closures(typed_ast: &TypedAst) -> std::collections::BTreeMap<String, usize> {
+    let mut found = std::collections::BTreeMap::new();
+    for index in 0..typed_ast.stmts_len() {
+        let id = StmtId(u32::try_from(index).unwrap());
+        if let TypedStmtKind::Const { name, .. } = &typed_ast.try_stmt(id).unwrap().kind
+            && name.name.starts_with("#argument_")
+        {
+            *found.entry(name.name.clone()).or_insert(0) += 1;
+        }
+    }
+    found
+}
+
+/// A program of a static member `n` that reads `this`, of `body`, and its
+/// copy in one subclass.
+fn copied(extends: &str, body: &str) -> String {
+    format!(
+        "interface Join {{\n  join(a: string, b?: string, c?: string): string;\n}}\nconst o: Join = {{ join: (a: string, b?: string): string => a + String(b) }};\nfunction free(a: string, b?: string): string {{ return a + String(b); }}\nclass A{extends} {{\n  static k(s: string): string {{ return s; }}\n  static n(s: string): string {{\n    let count = 0;\n    {body}\n  }}\n}}\nclass B extends A {{\n  static override k(s: string): string {{ return s + s; }}\n}}\nfunction main(): string {{ return A.n(\"a\") + B.n(\"b\"); }}"
+    )
+}
+
+#[test]
+fn a_member_and_its_copies_bind_the_arguments_that_read_this() {
+    // The list is one for the member's own body and its copies, by the
+    // call's span: each body binds the argument to a closure of one name,
+    // which the list calls (`shared_arguments`, D-1252).
+    for (extends, body) in [
+        ("", "return o.join(this.k(s), \"x\");"),
+        ("", "return o.join(...[this.k(s)] as const, \"x\");"),
+        // One that writes a local, and one beside a local that may hold a
+        // missing value.
+        ("", "return o.join((count++, this.k(s))) + String(count);"),
+        (
+            "",
+            "const xs = [s];\n    const x = xs[1];\n    return o.join(this.k(s), x ?? \"x\");",
+        ),
+    ] {
+        let typed_ast = lowered(&copied(extends, body));
+        let closures = argument_closures(&typed_ast);
+        let [(name, 2)] = closures
+            .iter()
+            .map(|(name, n)| (name, *n))
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("{body}: {closures:?}");
+        };
+        let lists = closures_of_lists(&typed_ast);
+        assert_eq!(lists.len(), 1, "{body}: {lists:?}");
+        assert_eq!(lists[0][0].as_ref(), Some(name), "{body}: {lists:?}");
+        assert!(
+            lists[0].iter().skip(1).all(Option::is_none),
+            "{body}: {lists:?}"
+        );
+    }
+}
+
+#[test]
+fn an_argument_is_bound_only_where_the_list_is_evaluated_for_several_bodies() {
+    for body in [
+        // No parameter is left out: no list.
+        "return o.join(this.k(s), \"x\", \"y\");",
+        // The back end passes a function called by its name the arguments.
+        "return free(this.k(s));",
+        "return this.k(free(this.k(s)));",
+        "return this.from(this.k(s)).toString();",
+        "return Temporal.PlainDate.from(this.k(s)).toString();",
+        "const [x = \"d\"] = [s];\n    return this.from(this.k(x)).toString();",
+        // No argument reads `this`.
+        "return this.k(o.join(s));",
+    ] {
+        let typed_ast = lowered(&copied(" extends Temporal.PlainDate", body));
+        let closures = argument_closures(&typed_ast);
+        assert!(closures.is_empty(), "{body}: {closures:?}");
+    }
+    // Nor in a member of no copy.
+    let source = copied("", "return o.join(this.k(s));").replace("class B extends A", "class B");
+    let source = source.replace(
+        "static override k(s: string): string { return s + s; }",
+        "static n(s: string): string { return s; }",
+    );
+    let typed_ast = lowered(&source);
+    assert!(argument_closures(&typed_ast).is_empty());
+}
+
+#[test]
+fn a_program_of_a_call_no_closure_holds_shares_no_arguments() {
+    // A local that may hold a missing value holds none where a closure reads
+    // it. One call of such arguments leaves every other as before: a list of
+    // the last body's beside one that all share would mean that body's `this`
+    // where another runs (D-1253, I-1585).
+    let held = "o.join(this.k(s))";
+    assert_eq!(
+        argument_closures(&lowered(&copied("", &format!("return {held};")))).len(),
+        1
+    );
+    for unheld in [
+        "const xs = [s];\n    const x = xs[1];\n    return x === undefined ? s : o.join(x + this.k(s))",
+        "const [x = \"d\"] = [s];\n    return o.join(this.k(x))",
+    ] {
+        for body in [
+            format!("{unheld};"),
+            format!("{unheld} + {held};"),
+            format!("const first = {held};\n    {unheld} + first;"),
+        ] {
+            let typed_ast = lowered(&copied("", &body));
+            let closures = argument_closures(&typed_ast);
+            assert!(closures.is_empty(), "{body}: {closures:?}");
+            assert!(!typed_ast.authored_arguments.is_empty(), "{body}");
+        }
+    }
+}
+
+#[test]
+fn a_stored_read_among_the_arguments_of_a_copied_static_is_held_by_no_closure() {
+    // Row `missing-read-storage` decides `this.F` by the parameter it goes to,
+    // which a closure's result is not (D-1253).
+    let source = |extends: &str, call: &str| {
+        format!(
+            "const xs: number[] = [10, 20];\nconst f: (a: number | undefined, b?: number) => string = (a, b) => \"\" + a + b;\nclass A{extends} {{\n  static k(): string {{ return \"a\"; }}\n  static F: number | undefined = 1;\n  static L: (number | undefined)[] = [1];\n  static m(i: number): string {{\n    this.F = xs[i];\n    this.L[0] = xs[i];\n    return {call};\n  }}\n}}\nclass B extends A {{\n  static override k(): string {{ return \"b\"; }}\n}}\nfunction main(): string {{ return A.m(0) + B.m(5); }}"
+        )
+    };
+    for call in [
+        "f(this.F) + this.k()",
+        "f((this.F))",
+        "f(this.F satisfies number | undefined)",
+        "f(this.L[0])",
+        "this.F === undefined ? \"g\" + f(this.F) : f(this.F)",
+        "(() => f(this.F))()",
+    ] {
+        let typed_ast = lowered(&source("", call));
+        assert!(argument_closures(&typed_ast).is_empty(), "{call}");
+        assert!(!typed_ast.authored_arguments.is_empty(), "{call}");
+    }
+    // Nor beside a static of a built-in's constructor.
+    let host = source(" extends RegExp", "f(this.F) + this.escape(\".\")");
+    assert_eq!(
+        messages(&host),
+        [not_lowered(
+            "a call, in a static method that subclasses inherit, whose arguments read `this` and a value that may be missing (bind the part that reads `this` to a `const` before it),",
+        )]
+    );
+    lowered(&host.replace("return f(this.F)", "const v = this.F;\n    return f(v)"));
+}
+
+#[test]
+fn a_host_static_beside_arguments_no_closure_holds_is_refused() {
+    // The back end would evaluate the last body's arguments in each, in a
+    // program that did not lower before (D-1253; I-1585, owner INT-250).
+    let body = |statements: &str, argument: &str| {
+        copied(
+            " extends Temporal.PlainDate",
+            &format!("const [x = \"d\"] = [s];\n    {statements}return o.join({argument});"),
+        )
+    };
+    let refusal = not_lowered(
+        "a call, in a static method that subclasses inherit, whose arguments read `this` and a value that may be missing (bind the part that reads `this` to a `const` before it),",
+    );
+    for (statements, argument) in [
+        ("", "String(this.from(x))"),
+        ("", "String(A.from(s)), this.k(x)"),
+        ("const day = super.from(s);\n    ", "this.k(x), String(day)"),
+    ] {
+        assert_eq!(
+            messages(&body(statements, argument)),
+            std::slice::from_ref(&refusal),
+            "{statements}{argument}"
+        );
+    }
+    // Used anywhere in the program.
+    let elsewhere = body("", "this.k(x)");
+    lowered(&elsewhere);
+    let elsewhere = elsewhere.replace(
+        "return A.n(\"a\")",
+        "return String(B.from(\"d\")) + A.n(\"a\")",
+    );
+    assert_eq!(messages(&elsewhere), std::slice::from_ref(&refusal));
+    // Beside an error, it is refused too, and lowers where nothing is refused.
+    let wrong = |source: String| source.replace("let count = 0;", "let count: string = 0;");
+    let error = "Type 'number' is not assignable to type 'string'.".to_string();
+    assert_eq!(
+        messages(&wrong(elsewhere)),
+        [error.clone(), refusal.clone()]
+    );
+    let (typed_ast, diagnostics) = typecheck_to_typed_ast(
+        &wrong(copied(
+            "",
+            "const [x = \"d\"] = [s];\n    return o.join(this.k(x));",
+        )),
+        FILE,
+    );
+    let found: Vec<_> = diagnostics.into_iter().map(|d| d.message).collect();
+    assert_eq!(found, [error]);
+    assert!(!typed_ast.authored_arguments.is_empty());
+    // One a class below redeclares, in the copy that runs on it.
+    let redeclared = body("", "String(this.from(x))").replace(
+        "static override k",
+        "static override from(s: unknown, o?: unknown): Temporal.PlainDate { return new Temporal.PlainDate(2020, 1, 1); }\n  static override k",
+    );
+    assert_eq!(messages(&redeclared), [refusal]);
+    // Bound to a `const` before the call, they lower, and the others share.
+    let before = body(
+        "const day = this.from(x);\n    const key = this.k(x);\n    ",
+        "String(day), key, this.k(s)",
+    );
+    assert!(argument_closures(&lowered(&before)).is_empty());
+    let before = body(
+        "const day = this.from(x);\n    const key = this.k(x);\n    ",
+        "String(day) + key, this.k(s)",
+    );
+    assert_eq!(argument_closures(&lowered(&before)).len(), 1);
+}
+
+#[test]
+fn deeply_nested_calls_of_a_copied_static_bind_no_argument() {
+    // Each call's closures take levels of the tree's few: past the bound the
+    // calls bind none, as before them (D-1252).
+    let nested = |calls: usize| {
+        let mut call = "this.k(s)".to_string();
+        for _ in 0..calls {
+            call = format!("o.join({call})");
+        }
+        argument_closures(&lowered(&copied("", &format!("return {call};")))).len()
+    };
+    assert_eq!(nested(1), 1);
+    assert_eq!(nested(31), 31);
+    assert_eq!(nested(40), 0);
+    assert_eq!(nested(250), 0);
+    // Nor of a call that nests near the tree's height, nor of a member of
+    // more calls than a function should have closures.
+    let deep = |levels: usize| {
+        let argument = format!("{}s{}", "(s + ".repeat(levels), ")".repeat(levels));
+        let body = format!("return o.join(this.k(s) + {argument});");
+        argument_closures(&lowered(&copied("", &body))).len()
+    };
+    assert_eq!(deep(50), 1);
+    assert_eq!(deep(400), 0);
+    let many = |calls: usize| {
+        let body = "o.join(this.k(s));\n    ".repeat(calls) + "return s;";
+        argument_closures(&lowered(&copied("", &body))).len()
+    };
+    assert_eq!(many(1000), 1000);
+    assert_eq!(many(1100), 0);
+}
+
+#[test]
+fn a_new_of_a_refused_subclass_of_a_host_class_is_its_class_s_error() {
+    // The class inherits the interface's construct signature, which the
+    // `new` resolves to: the class's own errors stand alone.
+    let found = messages(
+        "class R extends RegExp {\n  other = this.other + \"!\";\n}\nfunction main(): string { return new R(\"a\").other; }",
+    );
+    assert!(!found.is_empty());
+    assert!(
+        found
+            .iter()
+            .all(|message| !message.contains("cannot lower")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_class_s_value_beside_an_inherited_static_stays_refused_or_the_checker_s() {
+    let day = "class Day extends Temporal.PlainDate {}\n";
+    // Row `class-values` (EXT-001): the class as a value.
+    for body in [
+        "const { from } = Day;\n  return from(\"2020-01-02\").year;",
+        "return \"from\" in Day ? 1 : 0;",
+        "return (Day as typeof Day).from(\"2020-01-02\").year;",
+    ] {
+        let source = format!("{day}function main(): number {{\n  {body}\n}}");
+        let found = messages(&source);
+        assert_eq!(
+            found,
+            [not_lowered("the class `Day` read as a value")],
+            "{source}"
+        );
+    }
+    // A static of no such name is the checker's error alone; so is an
+    // error in the arguments (INT-026).
+    assert_eq!(
+        messages(&format!(
+            "{day}function main(): number {{ return Day.parse(\"2020-01-02\"); }}"
+        )),
+        ["Property 'parse' does not exist on type 'typeof Day'."]
+    );
+    assert_eq!(
+        messages(&format!(
+            "{day}const bad: number = \"x\";\nfunction main(): number {{ return Day.from(\"2020-01-02\").year; }}"
+        )),
+        ["Type 'string' is not assignable to type 'number'."]
+    );
+    // The names a key of several names may read, one of them redeclared by a
+    // class the static runs on (I-1584).
+    assert_eq!(
+        messages(
+            "class Day extends Temporal.PlainDate {\n  static f(k: \"from\" | \"fromJson\"): number {\n    return this[k](\"2020-01-02\").year;\n  }\n}\nclass Sub extends Day {\n  static override fromJson(v: unknown): Temporal.PlainDate {\n    return new Temporal.PlainDate(1999, 1, 1);\n  }\n}\nfunction main(): number { return Sub.f(\"from\"); }"
+        ),
+        [not_lowered("the element `this[k]` of a class")]
+    );
 }
 
 // ---------------------------------------------------------------------

@@ -662,7 +662,16 @@ impl<'l> Lowerer<'l, '_> {
             .filter(|declaration| {
                 declaration.is_some() && declaration.kind(ast) == SyntaxKind::ConstructSignature
             });
-        let member = declaration.and_then(|declaration| self.declared_member(declaration));
+        // A class whose declaration was refused (the script's, `classes`) is
+        // that error's, also where it inherits the constructor of a built-in
+        // whose value is an interface's (`RegExp`, `host_statics`).
+        let refused = self
+            .expression_facts(super::expressions::skip_parentheses(ast, callee))
+            .and_then(|facts| facts.symbol)
+            .filter(|&symbol| self.is_refused(symbol));
+        let member = declaration
+            .filter(|_| refused.is_none())
+            .and_then(|declaration| self.declared_member(declaration));
         let Some(InterfaceMember {
             owner,
             kind: MemberKind::Method(key, sig),
@@ -672,12 +681,6 @@ impl<'l> Lowerer<'l, '_> {
             if self.is_never(callee) {
                 return Err(self.refuse_of_never(node, callee, "a `new`"));
             }
-            // A class whose declaration was refused (the script's,
-            // `classes`) is that error's.
-            let refused = self
-                .expression_facts(super::expressions::skip_parentheses(ast, callee))
-                .and_then(|facts| facts.symbol)
-                .filter(|&symbol| self.is_refused(symbol));
             if let Some(symbol) = refused {
                 // (The class whose bodies are walked past its stop: a
                 // rooted use, which the fixed program lowers, INT-110.)
@@ -1145,6 +1148,7 @@ impl<'l> Lowerer<'l, '_> {
         // parameter's arguments by them, as a call of the script's generic
         // function does (`lower_generic_call`; I-411); any other at the
         // signature the call resolved to.
+        let mark = self.kept_mark();
         let args = if callee.rest_slots == RestSlots::Declared && facts.rest != RestParameter::None
         {
             let signature = self.resolved_signature(node);
@@ -1175,6 +1179,7 @@ impl<'l> Lowerer<'l, '_> {
         } else {
             self.bind_arguments(node, callee.params, facts, None, generic_defaults)?
         };
+        self.forget_copied_list(node, mark, &args)?;
         let signature = self.resolved_signature(node);
         let type_args = match (callee.generics.len(), &callee.type_arguments) {
             (0, _) => Vec::new(),
@@ -1562,8 +1567,14 @@ impl<'l> Lowerer<'l, '_> {
         if method.generics().is_empty() {
             self.refuse_type_arguments(node)?;
         }
+        // (Of a static a class inherits from a built-in's constructor, a use
+        // of that class, `host_statics`.)
+        if let MemberKey::Named(name) = method.key {
+            self.note_host_static_use(node, receiver, (method.owner, name))?;
+        }
         let (receiver, _) = self.lower_receiver(receiver)?;
         let facts = self.parameter_facts(method.params());
+        let mark = self.kept_mark();
         let args = self.bind_arguments(
             node,
             method.params(),
@@ -1571,6 +1582,13 @@ impl<'l> Lowerer<'l, '_> {
             None,
             GenericDefaults::Refused,
         )?;
+        // (A built-in's own static, which the back end calls by its name.)
+        if matches!(method.key, MemberKey::Named(_))
+            && super::members::PropertyRead::of(method.owner)
+                == Some(super::members::PropertyRead::Constant)
+        {
+            self.forget_copied_list(node, mark, &args)?;
+        }
         let type_args = self.method_type_arguments(node, method, signature)?;
         let ty = self.recorded_type(node)?;
         let typed = (type_args, ty.clone());
@@ -2054,6 +2072,7 @@ impl<'l> Lowerer<'l, '_> {
         // member or part the arguments are of at the instance
         // (`bind_by_function_type`, I-250, D-479).
         let names = self.own_type_parameter_names(self.resolved_signature(node));
+        let mark = self.kept_mark();
         let bound = self.bind_by_function_type(
             node,
             &signature.params,
@@ -2062,6 +2081,7 @@ impl<'l> Lowerer<'l, '_> {
             &names,
             None,
         )?;
+        self.forget_copied_list(node, mark, &bound)?;
         let args = bound
             .into_iter()
             .zip(&signature.params)
@@ -2709,10 +2729,9 @@ impl<'l> Lowerer<'l, '_> {
             });
             args.push(lowered?);
         }
-        let span = self.span(node)?;
         if packing.has_rest() || args.len() < params.len() {
             let authored = args.iter().copied().map(TypedArrayElement::Value).collect();
-            self.keep_authored_arguments(span, authored);
+            self.keep_authored_arguments(node, held.is_some(), authored)?;
         }
         let omitted = params
             .iter()

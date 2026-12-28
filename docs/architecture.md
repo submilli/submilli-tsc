@@ -299,6 +299,13 @@ its `this` that class, called through it, by name, `this` or `super`; a
 static reached through a class, its nearest redeclaration, and the
 redeclaration's read held at the checker's type in a declaration;
 INT-069, D-435; INT-074, D-492),
+`host_statics` (a static a class inherits from a built-in class that the
+global scope renders as an interface beside its constructor's value,
+`RegExp` and the `Temporal` types: the value's member, whatever names the
+class; INT-132, D-1249),
+`shared_arguments` (the arguments of a call in a copied static member that
+read its `this`, each bound to a closure, so that the list of written
+arguments the member's bodies share is each one's own; INT-132, D-1252),
 `private_names` (a class's `#private` members, CD-028: each access names
 the class that declares the name, its receiver viewed as that class; a
 private static through a subclass's `this` throws; `#x in o`; INT-130,

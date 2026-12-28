@@ -560,6 +560,9 @@ pub(super) struct Lowerer<'l, 'a> {
     /// body run on it may read a static field before the field's
     /// initializer has run, by the class (`static_copies`), found once each.
     pub(super) early_reads: FxHashMap<MangledName, super::static_copies::StaticPlaces>,
+    /// The arguments of calls that a static member's copies share
+    /// (`shared_arguments`).
+    pub(super) sharing: super::shared_arguments::Sharing,
     /// The targets of an assignment pattern being written, each with its
     /// element and the checker's type of the element's read
     /// (`assignment_patterns`), which the type of the value written to a
@@ -730,6 +733,13 @@ pub(super) struct Work {
     pub(super) entries: Vec<submilli_front_end::TypeSymbol>,
 }
 
+/// What a walk of the program by a rule of `shared_arguments` gives: what it
+/// lowered, or the rule to lower the program again by.
+enum Walked {
+    Lowered(Box<(Lowered, Work)>),
+    Again(super::shared_arguments::Rule),
+}
+
 /// [`lower_script`], with the work it did.
 pub(super) fn lower_script_counting<'a>(
     ast: &'a Ast,
@@ -740,6 +750,37 @@ pub(super) fn lower_script_counting<'a>(
     covering: Covering,
     check_again: super::CheckAgain,
 ) -> Result<(Lowered, Work), LoweringFailure> {
+    // (Twice at most: only the walk by the first rule asks for another.)
+    let mut rule = super::shared_arguments::Rule::default();
+    loop {
+        let (library, covering) = (library.unread(), covering.clone());
+        match lower_script_by(
+            rule,
+            ast,
+            checker,
+            files,
+            library,
+            modules,
+            covering,
+            check_again,
+        )? {
+            Walked::Lowered(lowered) => return Ok(*lowered),
+            Walked::Again(next) => rule = next,
+        }
+    }
+}
+
+/// [`lower_script_counting`] by the rule `rule`.
+fn lower_script_by<'a>(
+    rule: super::shared_arguments::Rule,
+    ast: &'a Ast,
+    checker: &mut Checker<'a>,
+    files: &Files<'_>,
+    library: Library<'_>,
+    modules: &ModuleSet,
+    covering: Covering,
+    check_again: super::CheckAgain,
+) -> Result<Walked, LoweringFailure> {
     // The types the script declares, found before anything is lowered so
     // that any type can name any of them (INT-016).
     let mut script_types =
@@ -748,8 +789,15 @@ pub(super) fn lower_script_counting<'a>(
     let library = library.with_script(&script_types);
     let mut lowerer = Lowerer::new(ast, checker, files, library, modules, covering);
     lowerer.stored_reads.check_again = check_again == super::CheckAgain::Allowed;
+    lowerer.sharing = super::shared_arguments::Sharing::of(rule);
+    let walked = lowerer.lower_root();
+    // A call whose arguments the bodies of a copied static member cannot
+    // share decides how the whole program shares them.
+    if let Some(rule) = lowerer.sharing.lowered_again_by() {
+        return Ok(Walked::Again(rule));
+    }
     // A failure keeps the errors the lowering reported before it.
-    if let Err(failure) = lowerer.lower_root() {
+    if let Err(failure) = walked {
         return Err(LoweringFailure {
             failure,
             diagnostics: lowerer.sorted_refusals(),
@@ -757,7 +805,7 @@ pub(super) fn lower_script_counting<'a>(
     }
     if !lowerer.stored_reads.undefined_reads.is_empty() {
         let with_errors = lowerer.covering.has_errors();
-        return Ok((
+        return Ok(Walked::Lowered(Box::new((
             Lowered {
                 typed_ast: lowerer.typed_ast,
                 externals: lowerer.externals,
@@ -768,7 +816,7 @@ pub(super) fn lower_script_counting<'a>(
                 undefined_reads: lowerer.stored_reads.undefined_reads,
             },
             Work::default(),
-        ));
+        ))));
     }
     let work = Work {
         printed_types: lowerer.printed_types,
@@ -805,7 +853,7 @@ pub(super) fn lower_script_counting<'a>(
     };
     let refusals = lowerer.sorted_refusals();
     let with_errors = lowerer.covering.has_errors();
-    Ok((
+    Ok(Walked::Lowered(Box::new((
         Lowered {
             typed_ast: lowerer.typed_ast,
             externals: lowerer.externals,
@@ -816,7 +864,7 @@ pub(super) fn lower_script_counting<'a>(
             undefined_reads: super::UndefinedReads::default(),
         },
         work,
-    ))
+    ))))
 }
 
 /// A failure of the lowering (an internal failure or a limit), with the
@@ -1291,6 +1339,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             script_subclasses: FxHashMap::default(),
             static_methods_reading_this: FxHashMap::default(),
             copied_declarations: FxHashSet::default(),
+            sharing: super::shared_arguments::Sharing::default(),
             auto_accessor_storages: FxHashMap::default(),
             private_declarations: FxHashMap::default(),
             copy_refusals: Vec::new(),
@@ -2741,6 +2790,11 @@ impl Lowerer<'_, '_> {
         self.refusals.truncate(mark);
     }
 
+    /// The level of the typed tree the walk is at.
+    pub(super) fn level(&self) -> u32 {
+        self.depth
+    }
+
     /// How much the side tables keyed by span were given so far: where a
     /// walk that a placeholder may replace starts.
     pub(super) fn kept_mark(&self) -> usize {
@@ -2875,8 +2929,40 @@ impl Lowerer<'_, '_> {
         self.kept.push(Kept::RestPackedCall(key, before));
     }
 
-    /// The written arguments of the call at `span`, kept by its span.
+    /// The written arguments of the call `node`, kept by its span; `held`
+    /// where they are reads of the temporaries that hold them.
+    ///
+    /// A copy of a static member (`static_copies`) shares its calls' spans
+    /// with the member's own body and the other copies, and the list is one
+    /// for all of them. Where the lists say the same, as an argument that reads
+    /// `this` or `super` is held so that they do (`shared_arguments`), the one
+    /// of the body lowered first stays: the back end walks that body first for
+    /// the names a closure captures, and reads an expression once, so that a
+    /// later list's reads, met there, would be no captures of the closure they
+    /// are in (D-1252). Where they do not (`Rule::LastBody`), the last
+    /// list stays, which is right for one of the bodies (I-1585).
     pub(super) fn keep_authored_arguments(
+        &mut self,
+        node: Node,
+        held: bool,
+        authored: Vec<submilli_front_end::typed_ast::TypedArrayElement>,
+    ) -> Step<()> {
+        let span = self.span(node)?;
+        let key = (span.file.0, span.start, span.end);
+        if !held
+            && !self.sharing.keeps_the_last()
+            && self.in_static_copy()
+            && self.typed_ast.authored_arguments.contains_key(&key)
+            && self.arguments_say_the_same(node)
+        {
+            return Ok(());
+        }
+        self.keep_authored_list(span, authored);
+        Ok(())
+    }
+
+    /// The written arguments of the call at `span`, kept by its span.
+    pub(super) fn keep_authored_list(
         &mut self,
         span: Span,
         authored: Vec<submilli_front_end::typed_ast::TypedArrayElement>,
@@ -2894,14 +2980,10 @@ impl Lowerer<'_, '_> {
     /// that another copy's call would read the list's held temporaries.
     pub(super) fn drop_authored_arguments_since(&mut self, mark: usize, at: Span) {
         let key = (at.file.0, at.start, at.end);
-        let before = self.kept.iter().skip(mark).find_map(|kept| match kept {
-            Kept::AuthoredArguments(kept, before) if *kept == key => Some(before.clone()),
-            _ => None,
-        });
-        let Some(before) = before else {
+        let Some(before) = self.authored_arguments_before(mark, at) else {
             return;
         };
-        match before {
+        match before.cloned() {
             Some(before) => {
                 self.typed_ast.authored_arguments.insert(key, before);
             }
@@ -2909,6 +2991,20 @@ impl Lowerer<'_, '_> {
                 self.typed_ast.authored_arguments.remove(&key);
             }
         }
+    }
+
+    /// The written arguments that the span `at` had at `mark`, where the walk
+    /// since then kept some there: `None` for a span that had none.
+    pub(super) fn authored_arguments_before(
+        &self,
+        mark: usize,
+        at: Span,
+    ) -> Option<Option<&Vec<submilli_front_end::typed_ast::TypedArrayElement>>> {
+        let key = (at.file.0, at.start, at.end);
+        self.kept.iter().skip(mark).find_map(|kept| match kept {
+            Kept::AuthoredArguments(kept, before) if *kept == key => Some(before.as_ref()),
+            _ => None,
+        })
     }
 
     /// The receiver `ty` of the function expression `closure`
@@ -3176,15 +3272,12 @@ impl Lowerer<'_, '_> {
             self.collect_shapes(&layout);
         }
         // A static read or called through a subclass that inherits it.
-        let subclass = match &kind {
-            TypedExprKind::GlobalRef { mangled, .. }
-            | TypedExprKind::Call { mangled, .. }
-            | TypedExprKind::FunctionRef { mangled, .. }
-                if !self.static_receivers.is_empty() =>
-            {
-                self.static_receivers.get(&(span, mangled.clone())).cloned()
-            }
-            _ => None,
+        let subclass = if self.static_receivers.is_empty() {
+            None
+        } else {
+            static_use(&kind)
+                .and_then(|mangled| self.static_receivers.get(&(span, mangled.into_owned())))
+                .cloned()
         };
         let id = self
             .typed_ast
@@ -4711,6 +4804,35 @@ impl Lowerer<'_, '_> {
         self.printed_types = self.printed_types.saturating_add(1);
         self.type_texts.insert(t, Rc::from(text.as_str()));
         text
+    }
+}
+
+/// The static an expression of the tree reads or calls, as
+/// `inherited_static_receivers` lists one named through a subclass: a static
+/// of a class by its function or its global, or a method of a built-in's
+/// constructor (`host_statics`) by its interface. `None` for any other
+/// expression.
+pub(super) fn static_use(kind: &TypedExprKind) -> Option<std::borrow::Cow<'_, MangledName>> {
+    use std::borrow::Cow;
+    match kind {
+        TypedExprKind::GlobalRef { mangled, .. }
+        | TypedExprKind::Call { mangled, .. }
+        | TypedExprKind::FunctionRef { mangled, .. } => Some(Cow::Borrowed(mangled)),
+        TypedExprKind::MethodCall {
+            iface,
+            member: submilli_front_end::Member::Named(name),
+            private_name: None,
+            ..
+        }
+        | TypedExprKind::GenericMethodCall {
+            iface,
+            member: submilli_front_end::Member::Named(name),
+            private_name: None,
+            ..
+        } => Some(Cow::Owned(submilli_front_end::mangle::extend(
+            iface, &name.name,
+        ))),
+        _ => None,
     }
 }
 

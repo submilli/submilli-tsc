@@ -60,6 +60,18 @@ struct NamedKeyMember<'l> {
 }
 
 impl<'l> Lowerer<'l, '_> {
+    /// The receiver `left` of a member by a key of several names, where it
+    /// names the global scope, or the class a static member runs on, whose
+    /// statics are a built-in's constructor's (`this[k]`, `host_statics`).
+    fn receiver_of_names(&mut self, left: Node) -> Option<super::function_values::NamedReceiver> {
+        match self.named_receiver(left) {
+            None if self.is_host_receiver(left) => {
+                Some(super::function_values::NamedReceiver::plain())
+            }
+            named => named,
+        }
+    }
+
     /// The members the key of the element access `node` names, where the
     /// receiver names the global scope ([`Self::named_receiver`]) and the
     /// key's type (or its bound's) is a union of string literals (or, of a
@@ -71,7 +83,7 @@ impl<'l> Lowerer<'l, '_> {
     fn named_key_members(&mut self, node: Node) -> Step<Option<Vec<NamedKeyMember<'l>>>> {
         let ast = self.ast;
         let left = node.expression(ast);
-        let Some(named) = self.named_receiver(left) else {
+        let Some(named) = self.receiver_of_names(left) else {
             return Ok(None);
         };
         let key = super::expressions::skip_parentheses(ast, node.argument_expression(ast));
@@ -139,7 +151,9 @@ impl<'l> Lowerer<'l, '_> {
                     Ok(Some(InterfaceMember {
                         owner,
                         kind: MemberKind::Method(MemberKey::Named(_), _),
-                    })) if super::function_values::is_static_method(owner, &name) => {
+                    })) if super::function_values::is_static_method(owner, &name)
+                        && !self.redeclares_host_static(left, &name) =>
+                    {
                         NamedRead::StaticMethod(owner)
                     }
                     Ok(Some(InterfaceMember {
@@ -217,7 +231,7 @@ impl<'l> Lowerer<'l, '_> {
     ) -> Step<(TypedExprKind, Type)> {
         let left = node.expression(self.ast);
         // A defence: the members are of a named receiver.
-        let Some(named) = self.named_receiver(left) else {
+        let Some(named) = self.receiver_of_names(left) else {
             return Err(self.refuse_kind(node));
         };
         // (A type parameter's key of one name: the read is of its member's
@@ -228,8 +242,10 @@ impl<'l> Lowerer<'l, '_> {
             (None, [only]) => only.ty.clone(),
             (ty, _) => self.access_type(node, ty)?,
         };
-        self.after_receiver_effects(node, &named.effects, |lowerer| {
-            lowerer.named_key_sequence(node, members, &ty)
+        self.after_host_class(node, left, |lowerer| {
+            lowerer.after_receiver_effects(node, &named.effects, |lowerer| {
+                lowerer.named_key_sequence(node, members, &ty)
+            })
         })
     }
 
@@ -321,6 +337,8 @@ impl<'l> Lowerer<'l, '_> {
                 self.intrinsic_value_at(node, name, intrinsic, declared)?
             }
             NamedRead::StaticMethod(owner) => {
+                let left = node.expression(self.ast);
+                self.note_host_static_use(node, left, (owner, &name.name))?;
                 self.lower_static_method_value_at(node, owner, name, declared)?
             }
             NamedRead::Value(value) => self.global_reference(value, name, member.ty.clone())?,

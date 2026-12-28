@@ -14373,6 +14373,26 @@ fn the_validators_guards_of_inheritance_hold_past_the_trees_classes_and_in_closu
         defect_with(&typed_ast, &externals),
         "a static's receiver is no class that inherits the static"
     );
+    // A static of a built-in's constructor (`host_statics`): its call and
+    // its read are listed with the class they are reached through, which
+    // extends the built-in's class whose constructor's interface has it.
+    let (typed_ast, mut externals) = lowered_tree(
+        "class R extends RegExp {}\nfunction main(): string {\n  const f = R.escape;\n  return R.escape(\".\") + f(\".\");\n}\n",
+    );
+    assert_eq!(typed_ast.inherited_static_receivers.len(), 3);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    externals.constructor_interfaces.clear();
+    assert_eq!(
+        defect_with(&typed_ast, &externals),
+        "a static's receiver is no class that inherits the static"
+    );
+    externals
+        .constructor_interfaces
+        .insert(prelude("RegExp"), prelude("MapConstructor"));
+    assert_eq!(
+        defect_with(&typed_ast, &externals),
+        "a static's receiver is no class that inherits the static"
+    );
     let super_method = |t: &TypedAst| {
         expression_ids(t, |e| {
             matches!(e.kind, TypedExprKind::SuperMethodCall { .. })

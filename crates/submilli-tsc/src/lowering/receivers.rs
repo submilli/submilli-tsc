@@ -348,6 +348,11 @@ impl<'l> Lowerer<'l, '_> {
             // through, which no form but a class's value passes (row
             // `class-values`, EXT-001, D-435).
             Some(Err(class)) if self.static_this_class(node).is_some() => {
+                // The receiver of a static the class inherits from a
+                // built-in's constructor (`host_statics`).
+                if let Some(receiver) = self.host_static_receiver(node) {
+                    return self.lower_host_constructor(node, receiver);
+                }
                 // (The receiver of a static the routes take as a value
                 // only where it is refused for what the access does: a
                 // `delete`, a static method written, `classes`.)

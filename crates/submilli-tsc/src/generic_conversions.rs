@@ -85,7 +85,11 @@
 )]
 
 pub(crate) mod higher_order;
+#[cfg(test)]
+mod tests;
 
+use std::collections::VecDeque;
+use std::hash::Hash;
 use std::rc::Rc;
 
 use crate::diagnostic::{Diagnostic, Stc};
@@ -112,7 +116,7 @@ const MAX_DEPTH: usize = 64;
 /// type it explores in full is kept, so a type of no generic function
 /// nested past [`MAX_DEPTH`] is known to hold none (a flow of plain data
 /// that deep is no undecided one).
-const HOLDS_MAX_DEPTH: u32 = submilli_front_end::compiler_limits::MAX_TYPE_DEPTH;
+const HOLDS_MAX_DEPTH: usize = submilli_front_end::compiler_limits::MAX_TYPE_DEPTH as usize;
 
 /// How many times a type of one recursion identity may recur on a walk's
 /// path, by newer instantiations: the checker's `isDeeplyNestedType` (three,
@@ -339,7 +343,6 @@ impl<'c, 'a, 's> Rule<'c, 'a, 's> {
             holds: memo.holds,
             budget: memo.budget,
             positions: memo.positions,
-            cut: false,
             branches: BranchInstances::default(),
             held_walks: higher_order::HeldWalks::default(),
         }
@@ -474,8 +477,6 @@ struct Rule<'c, 'a, 's> {
     budget: usize,
     /// The arguments' positions of the calls asked about.
     positions: ArgumentPositions,
-    /// Whether the current walk was cut by its depth or the budget.
-    cut: bool,
     /// The instances of the generic branches of the conditional callees
     /// met so far (a call is met before its callee's branches).
     branches: BranchInstances,
@@ -606,12 +607,7 @@ impl Rule<'_, '_, '_> {
         if let Some(found) = self.walked.get(&(own, slot)) {
             return *found;
         }
-        self.cut = false;
-        let found = match self.walk_pairs(own, slot) {
-            Some(rejection) => Walked::Found(rejection),
-            None if self.cut => Walked::Cut,
-            None => Walked::Clean,
-        };
+        let found = self.walk_pairs((own, slot));
         self.walked.insert((own, slot), found);
         found
     }
@@ -1042,15 +1038,8 @@ impl Rule<'_, '_, '_> {
         })
     }
 
-    /// The finding of the walk of a value of `own` received as `slot`,
-    /// once per pair: a depth-first walk of the relation's pairs
-    /// ([`pairs`]) from them, each pair explored in full with no finding
-    /// below it, and reaching back to no pair above it, kept clean for
-    /// every later walk; a pair on the path related as it is (TypeScript's
-    /// relation assumes it); one deeply nested on both sides (the checker's
-    /// `isDeeplyNestedType`, [`MAX_NESTING`]) taken as related, as the
-    /// checker takes it, with the pairs above it kept out of `clean`. The
-    /// first of the row's pairs found is the finding.
+    /// The finding of the walk of a value of `own` received as `slot`
+    /// ([`Self::walk_pairs`]).
     fn walk(&mut self, own: TypeId, slot: TypeId) -> Option<Rejection> {
         match self.walk_outcome(own, slot) {
             Walked::Found(rejection) => Some(rejection),
@@ -1058,141 +1047,209 @@ impl Rule<'_, '_, '_> {
         }
     }
 
-    fn walk_pairs(&mut self, own: TypeId, slot: TypeId) -> Option<Rejection> {
-        let mut frames: Vec<PairFrame> = Vec::new();
-        // The path's sources and targets, and each pair's place on it.
-        let mut sources: Vec<TypeId> = vec![own];
-        let mut targets: Vec<TypeId> = vec![slot];
-        let mut on_path: FxHashMap<(TypeId, TypeId), usize> = FxHashMap::default();
-        on_path.insert((own, slot), 0);
-        // The pairs explored in full that reach back above themselves, with
-        // their place: clean once the pair they reach back to is (one cycle
-        // of pairs, all explored then), dropped where a cut is below it.
-        let mut cycle: Vec<((TypeId, TypeId), usize)> = Vec::new();
-        let children = self.pairs_within_budget(own, slot);
-        frames.push(PairFrame::new((own, slot), children, 0));
-        while let Some(frame) = frames.last_mut() {
-            let Some(child) = frame.children.get(frame.next).copied() else {
-                let done = frames.pop()?;
+    /// What the walk of the relation's pairs ([`pairs`]) from `root` finds,
+    /// each pair explored once: a pair met again is related as it is
+    /// (TypeScript's relation assumes it), and one deeply nested on both
+    /// sides ([`Self::is_deeply_nested_pair`]) taken as related, as the
+    /// checker takes it. The first of the row's pairs met is the finding;
+    /// the pairs below which the walk explored all are kept clean for every
+    /// later one.
+    fn walk_pairs(&mut self, root: Pair) -> Walked {
+        let mut walked = Explored::default();
+        if let Some(rejection) = self.walk_depth_first(root, &mut walked) {
+            self.keep_clean(&walked);
+            return Walked::Found(rejection);
+        }
+        if walked.stopped {
+            return self.walk_breadth_first(root, walked);
+        }
+        self.keep_clean(&walked);
+        Walked::Clean
+    }
+
+    /// The first of the row's pairs below `root`, each pair explored once,
+    /// in the order the relation meets them; notes in `walked` what it
+    /// explored and where a bound stopped it.
+    fn walk_depth_first(&mut self, root: Pair, walked: &mut Explored<Pair>) -> Option<Rejection> {
+        // The path's sources and targets.
+        let mut sources: Vec<TypeId> = Vec::new();
+        let mut targets: Vec<TypeId> = Vec::new();
+        let mut frames: Vec<(Pair, std::vec::IntoIter<Pair>)> = Vec::new();
+        let mut entered = Some((root, self.pairs_within_budget(root)));
+        loop {
+            if let Some((pair, below)) = entered.take() {
+                sources.push(pair.0);
+                targets.push(pair.1);
+                frames.push((pair, below.clone().unwrap_or_default().into_iter()));
+                walked.enter(pair, below);
+            }
+            let Some((parent, children)) = frames.last_mut() else {
+                return None;
+            };
+            let parent = *parent;
+            let Some(child) = children.next() else {
+                frames.pop();
                 sources.pop();
                 targets.pop();
-                on_path.remove(&done.pair);
-                let index = frames.len();
-                if done.bounded {
-                    cycle.retain(|(_, place)| *place <= index);
-                } else if done.reaches >= index {
-                    self.clean.insert(done.pair);
-                    while let Some((pair, _)) = cycle.pop_if(|(_, place)| *place > index) {
-                        self.clean.insert(pair);
-                    }
-                } else {
-                    cycle.push((done.pair, index));
-                }
-                if let Some(parent) = frames.last_mut() {
-                    parent.truncated |= done.truncated;
-                    parent.bounded |= done.bounded;
-                    parent.reaches = parent.reaches.min(done.reaches);
-                }
                 continue;
             };
-            frame.next = frame.next.saturating_add(1);
-            let (value, receiver) = child;
-            if value == receiver || self.clean.contains(&child) {
-                continue;
-            }
-            if let Some(place) = on_path.get(&child).copied() {
-                if let Some(frame) = frames.last_mut() {
-                    frame.reaches = frame.reaches.min(place);
-                }
-                continue;
-            }
-            // Both sides deeply nested (the checker's `isDeeplyNestedType`
-            // on the path's sources and targets): TypeScript's relation
-            // takes the pair as related (`Maybe`), and the walk stops there,
-            // a cut that keeps the pairs above it out of `clean`.
-            let deeply_nested = self
-                .checker
-                .is_deeply_nested_type(value, &sources, MAX_NESTING)
-                && self
-                    .checker
-                    .is_deeply_nested_type(receiver, &targets, MAX_NESTING);
-            if deeply_nested || frames.len() > MAX_DEPTH || self.budget == 0 {
-                self.cut |= !deeply_nested;
-                if let Some(frame) = frames.last_mut() {
-                    frame.truncated = true;
-                    frame.bounded |= !deeply_nested;
-                }
-                continue;
-            }
-            self.budget = self.budget.saturating_sub(1);
-            // A value of an object type of a generic call signature beside
-            // properties (an interface, which is no generic function type)
-            // received at a type of plain call signatures only: called
-            // there with no type arguments, G1 (INT-050's review, round
-            // 12).
-            if !is_generic_function_type(self.checker, value)
-                && has_generic_call_signature(self.checker, value)
-                && has_plain_call_signatures_only(self.checker, receiver)
+            if child.0 == child.1
+                || self.clean.contains(&child)
+                || walked.below.contains_key(&child)
             {
-                return Some(Rejection::Nested {
-                    generic: value,
-                    plain: receiver,
-                });
+                continue;
             }
-            // A generic function inside the value: received as TypeScript
-            // relates it there (the root is `root_conversion`'s).
-            if is_generic_function_type(self.checker, value) {
-                match conversion_at(self.checker, value, receiver) {
-                    RootConversion::Instantiate { member, .. } => {
-                        return Some(Rejection::Nested {
-                            generic: value,
-                            plain: member,
-                        });
+            if self.is_deeply_nested_pair(child, &sources, &targets) {
+                walked.skip(parent);
+                continue;
+            }
+            if frames.len() > MAX_DEPTH || self.budget == 0 {
+                walked.cut(parent);
+                continue;
+            }
+            match self.enter_pair(child) {
+                EnteredPair::Rejected(rejection) => {
+                    // (What the path's pairs hold is not known in full.)
+                    walked
+                        .unfinished
+                        .extend(frames.iter().map(|(pair, _)| *pair));
+                    return Some(rejection);
+                }
+                EnteredPair::Passed => {}
+                EnteredPair::Below(below) => entered = Some((child, below)),
+            }
+        }
+    }
+
+    /// The first of the row's pairs below `root` that a bound kept
+    /// [`Self::walk_depth_first`] (whose pairs are `walked`) from: each pair
+    /// by a shortest path, so a cycle of many pairs, which that walk leaves
+    /// by a long one, is within the bounds, and no pair is explored again.
+    fn walk_breadth_first(&mut self, root: Pair, mut walked: Explored<Pair>) -> Walked {
+        let cuts = std::mem::take(&mut walked.unfinished);
+        let mut order = BreadthFirst::from(root);
+        while let Some(pair) = order.queue.pop_front() {
+            if !walked.below.contains_key(&pair) {
+                match self.enter_pair(pair) {
+                    EnteredPair::Rejected(rejection) => {
+                        walked.end_at(order.path(pair), &order, cuts);
+                        self.keep_clean(&walked);
+                        return Walked::Found(rejection);
                     }
-                    RootConversion::Rejected(rejection) => return Some(rejection),
-                    // (A generic function inside the value at a union of
-                    // plain function types it fits more than once: G1.)
-                    RootConversion::Ambiguous { slot } => {
-                        return Some(Rejection::Nested {
-                            generic: value,
-                            plain: slot,
-                        });
-                    }
-                    // Passed as it is (the walk does not descend into it:
-                    // its methods' instantiations at each level would make
-                    // the walk of two generic interfaces exponential; its
-                    // parameters are read at a value's root, `flow_finding`,
-                    // and by the tree's check of the lowering).
-                    RootConversion::Same { .. } => {
-                        self.clean.insert(child);
-                        continue;
-                    }
-                    RootConversion::None | RootConversion::Unrelated { .. } => {
-                        self.clean.insert(child);
-                        continue;
-                    }
+                    EnteredPair::Passed => continue,
+                    EnteredPair::Below(below) => walked.enter(pair, below),
                 }
             }
-            let children = self.pairs_within_budget(value, receiver);
-            let index = frames.len();
-            on_path.insert(child, index);
-            sources.push(child.0);
-            targets.push(child.1);
-            frames.push(PairFrame::new(child, children, index));
+            let children = walked.below.get(&pair).cloned().unwrap_or_default();
+            let path = order.path(pair);
+            let (sources, targets): (Vec<TypeId>, Vec<TypeId>) = path.into_iter().unzip();
+            for child in children {
+                if child.0 == child.1
+                    || self.clean.contains(&child)
+                    || order.is_reached(child)
+                    || self.is_deeply_nested_pair(child, &sources, &targets)
+                {
+                    continue;
+                }
+                let explored = walked.below.contains_key(&child);
+                if sources.len() > MAX_DEPTH || (self.budget == 0 && !explored) {
+                    walked.cut(pair);
+                    continue;
+                }
+                order.reach(child, pair);
+            }
         }
-        None
+        walked.below.retain(|pair, _| order.is_reached(*pair));
+        self.keep_clean(&walked);
+        if walked.unfinished.is_empty() {
+            Walked::Clean
+        } else {
+            Walked::Cut
+        }
+    }
+
+    /// Keeps the pairs of `walked` whose every pair below is explored.
+    fn keep_clean(&mut self, walked: &Explored<Pair>) {
+        let [unfinished] = reaching(&walked.below, [&walked.unfinished]);
+        self.clean.extend(
+            walked
+                .below
+                .keys()
+                .filter(|pair| !unfinished.contains(*pair)),
+        );
+    }
+
+    /// Whether both sides of `pair` are deeply nested (the checker's
+    /// `isDeeplyNestedType` on the path's sources and targets): TypeScript's
+    /// relation takes the pair as related (`Maybe`), and the walk stops
+    /// there.
+    fn is_deeply_nested_pair(
+        &mut self,
+        (value, receiver): Pair,
+        sources: &[TypeId],
+        targets: &[TypeId],
+    ) -> bool {
+        self.checker
+            .is_deeply_nested_type(value, sources, MAX_NESTING)
+            && self
+                .checker
+                .is_deeply_nested_type(receiver, targets, MAX_NESTING)
+    }
+
+    /// The pair `pair`, inside the walk's value: the row's form it is, or
+    /// the pairs below it.
+    fn enter_pair(&mut self, pair: Pair) -> EnteredPair {
+        let (value, receiver) = pair;
+        self.budget = self.budget.saturating_sub(1);
+        // A value of an object type of a generic call signature beside
+        // properties (an interface, which is no generic function type)
+        // received at a type of plain call signatures only: called
+        // there with no type arguments, G1 (INT-050's review, round
+        // 12).
+        if !is_generic_function_type(self.checker, value)
+            && has_generic_call_signature(self.checker, value)
+            && has_plain_call_signatures_only(self.checker, receiver)
+        {
+            return EnteredPair::Rejected(Rejection::Nested {
+                generic: value,
+                plain: receiver,
+            });
+        }
+        // A generic function inside the value: received as TypeScript
+        // relates it there (the root is `root_conversion`'s).
+        if is_generic_function_type(self.checker, value) {
+            return match conversion_at(self.checker, value, receiver) {
+                // (Also a generic function inside the value at a union of
+                // plain function types it fits more than once: G1.)
+                RootConversion::Instantiate { member: plain, .. }
+                | RootConversion::Ambiguous { slot: plain } => {
+                    EnteredPair::Rejected(Rejection::Nested {
+                        generic: value,
+                        plain,
+                    })
+                }
+                RootConversion::Rejected(rejection) => EnteredPair::Rejected(rejection),
+                // Passed as it is (the walk does not descend into it:
+                // its methods' instantiations at each level would make
+                // the walk of two generic interfaces exponential; its
+                // parameters are read at a value's root, `flow_finding`,
+                // and by the tree's check of the lowering).
+                RootConversion::Same { .. }
+                | RootConversion::None
+                | RootConversion::Unrelated { .. } => {
+                    self.clean.insert(pair);
+                    EnteredPair::Passed
+                }
+            };
+        }
+        EnteredPair::Below(self.pairs_within_budget(pair))
     }
 
     /// The pairs below `value` received as `receiver` ([`pairs`]), each
     /// counted against the budget; `None` where the budget is spent (a
     /// cut: the pair is not explored, so it is never clean).
-    fn pairs_within_budget(
-        &mut self,
-        value: TypeId,
-        receiver: TypeId,
-    ) -> Option<Vec<(TypeId, TypeId)>> {
+    fn pairs_within_budget(&mut self, (value, receiver): Pair) -> Option<Vec<Pair>> {
         if self.budget == 0 {
-            self.cut = true;
             return None;
         }
         let found = pairs(self.checker, self.ast, value, receiver);
@@ -1204,118 +1261,171 @@ impl Rule<'_, '_, '_> {
     /// parameters and results, its properties, index signatures, union
     /// members, type arguments, a type parameter's constraint): a value of
     /// no call signature, or a flow of two types of no generic one, has no
-    /// pair to find. A depth-first walk, each type explored in full kept
-    /// for every later one, as [`Self::walk`]'s pairs are.
+    /// pair to find. Each type is explored once, whatever the number of
+    /// paths to it (types that name each other, as the `Temporal` types do,
+    /// are one cycle of many paths, D-1248): depth first, and where a bound
+    /// or the checker's nesting stopped that walk, breadth first, by a
+    /// shortest path to each. A type below which all is explored is kept
+    /// with what it holds for every later walk, whatever ends this one.
     fn holds(&mut self, t: TypeId) -> Holds {
         if let Some(holds) = self.holds.get(&t) {
             return *holds;
         }
-        let mut frames: Vec<HoldsFrame> = Vec::new();
-        // The path's types, and each one's place on it.
-        let mut path: Vec<TypeId> = vec![t];
-        let mut on_path: FxHashMap<TypeId, usize> = FxHashMap::default();
-        on_path.insert(t, 0);
-        // The types explored in full that reach back above themselves, with
-        // their place: kept, with what the type they reach back to holds,
-        // once that one is (one cycle of types, which hold alike), dropped
-        // where a cut is below it.
-        let mut cycle: Vec<(TypeId, usize)> = Vec::new();
-        let root = self.holds_frame(t, 0);
-        frames.push(root);
-        let mut result = Holds::default();
-        while let Some(frame) = frames.last_mut() {
-            // A generic signature found: every type on the path holds one.
-            if frame.holds.generic {
-                for frame in &frames {
-                    self.holds.insert(
-                        frame.t,
-                        Holds {
-                            signature: true,
-                            generic: true,
-                            cut: false,
-                        },
-                    );
-                }
-                return Holds {
-                    signature: true,
-                    generic: true,
-                    cut: false,
-                };
-            }
-            let Some(child) = frame.children.get(frame.next).copied() else {
-                let Some(done) = frames.pop() else {
-                    break;
-                };
-                path.pop();
-                on_path.remove(&done.t);
-                let index = frames.len();
-                if done.truncated {
-                    cycle.retain(|(_, place)| *place <= index);
-                    if frames.is_empty() {
-                        self.holds.insert(done.t, done.holds);
-                    }
-                } else if done.complete(index) || frames.is_empty() {
-                    self.holds.insert(done.t, done.holds);
-                    while let Some((member, _)) = cycle.pop_if(|(_, place)| *place > index) {
-                        self.holds.insert(member, done.holds);
-                    }
-                } else {
-                    cycle.push((done.t, index));
-                }
-                match frames.last_mut() {
-                    Some(parent) => parent.absorb(&done),
-                    None => result = done.holds,
-                }
-                continue;
-            };
-            frame.next = frame.next.saturating_add(1);
-            if let Some(known) = self.holds.get(&child).copied() {
-                frame.holds.merge(known);
-                continue;
-            }
-            if let Some(place) = on_path.get(&child).copied() {
-                if let Some(frame) = frames.last_mut() {
-                    frame.reaches = frame.reaches.min(place);
-                }
-                continue;
-            }
-            let deeply_nested = self
-                .checker
-                .is_deeply_nested_type(child, &path, MAX_NESTING);
-            let too_deep =
-                u32::try_from(frames.len()).map_or(true, |depth| depth > HOLDS_MAX_DEPTH);
-            if deeply_nested || too_deep || self.budget == 0 {
-                // (A cut by deep nesting alone leaves the type complete: its
-                // deeper expansions hold what it does.)
-                if let Some(frame) = frames.last_mut() {
-                    frame.truncated |= !deeply_nested;
-                    frame.holds.cut |= !deeply_nested;
-                }
-                continue;
-            }
-            self.budget = self.budget.saturating_sub(1);
-            let index = frames.len();
-            let next = self.holds_frame(child, index);
-            path.push(child);
-            on_path.insert(child, index);
-            frames.push(next);
+        let mut walked = Explored::default();
+        // The types that hold a call signature of their own, or in a type
+        // an earlier walk kept.
+        let mut signatures: Vec<TypeId> = Vec::new();
+        let mut generic = self.holds_depth_first(t, &mut walked, &mut signatures);
+        if generic.is_none() && walked.stopped {
+            generic = self.holds_breadth_first(t, &mut walked, &mut signatures);
         }
-        result
+        let [signature, unfinished] = reaching(&walked.below, [&signatures, &walked.unfinished]);
+        self.holds.extend(
+            walked
+                .below
+                .keys()
+                .filter(|explored| !unfinished.contains(*explored))
+                .map(|explored| {
+                    let holds = Holds {
+                        signature: signature.contains(explored),
+                        ..Holds::default()
+                    };
+                    (*explored, holds)
+                }),
+        );
+        // Every type on the path to a generic signature holds one.
+        if let Some(path) = generic {
+            let holds = Holds {
+                signature: true,
+                generic: true,
+                cut: false,
+            };
+            self.holds.extend(path.into_iter().map(|t| (t, holds)));
+            return holds;
+        }
+        let holds = Holds {
+            signature: signature.contains(&t),
+            generic: false,
+            cut: unfinished.contains(&t),
+        };
+        self.holds.insert(t, holds);
+        holds
     }
 
-    /// The frame of [`Self::holds`]'s walk for `t` at the path's `index`.
-    fn holds_frame(&mut self, t: TypeId, index: usize) -> HoldsFrame {
-        let mut holds = Holds::default();
-        let children = type_children(self.checker, t, &mut holds);
-        self.budget = self.budget.saturating_sub(children.len());
-        HoldsFrame {
-            t,
-            children,
-            next: 0,
-            holds,
-            reaches: index,
-            truncated: false,
+    /// The path from `t` to the first type below it that holds a generic
+    /// signature, each type explored once; notes in `walked` what it
+    /// explored and where a bound stopped it, and in `signatures` the types
+    /// that hold a signature.
+    fn holds_depth_first(
+        &mut self,
+        t: TypeId,
+        walked: &mut Explored<TypeId>,
+        signatures: &mut Vec<TypeId>,
+    ) -> Option<Vec<TypeId>> {
+        let mut path: Vec<TypeId> = Vec::new();
+        let mut frames: Vec<std::vec::IntoIter<TypeId>> = Vec::new();
+        let mut entered = Some(t);
+        loop {
+            if let Some(at) = entered.take() {
+                path.push(at);
+                if self.explore_type(at, walked, signatures) {
+                    walked.unfinished.extend(path.iter().copied());
+                    return Some(path);
+                }
+                let children = walked.below.get(&at).cloned().unwrap_or_default();
+                frames.push(children.into_iter());
+            }
+            let (Some(children), Some(&parent)) = (frames.last_mut(), path.last()) else {
+                return None;
+            };
+            let Some(child) = children.next() else {
+                frames.pop();
+                path.pop();
+                continue;
+            };
+            if let Some(known) = self.holds.get(&child) {
+                if known.cut {
+                    walked.unfinished.push(parent);
+                }
+            } else if walked.below.contains_key(&child) {
+            } else if self
+                .checker
+                .is_deeply_nested_type(child, &path, MAX_NESTING)
+            {
+                walked.skip(parent);
+            } else if path.len() > HOLDS_MAX_DEPTH || self.budget == 0 {
+                walked.cut(parent);
+            } else {
+                entered = Some(child);
+            }
         }
+    }
+
+    /// [`Self::holds_depth_first`]'s path where a bound kept that walk (whose
+    /// types are `walked`) from a type: each type by a shortest path.
+    /// (Deeper expansions of a type nested in itself on such a path hold
+    /// what it does.)
+    fn holds_breadth_first(
+        &mut self,
+        t: TypeId,
+        walked: &mut Explored<TypeId>,
+        signatures: &mut Vec<TypeId>,
+    ) -> Option<Vec<TypeId>> {
+        let cuts = std::mem::take(&mut walked.unfinished);
+        let mut order = BreadthFirst::from(t);
+        while let Some(at) = order.queue.pop_front() {
+            let path = order.path(at);
+            if !walked.below.contains_key(&at) && self.explore_type(at, walked, signatures) {
+                walked.end_at(path.clone(), &order, cuts);
+                return Some(path);
+            }
+            let children = walked.below.get(&at).cloned().unwrap_or_default();
+            for child in children {
+                if let Some(known) = self.holds.get(&child) {
+                    if known.cut {
+                        walked.unfinished.push(at);
+                    }
+                    continue;
+                }
+                if order.is_reached(child)
+                    || self
+                        .checker
+                        .is_deeply_nested_type(child, &path, MAX_NESTING)
+                {
+                    continue;
+                }
+                let explored = walked.below.contains_key(&child);
+                if path.len() > HOLDS_MAX_DEPTH || (self.budget == 0 && !explored) {
+                    walked.cut(at);
+                } else {
+                    order.reach(child, at);
+                }
+            }
+        }
+        walked.below.retain(|t, _| order.is_reached(*t));
+        None
+    }
+
+    /// Explores the type `at`: notes the types below it in `walked`, and in
+    /// `signatures` whether it holds a call signature of its own or in one
+    /// of them that an earlier walk kept; whether it so holds a generic one.
+    fn explore_type(
+        &mut self,
+        at: TypeId,
+        walked: &mut Explored<TypeId>,
+        signatures: &mut Vec<TypeId>,
+    ) -> bool {
+        let mut own = Holds::default();
+        let children = type_children(self.checker, at, &mut own);
+        self.budget = self.budget.saturating_sub(children.len().saturating_add(1));
+        for known in children.iter().filter_map(|child| self.holds.get(child)) {
+            own.merge(*known);
+        }
+        if own.signature {
+            signatures.push(at);
+        }
+        walked.enter(at, Some(children));
+        own.generic
     }
 
     /// The finding of the call `node`: a call in an optional chain of a
@@ -1821,60 +1931,141 @@ impl Rule<'_, '_, '_> {
     }
 }
 
-/// A pair on the path of [`Rule::walk`].
-struct PairFrame {
-    pair: (TypeId, TypeId),
-    children: Vec<(TypeId, TypeId)>,
-    next: usize,
-    /// The lowest index of the path that the pair's walk reached back to.
-    reaches: usize,
-    /// Whether a bound cut the pair's walk short.
-    truncated: bool,
-    /// Whether its depth or the budget did (a cut by deep nesting alone,
-    /// TypeScript's `Maybe`, leaves the pair as related as the checker
-    /// takes it).
-    bounded: bool,
+/// A type a value comes from, with the type that receives it.
+type Pair = (TypeId, TypeId);
+
+/// What the walk of a value's pairs finds at one ([`Rule::enter_pair`]).
+enum EnteredPair {
+    /// A form of the row.
+    Rejected(Rejection),
+    /// A generic function passed as it is, which the walk does not enter.
+    Passed,
+    /// The pairs below it; `None` where the budget is spent.
+    Below(Option<Vec<Pair>>),
 }
 
-impl PairFrame {
-    /// The frame of `pair` at the path's `index`, of its `children`, or
-    /// cut by the budget where it has none to explore.
-    fn new(pair: (TypeId, TypeId), children: Option<Vec<(TypeId, TypeId)>>, index: usize) -> Self {
-        let cut = children.is_none();
-        PairFrame {
-            pair,
-            children: children.unwrap_or_default(),
-            next: 0,
-            reaches: index,
-            truncated: cut,
-            bounded: cut,
+/// What a walk of types, or of pairs of them, explored.
+struct Explored<N> {
+    /// Each one explored, with the ones below it.
+    below: FxHashMap<N, Vec<N>>,
+    /// Those below which the walk is not known to have explored all.
+    unfinished: Vec<N>,
+    /// Those above one that the checker's nesting kept the walk from, which
+    /// another path may reach.
+    skipped: Vec<N>,
+    /// Whether a bound, or the checker's nesting, kept the walk from one,
+    /// which another path may reach.
+    stopped: bool,
+}
+
+impl<N> Default for Explored<N> {
+    fn default() -> Self {
+        Explored {
+            below: FxHashMap::default(),
+            unfinished: Vec::new(),
+            skipped: Vec::new(),
+            stopped: false,
         }
     }
 }
 
-/// A type on the path of [`Rule::holds`].
-struct HoldsFrame {
-    t: TypeId,
-    children: Vec<TypeId>,
-    next: usize,
-    holds: Holds,
-    reaches: usize,
-    truncated: bool,
+impl<N: Copy + Eq + Hash> Explored<N> {
+    /// `node` entered, `below` the ones below it: explored, unless the
+    /// budget is spent (`None`).
+    fn enter(&mut self, node: N, below: Option<Vec<N>>) {
+        match below {
+            Some(below) => {
+                self.below.insert(node, below);
+            }
+            None => self.cut(node),
+        }
+    }
+
+    /// The walk's depth or the budget kept it from one below `node`.
+    fn cut(&mut self, node: N) {
+        self.stopped = true;
+        self.unfinished.push(node);
+    }
+
+    /// The checker's nesting kept the walk from one below `node`.
+    fn skip(&mut self, node: N) {
+        self.stopped = true;
+        self.skipped.push(node);
+    }
+
+    /// The walk ends at a finding, met by the breadth-first walk `order` at
+    /// the end of `path`: what is below the path is not known, nor below what
+    /// that walk had still to explore, nor below what a bound stopped the
+    /// walk before it at (`cuts`).
+    fn end_at(&mut self, path: Vec<N>, order: &BreadthFirst<N>, cuts: Vec<N>) {
+        self.unfinished.extend(path);
+        let below = &self.below;
+        let unknown = order.queue.iter().filter(|node| !below.contains_key(node));
+        self.unfinished.extend(unknown.copied());
+        self.unfinished.extend(cuts);
+        self.unfinished.append(&mut self.skipped);
+    }
 }
 
-impl HoldsFrame {
-    /// Whether the type's walk, at the path's `index`, is complete: no
-    /// bound cut it, and it reached back to no type above it.
-    fn complete(&self, index: usize) -> bool {
-        !self.truncated && self.reaches >= index
+/// The order of a breadth-first walk of types, or of pairs of them: each
+/// reached once, by a shortest path from the root.
+struct BreadthFirst<N> {
+    queue: VecDeque<N>,
+    /// Each node reached, with the one above it on its path (none of the
+    /// root).
+    above: FxHashMap<N, Option<N>>,
+}
+
+impl<N: Copy + Eq + Hash> BreadthFirst<N> {
+    fn from(root: N) -> Self {
+        BreadthFirst {
+            queue: VecDeque::from([root]),
+            above: FxHashMap::from_iter([(root, None)]),
+        }
     }
 
-    /// What a child's walk `done` found, taken into this one.
-    fn absorb(&mut self, done: &HoldsFrame) {
-        self.holds.merge(done.holds);
-        self.truncated |= done.truncated;
-        self.reaches = self.reaches.min(done.reaches);
+    fn is_reached(&self, node: N) -> bool {
+        self.above.contains_key(&node)
     }
+
+    fn reach(&mut self, node: N, above: N) {
+        self.above.insert(node, Some(above));
+        self.queue.push_back(node);
+    }
+
+    /// The path from the root to `node`, both included.
+    fn path(&self, node: N) -> Vec<N> {
+        let mut path: Vec<N> =
+            std::iter::successors(Some(node), |at| self.above.get(at).copied().flatten()).collect();
+        path.reverse();
+        path
+    }
+}
+
+/// For each of `seeds`, its nodes and those of `below` (each node with the
+/// ones below it) from which one of them is reached.
+fn reaching<N: Copy + Eq + Hash, const COUNT: usize>(
+    below: &FxHashMap<N, Vec<N>>,
+    seeds: [&[N]; COUNT],
+) -> [FxHashSet<N>; COUNT] {
+    let mut above: FxHashMap<N, Vec<N>> = FxHashMap::default();
+    if seeds.iter().any(|seeds| !seeds.is_empty()) {
+        for (node, children) in below {
+            for child in children {
+                above.entry(*child).or_default().push(*node);
+            }
+        }
+    }
+    seeds.map(|seeds| {
+        let mut found = FxHashSet::default();
+        let mut stack = seeds.to_vec();
+        while let Some(node) = stack.pop() {
+            if found.insert(node) {
+                stack.extend(above.get(&node).into_iter().flatten().copied());
+            }
+        }
+        found
+    })
 }
 
 /// The pairs the relation relates below a value of `value` received

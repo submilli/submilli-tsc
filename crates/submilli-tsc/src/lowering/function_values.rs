@@ -68,6 +68,17 @@ pub(super) struct NamedReceiver {
     pub(super) name: Option<Node>,
 }
 
+impl NamedReceiver {
+    /// A receiver of no effect that is no entity name (a class's whose
+    /// statics are a built-in's constructor's, `host_statics`).
+    pub(super) fn plain() -> Self {
+        Self {
+            effects: Vec::new(),
+            name: None,
+        }
+    }
+}
+
 /// An intrinsic read as a value: the function of the tree that calls it,
 /// declared once the script's own functions are
 /// ([`Lowerer::declare_intrinsic_values`]).
@@ -244,8 +255,16 @@ impl<'l> Lowerer<'l, '_> {
         key: Option<Node>,
     ) -> Step<(TypedExprKind, Type)> {
         // (Named inside parentheses or after commas too, after the commas'
-        // operands: `(g(), console).log`, INT-054.)
-        let named = self.named_receiver(left);
+        // operands: `(g(), console).log`, INT-054; or by a class that
+        // inherits it from a built-in's constructor, `Day.from`,
+        // `host_statics`.)
+        let named = if is_static_method(owner, &name.name)
+            && self.note_host_static_use(node, left, (owner, &name.name))?
+        {
+            Some(NamedReceiver::plain())
+        } else {
+            self.named_receiver(left)
+        };
         let Some(named) = named.filter(|_| is_static_method(owner, &name.name)) else {
             return self.lower_method_value(node, left, owner, &name.name, key);
         };
@@ -253,9 +272,16 @@ impl<'l> Lowerer<'l, '_> {
         // receiver's effects.
         let mut effects = named.effects;
         effects.extend(key);
-        self.after_receiver_effects(node, &effects, |lowerer| {
-            lowerer.lower_static_method_value(node, owner, name)
-        })
+        let read = |lowerer: &mut Self| {
+            lowerer.after_receiver_effects(node, &effects, |lowerer| {
+                lowerer.lower_static_method_value(node, owner, name)
+            })
+        };
+        if key.is_some() {
+            self.after_host_class(node, left, read)
+        } else {
+            read(self)
+        }
     }
 
     /// The method `name` of the interface of static dispatch `owner` read

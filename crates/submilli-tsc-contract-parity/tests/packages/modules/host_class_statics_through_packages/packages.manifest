@@ -1,0 +1,7 @@
+# The statics of a class the global scope renders as an interface beside its
+# constructor's value (`Temporal.PlainDate`, `RegExp`), inherited by a class
+# of another module, through the module's namespace too, and by a package's
+# class, called and read by a script and by a script's subclass of it (INT-132
+# (b), I-628).
+@test/days   lib   -
+main         app   @test/days   root

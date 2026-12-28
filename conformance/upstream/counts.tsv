@@ -2,9 +2,9 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3158
-fixtures	pass	2630
-fixtures	refused	36
-fixtures	rejected	202
+fixtures	pass	2632
+fixtures	refused	33
+fixtures	rejected	203
 fixtures	accepted	106
 fixtures	differs	180
 fixtures	fails	4
@@ -52,7 +52,7 @@ reason	dropped type-query-order	2
 reason	dropped unknown-condition	2
 reason	owner EXT-001	29
 reason	owner INT-047	1
-reason	owner INT-098	29
+reason	owner INT-098	26
 reason	owner INT-101	1
 reason	owner INT-116	1
 reason	row absent-globals	3
