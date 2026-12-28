@@ -866,6 +866,11 @@ pub struct Checker<'a> {
     /// `user-predicates`); empty at any other time and in `pin` mode; Go:
     /// checker.go:Checker.
     pub(crate) left_out_calls: super::profile::LeftOutCalls,
+    /// SUBMILLI INTERVENTION (O-137): the reads that hold `undefined` beside
+    /// what the flow walk finds, where the program is checked again for them
+    /// (`take_undefined_reads`, row `missing-read-storage`); empty in any
+    /// other check and in `pin` mode; Go: checker.go:Checker.
+    pub(crate) undefined_reads: FxHashSet<Node>,
     /// SUBMILLI INTERVENTION (O-190): which walk of its reference the next
     /// one is (`flow_type_of_predicate`, row `empty-object-route-truthiness`,
     /// D-1209); `Reference` at any other time and in `pin` mode; Go:
@@ -1464,6 +1469,8 @@ impl<'a> Checker<'a> {
             call_node_skips: Default::default(),
             // SUBMILLI INTERVENTION (O-43): none left out; Go: checker.go:NewChecker.
             left_out_calls: Default::default(),
+            // SUBMILLI INTERVENTION (O-137): none given; Go: checker.go:NewChecker.
+            undefined_reads: FxHashSet::default(),
             // SUBMILLI INTERVENTION (O-190): an ordinary one; Go: checker.go:NewChecker.
             next_walk: Default::default(),
             // SUBMILLI INTERVENTION (O-132): none tested yet; Go: checker.go:NewChecker.

@@ -3500,12 +3500,18 @@ impl Lowerer<'_, '_> {
     /// `stringifies_to_undefined`, by the checker's type of it), or of a
     /// spread one. Every other value has a text.
     ///
-    /// None before row `missing-read-storage` is decided: that row is of
-    /// the reads of row `missing-value` alone, so a missing text stored
-    /// into a place of its own throws at the store, as O-126 says.
+    /// While row `missing-read-storage` is decided, only the calls its rule
+    /// takes as stores (`stored_texts`): the missing text of any other,
+    /// stored into a place of that row, throws at the store, as O-126 says.
     fn text_may_miss(&mut self, node: Node) -> bool {
+        self.text_is_missable(node)
+            && (self.stored_reads.is_decided || self.stored_reads.texts.takes(node))
+    }
+
+    /// [`Self::text_may_miss`] of the call itself, whichever row decides it.
+    fn text_is_missable(&mut self, node: Node) -> bool {
         let ast = self.ast;
-        if !self.stored_reads.is_decided || node.kind(ast) != SyntaxKind::CallExpression {
+        if node.kind(ast) != SyntaxKind::CallExpression {
             return false;
         }
         let callee = super::expressions::skip_parentheses(ast, node.expression(ast));
@@ -3682,6 +3688,39 @@ impl Lowerer<'_, '_> {
                 .declarations
                 .iter()
                 .any(|(declaration, _)| self.declaration_holds(*declaration))
+    }
+
+    /// The expression by which the value `value` may be a read that may find
+    /// no value, where one is found, and the declarations of the locals it
+    /// may be the value of ([`Self::value_sources`]).
+    pub(super) fn missing_sources(&mut self, value: Node) -> (Option<Node>, Vec<Node>) {
+        let sources = self.value_sources(vec![value]);
+        let declarations = sources
+            .declarations
+            .into_iter()
+            .map(|(declaration, _)| declaration)
+            .collect();
+        (sources.found, declarations)
+    }
+
+    /// The values the local that `declaration` declares may take, a
+    /// pattern's element its default ([`Self::declaration_values`]).
+    pub(super) fn values_of_local(&mut self, declaration: Node) -> Vec<Node> {
+        match declaration.kind(self.ast) {
+            SyntaxKind::VariableDeclaration => self.declaration_values(declaration).1,
+            SyntaxKind::BindingElement => {
+                let default = declaration.initializer(self.ast);
+                default.is_some().then_some(default).into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The declaration of the variable the name `name` reads, if it has one.
+    pub(super) fn local_declaration(&self, name: Node) -> Option<Node> {
+        let symbol = self.expression_facts(name)?.symbol?;
+        let declaration = self.checker.sym(symbol).value_declaration;
+        (!declaration.is_nil()).then_some(declaration)
     }
 
     /// Whether the values of the expressions `roots` may be a read that

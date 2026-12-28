@@ -684,8 +684,9 @@ pub(super) fn lower_script<'a>(
     library: Library<'_>,
     modules: &ModuleSet,
     covering: Covering,
+    check_again: super::CheckAgain,
 ) -> Result<Lowered, LoweringFailure> {
-    lower_script_counting(ast, checker, files, library, modules, covering)
+    lower_script_counting(ast, checker, files, library, modules, covering, check_again)
         .map(|(lowered, _)| lowered)
 }
 
@@ -701,6 +702,9 @@ pub(super) struct Lowered {
     /// Whether an error was reported before the lowering or by its rule
     /// of row `missing-read-storage`.
     pub(super) with_errors: bool,
+    /// The reads the program is checked again for (`retyped`): with any,
+    /// nothing is lowered.
+    pub(super) undefined_reads: super::UndefinedReads,
 }
 
 /// What a lowering did that its bounds are stated in.
@@ -734,6 +738,7 @@ pub(super) fn lower_script_counting<'a>(
     library: Library<'_>,
     modules: &ModuleSet,
     covering: Covering,
+    check_again: super::CheckAgain,
 ) -> Result<(Lowered, Work), LoweringFailure> {
     // The types the script declares, found before anything is lowered so
     // that any type can name any of them (INT-016).
@@ -742,12 +747,28 @@ pub(super) fn lower_script_counting<'a>(
     script_types.note_declared_static_accessors(library.types().map(|(symbol, _)| symbol));
     let library = library.with_script(&script_types);
     let mut lowerer = Lowerer::new(ast, checker, files, library, modules, covering);
+    lowerer.stored_reads.check_again = check_again == super::CheckAgain::Allowed;
     // A failure keeps the errors the lowering reported before it.
     if let Err(failure) = lowerer.lower_root() {
         return Err(LoweringFailure {
             failure,
             diagnostics: lowerer.sorted_refusals(),
         });
+    }
+    if !lowerer.stored_reads.undefined_reads.is_empty() {
+        let with_errors = lowerer.covering.has_errors();
+        return Ok((
+            Lowered {
+                typed_ast: lowerer.typed_ast,
+                externals: lowerer.externals,
+                refusals: Vec::new(),
+                unread: Vec::new(),
+                declaration: None,
+                with_errors,
+                undefined_reads: lowerer.stored_reads.undefined_reads,
+            },
+            Work::default(),
+        ));
     }
     let work = Work {
         printed_types: lowerer.printed_types,
@@ -792,6 +813,7 @@ pub(super) fn lower_script_counting<'a>(
             unread: lowerer.unread,
             declaration,
             with_errors,
+            undefined_reads: super::UndefinedReads::default(),
         },
         work,
     ))
@@ -822,8 +844,11 @@ impl Lowerer<'_, '_> {
         let ast = self.ast;
         // Row `missing-read-storage`'s rule (INT-141, D-779), whose errors
         // join those reported before the lowering, then what they all
-        // cover.
+        // cover. A program it checks again is lowered from that check.
         let stored = self.decide_stored_reads()?;
+        if !self.stored_reads.undefined_reads.is_empty() {
+            return Ok(());
+        }
         self.covering.add_errors(&stored);
         self.refusals.extend(stored);
         let roots: Vec<Node> = self.modules.roots().collect();

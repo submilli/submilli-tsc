@@ -54,16 +54,34 @@ fn rejected(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// The texts of the reads `source` refuses as not lowered yet: held where
-/// TypeScript types what holds them by them (STC0025, owner INT-147).
+/// The texts of the reads `source` refuses as not lowered (STC0025): held
+/// where TypeScript types what holds them by them, past the last check of
+/// the program (INT-147).
 fn refused(source: &str) -> Vec<String> {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    texts(source, &diagnostics, |message| {
+        message.starts_with("this compiler cannot lower")
+            && message.contains("may hold the missing value")
+    })
+}
+
+/// The texts of `source`'s errors where a value is used at `T` whose type
+/// TypeScript infers from a read of the rule (INT-147, D-1238). `source`
+/// has no other diagnostic.
+fn rejected_as_inferred(source: &str) -> Vec<String> {
+    let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
+    let found = texts(source, &diagnostics, |message| {
+        message.contains("and TypeScript infers the type here with its `undefined`: ")
+    });
+    assert_eq!(found.len(), diagnostics.len(), "{source}\n{diagnostics:#?}");
+    found
+}
+
+/// The texts of the diagnostics whose message `is_one` takes.
+fn texts(source: &str, diagnostics: &[Diagnostic], is_one: impl Fn(&str) -> bool) -> Vec<String> {
     diagnostics
         .iter()
-        .filter(|diagnostic| {
-            diagnostic.message.starts_with("this compiler cannot lower")
-                && diagnostic.message.contains("may hold the missing value")
-        })
+        .filter(|diagnostic| is_one(&diagnostic.message))
         .map(|diagnostic| {
             let start = usize::try_from(diagnostic.span.start).unwrap();
             let end = usize::try_from(diagnostic.span.end).unwrap();
@@ -320,8 +338,8 @@ fn a_call_ends_the_path_only_where_its_effects_signature_takes_undefined_out() {
 /// the rule's error, naming the place's type; at a check or where `T |
 /// undefined` is taken, the place's plain read (INT-145, I-704); held by a
 /// function's own local, whose type TypeScript infers from it (`never`),
-/// a planned refusal (INT-147, D-809). A read no store of a missing value
-/// reaches is not decided.
+/// it is taken as the place's (INT-147, D-1238). A read no store of a
+/// missing value reaches is not decided.
 #[test]
 fn a_read_narrowed_to_never_after_the_store_is_decided() {
     let program = |body: &str| {
@@ -352,15 +370,10 @@ fn a_read_narrowed_to_never_after_the_store_is_decided() {
         "G = xs[5]; if (G === undefined) { return G ?? 3; } return 0;",
         "G = xs[5]; return G ?? (G ?? 1);",
         "G = xs[5]; if (G === undefined) { return `${G}`.length; } return 0;",
-    ] {
-        accepted(&program(body));
-    }
-    for body in [
         "G = xs[5]; if (G === undefined) { const v = G; return v ?? 1; } return 0;",
         "G = xs[5]; if (G === undefined) { let v; v = G; return v ?? 1; } return 0;",
     ] {
-        assert_eq!(refused(&program(body)), ["G"], "{body}");
-        assert!(rejected(&program(body)).is_empty(), "{body}");
+        accepted(&program(body));
     }
     accepted(&program(
         "G = 1; if (G === undefined) { const n: number = G; return n; } return xs.length;",
@@ -382,7 +395,7 @@ fn a_read_narrowed_to_never_after_the_store_is_decided() {
 /// TypeScript narrows, a captured local's initializer of a type with
 /// `undefined`, a template's span, a string's `+`) take the value as
 /// `undefined` (INT-145, I-693); a closure's result TypeScript infers from
-/// the read is at `T` (INT-147, D-809).
+/// the read is of `T | undefined`, at `T` the rule's error (INT-147).
 #[test]
 fn uses_that_are_no_check_are_the_rules_error() {
     let prefix = "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nfunction show(v: unknown): void {}\nfunction f(xs: number[]): number {\n  G = xs[5];\n";
@@ -410,7 +423,8 @@ fn uses_that_are_no_check_are_the_rules_error() {
     }
     let source =
         format!("{prefix}  let c: number | undefined = G; const g = () => c; return g();\n}}");
-    assert_eq!(rejected(&source), ["c"], "{source}");
+    assert_eq!(rejected_as_inferred(&source), ["return"], "{source}");
+    accepted(&source.replace("return g();", "return g() ?? 6;"));
     // A `for` loop's condition and a `do` loop's are tests.
     accepted(&format!(
         "{prefix}  for (; G;) {{ return 1; }}\n  do {{ G = 0; }} while (G);\n  return 0;\n}}"
@@ -744,8 +758,20 @@ fn many_stores_and_reads_are_decided_in_linear_time() {
     );
 }
 
-/// The reads and the targets around wrappers and other routes: a
-/// shorthand member reads the variable, a read in parentheses is the
+/// A shorthand member reads the variable, and TypeScript types the member by
+/// the read (INT-147).
+#[test]
+fn a_shorthand_member_reads_the_variable() {
+    let program = |last: &str| {
+        format!(
+            "let G: number | undefined = 0;\nfunction f(xs: number[]): number {{ G = xs[5]; const o = {{ G }}; return {last}; }}"
+        )
+    };
+    accepted(&program("o.G ?? 1"));
+    assert_eq!(rejected_as_inferred(&program("o.G + 1")), ["o.G"]);
+}
+
+/// The reads and the targets around wrappers and other routes: a read in parentheses is the
 /// read, a target through `!` stores into the variable of its declared
 /// type, a local annotated with a type that has no `undefined` is no
 /// holding local, and a chain's `?.` on the place tests it.
@@ -753,11 +779,6 @@ fn many_stores_and_reads_are_decided_in_linear_time() {
 fn reads_and_targets_through_wrappers_and_other_routes() {
     let g = "let G: number | undefined = 0;\nlet A: number[] | undefined = [];\n";
     for (body, read) in [
-        // A shorthand member reads `G`.
-        (
-            "function f(xs: number[]): number { G = xs[5]; const o = { G }; return o.G + 1; }",
-            "G",
-        ),
         // An annotated local whose type has no `undefined` is a use at `T`.
         (
             "function f(xs: number[]): number { G = xs[5]; const v: number = G; return v; }",
@@ -940,8 +961,7 @@ fn an_exported_binding_is_a_place() {
 /// A function's own local that holds a read is one no closure reads, by
 /// its symbol: a closure elsewhere that reads another local of its name,
 /// or a library's value of its name, leaves it one (I-699); where a
-/// closure reads it, it is a place, and the read into it is the rule's
-/// error.
+/// closure reads it, it is a place, typed by the read (INT-147).
 #[test]
 fn a_holding_local_is_one_no_closure_reads_by_its_symbol() {
     let a = "let G: number | undefined = 0;\nconst XS: number[] = [1];\nfunction a(): number { G = XS[5]; let v = G; return v ?? 1; }\n";
@@ -955,11 +975,11 @@ fn a_holding_local_is_one_no_closure_reads_by_its_symbol() {
     accepted(
         "let G: number | undefined = 0;\nconst XS: number[] = [1];\nfunction a(): number { G = XS[5]; let Math = G; return Math ?? 1; }\nfunction b(): number { const g = () => Math.abs(-2); return g(); }",
     );
+    let captured = "let G: number | undefined = 0;\nconst XS: number[] = [1];\nfunction a(): number { G = XS[5]; let v = G; const g = () => v; return g() ?? 1; }";
+    accepted(captured);
     assert_eq!(
-        rejected(
-            "let G: number | undefined = 0;\nconst XS: number[] = [1];\nfunction a(): number { G = XS[5]; let v = G; const g = () => v; return g() ?? 1; }"
-        ),
-        ["G"]
+        rejected_as_inferred(&captured.replace("g() ?? 1", "g()")),
+        ["return"]
     );
 }
 
@@ -2433,7 +2453,7 @@ fn an_auto_typed_local_holds_the_read_assigned_to_it() {
     // (A variable of the checker's auto type that holds no read, a
     // module-level `let v;` or one whose initializer is `undefined` or
     // `null`, is narrowed by TypeScript to the read's type by the store:
-    // a planned refusal, INT-147. A `for…of` head's `let`, of the loop's
+    // `T | undefined`, INT-147. A `for…of` head's `let`, of the loop's
     // type, is no such variable: the store is at `T`.)
     for (declared, body) in [
         ("let v;\n", "v = G; return v ?? 8;"),
@@ -2442,8 +2462,12 @@ fn an_auto_typed_local_holds_the_read_assigned_to_it() {
         ("", "let v = null; v = G; return v ?? 8;"),
     ] {
         let source = format!("{declared}{TAKEN_PREFIX}  {body}\n}}");
-        assert_eq!(refused(&source), ["G"], "{source}");
-        assert!(rejected(&source).is_empty(), "{source}");
+        accepted(&source);
+        assert_eq!(
+            rejected_as_inferred(&source.replace("v ?? 8", "v + 8")),
+            ["v"],
+            "{source}"
+        );
     }
     let source =
         format!("{TAKEN_PREFIX}  for (let v of xs) {{ v = G; return v ?? 7; }} return 0;\n}}");
@@ -2988,24 +3012,22 @@ fn a_local_walked_again_each_round_is_charged_its_reads() {
 }
 
 /// A loop head's own variable is neither a place of the rule nor a local
-/// that holds a read: a store of a stored read into it is a planned
-/// refusal (INT-147); a pattern's element there is a held local, and the
-/// locals of a loop's body, of a `for` head and of a clause take it.
+/// that holds a read: TypeScript narrows it to `T | undefined` by the
+/// store of a stored read (INT-147); a pattern's element there is a held
+/// local, and the locals of a loop's body, of a `for` head and of a clause
+/// take it.
 #[test]
-fn a_store_into_a_loop_heads_variable_is_refused_and_other_locals_take_it() {
+fn a_loop_heads_variable_and_other_locals_take_the_read() {
     let prefix = "let G: number | undefined = 0; const us: (number | undefined)[] = [1]; const uss: (number | undefined)[][] = [[1]]; const o: Record<string, number> = { a: 1 };\nexport function main(xs: number[]): number { G = xs[5]; ";
+    assert_eq!(
+        rejected_as_inferred(&format!(
+            "{prefix}for (let v of us) {{ v = G; const s: number = v; return s; }} return 0; }}"
+        )),
+        ["s"]
+    );
     for body in [
         "for (let v of us) { v = G; return v ?? 4; }",
-        "for (let v of us) { v = G; const s: number = v; return s; }",
         "for (let v of us) { v = G; console.log(v); return 12; }",
-    ] {
-        assert_eq!(
-            refused(&format!("{prefix}{body} return 0; }}")),
-            ["G"],
-            "{body}"
-        );
-    }
-    for body in [
         "for (let [v] of uss) { v = G; return v ?? 7; }",
         "for (let k in o) { let w: number | undefined = 1; w = G; return w ?? 5; }",
         "for (let i: number | undefined = 0; i !== 3; i = 3) { i = G; return i ?? 6; }",
@@ -3029,23 +3051,30 @@ fn a_store_into_a_loop_heads_variable_is_refused_and_other_locals_take_it() {
 }
 
 /// A template TypeScript types as a template literal type (a const or a
-/// template-literal context) is a value typed by the read: a planned
-/// refusal (INT-147); one typed `string` takes it. An assignment's value
-/// used beyond a check is typed by the read too; a dispatched call's
-/// argument held for its branches takes it.
+/// template-literal context) is a value typed by the read: with its
+/// `undefined`, which a type of `number` alone does not take (INT-147); one
+/// typed `string` takes it. An assignment's value used beyond a check is
+/// typed by the read too; a dispatched call's argument held for its
+/// branches takes it.
 #[test]
-fn template_literal_types_and_used_assignments_are_refused_and_held_arguments_take_it() {
+fn template_literal_types_used_assignments_and_held_arguments_take_the_read() {
     let prefix = "let G: number | undefined = 0;\nlet H: number | undefined = 0;\nfunction k(x: `${number}` | `id-${string}`): number { return x.length; }\nfunction show(v: unknown): number { return v === undefined ? 3 : 0; }\nclass A { m(v: unknown): number { return v === undefined ? 1 : 0; } }\nclass B { m(v: unknown): number { return v === undefined ? 2 : 0; } }\nexport function f(xs: number[], o: A | B, key: \"m\"): number {\n  G = xs[5];\n  ";
-    for body in [
-        "const t: `${number}` = `${G}`; return t.length;",
-        "const s: `v=${number}` = `v=${G}`; return s.length;",
-        "return k(`${G}`);",
-        "const c = `${G}` as const; return c.length;",
-        "return show(H = G);",
+    for (body, at) in [
+        ("const t: `${number}` = `${G}`; return t.length;", "t"),
+        ("const s: `v=${number}` = `v=${G}`; return s.length;", "s"),
+        ("return k(`${G}`);", "`${G}`"),
     ] {
-        assert_eq!(refused(&format!("{prefix}{body}\n}}")), ["G"], "{body}");
+        assert_eq!(
+            rejected_as_inferred(&format!("{prefix}{body}\n}}")),
+            [at],
+            "{body}"
+        );
     }
     for body in [
+        "const c = `${G}` as const; return c.length;",
+        "const t: `${number | undefined}` = `${G}`; return t.length;",
+        "return show(H = G);",
+        "return (H = G) === undefined ? show(H) : 0;",
         "return `${G}`.length;",
         "return o.m(G);",
         "return o.m(G) + o.m(G);",
@@ -3059,11 +3088,10 @@ fn template_literal_types_and_used_assignments_are_refused_and_held_arguments_ta
 
 /// A `case` clause's `let` of no type and no initializer is no local that
 /// holds a read in either pass (the lowering may declare it around the
-/// `switch`): a stored read assigned to it is a planned refusal (INT-147),
-/// as at the base, never an internal failure; one with a written type
-/// takes it.
+/// `switch`): TypeScript types it `T | undefined` by a stored read assigned
+/// to it (INT-147); one with a written type takes it.
 #[test]
-fn a_case_clauses_auto_typed_let_is_refused_and_an_annotated_one_takes_it() {
+fn a_case_clauses_let_takes_the_read() {
     // (Past a `switch` with a `default` that returns, a `return` is
     // unreachable, TS7027.)
     let program = |clause: &str, declared: &str, tail: &str| {
@@ -3080,8 +3108,12 @@ fn a_case_clauses_auto_typed_let_is_refused_and_an_annotated_one_takes_it() {
     for clause in ["case 0", "default"] {
         for tail in [hoisted, ""] {
             let source = program(clause, "", tail);
-            assert_eq!(refused(&source), ["G"], "{source}");
-            assert!(rejected(&source).is_empty(), "{source}");
+            accepted(&source);
+            assert_eq!(
+                rejected_as_inferred(&source.replace("v ?? 21", "v")),
+                ["return"],
+                "{source}"
+            );
             accepted(&program(clause, ": number | undefined", tail));
         }
     }
@@ -3126,10 +3158,11 @@ fn a_fields_initializer_takes_the_read_where_its_type_holds_undefined() {
 }
 
 /// A `return` and an arrow's body take the read where the function's
-/// result is written with room for `undefined` (`unknown`); where the
-/// result is inferred from the read, it is `T`, the rule's error (I-724).
+/// result is written with room for `undefined` (`unknown`), and where it is
+/// inferred from the read, `T | undefined` then (INT-147, I-724), which a
+/// use at `T` does not take.
 #[test]
-fn a_written_result_takes_the_read_and_an_inferred_one_is_at_t() {
+fn a_written_result_and_an_inferred_one_take_the_read() {
     let prefix = "let G: number | undefined = 1;\n";
     accepted(&format!(
         "{prefix}function r(xs: number[]): unknown {{ G = xs[5]; return G; }}\nexport function main(): number {{ return r([]) === undefined ? 1 : 0; }}\n"
@@ -3137,18 +3170,24 @@ fn a_written_result_takes_the_read_and_an_inferred_one_is_at_t() {
     accepted(&format!(
         "{prefix}export function main(): number {{ const xs: number[] = []; G = xs[5]; return ((): unknown => G)() === undefined ? 2 : 0; }}\n"
     ));
-    assert_eq!(
-        rejected(&format!(
-            "{prefix}function r(xs: number[]) {{ G = xs[5]; return G; }}\nexport function main(): number {{ return r([]) ?? 3; }}\n"
-        )),
-        ["G"]
-    );
-    assert_eq!(
-        rejected(&format!(
-            "{prefix}export function main(): number {{ const xs: number[] = []; G = xs[5]; return (() => G)() ?? 4; }}\n"
-        )),
-        ["G"]
-    );
+    for (declared, call) in [
+        (
+            "function r(xs: number[]) { G = xs[5]; return G; }\n",
+            "r([])",
+        ),
+        ("", "(() => G)()"),
+    ] {
+        let program = |last: &str| {
+            format!(
+                "{prefix}{declared}export function main(): number {{ const xs: number[] = []; G = xs[5]; return {last}; }}\n"
+            )
+        };
+        accepted(&program(&format!("{call} ?? 3")));
+        assert_eq!(
+            rejected_as_inferred(&program(&format!("{call} * 3"))),
+            [call]
+        );
+    }
 }
 
 /// A later round walks only the reads of a new store's own flow container
@@ -3450,30 +3489,40 @@ fn a_walk_past_its_step_budget_forgets_the_walks_that_assumed_its_reads() {
 /// A use at a slot with room for `undefined` whose value TypeScript types
 /// by the read (a literal it does not hold at the slot's type: a
 /// destructuring's source, a literal under `satisfies` of another type; an
-/// arrow's body of no written type) is a planned refusal (INT-147,
-/// D-809); a literal held at its contextual type takes the read. A tagged
+/// arrow's body of no written type) is of `T | undefined`, at `T` the rule's
+/// error there (INT-147); a literal held at its contextual type takes the
+/// read. A tagged
 /// template's span is an argument of its tag: taken where the parameter
 /// has room for `undefined`, the rule's error where it has none. Beside
 /// an operand of the error type, the checker's error is the only one.
 #[test]
-fn a_value_typed_by_the_read_is_refused_and_a_held_one_takes_it() {
-    for body in [
-        "const [a] = [G]; return a.toFixed(1).length;",
-        "const { v } = { v: G }; return v.toFixed(1).length;",
-        "[H] = [G]; return H.toFixed(1).length;",
-        "({ v: H } = { v: G }); return H.toFixed(1).length;",
-        "const b = [G] satisfies unknown[]; return b[0].toFixed(1).length;",
-        "const o = { a: G } satisfies { a: unknown }; return o.a.toFixed(1).length;",
-        "const o = { G } satisfies { G: unknown }; return o.G.toFixed(1).length;",
+fn a_value_typed_by_the_read_and_a_held_one_take_it() {
+    for (body, at) in [
+        ("const [a] = [G]; return a.toFixed(1).length;", "a"),
+        ("const { v } = { v: G }; return v.toFixed(1).length;", "v"),
+        ("[H] = [G]; return H.toFixed(1).length;", "H"),
+        ("({ v: H } = { v: G }); return H.toFixed(1).length;", "H"),
+        (
+            "const b = [G] satisfies unknown[]; return b[0].toFixed(1).length;",
+            "b[0]",
+        ),
+        (
+            "const o = { a: G } satisfies { a: unknown }; return o.a.toFixed(1).length;",
+            "o.a",
+        ),
+        (
+            "const o = { G } satisfies { G: unknown }; return o.G.toFixed(1).length;",
+            "o.G",
+        ),
+        (
+            "const c: number | undefined = G; const o = { f: () => c } satisfies { f: () => unknown }; return o.f().toFixed(1).length;",
+            "o.f()",
+        ),
     ] {
         let source = format!("{TAKEN_PREFIX}  {body}\n}}");
-        assert_eq!(refused(&source), ["G"], "{source}");
-        assert!(rejected(&source).is_empty(), "{source}");
+        assert_eq!(rejected_as_inferred(&source), [at], "{source}");
+        accepted(&source.replace(".toFixed(1).length", " === undefined ? 1 : 0"));
     }
-    let source = format!(
-        "{TAKEN_PREFIX}  const c: number | undefined = G; const o = {{ f: () => c }} satisfies {{ f: () => unknown }}; return o.f().toFixed(1).length;\n}}"
-    );
-    assert_eq!(refused(&source), ["c"], "{source}");
     for body in [
         "const o: { a?: number } = { a: G }; return o.a ?? 5;",
         "const a: (number | undefined)[] = [G]; return a[0] ?? 7;",

@@ -766,6 +766,7 @@ pub(super) fn lowered_asking(
             library,
             &modules,
             covering,
+            super::CheckAgain::Spent,
         ) {
             Ok((lowered, work))
                 if lowered.refusals.is_empty() || !asking.reported.is_empty() || asking.errors =>

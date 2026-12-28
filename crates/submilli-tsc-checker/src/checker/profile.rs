@@ -137,6 +137,12 @@
 //!   TypeScript leaves out where the other side's object may be of both, and
 //!   an `unknown` that equals a value a primitive may be.
 //!
+//! The type row of INT-147 (`stored_reads`):
+//!
+//! - `hook_undefined_read` (row `missing-read-storage`, O-137): in a program
+//!   checked again for the reads the lowering's rule of the row found, each
+//!   is `T | undefined`, so that what TypeScript infers from one is too.
+//!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
 //! pin's.
@@ -188,6 +194,7 @@ mod relations;
 mod shared_type_parameters;
 mod stability;
 mod stated_types;
+mod stored_reads;
 mod undetermined;
 mod void_members;
 mod walk_ends;

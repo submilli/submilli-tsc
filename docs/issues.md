@@ -12484,8 +12484,7 @@ said:
   another narrowed place decides that place's reads in turn (`H = G; H +
   1` is STC0041 at `H`); parity `1000_*`. The uses whose own type the pin
   infers from the read (`id(G) ?? 2`, `{ ...{ a: G } }`, `[...[G]]`,
-  `f(...[G])` of an unannotated spread) keep the rule's error: I-724,
-  owner INT-147 (D-809).
+  `f(...[G])` of an unannotated spread) were I-724, fixed in INT-147.
 
 ## I-694 — A function's own local that holds a read, stored into a place TypeScript narrows, throws at the store
 
@@ -12677,8 +12676,8 @@ said:
   declared type, and a carrier TypeScript typed `never` around it (a comma,
   a conditional) is typed as its parts: each program runs as JavaScript
   (`3`, `undefined`, `1`; parity `1000_*`). Held by a function's own local
-  (`const v = G` in the branch, typed `never`), STC0025, owner INT-147
-  (I-724).
+  (`const v = G` in the branch, typed `never`), it was I-724, fixed in
+  INT-147.
 
 ## I-705 — A shorthand member's default in a destructuring assignment that may find no value loses its value
 
@@ -13092,11 +13091,13 @@ said:
   `undefined`, `1`, `8`; the destructured `a` holds `undefined`; the
   template forms `"undefined"`, `show(H = G)` 3, the defaults 1 and 5,
   the loop head 4.
-- Owner: INT-147: run TypeScript's inference again with the read at the
-  union (a checker query the checker does not offer), or make the row a
-  change of the type the checker computes there (a `SUBMILLI
-  INTERVENTION`), with a parity script of each, missing and present.
-  Pick up after INT-145.
+- Fixed in INT-147 (D-1238): the program is checked again with the read
+  typed `T | undefined`, so every value TypeScript infers from it names
+  `undefined`; each program above runs as JavaScript, and a use of the value
+  at `T` (`id(G) + 1`, and `const t: \`${number}\` = \`${G}\``, whose type
+  does not take `"undefined"`) is STC0041 there. Tests:
+  `tests/lowering_retyped_reads.rs`, `tests/lowering_stored_reads.rs`; parity
+  `1200_*` to `1202_*`.
 
 ## I-725 — A check's missing path whose value the pin's type of the check leaves out reaches a narrowed place
 
@@ -13192,9 +13193,8 @@ said:
   narrow, returns 41. Sound (it throws), not JavaScript's result. So
   does a template's span, `let v; v = G; return \`${v}\`.length;`
   (JavaScript 9; INT-145's rust review, round 5).
-- Owner: INT-147: take a holding local's read at a use whose own type has
-  room for `undefined`, as D-810 takes a stored read's; with a parity
-  script, missing and present.
+- Fixed in INT-147 (D-1239): each program gives JavaScript's result; parity
+  `1203_*`. A use whose type TypeScript infers from the local: I-1555.
 
 ## I-731 — A read that may find no value held as a `switch`'s discriminant throws where the `switch` takes `undefined`
 
@@ -13234,9 +13234,8 @@ said:
   type of a shorthand member's default (`is_held_at_slot` judges it as a
   literal's member), so the read is not taken (D-810). An over-rejection,
   no unsound tree.
-- Owner: INT-147: take the read at a shorthand default whose target's
-  declared type has room for `undefined` (its store into a place of the
-  rule then found in turn), with a parity script, missing and present.
+- Fixed in INT-147 (D-1238): the read is typed `number | undefined`, by which
+  TypeScript types what the pattern stores; parity `1202_*`.
 
 ## I-732 — A missing element read on a front end's held temporary names no receiver (upstream)
 
@@ -16477,7 +16476,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   value (row `missing-value`), so `??`, `?.`, a test, and a result, an argument
   or a literal's member whose type names `undefined` take the missing text as
   `undefined` (parity `1140_json_stringify_of_no_text_where_it_is_tested.ts`). A
-  store into a global, a field or an element is I-1017.
+  store into a global, a field, a parameter or an element was I-1017, closed by
+  INT-147 (D-1240): the place holds `undefined` where every read of it is checked
+  (parity `1204_*`), and the store throws as before where one is not.
 - Program (upstream's fixture `json/stringify_undefined_recovery.ts`, found by
   INT-156's behavior review, 2026-12-24): `function format(value: string |
   undefined): string { return (JSON.stringify(value) ?? "").slice(0, 400); }`,
@@ -18680,3 +18681,106 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: take `declare` on an interface of a package (and on a type alias, which the same check,
   `only_exported`, refuses) as no modifier.
 - Owner: INT-098.
+
+## I-1554 — A `for…of` head's variable that is assigned and then captured gives a module that does not load
+
+- Program (INT-147's generated programs; at the review base too, and with no
+  read that may miss): `function run(ws: (number | undefined)[]): string { for
+  (let r of ws) { r = 5; const g = () => r; return String(g() ?? 4); } return
+  ""; } function main(): string { return run([undefined]); }`; likewise of a
+  `boolean` and a `string`. With no assignment, or with a `let r` in the body,
+  it runs.
+- TypeScript: accepted; JavaScript `5`.
+- Ours: the back end's module does not load: "type mismatch: expected (ref null
+  $type), found (ref $type)". Whether our tree or upstream's codegen is at fault
+  is not settled.
+- Fix: compare the capture's type in the tree with the one a `let` in the body
+  gets; if the tree is right, an upstream note and its Linear issue (D-190).
+- Owner: INT-098.
+
+## I-1555 — A use whose type TypeScript infers from a local that holds a stored read throws
+
+- Program (INT-147): `let G: number | undefined = 1; const xs: number[] = [];
+  function id<T>(x: T): T { return x; } function main(): number { G = xs[5];
+  const v = G; return id(v) ?? 2; }`; likewise `[v].length`, `const t = id(v);
+  return t ?? 2;`, `const a = G, b = [a]`, and (INT-147's behavior review) a
+  template of a template literal type (`` `${v}` as const ``, `` const t:
+  \`${number}\` = `${v}` ``, `` m[`${v}`] = 1 ``), `show(v = G)`, `for (let q
+  of us) { q = v; return q ?? 4; }`, a variable of the checker's auto type (`let
+  k = null; k = v; k ?? 4`), an array declared empty (`a.push(v); a[0] ?? 4`)
+  and a local's store the rule does not follow (`let r = W; r = G; H = r; H ??
+  3` of a `W: number | undefined`), and (its rust review) `[...[v]]` into an
+  `unknown[]`, `v!` and `va(...[v, v])`.
+- And a stored read `H` after a `??` or a `||` whose left operand may be missing by a
+  value that is no stored read, where TypeScript infers a type from the operator:
+  `id(v ?? H) ?? 2`, `id(xs[7] ?? H) ?? 2`, `id(os[7]?.a ?? H)`, `id((G as number) ??
+  H)`, `id(JSON.stringify(u) ?? S)`: STC0041 at `H`, as at the base (D-1238 (5)).
+- TypeScript: accepted; JavaScript `2` (`1`, `2`, …).
+- Ours: `MissingValueError` at `v`, as at INT-147's review base (row
+  `missing-value`): sound, not JavaScript's result. `id(G) ?? 2` itself runs
+  (D-1238), and so does `show(v)` (D-1239).
+- Fix: check the program again with the local's read typed `T | undefined`, as
+  D-1238 does a stored read's, and go back to the check before it where that
+  gives an error: a program that is accepted now (`id(v) + 1`, right where the
+  value is there) must stay so without an operator's decision.
+- Owner: INT-148.
+
+## I-1556 — `x || undefined` and `x ?? undefined` of a missing object are read at its type in silence
+
+- Program (INT-147's generated programs; at its review base too, and with no
+  store): `function needs(v: { k: number }): string { return typeof v; } function
+  run(os: { k: number }[]): string { const r = os[7] || undefined; return
+  needs(r); }`; likewise `os[7] ?? undefined`, `needs(os[7] || undefined)`, a
+  stored read `G || undefined`, and any right operand that names `undefined` (`const
+  z: number = ns[7] ?? u` of a `u: number | undefined`).
+- TypeScript: accepted: it types the operator `{ k: number }`, as its left operand
+  is never falsy to it. JavaScript: `"undefined"`.
+- Ours: the same, `undefined` read at `{ k: number }` with no error, where row
+  `missing-value` throws at such a use. The operator's missing path gives a value
+  that its type leaves out (I-725's class).
+- Fix: an operator whose right operand is `undefined` beside a read that may find
+  no value is itself such a read, decided where it is used.
+- Owner: INT-148.
+
+## I-1557 — A call that infers one type parameter from many arguments of distinct object types takes time that grows faster than the source
+
+- Program (INT-147's rust review; its review base has it too, with a parameter `h:
+  number | undefined` in the place of `G`): `function rest<T>(...x: T[]): T[] {
+  return x; }` and `rest({ k0: G }, { k1: G }, …)`. A call of 250 arguments takes 1.4
+  s, of 500 7.3 s, and of 1,000 57.5 s, after which it meets the limit of 65,536
+  parts of a type.
+- TypeScript: the call is accepted.
+- Ours: accepted below the limit, after work that is not priced. It ends.
+- Owner: HRD-002 (work that grows faster than the source, D-204), with I-986.
+
+## I-1558 — A stored read put into an array declared empty is read at its type in silence
+
+- Program (INT-147's behavior review; at its review base too): `let G: number |
+  undefined = 1; const xs: number[] = []; function main(): number { G = xs[5]; const
+  a = []; a.push(G); return a[0] + 1; }`; likewise `a[0] = G`, `a.push([G])` and,
+  of a `let K;`, `K = [G]; K[0] + 1`.
+- TypeScript: accepted: it types the array by what is put into it, `number`.
+  JavaScript: `NaN`.
+- Ours: the same, in silence. The place's row (`missing-read-storage`, O-137) says a
+  read of `G` at `T` is an error, and the slot here has no type of its own. A local
+  that holds the read throws there (`a.push(v)`).
+- Tried in INT-147: the program checked again with `G` typed `number | undefined`
+  (D-1238) gives the error, but refuses programs that run right, whose element is
+  tested and read again (`if (a[0] !== undefined) { return a[0].toFixed(1); }`), by
+  the rule of an element's read; and those of `a.push(v ?? G)`.
+- Fix: check again as D-1238 does, once the operator decides whether the tested
+  element is then refused as one of a `(number | undefined)[]` is.
+- Owner: INT-148.
+
+## I-1559 — An error of the strict comparison stays where the read's own type would satisfy it
+
+- Program (INT-147's behavior review): `G = xs[1]; const a = [G]; const b: (number |
+  undefined)[] = a;`; likewise a result, an argument, `{ x?: number }` and a
+  `Map<string, number | undefined>`.
+- TypeScript: accepted.
+- Ours: "Type 'number[]' is not assignable to type '(number | undefined)[]'", the
+  profile's strict comparison of the first check, though in the check again `a` is a
+  `(number | undefined)[]`. The review base gives this error and STC0041.
+- Fix: `Retyping::keep_first_errors` keeps the errors that are the pin's own, which
+  needs the strict comparison's to be told apart where they are reported.
+- Owner: INT-148.

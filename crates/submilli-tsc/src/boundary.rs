@@ -36,6 +36,7 @@
 
 use std::cell::RefCell;
 
+use rustc_hash::FxHashSet;
 use submilli_tsc_core::budget::Budget;
 use submilli_tsc_core::byte_text::text_byte_offset;
 use submilli_tsc_core::failure::{CompilerFailure, CompilerStage, InternalError, Span};
@@ -43,7 +44,7 @@ use submilli_tsc_core::failure::{CompilerFailure, CompilerStage, InternalError, 
 use crate::ast::{Ast, try_loaded_file};
 use crate::frontend::compiler::ProgramOptions;
 use crate::frontend::diagnosticwriter::FileLike;
-use crate::prelude::Diagnostic;
+use crate::prelude::{Diagnostic, Node};
 use crate::program::{self, CheckerPool, Program};
 
 /// Where a failure's span points, read while its program was alive: a
@@ -190,8 +191,25 @@ pub fn check_loaded_with_checker<R>(
     program: &Program,
     render: impl FnOnce(&Program, &mut CheckerPool<'_>, &[Diagnostic]) -> R,
 ) -> Result<R, ProgramFailure> {
+    check_loaded_with_undefined_reads(program, FxHashSet::default(), render)
+}
+
+/// [`check_loaded_with_checker`] by a new checker that types each of the
+/// reads `undefined_reads` with `undefined` (row `missing-read-storage`,
+/// INT-147): a program may be checked so after another check of it, which
+/// leaves the program as it was loaded and bound, but for what its budget
+/// has spent (`Budget::return_to`).
+///
+/// # Errors
+///
+/// The program's one failure.
+pub(crate) fn check_loaded_with_undefined_reads<R>(
+    program: &Program,
+    undefined_reads: FxHashSet<Node>,
+    render: impl FnOnce(&Program, &mut CheckerPool<'_>, &[Diagnostic]) -> R,
+) -> Result<R, ProgramFailure> {
     let ast = program.ast();
-    let pool = RefCell::new(CheckerPool::new(program));
+    let pool = RefCell::new(CheckerPool::with_undefined_reads(program, undefined_reads));
     // Go: execute/tsc/emit.go:74 EmitFilesAndReportErrors without the emit:
     // the diagnostics of `GetDiagnosticsOfAnyProgram`, sorted and
     // deduplicated.

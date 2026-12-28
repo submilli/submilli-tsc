@@ -52,6 +52,7 @@ use crate::flags::ModuleDetectionKind;
 use crate::frontend::compiler::{ProgramInput, ProgramOptions, new_cached_fs_compiler_host};
 use crate::global_scope::{GlobalScope, LIBRARY_DIRECTORY};
 use crate::hashing::KeyedState;
+use crate::lowering::{Lowering, Retyping, UndefinedReads};
 use crate::memory_fs::MemoryFs;
 use crate::modules::{Modules, Resolution};
 use crate::prelude::{CompilerOptions, Node, SyntaxKind, Tristate};
@@ -194,87 +195,154 @@ pub fn check(
         _ => crate::lowering::Unit::Script,
     };
     let options = program_options(modules, Library::Declarations(scope), &resolution)?;
-    let checked = boundary::check_program_with_checker(
-        options,
-        |program, pool, diagnostics| -> Result<Result<_, CompileError>, CompilerFailure> {
-            let files = Files::of(program, modules, CompilerStage::Infer)?;
-            // With a syntactic diagnostic anywhere, the pin's diagnostics are
-            // the syntactic ones only: those of the caller's files are the
-            // parse's to report, and nothing was checked.
-            let syntax_errors = files
-                .roots()
-                .any(|root| !program::get_syntactic_diagnostics(program, root).is_empty());
-            let reported: Vec<_> = diagnostics
-                .iter()
-                .filter(|diagnostic| !(syntax_errors && files.is_source(diagnostic.file)))
-                .cloned()
-                .collect();
-            // (Each with its code: the lowering tells an argument's own
-            // errors apart.)
-            let mut projected = files.project_all(&reported)?;
-            let mut gate = crate::gate::Gate::default();
-            let mut made = crate::feature_rules::Made::default();
-            if !syntax_errors {
-                // The check is over: the questions after it keep its records
-                // (D-392).
-                pool.checker().settle_typed_facts();
-                // The hints of the pin's diagnostics, each of its
-                // projection (DIA-002), before anything is added.
-                crate::hints::attach(
-                    program,
-                    pool,
-                    &files,
-                    scope,
-                    &resolution,
-                    &reported,
-                    &mut projected,
-                )?;
-                (gate, made) = submilli_checks(
-                    program,
-                    pool,
-                    &files,
-                    scope,
-                    package_name,
-                    &resolution,
-                    features,
-                    &mut projected,
-                )?;
+    let program = boundary::load_program(options).map_err(|failure| located(failure, modules))?;
+    let compile = CheckedCompile {
+        package_name,
+        modules,
+        scope,
+        resolution: &resolution,
+        unit,
+        features,
+    };
+    // One check, and another for each round of reads that may hold a stored
+    // missing value by which TypeScript infers a type (row
+    // `missing-read-storage`, `lowering`'s `retyped`).
+    let mut retyping = Retyping::default();
+    let budget = program.ast().budget();
+    let loaded = budget.spent_so_far();
+    loop {
+        let checked = boundary::check_loaded_with_undefined_reads(
+            &program,
+            retyping.reads(),
+            |program, pool, diagnostics| compile.lower(program, pool, diagnostics, &mut retyping),
+        )
+        // (A later check that fails loses none of the first's errors.)
+        .map_err(|failure| {
+            located(failure, modules)
+                .with_prior_diagnostics(&crate::diagnostic::project_all(retyping.first_errors()))
+        })?;
+        match checked.map_err(CompileError::from)?? {
+            Round::Done(checked) => return Ok(checked),
+            Round::CheckAgain(reads) => {
+                retyping.add(reads);
+                budget.return_to(&loaded);
             }
-            // A program TypeScript checked nothing of has no tree (D-235).
-            if syntax_errors {
-                return Ok(Ok((TypedAst::with_package(package_name), None, projected)));
+        }
+    }
+}
+
+/// What one check of a compile's program gives ([`CheckedCompile::lower`]).
+enum Round {
+    Done(Checked),
+    /// The reads the next check types with `undefined`.
+    CheckAgain(UndefinedReads),
+}
+
+/// A compile whose program is loaded, as [`check`] is given it.
+struct CheckedCompile<'c> {
+    package_name: &'c str,
+    modules: &'c [SourceModule<'c>],
+    scope: &'c GlobalScope<'c>,
+    resolution: &'c Resolution,
+    unit: crate::lowering::Unit<'c>,
+    features: Features,
+}
+
+impl CheckedCompile<'_> {
+    /// The program's diagnostics and its typed AST, from the check that
+    /// `pool` holds, or the reads it is checked again for. `retyping` is what
+    /// the checks before this one found.
+    fn lower(
+        &self,
+        program: &Program,
+        pool: &mut CheckerPool<'_>,
+        diagnostics: &[crate::prelude::Diagnostic],
+        retyping: &mut Retyping,
+    ) -> Result<Result<Round, CompileError>, CompilerFailure> {
+        let files = Files::of(program, self.modules, CompilerStage::Infer)?;
+        // With a syntactic diagnostic anywhere, the pin's diagnostics are
+        // the syntactic ones only: those of the caller's files are the
+        // parse's to report, and nothing was checked.
+        let syntax_errors = files
+            .roots()
+            .any(|root| !program::get_syntactic_diagnostics(program, root).is_empty());
+        let reported: Vec<_> = diagnostics
+            .iter()
+            .filter(|diagnostic| !(syntax_errors && files.is_source(diagnostic.file)))
+            .cloned()
+            .collect();
+        // (Each with its code: the lowering tells an argument's own
+        // errors apart.)
+        let mut projected = files.project_all(&reported)?;
+        // A program TypeScript checked nothing of has no tree (D-235).
+        if syntax_errors {
+            let tree = TypedAst::with_package(self.package_name);
+            return Ok(Ok(Round::Done((tree, None, projected))));
+        }
+        // The check is over: the questions after it keep its records
+        // (D-392).
+        pool.checker().settle_typed_facts();
+        // The hints of the pin's diagnostics, each of its
+        // projection (DIA-002), before anything is added.
+        crate::hints::attach(
+            program,
+            pool,
+            &files,
+            self.scope,
+            self.resolution,
+            &reported,
+            &mut projected,
+        )?;
+        retyping.keep_first_errors(&mut projected);
+        let (gate, made) = submilli_checks(
+            program,
+            pool,
+            &files,
+            self.scope,
+            self.package_name,
+            self.resolution,
+            self.features,
+            &mut projected,
+        )?;
+        // Errors or not, the program is lowered (INT-026): what an
+        // error covers adds no error of the lowering's. The syntax
+        // gate's errors cover nothing: the lowering runs as without
+        // the gate, and its refusals around a construct the gate
+        // rejected are dropped after it (D-859). A lowering that fails
+        // keeps the diagnostics before it.
+        let covering = gate.without_errors(&projected);
+        let covering = without_uncovering_rules(covering);
+        let lowered = crate::lowering::lower(
+            pool,
+            &files,
+            self.scope,
+            self.package_name,
+            self.unit,
+            &covering,
+            made,
+            retyping.check_again(),
+        );
+        drop(covering);
+        Ok(match lowered {
+            Ok(Lowering::Tree(typed_ast, declaration, mut lowered)) => {
+                gate.recover(&mut lowered);
+                retyping.name_errors(&mut projected);
+                projected.extend(lowered);
+                Ok(Round::Done((typed_ast, declaration, projected)))
             }
-            // Errors or not, the program is lowered (INT-026): what an
-            // error covers adds no error of the lowering's. The syntax
-            // gate's errors cover nothing: the lowering runs as without
-            // the gate, and its refusals around a construct the gate
-            // rejected are dropped after it (D-859). A lowering that fails
-            // keeps the diagnostics before it.
-            let covering = gate.without_errors(&projected);
-            let covering = without_uncovering_rules(covering);
-            let lowered =
-                crate::lowering::lower(pool, &files, scope, package_name, unit, &covering, made);
-            drop(covering);
-            Ok(match lowered {
-                Ok((typed_ast, declaration, mut lowered)) => {
-                    gate.recover(&mut lowered);
-                    projected.extend(lowered);
-                    Ok((typed_ast, declaration, projected))
-                }
-                Err(crate::lowering::LoweringFailure {
-                    failure,
-                    mut diagnostics,
-                }) => {
-                    gate.recover(&mut diagnostics);
-                    projected.extend(diagnostics);
-                    Err(CompileError::from(failure)
-                        .with_prior_diagnostics(&crate::diagnostic::project_all(&projected)))
-                }
-            })
-        },
-    )
-    .map_err(|failure| located(failure, modules))?;
-    checked.map_err(CompileError::from)?
+            Ok(Lowering::CheckAgain(reads)) => Ok(Round::CheckAgain(reads)),
+            Err(crate::lowering::LoweringFailure {
+                failure,
+                mut diagnostics,
+            }) => {
+                gate.recover(&mut diagnostics);
+                retyping.name_errors(&mut projected);
+                projected.extend(diagnostics);
+                Err(CompileError::from(failure)
+                    .with_prior_diagnostics(&crate::diagnostic::project_all(&projected)))
+            }
+        })
+    }
 }
 
 /// What [`check`] gives: the typed AST, of a package its declaration, and

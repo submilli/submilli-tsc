@@ -5228,3 +5228,37 @@ fn an_imported_let_another_function_assigns_keeps_the_narrowing() {
         ),
     ]);
 }
+
+/// A result TypeScript infers from a read of a stored missing value (row
+/// `missing-read-storage`, INT-147, D-1238) is declared with its
+/// `undefined`: a program that takes the package checks it. A use at `T` in
+/// another module is the rule's error there, naming the read.
+#[test]
+fn an_inferred_result_of_a_stored_read_is_declared_with_undefined() {
+    let store = "let G: number | undefined = 0;\nexport function at(xs: number[], i: number) { G = xs[i]; return G; }\n";
+    let checked = lowered(&[
+        ("store", store),
+        (
+            "lib",
+            "import { at } from \"./store\";\nexport { at };\nexport function or(xs: number[]): number { return at(xs, 5) ?? 1; }\n",
+        ),
+    ]);
+    let declared = format!("{:?}", checked.declaration.values["at"].kind);
+    assert!(declared.contains("Undefined"), "{declared}");
+    let messages = messages_of(
+        "@acme/p",
+        &[
+            ("store", store),
+            (
+                "lib",
+                "import { at } from \"./store\";\nexport function plus(xs: number[]): number { return at(xs, 5) + 1; }\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        messages,
+        [
+            "`G` may hold the missing value of a read stored into it, and TypeScript infers the type here with its `undefined`: Object is possibly 'undefined'."
+        ]
+    );
+}

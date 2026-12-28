@@ -50,6 +50,10 @@ pub use submilli_tsc_program::program::*;
 /// binds; the pool keeps that order.
 pub struct CheckerPool<'a> {
     program: &'a Program,
+    // SUBMILLI INTERVENTION (O-137): the reads the checker takes as holding
+    // `undefined`, until it is made (`CheckerPool::with_undefined_reads`,
+    // row `missing-read-storage`); Go: compiler/checkerpool.go:checkerPool
+    undefined_reads: FxHashSet<Node>,
     // PERF: boxed, as `Checker` is large and the pool moves with its holder.
     checker: Option<Box<Checker<'a>>>,
 }
@@ -58,8 +62,22 @@ impl<'a> CheckerPool<'a> {
     /// A pool with no checker yet.
     #[must_use]
     pub fn new(program: &'a Program) -> Self {
+        // SUBMILLI INTERVENTION (O-137): no read of `undefined`; Go:
+        // compiler/checkerpool.go:newCheckerPool
+        Self::with_undefined_reads(program, FxHashSet::default())
+    }
+
+    // SUBMILLI INTERVENTION (O-137): the pool of a program checked again,
+    // which its checks before leave as it was loaded and bound; Go:
+    // compiler/checkerpool.go:newCheckerPool
+    /// A pool with no checker yet, whose checker takes each of the reads
+    /// `undefined_reads` as holding `undefined` beside its flow type (row
+    /// `missing-read-storage`, `Checker::take_undefined_reads`).
+    #[must_use]
+    pub fn with_undefined_reads(program: &'a Program, undefined_reads: FxHashSet<Node>) -> Self {
         CheckerPool {
             program,
+            undefined_reads,
             checker: None,
         }
     }
@@ -77,10 +95,15 @@ impl<'a> CheckerPool<'a> {
     /// after that bind), and the checker is made.
     pub fn checker(&mut self) -> &mut Checker<'a> {
         let program = self.program;
+        let undefined_reads = &mut self.undefined_reads;
         self.checker.get_or_insert_with(|| {
             bind_all(program);
             publish::fill_include_diagnostics(program);
-            Box::new(Checker::new(program, 0))
+            let mut checker = Box::new(Checker::new(program, 0));
+            // SUBMILLI INTERVENTION (O-137): the reads the pool was made
+            // with; Go: compiler/checkerpool.go:createCheckers
+            checker.take_undefined_reads(std::mem::take(undefined_reads));
+            checker
         })
     }
 }

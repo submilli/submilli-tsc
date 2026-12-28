@@ -159,7 +159,15 @@ one rule itself, before it lowers anything, as its criteria are its own: a
 read that may hold the missing value of a read stored into a place
 TypeScript narrows (`lowering/stored_reads`, INT-141, D-779: STC0041 for
 row `missing-read-storage`, O-137), in rounds to a fixed point, as a read
-taken into another such place is a store in turn (INT-145, D-810); and it
+taken into another such place is a store in turn (INT-145, D-810). Where
+TypeScript infers a type from such a read, the lowering stops before it lowers
+anything and `front_end::check` checks the same loaded program again, by a new
+checker that types those reads `T | undefined` (`lowering/retyped`, INT-147,
+D-1238; four checks at most), keeps the first check's TypeScript errors, and
+makes a later check's new ones the rule's.
+Beside the rule, `lowering/stored_locals` takes the reads of a local that holds
+a stored read (D-1239) and `lowering/stored_texts` says which `JSON.stringify`
+that gives no text is a store (D-1240). And it
 reports, as it lowers, a cast it would check whose target the run time cannot
 test (`lowering/casts`, PRF-006, D-1013: STC0085 and STC0086 for rows
 `cast-erased` and `cast-targets`, O-40). A

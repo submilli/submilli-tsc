@@ -160,6 +160,7 @@ mod patterns;
 mod private_names;
 mod receivers;
 mod refused;
+mod retyped;
 mod ruled_out;
 mod runtime_entries;
 mod runtime_tests;
@@ -170,7 +171,9 @@ mod statements;
 mod static_copies;
 mod static_names;
 mod static_shadows;
+mod stored_locals;
 mod stored_reads;
+mod stored_texts;
 mod strings;
 mod structures;
 #[cfg(test)]
@@ -195,6 +198,7 @@ use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
 pub(crate) use auto_accessors::is_auto_accessor_storage;
 pub(crate) use evaluations::take_evaluation;
+pub(crate) use retyped::{CheckAgain, Retyping, UndefinedReads};
 use rustc_hash::FxHashMap;
 pub(crate) use script::LoweringFailure;
 pub(crate) use stored_reads::is_dropped;
@@ -214,9 +218,16 @@ pub(crate) enum Unit<'u> {
     },
 }
 
-/// What [`lower`] gives: the tree, of a package its declaration, and the
-/// lowering's own errors.
-pub(crate) type Lowering = (TypedAst, Option<PackageDeclaration>, Vec<Diagnostic>);
+/// What [`lower`] gives.
+pub(crate) enum Lowering {
+    /// The tree, of a package its declaration, and the lowering's own
+    /// errors.
+    Tree(TypedAst, Option<PackageDeclaration>, Vec<Diagnostic>),
+    /// Nothing is lowered: TypeScript infers types from these reads that may
+    /// hold a stored missing value, so the program is checked again with
+    /// each typed so (`retyped`).
+    CheckAgain(UndefinedReads),
+}
 
 /// The typed AST of the checked program `files`, whose global scope is
 /// `scope`, for `package_name`, of the script or the package `unit` (a
@@ -227,7 +238,9 @@ pub(crate) type Lowering = (TypedAst, Option<PackageDeclaration>, Vec<Diagnostic
 /// adds no error of the lowering's (`covering`, INT-026), nor does a
 /// refusal of a type that holds what a form the rules after the check
 /// reported makes (`made`, D-867). The tree is always whole and valid;
-/// it is fit to compile only when no diagnostic is an error.
+/// it is fit to compile only when no diagnostic is an error. Where
+/// `check_again` allows it, a program that needs another check is not
+/// lowered ([`Lowering::CheckAgain`]).
 ///
 /// # Errors
 ///
@@ -243,6 +256,7 @@ pub(crate) fn lower(
     unit: Unit<'_>,
     reported: &[Diagnostic],
     made: crate::feature_rules::Made,
+    check_again: CheckAgain,
 ) -> Result<Lowering, LoweringFailure> {
     let mut modules = match unit {
         Unit::Script => {
@@ -319,7 +333,19 @@ pub(crate) fn lower(
         unread,
         declaration,
         with_errors,
-    } = script::lower_script(ast, checker, files, library, &modules, covering)?;
+        undefined_reads,
+    } = script::lower_script(
+        ast,
+        checker,
+        files,
+        library,
+        &modules,
+        covering,
+        check_again,
+    )?;
+    if !undefined_reads.is_empty() {
+        return Ok(Lowering::CheckAgain(undefined_reads));
+    }
     let refusals: Vec<Diagnostic> = refusals.into_iter().map(readable).collect();
     if let Some((record, _)) = mixed.into_iter().find(|(_, span)| {
         !unread.iter().any(|outer| {
@@ -338,7 +364,7 @@ pub(crate) fn lower(
             diagnostics: refusals,
         });
     }
-    Ok((typed_ast, declaration, refusals))
+    Ok(Lowering::Tree(typed_ast, declaration, refusals))
 }
 
 /// `diagnostic`, a refusal of the lowering's, with each name it quotes in

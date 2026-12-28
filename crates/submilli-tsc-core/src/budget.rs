@@ -672,6 +672,11 @@ impl Limits {
     }
 }
 
+/// What each counter of a budget had spent at one time
+/// ([`Budget::spent_so_far`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spent([u64; Counter::ALL.len()]);
+
 /// The limit state of one program: what each counter has spent, and the
 /// first failure, which latches.
 #[derive(Debug, Default)]
@@ -829,6 +834,21 @@ impl Budget {
         self.trial_failure.get().is_none().then_some(result)
     }
 
+    /// What the counters have spent, for [`Self::return_to`].
+    #[must_use]
+    pub fn spent_so_far(&self) -> Spent {
+        Spent(Counter::ALL.map(|counter| self.spent(counter)))
+    }
+
+    /// Gives back what the counters spent since `spent`: a program checked
+    /// again has, for each check, the allowances of its first. A failure
+    /// stays latched.
+    pub fn return_to(&self, spent: &Spent) {
+        for (counter, spent) in Counter::ALL.into_iter().zip(spent.0) {
+            self.spent_cell(counter).set(spent);
+        }
+    }
+
     /// Where the failure of the work that runs latches.
     const fn failure_cell(&self) -> &OnceCell<Fatal> {
         if self.trying.get() {
@@ -950,6 +970,26 @@ mod tests {
         let budget = Budget::with_limits(Limits::PRODUCT.with_counter(Counter::TypeWork, 10));
         assert!(budget.charge(Counter::TypeWork, 11).is_err());
         assert_eq!(budget.try_out(|| 1), None);
+        assert!(budget.failure().is_some());
+    }
+
+    // What was spent since is given back; a failure is not.
+    #[test]
+    fn a_budget_returns_to_what_it_had_spent() {
+        let limits = Limits::PRODUCT
+            .with_counter(Counter::TypeWork, 10)
+            .with_counter(Counter::LineWalk, 10);
+        let budget = Budget::with_limits(limits);
+        assert_eq!(budget.charge(Counter::TypeWork, 3), Ok(()));
+        let before = budget.spent_so_far();
+        assert_eq!(budget.charge(Counter::TypeWork, 7), Ok(()));
+        assert_eq!(budget.charge(Counter::LineWalk, 2), Ok(()));
+        budget.return_to(&before);
+        assert_eq!(budget.spent(Counter::TypeWork), 3);
+        assert_eq!(budget.spent(Counter::LineWalk), 0);
+        assert_eq!(budget.charge(Counter::TypeWork, 7), Ok(()));
+        assert!(budget.charge(Counter::TypeWork, 1).is_err());
+        budget.return_to(&before);
         assert!(budget.failure().is_some());
     }
 

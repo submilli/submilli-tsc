@@ -293,7 +293,12 @@ impl<'a> Checker<'a> {
         {
             return declared_type;
         }
-        result_type
+        // SUBMILLI INTERVENTION (O-137): a read of a place that holds the
+        // missing value of a read stored into it is of the type with
+        // `undefined`, where the program is checked again for it
+        // (`hook_undefined_read`, row `missing-read-storage`); Go:
+        // checker/flow.go:getFlowTypeOfReferenceEx
+        self.hook_undefined_read(reference, result_type)
     }
 
     /// The walk of `get_flow_type_of_reference_ex` (flow.go:87-99 without
