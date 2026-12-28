@@ -28,7 +28,6 @@ a `…` of a value of type `…`	EXT-001	Cargo feature `class-values` (on in the
 a call of `…`, a member some values of a union hold by name as a generic method	INT-047	a member of a union held as a generic method (row `generic-value-conversions`, O-141, I-453)
 a call of a callee that is not a name	EXT-001	Cargo feature `tagged-templates` (on in the run): a tag that is not a name
 a call of a value of type `…`	INT-098	a call of a value the lowering does not express
-a call that packs its arguments into `…`	INT-126	variadic tuples' call forms
 a class expression	EXT-001	Cargo feature `nested-classes` (on in the run; O-68)
 a function with properties	EXT-001	a property a declaration merged with the function gives (a namespace's: Cargo feature `namespaces`, on in the run); a written one is row `function-expando`'s error (PRF-013)
 a re-export of a module's namespace (`…`) from a package	EXT-001	`export * as ns from`: a module namespace object, which the contract has no form for (D-411)

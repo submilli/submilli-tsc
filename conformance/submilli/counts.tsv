@@ -2,7 +2,7 @@
 # `row` lines: the cases whose differences name the row.
 # Written by `UPDATE_SUBMILLI_MODE=1`; any change fails the `conformance` stage.
 excluded	absent-globals	71
-excluded	ambient-declarations	720
+excluded	ambient-declarations	721
 excluded	arguments	15
 excluded	array-holes	4
 excluded	builtin-namespace-write	1
@@ -28,7 +28,7 @@ excluded	generic-value-conversions	6
 excluded	import-cycles	3
 excluded	import-equals	68
 excluded	interface-merging	17
-excluded	not-lowered	293
+excluded	not-lowered	292
 excluded	prototype-mutation	9
 excluded	require	8
 excluded	runtime-evaluation	12
@@ -148,7 +148,7 @@ row	no-function-type	6
 row	nominal-classes	122
 row	nominal-enums	12
 row	nominal-method-interfaces	7
-row	not-lowered	801
+row	not-lowered	800
 row	object-type-truthiness	1
 row	optional-member-width	37
 row	overload-type-parameter-erasure	3

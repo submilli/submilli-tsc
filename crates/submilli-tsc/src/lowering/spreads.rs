@@ -541,17 +541,6 @@ impl<'l> Lowerer<'l, '_> {
         Some((ty, flags))
     }
 
-    /// How many arguments the spread of `operand` passes where it is a
-    /// tuple of required elements alone (no optional, rest or variadic
-    /// one), as the checker types the operand: so many whatever the run.
-    pub(super) fn exact_spread_width(&mut self, operand: Node) -> Option<usize> {
-        let (_, flags) = self.spread_tuple(operand)?;
-        flags
-            .iter()
-            .all(|flags| *flags == ElementFlags::REQUIRED)
-            .then_some(flags.len())
-    }
-
     /// How many arguments the pin reads the spread of `operand` as where it
     /// is a tuple of no rest or variadic element (an optional one counted:
     /// `getEffectiveCallArguments`), as the checker types the operand.

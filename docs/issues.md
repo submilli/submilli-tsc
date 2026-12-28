@@ -10131,6 +10131,12 @@ said:
   (D-693's call rule: `f<number[]>("a", 1, 2)` runs).
 - Owner: INT-126 (pack such a call's arguments by the declaration's
   variadic tuple, as a function's call does).
+- Fixed in INT-126 (D-1348): such a call packs its arguments as the
+  declaration's variadic tuple with the array in it. Tests:
+  `crates/submilli-tsc/tests/lowering_variadic_tuples.rs`, parity
+  `1289_*`. A type argument that is itself a tuple of a rest element
+  (`m("b", 9, ...xs)`, whose `A` TypeScript infers as `[number,
+  ...number[]]`) stays row `tuple-rest`'s, of a function as of a method.
 
 ## I-587 — A spread of a variadic tuple into fixed parameters and a rest is refused
 
@@ -10145,6 +10151,8 @@ said:
   with a note naming INT-126 since round 2.
 - Owner: INT-126 (the split of the spread tuple: its fixed elements as
   the fixed arguments, the rest its `slice`).
+- Fixed in INT-126 (D-1349): the spread's elements are read as
+  TypeScript's effective arguments. Parity `1290_*`.
 
 ## I-588 — An operator over an operand the checker's error made `any` is refused beside the error
 
@@ -10176,6 +10184,9 @@ said:
 - Owner: INT-126 (read a pass of a declaration's instance by the
   parameter's shape where that declaration spreads its own parameter
   whole).
+- Fixed in INT-126 (D-1350): the pass is read through the aliases by the
+  one parameter that decides the instance's shape. Parity `1291_*`. A
+  rest parameter written through more than one alias is I-1884.
 
 ## I-590 — A class instance at a tuple that spreads a type parameter is refused by the generic-value rule
 
@@ -10194,6 +10205,9 @@ said:
   tuple.
 - Owner: INT-126 (the variadic tuple's members compared through a class
   instance by the generic-value rule, `generic_conversions.rs`).
+- Closed by INT-126: the program runs at the row's base (a row since
+  INT-091 took the comparison), and is a test now
+  (`lowering_variadic_tuples.rs`, parity `1291_*`).
 
 ## I-591 — A spread of a union of tuples into a type parameter's rest fails internally
 
@@ -10209,6 +10223,9 @@ said:
   it too (the base refused that program for its variadic type).
 - Owner: INT-126 (a spread into a rest of a type parameter's type: pack a
   union of tuples' spread as the rest's array, or refuse it).
+- Fixed in INT-126 (D-1348): the packed array of the union's elements,
+  held as the type parameter's rest by a cast, is one the validator
+  takes. Parity `1292_*`.
 
 ## I-592 — Two `Temporal` objects of one value are `===`
 
@@ -19315,3 +19332,23 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   180,000 fields and as many copies.
 - TypeScript: accepts it in little time.
 - Owner: HRD-002.
+
+## I-1884 — A rest parameter written through more than one variadic alias is refused at an array
+
+- Programs (found by INT-126's probes, 2026-12-28; the base refuses them,
+  and those through one alias, too): `type V<A extends readonly
+  unknown[]> = [string, ...A]; type W<A extends readonly unknown[]> =
+  V<A>; function f<A extends readonly unknown[]>(...a: W<A>): number {
+  return a.length; }` called `f("b", ...xs)` of an `xs: number[]`; and a
+  rest `...a: N<N<A>>` of a `type N<A extends readonly unknown[]> = [0,
+  ...A]` called `f(0, 0, ...xs)`. A method's, a call signature's and a
+  constructor's the same.
+- TypeScript: accepted. JavaScript: `3`; `4`.
+- Ours: STC0025 "the type argument `number[]` for `A`" with row
+  `tuple-rest`'s note. A rest written through one alias of a tuple
+  (`...a: V<A>`) is read as the tuple is since INT-126 (D-1350,
+  `Lowerer::is_rests_alias`); through a second, or an instance passed to
+  another, the use counts as one elsewhere, which is refused, never
+  wrong.
+- Owner: INT-098 (the audit of the full lowering's refusals: follow the
+  alias's one pass as the shape's read does, `shaping_index`).

@@ -16128,6 +16128,36 @@ const TAIL_VIEW: &str = "function f(a: number, ...xs: [\"a\", number] | [\"b\", 
 const GENERIC_VIEW: &str = "function g<T>(...xs: [\"a\", T] | [\"b\", T]): string {\n  return xs[0];\n}\nfunction main(k: \"a\" | \"b\"): string {\n  return g(k, 1);\n}";
 const GENERIC_COPY_VIEW: &str = "function g<T>(...xs: [T] | [string, string]): number {\n  return xs.length;\n}\nfunction main(v: [number] | [string, string]): number {\n  return g(...v);\n}";
 const GENERIC_TAIL_VIEW: &str = "function h<T>(a: T, ...xs: [\"a\", T] | [\"b\", T]): string {\n  return xs[0];\n}\nfunction main(one: [number], k: \"a\" | \"b\"): string {\n  return h(...one, k, 2);\n}";
+/// A union of tuples spread into the rest parameter of a type parameter's
+/// type (INT-126, I-591).
+const GENERIC_REST_VIEW: &str = "function g<A extends readonly unknown[]>(...xs: A): number {\n  return xs.length;\n}\nfunction main(v: [number] | [string, string]): number {\n  return g(...v);\n}";
+
+#[test]
+fn a_view_packed_for_a_type_parameters_rest_is_held_to_its_form() {
+    let (typed_ast, externals) = lowered_tree(GENERIC_REST_VIEW);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let view = expression_ids(
+        &typed_ast,
+        |e| matches!(&e.kind, TypedExprKind::Cast { value, .. } if externals.packed_views.contains(value)),
+    );
+    assert_eq!(view.len(), 1);
+    // A view with a check is none.
+    let (mut checked, _) = lowered_tree(GENERIC_REST_VIEW);
+    if let TypedExprKind::Cast { check, .. } = &mut checked.try_expr_mut(view[0]).unwrap().kind {
+        *check = Some(Box::new(Type::Unknown));
+    }
+    assert_eq!(
+        defect_with(&checked, &externals),
+        "a cast that is no view of a packed rest tuple"
+    );
+    // Any other cast is no packed array.
+    let mut unlisted = lowered_tree(GENERIC_REST_VIEW).1;
+    unlisted.packed_views.clear();
+    assert_eq!(
+        defect_with(&typed_ast, &unlisted),
+        "a generic call's rest argument is no packed array"
+    );
+}
 
 /// The views with no check of `t`, in order.
 fn rest_views(t: &TypedAst) -> Vec<ExprId> {

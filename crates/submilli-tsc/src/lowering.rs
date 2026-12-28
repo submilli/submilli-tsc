@@ -186,6 +186,7 @@ mod templates;
 mod tests;
 mod types;
 mod validate;
+mod variadic_rests;
 mod variadic_uses;
 
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};

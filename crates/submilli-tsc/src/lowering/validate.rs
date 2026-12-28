@@ -4415,10 +4415,15 @@ impl<'t> Validator<'t> {
         // it with, the caller's, which the back end boxes as it boxes any
         // argument of that slot.
         if super::calls::is_generic_rest(rest) {
-            if !matches!(
-                array.kind,
-                TypedExprKind::ArrayLiteral { .. } | TypedExprKind::TupleLiteral { .. }
-            ) {
+            // (Viewed as the union of tuples the call instantiates it with
+            // where the arguments are of no one member, I-591: a view the
+            // `Cast` arm holds to its form, as a plain call's.)
+            let packs = match &array.kind {
+                TypedExprKind::ArrayLiteral { .. } | TypedExprKind::TupleLiteral { .. } => true,
+                TypedExprKind::Cast { value, .. } => self.externals.packed_views.contains(value),
+                _ => false,
+            };
+            if !packs {
                 return Err(invalid("a generic call's rest argument is no packed array"));
             }
             return self.expression(packed, Some(call));

@@ -25,7 +25,9 @@ use submilli_front_end::{BinOp, ExprId, GenericParameters, Ident, MangledName, T
 use super::higher_order::FreeCall;
 use super::script::{Binding, Lowerer, Step, Stop};
 use super::shared_arguments::Route;
-use crate::prelude::{LiteralValue, Node, SymbolId, SyntaxKind, TypeData, TypeFlags};
+use crate::prelude::{
+    LiteralValue, Node, OuterExpressionKinds, SymbolId, SyntaxKind, TypeData, TypeFlags,
+};
 use crate::scanner_util::token_to_string;
 use crate::sources::literal_text;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1051,7 +1053,13 @@ impl Lowerer<'_, '_> {
         // the template: TS2345.)
         let arguments = self.call_arguments(node);
         for argument in &arguments {
-            let at = argument.node();
+            // (The pin reports it at what the argument's parentheses and
+            // `satisfies` hold: `getEffectiveCheckNode`.)
+            let at = crate::ast::skip_outer_expressions(
+                ast,
+                argument.node(),
+                OuterExpressionKinds::OEK_PARENTHESES | OuterExpressionKinds::OEK_SATISFIES,
+            );
             if self.is_elaborable_at(at)? && !self.is_error_typed(at) {
                 return Ok(true);
             }

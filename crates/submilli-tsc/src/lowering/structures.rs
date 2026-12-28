@@ -977,7 +977,7 @@ impl Lowerer<'_, '_> {
     /// (`Signature::target`, which the checker's `instantiateSignature`
     /// and `getSignatureInstantiation` set) reaches one. A chain too long
     /// to follow counts as one (fail-safe: its rest is refused).
-    fn instantiates_variadic_rest(&mut self, signature: SignatureId) -> bool {
+    pub(super) fn instantiates_variadic_rest(&mut self, signature: SignatureId) -> bool {
         let Some(targets) = self.signature_targets(signature) else {
             return true;
         };

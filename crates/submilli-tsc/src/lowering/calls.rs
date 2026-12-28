@@ -2603,21 +2603,6 @@ impl<'l> Lowerer<'l, '_> {
         bound
     }
 
-    /// Whether a written argument of the call `node` is a spread of a
-    /// value the checker types as a variadic tuple (`[string, ...A]`).
-    fn spreads_a_variadic_tuple(&mut self, node: Node) -> bool {
-        let ast = self.ast;
-        self.call_arguments(node).into_iter().any(|argument| {
-            argument.written().is_some_and(|written| {
-                written.kind(ast) == SyntaxKind::SpreadElement && {
-                    self.checker.begin_query();
-                    let spread = self.checker.get_type_of_expression(written.expression(ast));
-                    self.checker.is_generic_tuple_type(spread)
-                }
-            })
-        })
-    }
-
     /// [`Self::bind_arguments`] of a call whose rest parameter, if it has
     /// one, takes the arguments past the fixed ones as `packing` says;
     /// `held` the temporaries of its written arguments, where they are
@@ -2671,15 +2656,6 @@ impl<'l> Lowerer<'l, '_> {
             // `suppression-directives`.)
             if !self.leading_arguments_fit(node, callee.signature, fixed) {
                 let note = "TypeScript rejects these arguments, which the fixed parameters do not take, with an error that covers this refusal (no suppression directive hides it, row `suppression-directives`): pass arguments the parameters take".to_string();
-                return Err(self.refuse_with_note(node, &construct, note));
-            }
-            // A spread of a variadic tuple whose fixed elements fill the
-            // fixed parameters (`fn(...args)` of an `args: [string, ...A]`
-            // at `(s: string, ...rest: A)`), which TypeScript accepts: its
-            // split into the fixed arguments and the rest's slice waits for
-            // INT-126.
-            if self.spreads_a_variadic_tuple(node) {
-                let note = "a spread of a variadic tuple (`[string, ...A]`) into fixed parameters and a rest parameter of its variadic element's type is not lowered yet (owner INT-126): pass the fixed arguments and spread the rest (`fn(args[0], ...rest)`)".to_string();
                 return Err(self.refuse_with_note(node, &construct, note));
             }
             return Err(self.refuse(node, &construct));
@@ -2980,6 +2956,9 @@ impl<'l> Lowerer<'l, '_> {
         index: usize,
     ) -> Step<Packing> {
         let rest = self.rest_parameter_type(node, signature, index)?;
+        if let Some(packing) = self.rest_element_packing(node, signature, rest)? {
+            return Ok(packing);
+        }
         let rest = self.lower_type_at(rest, node)?;
         if let Some(packing) = rest_packing_of(&rest) {
             return Ok(packing);
@@ -3730,12 +3709,14 @@ impl<'l> Lowerer<'l, '_> {
     /// parameter, the parameter `fixed` of `signature`, or of a type the
     /// checker finds assignable to it (a `U extends T` at a `T`, I-250):
     /// the arguments before it fill the fixed parameters exactly, each
-    /// written one one and each spread of a tuple of no rest or variadic
-    /// element its elements (an optional one an argument, as the pin reads
-    /// it: the positions after it are the run time's, as JavaScript's,
-    /// row `optional-spread-generic-rest`), and fit them
-    /// ([`Self::leading_arguments_fit`]); beside it only spreads of empty
-    /// tuples (`f(...pair, ...xs)`, `f(...e, ...xs, ...e)`; I-250, D-479).
+    /// written one one and each spread of a tuple its elements (an optional
+    /// one an argument, as the pin reads it: the positions after it are the
+    /// run time's, as JavaScript's, row `optional-spread-generic-rest`),
+    /// and fit them ([`Self::leading_arguments_fit`]). The one spread is a
+    /// written one (`f(...pair, ...xs)`) or the variadic element of a
+    /// tuple's (`f(...args)` of an `args: [string, ...A]` at `(s: string,
+    /// ...rest: A)`, I-587); a spread of an empty tuple is no argument
+    /// (`f(...e, ...xs, ...e)`; I-250, D-479).
     fn spreads_the_rest_alone(
         &mut self,
         node: Node,
@@ -3743,37 +3724,40 @@ impl<'l> Lowerer<'l, '_> {
         fixed: usize,
     ) -> bool {
         let ast = self.ast;
-        let arguments: Vec<Node> = node.arguments(ast).iter().collect();
         let mut position = 0usize;
         let mut rest_spread = None;
-        for argument in &arguments {
-            let spread = argument.kind(ast) == SyntaxKind::SpreadElement;
-            if position < fixed {
-                let width = if spread {
-                    self.closed_spread_width(argument.expression(ast))
-                } else {
-                    Some(1)
-                };
-                let Some(width) = width else {
+        for argument in node.arguments(ast).iter() {
+            if argument.kind(ast) != SyntaxKind::SpreadElement {
+                if position >= fixed {
+                    return false;
+                }
+                position = position.saturating_add(1);
+                continue;
+            }
+            let Some(elements) = self.spread_tuple_elements(argument.expression(ast)) else {
+                // (Of no tuple: the value itself.)
+                let operand = super::expressions::skip_parentheses(ast, argument.expression(ast));
+                let Some(facts) = self.expression_facts(operand) else {
                     return false;
                 };
-                position = position.saturating_add(width);
+                if position != fixed || rest_spread.replace(facts.ty).is_some() {
+                    return false;
+                }
                 continue;
-            }
-            if !spread {
-                return false;
-            }
-            if self.exact_spread_width(argument.expression(ast)) == Some(0) {
-                continue;
-            }
-            if rest_spread.replace(*argument).is_some() {
-                return false;
+            };
+            for (element, flags) in elements {
+                let variadic = flags.intersects(ElementFlags::VARIADIC);
+                if position < fixed && flags == ElementFlags::REQUIRED {
+                    position = position.saturating_add(1);
+                } else if position != fixed || !variadic || rest_spread.replace(element).is_some() {
+                    return false;
+                }
             }
         }
         let Some(spread) = rest_spread else {
             return false;
         };
-        if position != fixed || !self.leading_arguments_fit(node, signature, fixed) {
+        if !self.leading_arguments_fit(node, signature, fixed) {
             return false;
         }
         let Some(parameter) = signature
@@ -3782,15 +3766,11 @@ impl<'l> Lowerer<'l, '_> {
             return false;
         };
         let rest = self.checker.get_type_of_symbol(parameter);
-        let operand = super::expressions::skip_parentheses(ast, spread.expression(ast));
-        let Some(operand) = self.expression_facts(operand).map(|facts| facts.ty) else {
-            return false;
-        };
-        if operand == rest {
+        if spread == rest {
             return true;
         }
         self.checker.begin_query();
-        self.checker.is_type_assignable_to(operand, rest)
+        self.checker.is_type_assignable_to(spread, rest)
     }
 
     /// Whether the arguments of the call `node` at the positions of the
@@ -3820,6 +3800,10 @@ impl<'l> Lowerer<'l, '_> {
                     return true;
                 };
                 for (ty, flags) in elements {
+                    // (An element past the fixed ones is the rest's.)
+                    if types.len() >= fixed {
+                        break;
+                    }
                     if flags != ElementFlags::REQUIRED {
                         return true;
                     }

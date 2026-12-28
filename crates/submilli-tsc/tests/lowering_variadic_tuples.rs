@@ -865,22 +865,6 @@ fn a_cast_to_a_variadic_tuple_of_a_type_variable_is_refused_as_erased() {
     );
 }
 
-#[test]
-fn a_spread_of_a_variadic_tuple_into_split_parameters_names_its_owner() {
-    // I-587: refused with INT-126's note until it splits the tuple.
-    // (The callback's rest parameter is of the type's arity: a function
-    // of fixed parameters there is row `rest-and-overrides`' error, O-35,
-    // D-918.)
-    let source = "function apply<A extends readonly unknown[]>(fn: (s: string, ...rest: A) => number, ...args: [string, ...A]): number { return fn(...args); }\nfunction main(): string { return String(apply((s: string, ...rest: [number]) => s.length + rest[0], \"a\", 1)); }\n";
-    let text = diagnostics_text(source).join("\n");
-    assert!(text.contains("owner INT-126"), "{text}");
-    stays_beside_an_error(source, "a call that packs its arguments into `A`");
-    // A spread of the rest's own type is the generic route, lowered.
-    lowers_with_and_without_an_error(
-        "function apply<A extends readonly unknown[]>(fn: (s: string, ...rest: A) => number, s: string, ...args: A): number { return fn(s, ...args); }\nfunction main(): string { return String(apply((s: string, ...rest: [number]) => s.length + rest[0], \"a\", 1)); }\n",
-    );
-}
-
 /// Whether `source` is refused with row `tuple-rest`'s note whose text
 /// holds `how` too.
 fn refused_with(source: &str, how: &str) -> bool {
@@ -1074,16 +1058,21 @@ fn an_argument_and_a_pass_are_read_by_what_they_are() {
         "interface Box<A extends readonly unknown[]> { f?: (...a: [string, ...A]) => number }\nfunction main(b: Box<[number, number]>): number { return 1; }\n",
     );
     // Passed on whole (`Inner<A>`), the argument's shape decides: a tuple
-    // of fixed elements is lowered. Passed as a part (`Inner<Wrap<A>>`),
-    // no shape does: refused at that tuple too.
-    let inner = "type Inner<X extends readonly unknown[]> = (...a: [string, ...X]) => number;\ntype Wrap<Y> = Y;\n";
+    // of fixed elements is lowered, through an alias that is its parameter
+    // too (INT-126). Passed as a part (`Inner<P["a"]>`), no shape does:
+    // refused at that tuple too.
+    let inner = "type Inner<X extends readonly unknown[]> = (...a: [string, ...X]) => number;\ntype Same<Y> = Y;\n";
     let pass = |ty: &str| {
         format!(
             "{inner}function ap<A extends readonly unknown[]>(g: {ty}, ...a: A): number {{ return 1; }}\nfunction main(): string {{ return String(ap<[number]>((...a) => a[1], 1)); }}\n"
         )
     };
     lowers_with_and_without_an_error(&pass("Inner<A>"));
-    assert!(refused_with(&pass("Inner<Wrap<A>>"), PART));
+    lowers_with_and_without_an_error(&pass("Inner<Same<A>>"));
+    let part = format!(
+        "{inner}function ap<P extends {{ readonly a: readonly unknown[] }}>(g: Inner<P[\"a\"]>, ...a: P[\"a\"]): number {{ return 1; }}\nfunction main(): string {{ return String(ap<{{ a: [number] }}>((...a) => a[1], 1)); }}\n"
+    );
+    assert!(refused_with(&part, PART), "{part}");
     // An alias's instance held as a value's type: refused at an array,
     // lowered at a tuple of fixed elements.
     let alias = |argument: &str, value: &str| {
@@ -1184,7 +1173,7 @@ fn a_tuple_that_spreads_a_parameter_whole_passes_it_by_shape() {
     // it as one, makes a tuple refused for itself, CD-034.)
     let chain = |pass: &str| {
         format!(
-            "type Wrap<Y> = Y;\ntype T1<A extends readonly unknown[]> = [string, ...A];\ntype T2<A extends readonly unknown[]> = T1<{pass}>;\nfunction f<A extends readonly unknown[]>(t: T2<A>): number {{ return t.length; }}\nfunction main(): string {{ return String(f<[number]>([\"a\", true, 1])); }}\n"
+            "type Wrap<Y> = {{ [K in keyof Y]: Y[K] }};\ntype T1<A extends readonly unknown[]> = [string, ...A];\ntype T2<A extends readonly unknown[]> = T1<{pass}>;\nfunction f<A extends readonly unknown[]>(t: T2<A>): number {{ return t.length; }}\nfunction main(): string {{ return String(f<[number]>([\"a\", true, 1])); }}\n"
         )
     };
     lowers_with_and_without_an_error(&chain("[boolean, ...A]"));
@@ -1209,7 +1198,7 @@ fn a_tuple_that_spreads_a_parameter_whole_passes_it_by_shape() {
 /// (`pass` of it), the first holding it as a variadic element beside a
 /// fixed one; a value of the middle one's instance at `argument`.
 fn ring(count: usize, pass: &str, argument: &str) -> String {
-    let mut text = "type Wrap<Y> = Y;\n".to_string();
+    let mut text = "type Wrap<Y> = { [K in keyof Y]: Y[K] };\n".to_string();
     for n in 0..count {
         let own = if n == 0 {
             "f?: (...a: [string, ...U]) => number; "
@@ -1276,4 +1265,531 @@ fn a_large_declarations_allowance_is_of_all_its_nodes() {
     let array = source("number[]");
     assert!(refused_with(&array, INSTANCE));
     assert!(!refused_with(&array, UNDECIDED));
+}
+
+// ---------------------------------------------------------------------
+// The remaining call forms (INT-126, D-1348 to D-1351)
+// ---------------------------------------------------------------------
+
+/// The tuple `[string, ...number[]]` a call packs for a variadic rest at an
+/// array.
+fn packed_at_numbers() -> Type {
+    Type::Tuple(TupleType {
+        elements: vec![Type::String],
+        optional: 0,
+        variadic: Some(Variadic {
+            at: 1,
+            ty: Box::new(Type::Array(Box::new(Type::Number))),
+        }),
+    })
+}
+
+#[test]
+fn a_call_bound_at_its_signature_packs_a_variadic_rest_at_an_array() {
+    // I-586: a method, an interface's method and call signature, and a
+    // class's constructor (and `super(...)`), whose rest parameter
+    // TypeScript types `[string, ...number[]]` at the call.
+    let xs = "const xs: number[] = [1, 2];";
+    let class = "class C { m<A extends readonly unknown[]>(...a: [string, ...A]): number { return a.length; } }\n";
+    let box_ = "class K<U extends readonly unknown[]> { n: number; constructor(...a: [string, ...U]) { this.n = a.length; } }\n";
+    for (declarations, call) in [
+        (class, "new C().m(\"b\", ...xs)"),
+        (
+            "interface I { m<A extends readonly unknown[]>(...a: [string, ...A]): number }\nconst i: I = { m: (...a) => a.length };\n",
+            "i.m(\"b\", ...xs)",
+        ),
+        (
+            "interface F { <A extends readonly unknown[]>(...a: [string, ...A]): number }\nconst f: F = (...a) => a.length;\n",
+            "f(\"b\", ...xs)",
+        ),
+        (box_, "new K(\"b\", ...xs).n"),
+    ] {
+        let source =
+            format!("{declarations}function main(): string {{ {xs} return String({call}); }}\n");
+        let typed_ast = lowers_with_and_without_an_error(&source);
+        assert!(has_type(&typed_ast, &packed_at_numbers()), "{source}");
+        // Written arguments are the tuple of them.
+        let written = source.replace("(\"b\", ...xs)", "<number[]>(\"b\", 1)");
+        let typed_ast = lowers_with_and_without_an_error(&written);
+        assert!(!has_type(&typed_ast, &packed_at_numbers()), "{written}");
+        assert!(
+            expressions(&typed_ast).iter().any(|e| matches!(
+                &e.kind,
+                TypedExprKind::TupleLiteral { element_types, .. }
+                    if element_types.len() == 2 && element_types[0] == Type::String
+            )),
+            "{written}"
+        );
+    }
+    let subclass = format!(
+        "{box_}class L extends K<number[]> {{ constructor(ys: number[]) {{ super(\"l\", ...ys); }} }}\nclass M extends K<number[]> {{}}\nfunction main(): string {{ {xs} return String(new L(xs).n + new M(\"m\", ...xs).n); }}\n"
+    );
+    let typed_ast = lowers_with_and_without_an_error(&subclass);
+    assert!(has_type(&typed_ast, &packed_at_numbers()), "{subclass}");
+}
+
+#[test]
+fn a_variadic_rest_at_an_array_keeps_the_elements_around_it() {
+    // An optional prefix, a suffix, and a spread that fills a fixed
+    // parameter too (the tail of the arguments' array).
+    let numbers = || Box::new(Type::Array(Box::new(Type::Number)));
+    for (declaration, call, elements, optional, at) in [
+        (
+            "class C { m<A extends readonly unknown[]>(...a: [string, boolean?, ...A]): number { return a.length; } }\n",
+            "new C().m(\"b\", true, ...xs)",
+            vec![
+                Type::String,
+                Type::union(vec![Type::Boolean, Type::Undefined]),
+            ],
+            1,
+            2,
+        ),
+        (
+            "class C { m<A extends readonly unknown[]>(...a: [...A, string]): number { return a.length; } }\n",
+            "new C().m(...xs, \"z\")",
+            vec![Type::String],
+            0,
+            0,
+        ),
+        (
+            "class C { m<A extends readonly unknown[]>(k: number, ...a: [string, ...A]): number { return a.length + k; } }\n",
+            "new C().m(...t, ...xs)",
+            vec![Type::String],
+            0,
+            1,
+        ),
+    ] {
+        let source = format!(
+            "{declaration}function main(xs: number[], t: [number, string]): number {{ return {call}; }}\n"
+        );
+        let typed_ast = lowers_with_and_without_an_error(&source);
+        let packed = Type::Tuple(TupleType {
+            elements,
+            optional,
+            variadic: Some(Variadic { at, ty: numbers() }),
+        });
+        assert!(has_type(&typed_ast, &packed), "{source}");
+    }
+    // Too few arguments are the checker's error alone.
+    let few = "class C { m<A extends readonly unknown[]>(...a: [string, ...A]): number { return a.length; } }\nfunction main(): number { return new C().m<number[]>(); }\n";
+    let found = located(few);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        found[0].1.starts_with("Expected at least 1 argument"),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_variadic_rest_at_a_union_of_arrays_packs_the_tuple_each_is_of() {
+    // `A` at `number[] | string[]`: a union of two tuples of a rest
+    // element, no one of which a spread of the union's value is of.
+    let source = "class C { m<A extends readonly unknown[]>(...a: [boolean, ...A]): number { return a.length; } }\nfunction main(u: number[] | string[]): number { return new C().m<number[] | string[]>(true, ...u) + new C().m<number[] | [string, string]>(true, 1); }\n";
+    let typed_ast = lowers_with_and_without_an_error(source);
+    let packed = Type::Tuple(TupleType {
+        elements: vec![Type::Boolean],
+        optional: 0,
+        variadic: Some(Variadic {
+            at: 1,
+            ty: Box::new(Type::Array(Box::new(Type::union(vec![
+                Type::Number,
+                Type::String,
+            ])))),
+        }),
+    });
+    assert!(has_type(&typed_ast, &packed));
+}
+
+#[test]
+fn a_variadic_rest_at_a_union_with_the_callers_parameter_packs_its_bounds_elements() {
+    // `A` at `B | number[]` of the caller's own `B`: a tuple of a rest
+    // element beside one that spreads `B`.
+    for (bound, element) in [
+        ("readonly unknown[]", Type::Unknown),
+        (
+            "readonly [number, string]",
+            Type::union(vec![Type::Number, Type::String]),
+        ),
+    ] {
+        for call in [
+            "new C().m<B | number[]>(true, ...b)",
+            "new K<B | number[]>(true, ...b).n",
+        ] {
+            let source = format!(
+                "class C {{ m<A extends readonly unknown[]>(...a: [boolean, ...A]): number {{ return a.length; }} }}\nclass K<A extends readonly unknown[]> {{ n: number; constructor(...a: [boolean, ...A]) {{ this.n = a.length; }} }}\nfunction g<B extends {bound}>(...b: B): number {{ return {call}; }}\nfunction main(): number {{ return g(1, \"x\"); }}\n"
+            );
+            let typed_ast = lowers_with_and_without_an_error(&source);
+            let packed = Type::Tuple(TupleType {
+                elements: vec![Type::Boolean],
+                optional: 0,
+                variadic: Some(Variadic {
+                    at: 1,
+                    ty: Box::new(Type::Array(Box::new(element.clone()))),
+                }),
+            });
+            assert!(has_type(&typed_ast, &packed), "{source}");
+        }
+    }
+}
+
+#[test]
+fn a_value_of_a_rest_element_instance_stays_refused_beside_the_calls() {
+    // The packed array is the call's alone: a value TypeScript types by the
+    // instance has no form still (row `tuple-rest`, D-693).
+    for source in [
+        // The result, a field and another parameter of the instance's type.
+        "class C { m<A extends readonly unknown[]>(...a: [string, ...A]): [string, ...A] { return a; } }\nfunction main(xs: number[]): number { return new C().m(\"b\", ...xs).length; }\n",
+        "class K<U extends readonly unknown[]> { a: [string, ...U]; constructor(...a: [string, ...U]) { this.a = a; } }\nfunction main(xs: number[]): number { return new K(\"b\", ...xs).a.length; }\n",
+        "class K<U extends readonly unknown[]> { n: number; constructor(t: [string, ...U]) { this.n = t.length; } }\nfunction main(xs: number[]): number { return new K<number[]>([\"a\", 1]).n; }\n",
+        // A method whose rest names the class's parameter, not its own.
+        "class C<A extends readonly unknown[]> { m(...a: [string, ...A]): number { return a.length; } }\nfunction main(xs: number[]): number { return new C<number[]>().m(\"b\", ...xs); }\n",
+        // A constructor's callback of the instance's parameters.
+        "class K<U extends readonly unknown[]> { n: number; constructor(f: (...a: [string, ...U]) => number, ...a: [string, ...U]) { this.n = f(...a); } }\nfunction main(xs: number[]): number { return new K<number[]>((...a: (string | number)[]) => a.length, \"b\", ...xs).n; }\n",
+    ] {
+        assert!(refused_as_a_rest_tuple(source), "{source}");
+    }
+}
+
+#[test]
+fn a_rest_written_through_an_alias_or_readonly_is_the_signatures_own() {
+    let main = "function main(xs: number[]): number { return ";
+    let alias = "type W<A extends readonly unknown[]> = [string, ...A];\n";
+    let c = |rest: &str| {
+        format!(
+            "class C {{ m<A extends readonly unknown[]>(...a: {rest}): number {{ return a.length; }} }}\n"
+        )
+    };
+    let k = |rest: &str| {
+        format!(
+            "class K<A extends readonly unknown[]> {{ n: number; constructor(...a: {rest}) {{ this.n = a.length; }} }}\ninterface H<T extends readonly unknown[]> {{ k: K<T> }}\n"
+        )
+    };
+    for rest in [
+        "W<A>",
+        "readonly [string, ...A]",
+        "(readonly [string, ...A])",
+    ] {
+        lowers_with_and_without_an_error(&format!(
+            "{alias}{}{main}new C().m(\"b\", ...xs); }}\n",
+            c(rest)
+        ));
+        // (The class held by another declaration's instance too.)
+        lowers_with_and_without_an_error(&format!(
+            "{alias}{}{main}{{ const h: H<number[]> = {{ k: new K(\"b\", ...xs) }}; return h.k.n; }} }}\n",
+            k(rest)
+        )
+        .replace("return { const", "const")
+        .replace("return h.k.n; } }", "return h.k.n; }"));
+        lowers_with_and_without_an_error(&format!(
+            "{alias}function f<A extends readonly unknown[]>(...a: {rest}): number {{ return a.length; }}\n{main}f(\"b\", ...xs); }}\n"
+        ));
+    }
+    // An alias whose elements hold the parameter elsewhere too, and one of
+    // another alias, are read as any pass.
+    for alias in [
+        "type W<A extends readonly unknown[]> = [string, (...a: [string, ...A]) => number, ...A];\n",
+        "type V<A extends readonly unknown[]> = [string, ...A];\ntype W<A extends readonly unknown[]> = V<A>;\n",
+    ] {
+        let function =
+            "function f<A extends readonly unknown[]>(...a: W<A>): number { return a.length; }\n";
+        let source = format!(
+            "{alias}{function}function main(w: W<[number]>): number {{ return f(...w); }}\n"
+        );
+        lowers_with_and_without_an_error(&source);
+        let first = if alias.contains("=>") {
+            "(...a: (string | number)[]) => a.length, "
+        } else {
+            ""
+        };
+        let array = format!("{alias}{function}{main}f<number[]>(\"b\", {first}...xs); }}\n");
+        assert!(refused_as_a_rest_tuple(&array), "{array}");
+    }
+}
+
+#[test]
+fn a_spread_of_a_variadic_tuple_fills_fixed_parameters_and_the_rest() {
+    // I-587: the fixed elements are the fixed parameters' reads of the
+    // arguments' array, the variadic one's its `slice`.
+    let main = "function main(): string { return apply((s: string, ...rest: [number]) => s + rest[0], \"a\", 1); }\n";
+    let apply = |parameters: &str, call: &str| {
+        format!(
+            "function apply<A extends readonly unknown[]>({parameters}): string {{ return {call}; }}\n"
+        )
+    };
+    let source = format!(
+        "{}{main}",
+        apply(
+            "fn: (s: string, ...rest: A) => string, ...args: [string, ...A]",
+            "fn(...args)"
+        )
+    );
+    let typed_ast = lowers_with_and_without_an_error(&source);
+    let slices = expressions(&typed_ast)
+        .iter()
+        .filter(|e| {
+            matches!(&e.kind, TypedExprKind::MethodCall { .. })
+                && e.ty == Type::TypeVar("A".to_string())
+        })
+        .count();
+    assert_eq!(slices, 1, "{source}");
+    // Beside other arguments and spreads of fixed tuples, at a method, a
+    // constructor and `super(...)`, and of the rest's own `[...A]`.
+    for source in [
+        "function f<A extends readonly unknown[]>(fn: (n: number, s: string, ...rest: A) => number, t: [string, ...A], e: []): number { return fn(...e, 1, ...e, ...t, ...e); }\nfunction main(): number { return f((n: number, s: string, ...r: [boolean]) => n + r.length, [\"a\", true], []); }\n",
+        "function f<A extends readonly unknown[]>(fn: (...rest: A) => number, t: [...A]): number { return fn(...t); }\nfunction main(): number { return f((...r: [boolean]) => r.length, [true]); }\n",
+        "class C { m<A extends readonly unknown[]>(s: string, ...rest: A): number { return rest.length; } }\nfunction f<A extends readonly unknown[]>(...t: [string, ...A]): number { return new C().m<A>(...t); }\nfunction main(): number { return f(\"a\", true); }\n",
+        "class B<A extends readonly unknown[]> { n: number; constructor(s: string, ...rest: A) { this.n = rest.length; } }\nclass D<A extends readonly unknown[]> extends B<A> { constructor(...t: [string, ...A]) { super(...t); } }\nfunction f<A extends readonly unknown[]>(...t: [string, ...A]): number { return new B<A>(...t).n + new D<A>(...t).n; }\nfunction main(): number { return f(\"a\", true); }\n",
+    ] {
+        lowers_with_and_without_an_error(source);
+    }
+    // What TypeScript rejects is its error alone: a fixed element that does
+    // not fit, an element after the variadic one, another parameter's.
+    for (tuple, error) in [
+        ("[number, ...A]", "Argument of type 'number'"),
+        (
+            "[string, ...A, number]",
+            "Argument of type '[...A, number]'",
+        ),
+        ("[string, ...B]", "Argument of type '[...B]'"),
+        ("[string, ...B, ...A]", "Argument of type '[...B, ...A]'"),
+    ] {
+        let source = format!(
+            "function f<A extends readonly unknown[], B extends readonly unknown[]>(fn: (s: string, ...rest: A) => string, t: {tuple}): string {{ return fn(...t); }}\nfunction main(): string {{ return \"\"; }}\n"
+        );
+        let found = located(&source);
+        assert!(
+            found.iter().any(|(_, message)| message.starts_with(error)),
+            "{source}: {found:#?}"
+        );
+        assert!(
+            !found
+                .iter()
+                .any(|(_, message)| message.contains("packs its arguments")),
+            "{source}: {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn an_argument_the_checker_rejects_within_its_wrappers_is_its_error_alone() {
+    // TypeScript reports a failed argument at what its parentheses and
+    // `satisfies` hold (`getEffectiveCheckNode`): the call matched no
+    // signature, as where the argument has neither.
+    for argument in ["o", "(o)", "o satisfies unknown", "((o)) satisfies unknown"] {
+        let found = located(&format!(
+            "function f<T extends readonly {{ a: true }}[]>(g: (...args: T) => void): void {{ const o = {{ a: true as const }}; g({argument}); }}\nfunction main(): string {{ return \"\"; }}\n"
+        ));
+        assert_eq!(found.len(), 1, "{argument}: {found:#?}");
+        assert!(
+            found[0].1.starts_with("Argument of type '[{ a: true; }]'"),
+            "{argument}: {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_nested_instance_of_a_variadic_alias_is_read_by_its_parameters_shape() {
+    // I-589: lowered at a tuple of fixed elements, refused at an array.
+    let read = |aliases: &str, nested: &str, argument: &str| {
+        format!(
+            "{aliases}function f<U extends readonly unknown[]>(t: {nested}): number {{ return t.length; }}\nfunction g(t: {}): number {{ return f<{argument}>(t); }}\nfunction main(): string {{ return \"\"; }}\n",
+            nested.replace('U', argument)
+        )
+    };
+    let w = "type W<U extends readonly unknown[]> = [0, ...U];\n";
+    let pair = "type P<T, U extends readonly unknown[]> = [T, ...U];\n";
+    let through = "type W<U extends readonly unknown[]> = [0, ...U];\ntype V<U extends readonly unknown[]> = W<U>;\ntype X<U extends readonly unknown[]> = readonly [1, ...V<U>];\n";
+    let same = "type W<U extends readonly unknown[]> = [0, ...U];\ntype Same<U extends readonly unknown[]> = (U);\n";
+    for (aliases, nested) in [
+        (w, "W<W<U>>"),
+        (w, "W<W<W<U>>>"),
+        (w, "[string, ...W<U>]"),
+        (pair, "P<string, P<number, U>>"),
+        (through, "X<U>"),
+        (through, "W<X<U>>"),
+        (same, "W<Same<W<U>>>"),
+    ] {
+        lowers_with_and_without_an_error(&read(aliases, nested, "[boolean]"));
+        lowers_with_and_without_an_error(&read(aliases, nested, "[]"));
+        let array = format!(
+            "{aliases}function f<U extends readonly unknown[]>(t: {nested}): number {{ return t.length; }}\nfunction main(): string {{ return String(f<number[]>([] as never)); }}\n"
+        );
+        assert!(refused_with(&array, DECIDED), "{array}");
+    }
+    // Decided by no one parameter's shape: whatever the argument.
+    for aliases in [
+        "type W<U extends readonly unknown[]> = [0, ...U];\ntype Q<U extends readonly unknown[]> = U extends readonly [] ? [] : [0, ...U];\n",
+        "type W<U extends readonly unknown[]> = [0, ...U];\ntype Q<U extends readonly unknown[]> = { [K in keyof U]: U[K] };\n",
+    ] {
+        let source = format!(
+            "{aliases}function f<U extends readonly unknown[]>(t: W<Q<U>>): number {{ return 1; }}\nfunction main(): string {{ return String(f<[number]>([] as never)); }}\n"
+        );
+        assert!(refused_with(&source, PART), "{source}");
+    }
+    // Aliases through each other are the checker's error, read once.
+    let circular = "type A1<U extends readonly unknown[]> = B1<U>;\ntype B1<U extends readonly unknown[]> = A1<U>;\ntype W<U extends readonly unknown[]> = [0, ...U];\nfunction f<U extends readonly unknown[]>(t: W<A1<U>>): number { return 1; }\nfunction main(): string { return \"\"; }\n";
+    let found = located(circular);
+    assert!(
+        found
+            .iter()
+            .any(|(_, message)| message.contains("circularly references itself")),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_long_chain_of_aliases_is_read_by_shape_in_bounded_time() {
+    let source = |count: usize, argument: &str| {
+        let mut text = "type A0<U extends readonly unknown[]> = [0, ...U];\n".to_string();
+        for n in 1..=count {
+            writeln!(
+                text,
+                "type A{n}<U extends readonly unknown[]> = A{}<U>;",
+                n - 1
+            )
+            .unwrap();
+        }
+        writeln!(
+            text,
+            "interface H<U extends readonly unknown[]> {{ t?: A0<A{count}<U>> }}\nfunction main(h: H<{argument}>): string {{ return \"\"; }}"
+        )
+        .unwrap();
+        text
+    };
+    let started = Instant::now();
+    lowered(&source(2_000, "[number]"));
+    assert!(refused_with(&source(2_000, "number[]"), INSTANCE));
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn an_aliass_shape_is_the_same_whichever_declaration_asks_first() {
+    // A chain longer than a declaration's allowance of steps, asked for at
+    // its end alone and after its middle: the read is the program's.
+    let mut aliases = "type A0<U extends readonly unknown[]> = [0, ...U];\n".to_string();
+    for n in 1..25_000 {
+        writeln!(
+            aliases,
+            "type A{n}<U extends readonly unknown[]> = A{}<U>;",
+            n - 1
+        )
+        .unwrap();
+    }
+    let function = |name: &str, alias: usize| {
+        format!(
+            "function {name}<A extends readonly unknown[]>(t: A0<A{alias}<A>>): number {{ return t.length; }}\n"
+        )
+    };
+    let (f, h) = (function("f", 24_999), function("h", 12_000));
+    let started = Instant::now();
+    for calls in ["f<[]>([0, 0])", "h<[]>([0, 0]) + f<[]>([0, 0])"] {
+        lowered(&format!(
+            "{aliases}{f}{h}function main(): number {{ return {calls}; }}\n"
+        ));
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_deeply_nested_instance_leaves_the_other_parameters_of_its_declaration_decided() {
+    // 200 levels, each read for the parameter it passes: the shape's read
+    // takes nothing of the allowance the declaration's other reads have.
+    let nested = |parameter: &str| format!("{}{parameter}{}", "W<".repeat(200), ">".repeat(200));
+    lowered(&format!(
+        "type W<U extends readonly unknown[]> = [0, ...U];\nfunction f<A extends readonly unknown[], T>(t: {}, x: T, ...r: A): number {{ return r.length; }}\nfunction g<B extends readonly unknown[]>(t: {}, ...r: B): number {{ return f<B, number>(t, 7, ...r); }}\nfunction main(): string {{ return \"\"; }}\n",
+        nested("A"),
+        nested("B")
+    ));
+}
+
+#[test]
+fn a_wide_unions_packed_tuple_is_within_the_types_limit() {
+    // An element before the variadic one, named by each of a thousand
+    // tuples of the instance, is lowered once; a packed tuple past the
+    // limit of a type is that limit's failure.
+    let source = |digits: &str, rest: &str| {
+        format!(
+            "type D = \"0\" | \"1\" | \"2\" | \"3\" | \"4\" | \"5\" | \"6\" | \"7\" | \"8\" | \"9\";\ntype X = (k: `${{\"a\" | \"b\" | \"c\" | \"d\"}}{digits}`) => void;\ntype Each<T> = T extends unknown ? T[] : never;\nclass C {{ m<A extends readonly unknown[]>(...a: [X, ...A]): number {{ return a.length; }} }}\nfunction main(x: X): string {{ return String(new C().m<{rest}>(x)); }}\n"
+        )
+    };
+    let started = Instant::now();
+    lowered(&source("${D}${D}${D}", "Each<`${D}${D}${D}`>"));
+    let found = located(&source(
+        "${D}${D}${D}${D}",
+        "((k: `${\"a\" | \"b\" | \"c\" | \"d\"}${D}${D}${D}${D}`) => number)[]",
+    ));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        found[0].1.contains("larger than the compiler limit"),
+        "{found:#?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_wide_union_of_large_arrays_is_the_limits_failure_at_the_first_past_it() {
+    // A thousand arrays of distinct functions, each of ten thousand parts:
+    // the seventh passes the limit, and no other is lowered (all of them
+    // took gigabytes, and seconds of any machine).
+    let source = "type D = \"0\" | \"1\" | \"2\" | \"3\" | \"4\" | \"5\" | \"6\" | \"7\" | \"8\" | \"9\";\ntype X = `${D}${D}${D}${D}`;\ntype F<T> = T extends unknown ? ((k: X, t: T) => void)[] : never;\nclass C { m<A extends readonly unknown[]>(...a: [string, ...A]): number { return a.length; } }\nfunction main(): string { return String(new C().m<F<`${D}${D}${D}`>>(\"a\")); }\n";
+    let started = Instant::now();
+    let found = located(source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        found[0].1.contains("larger than the compiler limit"),
+        "{found:#?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_class_instance_at_a_tuple_spreading_a_type_parameter_is_itself() {
+    // I-590: the generic-value rule compared the variadic tuple's members
+    // through the class's instance.
+    lowers_with_and_without_an_error(
+        "class Box<U extends readonly unknown[]> { m(...a: [string, ...U]): number { return a.length; } }\nfunction g<V extends readonly unknown[]>(b: Box<[number, ...V]>, ...v: V): number { return b.m(\"a\", 1, ...v); }\nfunction main(): string { return String(g<[boolean]>(new Box<[number, boolean]>(), true)); }\n",
+    );
+}
+
+#[test]
+fn a_union_of_tuples_spread_into_a_type_parameters_rest_is_viewed_as_it() {
+    // I-591: the copy of the union's value, viewed as the union the call
+    // instantiates the type parameter with.
+    let declarations = "type U = [0] | [1, string];\nfunction ap<A extends readonly unknown[]>(...a: A): number { return a.length; }\nfunction at<A extends readonly unknown[]>(n: number, ...a: A): number { return a.length + n; }\n";
+    for call in [
+        "ap<U>(...x)",
+        "ap(...x)",
+        "at<U>(1, ...x)",
+        "at(...one, ...x)",
+        "ap<[\"a\", number] | [\"b\", number]>(k, 1)",
+    ] {
+        let source = format!(
+            "{declarations}function main(x: U, one: [number], k: \"a\" | \"b\"): number {{ return {call}; }}\n"
+        );
+        let typed_ast = lowers_with_and_without_an_error(&source);
+        assert!(
+            expressions(&typed_ast).iter().any(|e| matches!(
+                &e.kind,
+                TypedExprKind::Cast { check: None, target_ty, .. }
+                    if matches!(target_ty.peel(), Type::Union(_))
+            )),
+            "{source}"
+        );
+    }
 }

@@ -22,15 +22,21 @@
 //! ([`Lowerer::scan_container`]): the variadic elements each parameter is
 //! named in, and the type parameters of other declarations it is passed
 //! to as a type argument. A use is *by shape* where the parameter is the
-//! whole of the element or of the argument passed on (`...A`, `B<A>`): it
-//! makes a rest element only of an argument that is an array
-//! ([`Lowerer::makes_rest_element`]); it is *whatever the argument* where
-//! the parameter is only a part of it (`...P["a"]`, `B<Wrap<A>>`), whose
-//! instance no shape of the argument decides here. A node that passes
-//! type arguments to no declaration read here (a type query `typeof
-//! f<A>` or `typeof import("p").f<A>`, an instantiation expression, a
-//! declaration not found) is *undecided*: a use by shape, its refusal
-//! saying so. A parameter's answer is its own uses and those of the parameters it
+//! whole of the element or of the argument passed on (`...A`, `B<A>`), or
+//! what a tuple there, or an alias of one, spreads as its one variadic
+//! element (`B<[0, ...A]>`, `B<W<A>>` of a `type W<U> = [0, ...U]`;
+//! [`Lowerer::shaping_parameter`]): it makes a rest element only of an
+//! argument that is an array ([`Lowerer::makes_rest_element`]). It is
+//! *whatever the argument* where the parameter is only a part of it
+//! (`...P["a"]`, `B<Wrap<A>>`), whose instance no shape of the argument
+//! decides here. A node that passes type arguments to no declaration read
+//! here (a type query `typeof f<A>` or `typeof import("p").f<A>`, an
+//! instantiation expression, a declaration not found) is *undecided*: a
+//! use by shape, its refusal saying so. The rest parameter of a class's
+//! constructor is no use: a `new` packs its arguments as the instance
+//! does, and an instance has no constructor.
+//!
+//! A parameter's answer is its own uses and those of the parameters it
 //! reaches, read once for the program by the components of the graph of
 //! passes ([`Lowerer::reach_of`]), so a cycle of declarations (`interface
 //! A<T> { b?: B<T> }`, `interface B<U> { a: A<U> }`) is read whole, in
@@ -84,6 +90,11 @@ pub(super) struct VariadicUse {
     /// extends unknown[]>(...a: [string, ...A])`), which a call of the
     /// signature packs as the instance does.
     pub(super) own_rest: bool,
+    /// In the tuple that is the whole type of the alias that declares it
+    /// (`type W<U extends unknown[]> = [0, ...U]`): the alias's instance,
+    /// which is a signature's own rest where that is written through the
+    /// alias (`...a: W<A>`).
+    pub(super) alias: bool,
     /// Anywhere else: another parameter's or the result's type, a member
     /// of an interface or a class, an alias's body, or through a type
     /// argument of another declaration that uses its own so.
@@ -91,24 +102,40 @@ pub(super) struct VariadicUse {
 }
 
 impl VariadicUse {
-    const BOTH: VariadicUse = VariadicUse {
+    const EVERY: VariadicUse = VariadicUse {
         own_rest: true,
+        alias: true,
         elsewhere: true,
     };
 
+    /// The use of a tuple at `place`.
+    fn at(place: TuplePlace) -> VariadicUse {
+        VariadicUse {
+            own_rest: place == TuplePlace::OwnRest,
+            alias: place == TuplePlace::Alias,
+            elsewhere: place == TuplePlace::Elsewhere,
+        }
+    }
+
+    /// Only the alias's own tuple.
+    fn is_alias_alone(self) -> bool {
+        self.alias && !self.own_rest && !self.elsewhere
+    }
+
     fn any(self) -> bool {
-        self.own_rest || self.elsewhere
+        self.own_rest || self.alias || self.elsewhere
     }
 
     fn join(&mut self, other: VariadicUse) {
         self.own_rest |= other.own_rest;
+        self.alias |= other.alias;
         self.elsewhere |= other.elsewhere;
     }
 
     /// Whether the use counts at `site`.
     fn counts_at(self, site: TypeArgumentSite) -> bool {
         match site {
-            TypeArgumentSite::Call => self.elsewhere,
+            TypeArgumentSite::Call => self.alias || self.elsewhere,
             TypeArgumentSite::Instance => self.any(),
         }
     }
@@ -144,8 +171,8 @@ impl Uses {
     /// The fail-safe answer: undecided, a use of every kind everywhere (a
     /// part use too, which counts whatever the argument).
     const UNDECIDED: Uses = Uses {
-        by_shape: VariadicUse::BOTH,
-        whatever: VariadicUse::BOTH,
+        by_shape: VariadicUse::EVERY,
+        whatever: VariadicUse::EVERY,
         undecided: true,
     };
 
@@ -179,8 +206,49 @@ struct Facts {
     /// Its own uses.
     uses: Uses,
     /// The type parameters of other declarations it is passed to as a type
-    /// argument, each with whether it is the whole argument.
-    passed: Vec<(SymbolId, bool)>,
+    /// argument.
+    passed: Vec<Pass>,
+}
+
+/// A use of the type parameters a type node names, as it is recorded.
+#[derive(Clone, Copy, Debug)]
+struct NamedUse {
+    /// Where the node makes its element.
+    use_: VariadicUse,
+    /// The one parameter whose argument decides the node's shape, if one
+    /// does.
+    shaped_by: Option<SymbolId>,
+    /// Whether the read cannot tell what the node makes of them.
+    undecided: bool,
+}
+
+/// A type parameter passed to another declaration's as a type argument.
+#[derive(Clone, Copy, Debug)]
+struct Pass {
+    /// The type parameter it is passed to.
+    to: SymbolId,
+    /// Whether it is the whole argument, or decides its shape
+    /// ([`Lowerer::shaping_parameter`]).
+    whole: bool,
+    /// Where the reference is written (`...a: W<A>`).
+    place: TuplePlace,
+}
+
+/// Where a tuple of a variadic element is written in the declaration
+/// `container` ([`tuple_place`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TuplePlace {
+    /// The type of the declaration's own rest parameter (a signature's).
+    OwnRest,
+    /// The type of a rest parameter of the class's constructor: no use of
+    /// the class's type parameters, as a `new` (and a `super(...)`) packs
+    /// its arguments as the instance does and an instance's type
+    /// (`K<number[]>`) has no constructor.
+    ConstructorsRest,
+    /// The whole type of an alias.
+    Alias,
+    /// Anywhere else.
+    Elsewhere,
 }
 
 /// What the uses a parameter reaches count as ([`Lowerer::reach_of`]).
@@ -231,6 +299,13 @@ pub(super) struct VariadicUses {
     scanned_containers: rustc_hash::FxHashMap<Node, bool>,
     /// Each type parameter's answer, once read whole.
     answers: rustc_hash::FxHashMap<SymbolId, Uses>,
+    /// The position of the type parameter that decides each alias's shape
+    /// ([`Lowerer::shaping_index`]); none while it is read.
+    shaping: rustc_hash::FxHashMap<SymbolId, Option<usize>>,
+    /// The type parameter of a declaration (the second) that decides the
+    /// shape of a type node in it (the first), once read
+    /// ([`Lowerer::shaping_parameter`]).
+    shaped: rustc_hash::FxHashMap<(Node, Node), Option<SymbolId>>,
     /// Each parameter's reach passed whole, and passed as a part.
     whole_reaches: rustc_hash::FxHashMap<SymbolId, Reach>,
     part_reaches: rustc_hash::FxHashMap<SymbolId, Reach>,
@@ -252,6 +327,17 @@ impl VariadicUses {
             &mut self.part_reaches
         }
     }
+}
+
+/// What decides whether a type node may make a rest element
+/// ([`Lowerer::shaping_step`]).
+enum ShapingStep {
+    /// The node it holds.
+    Into(Node),
+    /// The type argument of the alias it names.
+    Alias(SymbolId),
+    /// No one type parameter.
+    Other,
 }
 
 /// A read's allowance ([`MIN_EXTRA`]).
@@ -492,14 +578,41 @@ impl<'l> Lowerer<'l, '_> {
         }
         let root = self.facts_of(symbol);
         let mut answer = root.uses;
-        for (next, whole) in root.passed {
-            let reach = self.reach_of(next, whole);
+        for pass in root.passed {
+            if self.is_rests_alias(pass) {
+                answer.by_shape.own_rest |= pass.place == TuplePlace::OwnRest;
+                continue;
+            }
+            let reach = self.reach_of(pass.to, pass.whole);
             answer.by_shape.elsewhere |= reach.by_shape;
             answer.whatever.elsewhere |= reach.whatever;
             answer.undecided |= reach.undecided;
         }
         self.variadic_uses.answers.insert(symbol, answer);
         answer
+    }
+
+    /// Whether `pass` is a rest parameter's type written through an alias
+    /// of a tuple (`...a: W<A>` of a `type W<U> = [string, ...U]`) that
+    /// uses the parameter it is passed to in that tuple alone: the use the
+    /// tuple written there would be, a signature's own rest or none, a
+    /// constructor's.
+    fn is_rests_alias(&mut self, pass: Pass) -> bool {
+        if !pass.whole
+            || !matches!(
+                pass.place,
+                TuplePlace::OwnRest | TuplePlace::ConstructorsRest
+            )
+        {
+            return false;
+        }
+        self.read_declarations(pass.to)
+            && self.variadic_uses.facts.get(&pass.to).is_some_and(|alias| {
+                alias.passed.is_empty()
+                    && !alias.uses.undecided
+                    && !alias.uses.whatever.any()
+                    && alias.uses.by_shape.is_alias_alone()
+            })
     }
 
     /// What the uses of `symbol` and of every parameter it reaches count
@@ -585,11 +698,16 @@ impl<'l> Lowerer<'l, '_> {
         };
         reach.by_shape = !reach.whatever && uses.by_shape.any();
         let mut next = Vec::new();
-        for (parameter, passed_whole) in facts.passed {
-            if !whole || passed_whole {
-                next.push(parameter);
+        for pass in facts.passed {
+            // (Of a class: a signature's type parameter is passed to by no
+            // other declaration.)
+            if self.is_rests_alias(pass) {
+                continue;
+            }
+            if !whole || pass.whole {
+                next.push(pass.to);
             } else {
-                let part = self.reach_of(parameter, false);
+                let part = self.reach_of(pass.to, false);
                 reach.join(part);
             }
         }
@@ -615,17 +733,30 @@ impl<'l> Lowerer<'l, '_> {
     /// read; undecided where one is not a type parameter's declaration or
     /// its read went past its allowance.
     fn facts_of(&mut self, symbol: SymbolId) -> Facts {
-        let undecided = Facts {
-            uses: Uses::UNDECIDED,
-            passed: Vec::new(),
-        };
+        if !self.read_declarations(symbol) {
+            return Facts {
+                uses: Uses::UNDECIDED,
+                passed: Vec::new(),
+            };
+        }
+        self.variadic_uses
+            .facts
+            .get(&symbol)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Reads each declaration of the type parameter `symbol` that no walk
+    /// read yet: `false` where one is not a type parameter's declaration or
+    /// its read went past its allowance.
+    fn read_declarations(&mut self, symbol: SymbolId) -> bool {
         if symbol.is_nil() {
-            return undecided;
+            return false;
         }
         let declarations = self.checker.sym(symbol).declarations.to_vec();
         for declaration in declarations {
             if declaration.kind(self.ast) != SyntaxKind::TypeParameter {
-                return undecided;
+                return false;
             }
             let container = declaration.parent(self.ast);
             let finished = match self.variadic_uses.scanned_containers.get(&container) {
@@ -639,14 +770,10 @@ impl<'l> Lowerer<'l, '_> {
                 }
             };
             if !finished {
-                return undecided;
+                return false;
             }
         }
-        self.variadic_uses
-            .facts
-            .get(&symbol)
-            .cloned()
-            .unwrap_or_default()
+        true
     }
 
     /// Reads the declaration `container` once for all the type parameters
@@ -675,21 +802,18 @@ impl<'l> Lowerer<'l, '_> {
                 SyntaxKind::Block => continue,
                 SyntaxKind::TupleType => {
                     let elements = at.elements(ast).to_vec();
-                    if elements.len() >= 2 {
-                        let own_rest = is_own_rest(ast, at, container);
+                    let place = tuple_place(ast, at, container);
+                    if elements.len() >= 2 && place != TuplePlace::ConstructorsRest {
                         for element in elements {
                             if self.is_variadic_element(element) {
-                                let use_ = VariadicUse {
-                                    own_rest,
-                                    elsewhere: !own_rest,
+                                let spread = element.type_(ast);
+                                let shaped_by = self.shaping_parameter(spread, container);
+                                let recorded = NamedUse {
+                                    use_: VariadicUse::at(place),
+                                    shaped_by,
+                                    undecided: false,
                                 };
-                                self.record_named(
-                                    element.type_(ast),
-                                    container,
-                                    use_,
-                                    false,
-                                    &mut allowance,
-                                )?;
+                                self.record_named(spread, container, recorded, &mut allowance)?;
                             }
                         }
                     }
@@ -708,29 +832,22 @@ impl<'l> Lowerer<'l, '_> {
                     if self.holds_variadic_element(at.true_type(ast), &mut allowance)?
                         || self.holds_variadic_element(at.false_type(ast), &mut allowance)?
                     {
-                        let use_ = VariadicUse {
-                            own_rest: false,
-                            elsewhere: true,
+                        // (Whatever part of it the `infer` takes.)
+                        let check = at.check_type(ast);
+                        let recorded = NamedUse {
+                            use_: VariadicUse::at(TuplePlace::Elsewhere),
+                            shaped_by: self.whole_parameter(check, container),
+                            undecided: false,
                         };
-                        self.record_named(
-                            at.check_type(ast),
-                            container,
-                            use_,
-                            false,
-                            &mut allowance,
-                        )?;
+                        self.record_named(check, container, recorded, &mut allowance)?;
                     }
                 }
                 _ => {
                     // (A type query's, an instantiation expression's:
                     // passed to no declaration read here.)
                     let arguments = at.type_arguments(ast).to_vec();
-                    let use_ = VariadicUse {
-                        own_rest: false,
-                        elsewhere: true,
-                    };
                     for argument in arguments {
-                        self.record_named(argument, container, use_, true, &mut allowance)?;
+                        self.record_undecided(argument, container, &mut allowance)?;
                     }
                 }
             }
@@ -746,29 +863,43 @@ impl<'l> Lowerer<'l, '_> {
         Some(())
     }
 
-    /// Records `use_` for each of `container`'s type parameters the type
-    /// node `node` names: by shape where it is the whole of `node`,
-    /// whatever the argument otherwise; `undecided` where the read cannot
-    /// tell what the node makes of it.
+    /// Records `recorded` for each of `container`'s type parameters the type
+    /// node `node` names: by shape for the one that decides `node`'s,
+    /// whatever the argument for any other.
     fn record_named(
         &mut self,
         node: Node,
         container: Node,
-        use_: VariadicUse,
-        undecided: bool,
+        recorded: NamedUse,
         allowance: &mut Allowance,
     ) -> Option<()> {
-        let whole = self.whole_parameter(node, container);
         for parameter in self.named_parameters(node, container, allowance)? {
             let uses = &mut self.variadic_uses.facts.entry(parameter).or_default().uses;
-            if whole == Some(parameter) {
-                uses.by_shape.join(use_);
+            if recorded.shaped_by == Some(parameter) {
+                uses.by_shape.join(recorded.use_);
             } else {
-                uses.whatever.join(use_);
+                uses.whatever.join(recorded.use_);
             }
-            uses.undecided |= undecided;
+            uses.undecided |= recorded.undecided;
         }
         Some(())
+    }
+
+    /// Records an undecided use for each of `container`'s type parameters
+    /// the type argument `argument` names, passed where this read finds no
+    /// declaration.
+    fn record_undecided(
+        &mut self,
+        argument: Node,
+        container: Node,
+        allowance: &mut Allowance,
+    ) -> Option<()> {
+        let recorded = NamedUse {
+            use_: VariadicUse::at(TuplePlace::Elsewhere),
+            shaped_by: self.whole_parameter(argument, container),
+            undecided: true,
+        };
+        self.record_named(argument, container, recorded, allowance)
     }
 
     /// Records the type arguments of the reference `reference` (in
@@ -828,6 +959,7 @@ impl<'l> Lowerer<'l, '_> {
         } else {
             Vec::new()
         };
+        let place = tuple_place(ast, reference, container);
         for (index, argument, named) in passed {
             let receiver = targets
                 .get(index)
@@ -840,23 +972,21 @@ impl<'l> Lowerer<'l, '_> {
                 if self.is_error_reference(reference) {
                     return Some(());
                 }
-                let use_ = VariadicUse {
-                    own_rest: false,
-                    elsewhere: true,
-                };
-                self.record_named(argument, container, use_, true, allowance)?;
+                self.record_undecided(argument, container, allowance)?;
                 continue;
             };
-            let whole = self
-                .whole_parameter(argument, container)
-                .or_else(|| self.spread_parameter(argument, container));
+            let whole = self.shaping_parameter(argument, container);
             for parameter in named {
                 self.variadic_uses
                     .facts
                     .entry(parameter)
                     .or_default()
                     .passed
-                    .push((receiver, whole == Some(parameter)));
+                    .push(Pass {
+                        to: receiver,
+                        whole: whole == Some(parameter),
+                        place,
+                    });
             }
         }
         Some(())
@@ -941,24 +1071,159 @@ impl<'l> Lowerer<'l, '_> {
         (!symbol.is_nil() && self.declares_parameter(container, symbol)).then_some(symbol)
     }
 
-    /// The type parameter of `container` that the tuple type node `node`
-    /// spreads whole as its one variadic element (`[boolean, ...A]`), if
-    /// any: passed on, its instance makes a rest element where the
-    /// parameter's does, as the parameter passed whole would.
-    fn spread_parameter(&mut self, node: Node, container: Node) -> Option<SymbolId> {
+    /// The type parameter of `container` whose argument alone decides
+    /// whether the type node `node` may make a rest element, if there is
+    /// one: the parameter `node` is, or the one it holds as the one
+    /// variadic element of a tuple (`[boolean, ...A]`), through a reference
+    /// to an alias of such a tuple too (`W<A>` of a `type W<U> = [0,
+    /// ...U]`, `W<W<A>>`; I-589). Passed on, such a node's instance makes a
+    /// rest element where the parameter's does, as the parameter passed
+    /// whole would. Read once for each node of the declaration, so in time
+    /// linear in it.
+    fn shaping_parameter(&mut self, node: Node, container: Node) -> Option<SymbolId> {
+        let mut read = Vec::new();
+        let mut at = node;
+        let found = loop {
+            if let Some(known) = self.variadic_uses.shaped.get(&(at, container)) {
+                break *known;
+            }
+            read.push(at);
+            if let Some(parameter) = self.whole_parameter(at, container) {
+                break Some(parameter);
+            }
+            let next = match self.shaping_step(at) {
+                ShapingStep::Into(next) => Some(next),
+                ShapingStep::Alias(alias) => self
+                    .shaping_index(alias)
+                    .and_then(|index| at.type_arguments(self.ast).iter().nth(index)),
+                ShapingStep::Other => None,
+            };
+            let Some(next) = next else {
+                break None;
+            };
+            at = next;
+        };
+        for node in read {
+            self.variadic_uses.shaped.insert((node, container), found);
+        }
+        found
+    }
+
+    /// What decides whether the type node `node`, no type parameter whole,
+    /// may make a rest element ([`Self::shaping_parameter`]).
+    fn shaping_step(&mut self, node: Node) -> ShapingStep {
         let ast = self.ast;
-        if node.kind(ast) != SyntaxKind::TupleType {
-            return None;
+        match node.kind(ast) {
+            SyntaxKind::ParenthesizedType => ShapingStep::Into(node.type_(ast)),
+            SyntaxKind::TypeOperator if node.operator(ast) == SyntaxKind::ReadonlyKeyword => {
+                ShapingStep::Into(node.type_(ast))
+            }
+            SyntaxKind::TupleType => {
+                let elements = node.elements(ast).to_vec();
+                let mut variadic = elements
+                    .into_iter()
+                    .filter(|element| self.is_variadic_element(*element));
+                match (variadic.next(), variadic.next()) {
+                    (Some(element), None) => ShapingStep::Into(element.type_(ast)),
+                    _ => ShapingStep::Other,
+                }
+            }
+            SyntaxKind::TypeReference => {
+                let mut alias = self.symbol_at(node.type_name(ast));
+                if !alias.is_nil() && self.checker.sym(alias).flags.intersects(SymbolFlags::ALIAS) {
+                    alias = self.checker.resolve_alias(alias);
+                }
+                if !alias.is_nil()
+                    && self
+                        .checker
+                        .sym(alias)
+                        .flags
+                        .intersects(SymbolFlags::TYPE_ALIAS)
+                {
+                    ShapingStep::Alias(alias)
+                } else {
+                    ShapingStep::Other
+                }
+            }
+            _ => ShapingStep::Other,
         }
-        let elements = node.elements(ast).to_vec();
-        let mut variadic = elements
-            .into_iter()
-            .filter(|element| self.is_variadic_element(*element));
-        let element = variadic.next()?;
-        if variadic.next().is_some() {
-            return None;
+    }
+
+    /// The position of the type parameter of the alias `alias` that decides
+    /// whether its instance may make a rest element
+    /// ([`Self::shaping_parameter`] of its type), if one does. Read once for
+    /// the program, so in time linear in its aliases, whichever is asked
+    /// first; the aliases it goes through are on a heap stack (`type A<T> =
+    /// B<T>`, as long a chain as the program writes). One that goes through
+    /// itself has none.
+    fn shaping_index(&mut self, alias: SymbolId) -> Option<usize> {
+        // (Each alias still read, its declaration and the node its read is
+        // at.)
+        let mut reading: Vec<(SymbolId, Node, Node)> = Vec::new();
+        let mut asked = alias;
+        loop {
+            // (An alias not read yet is read first; one being read is in a
+            // cycle, which the checker reports.)
+            if !self.variadic_uses.shaping.contains_key(&asked) {
+                self.variadic_uses.shaping.insert(asked, None);
+                if let Some(declaration) = self.alias_declaration(asked) {
+                    let body = declaration.type_(self.ast);
+                    reading.push((asked, declaration, body));
+                }
+            }
+            let Some((symbol, declaration, at)) = reading.last().copied() else {
+                return self.variadic_uses.shaping.get(&alias).copied().flatten();
+            };
+            let found = if let Some(parameter) = self.whole_parameter(at, declaration) {
+                self.parameter_position(declaration, parameter)
+            } else {
+                let next = match self.shaping_step(at) {
+                    ShapingStep::Into(next) => Some(next),
+                    ShapingStep::Alias(inner) => match self.variadic_uses.shaping.get(&inner) {
+                        None => {
+                            asked = inner;
+                            continue;
+                        }
+                        Some(index) => {
+                            index.and_then(|index| at.type_arguments(self.ast).iter().nth(index))
+                        }
+                    },
+                    ShapingStep::Other => None,
+                };
+                if let (Some(next), Some(top)) = (next, reading.last_mut()) {
+                    top.2 = next;
+                    continue;
+                }
+                None
+            };
+            self.variadic_uses.shaping.insert(symbol, found);
+            reading.pop();
         }
-        self.whole_parameter(element.type_(ast), container)
+    }
+
+    /// The declaration of the type alias `alias`, where it has one alone.
+    fn alias_declaration(&self, alias: SymbolId) -> Option<Node> {
+        let mut declarations = self
+            .checker
+            .sym(alias)
+            .declarations
+            .iter()
+            .copied()
+            .filter(|declaration| declaration.kind(self.ast) == SyntaxKind::TypeAliasDeclaration);
+        match (declarations.next(), declarations.next()) {
+            (Some(declaration), None) => Some(declaration),
+            _ => None,
+        }
+    }
+
+    /// The position of the type parameter `parameter` among those the
+    /// alias declaration `declaration` declares.
+    fn parameter_position(&self, declaration: Node, parameter: SymbolId) -> Option<usize> {
+        let declared = &self.checker.sym(parameter).declarations;
+        declaration
+            .type_parameters(self.ast)
+            .iter()
+            .position(|node| declared.contains(&node))
     }
 
     /// The type parameters of `container` that the type node `node` names
@@ -1059,14 +1324,27 @@ fn read_nodes(ast: &crate::ast::Ast, container: Node) -> u64 {
     count
 }
 
-/// Whether the tuple type node `tuple` is the type of `container`'s own
-/// rest parameter (`container` a signature that declares the type
-/// parameter: a function, a method, a function type, a call signature).
-fn is_own_rest(ast: &crate::ast::Ast, tuple: Node, container: Node) -> bool {
-    let parameter = tuple.parent(ast);
-    parameter.kind(ast) == SyntaxKind::Parameter
-        && !parameter.dot_dot_dot_token(ast).is_nil()
-        && parameter.parent(ast) == container
+/// Where the type node `tuple` (a tuple, or a reference to an alias of
+/// one), written in the declaration `container`, stands: through
+/// `readonly` and parentheses, which leave a tuple its elements. The own
+/// rest parameter is that of a signature that declares the type parameter:
+/// a function, a method, a function type, a call signature.
+fn tuple_place(ast: &crate::ast::Ast, tuple: Node, container: Node) -> TuplePlace {
+    let mut holder = tuple.parent(ast);
+    while matches!(
+        holder.kind(ast),
+        SyntaxKind::TypeOperator | SyntaxKind::ParenthesizedType
+    ) {
+        holder = holder.parent(ast);
+    }
+    if holder == container && container.kind(ast) == SyntaxKind::TypeAliasDeclaration {
+        return TuplePlace::Alias;
+    }
+    if holder.kind(ast) != SyntaxKind::Parameter || holder.dot_dot_dot_token(ast).is_nil() {
+        return TuplePlace::Elsewhere;
+    }
+    let signature = holder.parent(ast);
+    if signature == container
         && matches!(
             container.kind(ast),
             SyntaxKind::FunctionDeclaration
@@ -1077,4 +1355,11 @@ fn is_own_rest(ast: &crate::ast::Ast, tuple: Node, container: Node) -> bool {
                 | SyntaxKind::FunctionType
                 | SyntaxKind::CallSignature
         )
+    {
+        TuplePlace::OwnRest
+    } else if signature.kind(ast) == SyntaxKind::Constructor && signature.parent(ast) == container {
+        TuplePlace::ConstructorsRest
+    } else {
+        TuplePlace::Elsewhere
+    }
 }

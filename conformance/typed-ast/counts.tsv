@@ -2,7 +2,7 @@
 # A refused case counts once as `refused` and once per construct it refuses.
 # Written by `UPDATE_TYPED_AST=1`; any change fails the `typed` stage.
 compared			2825
-compared-with-errors			4816
+compared-with-errors			4817
 limit			12
 not-a-script	.cjs		8
 not-a-script	.css		1
@@ -18,7 +18,7 @@ not-a-script	.mts		29
 not-a-script	.tsbuildinfo		1
 not-a-script	.tsx		350
 not-text			1
-refused			2573
+refused			2572
 refused-construct	`…`	INT-098	15
 refused-construct	`…` of the value `…` that is no class	EXT-001	3
 refused-construct	a `BinaryExpression`	INT-098	1
@@ -47,7 +47,6 @@ refused-construct	a `…` of a value of type `…`	EXT-001	13
 refused-construct	a call of `…`, a member some values of a union hold by name as a generic method	INT-047	1
 refused-construct	a call of a callee that is not a name	EXT-001	18
 refused-construct	a call of a value of type `…`	INT-098	1
-refused-construct	a call that packs its arguments into `…`	INT-126	1
 refused-construct	a class expression	EXT-001	66
 refused-construct	a function with properties	EXT-001	33
 refused-construct	a re-export of a module's namespace (`…`) from a package	EXT-001	15
