@@ -6,8 +6,8 @@
 // none, as upstream's chain does (JavaScript would give `undefined`): a
 // value of `number`, an operand, a template, a local a closure captures
 // (which holds no read), a use of a local that holds it. A chain of a type
-// parameter's type stays the plain access, which throws at its read. An
-// asserted chain's `!` throws `TypeError`. A conditional base whose
+// parameter's type is one too (INT-143): `undefined` in a result of `T |
+// undefined`. An asserted chain's `!` throws `TypeError`. A conditional base whose
 // branches may each miss is named whole; a chain that is a `??`'s right
 // operand is a check where the `??` is one (`a ?? b?.x ?? 8`). A class
 // field's initializer, a property TypeScript does not narrow by the store,
@@ -70,7 +70,7 @@ function main(): number {
   const vs: { v?: number }[] = [{ v: 1 }];
   vs[0].v = xs[i]?.x;
   check(vs[0].v === undefined, "a member TypeScript narrows");
-  check(missing(() => { console.log(generic([{ v: 1 }])); }) !== "none", "a type parameter's chain");
+  check(generic([{ v: 1 }]) === undefined, "a type parameter's chain");
   check(throwsType(() => { console.log((xs[i]?.f!)(1)); }), "an asserted chain");
   check(throwsType(() => { console.log((hs[i]?.h.at!)?.(0)?.length); }), "an asserted member's chain");
   let c = false;

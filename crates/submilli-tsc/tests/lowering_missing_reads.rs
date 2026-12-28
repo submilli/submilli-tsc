@@ -1508,10 +1508,15 @@ fn temporaries(typed_ast: &TypedAst, prefix: &str) -> Vec<String> {
 /// place, with its written type `number` (a cast to its widened type
 /// dissolved: its node in the cast's place).
 fn chain_widened(source: &str, chain: &str) -> bool {
+    chain_widened_of(source, chain, "number")
+}
+
+/// [`chain_widened`] of a chain of the written type `of`.
+fn chain_widened_of(source: &str, chain: &str, of: &str) -> bool {
     widened(&lowered(source), source)
         .iter()
         .any(|(text, written, ty)| {
-            text.starts_with(chain) && written == "number" && ty == "number | undefined"
+            text.starts_with(chain) && written == of && *ty == format!("{of} | undefined")
         })
 }
 
@@ -1536,14 +1541,17 @@ fn a_chains_read_that_may_miss_is_held_with_undefined_and_its_missing_value_at_i
         )]
     );
     assert_eq!(typed_ast.widened_bindings.len(), 1);
-    // The element, held; the chain is not widened.
+    // The element, held, and the `undefined` of its missing value (CD-047);
+    // the chain is not widened.
+    let mut reads = widened(&typed_ast, &source);
+    reads.sort();
     assert_eq!(
-        widened(&typed_ast, &source),
-        [(
+        reads,
+        [("P", "P | undefined"), ("undefined", "undefined")].map(|(written, ty)| (
             "xs[i]".to_string(),
-            "P".to_string(),
-            "P | undefined".to_string()
-        )]
+            written.to_string(),
+            ty.to_string()
+        ))
     );
     let chain = kinds(&typed_ast, &source)
         .into_iter()
@@ -1610,6 +1618,79 @@ fn a_chain_whose_read_may_miss_is_widened_at_each_check_and_place_and_nowhere_el
     assert!(chain_widened(&result, chain));
     let plain = format!("{P}function f(xs: P[], i: number): number {{ return xs[i]?.x; }}");
     assert!(!chain_widened(&plain, chain));
+}
+
+#[test]
+fn a_chain_of_a_type_parameters_type_is_widened_at_each_check_and_place_and_nowhere_else() {
+    // INT-143 (I-684): as a chain of `number`, though an instance of its type
+    // may hold a present `undefined`.
+    for (parameter, element, chain, of) in [
+        ("T", "{ v: T }", "vs[i]?.v", "T"),
+        ("T extends number", "{ v: T }", "vs[i]?.v", "T"),
+        ("T", "T[]", "vs[i]?.[0]", "T"),
+        ("T", "() => T", "vs[i]?.()", "T"),
+        ("T extends object", "T", "vs[i]?.[k]", "T[keyof T]"),
+    ] {
+        for (result, body, expected) in [
+            ("boolean", "return CHAIN === undefined;", true),
+            ("string", "return typeof CHAIN;", true),
+            ("unknown", "return CHAIN ?? d;", true),
+            ("boolean", "return !CHAIN;", true),
+            ("boolean", "return g<OF>(CHAIN);", true),
+            (
+                "unknown",
+                "const o: { q?: OF } = { q: CHAIN }; return o;",
+                true,
+            ),
+            ("boolean", "const h = CHAIN; return h === undefined;", true),
+            ("OF | undefined", "return CHAIN;", true),
+            ("OF", "return CHAIN;", false),
+            ("OF", "const n: OF = CHAIN; return n;", false),
+        ] {
+            let source = format!(
+                "function g<U>(n?: U): boolean {{ return n === undefined; }}\n\
+                 function f<{parameter}>(vs: ({element})[], i: number, d: OF, k: keyof T): {result} {{ {body} }}"
+            )
+            .replace("CHAIN", chain)
+            .replace("OF", of);
+            assert_eq!(chain_widened_of(&source, chain, of), expected, "{source}");
+        }
+    }
+    // Its missing value keeps a present flag, which its listed `undefined`
+    // clears (CD-047).
+    let source = "function f<T>(vs: { v: T }[], i: number): T { return vs[i]?.v; }";
+    let typed_ast = lowered(source);
+    assert_eq!(
+        held(&typed_ast, source),
+        [(
+            "?.".to_string(),
+            "`vs[i]` on line 1 found no value".to_string(),
+            true
+        )]
+    );
+    assert!(widened(&typed_ast, source).contains(&(
+        "vs[i]".to_string(),
+        "undefined".to_string(),
+        "undefined".to_string()
+    )));
+}
+
+#[test]
+fn the_last_step_of_a_chain_reads_undefined_for_a_missing_key_its_constraint_allows() {
+    // `P[K]`, whose constraint holds the `undefined` of the optional `b`: the
+    // element the chain ends in reads `undefined` for a missing key, as the
+    // plain read does (INT-143).
+    for (element, chain) in [("P", "vs[i]?.[k]"), ("{ q: P }", "vs[i]?.q[k]")] {
+        let source = format!(
+            "interface P {{ a: number; b?: string }}\n\
+             function f<K extends keyof P>(vs: ({element})[], i: number, k: K): P[K] {{ return {chain}; }}"
+        );
+        assert_eq!(undefined_reads(&source), [chain], "{source}");
+    }
+    // No member optional: a missing key is the row's.
+    let source = "interface P { a: number; b: string }\n\
+         function f<K extends keyof P>(vs: P[], i: number, k: K): P[K] { return vs[i]?.[k]; }";
+    assert!(undefined_reads(source).is_empty());
 }
 
 #[test]
@@ -1715,9 +1796,6 @@ fn a_chain_tests_a_read_only_where_it_may_miss_and_its_type_can_hold_the_missing
     for source in [
         format!("{P}function f(o: {{ p: P }}): number | undefined {{ return o.p?.x; }}"),
         format!("{P}function f(p: P): number | undefined {{ return p?.x; }}"),
-        // A chain of a type parameter's type: the back end tells a missing
-        // value from a present `undefined` of it only for a read.
-        "function f<T>(vs: { v: T }[]): T | undefined { return vs[3]?.v; }".to_string(),
     ] {
         let typed_ast = lowered(&source);
         assert!(temporaries(&typed_ast, "#chain_").is_empty(), "{source}");
@@ -1821,6 +1899,63 @@ fn many_chains_whose_reads_may_miss_are_decided_in_linear_time() {
 }
 
 #[test]
+fn a_narrowed_member_of_a_parenthesized_chain_is_read_through_its_held_value() {
+    // Each read of the member holds the chain's value again: the narrowed
+    // read's path goes through a `#chain_n` its own source declares
+    // (INT-143's review). Of a type parameter's type, and of the type itself.
+    for (parameters, of) in [("<T extends P>", "T"), ("", "P")] {
+        for (vs, chain) in [
+            ("{ t: OF }[]", "(vs[i]?.t)"),
+            ("OF[][]", "(vs[i]?.[0])"),
+            ("{ c: { t: OF } }[]", "(vs[i]?.c.t)"),
+            ("{ t: OF }[]", "(vs[i]?.t)!"),
+        ] {
+            for body in [
+                "return CHAIN.v !== null ? CHAIN.v : 0;",
+                "if (CHAIN.on) { return CHAIN.on(); } return 0;",
+                "CHAIN.v = 4; const n: number = CHAIN.v; return n;",
+                "CHAIN.v ??= 4; return CHAIN.v;",
+            ] {
+                let source = format!(
+                    "interface P {{ v: number | null; on?: () => number }}\n\
+                     function f{parameters}(vs: {vs}, i: number): number {{ {body} }}"
+                )
+                .replace("CHAIN", chain)
+                .replace("OF", of);
+                let typed_ast = lowered(&source);
+                assert!(temporaries(&typed_ast, "#chain_").len() >= 2, "{source}");
+            }
+        }
+    }
+}
+
+#[test]
+fn many_chains_of_a_type_parameters_type_are_decided_in_linear_time() {
+    grows_linearly(
+        |functions| {
+            let mut source = String::new();
+            for function in 0..functions {
+                write!(
+                    source,
+                    "function f{function}<T>(xs: {{ x: T }}[], i: number, d: T): T {{\n  let n = d;\n"
+                )
+                .unwrap();
+                for index in 0..20 {
+                    writeln!(source, "  const t{index} = xs[i + {index}]?.x;\n  n = t{index} ?? xs[{index}]?.x ?? d;").unwrap();
+                }
+                source.push_str("  return n;\n}\n");
+            }
+            source
+        },
+        |typed_ast, functions| {
+            // Each `t`, and each chain's missing value.
+            assert_eq!(typed_ast.maybe_missing_locals.len(), functions * 20 * 3);
+        },
+        100,
+    );
+}
+
+#[test]
 fn a_long_chain_of_reads_that_may_miss_is_walked_once() {
     // The `??`'s question of its chain walks the chain's steps once.
     grows_linearly(
@@ -1842,13 +1977,13 @@ fn a_long_chain_of_reads_that_may_miss_is_walked_once() {
 
 #[test]
 fn a_chain_decides_once_and_each_step_by_its_own_read() {
-    // A later step whose `?.` tests a read that may miss, of a chain whose
-    // type has a type parameter: the chain's answer, taken once, keeps it
-    // the plain access.
+    // A later step whose `?.` tests a read that may miss, of a chain of a
+    // type parameter's type (INT-143): each value held, the one missing
+    // value that of the last `?.`.
     let source = "function f<T>(vs: { w: { v: T }[] }[]): T { return vs[3]?.w[0]?.v; }";
     let typed_ast = lowered(source);
-    assert!(temporaries(&typed_ast, "#chain_").is_empty(), "{source}");
-    assert!(temporaries(&typed_ast, "#missing_").is_empty(), "{source}");
+    assert_eq!(temporaries(&typed_ast, "#chain_").len(), 2, "{source}");
+    assert_eq!(temporaries(&typed_ast, "#missing_"), ["T | undefined"]);
     // A later step that is a union's element an array's index signature
     // reads: tested, its missing value held, and a `??` on the chain keeps
     // its right operand though the chain's type is `string`.

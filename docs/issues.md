@@ -5324,8 +5324,7 @@ INT-030.
   sees `undefined` and every other read throws the read's
   `MissingValueError` ("`xs[3]` on line 3 found no value"). Parity
   `967_*.ts` to `970_*.ts`. A chain whose type has a type parameter
-  member stays the plain access (I-684, owner INT-143 once the operator
-  approves CD-047); a read TypeScript narrows to `never` stays I-669's
+  member stayed the plain access until INT-143 (I-684, CD-047); a read TypeScript narrows to `never` stays I-669's
   (INT-141).
 
 ## I-312 — A member read through a generic intersection `T & {}` fails internally
@@ -12301,9 +12300,18 @@ said:
   `undefined` instead of throwing. Listing the initializer runs every
   form (the probe of INT-140: checks, places and the throw at `T`), a
   content divergence of the table: CD-047, `Proposed` (D-776).
-- Owner: INT-143, once the operator approves CD-047. Parity `969`'s
-  check "a type parameter's chain" states the throw until then; INT-143
-  restates it.
+- Done by INT-143 (D-1258): such a chain takes INT-140's form, its missing
+  value's `undefined` listed in `widened_missing_reads` (CD-047,
+  `Implemented`), so a check or a place whose type names `undefined` has
+  `undefined` and a read at `T` throws the chain's `MissingValueError`
+  ("`vs[3]` on line 1 found no value"). Parity `1240_*.ts` and `1241_*.ts`,
+  `969` restated. A present `undefined` in a local that holds the chain,
+  read at `T`, is upstream's defect (I-1614).
+- Fixed with it: the last step of a chain at a generic key
+  (`String(vs[i]?.[k])` of a `vs: P[]`, `interface P { a?: number }`, by a
+  `k: K extends keyof P`) threw where the key was missing, though
+  TypeScript's constraint of `P[K]` holds `undefined`; it gives
+  `undefined`, as `v[k]` outside a chain does.
 
 ## I-685 — A missing read's message names a conditional's first branch
 
@@ -18888,3 +18896,67 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: `Retyping::keep_first_errors` keeps the errors that are the pin's own, which
   needs the strict comparison's to be told apart where they are reported.
 - Owner: INT-148.
+
+## I-1614 — Upstream note: a local of a type parameter's type takes a present `undefined` as missing
+
+- Program (INT-143, 2026-12-28): `function f<T>(vs: { v: T }[], i: number): T { const
+  h = vs[i]?.v; return h; }` with `f<number | undefined>([{ v: undefined }], 0)`;
+  likewise `const h = c ? xs[0] : xs[1]`, `n ?? xs[0]`, `(n++, xs[0])` and `const g =
+  (h = xs[0])` of an `xs: T[]`.
+- The same cause, with the chain (INT-143's behavior review): an absent optional member
+  read by a generic key, of no `undefined` in a type argument (`interface P { a: number;
+  b?: string } function a<K extends keyof P>(ps: P[], k: K): P[K] { const h =
+  ps[0]?.[k]; return h; }` with `a([{ a: 1 }], "b")`); an assignment used as a value
+  (`return (o.v = vs[0]?.v)`, `o.v = p.v = vs[0]?.v`, an element's or a local's), whose
+  temporary holds the chain; a destructuring's default (`const { q = vs[0]?.v } = o;
+  return q;`); a local annotated `T | undefined`; a use at `unknown`; and `switch (h) {
+  case d: … case undefined: … }` with a `d: T`.
+- JavaScript: `undefined`. TypeScript: accepted, `undefined` is a value of the
+  instance's `T`.
+- The tree: the local is listed in `maybe_missing_locals`, stored as `T |
+  undefined`, with a present flag, for the value may be a read that finds none, and
+  each use at `T` asks the flag.
+- The back end: "MissingValueError: `h` is missing: `vs[i]` on line 1 found no
+  value". `emit_value_with_present_flag` (`function_emitter/expr.rs`) follows a
+  local, an element, a field and its own `OptionalChain`; for any other listed value
+  it sets the flag from the value (`set_present_flag_from_value`), so an `undefined`
+  that is there reads as missing. `const h = xs[0]` is right.
+- At INT-143's review base the forms of no chain threw as now; each chain's gave
+  `undefined`, for it was the plain access, which threw at the store where `vs[i]`
+  was missing (I-684, D-1258). Upstream's own fixture `missing_value/present_flag.ts`
+  asserts the chain's (`chainLocal`, `annotatedChain`, `reassignedChain`, of which the
+  base failed `chainLocal` alone, of a missing element), through its front end's
+  `OptionalChain`.
+- Proposed fix (a runtime change): `emit_value_with_present_flag` descends into a
+  `Sequence`'s result, a `Ternary`'s branches, a `??`'s sides and an assignment's
+  value, and takes the flag of the part that gave the value.
+- Upstream issue: SUB-2873. Records: row `present-undefined-in-a-generic-local`
+  (§12); parity `tests/lowering/1242_a_local_of_a_type_parameters_type_holds_a_present_undefined.ts`
+  and `conformance/upstream/ledger.tsv`'s `present_flag.ts`.
+
+## I-1615 — A `?.` after a chain's step whose type parameter's constraint holds `undefined` tests nothing
+
+- Program (INT-143's behavior review; its review base has it too): `interface X { x:
+  number } function a<T extends X | undefined>(o: { v: T } | undefined): number |
+  undefined { return o?.v?.x; }` with `a<X | undefined>({ v: undefined })`; likewise
+  `vs[i]?.v?.x`, and `vs[i]?.v?.()` of a `T extends (() => number) | undefined`.
+- TypeScript: accepted. JavaScript: `undefined`.
+- Ours: "TypeError: Cannot read property of null or undefined" (the call: "type
+  mismatch: expected () => number, got undefined"). The tree has no test of `o.v`:
+  `Narrowed(o.v → X).x` under the test of `o`. The step's own type (`chains`'
+  `step_type`) has lost the constraint's `undefined`. Right: `o.v?.x`, `(o?.v)?.x`,
+  `const h = o?.v; h?.x`, and the type written out.
+- Owner: INT-148.
+
+## I-1616 — Node's type stripping drops the parentheses of a chain another `?.` follows
+
+- Program (INT-143's rust review): `(vs[i]?.t).o?.z` of a `vs: { t: { o?: { z: number }
+  } }[]` with `vs[i]` missing. JavaScript throws a `TypeError`: the parentheses end the
+  first chain. `stripTypeScriptTypes(…, { mode: "transform" })` of Node 24.14.1 prints
+  `vs[i]?.t.o?.z`, one chain, which gives `undefined`; the mode `strip` keeps them, and
+  so does `transform` where no later `?.` follows (`(a?.t).z`).
+- Ours: throws, as JavaScript. The harness's Node run (`tests/common/node.rs` of the
+  parity crate, the differential fuzz's too) uses `transform`, so it would call the right
+  run wrong. No script of `tests/lowering/` has the form (searched by its text).
+- Fix: strip in the mode `strip` where the script has no enum and no parameter property.
+- Owner: HRD-001 (the fuzzers).

@@ -2066,7 +2066,9 @@ impl Pass<'_, '_> {
         // find no value (`chains`' `missing_absent`, INT-140): a local
         // holding the read the chain's held value may be missing by,
         // stored as its type with `undefined` and read at its type, so
-        // each use decides it.
+        // each use decides it. Its `undefined` is listed as a read that
+        // found no value (CD-047), so that the back end's present flag of a
+        // local of a type parameter's type says it is missing.
         // Its declaration is spanned by the value the chain's `?.` tests,
         // whose `#chain_n` names it too.
         if is_role(&name, super::chains::MISSING_TEMPORARY) {
@@ -2074,6 +2076,9 @@ impl Pass<'_, '_> {
             let read = self.chain_reads.get(&tested).copied().unwrap_or(tested);
             let message = self.message_for(&name, span, read);
             self.ast.widened_bindings.insert(span);
+            self.ast
+                .widened_missing_reads
+                .insert(value, Type::Undefined);
             if let Some(local) = self.bindings.get_mut(index) {
                 local.widened_storage = true;
             }
@@ -3083,29 +3088,7 @@ impl Lowerer<'_, '_> {
         {
             self.missing_facts.logical_rights.insert(id);
         }
-        let expr = self
-            .typed_ast
-            .try_expr(id)
-            .map_err(|error| Stop::Failed(arena(error)))?;
-        // An element read typed as a generic indexed access (`o[k]` of an
-        // `o: { a?: number }` by a `k: Q`, I-511), which a route other
-        // than the generic receiver's lowered: decided by TypeScript's
-        // base constraint of it, as that route's read is.
-        let read = match &expr.kind {
-            TypedExprKind::Narrowed { source, .. } => *source,
-            _ => id,
-        };
-        let generic_read = inner.kind(ast) == SyntaxKind::ElementAccessExpression
-            && self.typed_ast.try_expr(read).is_ok_and(|read| {
-                matches!(read.kind, TypedExprKind::IndexAccess { .. })
-                    && matches!(read.ty.peel(), Type::IndexedAccess { .. })
-            });
-        if generic_read {
-            let span = self.span(inner)?;
-            if !self.missing_facts.generic_reads.contains_key(&span) {
-                self.note_generic_read(inner)?;
-            }
-        }
+        self.note_element_of_generic_type(inner, id)?;
         let expr = self
             .typed_ast
             .try_expr(id)
@@ -3362,6 +3345,37 @@ impl Lowerer<'_, '_> {
             TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
             _ => vec![ty],
         }
+    }
+
+    /// Notes the element read `node` lowered as `id` where it is typed as a
+    /// generic indexed access (`o[k]` of an `o: { a?: number }` by a `k: Q`,
+    /// I-511), which a route other than the generic receiver's lowered:
+    /// decided by TypeScript's base constraint of it, as that route's read is.
+    /// (The last step of an optional chain, `os[i]?.[k]`, is lowered inside
+    /// the chain's held form: `chains`' `lower_chain_end_value`.)
+    pub(super) fn note_element_of_generic_type(&mut self, node: Node, id: ExprId) -> Step<()> {
+        if node.kind(self.ast) != SyntaxKind::ElementAccessExpression {
+            return Ok(());
+        }
+        let expr = self
+            .typed_ast
+            .try_expr(id)
+            .map_err(|error| Stop::Failed(arena(error)))?;
+        let read = match &expr.kind {
+            TypedExprKind::Narrowed { source, .. } => *source,
+            _ => id,
+        };
+        let generic_read = self.typed_ast.try_expr(read).is_ok_and(|read| {
+            matches!(read.kind, TypedExprKind::IndexAccess { .. })
+                && matches!(read.ty.peel(), Type::IndexedAccess { .. })
+        });
+        if generic_read {
+            let span = self.span(node)?;
+            if !self.missing_facts.generic_reads.contains_key(&span) {
+                self.note_generic_read(node)?;
+            }
+        }
+        Ok(())
     }
 
     /// Notes the generic element read `node` (`o[k]` of a type parameter's

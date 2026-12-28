@@ -2143,7 +2143,10 @@ impl Lowerer<'_, '_> {
     /// chain's value goes: `undefined` at a check, into a place whose type
     /// names `undefined` and in a local that holds it, `MissingValueError`
     /// elsewhere. Its name is spanned by the `?.`, which no other
-    /// temporary is: the back end knows a held local by its span.
+    /// temporary is: the back end knows a held local by its span. The pass
+    /// lists its `undefined` as a read that found no value
+    /// (`widened_missing_reads`, CD-047), which tells it from a present
+    /// `undefined` of a type parameter's type (INT-143).
     fn missing_absent(&mut self, node: Node, span: Span, ty: &Type, step: Node) -> Step<ExprId> {
         let held_ty = Type::union(vec![ty.clone(), Type::Undefined]);
         let name_span = self.span(step.question_dot_token(self.ast))?;
@@ -2192,9 +2195,7 @@ impl Lowerer<'_, '_> {
     /// (`takes`, asked once per chain): `true` for a `delete`, the `!`'s
     /// `TypeError` for an asserted chain, and for a value the chain's
     /// `undefined` or its held missing value ([`Self::missing_absent`]),
-    /// which a type of a type parameter cannot hold apart from a present
-    /// `undefined` (the back end's present flag tells only a read's), and
-    /// a `never` or an error type has no value of.
+    /// which a `never` or an error type has no value of.
     fn tests_missing_read(
         &mut self,
         top: Node,
@@ -2221,9 +2222,7 @@ impl Lowerer<'_, '_> {
             ChainEnd::Delete | ChainEnd::Asserted => true,
             ChainEnd::Value => {
                 let ty = self.chain_type(top)?;
-                ty.holds_undefined()
-                    || !(ty.has_type_parameter_member()
-                        || matches!(ty.peel(), Type::Never | Type::Error))
+                !matches!(ty.peel(), Type::Never | Type::Error)
             }
         };
         *takes = Some(answer);
@@ -2256,6 +2255,7 @@ impl Lowerer<'_, '_> {
         self.leave();
         let (kind, ty) = lowered?;
         let id = self.push_expr(kind, span, ty.clone())?;
+        self.note_element_of_generic_type(top, id)?;
         Ok((id, ty))
     }
 

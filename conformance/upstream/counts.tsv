@@ -2,12 +2,12 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3158
-fixtures	pass	2629
+fixtures	pass	2630
 fixtures	refused	36
 fixtures	rejected	202
 fixtures	accepted	106
 fixtures	differs	180
-fixtures	fails	5
+fixtures	fails	4
 snapshots	cases	45
 snapshots	pass	39
 snapshots	accepted	2
@@ -26,6 +26,7 @@ reason	class runner-same-span	3
 reason	class type-rendering	7
 reason	defect SUB-1828	1
 reason	defect SUB-2376	2
+reason	defect SUB-2873	1
 reason	dropped annotations-required	3
 reason	dropped case-clause-early-write	1
 reason	dropped compared-operand-write	1
@@ -54,7 +55,6 @@ reason	owner INT-047	1
 reason	owner INT-098	29
 reason	owner INT-101	1
 reason	owner INT-116	1
-reason	owner INT-143	2
 reason	row absent-globals	3
 reason	row accessor-half-redefinition	4
 reason	row and-falsy-operand	4

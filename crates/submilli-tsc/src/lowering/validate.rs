@@ -588,6 +588,7 @@ pub(super) fn validate(
     validator.prologue_tables()?;
     validator.spread_tables()?;
     validator.static_receiver_table()?;
+    listed_undefineds_are_missing_values(typed_ast)?;
     // A call's authored arguments are kept under the call's span, by
     // which the back end finds them.
     let mut spans = BTreeSet::new();
@@ -682,6 +683,37 @@ fn widened_reads_are_written_with_undefined(typed_ast: &TypedAst) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// `Ok` where each `undefined` listed as a read that found no value
+/// (`widened_missing_reads`, CD-047) is the initializer of a chain's missing
+/// value (`chains`' `missing_absent`).
+fn listed_undefineds_are_missing_values(typed_ast: &TypedAst) -> Result<(), CompilerFailure> {
+    let mut listed = BTreeSet::new();
+    for id in typed_ast.widened_missing_reads.keys() {
+        let expr = typed_ast.try_expr(*id).map_err(arena)?;
+        if matches!(expr.kind, TypedExprKind::Undefined) {
+            listed.insert(*id);
+        }
+    }
+    if listed.is_empty() {
+        return Ok(());
+    }
+    for id in typed_ast.stmt_ids().map_err(arena)? {
+        if let TypedStmtKind::Const { name, value, .. } =
+            &typed_ast.try_stmt(id).map_err(arena)?.kind
+            && is_role(&name.name, super::chains::MISSING_TEMPORARY)
+        {
+            listed.remove(value);
+        }
+    }
+    if listed.is_empty() {
+        Ok(())
+    } else {
+        Err(invalid(
+            "an `undefined` listed as a missing read is no chain's missing value",
+        ))
+    }
 }
 
 /// The globals of the private static fields (`static #s = 1`) the classes of
@@ -6558,10 +6590,12 @@ impl<'t> Validator<'t> {
     /// (`chains`' `missing_absent`): `Sequence { const #missing_n: T |
     /// undefined = undefined } #missing_n`, a held local (stored with
     /// `undefined`, `widened_bindings`, and holding a read,
-    /// `maybe_missing_locals`) read at the chain's type, its written type
-    /// `T` or, where the missing-reads pass widened the chain, its storage
-    /// (a temporary's read, checked as any): a use of it at `T` throws the
-    /// read's `MissingValueError`, the widened one takes `undefined`.
+    /// `maybe_missing_locals`; its `undefined` listed as a read that found no
+    /// value, `widened_missing_reads`, CD-047) read at the chain's type, its
+    /// written type `T` or, where the missing-reads pass widened the chain,
+    /// its storage (a temporary's read, checked as any): a use of it at `T`
+    /// throws the read's `MissingValueError`, the widened one takes
+    /// `undefined`.
     fn is_missing_absent(&self, value: ExprId, ty: &Type) -> Result<bool, CompilerFailure> {
         let held = self.typed_ast.try_expr(value).map_err(arena)?;
         let TypedExprKind::Sequence { stmts, result } = &held.kind else {
@@ -6573,14 +6607,14 @@ impl<'t> Validator<'t> {
         let TypedStmtKind::Const {
             name,
             ty: declared_ty,
-            value: undefined,
+            value: undefined_id,
             ..
         } = &self.typed_ast.try_stmt(*declared).map_err(arena)?.kind
         else {
             return Ok(false);
         };
         let written = self.typed_ast.written_binding_type(name.span, declared_ty);
-        let undefined = self.typed_ast.try_expr(*undefined).map_err(arena)?;
+        let undefined = self.typed_ast.try_expr(*undefined_id).map_err(arena)?;
         let read = self.typed_ast.try_expr(*result).map_err(arena)?;
         Ok(is_role(&name.name, super::chains::MISSING_TEMPORARY)
             && self.typed_ast.widened_bindings.contains(&name.span)
@@ -6589,6 +6623,10 @@ impl<'t> Validator<'t> {
             && held.ty == *ty
             && read.ty == *ty
             && matches!(undefined.kind, TypedExprKind::Undefined)
+            && self
+                .typed_ast
+                .widened_missing_reads
+                .contains_key(undefined_id)
             && matches!(&read.kind, TypedExprKind::LocalRef { ident, .. } if ident.name == name.name))
     }
 
@@ -7089,6 +7127,9 @@ impl<'t> Validator<'t> {
     fn reads_path(&self, id: ExprId, path: &ReferencePath) -> Result<bool, CompilerFailure> {
         let mut rest = path.chain.len();
         let mut id = id;
+        // What the chains the walk goes into hold: the read is compared
+        // before it is visited, so `held_operands` has none of them yet.
+        let mut chain_values: BTreeMap<&str, ExprId> = BTreeMap::new();
         loop {
             let read = self.typed_ast.try_expr(id).map_err(arena)?;
             let step = rest.checked_sub(1).and_then(|last| path.chain.get(last));
@@ -7132,6 +7173,13 @@ impl<'t> Validator<'t> {
                 (TypedExprKind::Sequence { stmts, result }, _)
                     if self.chain_form(stmts, *result, &read.ty)?.is_some() =>
                 {
+                    for stmt in stmts {
+                        if let TypedStmtKind::Const { name, value, .. } =
+                            &self.typed_ast.try_stmt(*stmt).map_err(arena)?.kind
+                        {
+                            chain_values.insert(&name.name, *value);
+                        }
+                    }
                     match &self.typed_ast.try_expr(*result).map_err(arena)?.kind {
                         TypedExprKind::Ternary { else_, .. } => id = *else_,
                         _ => return Ok(false),
@@ -7246,6 +7294,16 @@ impl<'t> Validator<'t> {
                         && is_role(&ident.name, super::narrowing::NARROWED_TEMPORARY) =>
                 {
                     return Ok(true);
+                }
+                // A chain's held value or receiver: what its declaration, which
+                // the walk went by, holds (`(vs[i]?.t).v`).
+                (TypedExprKind::LocalRef { ident, .. }, _)
+                    if chain_values.contains_key(ident.name.as_str()) =>
+                {
+                    match chain_values.get(ident.name.as_str()) {
+                        Some(value) => id = *value,
+                        None => return Ok(false),
+                    }
                 }
                 // A write's held receiver (`member_writes`): its value.
                 (TypedExprKind::LocalRef { ident, .. }, _)

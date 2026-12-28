@@ -328,10 +328,9 @@ fixtures/maps/postfix_chain_on_new.subm	rejected TS2322@12 TS2322@16	typescript 
 fixtures/method_lift_substitutes_receiver_args.ts	differs ours TS2554@13 TS2554@16 TS2554@21 TS2554@24 upstream @13 @16 @16 @21 @24	typescript TS2554; typescript none
 fixtures/missing_value/constraint_chains.ts	rejected STC0079[stable-predicate-reference]@38	row stable-predicate-reference
 fixtures/missing_value/optional_chains.ts	rejected TS2367@24	typescript TS2367
-fixtures/missing_value/present_flag.ts	fails error: MissingValueError: index 0 is out of range for `rs` (length 0); use `rs[0] ?? …` or `rs.at(0)` @117	owner INT-143	I-684: the chain of a type parameter's member
+fixtures/missing_value/present_flag.ts	fails error: MissingValueError: `v` is missing: `rs[0]?.foo` on line 13 found no value @14	defect SUB-2873	row present-undefined-in-a-generic-local, SUB-2873: a local of a type parameter's type takes a chain's present `undefined` as missing
 fixtures/missing_value/undefined_places.ts	differs ours none upstream ?@48	typescript none
 fixtures/missing_value/unreachable_warning.ts	differs ours none upstream ?@6	typescript none
-fixtures/missing_value/updates_and_chains.ts	fails error: MissingValueError: index 0 is out of range for `rs` (length 0); use `rs[0] ?? …` or `rs.at(0)` @12	owner INT-143	I-684: the chain of a type parameter's member
 fixtures/module_let_narrowing_reads_live_after_call.ts	accepted upstream @18	row narrowing-across-calls
 fixtures/multi/errors/cycle	differs ours STC0029[import-cycles]@lib:2 upstream @b:1	row import-cycles	each compiler reports the one cycle at another of its imports
 fixtures/multi/errors/direct_value_and_specifier_export	differs ours TS2323@lib:6 TS2323@lib:10 TS2484@lib:10 upstream @lib:10	typescript TS2323; typescript TS2484

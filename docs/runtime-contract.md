@@ -4024,7 +4024,8 @@ written before it reads as before.
   && d`; this compiler writes it so, and the check of a known class as `d`
   alone (`lowering/private_names.rs`, D-1020).
 - `TypedAst::widened_missing_reads` may list the `Undefined` that initializes a
-  binding of `maybe_missing_locals` (CD-047, SUB-2690): INT-143's.
+  binding of `maybe_missing_locals` (CD-047, SUB-2690). Written since INT-143 for
+  the missing value of a `?.` that tests a read (D-1258).
 - `CompiledPackage::test_surface`'s documentation: a value a module re-exports from
   another package keeps that package's name, and a test imports it from there
   (SUB-2673). Written so since INT-136.

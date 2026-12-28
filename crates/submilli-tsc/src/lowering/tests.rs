@@ -19710,7 +19710,9 @@ fn a_chains_missing_value_is_valid_and_each_defect_found() {
     // read that may find no value gives `Sequence { const #missing_n:
     // number | undefined = undefined } #missing_n` where it finds none, a
     // held local (`widened_bindings`, `maybe_missing_locals`) read at
-    // `number`; at a check the pass widens the read and the chain.
+    // `number`, its `undefined` listed as a read that found no value
+    // (`widened_missing_reads`, CD-047, INT-143); at a check the pass widens
+    // the read and the chain.
     let source =
         "interface P { x: number }\nfunction f(xs: P[], i: number): number { return xs[i]?.x; }";
     let checked = "interface P { x: number }\nfunction f(xs: P[], i: number): boolean { return xs[i]?.x === undefined; }";
@@ -19734,6 +19736,13 @@ fn a_chains_missing_value_is_valid_and_each_defect_found() {
                     TypedStmtKind::Const { name, .. }
                         if of_role(&name.name, super::chains::MISSING_TEMPORARY)))
         })[0]
+    };
+    let missing_value = move |t: &TypedAst| {
+        match t.try_stmt(missing_const(t)).unwrap().kind {
+            TypedStmtKind::Const { value, .. } => Some(value),
+            _ => None,
+        }
+        .unwrap()
     };
     let not_tested = "an optional chain's held value is not tested";
     let cases: Vec<(&str, Box<dyn FnOnce(&mut TypedAst)>)> = vec![
@@ -19761,6 +19770,14 @@ fn a_chains_missing_value_is_valid_and_each_defect_found() {
         (
             "holding no read",
             Box::new(|t| t.maybe_missing_locals.clear()),
+        ),
+        // Its `undefined` not listed: a value that is there, to the back end.
+        (
+            "its undefined unlisted",
+            Box::new(move |t| {
+                let undefined = missing_value(t);
+                t.widened_missing_reads.remove(&undefined).unwrap();
+            }),
         ),
         // Declared without `undefined`.
         (
@@ -19877,6 +19894,82 @@ fn a_chains_missing_value_is_valid_and_each_defect_found() {
     for (name, mutate) in cases {
         let expected = if name == "valid" { "valid" } else { not_tested };
         assert_eq!(defect_after(source, mutate), expected, "{name}");
+    }
+}
+
+#[test]
+fn an_undefined_is_listed_as_a_missing_read_only_as_a_chains_missing_value() {
+    // CD-047 (INT-143): the table may list the `undefined` that initializes a
+    // chain's `#missing_n`, of any chain's type, and no other `undefined`.
+    for source in [
+        "function f(xs: { x: number }[], i: number): number | undefined { return xs[i]?.x; }",
+        "function f<T>(xs: { x: T }[], i: number): T | undefined { return xs[i]?.x; }",
+        "function f<T extends number>(xs: T[][], i: number): T | undefined { return xs[i]?.[0]; }",
+    ] {
+        let (typed_ast, _) = lowered_tree(source);
+        let listed = expression_ids(&typed_ast, |e| matches!(e.kind, TypedExprKind::Undefined))
+            .into_iter()
+            .filter(|id| typed_ast.widened_missing_reads.get(id) == Some(&Type::Undefined))
+            .count();
+        assert_eq!(listed, 1, "{source}");
+        assert_eq!(defect_after(source, |_| {}), "valid", "{source}");
+    }
+    let elsewhere = "an `undefined` listed as a missing read is no chain's missing value";
+    for source in [
+        "function f(): number | undefined { const v: number | undefined = undefined; return v; }",
+        "function f(): number | undefined { return undefined; }",
+        // Beside a chain's own, the `undefined` a check compares with.
+        "function f<T>(xs: { x: T }[], i: number): boolean { return xs[i]?.x === undefined; }",
+    ] {
+        let defect = defect_after(source, |t| {
+            for id in expression_ids(t, |e| matches!(e.kind, TypedExprKind::Undefined)) {
+                t.widened_missing_reads.insert(id, Type::Undefined);
+            }
+        });
+        assert_eq!(defect, elsewhere, "{source}");
+    }
+}
+
+#[test]
+fn a_narrowed_reads_path_goes_through_the_chain_its_source_holds() {
+    // `(xs[i]?.t).v`, narrowed (INT-143's review): the source holds the
+    // chain's value, which the path's first steps are reads of.
+    for source in [
+        "interface P { v: number | null }\nfunction f<T extends P>(xs: { t: T }[], i: number): number { return (xs[i]?.t).v !== null ? (xs[i]?.t).v : 0; }",
+        "interface P { v: number | null }\nfunction f(xs: { t: P }[], i: number): number { return (xs[i]?.t).v !== null ? (xs[i]?.t).v : 0; }",
+    ] {
+        // Each step of the path is the source's: `[i]`, `t` and `v`.
+        let another = BindingId::Local {
+            name: "j".to_string(),
+            decl_scope: ScopeId(1),
+        };
+        for (step, other) in [
+            PathElem::Key(another, submilli_front_end::narrowing::KeyKind::Element),
+            PathElem::Field("other".to_string()),
+            PathElem::Field("other".to_string()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let defect = defect_after(source, |t| {
+                let narrowed = expression_ids(
+                    t,
+                    |e| matches!(&e.kind, TypedExprKind::Narrowed { path, .. } if path.chain.len() == 3),
+                );
+                assert!(!narrowed.is_empty(), "{source}");
+                for id in narrowed {
+                    if let TypedExprKind::Narrowed { path, .. } =
+                        &mut t.try_expr_mut(id).unwrap().kind
+                    {
+                        path.chain[step] = other.clone();
+                    }
+                }
+            });
+            assert_eq!(
+                defect, "a narrowed read's path is not the reference its source reads",
+                "{source}: {step}"
+            );
+        }
     }
 }
 
