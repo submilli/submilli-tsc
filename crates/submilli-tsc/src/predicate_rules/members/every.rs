@@ -1,18 +1,13 @@
-//! What a guard's exit is without the body's `every` (INT-160, D-1020):
-//! TypeScript narrows an array by `every` and a guard of an element (`this
-//! is S[]`), and keeps that past a write of an element, the callback's
-//! first. So where the body may write, an exit's type is the one a flow
-//! walk gives with those calls left out ([`Rules::is_narrowed`]): a body
-//! that calls `every` on its way to `false` (`log.push(v.every(isText));
-//! return false;`) is a guard by its other tests.
+//! The calls of a guard's body by which TypeScript narrows the value itself
+//! as what it holds is tested (INT-160, D-1020; PRF-110, D-1269): an array
+//! by `every` and a guard of an element (`this is S[]`), and any value by a
+//! guard or an assertion of a type that names a member. TypeScript keeps
+//! that past a write of the member, the callback's first; the rule asks
+//! which of them a write undoes (`writes`).
 //!
-//! And in any body such a type is as true as the narrower one: an
-//! `unknown[]` that `every` narrows to a `string[]` on the way is still the
-//! `unknown[]` its guard says, which no `string[]` is (O-20).
-//!
-//! What it does not own: what else a write undoes (`members`, which shows
-//! nothing of a body that writes), what writes (`writers`), and the walk
-//! itself (`Checker::swap_left_out_calls`).
+//! What it does not own: what else a write undoes, and what writes
+//! (`writes`, `writers`), and the walk itself
+//! (`Checker::swap_left_out_tests`).
 
 #![deny(
     clippy::unwrap_used,
@@ -36,39 +31,30 @@ use crate::ast::{
     get_immediately_invoked_function_expression, is_access_expression, is_class_like,
     is_function_like, skip_parentheses,
 };
-use crate::predicate_rules::{MembersRead, Rules, Subject};
-use crate::prelude::{
-    FlowNodeId, LeftOutCalls, Node, SyntaxKind, TypeId, TypePredicateId, TypePredicateKind,
-};
+use crate::predicate_rules::{Proof, Rules, Subject};
+use crate::prelude::{FlowNodeId, Node, SyntaxKind, TypeId, TypePredicateId, TypePredicateKind};
 
-/// The calls of `every` that narrow an array in the flow of a body.
+/// The calls that narrow a value by what it holds, in the flow of a body.
 #[derive(Default)]
-pub(super) struct Everies {
-    /// Each call, and the array it narrows where it is true.
-    pub(super) narrowed: Vec<(Node, Node)>,
-    /// The first in a function called where it is written, in a class or in a
-    /// parameter's default, if any is: the flow of the body runs through it,
-    /// though nothing else in it is read, so what it narrows is not relied on.
-    pub(super) enclosed: Option<Node>,
+pub(in crate::predicate_rules) struct Tests {
+    /// Each call of `every`, and the array it narrows where it is true.
+    pub(in crate::predicate_rules) everies: Vec<(Node, Node)>,
+    /// The first of them in a function called where it is written, in a class
+    /// or in a parameter's default, if any is: the flow of the body runs
+    /// through it, though nothing else in it is read, so what it narrows is
+    /// not relied on.
+    pub(in crate::predicate_rules) enclosed: Option<Node>,
+    /// The calls of the guards and assertions of a type that names a member,
+    /// each with that type.
+    pub(in crate::predicate_rules) guards: Vec<(Node, TypeId)>,
 }
 
 impl Rules<'_, '_, '_> {
-    /// What the body of `function` reads of `subject`, read at once where it
-    /// calls an `every` by which TypeScript narrows an array.
-    pub(in crate::predicate_rules) fn members_by_every(
-        &mut self,
-        function: Node,
-        subject: &Subject,
-    ) -> MembersRead {
-        let everies = self.everies_in(function);
-        (!everies.narrowed.is_empty()).then(|| self.members_of(function, subject))
-    }
-
-    /// The calls of `every` in the body of `function`, and in what is within
-    /// it that its flow runs through.
-    pub(super) fn everies_in(&mut self, function: Node) -> Everies {
+    /// The calls of the body of `function`, and of what is within it that its
+    /// flow runs through, that narrow a value by what it holds.
+    pub(in crate::predicate_rules) fn tests_in(&mut self, function: Node) -> Tests {
         let ast = self.ast;
-        let mut everies = Everies::default();
+        let mut tests = Tests::default();
         // Each node, and whether it is enclosed in a function or class.
         // (A parameter's default runs before the body, in its flow.)
         let mut stack = vec![(function.body(ast), false)];
@@ -80,18 +66,35 @@ impl Rules<'_, '_, '_> {
             }
             let enclosed = enclosed || is_function || is_class_like(ast, node);
             if let Some(array) = self.narrowed_by_every(node) {
-                everies.narrowed.push((node, array));
+                tests.everies.push((node, array));
                 // (The last in source order is met first.)
                 if enclosed {
-                    everies.enclosed = Some(node);
+                    tests.enclosed = Some(node);
                 }
+            } else if let Some(ty) = self.guarded_by(node) {
+                tests.guards.push((node, ty));
             }
             node.for_each_child(ast, |child| {
                 stack.push((child, enclosed));
                 false
             });
         }
-        everies
+        tests
+    }
+
+    /// The type that names a member of which `node` says a value is, where it is
+    /// a call of a guard or an assertion of one.
+    fn guarded_by(&mut self, node: Node) -> Option<TypeId> {
+        if node.kind(self.ast) != SyntaxKind::CallExpression {
+            return None;
+        }
+        let signature = self.checker.get_resolved_signature_exported(node);
+        let predicate = self.checker.get_type_predicate_of_signature(signature);
+        if predicate == TypePredicateId::NIL {
+            return None;
+        }
+        let ty = self.checker.pred(predicate).t;
+        (ty.is_some() && !self.names_no_member(ty)).then_some(ty)
     }
 
     /// The array that `node` narrows where it is true: a call of the
@@ -120,62 +123,77 @@ impl Rules<'_, '_, '_> {
 
     /// Whether the value `subject` in `function`, which TypeScript narrows to
     /// `held` at the flow node of an exit past which its expression, if any,
-    /// is `true`, is of the type `ty` there by the tests of the value itself:
-    /// by that type, unless an `every` may have given it that a write undoes or
-    /// whose body is not read,
-    /// or by the one it has without any (`members` is what the body reads).
+    /// has its outcome, is of the type `ty` there by the tests of the value itself
+    /// that no write undoes.
     pub(in crate::predicate_rules) fn is_narrowed(
         &mut self,
-        members: &mut MembersRead,
+        proof: &mut Proof,
         held: TypeId,
         (function, subject): (Node, &Subject),
-        (flow, value): (FlowNodeId, Option<Node>),
+        (flow, condition): (FlowNodeId, Option<(Node, bool)>),
         ty: TypeId,
     ) -> bool {
-        let (everies, may_be_undone) = match members {
-            Some(Ok(members)) => (&mut members.everies, members.enclosed.is_some()),
-            Some(Err(unread)) => (&mut unread.everies, true),
-            None => return self.is_of(held, ty),
-        };
-        if everies.is_empty() {
-            return self.is_of(held, ty);
+        // (What is left without some tests is no narrower.)
+        if !self.is_of(held, ty) {
+            return false;
         }
-        if !may_be_undone && self.is_of(held, ty) {
+        let undone = proof.undone();
+        if undone.undoes_nothing() {
             return true;
         }
-        let condition = value.map(|value| (value, true));
-        self.without(everies, |rules| {
-            rules.type_at(function, subject, subject.declared, flow, condition)
-        })
-        .is_some_and(|held| self.is_of(held, ty))
+        let Some(held) =
+            self.type_past_writes(undone, function, subject, subject.declared, flow, condition)
+        else {
+            return false;
+        };
+        if self.is_of(held, ty) {
+            return true;
+        }
+        let mut types = self.types_by_each_guard(
+            (&mut proof.guards, &proof.tests),
+            function,
+            (subject, proof.declared),
+            (subject.declared, true),
+            (flow, condition),
+        );
+        types.retain(|&shown| shown != subject.declared && shown != held);
+        if types.is_empty() {
+            return false;
+        }
+        types.push(held);
+        self.joined(types).is_some_and(|held| self.is_of(held, ty))
     }
 
-    /// Where the value, which TypeScript narrows to `held`, is of the type `ty`
-    /// so, the first call of `every` that is where nothing else is read, for
-    /// which that type is not relied on (another call may have given it).
-    pub(in crate::predicate_rules) fn enclosed_every(
+    /// Whether the guards that no write past them undoes, each asked apart,
+    /// leave no value of the type `guarded` at the flow node of an exit that
+    /// says that the value is none of `ty`, where a walk of them all leaves
+    /// `left`.
+    pub(in crate::predicate_rules) fn excluded_by_guards(
         &mut self,
-        members: &MembersRead,
-        held: TypeId,
-        ty: TypeId,
-    ) -> Option<Node> {
-        let enclosed = match members {
-            Some(Ok(members)) => members.enclosed,
-            Some(Err(unread)) => unread.enclosed,
-            None => None,
-        }?;
-        self.is_of(held, ty).then_some(enclosed)
-    }
-
-    /// What `ask` tells where the calls `everies` narrow nothing.
-    pub(super) fn without<T>(
-        &mut self,
-        everies: &mut LeftOutCalls,
-        ask: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        self.checker.swap_left_out_calls(everies);
-        let told = ask(self);
-        self.checker.swap_left_out_calls(everies);
-        told
+        proof: &mut Proof,
+        (function, subject): (Node, &Subject),
+        (flow, condition): (FlowNodeId, Option<(Node, bool)>),
+        (guarded, left, ty): (TypeId, TypeId, TypeId),
+    ) -> bool {
+        if proof.undone().undoes_nothing() {
+            return false;
+        }
+        let mut types = self.types_by_each_guard(
+            (&mut proof.guards, &proof.tests),
+            function,
+            (subject, proof.declared),
+            (guarded, false),
+            (flow, condition),
+        );
+        types.retain(|&shown| shown != guarded && shown != left);
+        if types.is_empty() {
+            return false;
+        }
+        types.push(left);
+        let Some(left) = self.joined(types) else {
+            return false;
+        };
+        let left = self.but_array_records(left, ty);
+        self.is_never(left)
     }
 }

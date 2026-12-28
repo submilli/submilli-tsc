@@ -102,7 +102,17 @@ impl<'a> Binder<'a> {
         {
             return self.unreachable_flow;
         }
-        if !is_narrowing_expression(self.ast, expression) {
+        // SUBMILLI INTERVENTION (O-43): in `submilli` mode (`call_sites`) a
+        // test of what a cast in place holds (`typeof (v as { id?: unknown
+        // }).id === "string"`) is a flow node too, for the layer's rule of a
+        // written type predicate (row `user-predicates`), in a function that
+        // writes one; no other walk narrows by it, and `pin` mode has none;
+        // Go: binder/binder.go:createFlowCondition
+        if !is_narrowing_expression(self.ast, expression)
+            && !(self.call_sites
+                && tests_through_cast(self.ast, expression)
+                && is_in_written_guard(self.ast, expression))
+        {
             return antecedent;
         }
         self.set_flow_node_referenced(antecedent);
@@ -2797,6 +2807,77 @@ pub fn is_narrowing_expression(ast: &Ast, expr: Node) -> bool {
             }
             _ => return false,
         };
+    }
+}
+
+// SUBMILLI INTERVENTION (O-43): whether `test` compares, asks the type of or
+// passes on what is read through a cast in place (`create_flow_condition`);
+// Go: binder/binder.go:isNarrowingExpression
+fn tests_through_cast(ast: &Ast, test: Node) -> bool {
+    let mut walk = work::Walk::new(ast);
+    let mut at = test;
+    loop {
+        walk.step();
+        at = match at.kind(ast) {
+            SyntaxKind::ParenthesizedExpression => at.expression(ast),
+            SyntaxKind::PrefixUnaryExpression => at.operand(ast),
+            SyntaxKind::BinaryExpression => {
+                return is_read_through_cast(ast, at.left(ast))
+                    || is_read_through_cast(ast, at.right(ast));
+            }
+            SyntaxKind::CallExpression => {
+                return is_read_through_cast(ast, at.expression(ast))
+                    || at
+                        .arguments(ast)
+                        .iter()
+                        .any(|argument| is_read_through_cast(ast, argument));
+            }
+            _ => return is_read_through_cast(ast, at),
+        };
+    }
+}
+
+// SUBMILLI INTERVENTION (O-43): whether a function around `node` writes a
+// type predicate, whose body the layer's rule reads (`create_flow_condition`);
+// Go: binder/binder.go:createFlowCondition
+fn is_in_written_guard(ast: &Ast, node: Node) -> bool {
+    let mut walk = work::Walk::new(ast);
+    let mut at = node.parent(ast);
+    while at.is_some() {
+        walk.step();
+        if is_function_like(ast, at) {
+            // (An overload's is written at another declaration.)
+            let result = at.type_(ast);
+            if result.is_some() && result.kind(ast) == SyntaxKind::TypePredicate {
+                return true;
+            }
+        }
+        at = at.parent(ast);
+    }
+    false
+}
+
+// SUBMILLI INTERVENTION (O-43): whether `node` is a path from a name or
+// `this` with a cast in it (`tests_through_cast`); Go:
+// binder/binder.go:isNarrowableReference
+fn is_read_through_cast(ast: &Ast, node: Node) -> bool {
+    let mut walk = work::Walk::new(ast);
+    let mut at = node;
+    let mut is_cast = false;
+    loop {
+        walk.step();
+        match at.kind(ast) {
+            SyntaxKind::Identifier | SyntaxKind::ThisKeyword => return is_cast,
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => is_cast = true,
+            SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::ElementAccessExpression
+            | SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::NonNullExpression
+            | SyntaxKind::SatisfiesExpression
+            | SyntaxKind::TypeOfExpression => {}
+            _ => return false,
+        }
+        at = at.expression(ast);
     }
 }
 

@@ -638,6 +638,16 @@ fn chains_in_a_program_with_errors_add_no_error_of_the_lowerings() {
 }
 
 #[test]
+fn a_negated_name_that_nothing_declares_is_the_checkers_error_alone() {
+    // (PRF-110: the initializer of the name was asked of no symbol.)
+    let source = "export function f(g: boolean): boolean {\n  return g && !nope;\n}\n";
+    assert_eq!(
+        located(source),
+        [("nope".to_string(), "Cannot find name 'nope'.".to_string())]
+    );
+}
+
+#[test]
 fn a_long_chain_is_walked_once_and_meets_the_typed_height() {
     // A chain of 4,000 links (the binder's bound is about 4,090) past the
     // typed tree's height: the lowering's limit, soon; and one of 500

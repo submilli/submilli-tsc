@@ -516,6 +516,7 @@ pub(crate) fn submilli_checks(
         pool,
         files,
         &pin_errors,
+        resolution.table().is_none(),
     )?);
     let shared = crate::generic_rules::check(program, pool, files)?;
     reported.extend(shared);

@@ -16685,54 +16685,51 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-900 — A guard whose body calls something the member proof cannot follow is rejected
 
-- Found by PRF-006 (2026-12-25): the tests of a value's members show a guard's
-  type only where the functions its body reaches write no property and are of
-  the program, called by name, or among the prelude's functions known to write
-  none (`predicate_rules/members.rs`, `writer_in`): `function ok(v: unknown): v
-  is { name: string } { if (typeof v !== "object" || v === null) return false;
-  const o = v as Record<string, unknown>; log(o); return typeof o.name ===
-  "string"; }` is accepted, or not, by what `log` does. So a guard that calls a
-  package's function, a method of its own class or a static one
-  (`Check.isStr(v.a)`), a name of a namespace import, a method of a `Map` or a
-  `Set` that a parameter or a field holds, `v.toString()` of an object, or a
-  function held in a variable or a parameter (`v.every(g)` of a `g: (x:
-  unknown) => x is T`) is STC0082, and names the call.
+- What is left of it since PRF-110 (D-1269 to D-1272), each STC0082 with its repair
+  unless it says otherwise. `crates/submilli-tsc/tests/predicate_proofs.rs` states most.
 - TypeScript: accepted, as it holds a guard to nothing.
-- Ours: the row's error (O-43), with its repair. A guard that makes such a call
-  before its tests is sound, as only a write after a test ends it.
-- Also STC0082 or STC0083 of an exact guard:
-  - an array's elements tested in a loop (`for (const e of v) { if (typeof e
-    !== "string") return false; } return true;`; `v.every((e) => typeof e ===
-    "string")` is followed);
-  - `Array.isArray` at a `readonly string[]` of untyped data, which TypeScript
-    does not take out of the type where it is `false`;
-  - a member read through a cast in place (`typeof (v as { id?: unknown }).id
-    === "string"`; a `const` of the cast is followed);
-  - an index signature or a tuple by its elements (`v is Record<string,
-    string>` by `Object.values(v).every(isText)`, `v is [string, number]` by
-    `v.length === 2 && typeof v[0] === "string" && …`), which no body shows:
-    the cast checked at run time is the repair;
-  - a method that says `false` for its own class alone (`abstract class Nd {
-    isLeaf(): this is Lf { return false; } }` with `Lf extends Nd` that
-    overrides it to `true`): the base's body is asked of a `Lf` too;
-  - a guard of more steps than `STEPS` (its error says so); a write of a member
-    before it is tested;
-  - `!v.some((e) => typeof e !== "string")` at `string[]`;
-  - an exact test in a `try` whose `catch` returns `false`;
-  - `function has<K extends string>(o: unknown, k: K): o is Record<K, unknown>
-    { return typeof o === "object" && o !== null && k in o; }`: no test names
-    the member a type parameter does;
-  - two members of one type of a union, each shown by the ways of another
-    `if` (one way is asked with what every way shows);
-  - the prelude's `assert(typeof v === "string")`, which returns `void`, no
-    assertion (a prelude difference from Node's `assert`);
-  - named conditions tested in an `if` (`const hasA = typeof v.a ===
-    "string"; … if (!hasA || !hasB) return false; return true;`; `return hasA
-    && hasB` is followed);
-  - `Boolean(v)` as the test of `null` (TypeScript narrows nothing by it).
-- (A value tested through an `&&=`, and the guard of a JSON object, are
-  followed since PRF-035, D-1119, D-1121.)
-- Owner: PRF-110 (over-refusals of the profile's rules).
+- **A call past the tests that may write anything:** a function a package exports, a
+  method of a `Map`, a `Set` or an `Iterator` that a parameter or a field holds, a
+  `toString()` of an object, a method of an instance in a package (another package may
+  extend its class). The same call before the tests is accepted.
+- **A guard that a parameter holds:** `function arrayOf<T>(v: unknown, is: (x: unknown) => x
+  is T): v is T[] { return Array.isArray(v) && v.every(is); }`. Models write it often.
+  `is` may write the elements it was given before. **For the operator:** row
+  `guard-by-unknown-function` (O-436).
+- **An index signature by its values:** `v is Record<string, string>` by
+  `Object.values(v).every((e) => typeof e === "string")`. `Object.values` gives the object's own
+  enumerable members, and a read by a key may meet an inherited or a hidden one. **For the
+  operator:** does O-43 count the own members as all? The repair is a cast checked at run
+  time.
+- **The prelude's `assert(typeof v === "string")`**, which returns `void` and is no assertion:
+  proposed as CD-147.
+- **Forms no proof follows:** an index loop, `v.every((e, i) => typeof v[i] === …)`, a flag
+  (`ok = false` in a loop, then `return ok`), a `try` around a call, a union whose types are
+  tested by two `if`s one after another (`if (k !== "a" && k !== "b") return false; if (k ===
+  "a") { … } if (k === "b") { … } return true;`; an `else if` or a `switch` is followed), and a
+  guard of more steps than `STEPS` (its error says so).
+- **A write between two tests of members:** `const ok = typeof v.a === "string"; if (!ok) return
+  false; v.a = "x"; return true;` (STC0083; `isA(v)` for the test is accepted): a write undoes
+  every test of a member before it, not those of its own alone (D-1269 (7)).
+- **A write and the `return` past it by one name:** `const c = hasX(v); if (!c) { o.x = null; }
+  return c;` (STC0082; accepted before PRF-110): where `c` is true the write did not run. `return
+  false` within the `if` and `return true` past it is accepted. So with a write that never runs
+  (`if (ctx.n > 0) { [1].forEach(() => { w.a = 2; }); }`), and with one in a `finally` or by `for
+  (w.a of [1, "z"])` whose last value is right.
+- **`false` past a write, of a condition of a guard and an `in`:** `if (!("x" in v && hasX(v)))
+  { o.y = 1; return false; }` of a union (STC0083; accepted before PRF-110), where `y` is a member
+  of the type too: the guard and the `in` are asked apart (D-1269 (7)). A guard whose type names
+  the member it reads (`hasX(v: unknown)`) needs no `in`, and is accepted. So where such a
+  condition is before a write, and `true` past it; and `if (!("y" in v && hasY(v))) return false;
+  if (o.k === "c") { o.y = null; } return isB(v);`, right only as what is written is no `B`.
+- **Two guards whose own types are unions, of a wide union:** a write between them leaves what each
+  tells of all the types alike, once the product of the unions has more than 256 members (D-1269
+  (7)).
+- **A `catch` past a member read:** `try { return typeof v.a === "string"; } catch { return
+  false; }`: a getter may throw (D-1271).
+- STC0083, rightly: `function has<K extends string>(o: unknown, k: K): o is Record<K,
+  unknown>`: `K` may be a union, of which `k` is one name.
+- Owner: PRF-133.
 
 ## I-901 — The predicate rules take a flow walk for each question of a long or nested guard
 
@@ -16748,6 +16745,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - a guard of 40 members after 100,000 statements: 8 s (1.2 s);
   - 200 guards `function f(v: U): v is V { return v.k > 7; }` of two unions of
     2,400 object types each: 3.9 s, then the allowance's error (2.9 s).
+  - 1,600 `for (const e of v)` loops one after another in one guard of a `string[]`: 2.3 s
+    (0.3 s before PRF-110, which refused it), as the body's reads are read for each loop's
+    element; paid for, so past some 3,000 the limit's error.
   (N guards that name a value of a union of M inferred guards kept N × M
   entries until PRF-035 removed the question, D-1119.)
 - Ours: the time and memory above; no hang.
@@ -16915,23 +16915,17 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   | null } const its: Item[] = [{ v: 1 }, { v: null }]; its.filter((i): i is
   { v: number } => i.v !== null)`; the same with `find`, `findLast` and
   `every`, with a named guard, and with `i is Required<Item>` of an optional
-  member.
+  member; and a script's own `function only<T, S extends T>(xs: T[], p: (x: T) => x is
+  S): S[]`.
 - TypeScript: accepted, a `{ v: number }[]` of one element.
 - Ours (`submilli`): TS2345 "Type predicate 'i is { v: number; }' is not
-  assignable to 'arg0 is Item'", naming row `guard-false-branch`. Accepted
-  before INT-160, whose prelude first declares the predicate overloads: their
-  `S extends T` relates `{ v: number }` to `Item`, which row
-  `writable-member-invariance` (O-21) rejects, so TypeScript's inference falls
-  back to `Item` and the guard is compared with that. A script's own `function
-  only<T, S extends T>(xs: T[], p: (x: T) => x is S): S[]` had the error
-  already.
+  assignable to 'arg0 is Item'", naming row `guard-false-branch`. `S extends T` relates
+  `{ v: number }` to `Item`, which row `writable-member-invariance` (O-21) rejects, so
+  TypeScript's inference falls back to `Item` and the guard is compared with that.
 - Repair that works: `i is Item & { v: number }`; a `readonly v` in both.
-- Two parts: whether the type argument's constraint should hold a guard's type
-  to O-21 at all (the guard alone, `if (isFull(i))`, narrows `i` to the same
-  type and is accepted, so the rejection ends no aliasing that the guard does
-  not make): owner PRF-110, with the operator, as it is a form programs
-  often write; and the diagnostic, which should name O-21's row and the
-  repair: owner DIA-004.
+- **For the operator:** row `guard-constraint-variance` (O-434, `Proposed`), a relaxation of
+  O-21 that PRF-110 recommends; PRF-112 builds it if it is approved.
+- The diagnostic, which should name O-21's row and the repair: owner DIA-004.
 
 ## I-912 — An array narrowed by a guard of its elements is not of its own type
 
@@ -16945,52 +16939,15 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   gives an `{ type: "a"; … }[]`, each assignable to the wider array.
 - Ours (`submilli`): TS2345 (TS2322), "Argument of type 'string[]' is not
   assignable to parameter of type 'Cell[]'", row `array-invariance` (O-20).
-  Accepted before INT-160, whose prelude first declares the predicate
-  overloads. The rejection of `filter`'s result is O-20 as decided (a new
-  array, which `show` may write a `b` into). That of a narrowed `row` ends
-  nothing: `row` is a `Cell[]` by its declaration and was passed as one a line
-  before.
+  The rejection of `filter`'s result is O-20 as decided (a new array, which `show` may
+  write a `b` into). That of a narrowed `row` ends nothing: `row` is a `Cell[]` by its
+  declaration and was passed as one a line before.
 - Repair that works: pass a copy (`[...row]`), a parameter of `readonly
   Cell[]`, or a guard kept in a `boolean` whose test does not narrow
   (`!row.some((c) => c === null)`).
-- Fix to decide: an assignability of a narrowed reference may hold by the type
-  it had before the narrowing.
-- Owner: PRF-110, with the operator, as I-911's first part; the diagnostic's
-  repair: DIA-004.
-
-## I-913 — A guard past a call of a user's guard of its array is rejected
-
-- Program (INT-160's behavior review, round 2, 2026-12-25; the base rejects
-  it too): `function isS(v: unknown[]): v is string[] { … }`, `function g(v:
-  A | unknown[]): v is unknown[] { if (!Array.isArray(v)) return false; if
-  (isS(v)) return true; return true; }`.
-- TypeScript: accepted, and the guard holds: `v` is an array at both.
-- Ours: STC0082 at the first `return true`, where `v` is a `string[]`, which
-  no `unknown[]` is by O-20. D-1020 (6) asks the type without the narrowing
-  of an `every`; a user's guard, `instanceof` or a discriminant that narrows an
-  array's or a generic's argument is not asked so.
-- Repair that works: one `return true` past the test (`if (isS(v)) n += 1;
-  return true;`), where the ways join at `unknown[]`.
-- Owner: PRF-110.
-
-## I-914 — A written guard rests on another guard of its array past a write
-
-- Programs (INT-160's rust review, round 2, 2026-12-26): `const all = (v:
-  unknown[]) => v.every(isText); function g(v: unknown[]): v is string[] {
-  const w = v; if (!all(v)) return false; w.push(1); return true; }`, and the
-  same with a written `function all(v: unknown[]): v is string[]`.
-- TypeScript: accepted. JavaScript: `g(xs)` is `true` of an array that holds
-  `1`, so `x.toUpperCase()` of an element throws.
-- Ours: accepted, and the back end throws the `TypeError`. The base accepts the
-  second; the first it rejected, as the old prelude's `every` was no guard, so
-  TypeScript inferred none of `all`.
-- Fix: D-1020 (6) leaves the body's calls of the prelude's `every` out of the
-  walk where the body may write; a call of any guard that narrows an array's
-  elements or an object's members, by an argument the write may reach, is undone
-  the same way (`narrowed_by_every`), for which the walk's left-out calls need
-  only be told.
-- Owner: PRF-110 (row `user-predicates`). Row `every-narrowing-undone` is dropped
-  (D-1025): the narrowing at a call of `every` itself stays TypeScript's.
+- **For the operator:** row `narrowed-reference-own-type` (O-435, `Proposed`), a relaxation
+  of O-20 and O-21 that PRF-110 recommends; PRF-112 builds it if it is approved.
+- The diagnostic's repair: DIA-004.
 
 ## I-915 — A read narrowed to a class takes an instance of another class of the same layout
 
@@ -18986,3 +18943,53 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   run wrong. No script of `tests/lowering/` has the form (searched by its text).
 - Fix: strip in the mode `strip` where the script has no enum and no parameter property.
 - Owner: HRD-001 (the fuzzers).
+
+## I-1644 — Values of a predicate's type that a written guard still tells wrongly past a write
+
+- Programs (PRF-110's behavior review and its search; accepted at its review base too):
+  1. `type A = { kind: "a" }; type B = { kind: "b" }; function g(v: A | B): v is A { if (v.kind
+     === "b") { (v as { kind: "a" | "b" }).kind = "a"; return false; } return true; }`: `false`
+     of a value that is an `A`.
+  2. `function g(v: (string | number)[]): v is string[] { const w = v as unknown[]; if (!all(v))
+     return false; w.push(null); return true; }`, `all` a written guard of `string[]`: `true` of
+     `["a", null]`. (With `v.every(isT)` in its place it is refused, D-1269 (7).)
+  3. `function g(v: unknown, n: number[]): v is string[] { if (!isTexts(v)) return false;
+     n.push(1); return true; }` called `g(xs, xs)` of an empty `xs: number[]`: `true` of `[1]`.
+  4. `function f(v: unknown, o: O): v is { message: string } | { code: number } { if (isErr(v)) {
+     o.code = null; if (!hasCode(v)) return false; } mustCode(v); return true; }` called `f(e, e)`:
+     `false` of a value with a `message`. What `isErr` told is kept, for the `false` of
+     `hasCode`, past a write that breaks it.
+- TypeScript: accepted. JavaScript: as said of each.
+- Ours: accepted, the same.
+- Fix: 1 and 2 where the cast is made (a wider writable type of the value is an alias O-20 would
+  refuse without the cast); 4 by a walk that keeps what a `false` leaves and drops what a guard
+  told; 3 is the one object of two types with no value in common (D-1269 (1)): to refuse it is
+  to refuse every push to another list past a guard.
+- Owner: PRF-133.
+
+## I-1645 — `this is` guards of a class's sibling, a loop's write before the test, and a repair's open member
+
+- Programs (PRF-110's behavior review; the same at its review base):
+  1. `abstract class Nd { abstract isLf(): this is Lf; } class Br extends Nd { isLf(): this is Lf
+     { return false; } } class Lf extends Nd { v = 1; isLf(): this is Lf { return true; } }`:
+     STC0083 at `Br.isLf`, though no `Br` is an `Lf` by its class.
+  2. `for (w.a of o) {} return typeof v.a === "string";`: STC0082, though the write is before the
+     test.
+  3. The repair of a guard that a loop proves in part does not name the member of the element that
+     is left open.
+- TypeScript: accepted. JavaScript: right guards.
+- Owner: PRF-133.
+
+## I-1646 — A guard of a member leaves out a type of a union whose member may be of it
+
+- Program (PRF-110's search; accepted at its review base too): `type A = { k: "a"; x: string |
+  null }; type B = { k: "b"; x: string | null }; function hasX(v: { x: string | null }): v is { x:
+  string } { return v.x !== null; } function f(v: A | B): v is A & { x: string } { if (!(v.k ===
+  "b" || v.k === "a" && hasX(v))) return false; return hasX(v); }`.
+- TypeScript: accepted: of `B | (A & { x: string })`, `hasX` keeps the one member that is of its
+  type and leaves out `B`, which only may be (`getNarrowedTypeWorker`). JavaScript: `true` of a
+  `B` whose `x` is a string. So for any reader of the value so narrowed, no guard needed.
+- Ours: accepted, the same.
+- **For the operator:** row `guard-drops-member` (O-437, `Proposed`): a guard's `true` keeps each
+  member that is comparable to its type, narrowed to both.
+- Owner: PRF-133.

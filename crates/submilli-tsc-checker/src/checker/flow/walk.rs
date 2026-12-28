@@ -315,6 +315,10 @@ impl<'a> Checker<'a> {
         // SUBMILLI INTERVENTION (O-190): taken before the walk asks anything
         // (`Checker::next_walk`); Go: checker/flow.go:getFlowTypeOfReferenceEx
         let walk = std::mem::take(&mut self.next_walk);
+        // SUBMILLI INTERVENTION (O-43): what a walk of a predicate's member
+        // asks is asked as at any other time (`Checker::proves_members`, row
+        // `user-predicates`); Go: checker/flow.go:getFlowTypeOfReferenceEx
+        let proves_members = std::mem::take(&mut self.proves_members);
         let mut f = FlowState {
             reference,
             reference_kind: reference.kind(self.ast),
@@ -352,6 +356,7 @@ impl<'a> Checker<'a> {
             self.note_walk_ends(&f, flow_node, evolved_type);
         }
         self.walk_as_the_pin(around);
+        self.proves_members = proves_members;
         evolved_type
     }
 
@@ -524,6 +529,14 @@ impl<'a> Checker<'a> {
         // flow nodes come from the walk's cache (`Checker::flow_data`).
         let mut flow_data_guard = None;
         loop {
+            // SUBMILLI INTERVENTION (O-43): the walk of the layer's rule of
+            // a written type predicate ends at a write of the body, with
+            // the type the rule says (`type_at_write`, row
+            // `user-predicates`); Go: checker/flow.go:getTypeAtFlowNode
+            if let Some(t) = self.type_at_write(f, flow) {
+                f.depth = f.depth.saturating_sub(1);
+                return t;
+            }
             let flow_data = self.flow_data(f, flow, &mut flow_data_guard);
             let flags = flow_data.flags;
             // SUBMILLI INTERVENTION (O-130): each node walked is a step,
@@ -644,6 +657,10 @@ impl<'a> Checker<'a> {
                         t: f.initial_type,
                         incomplete: false,
                     };
+                } else if self.ends_at_writes(f) {
+                    // (The write may be a call of the run; O-43.)
+                    flow = next;
+                    continue;
                 } else {
                     flow = self.past_call_nodes(f, next);
                     continue;

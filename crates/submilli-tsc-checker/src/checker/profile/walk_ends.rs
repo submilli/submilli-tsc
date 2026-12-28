@@ -607,9 +607,11 @@ impl<'a> Checker<'a> {
     /// `container`, of a value of the type `initial` at its start and
     /// `declared` where the flow writes it, by a walk that no row ends
     /// (`WalkKind::PredicateMember`): for the layer's rules of a written type
-    /// predicate (O-43, O-138), which ask it after the check, and only in a
-    /// function whose calls and writes change no property. `None` where the
-    /// walk meets the pin's limit.
+    /// predicate (O-43, O-138), which ask it after the check, and end it where
+    /// a call or a write may change the member (`swap_left_out_tests`). It
+    /// reads a test through more than TypeScript's
+    /// ([`Checker::is_boolean_call`], `Checker::proves_members`). `None` where
+    /// the walk meets the pin's limit.
     pub fn flow_type_past_calls(
         &mut self,
         reference: Node,
@@ -632,7 +634,9 @@ impl<'a> Checker<'a> {
         let disabled = std::mem::replace(&mut self.flow_analysis_disabled, false);
         let around = self.walk_as_the_pin(false);
         let outer = self.enter_walk(reference, declared);
+        let proves_members = std::mem::replace(&mut self.proves_members, true);
         let t = self.get_type_at_flow_node(&mut f, flow).t;
+        self.proves_members = proves_members;
         self.leave_walk(outer);
         self.walk_as_the_pin(around);
         self.shared_flows.truncate(start);

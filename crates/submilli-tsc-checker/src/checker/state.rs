@@ -860,12 +860,18 @@ pub struct Checker<'a> {
     /// to past the run of call nodes it starts (`past_call_nodes`); empty
     /// in `pin` mode; Go: checker.go:Checker.
     pub(crate) call_node_skips: super::profile::CallNodeSkips,
-    /// SUBMILLI INTERVENTION (O-43): the calls whose predicates a walk
-    /// leaves out while the layer's rule of a written type predicate asks
-    /// what a body's other tests show (`swap_left_out_calls`, row
+    /// SUBMILLI INTERVENTION (O-43): the tests a walk leaves out while
+    /// the layer's rule of a written type predicate asks what a body's
+    /// others show past its writes (`swap_left_out_tests`, row
     /// `user-predicates`); empty at any other time and in `pin` mode; Go:
     /// checker.go:Checker.
-    pub(crate) left_out_calls: super::profile::LeftOutCalls,
+    pub(crate) left_out_tests: super::profile::LeftOutTests,
+    /// SUBMILLI INTERVENTION (O-43): whether the walk is one of a member of
+    /// the value a written type predicate names (`flow_type_past_calls`, row
+    /// `user-predicates`), which reads a test through a cast, a `Boolean(…)`
+    /// or a name as well: false in any other walk, one asked within it too,
+    /// and in `pin` mode; Go: checker.go:Checker.
+    pub(crate) proves_members: bool,
     /// SUBMILLI INTERVENTION (O-137): the reads that hold `undefined` beside
     /// what the flow walk finds, where the program is checked again for them
     /// (`take_undefined_reads`, row `missing-read-storage`); empty in any
@@ -1468,7 +1474,9 @@ impl<'a> Checker<'a> {
             // SUBMILLI INTERVENTION (O-132): none passed yet; Go: checker.go:NewChecker.
             call_node_skips: Default::default(),
             // SUBMILLI INTERVENTION (O-43): none left out; Go: checker.go:NewChecker.
-            left_out_calls: Default::default(),
+            left_out_tests: Default::default(),
+            // SUBMILLI INTERVENTION (O-43): none such; Go: checker.go:NewChecker.
+            proves_members: false,
             // SUBMILLI INTERVENTION (O-137): none given; Go: checker.go:NewChecker.
             undefined_reads: FxHashSet::default(),
             // SUBMILLI INTERVENTION (O-190): an ordinary one; Go: checker.go:NewChecker.

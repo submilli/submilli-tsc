@@ -415,6 +415,12 @@ pub(super) enum RunOf {
     /// answer, as a cast does (`n as E` of a number at a numeric enum,
     /// O-31).
     CastProof,
+    /// Whether a value is of a type as it is read now, which a type
+    /// predicate says of it (O-43, D-1268): the strict assignability with no
+    /// invariance of a writable place (O-20, O-21, O-47), as those rows
+    /// speak of what is written through the wider view, and not of what the
+    /// value holds.
+    Reading,
 }
 
 impl From<Option<CastValue>> for RunOf {
@@ -439,6 +445,12 @@ pub struct StrictCheck {
     /// While a cast's proof runs (and no other run of the strict check
     /// inside it): only the hooks of O-23 and O-24 run.
     pub(super) proving_cast: bool,
+    /// The cache of [`RunOf::Reading`]: it relates pairs that the strict
+    /// assignability's invariances do not.
+    reading_relation: Rc<RefCell<Relation>>,
+    /// While a run of [`RunOf::Reading`] relates (and no other run of the
+    /// strict check inside it): no place is related back.
+    reading: bool,
     /// While an overload's compatibility with its implementation is
     /// related (`profile::overloads`), the pair of signatures: row O-35
     /// does not hold at the pair itself, as a call through the overload
@@ -933,6 +945,7 @@ enum StrictCache {
     Assignable,
     Comparable,
     CastProof,
+    Reading,
 }
 
 impl StrictCheck {
@@ -950,6 +963,8 @@ impl Default for StrictCheck {
             comparable: Rc::new(RefCell::new(Relation::default())),
             cast_proof: Rc::new(RefCell::new(Relation::default())),
             proving_cast: false,
+            reading_relation: Rc::new(RefCell::new(Relation::default())),
+            reading: false,
             overload_pair: None,
             run: RunState::default(),
             cast_value: None,
@@ -1072,6 +1087,7 @@ impl Checker<'_> {
         if Rc::ptr_eq(relation, &self.strict_check.assignable)
             || Rc::ptr_eq(relation, &self.strict_check.comparable)
             || Rc::ptr_eq(relation, &self.strict_check.cast_proof)
+            || Rc::ptr_eq(relation, &self.strict_check.reading_relation)
         {
             Strictness::Strict
         } else {
@@ -1086,6 +1102,7 @@ impl Checker<'_> {
     ) -> Option<RelationKind> {
         if Rc::ptr_eq(relation, &self.strict_check.assignable)
             || Rc::ptr_eq(relation, &self.strict_check.cast_proof)
+            || Rc::ptr_eq(relation, &self.strict_check.reading_relation)
         {
             Some(RelationKind::Assignable)
         } else if Rc::ptr_eq(relation, &self.strict_check.comparable) {
@@ -1097,7 +1114,7 @@ impl Checker<'_> {
 
     /// The cache of a relater of `kind` and `strictness`: the pin's
     /// relation, or the strict check's of an assignability (a cast's
-    /// proof's, while one runs) or a comparability.
+    /// proof's or a reading's, while one runs) or a comparability.
     pub(crate) fn relater_relation(
         &self,
         kind: RelationKind,
@@ -1106,6 +1123,9 @@ impl Checker<'_> {
         match (strictness, kind) {
             (Strictness::Strict, RelationKind::Assignable) if self.strict_check.proving_cast => {
                 &self.strict_check.cast_proof
+            }
+            (Strictness::Strict, RelationKind::Assignable) if self.strict_check.reading => {
+                &self.strict_check.reading_relation
             }
             (Strictness::Strict, RelationKind::Assignable) => &self.strict_check.assignable,
             (Strictness::Strict, RelationKind::Comparable) => &self.strict_check.comparable,
@@ -1323,7 +1343,8 @@ impl Checker<'_> {
     /// (a hook that fired within it is not the cause, but the depth's,
     /// whose failure holds only as deep as it was met). Its relations
     /// resolve no members the pin's have not
-    /// ([`Checker::hook_unresolved_members`]).
+    /// ([`Checker::hook_unresolved_members`]). A run of what a value holds
+    /// now ([`RunOf::Reading`]) relates no place back.
     pub(super) fn relate_back(
         &mut self,
         r: &Rc<RefCell<Relater>>,
@@ -1333,7 +1354,7 @@ impl Checker<'_> {
         report_errors: bool,
         intersection_state: IntersectionState,
     ) -> Ternary {
-        if held == view {
+        if held == view || self.strict_check.reading {
             return Ternary::TRUE;
         }
         let before = self.strict_check.run.take_scoped();
@@ -1419,19 +1440,22 @@ impl Checker<'_> {
         of: RunOf,
         relate: impl FnOnce(&mut Self) -> bool,
     ) -> StrictRun {
-        let (cast, proving_cast) = match of {
-            RunOf::Plain => (None, false),
-            RunOf::Cast(value) => (Some(value), false),
-            RunOf::CastProof => (None, true),
+        let cast = match of {
+            RunOf::Cast(value) => Some(value),
+            RunOf::Plain | RunOf::CastProof | RunOf::Reading => None,
         };
+        let proving_cast = matches!(of, RunOf::CastProof);
+        let reading = matches!(of, RunOf::Reading);
         let saved_run = std::mem::take(&mut self.strict_check.run);
         let saved_cast = std::mem::replace(&mut self.strict_check.cast_value, cast);
         let saved_proving = std::mem::replace(&mut self.strict_check.proving_cast, proving_cast);
+        let saved_reading = std::mem::replace(&mut self.strict_check.reading, reading);
         self.strict_check.running = self.strict_check.running.saturating_add(1);
         let related = relate(self);
         self.strict_check.running = self.strict_check.running.saturating_sub(1);
         self.strict_check.cast_value = saved_cast;
         self.strict_check.proving_cast = saved_proving;
+        self.strict_check.reading = saved_reading;
         let run = std::mem::replace(&mut self.strict_check.run, saved_run);
         // (A run a hook was undecided in is undecided, though it held: a
         // relation it gave up on may have held for it, as the type
@@ -1582,6 +1606,7 @@ impl Checker<'_> {
             RelationKind::Assignable if self.strict_check.proving_cast => {
                 Some(StrictCache::CastProof)
             }
+            RelationKind::Assignable if self.strict_check.reading => Some(StrictCache::Reading),
             RelationKind::Assignable => Some(StrictCache::Assignable),
             RelationKind::Comparable => Some(StrictCache::Comparable),
             _ => None,
@@ -1601,6 +1626,23 @@ impl Checker<'_> {
         }
         // (Undecided, while a resolution is in progress, the pin's answer.)
         self.strict_assignable(source, target, RunOf::Plain)
+            .unwrap_or(true)
+    }
+
+    /// Whether a value of the type `source` is, as it is read now, of the
+    /// type `target` in the program's profile: as
+    /// [`Checker::is_type_assignable_in_profile`], but for the rows that hold
+    /// a writable place to its own type ([`RunOf::Reading`]). A `string[]` is
+    /// an `unknown[]` so, though no variable of the one takes the other.
+    pub fn is_read_as_in_profile(&mut self, source: TypeId, target: TypeId) -> bool {
+        if !self.is_type_assignable_to(source, target) {
+            return false;
+        }
+        if self.compiler_options.submilli_scope().is_none() {
+            return true;
+        }
+        // (Undecided, while a resolution is in progress, the pin's answer.)
+        self.strict_assignable(source, target, RunOf::Reading)
             .unwrap_or(true)
     }
 
@@ -4359,11 +4401,11 @@ impl Checker<'_> {
     /// The variances `measured` (with every hook) as a relation of the
     /// relater `r` takes them: where it runs no member or container hook
     /// (a `satisfies`, a widening site, a cast's proof, a redeclared
-    /// member) and a hook made them stricter than the pin's, the
+    /// member), or relates no place back ([`RunOf::Reading`]), and a hook made them stricter than the pin's, the
     /// references are related by their members, as the relater's hooks
     /// relate them.
     fn measured_for(&self, r: &Rc<RefCell<Relater>>, measured: MeasuredVariances) -> Variances {
-        if measured.row.is_some() && !self.member_hooks_run(r) {
+        if measured.row.is_some() && (!self.member_hooks_run(r) || self.strict_check.reading) {
             Variances::Structural
         } else {
             Variances::Measured(measured)

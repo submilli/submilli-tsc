@@ -1,17 +1,23 @@
-//! What a guard's body may write a member by, past its test of it
-//! (D-1012): the member proof (`members`) holds a test where the body
-//! returns only if nothing the body runs writes a property. So the search
+//! What a guard's body may write a member by (D-1012, D-1269): the proofs of
+//! `members` and `every` hold a test where the body returns only if nothing
+//! it runs in between writes what the test showed (`writes`). So the search
 //! follows every call that is written: to a function or a class of the
-//! program by the declaration its name always holds, to the prelude's own
-//! by what is called (a global function, a method of a global object, of a
+//! program by the declaration its name always holds, to a method by the
+//! class it is called on and those that override it, to the prelude's own by
+//! what is called (a global function, a method of a global object, of a
 //! primitive, of an array, or of a `Set`, `Map` or `RegExp` made where the
 //! name is declared). A call it cannot follow so (a method of a value that
 //! the program may implement, as an `Iterator`'s `next`; a function held by
-//! a parameter) may write.
+//! a parameter) may write anything.
+//!
+//! A function's own body is read once ([`Rules::acts_of`]), and what it and
+//! all it runs write is one list ([`Rules::effects_of`]): each member's name
+//! and the type of the value written, whatever the object.
 //!
 //! What it does not own: what runs with no call written (a getter, an
 //! iterator, a `toString`), which TypeScript's own narrowing asks nothing
-//! of either (row `implicit-calls`).
+//! of either (row `implicit-calls`), and which test a write undoes
+//! (`writes`).
 
 #![deny(
     clippy::unwrap_used,
@@ -31,17 +37,21 @@
     clippy::cast_precision_loss
 )]
 
-use std::collections::hash_map::Entry;
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Rules;
 use crate::ast::{
-    get_class_extends_heritage_element, get_this_container, is_assignment_expression,
-    is_class_like, is_static, is_var_const, skip_parentheses,
+    Ast, get_class_extends_heritage_element, get_combined_modifier_flags, get_containing_function,
+    get_function_flags, get_immediately_invoked_function_expression, get_source_file_of_node,
+    get_this_container, is_access_expression, is_assignment_expression, is_class_like,
+    is_external_module, is_function_like, is_node_descendant_of, is_static, is_var_const,
+    skip_parentheses,
 };
-use crate::prelude::{Node, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeFlags};
+use crate::prelude::{
+    ModifierFlags, Name, Node, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeFlags, TypeId,
+};
 
 /// The prelude's methods that write the object they are called on, or the
 /// one they are given.
@@ -58,107 +68,323 @@ const WRITERS: [&str; 11] = [
     "splice",
     "unshift",
 ];
+/// The writes that are told apart of one function and all it runs: past
+/// them it may write anything.
+const EFFECTS: usize = 64;
+/// The overriding methods one call is followed to, and the names a function
+/// is followed through.
+const FOLLOWED: usize = 16;
+
+/// The methods of an array, a `Set` or a `Map` that return the object they
+/// are called on.
+const RETURNS_ITSELF: [&str; 7] = [
+    "add",
+    "copyWithin",
+    "fill",
+    "reverse",
+    "set",
+    "sort",
+    "valueOf",
+];
+
+/// Which member a write is of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Key {
+    /// The one of this name.
+    Named(Name),
+    /// An element of an array, whichever.
+    Element,
+    /// Any.
+    Any,
+}
+
+/// What a write puts in a member.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Value {
+    /// A value of this type.
+    Told(TypeId),
+    /// What another element of the array was, or nothing where it was the
+    /// last.
+    Moved,
+    /// Nothing: the member is deleted.
+    Removed,
+    /// It is not told.
+    Unknown,
+}
+
+/// A write of a member of an object, whichever it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Effect {
+    pub(super) key: Key,
+    pub(super) value: Value,
+    /// The type the member is declared with where it is written, if it is
+    /// told.
+    pub(super) target: Option<TypeId>,
+    /// Whether it is written through a cast, which may give the object a type
+    /// that it was not declared with.
+    pub(super) through_cast: bool,
+}
+
+/// What a function and all it runs write.
+#[derive(Clone, Default)]
+pub(super) struct Effects {
+    pub(super) writes: Vec<Effect>,
+    /// Whether it may write anything else.
+    pub(super) unknown: bool,
+}
+
+impl Effects {
+    fn add(&mut self, effect: Effect) {
+        if self.unknown || self.writes.contains(&effect) {
+            return;
+        }
+        if self.writes.len() >= EFFECTS {
+            self.unknown = true;
+            self.writes.clear();
+            return;
+        }
+        self.writes.push(effect);
+    }
+
+    fn join(&mut self, other: &Self) {
+        self.unknown |= other.unknown;
+        for &effect in &other.writes {
+            self.add(effect);
+        }
+        if self.unknown {
+            self.writes.clear();
+        }
+    }
+}
+
+/// What a place in a body does.
+#[derive(Clone, Copy)]
+pub(super) enum Doing {
+    Writes(Effect),
+    /// It runs this function or class of the program.
+    Runs(Node),
+    /// It may write anything.
+    Unknown,
+}
+
+/// A place in a body that writes, or runs what may.
+#[derive(Clone, Copy)]
+pub(super) struct Act {
+    /// The write, or the call.
+    pub(super) node: Node,
+    /// Where it is done: itself, or the outermost call that is given the
+    /// function it is in; none where the flow of the body has no node for
+    /// it.
+    pub(super) at: Option<Node>,
+    /// Whether a function given to the call does it, not the called one.
+    pub(super) given: bool,
+    pub(super) doing: Doing,
+}
 
 /// The functions and classes of the program whose search has an answer.
 #[derive(Default)]
 pub(super) struct Writers {
-    /// Those that write no property, nor run one that may.
-    quiet: FxHashSet<Node>,
-    /// Those that write one, or run one that may.
-    writing: FxHashSet<Node>,
-    /// What each that writes none itself runs, with the call: its body is
-    /// read once.
-    runs: FxHashMap<Node, Rc<[(Node, Node)]>>,
+    /// What each itself does: its body is read once.
+    acts: FxHashMap<Node, Rc<[Act]>>,
+    /// What each that was asked about writes, with all it runs.
+    effects: FxHashMap<Node, Rc<Effects>>,
+    /// The members of the program's classes that are functions, or may hold
+    /// one, by name: read once a method is called.
+    methods: Option<Rc<FxHashMap<Name, Vec<Node>>>>,
+    /// Whether nothing but its name holds the object that the `const` of each
+    /// symbol asked about is given.
+    alone: FxHashMap<SymbolId, bool>,
+}
+
+/// The targets that an assignment to `written` writes: itself, or those of the
+/// pattern it is, in order, each with whether it is one of a pattern.
+pub(super) fn members_assigned(ast: &Ast, written: Node) -> Vec<(Node, bool)> {
+    let mut targets = Vec::new();
+    let mut stack = vec![(written, false)];
+    while let Some((node, in_pattern)) = stack.pop() {
+        if node.is_nil() {
+            continue;
+        }
+        let node = skip_parentheses(ast, node);
+        let first = stack.len();
+        match node.kind(ast) {
+            SyntaxKind::ArrayLiteralExpression => {
+                stack.extend(node.elements(ast).iter().map(|part| (part, true)));
+            }
+            SyntaxKind::ObjectLiteralExpression => {
+                for part in node.properties(ast).iter() {
+                    match part.kind(ast) {
+                        SyntaxKind::PropertyAssignment => {
+                            stack.push((part.initializer(ast), true));
+                        }
+                        SyntaxKind::SpreadAssignment => stack.push((part.expression(ast), true)),
+                        // (`{ a } = b` writes a variable.)
+                        _ => {}
+                    }
+                }
+            }
+            SyntaxKind::SpreadElement => stack.push((node.expression(ast), true)),
+            // (A default, of a part of a pattern.)
+            SyntaxKind::BinaryExpression if in_pattern => stack.push((node.left(ast), true)),
+            SyntaxKind::OmittedExpression => {}
+            _ => targets.push((node, in_pattern)),
+        }
+        if let Some(added) = stack.get_mut(first..) {
+            added.reverse();
+        }
+    }
+    targets
+}
+
+/// The expression that `write`, an assignment to the pattern `written`, gives
+/// to its element `target`, where both sides are arrays written there.
+fn given_at(ast: &Ast, written: Node, write: Node, target: Node) -> Option<Node> {
+    if write.kind(ast) != SyntaxKind::BinaryExpression {
+        return None;
+    }
+    let given = skip_parentheses(ast, write.right(ast));
+    if [written, given]
+        .iter()
+        .any(|side| side.kind(ast) != SyntaxKind::ArrayLiteralExpression)
+    {
+        return None;
+    }
+    for (part, value) in written.elements(ast).iter().zip(given.elements(ast).iter()) {
+        if [part, value]
+            .iter()
+            .any(|side| side.kind(ast) == SyntaxKind::SpreadElement)
+        {
+            return None;
+        }
+        if skip_parentheses(ast, part) == target {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Whether the access `target` is of a value through a cast.
+fn is_through_cast(ast: &Ast, target: Node) -> bool {
+    let mut at = target;
+    loop {
+        at = match at.kind(ast) {
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => return true,
+            SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::ElementAccessExpression
+            | SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::NonNullExpression
+            | SyntaxKind::SatisfiesExpression => at.expression(ast),
+            _ => return false,
+        };
+    }
 }
 
 impl Rules<'_, '_, '_> {
-    /// What in the body of `function` writes a property, may, or runs a
-    /// function that may: none where it and each function and class it
-    /// reaches write no property. (Each function asked costs the program's
-    /// allowance one; past it, the one asked last.)
-    pub(super) fn writer_in(&mut self, function: Node) -> Option<Node> {
-        // Each function met, with the function that calls it and the call.
-        let mut met: FxHashMap<Node, Option<(Node, Node)>> = FxHashMap::default();
-        met.insert(function, None);
+    /// What `function`, or a class that is constructed, writes with all it
+    /// runs. (Each function read costs the program's allowance one; past it,
+    /// it may write anything.)
+    pub(super) fn effects_of(&mut self, function: Node) -> Rc<Effects> {
+        if let Some(known) = self.writers.effects.get(&function) {
+            return Rc::clone(known);
+        }
+        let mut effects = Effects::default();
+        let mut met: FxHashSet<Node> = FxHashSet::default();
+        met.insert(function);
         let mut functions = vec![function];
         while let Some(at) = functions.pop() {
-            if self.writers.quiet.contains(&at) {
+            if let Some(known) = self.writers.effects.get(&at) {
+                effects.join(known);
                 continue;
             }
             if !self.pay(1) {
-                return Some(at);
+                effects.unknown = true;
             }
-            let mut called: Rc<[(Node, Node)]> = Rc::from([]);
-            let mut writer = None;
-            if at != function && self.writers.writing.contains(&at) {
-                writer = Some(at);
-            } else if let Some(known) = self.writers.runs.get(&at) {
-                called = Rc::clone(known);
-            } else {
-                let mut runs = Vec::new();
-                writer = self.writes_itself(at, &mut runs);
-                if writer.is_none() {
-                    called = Rc::from(runs);
-                    self.writers.runs.insert(at, Rc::clone(&called));
-                }
+            if effects.unknown {
+                break;
             }
-            if let Some(writes) = writer.as_mut() {
-                // (Every function on the way to it writes too; the asked
-                // function's own call of the first is what it is told.)
-                let mut function = at;
-                self.writers.writing.insert(function);
-                while let Some(Some((caller, call))) = met.get(&function) {
-                    *writes = *call;
-                    function = *caller;
-                    self.writers.writing.insert(function);
-                }
-                return writer;
-            }
-            for &(function, call) in called.iter() {
-                if let Entry::Vacant(entry) = met.entry(function) {
-                    entry.insert(Some((at, call)));
-                    functions.push(function);
+            for act in self.acts_of(at).iter() {
+                match act.doing {
+                    Doing::Writes(effect) => effects.add(effect),
+                    Doing::Unknown => effects.unknown = true,
+                    Doing::Runs(function) => {
+                        if met.insert(function) {
+                            functions.push(function);
+                        }
+                    }
                 }
             }
         }
-        // (Each function met reaches only functions met.)
-        self.writers.quiet.extend(met.into_keys());
-        None
+        if effects.unknown {
+            effects.writes.clear();
+        } else if effects.writes.is_empty() {
+            // (Each function met reaches only functions met.)
+            let none = Rc::new(Effects::default());
+            for function in met {
+                self.writers.effects.insert(function, Rc::clone(&none));
+            }
+        }
+        let effects = Rc::new(effects);
+        self.writers.effects.insert(function, Rc::clone(&effects));
+        effects
     }
 
     /// What `run`, a function or a class that is constructed, itself writes
-    /// a property by, or may: otherwise the functions and classes it runs,
-    /// each with its call, are added to `called`.
-    fn writes_itself(&mut self, run: Node, called: &mut Vec<(Node, Node)>) -> Option<Node> {
+    /// and runs, in no order. What a function within it does is done where
+    /// that one is called: by a call it is given to, here; by its name,
+    /// where the name is called.
+    pub(super) fn acts_of(&mut self, run: Node) -> Rc<[Act]> {
+        if let Some(known) = self.writers.acts.get(&run) {
+            return Rc::clone(known);
+        }
+        let acts: Rc<[Act]> = Rc::from(self.read_acts(run));
+        self.writers.acts.insert(run, Rc::clone(&acts));
+        acts
+    }
+
+    fn read_acts(&mut self, run: Node) -> Vec<Act> {
         let ast = self.ast;
         let class = is_class_like(ast, run).then_some(run);
-        let mut stack = Vec::new();
+        let mut acts = Vec::new();
+        let unknown = |node, at| Act {
+            node,
+            at,
+            given: true,
+            doing: Doing::Unknown,
+        };
+        // Each node, and the outermost call it is an argument of.
+        let mut stack: Vec<(Node, Option<Node>)> = Vec::new();
         if class.is_some() {
             let base = get_class_extends_heritage_element(ast, run);
             if base.is_some() {
-                let Some(class) = self.class_named(base.expression(ast)) else {
-                    return Some(base);
-                };
-                called.extend(class.map(|class| (class, base)));
+                match self.class_named(base.expression(ast)) {
+                    Some(class) => acts.extend(class.map(|class| Act {
+                        node: base,
+                        at: Some(base),
+                        given: false,
+                        doing: Doing::Runs(class),
+                    })),
+                    None => return vec![unknown(base, None)],
+                }
             }
             for member in run.members(ast).iter() {
                 if member.kind(ast) == SyntaxKind::Constructor {
-                    stack.push(member.body(ast));
-                    stack.extend(member.parameters(ast).iter());
+                    stack.push((member.body(ast), None));
+                    stack.extend(member.parameters(ast).iter().map(|part| (part, None)));
                 } else if member.kind(ast) == SyntaxKind::PropertyDeclaration
                     && !is_static(ast, member)
                 {
-                    stack.push(member.initializer(ast));
+                    stack.push((member.initializer(ast), None));
                 }
             }
         } else {
-            stack.push(run.body(ast));
-            stack.extend(run.parameters(ast).iter());
+            stack.push((run.body(ast), None));
+            stack.extend(run.parameters(ast).iter().map(|part| (part, None)));
         }
-        while let Some(node) = stack.pop() {
-            if node.is_nil() {
+        while let Some((node, call)) = stack.pop() {
+            if node.is_nil() || is_function_like(ast, node) && call.is_none() {
                 continue;
             }
+            let mut call = call;
             let written = match node.kind(ast) {
                 SyntaxKind::BinaryExpression if is_assignment_expression(ast, node, false) => {
                     Some(node.left(ast))
@@ -172,8 +398,25 @@ impl Rules<'_, '_, '_> {
                 {
                     Some(node.operand(ast))
                 }
-                SyntaxKind::DeleteExpression
-                | SyntaxKind::AwaitExpression
+                SyntaxKind::DeleteExpression => Some(node.expression(ast)),
+                SyntaxKind::ForOfStatement | SyntaxKind::ForInStatement
+                    if node.await_modifier(ast).is_nil() && !self.declares_its_values(node) =>
+                {
+                    self.write_all(
+                        &mut acts,
+                        node.initializer(ast),
+                        None,
+                        (run, class),
+                        |doing| Act {
+                            node,
+                            at: None,
+                            given: call.is_some(),
+                            doing,
+                        },
+                    );
+                    None
+                }
+                SyntaxKind::AwaitExpression
                 | SyntaxKind::YieldExpression
                 | SyntaxKind::TaggedTemplateExpression
                 | SyntaxKind::ForOfStatement
@@ -182,37 +425,396 @@ impl Rules<'_, '_, '_> {
                 | SyntaxKind::ClassDeclaration
                     if !self.declares_its_values(node) =>
                 {
-                    return Some(node);
+                    acts.push(unknown(node, call));
+                    continue;
                 }
                 // (A constructor that returns an object makes another
                 // `this` of a class that extends it.)
                 SyntaxKind::ReturnStatement
-                    if class.is_some() && node.expression(ast).is_some() =>
+                    if class.is_some() && call.is_none() && node.expression(ast).is_some() =>
                 {
-                    return Some(node);
+                    acts.push(unknown(node, None));
+                    continue;
                 }
                 SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
-                    let Some(run) = self.called(node) else {
-                        return Some(node);
-                    };
-                    called.extend(run.into_iter().map(|function| (function, node)));
+                    let within = call.is_some();
+                    // (What a function does that is called where it is written
+                    // is done there, by the body's own flow.)
+                    if let Some(called) = self.called_where_written(node).filter(|_| !within) {
+                        stack.push((called.body(ast), None));
+                        stack.extend(called.parameters(ast).iter().map(|part| (part, None)));
+                        stack.extend(node.arguments(ast).iter().map(|argument| (argument, None)));
+                        continue;
+                    }
+                    call = call.or(Some(node));
+                    let of_call = self.acts_of_call(node);
+                    acts.extend(of_call.into_iter().map(|(doing, given)| Act {
+                        node,
+                        at: call,
+                        given: given || within,
+                        doing,
+                    }));
+                    if !within {
+                        // (What is called is evaluated first.)
+                        stack.push((node.expression(ast), None));
+                        if node.argument_list(ast).is_some() {
+                            stack.extend(
+                                node.arguments(ast).iter().map(|argument| (argument, call)),
+                            );
+                        }
+                        continue;
+                    }
                     None
                 }
                 _ => None,
             };
-            if written.is_some_and(|written| {
-                let written = skip_parentheses(ast, written);
-                written.kind(ast) != SyntaxKind::Identifier
-                    && !class.is_some_and(|class| self.is_own_member(written, class))
-            }) {
-                return Some(node);
+            if let Some(written) = written {
+                self.write_all(&mut acts, written, Some(node), (run, class), |doing| Act {
+                    node,
+                    at: Some(call.unwrap_or(node)),
+                    given: call.is_some(),
+                    doing,
+                });
+            }
+            node.for_each_child(ast, |child| {
+                stack.push((child, call));
+                false
+            });
+        }
+        acts
+    }
+
+    /// The function that `call` calls where it is written, if the flow of the
+    /// body goes through it.
+    fn called_where_written(&self, call: Node) -> Option<Node> {
+        let ast = self.ast;
+        if call.kind(ast) != SyntaxKind::CallExpression {
+            return None;
+        }
+        let callee = skip_parentheses(ast, call.expression(ast));
+        (matches!(
+            callee.kind(ast),
+            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+        ) && get_immediately_invoked_function_expression(ast, callee).is_some()
+            && get_function_flags(ast, callee).is_empty())
+        .then_some(callee)
+    }
+
+    /// Adds to `acts` what the write of the target `written`, or of each of a
+    /// pattern, in `run` (`class`, where that is one) does, as `act` places it;
+    /// `write` is the expression that writes, where one does.
+    fn write_all(
+        &mut self,
+        acts: &mut Vec<Act>,
+        written: Node,
+        write: Option<Node>,
+        (run, class): (Node, Option<Node>),
+        act: impl Fn(Doing) -> Act,
+    ) {
+        let ast = self.ast;
+        let written = skip_parentheses(ast, written);
+        for (target, in_pattern) in members_assigned(ast, written) {
+            if self.is_written_apart(target, run, class) {
+                continue;
+            }
+            let mut doing = self.write_of(write.filter(|_| !in_pattern), target);
+            if in_pattern
+                && let Doing::Writes(effect) = &mut doing
+                && let Some(value) = write.and_then(|write| given_at(ast, written, write, target))
+            {
+                effect.value = self.type_of(value).map_or(Value::Unknown, Value::Told);
+            }
+            acts.push(act(doing));
+        }
+    }
+
+    /// Whether the target `written` is no member of a value made before `run`
+    /// (`class`, where that is one) runs: a variable, a member of the object a
+    /// constructor makes, or of one that only a name of `run` holds.
+    fn is_written_apart(&mut self, written: Node, run: Node, class: Option<Node>) -> bool {
+        let ast = self.ast;
+        if written.kind(ast) == SyntaxKind::Identifier {
+            return true;
+        }
+        class.is_some_and(|class| self.is_own_member(written, class))
+            || is_access_expression(ast, written)
+                && self.is_held_here(skip_parentheses(ast, written.expression(ast)), run)
+    }
+
+    /// What the write `node` of the member `target` writes; none where a
+    /// pattern or a loop writes it.
+    fn write_of(&mut self, node: Option<Node>, target: Node) -> Doing {
+        let ast = self.ast;
+        if !is_access_expression(ast, target) {
+            return Doing::Unknown;
+        }
+        let (name, known) = self.checker.get_accessed_property_name(target);
+        let key = if known {
+            Key::Named(name)
+        } else {
+            let index = self.type_of(target.argument_expression(ast));
+            let is_number = index.is_some_and(|index| {
+                self.checker
+                    .ty(index)
+                    .flags
+                    .intersects(TypeFlags::NUMBER_LIKE)
+            });
+            if is_number { Key::Element } else { Key::Any }
+        };
+        let value = match node {
+            None => None,
+            Some(node) => match node.kind(ast) {
+                SyntaxKind::DeleteExpression => {
+                    return Doing::Writes(Effect {
+                        key,
+                        value: Value::Removed,
+                        target: None,
+                        through_cast: is_through_cast(ast, target),
+                    });
+                }
+                SyntaxKind::BinaryExpression
+                    if matches!(
+                        node.operator_token(ast).kind(ast),
+                        SyntaxKind::EqualsToken
+                            | SyntaxKind::AmpersandAmpersandEqualsToken
+                            | SyntaxKind::BarBarEqualsToken
+                            | SyntaxKind::QuestionQuestionEqualsToken
+                    ) =>
+                {
+                    self.type_of(node.right(ast))
+                }
+                _ => self.type_of(node),
+            },
+        };
+        Doing::Writes(Effect {
+            key,
+            value: value.map_or(Value::Unknown, Value::Told),
+            target: self.declared_at(target),
+            through_cast: is_through_cast(ast, target),
+        })
+    }
+
+    /// The type that the member `target` is declared with.
+    fn declared_at(&mut self, target: Node) -> Option<TypeId> {
+        let ast = self.ast;
+        let symbol = self
+            .checker
+            .typed_facts()
+            .expression(target)
+            .and_then(|facts| facts.symbol)
+            .filter(|&symbol| symbol != SymbolId::NIL);
+        if let Some(symbol) = symbol {
+            return Some(self.checker.get_type_of_symbol(symbol));
+        }
+        self.type_of(target.expression(ast))
+            .and_then(|array| self.elements_of(array))
+            .map(|(_, of_all)| of_all)
+    }
+
+    /// The type the check gave the expression `node`.
+    fn type_of(&self, node: Node) -> Option<TypeId> {
+        self.checker
+            .typed_facts()
+            .expression(node)
+            .map(|facts| facts.ty)
+    }
+
+    /// Whether `object` is a name of an object that nothing else holds: a
+    /// `const` of a literal or a `new` that `run` makes, of which it only
+    /// reads and calls members, or returns it; or one made outside of it
+    /// ([`Self::is_held_alone`]).
+    fn is_held_here(&mut self, object: Node, run: Node) -> bool {
+        let ast = self.ast;
+        if object.kind(ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let symbol = self.checker.get_resolved_symbol(object);
+        let Some(value) = self.value_of_const(symbol) else {
+            return false;
+        };
+        if !matches!(
+            value.kind(ast),
+            SyntaxKind::ArrayLiteralExpression
+                | SyntaxKind::ObjectLiteralExpression
+                | SyntaxKind::NewExpression
+        ) || !self.pay_walk(run)
+            || self.gives_itself(value)
+        {
+            return false;
+        }
+        let declaration = self.checker.sym(symbol).value_declaration;
+        if !is_node_descendant_of(ast, declaration, run) {
+            return self.is_held_alone(symbol, declaration, value);
+        }
+        let spelled = object.text_name(ast);
+        let mut is_declared = false;
+        let mut stack = vec![run.body(ast)];
+        while let Some(node) = stack.pop() {
+            if node == declaration {
+                is_declared = true;
+            }
+            if node.kind(ast) == SyntaxKind::Identifier
+                && node.text_name(ast) == spelled
+                && node.parent(ast) != declaration
+                && !(node.parent(ast).kind(ast) == SyntaxKind::ReturnStatement
+                    && get_containing_function(ast, node) == run)
+                && !self.is_only_read_of(node)
+                && self.checker.get_resolved_symbol(node) == symbol
+            {
+                return false;
             }
             node.for_each_child(ast, |child| {
                 stack.push(child);
                 false
             });
         }
-        None
+        is_declared
+    }
+
+    /// Whether nothing but the `const` `declaration` of `symbol`, which is no
+    /// function's own that asks, holds the object `value` it is given
+    /// (`const errors: string[] = []` of a module, that its functions push to
+    /// and read): a literal, or an object of the prelude's, that is not
+    /// exported, and of which the program only reads members, calls methods
+    /// that give it to nothing, and takes the elements.
+    fn is_held_alone(&mut self, symbol: SymbolId, declaration: Node, value: Node) -> bool {
+        if let Some(&known) = self.writers.alone.get(&symbol) {
+            return known;
+        }
+        let ast = self.ast;
+        let mut scope = get_containing_function(ast, declaration);
+        let mut is_shared = false;
+        if scope.is_nil() {
+            scope = get_source_file_of_node(ast, declaration);
+            // (Other files name what a file that is no module declares.)
+            is_shared = !self.is_script && !is_external_module(ast, scope);
+        }
+        let is_exported =
+            get_combined_modifier_flags(ast, declaration).intersects(ModifierFlags::EXPORT);
+        let mut is_alone = !is_exported && !is_shared && self.pay_walk(scope);
+        let spelled = declaration.name(ast).text_name(ast);
+        let mut stack = vec![scope];
+        while is_alone && let Some(node) = stack.pop() {
+            if node.kind(ast) == SyntaxKind::Identifier
+                && node.text_name(ast) == spelled
+                && node.parent(ast) != declaration
+                && !self.is_only_read_of(node)
+            {
+                is_alone = false;
+            }
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+        }
+        self.writers.alone.insert(symbol, is_alone);
+        is_alone
+    }
+
+    /// Whether `node`, a name spelled as one of an object is, gives that object
+    /// to nothing: a member's name, or what a member is read or called of, or
+    /// the elements are taken of.
+    fn is_only_read_of(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let parent = node.parent(ast);
+        match parent.kind(ast) {
+            SyntaxKind::PropertyAssignment => return parent.name(ast) == node,
+            SyntaxKind::ForOfStatement | SyntaxKind::SpreadElement => {
+                return parent.expression(ast) == node;
+            }
+            SyntaxKind::PropertyAccessExpression if parent.name(ast) == node => return true,
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                if parent.expression(ast) == node => {}
+            _ => return false,
+        }
+        let call = parent.parent(ast);
+        if call.kind(ast) != SyntaxKind::CallExpression || call.expression(ast) != parent {
+            return true;
+        }
+        if parent.kind(ast) != SyntaxKind::PropertyAccessExpression
+            || RETURNS_ITSELF.contains(&parent.name(ast).text(ast))
+                && call.parent(ast).kind(ast) != SyntaxKind::ExpressionStatement
+        {
+            return false;
+        }
+        // (A callback's third parameter is the array.)
+        call.arguments(ast).iter().all(|argument| {
+            let argument = skip_parentheses(ast, argument);
+            match argument.kind(ast) {
+                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => {
+                    argument.parameters(ast).len() <= 2
+                        && argument
+                            .parameters(ast)
+                            .iter()
+                            .all(|parameter| parameter.dot_dot_dot_token(ast).is_nil())
+                }
+                _ => self.type_of(argument).is_some_and(|ty| {
+                    self.checker
+                        .get_signatures_of_type(ty, SignatureKind::CALL)
+                        .is_empty()
+                }),
+            }
+        })
+    }
+
+    /// Whether the object that `value` makes (a literal, or a `new`) may be
+    /// given to another by its own code: a `this` that is no member's in a
+    /// method or in its class, or another object that a constructor returns.
+    fn gives_itself(&mut self, value: Node) -> bool {
+        let ast = self.ast;
+        let mut stack = vec![value];
+        if value.kind(ast) == SyntaxKind::NewExpression {
+            if self.is_made(value) {
+                return false;
+            }
+            stack.clear();
+            let mut callee = skip_parentheses(ast, value.expression(ast));
+            for _ in 0..FOLLOWED {
+                match self.class_named(callee) {
+                    Some(Some(class)) => {
+                        stack.push(class);
+                        let base = get_class_extends_heritage_element(ast, class);
+                        if base.is_nil() {
+                            callee = Node::NIL;
+                            break;
+                        }
+                        callee = base.expression(ast);
+                    }
+                    Some(None) => {
+                        callee = Node::NIL;
+                        break;
+                    }
+                    None => return true,
+                }
+            }
+            if callee.is_some() {
+                return true;
+            }
+        }
+        if !stack.iter().all(|&part| self.pay_walk(part)) {
+            return true;
+        }
+        while let Some(node) = stack.pop() {
+            let parent = node.parent(ast);
+            let is_given = match node.kind(ast) {
+                SyntaxKind::ThisKeyword => {
+                    !(is_access_expression(ast, parent) && parent.expression(ast) == node)
+                }
+                SyntaxKind::ReturnStatement => {
+                    node.expression(ast).is_some()
+                        && get_containing_function(ast, node).kind(ast) == SyntaxKind::Constructor
+                }
+                _ => false,
+            };
+            if is_given {
+                return true;
+            }
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+        }
+        false
     }
 
     /// Whether `written` is a member of the object that a constructor or a
@@ -239,25 +841,42 @@ impl Rules<'_, '_, '_> {
             && node.await_modifier(ast).is_nil()
     }
 
-    /// The functions and classes of the program that the call (or `new`)
-    /// `call` runs, the one it calls and those it is given by name; `None`
-    /// where it may run another than it names, or one that may write a
-    /// property.
-    fn called(&mut self, call: Node) -> Option<Vec<Node>> {
+    /// What the call (or `new`) `call` does, each with whether a function
+    /// given to it does it: it runs functions and classes of the program (the
+    /// one it calls, those it is given by name), writes, as a method of an
+    /// array, or may write anything.
+    fn acts_of_call(&mut self, call: Node) -> Vec<(Doing, bool)> {
         let ast = self.ast;
         let callee = skip_parentheses(ast, call.expression(ast));
-        let mut run = Vec::new();
+        let mut acts = Vec::new();
         if call.kind(ast) == SyntaxKind::NewExpression {
-            run.extend(self.class_named(callee)?);
+            match self.class_named(callee) {
+                Some(class) => acts.extend(class.map(|class| (Doing::Runs(class), false))),
+                None => return vec![(Doing::Unknown, false)],
+            }
         } else if callee.kind(ast) != SyntaxKind::SuperKeyword && !self.is_builtin_call(callee) {
             // (`super(...)` runs the base, which the class has added.)
-            run.push(self.function_named(callee)?);
+            if let Some(writes) = self.writes_of_builtin(call, callee) {
+                acts.extend(
+                    writes
+                        .into_iter()
+                        .map(|write| (Doing::Writes(write), false)),
+                );
+            } else if let Some(functions) = self.functions_called(callee) {
+                acts.extend(
+                    functions
+                        .into_iter()
+                        .map(|function| (Doing::Runs(function), false)),
+                );
+            } else {
+                return vec![(Doing::Unknown, false)];
+            }
         }
         if call.kind(ast) == SyntaxKind::NewExpression && call.argument_list(ast).is_nil() {
-            return Some(run);
+            return acts;
         }
         // (A function given to the call is run by it: one written there is
-        // within the function that is walked.)
+        // within the function that is read.)
         for argument in call.arguments(ast).iter() {
             let argument = skip_parentheses(ast, argument);
             if matches!(
@@ -266,11 +885,9 @@ impl Rules<'_, '_, '_> {
             ) {
                 continue;
             }
-            let ty = self
-                .checker
-                .typed_facts()
-                .expression(argument)
-                .map(|facts| facts.ty)?;
+            let Some(ty) = self.type_of(argument) else {
+                return vec![(Doing::Unknown, true)];
+            };
             // (A global function of the prelude's, `map(String)`, writes
             // none, as where it is called.)
             if !self
@@ -279,10 +896,300 @@ impl Rules<'_, '_, '_> {
                 .is_empty()
                 && !self.is_global(argument)
             {
-                run.push(self.function_named(argument)?);
+                match self.functions_called(argument) {
+                    Some(functions) => acts.extend(
+                        functions
+                            .into_iter()
+                            .map(|function| (Doing::Runs(function), true)),
+                    ),
+                    None => return vec![(Doing::Unknown, true)],
+                }
             }
         }
-        Some(run)
+        acts
+    }
+
+    /// What the call `call` of `callee`, one of [`WRITERS`] of an array or of a
+    /// global object, writes; none of any other.
+    fn writes_of_builtin(&mut self, call: Node, callee: Node) -> Option<Vec<Effect>> {
+        let ast = self.ast;
+        if callee.kind(ast) != SyntaxKind::PropertyAccessExpression {
+            return None;
+        }
+        let method = callee.name(ast).text(ast);
+        if !WRITERS.contains(&method) {
+            return None;
+        }
+        let object = skip_parentheses(ast, callee.expression(ast));
+        if self.is_global(object) {
+            // (Into an object written there, it writes none that was.)
+            let into_new = call.arguments(ast).first().is_some_and(|into| {
+                matches!(
+                    skip_parentheses(ast, into).kind(ast),
+                    SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression
+                )
+            });
+            return Some(if into_new {
+                Vec::new()
+            } else {
+                self.copied_members(call, method).unwrap_or_else(|| {
+                    vec![Effect {
+                        key: Key::Any,
+                        value: Value::Unknown,
+                        target: None,
+                        through_cast: false,
+                    }]
+                })
+            });
+        }
+        if !self.is_builtin_value(callee.expression(ast)) || !self.is_builtin_member(callee) {
+            return None;
+        }
+        if let Some(run) = self.run_around(call)
+            && self.is_held_here(object, run)
+        {
+            return Some(Vec::new());
+        }
+        // (The arguments that are elements; every one of these moves or
+        // takes out others.)
+        let from = match method {
+            "push" | "unshift" => 0,
+            "splice" => 2,
+            "fill" => 0,
+            _ => usize::MAX,
+        };
+        let elements = if method == "fill" { 1 } else { usize::MAX };
+        let target = self
+            .type_of(callee.expression(ast))
+            .and_then(|array| self.elements_of(array))
+            .map(|(_, of_all)| of_all);
+        let through_cast = is_through_cast(ast, callee);
+        let mut writes = vec![Effect {
+            key: Key::Element,
+            value: Value::Moved,
+            target,
+            through_cast,
+        }];
+        for (index, argument) in call.arguments(ast).iter().enumerate() {
+            let is_spread = argument.kind(ast) == SyntaxKind::SpreadElement;
+            if is_spread || index >= from && index < elements {
+                writes.push(Effect {
+                    key: Key::Element,
+                    value: self
+                        .type_of(argument)
+                        .filter(|_| !is_spread)
+                        .map_or(Value::Unknown, Value::Told),
+                    target,
+                    through_cast,
+                });
+            }
+        }
+        Some(writes)
+    }
+
+    /// What `call`, of the global object's `method`, writes, where it is an
+    /// `Object.assign` of object literals: their members.
+    fn copied_members(&mut self, call: Node, method: &str) -> Option<Vec<Effect>> {
+        let ast = self.ast;
+        let arguments: Vec<Node> = call.arguments(ast).iter().collect();
+        let (&into, sources) = arguments.split_first()?;
+        if method != "assign" {
+            return None;
+        }
+        let of = self.type_of(into)?;
+        let through_cast = is_through_cast(ast, into);
+        let mut writes = Vec::new();
+        for &source in sources {
+            let source = skip_parentheses(ast, source);
+            if source.kind(ast) != SyntaxKind::ObjectLiteralExpression {
+                return None;
+            }
+            for part in source.properties(ast).iter() {
+                let symbol = part.symbol(ast);
+                if !matches!(
+                    part.kind(ast),
+                    SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment
+                ) || symbol == SymbolId::NIL
+                    || part.name(ast).kind(ast) == SyntaxKind::ComputedPropertyName
+                {
+                    return None;
+                }
+                let name = self.checker.sym(symbol).name;
+                let own = self.checker.get_property_of_type(of, &name);
+                let value = if part.kind(ast) == SyntaxKind::PropertyAssignment {
+                    self.type_of(part.initializer(ast))
+                } else {
+                    None
+                };
+                writes.push(Effect {
+                    key: Key::Named(name),
+                    value: value.map_or(Value::Unknown, Value::Told),
+                    target: (own != SymbolId::NIL).then(|| self.checker.get_type_of_symbol(own)),
+                    through_cast,
+                });
+            }
+        }
+        Some(writes)
+    }
+
+    /// The function `node` is in, those written in its calls aside.
+    fn run_around(&self, node: Node) -> Option<Node> {
+        let ast = self.ast;
+        let mut at = node.parent(ast);
+        while at.is_some() {
+            if is_function_like(ast, at)
+                && !matches!(
+                    at.kind(ast),
+                    SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+                )
+                || is_function_like(ast, at)
+                    && at.parent(ast).kind(ast) != SyntaxKind::CallExpression
+            {
+                return Some(at);
+            }
+            at = at.parent(ast);
+        }
+        None
+    }
+
+    /// The functions of the program that a call of `callee` may run, where
+    /// that is told: the one the name always holds, or a method and those
+    /// that override it.
+    fn functions_called(&mut self, callee: Node) -> Option<Vec<Node>> {
+        let ast = self.ast;
+        match callee.kind(ast) {
+            SyntaxKind::Identifier => {
+                let symbol = self.held_symbol(callee);
+                self.function_held(symbol).map(|function| vec![function])
+            }
+            SyntaxKind::PropertyAccessExpression => self.methods_called(callee),
+            _ => None,
+        }
+    }
+
+    /// [`Self::functions_called`] of the member `callee`: of a namespace or
+    /// an imported module, of a class by its name, or of an instance.
+    fn methods_called(&mut self, callee: Node) -> Option<Vec<Node>> {
+        let ast = self.ast;
+        let of = skip_parentheses(ast, callee.expression(ast));
+        let mut member = self
+            .checker
+            .typed_facts()
+            .expression(callee)
+            .and_then(|facts| facts.symbol)?;
+        if of.kind(ast) == SyntaxKind::Identifier {
+            let holder = self.held_symbol(of);
+            if self
+                .checker
+                .sym(holder)
+                .flags
+                .intersects(SymbolFlags::NAMESPACE)
+            {
+                if self
+                    .checker
+                    .sym(member)
+                    .flags
+                    .intersects(SymbolFlags::ALIAS)
+                {
+                    member = self.checker.resolve_alias(member);
+                }
+                return self.function_held(member).map(|function| vec![function]);
+            }
+        }
+        let method = self.checker.sym(member).value_declaration;
+        if method.is_nil() || method.kind(ast) != SyntaxKind::MethodDeclaration {
+            return None;
+        }
+        let class = method.parent(ast);
+        if !is_class_like(ast, class) {
+            return None;
+        }
+        let method = self.with_body(member)?;
+        // (The class's own by its name; a private one, which no class
+        // overrides; the base's by `super`.)
+        if of.kind(ast) == SyntaxKind::SuperKeyword
+            || is_static(ast, method) && self.class_named(of).is_some()
+            || crate::ast::has_syntactic_modifier(ast, method, ModifierFlags::PRIVATE)
+            || method.name(ast).kind(ast) == SyntaxKind::PrivateIdentifier
+        {
+            return Some(vec![method]);
+        }
+        // (A class that a package exports is extended by others.)
+        if !self.is_script {
+            return None;
+        }
+        let name = self.checker.sym(member).name;
+        let of_name = self.methods().get(&name)?.clone();
+        let class = self.checker.get_symbol_of_declaration(class);
+        let base = self.checker.get_declared_type_of_symbol(class);
+        let mut methods = vec![method];
+        for other in of_name {
+            if other == method {
+                continue;
+            }
+            if !self.pay(1) {
+                return None;
+            }
+            let class = self.checker.get_symbol_of_declaration(other.parent(ast));
+            let extended = self.checker.get_declared_type_of_symbol(class);
+            if !self.checker.has_base_type(extended, base) {
+                continue;
+            }
+            if other.kind(ast) != SyntaxKind::MethodDeclaration || methods.len() >= FOLLOWED {
+                return None;
+            }
+            // (An overload's signature, or an abstract one, runs nothing.)
+            if other.body(ast).is_some() {
+                methods.push(other);
+            }
+        }
+        Some(methods)
+    }
+
+    /// The members of the program's classes by name, but their constructors.
+    fn methods(&mut self) -> Rc<FxHashMap<Name, Vec<Node>>> {
+        if let Some(known) = &self.writers.methods {
+            return Rc::clone(known);
+        }
+        let ast = self.ast;
+        let mut methods: FxHashMap<Name, Vec<Node>> = FxHashMap::default();
+        for root in self.files.roots() {
+            let mut stack = vec![root];
+            while let Some(node) = stack.pop() {
+                if is_class_like(ast, node) {
+                    for member in node.members(ast).iter() {
+                        let symbol = member.symbol(ast);
+                        if member.kind(ast) != SyntaxKind::Constructor && symbol != SymbolId::NIL {
+                            let name = self.checker.sym(symbol).name;
+                            methods.entry(name).or_default().push(member);
+                        }
+                    }
+                }
+                node.for_each_child(ast, |child| {
+                    stack.push(child);
+                    false
+                });
+            }
+        }
+        let methods = Rc::new(methods);
+        self.writers.methods = Some(Rc::clone(&methods));
+        methods
+    }
+
+    /// The declaration of `symbol` that has a body.
+    fn with_body(&mut self, symbol: SymbolId) -> Option<Node> {
+        let ast = self.ast;
+        self.checker
+            .sym(symbol)
+            .declarations
+            .iter()
+            .copied()
+            .find(|declaration| {
+                matches!(
+                    declaration.kind(ast),
+                    SyntaxKind::FunctionDeclaration | SyntaxKind::MethodDeclaration
+                ) && declaration.body(ast).is_some()
+            })
     }
 
     /// Whether `callee` is a function of the prelude's own that writes no
@@ -306,7 +1213,7 @@ impl Rules<'_, '_, '_> {
 
     /// Whether the prelude alone declares the member that `callee` names: not
     /// one that the program adds to an array by an intersection.
-    fn is_builtin_member(&mut self, callee: Node) -> bool {
+    pub(super) fn is_builtin_member(&mut self, callee: Node) -> bool {
         let member = self
             .checker
             .typed_facts()
@@ -443,32 +1350,23 @@ impl Rules<'_, '_, '_> {
         .then_some(Some(declaration))
     }
 
-    /// The function of the program that the name `callee` always holds: a
-    /// function declaration's, or the one a `const` is given.
-    fn function_named(&mut self, callee: Node) -> Option<Node> {
+    /// The function of the program that the name of `symbol` always holds: a
+    /// function declaration's, the one a `const` is given, or that of the
+    /// name it is given.
+    fn function_held(&mut self, symbol: SymbolId) -> Option<Node> {
         let ast = self.ast;
-        if callee.kind(ast) != SyntaxKind::Identifier {
-            return None;
+        let mut symbol = symbol;
+        for _ in 0..FOLLOWED {
+            if let Some(function) = self.with_body(symbol) {
+                return (!self.checker.is_symbol_assigned(symbol)).then_some(function);
+            }
+            let value = self.value_of_const(symbol)?;
+            match value.kind(ast) {
+                SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression => return Some(value),
+                SyntaxKind::Identifier => symbol = self.held_symbol(value),
+                _ => return None,
+            }
         }
-        let symbol = self.held_symbol(callee);
-        let function = self
-            .checker
-            .sym(symbol)
-            .declarations
-            .iter()
-            .copied()
-            .find(|declaration| {
-                declaration.kind(ast) == SyntaxKind::FunctionDeclaration
-                    && declaration.body(ast).is_some()
-            });
-        if let Some(function) = function {
-            return (!self.checker.is_symbol_assigned(symbol)).then_some(function);
-        }
-        let value = self.value_of_const(symbol)?;
-        matches!(
-            value.kind(ast),
-            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
-        )
-        .then_some(value)
+        None
     }
 }

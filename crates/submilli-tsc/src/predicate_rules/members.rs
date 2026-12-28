@@ -12,16 +12,15 @@
 //!   passes a test that no value of the predicate's type fails.
 //!
 //! An array's elements are shown by `every` and a guard of an element, by
-//! which TypeScript narrows the array (`this is S[]`): so long as nothing
-//! writes the array, and a test, no cast, shows it to be one
-//! ([`Rules::note_unfounded`]).
+//! which TypeScript narrows the array (`this is S[]`), where a test, no cast,
+//! shows it to be one ([`Rules::note_unfounded`]).
 //!
 //! A read of the value is its name, a `const` of it or of a member (`const o
 //! = v as Record<string, unknown>`, a destructured one), and a property
 //! path from one. What a cast says is no test: it is checked at run time
 //! (O-40), and throws where the guard is to return `false`. The tests hold
-//! where the body returns only if nothing between writes a member
-//! ([`Rules::writer_in`], `writers`); of another body nothing is shown.
+//! where the body returns only if nothing between writes what they show
+//! (`writes`): a walk back from a `return` ends at such a write.
 //! A test that some ways to the `return` pass and others need not (`if
 //! (o.tags !== undefined && !isTags(o.tags)) return false;`) is asked of each
 //! way ([`Rules::is_shown_by_ways`]).
@@ -47,22 +46,26 @@
     clippy::cast_precision_loss
 )]
 
+mod elements;
 mod every;
 
-use every::Everies;
+use elements::Loop;
+pub(super) use elements::Told;
+pub(super) use every::Tests;
 
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::writes::{Asking, Level, Writes};
 use super::{Rules, Subject};
 use crate::ast::{
     Ast, get_containing_function, is_function_like, is_optional_chain, is_var_const,
     skip_parentheses,
 };
 use crate::prelude::{
-    FlowFlags, FlowNodeId, LeftOutCalls, Name, Node, ObjectFlags, SignatureKind, SymbolFlags,
-    SymbolId, SyntaxKind, TypeFacts, TypeFlags, TypeId, TypePredicateId, TypePredicateKind,
+    FlowFlags, FlowNodeId, Name, Node, ObjectFlags, SignatureKind, SymbolFlags, SymbolId,
+    SyntaxKind, TypeFacts, TypeFlags, TypeId, TypePredicateId, TypePredicateKind,
     get_flow_node_of_node,
 };
 
@@ -95,6 +98,9 @@ pub(super) struct Members {
     subject: Subject,
     /// The path of each read.
     paths: FxHashMap<Node, Path>,
+    /// The declaration of the name of a member that each read starts at, if
+    /// it starts at one: the member's value there.
+    copies: FxHashMap<Node, Node>,
     /// The reads of each path, the first from each name of the value, in
     /// source order.
     reads: FxHashMap<Path, Vec<Node>>,
@@ -107,28 +113,25 @@ pub(super) struct Members {
     /// array's: a value cast so has an `every` of its own, by which nothing
     /// is shown.
     unfounded: FxHashSet<Path>,
-    /// The calls of `every` that narrow an array.
-    everies: LeftOutCalls,
-    /// One of them that is where nothing is read ([`Everies`]).
-    enclosed: Option<Node>,
+    /// The calls of `every` that narrow an array, with it.
+    everies: Vec<(Node, Node)>,
+    /// The loops of the body over the elements of what is a path of the value.
+    loops: Vec<Loop>,
+    /// Whether a loop that ran over all elements is asked about too.
+    asks_loops: bool,
+    /// Where a walk back ends with nothing told: where the value of a loop's
+    /// element is given to its name, or the test of a condition's name whose
+    /// own tests are asked.
+    given_at: Option<FlowNodeId>,
+    /// What the body's writes undo.
+    pub(super) undone: Writes,
+    /// The least level of a write that undoes what is asked now.
+    floor: Level,
     /// The ways of one condition asked apart now: past them, its ways are
     /// joined; and whether some were.
     apart: usize,
     joined: bool,
     steps: usize,
-}
-
-/// Why nothing the body reads of the value's members shows a thing.
-#[derive(Default)]
-pub(super) struct Unread {
-    /// What in the body may write a member, where it reads one: otherwise it
-    /// has no read of the value.
-    pub(super) writer: Option<Node>,
-    /// The calls of `every` that narrow an array, which what is written may
-    /// undo ([`Rules::is_narrowed`]).
-    everies: LeftOutCalls,
-    /// One of them that is where nothing is read ([`Everies`]).
-    enclosed: Option<Node>,
 }
 
 /// What leaves the value not shown to be of its type.
@@ -139,7 +142,7 @@ pub(super) enum Unshown {
     /// What in the body may write a member past its test.
     Writer(Node),
     /// A call of `every` where what it narrows is not relied on
-    /// ([`Everies`]), for which the type the value has does not count.
+    /// ([`Tests`]), for which the type the value has does not count.
     Enclosed(Node),
 }
 
@@ -147,9 +150,10 @@ pub(super) enum Unshown {
 #[derive(Clone, Copy)]
 struct Asked<'p> {
     flow: FlowNodeId,
-    /// A place on the way to `flow` that is asked about, whose tests hold at
-    /// `flow` too; none where every way is.
-    past: Option<FlowNodeId>,
+    /// Places on the way to `flow` that is asked about, whose tests hold at
+    /// `flow` too: of the ways of the value's own test, and of those of a
+    /// member's within it; none where every way is.
+    past: [Option<FlowNodeId>; 2],
     path: &'p [Name],
     /// The type of the member by the types of the values that hold it.
     held: Option<TypeId>,
@@ -158,7 +162,7 @@ struct Asked<'p> {
 impl Asked<'_> {
     /// The places whose tests hold of the value.
     fn places(&self) -> impl Iterator<Item = FlowNodeId> + use<> {
-        std::iter::once(self.flow).chain(self.past)
+        std::iter::once(self.flow).chain(self.past.into_iter().flatten())
     }
 }
 
@@ -166,6 +170,25 @@ impl Members {
     /// Whether the steps are spent, so that what is not shown may be so.
     pub(super) fn is_spent(&self) -> bool {
         self.steps == 0
+    }
+
+    /// The steps left, or as many again.
+    pub(super) fn renew(&mut self, steps: Option<usize>) -> usize {
+        std::mem::replace(&mut self.steps, steps.unwrap_or(STEPS))
+    }
+
+    /// The path of the read `node`, unless a write came between it and what
+    /// is asked.
+    fn path(&self, node: Node) -> Option<&Path> {
+        self.paths.get(&node).filter(|_| !self.is_stale(node))
+    }
+
+    /// Whether `node` reads the value a name was given of a member before a
+    /// write.
+    fn is_stale(&self, node: Node) -> bool {
+        self.copies
+            .get(&node)
+            .is_some_and(|&copy| self.undone.is_stale(copy, self.floor))
     }
 
     fn take(&mut self) -> bool {
@@ -176,21 +199,21 @@ impl Members {
 }
 
 impl Rules<'_, '_, '_> {
-    /// What the body of `function` reads of `subject`, where it has a read
-    /// and may write no member between a test and a `return`.
-    ///
-    /// # Errors
-    ///
-    /// What in the body may write one, where it reads a member.
+    /// What the body of `function` reads of `subject`, of which `undone` is
+    /// what its writes undo and `everies` the calls of `every` that narrow an
+    /// array.
     pub(super) fn members_of(
         &mut self,
         function: Node,
         subject: &Subject,
-    ) -> Result<Members, Unread> {
+        undone: Writes,
+        everies: &[(Node, Node)],
+    ) -> Members {
         let ast = self.ast;
-        let reference = subject.reference.ok_or(Unread::default())?;
-        let parameter = (reference.kind(ast) != SyntaxKind::ThisKeyword)
-            .then(|| reference.parent(ast).symbol(ast));
+        let parameter = subject
+            .reference
+            .filter(|reference| reference.kind(ast) != SyntaxKind::ThisKeyword)
+            .map(|reference| reference.parent(ast).symbol(ast));
         let mut names = Names::default();
         if let Some(parameter) = parameter {
             self.name(&mut names, parameter, Rc::from([]));
@@ -203,15 +226,24 @@ impl Rules<'_, '_, '_> {
             conditions: FxHashMap::default(),
             cast: FxHashSet::default(),
             unfounded: FxHashSet::default(),
-            everies: LeftOutCalls::default(),
-            enclosed: None,
+            copies: FxHashMap::default(),
+            everies: everies.to_vec(),
+            loops: Vec::new(),
+            asks_loops: false,
+            given_at: None,
+            undone,
+            floor: Level::May,
             apart: WAYS,
             joined: false,
             steps: STEPS,
         };
+        if subject.reference.is_none() {
+            return members;
+        }
         // (Parents before children in source order; a declaration's names
         // are read past it, and a path's expression is asked below.)
         let mut met: FxHashSet<(SymbolId, Path)> = FxHashSet::default();
+        let mut loops = Vec::new();
         let mut stack = vec![function.body(ast)];
         while let Some(node) = stack.pop() {
             if is_function_like(ast, node) || crate::ast::is_class_like(ast, node) {
@@ -220,9 +252,18 @@ impl Rules<'_, '_, '_> {
             if node.kind(ast) == SyntaxKind::VariableDeclaration && is_var_const(ast, node) {
                 self.name_parts(node, parameter.is_none(), &mut names, &mut members.cast);
             }
+            if node.kind(ast) == SyntaxKind::ForOfStatement {
+                loops.push(node);
+            }
             if let Some(path) = self.path_of(node, parameter.is_none(), &names, false) {
                 members.paths.insert(node, Rc::clone(&path));
                 let root = self.root_of(node);
+                if root != SymbolId::NIL
+                    && names.paths.get(&root).is_some_and(|root| !root.is_empty())
+                {
+                    let declaration = self.checker.sym(root).value_declaration;
+                    members.copies.insert(node, declaration);
+                }
                 if met.insert((root, Rc::clone(&path))) {
                     members.reads.entry(path).or_default().push(node);
                 }
@@ -236,43 +277,23 @@ impl Rules<'_, '_, '_> {
                 children.reverse();
             }
         }
-        let Everies { narrowed, enclosed } = self.everies_in(function);
-        let everies = LeftOutCalls::new(ast, narrowed.iter().map(|&(call, _)| call).collect());
-        if members.paths.is_empty() {
-            return Err(Unread {
-                writer: None,
-                everies,
-                enclosed,
-            });
-        }
-        let reads_member = members.reads.keys().any(|path| !path.is_empty());
-        match self.writer_in(function) {
-            Some(writer) => Err(Unread {
-                writer: reads_member.then_some(writer),
-                everies,
-                enclosed,
-            }),
-            None => {
-                members.everies = everies;
-                members.enclosed = enclosed;
-                self.note_unfounded(&mut members, &narrowed);
-                Ok(members)
-            }
-        }
+        members.loops = self.loops_over(&members, &loops);
+        self.note_unfounded(&mut members);
+        members
     }
 
-    /// Notes which of `narrowed`, the arrays an `every` narrows, no test
+    /// Notes which of the arrays an `every` narrows no test
     /// shows to be arrays where they are read.
-    fn note_unfounded(&mut self, members: &mut Members, narrowed: &[(Node, Node)]) {
-        // (With no cast, what has the prelude's `every` is an array.)
-        if members.cast.is_empty() {
-            return;
-        }
+    fn note_unfounded(&mut self, members: &mut Members) {
         let mut unfounded = FxHashSet::default();
-        for &(_, array) in narrowed {
+        for (_, array) in members.everies.clone() {
             let Some(path) = members.paths.get(&array).cloned() else {
                 continue;
             };
+            // (With no cast, what has the prelude's `every` is an array.)
+            if !self.is_cast(array, &members.cast) {
+                continue;
+            }
             let flow = get_flow_node_of_node(self.ast, array);
             let is_array = self
                 .held_at(members, array, flow)
@@ -284,11 +305,30 @@ impl Rules<'_, '_, '_> {
         members.unfounded = unfounded;
     }
 
+    /// Whether `guarded` is what a guard says of an array whatever it holds
+    /// (`Array.isArray`), which a `readonly` one is too.
+    fn is_any_array(&mut self, guarded: TypeId) -> bool {
+        self.checker.is_array_type(guarded)
+            && self
+                .checker
+                .type_arguments_of(guarded)
+                .to_vec()
+                .into_iter()
+                .all(|element| {
+                    self.checker
+                        .ty(element)
+                        .flags
+                        .intersects(TypeFlags::ANY_OR_UNKNOWN)
+                })
+    }
+
     /// Whether every value of the type `ty` is an array.
     fn is_array(&mut self, ty: TypeId) -> bool {
-        self.parts_of(ty, TypeFlags::UNION)
-            .into_iter()
-            .all(|part| self.checker.is_array_or_tuple_type(part))
+        self.parts_of(ty, TypeFlags::UNION).into_iter().all(|part| {
+            self.parts_of(part, TypeFlags::INTERSECTION)
+                .into_iter()
+                .any(|part| self.checker.is_array_or_tuple_type(part))
+        })
     }
 
     /// Adds the name `symbol` of what is at `path` of the value.
@@ -356,8 +396,8 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The path of the expression `node` from the value, if it is one:
-    /// through the parentheses and `!` a flow walk reads a path through,
-    /// and, for the value of a `const` (`through`), its casts too.
+    /// through the parentheses, `!` and casts of what a member is read of,
+    /// and, for the value of a `const` (`through`), those around it too.
     fn path_of(&mut self, node: Node, this: bool, names: &Names, through: bool) -> Option<Path> {
         let ast = self.ast;
         let mut parts = Vec::new();
@@ -375,7 +415,7 @@ impl Rules<'_, '_, '_> {
                 SyntaxKind::AsExpression
                 | SyntaxKind::TypeAssertionExpression
                 | SyntaxKind::SatisfiesExpression
-                    if through =>
+                    if at != node || through =>
                 {
                     at = at.expression(ast);
                 }
@@ -431,15 +471,30 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether the value is of the type `ty` on each way to `flow` past
-    /// which `value` is `true` (where it is given); otherwise the first
+    /// which `value` has its outcome (where it is given); otherwise the first
     /// member that is not shown to be of its type, if one is to be named.
     pub(super) fn shown(
         &mut self,
         members: &mut Members,
         flow: FlowNodeId,
-        value: Option<Node>,
+        value: Option<(Node, bool)>,
         ty: TypeId,
     ) -> Result<(), Option<Unshown>> {
+        if members.paths.is_empty() {
+            return Err(None);
+        }
+        // (What a write puts in a member that is of its type, is.)
+        members.floor = Level::May;
+        if members.undone.undoes_all(members.floor) {
+            let reads_member = members.reads.keys().any(|path| !path.is_empty());
+            let writer = members
+                .undone
+                .writers()
+                .first()
+                .copied()
+                .filter(|_| reads_member);
+            return Err(writer.map(Unshown::Writer));
+        }
         // (Each `||` of a chain of `&&` doubles the ways, which most types
         // need not be asked of apart: joined first.)
         members.joined = false;
@@ -456,19 +511,19 @@ impl Rules<'_, '_, '_> {
         &mut self,
         members: &mut Members,
         flow: FlowNodeId,
-        value: Option<Node>,
+        value: Option<(Node, bool)>,
         ty: TypeId,
     ) -> Result<(), Option<Unshown>> {
         let ways = match value {
-            Some(value) => self.ways(members, flow, value, true, 0),
-            None => ways_joined(self.ast, flow),
+            Some((value, outcome)) => self.ways(members, flow, value, outcome, 0),
+            None => ways_joined(self.ast, flow, members),
         };
         for flow in ways {
             self.is_shown(
                 members,
                 Asked {
                     flow,
-                    past: None,
+                    past: [None; 2],
                     path: &[],
                     held: None,
                 },
@@ -495,7 +550,7 @@ impl Rules<'_, '_, '_> {
         if optional && self.is_there(members, asked, false)
             || self.checker.ty(ty).flags.intersects(TypeFlags::UNKNOWN)
                 && self.is_there(members, asked, true)
-            || asked.past.is_none() && self.is_shown_by_ways(members, asked, ty, optional)
+            || self.is_shown_by_ways(members, asked, ty, optional)
         {
             return Ok(());
         }
@@ -516,13 +571,21 @@ impl Rules<'_, '_, '_> {
         if !optional && !self.checker.ty(ty).flags.intersects(TypeFlags::UNION) {
             return false;
         }
+        // (Each way that passes the first place passes one of the second.)
+        let first = asked.past[0];
+        if asked.past[1].is_some() {
+            return false;
+        }
         self.every_way(members, asked.flow, &mut |rules, members, at, tested, _| {
             rules.reads(members, tested, asked.path)
                 && rules
                     .is_shown(
                         members,
                         Asked {
-                            past: Some(at),
+                            past: match first {
+                                None => [Some(at), None],
+                                Some(_) => [first, Some(at)],
+                            },
                             ..asked
                         },
                         ty,
@@ -542,8 +605,7 @@ impl Rules<'_, '_, '_> {
                 continue;
             }
             if members
-                .paths
-                .get(&node)
+                .path(node)
                 .is_some_and(|read| read.starts_with(path))
                 || path
                     .split_last()
@@ -592,23 +654,9 @@ impl Rules<'_, '_, '_> {
         ty: TypeId,
     ) -> Result<(), Option<Unshown>> {
         let ast = self.ast;
-        let mut held = if members.enclosed.is_some() {
-            Vec::new()
-        } else {
-            self.held_there(members, asked, ty)
-        };
+        let mut held = self.held_there(members, asked, ty);
         if held.iter().any(|&held| self.is_of(held, ty)) {
             return Ok(());
-        }
-        if !members.everies.is_empty() {
-            // (An `every` narrows a member that is of the type without it.)
-            let mut everies = std::mem::take(&mut members.everies);
-            let past = self.without(&mut everies, |rules| rules.held_there(members, asked, ty));
-            members.everies = everies;
-            if past.iter().any(|&held| self.is_of(held, ty)) {
-                return Ok(());
-            }
-            held.extend(past);
         }
         let mut member = members.subject.name.clone();
         for part in asked.path {
@@ -635,6 +683,15 @@ impl Rules<'_, '_, '_> {
             }
         }
         let targets = self.parts_of(ty, TypeFlags::UNION);
+        if targets
+            .iter()
+            .any(|&target| self.is_tuple_by_elements(members, asked, &held, target))
+        {
+            return Ok(());
+        }
+        if self.is_shown_by_elements(members, asked, &held, &targets) {
+            return Ok(());
+        }
         let one = targets.len() == 1;
         let mut first = None;
         for &target in &targets {
@@ -649,6 +706,51 @@ impl Rules<'_, '_, '_> {
             return Ok(());
         }
         Err(first.or(unshown))
+    }
+
+    /// Whether the value asked about, of each of the types `held`, is of the
+    /// tuple `ty`, of required elements alone, by its length and each element.
+    fn is_tuple_by_elements(
+        &mut self,
+        members: &mut Members,
+        asked: Asked<'_>,
+        held: &[TypeId],
+        ty: TypeId,
+    ) -> bool {
+        if !self.checker.is_tuple_type(ty)
+            || !held.iter().any(|&held| self.is_array(held))
+            || asked.path.len() >= DEPTH
+        {
+            return false;
+        }
+        let elements = self.checker.type_arguments_of(ty).to_vec();
+        let length = self.ast.names.intern("length");
+        let counted = self.member_of(ty, length);
+        let Some(counted) = counted.filter(|&counted| {
+            self.checker
+                .ty(counted)
+                .flags
+                .intersects(TypeFlags::NUMBER_LITERAL)
+        }) else {
+            return false;
+        };
+        let mut parts = vec![(length, counted)];
+        for (index, element) in elements.into_iter().enumerate() {
+            let name = self.ast.names.intern(&index.to_string());
+            parts.push((name, element));
+        }
+        parts.into_iter().all(|(name, wanted)| {
+            let path: Vec<Name> = asked.path.iter().copied().chain([name]).collect();
+            let part = Asked {
+                path: &path,
+                held: None,
+                ..asked
+            };
+            // (An element is there by the length.)
+            members.take()
+                && (self.checker.ty(wanted).flags.intersects(TypeFlags::UNKNOWN)
+                    || self.is_shown(members, part, wanted, false).is_ok())
+        })
     }
 
     /// Whether each way to a place asked about passes a test that reads a
@@ -685,8 +787,7 @@ impl Rules<'_, '_, '_> {
                         | SyntaxKind::ElementAccessExpression
                             if !is_optional_chain(ast, node)
                                 && members
-                                    .paths
-                                    .get(&node.expression(ast))
+                                    .path(node.expression(ast))
                                     .is_some_and(|of| **of == *asked.path) =>
                         {
                             return true;
@@ -815,6 +916,19 @@ impl Rules<'_, '_, '_> {
                 ..asked
             };
             self.is_shown(members, member, wanted, optional)?;
+            // (A member that is deleted reads as an `undefined` that its type
+            // may take, and is not there.)
+            if !optional
+                && members.undone.removes(name)
+                && self.checker.has_type_facts(wanted, TypeFacts::EQ_UNDEFINED)
+                && !self.is_there(members, member, true)
+            {
+                let of = members.subject.name.clone();
+                let member = path.iter().fold(of, |member, part| {
+                    format!("{member}.{}", self.ast.names.text(part))
+                });
+                return Err(Some(Unshown::Member { member, wanted }));
+            }
         }
         Ok(())
     }
@@ -874,12 +988,20 @@ impl Rules<'_, '_, '_> {
             return false;
         }
         let key = skip_parentheses(ast, node.left(ast));
-        let of = skip_parentheses(ast, node.right(ast));
+        let mut of = skip_parentheses(ast, node.right(ast));
+        while matches!(
+            of.kind(ast),
+            SyntaxKind::AsExpression
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::SatisfiesExpression
+        ) {
+            of = skip_parentheses(ast, of.expression(ast));
+        }
         matches!(
             key.kind(ast),
             SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
         ) && key.text(ast) == ast.names.text(name)
-            && members.paths.get(&of).is_some_and(|of| **of == *holder)
+            && members.path(of).is_some_and(|of| **of == *holder)
     }
 
     /// Whether each way to a place asked about passes a test that what holds
@@ -897,19 +1019,25 @@ impl Rules<'_, '_, '_> {
         })
     }
 
-    /// Whether each way to `flow` past which `value` has the outcome
-    /// `outcome` (where they are given) passes a test that no value of the
+    /// Whether each way to `flow` past which `value` has its outcome (where
+    /// they are given) passes a test that no value of the
     /// type `ty` passes so, or is one `is_empty` says no such value takes.
     pub(super) fn excluded(
         &mut self,
         members: &mut Members,
         flow: FlowNodeId,
-        value: Option<Node>,
+        value: Option<(Node, bool)>,
         ty: TypeId,
-        is_empty: &mut dyn FnMut(&mut Self, FlowNodeId) -> bool,
+        is_empty: &mut dyn FnMut(&mut Self, &mut Writes, FlowNodeId) -> bool,
     ) -> bool {
+        // (A write of a value of the member's type may make the value one of
+        // the predicate's, where a test before it found none.)
+        members.floor = Level::Touches;
+        if members.paths.is_empty() || members.undone.undoes_all(members.floor) {
+            return false;
+        }
         let ways = match value {
-            Some(value) => self.ways(members, flow, value, false, 0),
+            Some((value, outcome)) => self.ways(members, flow, value, outcome, 0),
             None => vec![flow],
         };
         let parts = self.parts_of(ty, TypeFlags::UNION);
@@ -925,7 +1053,7 @@ impl Rules<'_, '_, '_> {
                 self.every_way(members, flow, &mut |rules, members, at, tested, outcome| {
                     rules.refutes(members, at, (tested, outcome), ty)
                 })
-            }) || is_empty(self, flow)
+            }) || is_empty(self, &mut members.undone, flow)
         })
     }
 
@@ -938,7 +1066,7 @@ impl Rules<'_, '_, '_> {
         at: FlowNodeId,
         ty: TypeId,
     ) -> Option<TypeId> {
-        let path = members.paths.get(&read).cloned()?;
+        let path = members.path(read).cloned()?;
         let mut said = ty;
         for (index, &name) in path.iter().enumerate() {
             said = match self.member_of(said, name) {
@@ -968,6 +1096,9 @@ impl Rules<'_, '_, '_> {
         for read in members.reads.get(path).cloned().unwrap_or_default() {
             if self.is_never(left) {
                 break;
+            }
+            if members.is_stale(read) {
+                continue;
             }
             left = self.left_by_read(members, read, left, at)?;
         }
@@ -1030,14 +1161,34 @@ impl Rules<'_, '_, '_> {
         ty: TypeId,
     ) -> bool {
         let ast = self.ast;
+        if self.elements_refute(members, at, (tested, outcome), ty) {
+            return true;
+        }
         // (A guard is `false` of no value of its type, and every object is
         // of a type that says nothing of one, `isRecord(v)`, which
         // TypeScript takes out of no interface.)
         if let Some((argument, guarded)) = self.guard_of(tested, outcome)
             && let Some(left) = self.left_at(members, argument, at, ty)
-            && self.is_of(left, guarded)
+            && (self.is_of(left, guarded) || self.is_any_array(guarded) && self.is_array(left))
         {
             return true;
+        }
+        let (named, outcome) = past_negations(ast, tested, outcome);
+        if named.kind(ast) == SyntaxKind::Identifier
+            && let Some(outcome) = outcome
+            && let Some(condition) = self.tested_by(members, named)
+        {
+            // (Each way the condition of that name has the outcome, asked
+            // of its own tests alone.)
+            let ways = self.ways(members, at, condition, outcome, 1);
+            let given_at = members.given_at.replace(at);
+            let is_refuted = ways.into_iter().all(|flow| {
+                self.every_way(members, flow, &mut |rules, members, at, tested, outcome| {
+                    rules.refutes(members, at, (tested, outcome), ty)
+                })
+            });
+            members.given_at = given_at;
+            return is_refuted;
         }
         let mut stack = vec![tested];
         while let Some(node) = stack.pop() {
@@ -1083,7 +1234,8 @@ impl Rules<'_, '_, '_> {
 
     /// Whether each way from the function's start to `flow` passes a test
     /// `tells` says yes of: given the flow node past the test, the tested
-    /// expression, and its outcome (none of a `switch`'s).
+    /// expression, and its outcome (none of a `switch`'s; nor of a loop over
+    /// elements that has ended, which is asked about by `asks_loops`).
     fn every_way(
         &mut self,
         members: &mut Members,
@@ -1091,18 +1243,24 @@ impl Rules<'_, '_, '_> {
         tells: &mut dyn FnMut(&mut Self, &mut Members, FlowNodeId, Node, Option<bool>) -> bool,
     ) -> bool {
         let ast = self.ast;
-        let mut met: FxHashSet<FlowNodeId> = FxHashSet::default();
-        let mut stack = vec![flow];
-        while let Some(at) = stack.pop() {
-            if !met.insert(at) {
+        // (Each node, and whether it is met within the loop whose start it
+        // is.)
+        let mut met: FxHashSet<(FlowNodeId, bool)> = FxHashSet::default();
+        let mut stack = vec![(flow, false)];
+        while let Some((at, within)) = stack.pop() {
+            if !met.insert((at, within)) {
                 continue;
             }
-            if at.is_nil() || !members.take() {
+            if members.given_at == Some(at) {
+                return false;
+            }
+            // (What was tested before a write is undone.)
+            if at.is_nil() || !members.take() || members.undone.cuts(at, members.floor) {
                 return false;
             }
             if let Some(&(before, tested, outcome)) = members.conditions.get(&at) {
                 if !tells(self, members, at, tested, Some(outcome)) {
-                    stack.push(before);
+                    stack.push((before, false));
                 }
                 continue;
             }
@@ -1117,9 +1275,18 @@ impl Rules<'_, '_, '_> {
             // (A reduced label's own antecedents are more than the walk
             // past it takes, so what each of them passes, it does.)
             if flags.intersects(FlowFlags::LABEL) {
-                stack.extend(data.antecedents.iter().copied());
+                if members.asks_loops
+                    && !within
+                    && let Some(over) = members.loops.iter().find(|over| over.label == at)
+                {
+                    let statement = over.statement;
+                    if tells(self, members, at, statement, None) {
+                        continue;
+                    }
+                }
+                stack.extend(data.antecedents.iter().map(|&before| (before, false)));
                 if data.antecedent.is_some() {
-                    stack.push(data.antecedent);
+                    stack.push((data.antecedent, false));
                 }
                 continue;
             }
@@ -1142,7 +1309,8 @@ impl Rules<'_, '_, '_> {
                 tested.is_some() && tells(self, members, at, tested, outcome)
             });
             if !told {
-                stack.push(data.antecedent);
+                let within = members.loops.iter().any(|over| over.given_at == at);
+                stack.push((data.antecedent, within));
             }
         }
         true
@@ -1166,6 +1334,7 @@ impl Rules<'_, '_, '_> {
         let from = self.flow_or_start(flow);
         let made = self.checker.new_synthetic_flow_node(flags, tested, from);
         members.conditions.insert(made, (flow, tested, outcome));
+        self.cut_at_test(&mut members.undone, (made, flow), tested);
         made
     }
 
@@ -1227,7 +1396,7 @@ impl Rules<'_, '_, '_> {
                 }
                 ways
             }
-            // (Nothing writes a member between, so what the value of the
+            // (Where nothing writes a member between, what the value of the
             // name tested holds where the name is.)
             SyntaxKind::Identifier => match self.tested_by(members, value) {
                 Some(tested) => self.ways(members, flow, tested, outcome, within),
@@ -1272,6 +1441,7 @@ impl Rules<'_, '_, '_> {
         let symbol = self.checker.get_resolved_symbol(name);
         let declaration = self.checker.sym(symbol).value_declaration;
         (declaration.is_some()
+            && !members.undone.is_stale(declaration, members.floor)
             && declaration.kind(ast) == SyntaxKind::VariableDeclaration
             && is_var_const(ast, declaration)
             && declaration.name(ast).kind(ast) == SyntaxKind::Identifier
@@ -1319,6 +1489,9 @@ impl Rules<'_, '_, '_> {
     fn held_at(&mut self, members: &mut Members, read: Node, flow: FlowNodeId) -> Option<TypeId> {
         let ast = self.ast;
         let unknown = self.checker.unknown_type;
+        if members.is_stale(read) {
+            return None;
+        }
         // (From the whole path's root on, each step's type gives the
         // next's.)
         let mut steps = Vec::new();
@@ -1326,7 +1499,11 @@ impl Rules<'_, '_, '_> {
         while members.paths.contains_key(&at)
             || matches!(
                 at.kind(ast),
-                SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+                SyntaxKind::ParenthesizedExpression
+                    | SyntaxKind::NonNullExpression
+                    | SyntaxKind::AsExpression
+                    | SyntaxKind::TypeAssertionExpression
+                    | SyntaxKind::SatisfiesExpression
             )
         {
             if members.paths.contains_key(&at) {
@@ -1354,8 +1531,17 @@ impl Rules<'_, '_, '_> {
                         (members.subject.declared, members.subject.declared)
                     } else {
                         let symbol = self.checker.get_resolved_symbol(step);
+                        let declaration = self.checker.sym(symbol).value_declaration;
                         let declared = if members.cast.contains(&symbol) {
                             unknown
+                        } else if members.undone.is_stale(declaration, members.floor) {
+                            // (The type its declaration gives is by tests
+                            // that a write undid.)
+                            let declared = members.subject.declared;
+                            if self.checker.ty(declared).flags.intersects(TypeFlags::UNION) {
+                                return None;
+                            }
+                            declared
                         } else {
                             self.checker.get_type_of_symbol(symbol)
                         };
@@ -1387,6 +1573,58 @@ impl Rules<'_, '_, '_> {
     /// The type a flow walk gives `read` at `flow`, of a value of the types
     /// `types` where it is written and at the function's start.
     fn walked(
+        &mut self,
+        members: &mut Members,
+        read: Node,
+        types: (TypeId, TypeId),
+        flow: FlowNodeId,
+    ) -> Option<TypeId> {
+        let cuts = self.cuts_before(&members.undone, flow, members.floor);
+        if cuts.is_empty() && members.undone.undoes_nothing() {
+            return self.walked_through(members, read, types, flow);
+        }
+        // (A write leaves of the value itself what tells of it whatever it
+        // holds; of a member, what holds it says.)
+        let is_value = members.paths.get(&read).is_none_or(|path| path.is_empty());
+        let mut ends = FxHashMap::default();
+        for at in cuts {
+            let ty = if is_value {
+                self.walked_to_write(members, read, types, at)?
+            } else {
+                types.1
+            };
+            ends.insert(at, ty);
+        }
+        let mut tests = self.tests_past(&members.undone, members.floor, false, ends);
+        self.without(&mut tests, |rules| {
+            rules.walked_through(members, read, types, flow)
+        })
+    }
+
+    /// What tells of `read`, the value itself, whatever it holds, right past
+    /// the write at `at`.
+    fn walked_to_write(
+        &mut self,
+        members: &mut Members,
+        read: Node,
+        types: (TypeId, TypeId),
+        at: FlowNodeId,
+    ) -> Option<TypeId> {
+        if let Some(known) = members.undone.type_at(Asking::Members, read, types, at) {
+            return Some(known);
+        }
+        let mut tests = self.tests_apart(&members.undone);
+        let ty = self.without(&mut tests, |rules| {
+            rules.walked_through(members, read, types, at)
+        })?;
+        members
+            .undone
+            .note_type(Asking::Members, read, types, at, ty);
+        Some(ty)
+    }
+
+    /// [`Self::walked`] of a walk that nothing ends.
+    fn walked_through(
         &mut self,
         members: &mut Members,
         read: Node,
@@ -1514,9 +1752,9 @@ impl Rules<'_, '_, '_> {
 }
 
 /// The ways that the flow node `flow` joins, where it is a label of a branch
-/// (`if (a || b) return true`): each of its antecedents, and theirs; past
-/// [`WAYS`], the label for all.
-fn ways_joined(ast: &Ast, flow: FlowNodeId) -> Vec<FlowNodeId> {
+/// (`if (a || b) return true`): each of its antecedents, and theirs, up to a
+/// write; past [`WAYS`], the label for all.
+fn ways_joined(ast: &Ast, flow: FlowNodeId, members: &Members) -> Vec<FlowNodeId> {
     let mut met: FxHashSet<FlowNodeId> = FxHashSet::default();
     let mut ways = Vec::new();
     let mut stack = vec![flow];
@@ -1528,7 +1766,10 @@ fn ways_joined(ast: &Ast, flow: FlowNodeId) -> Vec<FlowNodeId> {
             continue;
         }
         let data = at.get_flow(ast);
-        if data.flags.intersects(FlowFlags::BRANCH_LABEL) && !data.antecedents.is_empty() {
+        if data.flags.intersects(FlowFlags::BRANCH_LABEL)
+            && !data.antecedents.is_empty()
+            && !members.undone.cuts(at, members.floor)
+        {
             stack.extend(data.antecedents.iter().copied());
         } else {
             ways.push(at);

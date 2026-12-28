@@ -304,6 +304,9 @@ is the row's own proposal.
 | `filled-array-element` | `new Array(3).fill(0)` is `unknown[]` here and `any[]` in TypeScript | build (PRF-065): it accepts what TypeScript accepts |
 | `routed-primitive-view` | a primitive that reaches an index signature's type through `{}` | build its first part: `{}` is not assignable to such a type; O-190's facts are then needless |
 | `empty-object-at-generic-partial` | `{}` as a `Partial<T>` | build, or keep with `T` unbounded: rare |
+| `guard-constraint-variance` | none: O-21 refuses `its.filter((i): i is { v: number } => i.v !== null)` | build (PRF-110): a relaxation, of a form programs often write |
+| `narrowed-reference-own-type` | none: O-20 refuses `render(row)` past `row.every(…)` | build (PRF-110): a relaxation |
+| `guard-by-unknown-function` | none: O-43 refuses `v.every(is)` of a parameter `is` | build (PRF-110): a relaxation |
 
 ### A residue of an approved row (I-776)
 

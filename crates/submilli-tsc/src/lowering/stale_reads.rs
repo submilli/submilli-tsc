@@ -295,6 +295,10 @@ impl Lowerer<'_, '_> {
     fn written_initializer(&mut self, node: Node) -> Option<Node> {
         let ast = self.ast;
         let symbol = self.symbol_at(node);
+        // (A name that nothing declares, whose error stops the program.)
+        if symbol.is_nil() {
+            return None;
+        }
         let declaration = self.checker.sym(symbol).value_declaration;
         let is_variable = !declaration.is_nil()
             && declaration.kind(ast) == SyntaxKind::VariableDeclaration

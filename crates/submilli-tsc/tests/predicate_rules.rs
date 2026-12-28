@@ -1005,8 +1005,9 @@ fn a_guard_that_an_every_does_not_show_is_rejected() {
     }
 }
 
-/// What the programs of a guard past an `every` declare.
-const BY_EVERY: &str = "const isText = (e: unknown): e is string => typeof e === \"string\";\nconst st = { n: 0 };\nconst log: boolean[] = [];\nfunction isTexts(v: unknown): v is string[] {\n  return Array.isArray(v) && v.every(isText);\n}\nfunction must(c: boolean): asserts c {\n  if (!c) throw new Error(\"no\");\n}\n";
+/// What the programs of a guard past an `every` declare (another file may hand
+/// `bad`, which is exported, to a guard).
+const BY_EVERY: &str = "const isText = (e: unknown): e is string => typeof e === \"string\";\nconst st = { n: 0 };\nconst log: boolean[] = [];\nexport const bad: unknown[] = [];\nfunction isTexts(v: unknown): v is string[] {\n  return Array.isArray(v) && v.every(isText);\n}\nfunction must(c: boolean): asserts c {\n  if (!c) throw new Error(\"no\");\n}\n";
 
 /// What a body that writes says of an `every`: TypeScript keeps its
 /// narrowing past the write, so an exit may not rest on it; one that rests
@@ -1084,44 +1085,44 @@ fn a_guard_that_rests_on_an_every_past_a_write_is_rejected() {
         (
             "(string | number)[]",
             "string[]",
-            "  const all = v.every(isText);\n  st.n = 1;\n  return all;",
+            "  const all = v.every(isText);\n  bad.push(1);\n  return all;",
             "all",
         ),
         (
             "(string | number)[]",
             "string[]",
-            "  const all = v.every(isText);\n  st.n = 1;\n  if (all) return true;\n  return false;",
+            "  const all = v.every(isText);\n  bad.push(1);\n  if (all) return true;\n  return false;",
             "true",
         ),
         (
             "(string | number)[]",
             "string[]",
-            "  switch (true) {\n    case v.every(isText):\n      st.n = 1;\n      return true;\n    default:\n      return false;\n  }",
+            "  switch (true) {\n    case v.every(isText):\n      bad.push(1);\n      return true;\n    default:\n      return false;\n  }",
             "true",
         ),
         (
             "(string | number)[]",
             "string[]",
-            "  must(v.every(isText));\n  st.n = 1;\n  return true;",
+            "  must(v.every(isText));\n  bad.push(1);\n  return true;",
             "true",
         ),
         (
             "(string | number)[]",
             "string[]",
-            "  return v.length > 0 && v.every(isText) && log.push(true) > 0;",
-            "v.length > 0 && v.every(isText) && log.push(true) > 0",
+            "  return v.length > 0 && v.every(isText) && bad.push(1) > 0;",
+            "v.length > 0 && v.every(isText) && bad.push(1) > 0",
         ),
         (
             "string | (string | number)[]",
             "string | string[]",
-            "  if (typeof v !== \"string\") {\n    if (!v.every(isText)) return false;\n    st.n = 1;\n  }\n  return true;",
+            "  if (typeof v !== \"string\") {\n    if (!v.every(isText)) return false;\n    bad.push(1);\n  }\n  return true;",
             "true",
         ),
         // Of a member that tells the value's types apart.
         (
             lists,
             "{ xs: string[] }",
-            "  if (v.xs === null || !v.xs.every(isText)) return false;\n  st.n = 1;\n  return true;",
+            "  if (v.xs === null || !v.xs.every(isText)) return false;\n  bad.push(1);\n  return true;",
             "true",
         ),
     ] {
@@ -2047,7 +2048,7 @@ fn a_call_is_the_preludes_by_the_member_it_names() {
     compiles(&guard("number[]", "a.map(String)"));
     rejected(
         &format!(
-            "const box = {{ n: 0 }};\nfunction put(n: number): void {{\n  box.n = n;\n}}\n{}",
+            "export const box: {{ v: unknown }} = {{ v: 0 }};\nfunction put(n: number): void {{\n  box.v = n;\n}}\n{}",
             guard("number[]", "a.forEach(put)")
         ),
         &[error("true", GUARD)],
@@ -2236,18 +2237,18 @@ fn the_member_left_open_is_named_with_the_way_to_test_it() {
 /// offered only where the run time checks it.
 #[test]
 fn a_guards_repair_names_what_ends_its_tests_and_offers_a_checked_cast_alone() {
-    let checks = "class Check {\n  static isStr(v: unknown): v is string {\n    return typeof v === \"string\";\n  }\n}\n";
-    let body = format!("{OBJECT}  return Check.isStr(o.a);");
+    let checks = "const checks = {\n  isStr(v: unknown): v is string {\n    return typeof v === \"string\";\n  },\n};\n";
+    let body = format!("{OBJECT}  return checks.isStr(o.a);");
     let source = format!("{checks}{}", guard_of("unknown", "{ a: string }", &body));
-    let found = rejected(&source, &[error("Check.isStr(o.a)", GUARD)]);
+    let found = rejected(&source, &[error("checks.isStr(o.a)", GUARD)]);
     assert!(
         found[0]
             .message
-            .ends_with("as `Check.isStr(o.a)` may write a member it tested"),
+            .ends_with("as `checks.isStr(o.a)` may write a member it tested"),
         "{found:#?}"
     );
     assert!(
-        notes(&found[0])[0].contains("(`Check.isStr(o.a)` may write a member the body tested"),
+        notes(&found[0])[0].contains("(`checks.isStr(o.a)` may write a member the body tested"),
         "{found:#?}"
     );
     // Of a call, the one in the guard, whatever writes past it.
@@ -2372,6 +2373,31 @@ fn an_assertion_that_returns_where_it_does_not_hold_is_rejected() {
     ] {
         rejected(body, &[error(at, ASSERTION)]);
     }
+}
+
+#[test]
+fn an_error_names_the_last_write_past_the_tests_and_its_repair() {
+    // The write before the tests is not the reason.
+    let source = "type T = { a: string | number; n: number | null };\nexport function g(v: T, w: T): v is { a: string; n: number } {\n  w.n = null;\n  if (typeof v.a !== \"string\" || v.n === null) {\n    return false;\n  }\n  w.a = 1;\n  return true;\n}\n";
+    let found = rejected(source, &[error("true", GUARD)]);
+    assert!(
+        found[0]
+            .message
+            .ends_with("with `v` of type `T`, as `w.a = 1` may write a member it tested"),
+        "{found:#?}"
+    );
+    let source = "export function g(v: { a: string | number }): asserts v is { a: string } {\n  if (typeof v.a !== \"string\") {\n    throw new Error(\"x\");\n  }\n  v.a = 1;\n}\n";
+    let found = rejected(source, &[error("asserts v is { a: string }", ASSERTION)]);
+    assert!(
+        found[0]
+            .message
+            .ends_with("as `v.a = 1` may write a member it tested"),
+        "{found:#?}"
+    );
+    assert!(
+        notes(&found[0])[0].contains("before the tests"),
+        "{found:#?}"
+    );
 }
 
 #[test]
@@ -2753,7 +2779,7 @@ fn an_every_wherever_the_flow_runs_is_undone_by_a_write() {
         format!("  const w = v;\n  (function () {{ (() => {{ if (!v.every(isText)) {fails}; }})(); }})();\n  w.push(1);\n  return true;"),
         "  const w = v;\n  if (!v[\"every\"](isText)) return false;\n  w.push(1);\n  return true;".to_string(),
         // (A loop's type is asked with the call and without it.)
-        "  if (!v.every(isText)) return false;\n  for (const k of [1, 2]) { if (v.length > k) st.n = k; }\n  return true;".to_string(),
+        "  if (!v.every(isText)) return false;\n  for (const k of [1, 2]) { if (v.length > k) bad.push(k); }\n  return true;".to_string(),
     ] {
         let source = format!("{BY_EVERY}{}", guard_of("unknown[]", "string[]", &body));
         rejected(&source, &[error("true", GUARD)]);
@@ -2876,7 +2902,7 @@ fn predicates_of_one_long_body_or_of_a_writing_chain_are_checked_in_bounded_time
     }
     overloads.push_str("    return false;\n  }\n}\n");
     let mut chain = String::from(
-        "const box = { n: 0 };\nfunction c0(v: unknown): boolean {\n  box.n = 1;\n  return v !== 1;\n}\n",
+        "export const box = { n: 0 };\nfunction c0(v: unknown): boolean {\n  box.n = 1;\n  return v !== 1;\n}\n",
     );
     for index in 1..2_000 {
         let _ = writeln!(
@@ -2894,7 +2920,7 @@ fn predicates_of_one_long_body_or_of_a_writing_chain_are_checked_in_bounded_time
     // (A quiet function each guard's search meets before a writer, whose
     // body is read once.)
     let mut quiet = String::from(
-        "const box = { n: 0 };\nfunction writes(): void {\n  box.n = 1;\n}\nfunction long(): number {\n  let t = 0;\n",
+        "export const box = { n: 0 };\nfunction writes(): void {\n  box.n = 1;\n}\nfunction long(): number {\n  let t = 0;\n",
     );
     for _ in 0..4_000 {
         quiet.push_str("  t = t + 1 * 2 + 3 - t;\n");

@@ -163,6 +163,16 @@ impl<'a> Checker<'a> {
             SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression => {
                 return self.is_matching_reference(source, target.expression(self.ast));
             }
+            // SUBMILLI INTERVENTION (O-43): a member read through a cast in
+            // place is the value's (`Checker::proves_members`, row
+            // `user-predicates`); Go: checker/flow.go:isMatchingReference
+            SyntaxKind::AsExpression
+            | SyntaxKind::TypeAssertionExpression
+            | SyntaxKind::SatisfiesExpression
+                if self.proves_members =>
+            {
+                return self.is_matching_reference(source, target.expression(self.ast));
+            }
             SyntaxKind::BinaryExpression => {
                 return is_assignment_expression(self.ast, target, false)
                     && self.is_matching_reference(source, target.left(self.ast))
@@ -265,6 +275,13 @@ impl<'a> Checker<'a> {
             SyntaxKind::NonNullExpression
             | SyntaxKind::ParenthesizedExpression
             | SyntaxKind::SatisfiesExpression => {
+                return self.is_matching_reference(source.expression(self.ast), target);
+            }
+            // SUBMILLI INTERVENTION (O-43): as of `target` above; Go:
+            // checker/flow.go:isMatchingReference
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression
+                if self.proves_members =>
+            {
                 return self.is_matching_reference(source.expression(self.ast), target);
             }
             // PERF: for a property access `source` and a target that is not
@@ -489,10 +506,10 @@ impl<'a> Checker<'a> {
                 b.write_node(self.ast, *reader);
             }
             // SUBMILLI INTERVENTION (O-43): so does a walk that leaves out
-            // what some calls narrow (`swap_left_out_calls`, row
+            // some tests (`swap_left_out_tests`, row
             // `user-predicates`), none in `pin` mode; Go:
             // checker/flow.go:getFlowReferenceKey
-            if let Some(CacheHashKey { hi, lo }) = self.left_out_calls.key() {
+            if let Some(CacheHashKey { hi, lo }) = self.left_out_tests.key() {
                 b.write_byte(b'~');
                 b.write_uint64(hi);
                 b.write_uint64(lo);
@@ -536,6 +553,23 @@ impl<'a> Checker<'a> {
                 return true;
             }
             SyntaxKind::NonNullExpression | SyntaxKind::ParenthesizedExpression => {
+                return self.write_flow_cache_key(
+                    b,
+                    node.expression(self.ast),
+                    declared_type,
+                    initial_type,
+                    flow_container,
+                );
+            }
+            // SUBMILLI INTERVENTION (O-43): a member read through a cast in
+            // place has the key of the same without it
+            // (`Checker::proves_members`, row `user-predicates`); Go:
+            // checker/flow.go:writeFlowCacheKey
+            SyntaxKind::AsExpression
+            | SyntaxKind::TypeAssertionExpression
+            | SyntaxKind::SatisfiesExpression
+                if self.proves_members =>
+            {
                 return self.write_flow_cache_key(
                     b,
                     node.expression(self.ast),

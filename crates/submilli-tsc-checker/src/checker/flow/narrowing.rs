@@ -187,6 +187,14 @@ impl<'a> Checker<'a> {
         assume_true: bool,
     ) -> TypeId {
         let mut t = t;
+        // SUBMILLI INTERVENTION (O-43): the predicate of a call that the
+        // layer's rule of a written type predicate leaves out narrows
+        // nothing while it asks (`swap_left_out_tests`, row
+        // `user-predicates`), none in `pin` mode; Go:
+        // checker/flow.go:narrowTypeByTypePredicate
+        if self.left_out_tests.has(call_expression) {
+            return t;
+        }
         let predicate_t = self.pred(predicate).t;
         // Don't narrow from 'any' if the predicate type is exactly 'Object' or 'Function'
         if predicate_t.is_some()
@@ -316,7 +324,17 @@ impl<'a> Checker<'a> {
                                 && is_variable_declaration(self.ast, declaration)
                                 && declaration.type_(self.ast).is_nil()
                                 && declaration.initializer(self.ast).is_some()
-                                && self.is_constant_reference(reference)
+                                // SUBMILLI INTERVENTION (O-43): while the
+                                // layer's rule of a written type predicate
+                                // asks (row `user-predicates`), a condition is
+                                // read through its name for a member too
+                                // (`Checker::proves_members`), and one tested
+                                // before a write for none
+                                // (`swap_left_out_tests`); as at the pin at
+                                // any other time; Go:
+                                // checker/flow.go:narrowType
+                                && (self.proves_members || self.is_constant_reference(reference))
+                                && !self.left_out_tests.has_name(declaration)
                             {
                                 self.inline_level += 1;
                                 let result = self.narrow_type(
@@ -439,15 +457,18 @@ impl<'a> Checker<'a> {
         call_expression: Node,
         assume_true: bool,
     ) -> TypeId {
-        let reference = f.reference;
-        // SUBMILLI INTERVENTION (O-43): the predicate of a call that the
-        // layer's rule of a written type predicate leaves out narrows
-        // nothing while it asks (`swap_left_out_calls`, row
-        // `user-predicates`), none in `pin` mode; Go:
+        // SUBMILLI INTERVENTION (O-43): `Boolean(v)` is the test `!!v` of a
+        // predicate's value (`is_boolean_call`, row `user-predicates`); Go:
         // checker/flow.go:narrowTypeByCallExpression
-        if self.left_out_calls.has(call_expression) {
-            return t;
+        if self.is_boolean_call(call_expression) {
+            return self.narrow_type(
+                f,
+                t,
+                call_expression.arguments(self.ast).get(0),
+                assume_true,
+            );
         }
+        let reference = f.reference;
         if self.has_matching_argument(call_expression, reference) {
             let mut predicate = TypePredicateId::NIL;
             if assume_true || !is_call_chain(self.ast, call_expression) {
@@ -1444,6 +1465,13 @@ impl<'a> Checker<'a> {
         name_type: TypeId,
         assume_true: bool,
     ) -> TypeId {
+        // SUBMILLI INTERVENTION (O-43): a test of a member before a write
+        // narrows nothing while the layer's rule of a written type predicate
+        // asks (`swap_left_out_tests`, row `user-predicates`), none in `pin`
+        // mode; Go: checker/flow.go:narrowTypeByInKeyword
+        if self.left_out_tests.has_members() {
+            return t;
+        }
         // PERF: namekeys1. The interned name, so the lookup in each
         // constituent (`is_type_presence_possible`) goes by id.
         let name = self.get_property_name_from_type_as_name(name_type);
@@ -1857,6 +1885,12 @@ impl<'a> Checker<'a> {
         f: &mut FlowState<'a>,
         expr: Node,
     ) -> Node {
+        // SUBMILLI INTERVENTION (O-43): nor does a discriminant's
+        // (`swap_left_out_tests`, row `user-predicates`); Go:
+        // checker/flow.go:getCandidateDiscriminantPropertyAccess
+        if self.left_out_tests.has_members() {
+            return Node::NIL;
+        }
         let reference = f.reference;
         // PERF: flowcost1. Go `IsBindingPattern`, `IsFunctionExpressionOrArrowFunction`
         // and `IsObjectLiteralMethod` of the reference on the kind that the
@@ -1896,6 +1930,13 @@ impl<'a> Checker<'a> {
             let symbol = self.get_resolved_symbol(expr);
             if self.is_constant_variable(symbol) {
                 let declaration = self.sym(symbol).value_declaration;
+                // SUBMILLI INTERVENTION (O-43): nor through the name of a
+                // member read before a write (`swap_left_out_tests`, row
+                // `user-predicates`); Go:
+                // checker/flow.go:getCandidateDiscriminantPropertyAccess
+                if self.left_out_tests.has_name(declaration) {
+                    return Node::NIL;
+                }
                 let mut initializer =
                     get_candidate_variable_declaration_initializer(self.ast, declaration);
                 // Given 'const x = obj.kind', allow 'x' as an alias for 'obj.kind'
