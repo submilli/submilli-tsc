@@ -494,7 +494,7 @@ mod tests {
             ("throw-error-only", Label::Strict, true, true),
             ("catch-binding-error", Label::Model, true, true),
             ("typed-multi-catch", Label::Relax, true, true),
-            ("package-abstract-class", Label::Relax, false, false),
+            ("no-site-row", Label::Relax, false, false),
         ])
     }
 
@@ -624,12 +624,7 @@ mod tests {
     fn a_rule_row_of_no_submilli_site_fails() {
         let outcome = checked(
             false,
-            vec![difference(
-                Side::Extra,
-                "STC0099",
-                2,
-                Some("package-abstract-class"),
-            )],
+            vec![difference(Side::Extra, "STC0099", 2, Some("no-site-row"))],
         );
         let judged = judge("a.ts", &outcome, &table(), &[]);
         assert_eq!(judged.failures.len(), 1);

@@ -465,7 +465,10 @@ impl Lowerer<'_, '_> {
             self.field_narrowing_checks(script_type, &fields, &accessors, base.is_some())?;
         Ok(TypeSymbol {
             kind: TypeKind::Class {
-                abstract_class: false,
+                // (Whatever its members, CD-043.)
+                abstract_class: declaration
+                    .modifier_flags(ast)
+                    .intersects(ModifierFlags::ABSTRACT),
                 generics,
                 fields,
                 narrowing_checks,

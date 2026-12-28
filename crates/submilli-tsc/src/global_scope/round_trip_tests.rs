@@ -4766,6 +4766,34 @@ fn a_circle_of_parents_is_decided() {
     }
 }
 
+#[test]
+fn a_class_declared_abstract_renders_abstract_whatever_its_members() {
+    // `abstract_class` (CD-043, I-639): of no member, and of members that
+    // are all concrete; a class below one is what it says itself.
+    let mut package = chain_package(vec![
+        ("Empty".to_string(), None, Vec::new()),
+        ("Full".to_string(), None, vec![("m".to_string(), false)]),
+        ("Below".to_string(), Some("Full"), Vec::new()),
+        ("Plain".to_string(), None, Vec::new()),
+    ]);
+    for name in ["Empty", "Full"] {
+        if let Some(TypeKind::Class { abstract_class, .. }) =
+            package.types.get_mut(name).map(|symbol| &mut symbol.kind)
+        {
+            *abstract_class = true;
+        }
+    }
+    let text = rendered_with(&package);
+    for expected in [
+        "export abstract class Empty {",
+        "export abstract class Full {",
+        "export class Below extends ",
+        "export class Plain {",
+    ] {
+        assert!(text.contains(expected), "no `{expected}` in\n{text}");
+    }
+}
+
 /// The text of the module `@acme/chain` of `package`, exported to a
 /// program directly or, not `direct`, for its types only.
 fn chain_module(package: &PackageDeclaration, direct: bool) -> String {

@@ -308,7 +308,7 @@ statics through a subclass noted for `inherited_static_receivers` at the
 expression `push_expr` makes, and the global chain past a base of the
 global scope for the validator (`Externals::class_parents`); `abstract`
 members in `classes`, flagged `abstract_member` with no body (CD-030,
-D-733); a base the host makes the objects of (`class M extends Map`) and
+D-733), and a class declared `abstract` as `abstract_class` (CD-043); a base the host makes the objects of (`class M extends Map`) and
 its members through `super` (D-732); the type arguments of a `super`
 call of a generic method (CD-026, D-734); INT-063, D-419 to D-423,
 INT-071),

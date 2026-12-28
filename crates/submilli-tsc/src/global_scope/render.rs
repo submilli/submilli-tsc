@@ -2120,15 +2120,13 @@ impl<'d> Renderer<'d> {
                 ..
             } => {
                 out.push_str(scope.value_prefix());
-                // A class of an abstract member is abstract (the pin's
-                // TS1253 otherwise, CD-023, CD-030): no `new` constructs it;
-                // so is one that inherits an abstract member it does not
-                // implement (the pin's TS2515 otherwise, I-639).
-                if fields.values().any(|sig| sig.abstract_property)
-                    || methods.values().any(|sig| sig.abstract_member)
-                    || accessors.iter().any(AccessorSig::abstract_member)
-                    || self.inherits_unimplemented_abstract(symbol)
-                {
+                // A class declared abstract (CD-043), or of an abstract
+                // member (the pin's TS1253 otherwise, CD-023, CD-030), is
+                // abstract: no `new` constructs it. So is one that inherits
+                // an abstract member it does not implement (the pin's
+                // TS2515 otherwise): a declaration written before
+                // `abstract_class` says it by its chain alone.
+                if symbol.kind.is_abstract_class() || self.inherits_unimplemented_abstract(symbol) {
                     out.push_str("abstract ");
                 }
                 out.push_str("class ");

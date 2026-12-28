@@ -1,0 +1,8 @@
+# Classes a package declares `abstract` with no abstract member left open
+# (`abstract_class`, CD-043; INT-139): a consumer constructs no such class
+# (TS2511, `lowering_packages.rs`), and extends, tests, names and calls the
+# statics of each, in a dependent package, through its re-export and in the
+# script.
+@test/base  base  -
+@test/mid   mid   @test/base
+main        app   @test/base,@test/mid  root

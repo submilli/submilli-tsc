@@ -4009,7 +4009,8 @@ written before it reads as before.
 
 - `TypeKind::Class.abstract_class` and `TypeKind::is_abstract_class` (CD-043,
   SUB-2683): the class is declared `abstract`, whatever its members. Codegen
-  reads neither. This compiler writes `false` until INT-139.
+  reads neither. Written since INT-139, and the renderer of a consumer's scope
+  writes such a class `abstract`.
 - `inherited_from` on `MethodSig`, `FieldSig` and `StaticAccessorSig` (CD-046,
   SUB-2684): the class that declares a static its subclass lists. Written since
   INT-138 where a consumer finds the static up the class's chain (D-1078); the

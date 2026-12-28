@@ -5573,9 +5573,12 @@ INT-030.
   `crates/submilli-tsc/tests/lowering_packages.rs`
   (`an_exported_interface_over_a_class_s_non_public_member_is_a_planned_refusal`).
 - **Re-owned by INT-135 (2026-12-08, D-755) to INT-139:** the class base
-  needs a contract form CD-005's approval excludes; CD-044 (`Proposed`)
-  proposes a `ClassRef` in an interface's `extends`. The refusal's note
-  names CD-044 and INT-139.
+  needs a contract form CD-005's approval excludes; CD-044 proposes a
+  `ClassRef` in an interface's `extends`.
+- **CD-044 is `Rejected` for now (D-771, 2026-12-08); re-owned by INT-139
+  (2026-12-28, D-1188) to EXT-001**, as the other refusals that wait for a
+  rejected contract row. The refusal stays, and its note names the repair: an
+  interface of public members, or the class itself.
 
 ## I-323 — An instance field read before its initializer has run
 
@@ -11418,41 +11421,6 @@ said:
 - Linear: SUB-2658 (filed 2026-12-06, the Submilli team's `interpreter`
   project; related to SUB-2653, SUB-2649). Row `map-set-size-accessor`
   (§11).
-
-## I-639 — A package's abstract class with no abstract member of its own is constructible by a consumer
-
-- Program (INT-071's behavior review, round 2, 2026-12-06; the base at
-  `74b150793` has it): a package exports `export abstract class Base {
-  abstract m(): number; }`, `export abstract class Mid extends Base {
-  m(): number { return 1; } }` and `export abstract class Plain { x = 1;
-  }`; a consumer writes `new Mid()` and `new Plain()`.
-- TypeScript: TS2511 "Cannot create an instance of an abstract class."
-  at each `new`.
-- Ours: accepted. The consumer's global scope renders a class of a
-  `PackageDeclaration` as `abstract` only where the entry has an
-  abstract member of its own (`global_scope/render.rs`, the class's
-  head), and the contract has no flag for an abstract class with none
-  (`ClassEntry` holds `abstract_member` flags on members alone, CD-030).
-- Not INT-071's: CD-030 gave the member flag the render reads; the
-  class's own modifier needs a field of the entry (a contract row, the
-  operator's) or a rule the consumer can read off the entry.
-- Owner: INT-135 (D-750; the package forms left of INT-007): propose the
-  contract's flag (a `Proposed` row) or derive the modifier, with the
-  consumer's TS2511 as its test.
-- **Re-owned by INT-135 (2026-12-08, D-755) to INT-139:** no entry tells
-  the class from a concrete one, so the flag is proposed (CD-043,
-  `Proposed`); until it is decided the consumer accepts the `new`, which
-  JavaScript runs.
-- **Recorded by INT-135's review, round 1 (D-760):** the relaxation is
-  row `package-abstract-class` of `docs/divergences.md` (`relax`, owner
-  INT-139), test
-  `a_packages_abstract_class_of_no_abstract_member_is_constructible_until_cd_043`.
-- **INT-135's review, round 2:** a class that inherits an abstract member
-  it does not implement (`export abstract class Mid extends Base { name():
-  string { return "m"; } }` over an abstract `Base.area()`; a consumer's
-  `new Mid()`, TS2511 in TypeScript, `m.area()` a `TypeError` in ours)
-  needs no row: the renderer marks it `abstract` from the chain since
-  INT-135 (D-761 (8), `render.rs` `find_unimplemented_abstract`), so its `new` is TS2511.
 
 ## I-640 — The refusal of the type `typeof C` stands beside the checker's error of the flow
 
@@ -18403,3 +18371,37 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   packages alike. Across packages the accepted script runs and reads the class.
 - A defect of TypeScript itself; recorded here only (no report to microsoft).
   The pin is the target (D-173): nothing to change here.
+
+## I-1404 — A package's class that inherits a protected constructor is taken for the one that declares it
+
+- Program (INT-139's generated programs, 2026-12-28): a package exports `class
+  Base { protected constructor() {} }` and `class Mid extends Base {}`; a
+  script has `class Sibling extends Base { static make(): Mid { return new
+  Mid(); } }`.
+- TypeScript: accepted. `Mid` inherits `Base`'s constructor, which a subclass
+  of `Base` may call (`getConstructorAccessibilityError`).
+- Ours: in one file as TypeScript; across the package TS2674 "Constructor of
+  class 'Mid' is protected and only accessible within the class declaration.".
+  The review base gives the same. `TypeKind::Class::constructor` holds the
+  class's effective constructor, its own or its base's alike, so the renderer
+  declares one on `Mid`. Also of that cause: where TypeScript reports TS2674 at
+  `new Mid()` outside the classes, it names `Base`, and ours names `Mid`.
+- Fix: the declaration says that the constructor is inherited (a contract row),
+  and the renderer leaves it to the base. Leaving out one equal to the base's
+  needs no row, but misreads a constructor that `Mid` declares again.
+- Owner: INT-226.
+
+## I-1405 — An interface over another package's class whose only `#` member is static is refused
+
+- Program (INT-139's behavior fix check, 2026-12-28): `@t/base` is `export class
+  H { static #s: number = 1; x: number = 1; }`; a dependent package is `import {
+  H } from "@t/base"; export interface Open extends H { n: string; }`.
+- TypeScript, from source: accepted. A static is no member of the instance, so
+  `Open` has `x` and `n`; in one package ours accepts it too.
+- Ours: STC0025 "the interface `Open`, which a package exports, over a class's
+  non-public member `#…`". The review base refuses it too, by its condition. The
+  consumer's scope writes one `#private;` for any `#` name of the class, a static
+  one included, as TypeScript's own declaration emit does, and the refusal takes
+  it for an instance's.
+- Fix: the refusal asks the class's entry whether a `#` name is an instance's.
+- Owner: EXT-001, whose refusal it is (I-322).

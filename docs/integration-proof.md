@@ -271,9 +271,9 @@ SUB-2695 (the `js-*` fixtures).
 | CD-031 | The constraint of an `infer` name | Approved, in upstream at the pin (SUB-2508); INT-079 builds ours |
 | CD-035 | The value of an overloaded package function | Approved; SUB-2645 |
 | CD-041 | A dependency's re-exported symbol under its own mangled name | Implemented (INT-136), in upstream at the pin (SUB-2673, SUB-2675) |
-| CD-042 | Whether a static method or accessor reads `this` | Approved; SUB-2682 |
-| CD-043 | A class's own `abstract` flag | Approved; SUB-2683 |
-| CD-046 | A static a class lists as its own though inherited | Approved; SUB-2684 |
+| CD-042 | Whether a static method or accessor reads `this` | Implemented (INT-138), in upstream at the pin (SUB-2682) |
+| CD-043 | A class's own `abstract` flag | Implemented (INT-139), in upstream at the pin (SUB-2683) |
+| CD-046 | A static a class lists as its own though inherited | Implemented (INT-138), in upstream at the pin (SUB-2684) |
 
 The earlier `Approved` rows are `Implemented` at the pin.
 

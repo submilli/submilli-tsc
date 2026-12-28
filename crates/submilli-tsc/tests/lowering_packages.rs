@@ -18,7 +18,7 @@ use common::runtime_groups;
 use submilli_front_end::{
     AccessorSig, CheckedPackage, CompileError, FileId, FrontEnd, ModulePath, PackageDeclaration,
     PackageModule, PackageRequest, PackageSurface, PredicateKind, ScriptRequest, Sources, Type,
-    TypeKind, ValueKind, Visibility,
+    TypeKind, TypeSymbol, ValueKind, Visibility,
     typed_ast::{TypedExprKind, TypedStmtKind, TypedTypeDecl},
 };
 use submilli_tsc::{FeaturedFrontEnd, Features};
@@ -1368,6 +1368,70 @@ fn an_exported_interface_over_a_class_s_non_public_member_is_a_planned_refusal()
             "the interface `Open`, which a package exports, over a class's non-public member `secret`"
         )]
     );
+    // (The operator rejected the class base that would hold it, CD-044.) A
+    // protected and a `#` member alike, under an interface between them; and
+    // the repair the note gives, the class itself.
+    for member in [
+        "protected secret: number = 1;",
+        "#secret: number = 1; get(): number { return this.#secret; }",
+    ] {
+        let source = format!(
+            "class Hidden {{ {member} }}\ninterface Between extends Hidden {{ kind: string; }}\nexport interface Open extends Between {{ name: string; }}\n"
+        );
+        let name = if member.starts_with('#') {
+            "#secret"
+        } else {
+            "secret"
+        };
+        assert_eq!(
+            messages_of("@acme/p", &[("lib", &source)]),
+            [not_lowered(&format!(
+                "the interface `Open`, which a package exports, over a class's non-public member `{name}`"
+            ))],
+            "{member}"
+        );
+    }
+    // A symbol's key is named as written, beside the errors of the symbol
+    // itself.
+    let keyed = messages_of(
+        "@acme/p",
+        &[(
+            "lib",
+            "class Hidden { private [Symbol.iterator](): number { return 1; } }\nexport interface Open extends Hidden { name: string; }\n",
+        )],
+    );
+    let refusal = |member: &str| {
+        not_lowered(&format!(
+            "the interface `Open`, which a package exports, over a class's non-public member `{member}`"
+        ))
+    };
+    assert!(keyed.contains(&refusal("[Symbol.iterator]")), "{keyed:?}");
+    // Another package's class: its declaration gives a consumer the names of
+    // its `private` members, and that it has a `#` one, not which.
+    for (member, name) in [("private secret", "secret"), ("#secret", "#…")] {
+        let source = format!("export class Hidden {{ {member}: number = 1; }}\n");
+        let base = lowered(&[("lib", &source)]).declaration;
+        let checked = check_against(
+            "@acme/q",
+            &[(
+                "lib",
+                "import { Hidden } from \"@acme/p\";\nexport interface Open extends Hidden { name: string; }\n",
+            )],
+            None,
+            &[&base],
+        )
+        .unwrap();
+        let messages: Vec<&str> = checked
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(messages, [refusal(name)], "{member}");
+    }
+    lowered(&[(
+        "lib",
+        "export class Hidden { private secret: number = 1; get(): number { return this.secret; } }\n",
+    )]);
     // Over a class's public members, it is an interface of them, lowered.
     lowered(&[(
         "lib",
@@ -3972,34 +4036,164 @@ fn a_class_no_module_exports_gets_no_own_property_a_consumer_would_write() {
     assert_eq!(own.iter().filter(|name| name.contains("#Sub#")).count(), 80);
 }
 
+/// A package of abstract classes: one of abstract members (`Base`), two of
+/// none that leave none open (`Mid`, `Plain`), one that leaves an inherited
+/// one open (`Half`), and one below it that adds none (`Below`); and a
+/// concrete class (`Done`).
+const ABSTRACT_CLASSES: &str = "export abstract class Base {\n  abstract m(): number;\n  abstract get g(): number;\n}\nexport abstract class Mid extends Base {\n  m(): number { return 1; }\n  get g(): number { return 2; }\n}\nexport abstract class Plain {\n  x = 1;\n  static make(): number { return 5; }\n}\nexport abstract class Half extends Base {\n  m(): number { return 1; }\n}\nexport abstract class Below extends Half {\n  n(): number { return 3; }\n}\nexport class Done extends Below {\n  get g(): number { return 4; }\n}\n";
+
+/// The classes of `types` declared `abstract` (`abstract_class`, CD-043).
+fn abstract_classes(types: &BTreeMap<String, TypeSymbol>) -> Vec<&str> {
+    types
+        .values()
+        .filter(|symbol| {
+            matches!(
+                symbol.kind,
+                TypeKind::Class {
+                    abstract_class: true,
+                    ..
+                }
+            )
+        })
+        .map(|symbol| symbol.name.as_str())
+        .collect()
+}
+
 #[test]
-fn a_packages_abstract_class_of_no_abstract_member_is_constructible_until_cd_043() {
-    // Row `package-abstract-class` (I-639): the declaration marks abstract
-    // members alone, so a consumer's `new` of an abstract class that leaves
-    // none open is accepted, where TypeScript reports TS2511 (INT-139,
-    // once CD-043 is decided); one with an abstract member of its own, or
-    // one that leaves an inherited one unimplemented (rendered `abstract`
-    // from its chain, D-761), is TS2511, as are the classes below the
-    // latter that implement none.
-    let package = [(
-        "lib",
-        "export abstract class Base {\n  abstract m(): number;\n  abstract get g(): number;\n}\nexport abstract class Mid extends Base {\n  m(): number { return 1; }\n  get g(): number { return 2; }\n}\nexport abstract class Plain {\n  x = 1;\n}\nexport abstract class Half extends Base {\n  m(): number { return 1; }\n}\nexport abstract class Below extends Half {\n  n(): number { return 3; }\n}\nexport class Done extends Below {\n  get g(): number { return 4; }\n}\n",
-    )];
+fn a_packages_abstract_class_is_declared_abstract() {
+    // CD-043: each class declared `abstract`, whatever its members, in the
+    // types a package exports, in its runtime types (one it does not
+    // export too) and in a module's surface for its tests; a concrete class
+    // below one is not.
+    let source = format!(
+        "{ABSTRACT_CLASSES}abstract class Hidden {{ y = 1; }}\nexport class Shown extends Hidden {{}}\nexport {{ Plain as Renamed }} from \"./a\";\n"
+    );
+    let modules = [
+        ("lib", source.as_str()),
+        (
+            "a",
+            "export abstract class Plain { a = 1; }\nexport abstract class Inner { b = 1; }\nexport class Concrete extends Inner {}\n",
+        ),
+    ];
+    let checked = check_surface(
+        "@acme/p",
+        &modules,
+        None,
+        &[],
+        PackageSurface::WithTestModules,
+    )
+    .unwrap();
+    assert_eq!(checked.diagnostics, []);
+    let mut exported = abstract_classes(&checked.declaration.types);
+    exported.sort_unstable();
+    assert_eq!(
+        exported,
+        ["Base", "Below", "Half", "Mid", "Plain", "Renamed"]
+    );
+    let mut runtime = abstract_classes(&checked.declaration.runtime_types);
+    runtime.sort_unstable();
+    assert_eq!(
+        runtime,
+        [
+            "Base", "Below", "Half", "Hidden", "Inner", "Mid", "Plain", "Renamed"
+        ]
+    );
+    let a = &checked.typed_ast.internal_modules[&ModulePath::from("a")];
+    assert_eq!(abstract_classes(&a.types), ["Inner", "Plain"]);
+}
+
+#[test]
+fn a_consumers_new_of_a_packages_abstract_class_is_typescripts_error() {
+    // I-639, CD-043: TS2511 at a `new` of each class declared `abstract`;
+    // none at one of a concrete class below them, a script's own too.
+    const ABSTRACT_NEW: &str = "Cannot create an instance of an abstract class.";
+    let package = [("lib", ABSTRACT_CLASSES)];
     assert_eq!(
         script_messages(
             &package,
-            "import { Mid, Plain } from \"@acme/p\";\nfunction main(): number {\n  return new Mid().m() + new Plain().x;\n}\n"
+            "import { Base, Mid, Plain, Half, Below } from \"@acme/p\";\nfunction main(): number {\n  return new Base().m() + new Mid().m() + new Plain().x + new Half().m() + new Below().n();\n}\n"
         ),
-        Vec::<String>::new()
+        [ABSTRACT_NEW; 5]
     );
     assert_eq!(
         script_messages(
             &package,
-            "import { Base, Half, Below, Done } from \"@acme/p\";\nfunction main(): number {\n  return new Base().m() + new Half().m() + new Below().n() + new Done().g;\n}\n"
+            "import { Mid, Plain, Done } from \"@acme/p\";\nclass Own extends Mid {}\nclass Flat extends Plain {}\nfunction main(): number {\n  const plain: Plain = new Flat();\n  const known = plain instanceof Plain;\n  return new Own().m() + plain.x + new Done().g + Plain.make() + (known ? 1 : 0);\n}\n"
+        ),
+        Vec::<String>::new()
+    );
+    // The type of the class is an abstract constructor's (TS2322).
+    assert_eq!(
+        script_messages(
+            &package,
+            "import { Plain, Done } from \"@acme/p\";\nfunction main(): number {\n  const plain: new () => Plain = Plain;\n  const done: new () => Done = Done;\n  return 0;\n}\n"
         ),
         [
-            "Cannot create an instance of an abstract class.",
-            "Cannot create an instance of an abstract class.",
+            "Type 'typeof Plain' is not assignable to type 'new () => Plain'.".to_string(),
+            not_lowered("the type `new () => Plain`"),
+            not_lowered("the type `new () => Done`"),
+        ]
+    );
+}
+
+#[test]
+fn a_dependent_packages_new_of_an_abstract_class_is_typescripts_error() {
+    // The same to a package, through the class's own package and through
+    // another's re-export of it (CD-041), which declares it as its own
+    // package does.
+    let kit = lowered(&[("lib", ABSTRACT_CLASSES)]).declaration;
+    let mid = check_against(
+        "@acme/mid",
+        &[("lib", "export { Plain, Done } from \"@acme/p\";\n")],
+        None,
+        &[&kit],
+    )
+    .unwrap();
+    assert_eq!(mid.diagnostics, []);
+    assert_eq!(abstract_classes(&mid.declaration.types), ["Plain"]);
+    for from in ["@acme/p", "@acme/mid"] {
+        let of = |class: &str| {
+            let source = format!(
+                "import {{ {class} }} from \"{from}\";\nexport function made(): object {{ return new {class}(); }}\n"
+            );
+            match check_against(
+                "@acme/q",
+                &[("lib", &source)],
+                None,
+                &[&kit, &mid.declaration],
+            ) {
+                Ok(checked) => checked.diagnostics,
+                Err(error) => error.diagnostics,
+            }
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of("Plain"),
+            ["Cannot create an instance of an abstract class."],
+            "{from}"
+        );
+        assert_eq!(of("Done"), Vec::<String>::new(), "{from}");
+    }
+}
+
+#[test]
+fn an_abstract_class_is_lowered_beside_the_checkers_errors() {
+    // INT-026: a package of abstract classes with an error of the checker
+    // gives that error alone, as does a consumer's script that uses them.
+    let errored = format!("{ABSTRACT_CLASSES}const wrong: number = \"x\";\n");
+    assert_eq!(
+        messages_of("@acme/p", &[("lib", &errored)]),
+        ["Type 'string' is not assignable to type 'number'."]
+    );
+    assert_eq!(
+        script_messages(
+            &[("lib", ABSTRACT_CLASSES)],
+            "import { Plain, Mid } from \"@acme/p\";\nclass Own extends Mid {}\nfunction main(): number {\n  const wrong: string = 1;\n  return new Own().m() + new Plain().x;\n}\n"
+        ),
+        [
+            "Type 'number' is not assignable to type 'string'.",
             "Cannot create an instance of an abstract class."
         ]
     );

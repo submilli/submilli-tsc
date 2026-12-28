@@ -65,7 +65,7 @@ use submilli_front_end::{
 
 use super::exports::{Exported, Exports, Namespace};
 use super::script::{Binding, Lowerer, Step, present};
-use crate::prelude::{ModifierFlags, Node, SyntaxKind};
+use crate::prelude::{ModifierFlags, Node, SymbolId, SyntaxKind};
 use crate::sources::literal_text;
 
 /// What a module of a package declares and exports, as upstream's
@@ -336,8 +336,9 @@ impl Lowerer<'_, '_> {
     /// holds an interface's members and no class base (CD-005), so a
     /// consumer would read the member as a public property, which
     /// TypeScript rejects outside the class, and lose the nominal check a
-    /// non-public member gives. A planned refusal until the declaration
-    /// holds a class base (CD-044, owner INT-139); a base of
+    /// non-public member gives. A planned refusal: the declaration would
+    /// hold the class as a base, which the operator rejected for now
+    /// (CD-044, D-771: owner EXT-001); a base of
     /// public members alone is its members, as TypeScript reads them.
     /// Each interface is read once for the whole package
     /// (`surface_interfaces`), however many of its modules export it.
@@ -366,16 +367,17 @@ impl Lowerer<'_, '_> {
             let declared = self.checker.get_declared_type_of_symbol(name.symbol);
             let properties = self.checker.get_properties_of_type(declared);
             let hidden = properties.iter().copied().find_map(|property| {
-                let declarations = &self.checker.sym(property).declarations;
-                declarations
+                self.checker
+                    .sym(property)
+                    .declarations
                     .iter()
-                    .any(|declaration| {
+                    .find(|declaration| {
                         declaration
                             .modifier_flags(ast)
                             .intersects(ModifierFlags::PRIVATE | ModifierFlags::PROTECTED)
                             || declaration.name(ast).kind(ast) == SyntaxKind::PrivateIdentifier
                     })
-                    .then(|| literal_text(ast.names.text(&self.checker.sym(property).name)))
+                    .map(|declaration| self.hidden_member_name(property, *declaration))
             });
             let Some(member) = hidden else {
                 continue;
@@ -390,9 +392,9 @@ impl Lowerer<'_, '_> {
                 &format!(
                     "the interface `{interface}`, which {exporter} exports, over a class's non-public member `{member}`"
                 ),
-                "a package's declaration holds an interface's members and no class base yet (CD-044; \
-                 owner INT-139), so a consumer would read the member as a public one: export an \
-                 interface of public members, or the class itself"
+                "a package's declaration holds an interface's members and no class base (the \
+                 operator's decision on CD-044, owner EXT-001), so a consumer would read the member \
+                 as a public one: export an interface of public members, or the class itself"
                     .to_string(),
             );
             if let super::script::Stop::Failed(failure) = stop {
@@ -400,6 +402,26 @@ impl Lowerer<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// The non-public member `member`, declared by `declaration`, as a
+    /// message names it. The symbol of a `#` name or of a symbol's key
+    /// (`[Symbol.iterator]`) has a name of the checker's own, so such a
+    /// member is named as its declaration writes it; but another package's
+    /// is declared by the global scope, whose one `#private` stands for
+    /// every `#` name of the class: `#…`.
+    fn hidden_member_name(&self, member: SymbolId, declaration: Node) -> String {
+        let ast = self.ast;
+        let name = declaration.name(ast);
+        let is_private_name = name.kind(ast) == SyntaxKind::PrivateIdentifier;
+        let symbol_name = &self.checker.sym(member).name;
+        if is_private_name && !self.is_script_declaration(declaration) {
+            "#…".to_string()
+        } else if is_private_name || symbol_name.is_internal() {
+            self.source_text(name)
+        } else {
+            literal_text(ast.names.text(symbol_name))
+        }
     }
 
     /// The package's declaration and the tree's `internal_modules` and
