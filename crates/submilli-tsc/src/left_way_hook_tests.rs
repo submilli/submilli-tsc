@@ -622,3 +622,58 @@ fn a_long_chain_of_operands_is_walked_in_bounded_time_and_keeps_every_way() {
     assert_eq!(checked.probes, vec!["\"\" | \"x\" | undefined".to_string()]);
     assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
 }
+
+#[test]
+fn a_left_operand_narrowed_before_the_condition_has_no_way_it_cannot_take() {
+    // `a` is no `0` there: the chain's truth is its right side's (I-1196).
+    let program = |test: &str| {
+        format!(
+            "function f(a: 0 | 1 | null, v: string | null) {{ {test} if ((a && v)?.toString()) {{ const one: 1 = a; return one; }} return 0; }}"
+        )
+    };
+    for test in [
+        "if (a === 0) { return 0; }",
+        "if (!a && a !== null) { return 0; }",
+    ] {
+        let source = program(test);
+        assert_eq!(pin(&source).diagnostics, Vec::<String>::new(), "{source}");
+        kept_errors(&source);
+    }
+    // One that may be `0` there still has its way. (So has the target of an
+    // assignment, asked of its stated type alone.)
+    let assigned = "function f(ok: boolean | null, x: string | number) { if (ok === false) { return \"\"; } if (!(ok ??= typeof x === \"string\")) { return x.toFixed(1); } return \"\"; }";
+    for source in [program(""), assigned.to_string()] {
+        assert_eq!(pin(&source).diagnostics, Vec::<String>::new(), "{source}");
+        assert_eq!(submilli(&source).diagnostics.len(), 1, "{source}");
+    }
+}
+
+#[test]
+fn a_way_that_asks_for_the_function_being_inferred_makes_no_cycle() {
+    // (I-1196: TS7023 at `g` alone, before.)
+    let source = "function g(): 1 | null { return 1; }\nfunction f(n: number) { let y: 0 | 1 | null = f(n); if ((y &&= g())?.toString()) { return y; } return null; }";
+    assert_eq!(pin(source).diagnostics, Vec::<String>::new());
+    assert_eq!(submilli(source).diagnostics, Vec::<String>::new());
+}
+
+#[test]
+fn a_value_assigned_before_a_way_is_asked_in_any_order_of_the_functions() {
+    // `h` has no written result: its call is asked, though nothing has asked
+    // for it before.
+    let main = "function main(): string { const r = f(\"a\", \"b\"); return String(r); }";
+    let h = "function h() { return \"s\"; }";
+    for f in [
+        "function f(a: string, b: string | null) { let z: string | null = h(); if ((a && b)?.toString()) { return z.length; } return 0; }",
+        "function f(a: string | null, b: string | null) { let z: string | null = h(); let k: string | boolean | null = a; if (!(k ??= typeof b === \"string\")) { return z.length; } return 0; }",
+        "function f(a: string, b: string | null) { let z: string | null; z = h(); if ((a && b)?.toString()) { return z.length; } return 0; }",
+    ] {
+        for source in [format!("{main}\n{f}\n{h}"), format!("{h}\n{f}\n{main}")] {
+            assert_eq!(pin(&source).diagnostics, Vec::<String>::new(), "{source}");
+            assert_eq!(
+                submilli(&source).diagnostics,
+                Vec::<String>::new(),
+                "{source}"
+            );
+        }
+    }
+}

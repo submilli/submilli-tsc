@@ -14,8 +14,12 @@
 //! for its members, as its truth is asked by them, only where its bases ask
 //! for no expression ([`Checker::members_are_told`]).
 //!
-//! What it does not own: what an expression's type is where it is read, which
-//! the checker's narrowing says.
+//! An operand that its stated type leaves open is asked of the type it has
+//! where it is read ([`Checker::operand_may`], I-1196): by a flow walk of its
+//! own, asked where the answer cannot depend on the walk around it, as while
+//! nothing else is being resolved and no loop is being analyzed, and not within
+//! another such walk. Asked elsewhere, the stated type stands: wider, never
+//! wrong.
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
 //! profile hooks' module, with no counterpart in the pin; Go: none.
@@ -54,6 +58,12 @@ const RELATED: usize = 64;
 /// The answers of [`Checker::type_stated_of`], once told.
 #[derive(Debug, Default)]
 pub(super) struct StatedTypes {
+    /// Whether the walk of an operand's own type runs
+    /// ([`Checker::operand_may`]).
+    is_asking: bool,
+    /// What the values of an operand may be: told, or left open by its
+    /// stated type and waiting for a walk of its own (`None`).
+    answers: FxHashMap<(Node, Truth), Option<bool>>,
     /// By the name of a property access, the type stated for the property,
     /// once told.
     properties: FxHashMap<Node, Stated>,
@@ -61,6 +71,17 @@ pub(super) struct StatedTypes {
     /// whose property was not told ([`Checker::property_is_told`]): asked
     /// first at the next walk.
     untold: FxHashMap<Node, TypeId>,
+}
+
+/// What is asked of an operand's values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Truth {
+    /// Whether one is falsy.
+    Falsy,
+    /// Whether one is falsy and neither `null` nor `undefined`.
+    PresentFalsy,
+    /// Whether one is truthy and not `true`.
+    Other,
 }
 
 /// The type stated for what an expression reads, before any narrowing.
@@ -80,6 +101,8 @@ pub(super) enum Stated {
 enum Step {
     /// The property of this name.
     Property(Node),
+    /// The property or element that this key names, no literal.
+    Keyed(Node),
     /// The result of its call.
     Call,
 }
@@ -107,10 +130,11 @@ impl Checker<'_> {
                 SyntaxKind::PropertyAccessExpression => Some(Step::Property(at.name(ast))),
                 SyntaxKind::ElementAccessExpression => {
                     let key = at.argument_expression(ast);
-                    if !is_string_or_numeric_literal_like(ast, key) {
-                        return Stated::None;
-                    }
-                    Some(Step::Property(key))
+                    Some(if is_string_or_numeric_literal_like(ast, key) {
+                        Step::Property(key)
+                    } else {
+                        Step::Keyed(key)
+                    })
                 }
                 SyntaxKind::CallExpression => Some(Step::Call),
                 SyntaxKind::BinaryExpression
@@ -145,6 +169,7 @@ impl Checker<'_> {
             };
             stated = match step {
                 Step::Property(name) => self.property_stated_by(of, name, left),
+                Step::Keyed(key) => self.element_stated_by(of, key, left),
                 Step::Call => self.result_stated_by(of),
             };
         }
@@ -172,6 +197,122 @@ impl Checker<'_> {
             self.left_ways.stated.properties.insert(name, stated);
         }
         stated
+    }
+
+    /// The type stated for what the key `key` names of a value of the type
+    /// `of`, and `undefined`, as it may name none; asked only while nothing
+    /// else is being resolved.
+    fn element_stated_by(&mut self, of: TypeId, key: Node, left: usize) -> Stated {
+        if !self.type_resolutions.is_empty() {
+            return Stated::Untold;
+        }
+        let Some(left) = left.checked_sub(1) else {
+            return Stated::None;
+        };
+        let Stated::Type(key) = self.type_stated_within(key, left) else {
+            return Stated::None;
+        };
+        let holder = self.get_non_nullable_type(of);
+        let element = self.get_indexed_access_type_or_undefined(
+            holder,
+            key,
+            AccessFlags::NONE,
+            Node::NIL,
+            None,
+        );
+        if element.is_nil() {
+            return Stated::None;
+        }
+        let absent = self.undefined_type;
+        Stated::Type(self.get_union_type(&[element, absent]))
+    }
+
+    /// Whether the value of `operand` may be of the truth `truth`: by its
+    /// stated type `stated`, and, where that leaves it open and `operand` reads
+    /// a variable of primitives that nothing writes, by the type it is
+    /// narrowed to where it is read. Kept once it is told; `None` where it may be, and a
+    /// later question may be told otherwise.
+    pub(super) fn operand_may(
+        &mut self,
+        operand: Node,
+        stated: impl FnOnce(&mut Self) -> Stated,
+        truth: Truth,
+    ) -> Option<bool> {
+        match self.left_ways.stated.answers.get(&(operand, truth)) {
+            Some(Some(known)) => return Some(*known),
+            // (Neither its stated type nor that type's members again, at each
+            // walk past it.)
+            Some(None) => {}
+            None => {
+                let stated = match stated(self) {
+                    Stated::Untold => return None,
+                    Stated::None => return Some(true),
+                    Stated::Type(stated) if !self.members_are_told(stated) => return None,
+                    Stated::Type(stated) => stated,
+                };
+                let may = self.may_be_of(stated, truth);
+                let is_left_open =
+                    may && self.is_all_primitive(stated) && self.is_narrowed_by_name(operand);
+                let told = (!is_left_open).then_some(may);
+                let answers = &mut self.left_ways.stated.answers;
+                answers.insert((operand, truth), told);
+                if told.is_some() {
+                    return told;
+                }
+            }
+        }
+        if self.left_ways.stated.is_asking
+            || !self.type_resolutions.is_empty()
+            || !self.flow_loop_stack.is_empty()
+        {
+            return None;
+        }
+        self.left_ways.stated.is_asking = true;
+        let read = self.get_type_of_expression(operand);
+        self.left_ways.stated.is_asking = false;
+        let told = Some(self.may_be_of(read, truth));
+        let answers = &mut self.left_ways.stated.answers;
+        answers.insert((operand, truth), told);
+        told
+    }
+
+    /// Whether `operand`'s stated type leaves `truth` open, and a walk of its
+    /// own is still to tell it.
+    pub(super) fn is_left_open(&self, operand: Node, truth: Truth) -> bool {
+        self.left_ways.stated.answers.get(&(operand, truth)) == Some(&None)
+    }
+
+    /// Whether a value of `t` may be of the truth `truth`.
+    fn may_be_of(&mut self, t: TypeId, truth: Truth) -> bool {
+        let rest = match truth {
+            Truth::Other => return self.has_other_truth(t),
+            Truth::Falsy => self.get_type_with_facts(t, TypeFacts::FALSY),
+            Truth::PresentFalsy => {
+                let falsy = self.get_type_with_facts(t, TypeFacts::FALSY);
+                self.get_type_with_facts(falsy, TypeFacts::NE_UNDEFINED_OR_NULL)
+            }
+        };
+        !self.ty(rest).flags.intersects(TypeFlags::NEVER)
+    }
+
+    /// Whether `operand` reads a variable that holds what the tests before it
+    /// say: a `const`, or a parameter or a local that nothing assigns.
+    /// TypeScript keeps the narrowing of any other past a write that its flow
+    /// does not see (a call's, one through another name of the object, a
+    /// getter's), or narrows it by a comparison whose other operand writes it
+    /// (`m === (m = w, false)`), and what the condition tells of another
+    /// variable would rest on it. (Nor is one that may hold an object asked:
+    /// a test may tell it to be of one member of a union where it is of two,
+    /// row `switch-equality-overlap`.)
+    fn is_narrowed_by_name(&mut self, operand: Node) -> bool {
+        let read = skip_parentheses(self.ast, operand);
+        if read.kind(self.ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let symbol = self.get_resolved_symbol(read);
+        self.is_constant_variable(symbol)
+            || self.is_parameter_or_mutable_local_variable(symbol)
+                && !self.is_symbol_assigned(symbol)
     }
 
     /// The type of the result of a call of a value of the type `callee`: of
@@ -208,7 +349,7 @@ impl Checker<'_> {
 
     /// Whether the type of the result of `signature` may be asked here
     /// ([`Self::is_told`]).
-    fn result_is_told(&mut self, signature: SignatureId) -> bool {
+    pub(super) fn result_is_told(&mut self, signature: SignatureId) -> bool {
         if self.type_resolutions.is_empty() || self.sig(signature).resolved_return_type.is_some() {
             return true;
         }
@@ -438,6 +579,18 @@ impl Checker<'_> {
             } else if flags.intersects(TypeFlags::INSTANTIABLE) {
                 return false;
             } else if flags.intersects(TypeFlags::OBJECT) {
+                // (Made of another type's members.)
+                if self
+                    .ty(part)
+                    .object_flags
+                    .intersects(ObjectFlags::INSTANTIATED | ObjectFlags::MAPPED)
+                {
+                    let Some(members) = self.member_types_told(part) else {
+                        return false;
+                    };
+                    pending.extend(members);
+                    continue;
+                }
                 if !self.object_is_told_throughout(part) {
                     return false;
                 }
@@ -453,18 +606,12 @@ impl Checker<'_> {
         true
     }
 
-    /// [`Self::is_told_throughout`] of the object type `part`, but for its
-    /// type arguments, which may be asked for where it is.
+    /// [`Self::is_told_throughout`] of the object type `part`, made of no
+    /// other's members, but for its type arguments, which may be asked for
+    /// where it is.
     fn object_is_told_throughout(&mut self, part: TypeId) -> bool {
         let ast = self.ast;
         let data = self.ty(part);
-        // (Made of another type's members.)
-        if data
-            .object_flags
-            .intersects(ObjectFlags::INSTANTIATED | ObjectFlags::MAPPED)
-        {
-            return false;
-        }
         let symbol = data.symbol;
         if data.object_flags.intersects(ObjectFlags::REFERENCE) {
             let reference = data.as_type_reference();

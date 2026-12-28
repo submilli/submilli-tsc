@@ -337,6 +337,70 @@ fn what_is_not_told_within_an_inferred_function_narrows_as_in_typescript() {
     }
 }
 
+#[test]
+fn a_mapped_or_an_instantiated_type_is_told_within_an_inferred_function() {
+    // By the members it is made of, where these are written (I-1259): the
+    // equal branch keeps the type its object may be of, though the
+    // function's result is being inferred.
+    let types = "type K = { a: number; k: string }; type L = { b: number; k: string }; interface G<T> { a: T; k: string } type H<T> = { b: T; k: string };";
+    for (left, right, kept_as) in [
+        ("Readonly<K>", "Readonly<L>", "Readonly<K> | undefined"),
+        ("G<number>", "H<number>", "G<number> | undefined"),
+        ("K", "Readonly<L>", "K | undefined"),
+        (
+            "{ [P in keyof K]: K[P] }",
+            "L",
+            "{ a: number; k: string; } | undefined",
+        ),
+    ] {
+        let source = format!(
+            "{types} const early = f(undefined, undefined); function f(x: {left} | undefined, y: {right} | undefined) {{ if (x === y) {{ const probe = x; return x; }} return null; }}"
+        );
+        changed(&source, "undefined", kept_as);
+    }
+    // A type of optional properties alone may be of any object, in
+    // TypeScript too.
+    kept(
+        &format!(
+            "{types} const early = f(undefined, undefined); function f(x: Readonly<Partial<K>> | undefined, y: Pick<L, \"b\"> | undefined) {{ if (x === y) {{ const probe = x; return x; }} return null; }}"
+        ),
+        "Readonly<Partial<K>> | undefined",
+    );
+    // Two mapped types a property of which tells apart share no object.
+    kept(
+        "type K = { kind: \"k\"; a: number }; type L = { kind: \"l\"; b: number }; const early = f(\"\", \"\"); function f(x: Readonly<K> | string, y: Readonly<L> | string) { if (x === y) { const probe = x; return x; } return null; }",
+        "string",
+    );
+}
+
+/// The levels of mapped types a type is told through are bounded, and so is
+/// the time.
+#[test]
+fn an_equality_of_deeply_mapped_types_is_narrowed_within_a_time_bound() {
+    let members: String = (0..300).map(|at| format!("m{at}: number; ")).collect();
+    let nested = |of: &str, depth: usize| {
+        format!(
+            "{}{of}{}",
+            "Readonly<Partial<".repeat(depth),
+            ">>".repeat(depth)
+        )
+    };
+    for depth in [1, 4, 30] {
+        let mut source = format!(
+            "type K = {{ {members} a: number }}; type L = {{ {members} b: number }}; const early = f(undefined, undefined); function f(x: {} | undefined, y: {} | undefined) {{",
+            nested("K", depth),
+            nested("L", depth)
+        );
+        for _ in 0..100 {
+            source.push_str(" if (x === y) { x; }");
+        }
+        source.push_str(" return x; }");
+        let (checked, elapsed) = timed(source);
+        assert_eq!(checked.diagnostics, Vec::<String>::new());
+        assert!(elapsed < Duration::from_secs(20), "{depth}: {elapsed:?}");
+    }
+}
+
 /// An answer that is not told is worked out once for a resolution, not at
 /// each walk past the equality.
 #[test]

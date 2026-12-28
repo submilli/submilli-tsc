@@ -31,7 +31,11 @@
 //! key which is no literal gives (`o[key]`) is asked of the checker, as the
 //! pin asks it at an assignment, only for a reference of the same variable;
 //! while a type is being inferred, which the key's own may ask for, only
-//! where its declaration tells it (`key_is_told`), and again later if not.
+//! where its declaration tells it (`key_is_told`) or what is written for it
+//! does (`key_as_written`), and again later if not. A
+//! write by a key not told yet counts then for one of every property of its
+//! object, and of a read by one each write under the object it reads counts
+//! (I-1198): the type inferred is the declared one, wider and never wrong.
 
 #![deny(
     clippy::unwrap_used,
@@ -78,14 +82,79 @@ enum Told {
     NotYet,
 }
 
+/// The names a key gives, by what is written ([`Checker::key_as_written`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Written {
+    One(Name),
+    /// One of some, or of a type: the pin asks for no name of such a key.
+    Many,
+    Untold,
+}
+
+/// What a name stands for, as it is written.
+enum Value {
+    Is(Node),
+    /// A value of this type node.
+    OfType(Node),
+    Untold,
+}
+
+/// How many expressions a key is read through as it is written.
+const WRITTEN_STEPS: usize = 64;
+
+/// The positions of writes, in order, each with its target.
+type Positions = Vec<(usize, Node)>;
+
+/// Writes by the paths they go through.
+#[derive(Debug, Default)]
+struct ByPath {
+    /// By path, those of it; of a write by a key that is not told, by the
+    /// path of the object the key reads.
+    at: FxHashMap<PathId, Positions>,
+    /// By path, those of what goes on from it, at any depth.
+    under: FxHashMap<PathId, Positions>,
+}
+
+impl ByPath {
+    /// Adds the write `write`, whose path goes through `through` and ends at
+    /// `at`.
+    fn add(&mut self, through: &[PathId], at: PathId, write: (usize, Node)) {
+        self.at.entry(at).or_default().push(write);
+        for &path in through {
+            self.under.entry(path).or_default().push(write);
+        }
+    }
+
+    /// Puts the positions of each path of `touched` in order.
+    fn sort(&mut self, touched: &FxHashSet<PathId>) {
+        for path in touched {
+            for writes in [self.at.get_mut(path), self.under.get_mut(path)]
+                .into_iter()
+                .flatten()
+            {
+                writes.sort_unstable_by_key(|&(position, _)| position);
+            }
+        }
+    }
+}
+
 /// The writes of a tree through one variable.
 #[derive(Debug, Default)]
 struct Writes {
-    /// By path, the positions of the writes of it, in order, each with its
-    /// target.
-    told: FxHashMap<PathId, Vec<(usize, Node)>>,
+    told: ByPath,
     /// Those with a key whose name is not asked yet, or not told.
-    untold: Vec<(usize, Node)>,
+    pending: Positions,
+    /// The same by their paths, as far as these are told.
+    untold: ByPath,
+}
+
+/// The path of a write ([`Checker::path_of`]).
+struct WritePath {
+    /// The prefixes of the path, from the variable.
+    through: Vec<PathId>,
+    /// The path itself; `None` where the next access is by a key that is not
+    /// told, of the last of `through`.
+    whole: Option<PathId>,
 }
 
 /// SUBMILLI INTERVENTION (O-187): a holder's place in its tree: the
@@ -161,7 +230,8 @@ impl Checker<'_> {
         };
         let key = (place.root, variable);
         self.tell_writes(key);
-        let first_of = |writes: &[(usize, Node)]| {
+        let first_of = |writes: Option<&Positions>| {
+            let writes = writes?;
             let first = writes.partition_point(|&(position, _)| position < place.start);
             writes
                 .get(first)
@@ -173,15 +243,23 @@ impl Checker<'_> {
         let mut accesses = accesses.into_iter().rev();
         while let Some(prefix) = path {
             let writes = self.case_writes.writes.get(&key)?;
-            if let Some(target) = writes.told.get(&prefix).and_then(|of| first_of(of)) {
+            if let Some(target) = first_of(writes.told.at.get(&prefix)) {
                 return Some(target);
             }
             let Some(access) = accesses.next() else {
                 break;
             };
+            if let Some(target) = first_of(writes.untold.at.get(&prefix)) {
+                return Some(target);
+            }
             path = match self.access_of(access) {
                 Told::Access(access) => self.case_writes.paths.get(&(prefix, access)).copied(),
-                Told::Never | Told::NotYet => None,
+                Told::Never => None,
+                Told::NotYet => {
+                    let writes = self.case_writes.writes.get(&key)?;
+                    return first_of(writes.told.under.get(&prefix))
+                        .or_else(|| first_of(writes.untold.under.get(&prefix)));
+                }
             };
         }
         None
@@ -193,45 +271,60 @@ impl Checker<'_> {
         let Some(writes) = self.case_writes.writes.get_mut(&key) else {
             return;
         };
-        if writes.untold.is_empty() {
+        if writes.pending.is_empty() {
             return;
         }
-        let mut untold = Vec::new();
-        let mut told: Vec<(PathId, (usize, Node))> = Vec::new();
-        for write in std::mem::take(&mut writes.untold) {
-            match self.path_of(write.1) {
-                Ok(path) => told.push((path, write)),
-                Err(Told::NotYet) => untold.push(write),
-                Err(_) => {}
+        let mut pending = std::mem::take(&mut writes.pending);
+        let mut paths = Vec::with_capacity(pending.len());
+        pending.retain(|&write| match self.path_of(write.1) {
+            Some(path) => {
+                let is_told = path.whole.is_some();
+                paths.push((path, write));
+                !is_told
             }
-        }
+            None => false,
+        });
         let Some(writes) = self.case_writes.writes.get_mut(&key) else {
             return;
         };
+        writes.pending = pending;
+        writes.untold = ByPath::default();
         let mut touched = FxHashSet::default();
-        for (path, write) in told {
-            writes.told.entry(path).or_default().push(write);
-            touched.insert(path);
-        }
-        for path in touched {
-            if let Some(of) = writes.told.get_mut(&path) {
-                of.sort_unstable_by_key(|&(position, _)| position);
+        for (path, write) in paths {
+            touched.extend(path.through.iter().copied().chain(path.whole));
+            if let Some(whole) = path.whole {
+                writes.told.add(&path.through, whole, write);
+            } else if let Some(&holder) = path.through.last() {
+                writes.untold.add(&path.through, holder, write);
             }
         }
-        writes.untold = untold;
+        writes.told.sort(&touched);
+        writes.untold.sort(&touched);
     }
 
-    /// The path of `target`, or what an access of it that has none is told.
-    fn path_of(&mut self, target: Node) -> Result<PathId, Told> {
-        let (variable, accesses) = self.path_from(target).ok_or(Told::Never)?;
+    /// The path of the write of `target`, as far as it is told; `None` of
+    /// one that matches no reference.
+    fn path_of(&mut self, target: Node) -> Option<WritePath> {
+        let (variable, accesses) = self.path_from(target)?;
         let mut path = self.case_writes.path_of_variable(variable);
+        let mut through = Vec::with_capacity(accesses.len());
         for access in accesses.into_iter().rev() {
+            through.push(path);
             match self.access_of(access) {
                 Told::Access(access) => path = self.case_writes.path_past(path, access),
-                told => return Err(told),
+                Told::Never => return None,
+                Told::NotYet => {
+                    return Some(WritePath {
+                        through,
+                        whole: None,
+                    });
+                }
             }
         }
-        Ok(path)
+        Some(WritePath {
+            through,
+            whole: Some(path),
+        })
     }
 
     /// The variable that `node` reads through, none for `this`, and its
@@ -268,14 +361,23 @@ impl Checker<'_> {
     /// `isMatchingReference` compares it.
     fn access_of(&mut self, access: Node) -> Told {
         let ast = self.ast;
-        if access.kind(ast) == SyntaxKind::ElementAccessExpression
+        let written = if access.kind(ast) == SyntaxKind::ElementAccessExpression
             && !self.key_is_told(access.argument_expression(ast))
         {
-            return Told::NotYet;
-        }
-        let (name, is_told) = self.get_accessed_property_name(access);
-        if is_told {
-            return Told::Access(Access::Named(name));
+            Some(self.key_as_written(access.argument_expression(ast)))
+        } else {
+            None
+        };
+        match written {
+            Some(Written::Untold) => return Told::NotYet,
+            Some(Written::One(name)) => return Told::Access(Access::Named(name)),
+            Some(Written::Many) => {}
+            None => {
+                let (name, is_told) = self.get_accessed_property_name(access);
+                if is_told {
+                    return Told::Access(Access::Named(name));
+                }
+            }
         }
         let key = access.argument_expression(ast);
         if key.kind(ast) != SyntaxKind::Identifier {
@@ -313,10 +415,22 @@ impl Checker<'_> {
         if declaration.is_nil() || !has_only_expression_initializer(ast, declaration) {
             return true;
         }
-        if declaration.kind(ast) == SyntaxKind::VariableDeclaration
-            && !self.written_is_told(declaration.type_(ast))
-        {
-            return false;
+        if declaration.kind(ast) == SyntaxKind::VariableDeclaration {
+            let written = declaration.type_(ast);
+            if !self.written_is_told(written) {
+                return false;
+            }
+            // (Its literal type gives the name before its value is asked.)
+            if written.is_some() {
+                let written = self.get_type_from_type_node(written);
+                if self
+                    .ty(written)
+                    .flags
+                    .intersects(TypeFlags::STRING_OR_NUMBER_LITERAL_OR_UNIQUE)
+                {
+                    return true;
+                }
+            }
         }
         let mut value = declaration.initializer(ast);
         while value.is_some() {
@@ -333,12 +447,182 @@ impl Checker<'_> {
         }
         value.is_nil()
             || is_string_or_numeric_literal_like(ast, value)
+            || self.is_call_of_a_told_result(value)
             || declaration.kind(ast) == SyntaxKind::VariableDeclaration
                 && declaration.type_(ast).is_nil()
                 && self
                     .value_symbol_links
                     .try_get_without_id(symbol)
                     .is_some_and(|links| links.resolved_type.is_some())
+    }
+
+    /// The names that `key`, an expression whose type may not be asked for
+    /// yet, may give by what is written: a literal, a condition's two, the
+    /// first value of a `const`, a member of an enumeration or of an `as
+    /// const` object; else a type written with it.
+    fn key_as_written(&mut self, key: Node) -> Written {
+        let ast = self.ast;
+        let mut told: Option<Written> = None;
+        let mut pending = vec![key];
+        let mut left = WRITTEN_STEPS;
+        while let Some(at) = pending.pop() {
+            let Some(next) = left.checked_sub(1) else {
+                return Written::Untold;
+            };
+            left = next;
+            let one = match at.kind(ast) {
+                SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression => {
+                    pending.push(at.expression(ast));
+                    continue;
+                }
+                SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => {
+                    if is_const_assertion(ast, at) {
+                        pending.push(at.expression(ast));
+                        continue;
+                    }
+                    self.names_of_written_type(at.type_(ast))
+                }
+                SyntaxKind::ConditionalExpression => {
+                    pending.push(at.when_true(ast));
+                    pending.push(at.when_false(ast));
+                    continue;
+                }
+                _ if is_string_or_numeric_literal_like(ast, at) => {
+                    Written::One(ast.names.intern(at.text(ast)))
+                }
+                SyntaxKind::Identifier | SyntaxKind::PropertyAccessExpression => {
+                    match self.value_as_written(at) {
+                        Value::Is(value) => {
+                            pending.push(value);
+                            continue;
+                        }
+                        Value::OfType(written) => self.names_of_written_type(written),
+                        Value::Untold => return Written::Untold,
+                    }
+                }
+                _ => return Written::Untold,
+            };
+            told = match (told, one) {
+                (_, Written::Untold) => return Written::Untold,
+                (None, one) => Some(one),
+                (Some(known), one) if known == one => Some(known),
+                _ => Some(Written::Many),
+            };
+        }
+        told.unwrap_or(Written::Untold)
+    }
+
+    /// The value the entity name `name` stands for, as it is written.
+    fn value_as_written(&mut self, name: Node) -> Value {
+        let ast = self.ast;
+        if !is_entity_name_expression(ast, name) {
+            return Value::Untold;
+        }
+        let symbol = self.resolve_entity_name(name, SymbolFlags::VALUE, true, false, Node::NIL);
+        if symbol.is_some() {
+            let declaration = self.sym(symbol).value_declaration;
+            let is_member = self.sym(symbol).flags.intersects(SymbolFlags::ENUM_MEMBER);
+            if declaration.is_nil()
+                || !(is_member
+                    || self.is_constant_variable(symbol)
+                        && declaration.kind(ast) == SyntaxKind::VariableDeclaration)
+            {
+                return Value::Untold;
+            }
+            let value = declaration.initializer(ast);
+            let written = if is_member {
+                Node::NIL
+            } else {
+                declaration.type_(ast)
+            };
+            // (`const k: "a" | "b" = "a"` is an `"a"`, as the pin has it.)
+            return if value.is_some()
+                && (written.is_nil() || is_string_or_numeric_literal_like(ast, value))
+            {
+                Value::Is(value)
+            } else if written.is_some() {
+                Value::OfType(written)
+            } else {
+                Value::Untold
+            };
+        }
+        // A member of a `const` object written `as const`.
+        if name.kind(ast) != SyntaxKind::PropertyAccessExpression {
+            return Value::Untold;
+        }
+        let of = name.expression(ast);
+        if of.kind(ast) != SyntaxKind::Identifier {
+            return Value::Untold;
+        }
+        let holder = self.get_resolved_symbol(of);
+        if holder.is_nil() || !self.is_constant_variable(holder) {
+            return Value::Untold;
+        }
+        let declaration = self.sym(holder).value_declaration;
+        if declaration.is_nil()
+            || declaration.kind(ast) != SyntaxKind::VariableDeclaration
+            || declaration.type_(ast).is_some()
+            || declaration.initializer(ast).is_nil()
+            || !is_const_assertion(ast, declaration.initializer(ast))
+        {
+            return Value::Untold;
+        }
+        let object = skip_parentheses(ast, declaration.initializer(ast).expression(ast));
+        if object.kind(ast) != SyntaxKind::ObjectLiteralExpression {
+            return Value::Untold;
+        }
+        let member = name.name(ast).text(ast);
+        let mut value = Value::Untold;
+        for property in object.properties(ast).iter() {
+            if property.kind(ast) != SyntaxKind::PropertyAssignment
+                || property.name(ast).kind(ast) != SyntaxKind::Identifier
+            {
+                return Value::Untold;
+            }
+            if property.name(ast).text(ast) == member {
+                value = Value::Is(property.initializer(ast));
+            }
+        }
+        value
+    }
+
+    /// The names the type node `written` gives, if it asks for no expression.
+    fn names_of_written_type(&mut self, written: Node) -> Written {
+        if !self.written_is_told(written) {
+            return Written::Untold;
+        }
+        let written = self.get_type_from_type_node(written);
+        let (name, is_one) = self.try_get_name_from_type(written);
+        if is_one {
+            Written::One(self.ast.names.intern(&name))
+        } else {
+            Written::Many
+        }
+    }
+
+    /// Whether `value` is a call of a function declared by its name, of one
+    /// signature and no type parameter, whose result is told: the pin gives
+    /// such a call's type by its result alone
+    /// (`getReturnTypeOfSingleNonGenericCallSignature`).
+    fn is_call_of_a_told_result(&mut self, value: Node) -> bool {
+        let ast = self.ast;
+        if value.kind(ast) != SyntaxKind::CallExpression {
+            return false;
+        }
+        let callee = value.expression(ast);
+        if callee.kind(ast) != SyntaxKind::Identifier || is_optional_chain(ast, value) {
+            return false;
+        }
+        let function = self.get_resolved_symbol(callee);
+        if function.is_nil() || !self.sym(function).flags.intersects(SymbolFlags::FUNCTION) {
+            return false;
+        }
+        let of = self.get_type_of_symbol(function);
+        let signatures = self.get_signatures_of_type(of, SignatureKind::CALL);
+        let [signature] = signatures.as_ref() else {
+            return false;
+        };
+        self.sig(*signature).type_parameters.is_empty() && self.result_is_told(*signature)
     }
 
     /// Whether the type node `written`, if any, asks for no expression's
@@ -422,7 +706,7 @@ impl Checker<'_> {
                     .writes
                     .entry((root, variable))
                     .or_default()
-                    .untold
+                    .pending
                     .push((position, target));
             }
             position = position.saturating_add(1);

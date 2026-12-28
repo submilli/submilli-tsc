@@ -4686,9 +4686,50 @@ fn a_match_arrays_groups_may_be_undefined_and_its_index_gives_strings() {
             "{function}: {found:?}"
         );
     }
+    // So is an intersection with one, whatever its other parts are (I-932).
+    for function in [
+        "f<T>(m: T & RegExpMatchArray): string[] { return [...m]; }",
+        "f<T>(m: RegExpMatchArray & T): string[] { return [\"z\", ...m]; }",
+        "f(m: RegExpMatchArray & { x?: number }): string[] { return [...m]; }",
+        "f<T>(m: T & Named): string[] { return [...m]; }",
+        "f<T extends RegExpMatchArray>(m: T & { x?: number }): string[] { return [...m]; }",
+        "f<T extends RegExpMatchArray>(m: (T & { x?: number }) | string[]): string[] { return [...m]; }",
+    ] {
+        let found = errors(&format!("{over}function {function}\n"));
+        assert!(
+            matches!(found.as_slice(), [(message, _)] if message.contains("undefined") && message.contains("is not assignable to type 'string")),
+            "{function}: {found:?}"
+        );
+    }
+    checks(&format!(
+        "{over}function f<T>(m: T & RegExpMatchArray, n: RegExpMatchArray & {{ x?: number }}, w: T & string[], v: T & readonly string[]): number {{\n  const all: (string | undefined)[] = [...m, ...n];\n  const words: string[] = [...w, ...v];\n  return all.length + words.length;\n}}\n"
+    ));
     checks(&format!(
         "{over}interface Words extends Array<string> {{ tag?: string }}\nfunction f(m: Named, w: Words): number {{\n  const all: (string | undefined)[] = [...m];\n  const held: (string | undefined)[] = m;\n  const words: string[] = [...w];\n  return all.length + held.length + words.length;\n}}\n"
     ));
+}
+
+#[test]
+fn a_spread_of_an_intersection_of_wide_unions_has_no_error_of_its_own() {
+    // The product of the parts is past what the checker makes (TS2590),
+    // which the program did not ask for: the spread stays TypeScript's.
+    let union = |name: &str| {
+        let members: Vec<String> = (0..50).map(|at| format!("{{ {name}{at}?: 1 }}")).collect();
+        members.join(" | ")
+    };
+    let source = format!(
+        "type A = {};\ntype B = {};\ntype C = {};\nfunction f<T extends A, U extends B, V extends C>(m: T & RegExpMatchArray & U & V): (string | undefined)[] {{ return [...m]; }}\n",
+        union("a"),
+        union("b"),
+        union("c")
+    );
+    let found = errors(&source);
+    assert!(
+        found
+            .iter()
+            .all(|(message, _)| !message.contains("too complex")),
+        "{found:?}"
+    );
 }
 
 #[test]

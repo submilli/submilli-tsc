@@ -57,7 +57,7 @@
     clippy::cast_precision_loss
 )]
 
-use super::stated_types::{Stated, StatedTypes};
+use super::stated_types::{Stated, StatedTypes, Truth};
 use super::walk_ends::EndKind;
 use crate::prelude::*;
 
@@ -107,7 +107,9 @@ impl<'a> Checker<'a> {
             return none;
         }
         let met = f.ends.kept();
+        let around = std::mem::replace(&mut f.past_left_way, true);
         let flow_type = self.get_type_at_flow_node(f, data.antecedent);
+        f.past_left_way = around;
         if self.ty(flow_type.t).flags.intersects(TypeFlags::NEVER) {
             return flow_type;
         }
@@ -121,6 +123,57 @@ impl<'a> Checker<'a> {
             return flow_type;
         }
         self.new_flow_type(t, flow_type.incomplete)
+    }
+
+    /// Whether the walk `f` came past a way of an operand to `written`, a
+    /// declaration or a target of an assignment, whose value is a call of the
+    /// function whose result is being resolved: TypeScript's walk does not
+    /// come there, and to ask for it is a cycle (`let y: 0 | 1 | null = f(n);
+    /// if ((y &&= g())?.toString()) { return y; }` within `f`, I-1196).
+    pub(crate) fn hook_untold_past_left_way(&mut self, f: &FlowState<'a>, written: Node) -> bool {
+        if !f.past_left_way || self.type_resolutions.is_empty() {
+            return false;
+        }
+        let ast = self.ast;
+        let value = if written.kind(ast) == SyntaxKind::VariableDeclaration {
+            written.initializer(ast)
+        } else {
+            let parent = written.parent(ast);
+            if parent.kind(ast) != SyntaxKind::BinaryExpression || parent.left(ast) != written {
+                return false;
+            }
+            parent.right(ast)
+        };
+        value.is_some() && self.calls_what_is_resolved(skip_parentheses(ast, value))
+    }
+
+    /// Whether `value` is a call, by its name, of a function whose result is
+    /// being resolved.
+    fn calls_what_is_resolved(&mut self, value: Node) -> bool {
+        let ast = self.ast;
+        if value.kind(ast) != SyntaxKind::CallExpression {
+            return false;
+        }
+        let callee = skip_parentheses(ast, value.expression(ast));
+        if callee.kind(ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let symbol = self.get_resolved_symbol(callee);
+        if symbol.is_nil() {
+            return false;
+        }
+        let mut function = self.sym(symbol).value_declaration;
+        if function.is_some()
+            && function.kind(ast) == SyntaxKind::VariableDeclaration
+            && function.initializer(ast).is_some()
+        {
+            function = skip_parentheses(ast, function.initializer(ast));
+        }
+        function.is_some()
+            && self.type_resolutions.iter().any(|resolution| {
+                matches!(resolution.target, TypeSystemEntity::Signature(signature)
+                    if self.sig(signature).declaration == function)
+            })
     }
 
     /// Whether the way of an operand `data` is one a run may take: its value
@@ -181,41 +234,27 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether `operand` may be `0`, `""`, `false` or another falsy value
-    /// but `null` and `undefined`, by the type stated for what it reads; an
-    /// operand of no stated type may be. Kept by the operand once it is
-    /// told, for each walk past it; one not told yet may be told at a later
-    /// walk.
+    /// but `null` and `undefined`, by the type of what it reads
+    /// ([`Self::operand_may`]); an operand of no stated type may be. Kept by
+    /// the operand once it is told, for each walk past it; one not told yet
+    /// may be told at a later walk.
     pub(super) fn may_be_falsy_and_present(&mut self, operand: Node) -> bool {
         if let Some(&known) = self.left_ways.operands.get(&operand) {
             return known;
         }
-        let may = match self.type_stated_of(operand) {
-            Stated::Untold => return true,
-            Stated::None => true,
-            Stated::Type(stated) => {
-                if !self.members_are_told(stated) {
-                    return true;
-                }
-                let falsy = self.get_type_with_facts(stated, TypeFacts::FALSY);
-                let present = self.get_type_with_facts(falsy, TypeFacts::NE_UNDEFINED_OR_NULL);
-                !self.ty(present).flags.intersects(TypeFlags::NEVER)
-            }
+        let stated = |checker: &mut Self| checker.type_stated_of(operand);
+        let Some(may) = self.operand_may(operand, stated, Truth::PresentFalsy) else {
+            return true;
         };
         self.left_ways.operands.insert(operand, may);
         may
     }
 
-    /// Whether `operand` may be falsy at all, by the type stated for what it
-    /// reads.
+    /// Whether `operand` may be falsy at all.
     fn may_be_falsy(&mut self, operand: Node) -> bool {
-        match self.type_stated_of(operand) {
-            Stated::Untold | Stated::None => true,
-            Stated::Type(stated) if !self.members_are_told(stated) => true,
-            Stated::Type(stated) => {
-                let falsy = self.get_type_with_facts(stated, TypeFacts::FALSY);
-                !self.ty(falsy).flags.intersects(TypeFlags::NEVER)
-            }
-        }
+        let stated = |checker: &mut Self| checker.type_stated_of(operand);
+        self.operand_may(operand, stated, Truth::Falsy)
+            .unwrap_or(true)
     }
 
     /// Whether the right side of `node`, an assignment by `operator`, tells

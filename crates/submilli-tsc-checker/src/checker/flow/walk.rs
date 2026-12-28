@@ -126,6 +126,12 @@ pub struct FlowState<'a> {
     /// side the branch's flow is (`enter_branch_of`); none otherwise, nor in
     /// `pin` mode's use; Go: checker/flow.go:FlowState
     pub branch_of: Node,
+    /// SUBMILLI INTERVENTION (O-210): whether the walk goes on from a way of
+    /// an operand that the pin's flow lacks (`type_at_left_way`), where it
+    /// asks for no assigned value that calls the function being resolved
+    /// (`hook_untold_past_left_way`); never in `pin` mode; Go:
+    /// checker/flow.go:FlowState
+    pub past_left_way: bool,
 }
 
 /// All flow nodes of the file of `flow`, indexed by `local_index`.
@@ -162,6 +168,9 @@ impl Default for FlowState<'_> {
             // SUBMILLI INTERVENTION (O-205): it narrows by none; Go:
             // checker/flow.go:FlowState
             branch_of: Node::NIL,
+            // SUBMILLI INTERVENTION (O-210): it starts on a way of the pin's;
+            // Go: checker/flow.go:FlowState
+            past_left_way: false,
         }
     }
 }
@@ -854,7 +863,14 @@ impl<'a> Checker<'a> {
             if is_in_compound_like_assignment(self.ast, node) {
                 t = self.get_base_type_of_literal_type(t);
             }
-            if self.ty(t).flags.intersects(TypeFlags::UNION) {
+            // SUBMILLI INTERVENTION (O-210): on a way that the pin's flow
+            // lacks, a value that calls the function being resolved is not
+            // asked, and may be any of the declared type
+            // (`hook_untold_past_left_way`, row `and-assignment-narrowing`);
+            // Go: checker/flow.go:getTypeAtFlowAssignment
+            if self.ty(t).flags.intersects(TypeFlags::UNION)
+                && !self.hook_untold_past_left_way(f, node)
+            {
                 let assigned = self.get_initial_or_assigned_type(f, node);
                 return FlowType {
                     t: self.get_assignment_reduced_type(t, assigned),

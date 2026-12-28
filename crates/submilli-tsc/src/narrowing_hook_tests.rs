@@ -1735,3 +1735,25 @@ fn a_closures_read_of_a_defaulted_parameter_keeps_typescripts_type() {
     assert!(has(&pin(source), "TS18048"));
     assert!(has(&submilli(source), "TS18048"));
 }
+
+#[test]
+fn a_closure_reads_what_no_annotation_states_of_a_defaulted_parameter() {
+    // The row's analysis asked for a written type of what the parameter is
+    // set to, and refused these (I-881).
+    for (params, body) in [
+        ("", "const { v } = { v: 1 }; p = v;"),
+        ("b: Below, ", "p = b.v;"),
+        ("b: Below, ", "p = b.m();"),
+        ("", "p = Box2.of(1).get();"),
+        (
+            "m: Map<string, number>, ",
+            "for (const [, x] of m) { p = x; }",
+        ),
+        ("", "const l = { n: { v: 2 } }; p = l.n.v;"),
+        ("xs: number[], ", "xs.forEach((x) => { p = x; });"),
+    ] {
+        kept(&format!(
+            "class Box2<T> {{ constructor(private v: T) {{}} static of(n: number) {{ return new Box2(n); }} get(): T {{ return this.v; }} }}\nclass Base {{ v = 3; m() {{ return this.v; }} }}\nclass Below extends Base {{}}\nexport function f({params}p: number | undefined = 0): number {{\n  const g = (): number => p;\n  {body}\n  return g();\n}}\nexport const used = [Box2, Below];\n"
+        ));
+    }
+}

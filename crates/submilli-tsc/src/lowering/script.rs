@@ -217,6 +217,8 @@ pub(super) struct Lowerer<'l, 'a> {
     /// declaration) of the name (`is_rejected_static_setter`), each
     /// class's members searched once per name.
     pub(super) rejected_static_setters: FxHashMap<(Node, String), bool>,
+    /// The names each literal a pattern reads spreads (`pattern_reads`).
+    pub(super) spread_names: crate::absent_member_rules::SpreadNames,
     /// The bindings by symbol: the script's functions and globals from the
     /// start, each local from its declaration on.
     bindings: FxHashMap<SymbolId, Binding>,
@@ -1245,6 +1247,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             hidden_refusals: Vec::new(),
             refusals: Vec::new(),
             rejected_static_setters: FxHashMap::default(),
+            spread_names: crate::absent_member_rules::SpreadNames::default(),
             bindings: FxHashMap::default(),
             refused: FxHashSet::default(),
             refused_function_types: FxHashMap::default(),

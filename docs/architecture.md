@@ -126,7 +126,8 @@ may find (`absent_member_rules`, PRF-007, D-1031: STC0093 and STC0094 for rows
 `literal-computed-key`, `literal-inherited-member`, `literal-spread-member`,
 `literal-normalized-member` and `optional-inherited-member-type`, with the
 reading of a literal's missing property the lowering shares; since PRF-008 a
-read of a setter alone too, STC0118 for row `setter-only-read`, O-120, D-1070)
+read of a setter alone too, STC0118 for row `setter-only-read`, O-120, D-1070;
+what a cast or a generic makes of one, `absent_member_rules/setters`, D-1299)
 and the rows of a class's declaration and its receiver
 (`class_declaration_rules`, PRF-008, D-1069: STC0113 for row
 `this-outside-class`, O-60, STC0114 for `interface-merging`, O-73, STC0116 for

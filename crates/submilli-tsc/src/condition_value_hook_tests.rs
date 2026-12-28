@@ -636,3 +636,46 @@ fn conditions_of_many_operands_are_walked_in_bounded_time() {
         assert!(elapsed < Duration::from_secs(20), "{elapsed:?}: {start}");
     }
 }
+
+#[test]
+fn an_operand_narrowed_before_the_condition_is_asked_of_its_own_type() {
+    // What the operand is there, not what the program states for it
+    // (I-1196): each keeps TypeScript's narrowing. (While no other type is
+    // being inferred, as the function's own result is without its type.)
+    let head = "type O = { m: boolean | \"x\" };\n";
+    for source in [
+        "function f(m: boolean | \"x\", x: string | number): string { if (typeof m === \"boolean\") { switch (true) { case m || typeof x === \"string\": break; default: { return x.toFixed(1); } } } return \"\"; }",
+        "function f(m: boolean | \"x\", x: string | number): string { if (m === \"x\") { return \"\"; } switch (true) { case m || typeof x === \"string\": break; default: { return x.toFixed(1); } } return \"\"; }",
+        "function f(m: Record<string, boolean>, k: string, x: string | number): string { switch (true) { case m[k] || typeof x === \"string\": break; default: { return x.toFixed(1); } } return \"\"; }",
+    ] {
+        let source = format!("{head}{source}");
+        assert_eq!(pin(&source).diagnostics, Vec::<String>::new(), "{source}");
+        assert_eq!(
+            submilli(&source).diagnostics,
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+    // One that may be truthy and not `true` where it stands still narrows
+    // nothing; so does one that a function, or another name of its object,
+    // may have written since the test, whose narrowing is stale, one that the
+    // test writes, and one that may be an object of two types.
+    for source in [
+        "function f(m: boolean | \"x\", w: boolean | \"x\", x: string | number): string { if (m === (m = w, false)) { switch (true) { case m || typeof x === \"string\": break; default: { return x.toFixed(1); } } } return \"\"; }",
+        "function f(m: { a: number } | 0 | true, y: { b: number } | true, x: string | number): string { switch (m) { case y: { switch (true) { case m || typeof x === \"string\": break; default: { return x.toFixed(1); } } } } return \"\"; }",
+        "let m: boolean | \"x\" = false;\nfunction flip(): void { m = \"x\"; }\nfunction f(x: string | number): string { if (m === \"x\") { return \"\"; } flip(); switch (true) { case m || typeof x === \"string\": break; default: { return x.toFixed(1); } } return \"\"; }",
+        "function f(b: boolean | \"x\", x: string | number): string { let m: boolean | \"x\" = b; const flip = (): void => { m = \"x\"; }; if (m === \"x\") { return \"\"; } flip(); switch (true) { case m || typeof x === \"string\": break; default: { return x.toFixed(1); } } return \"\"; }",
+        "function f(o: O, x: string | number): string { if (typeof o.m !== \"boolean\") { return \"\"; } switch (true) { case o.m || typeof x === \"string\": break; default: { return x.toFixed(1); } } return \"\"; }",
+        "function f(m: boolean | \"x\", x: string | number): string { switch (true) { case m || typeof x === \"string\": break; default: { return x.toFixed(1); } } return \"\"; }",
+        "function f(m: boolean | \"x\" | null, x: string | number): string { if (m !== null) { switch (true) { case m || typeof x === \"string\": break; default: { return x.toFixed(1); } } } return \"\"; }",
+        "function f(o: O, p: O, x: string | number): string { if (typeof o.m !== \"boolean\") { return \"\"; } switch (true) { case p.m || typeof x === \"string\": break; default: { return x.toFixed(1); } } return \"\"; }",
+    ] {
+        let source = format!("{head}{source}");
+        assert_eq!(pin(&source).diagnostics, Vec::<String>::new(), "{source}");
+        assert!(
+            matches!(submilli(&source).diagnostics.as_slice(), [one] if one.contains("toFixed")),
+            "{source}\n{:?}",
+            submilli(&source).diagnostics
+        );
+    }
+}

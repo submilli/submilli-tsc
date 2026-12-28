@@ -35,7 +35,7 @@
 )]
 
 use super::left_ways::Outcome;
-use super::stated_types::Stated;
+use super::stated_types::{Stated, Truth};
 use super::walk_ends::EndKind;
 use crate::prelude::*;
 
@@ -217,8 +217,8 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether the value of `expression` may be truthy and not `true`, by its
-    /// form and the types stated for what it reads; kept by the expression
-    /// once it is told.
+    /// form and the types of what it reads ([`Self::operand_may`]); kept by the
+    /// expression once it is told.
     pub(super) fn may_be_truthy_and_not_true(&mut self, expression: Node) -> bool {
         if let Some(&known) = self.left_ways.other_truths.get(&expression) {
             return known;
@@ -230,18 +230,22 @@ impl<'a> Checker<'a> {
         let mut pending = vec![expression];
         while let Some(at) = pending.pop() {
             if let Some(&known) = self.left_ways.other_truths.get(&at) {
-                may |= known;
-            } else if let Some(stated) = self.pass_value(at, &mut pending) {
-                match stated {
-                    Stated::Type(stated) if self.members_are_told(stated) => {
-                        may |= self.has_other_truth(stated);
-                    }
-                    Stated::None => may = true,
-                    Stated::Type(_) | Stated::Untold => {
-                        may = true;
-                        is_told = false;
-                    }
+                if known {
+                    may = true;
+                    break;
                 }
+                continue;
+            }
+            // (One left open has no operand whose value is its own.)
+            let stated = if self.is_left_open(at, Truth::Other) {
+                Some(Stated::Untold)
+            } else {
+                self.pass_value(at, &mut pending)
+            };
+            if let Some(stated) = stated {
+                let other = self.operand_may(at, |_| stated, Truth::Other);
+                may |= other.unwrap_or(true);
+                is_told &= other.is_some();
             }
             if may {
                 break;
@@ -311,7 +315,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a value of the type `stated` may be truthy and not `true`.
-    fn has_other_truth(&mut self, stated: TypeId) -> bool {
+    pub(super) fn has_other_truth(&mut self, stated: TypeId) -> bool {
         let stated = self.get_base_constraint_or_type(stated);
         let truthy = self.get_type_with_facts(stated, TypeFacts::TRUTHY);
         let other = self.filter_type(truthy, &mut |c: &mut Checker, member| !c.is_true(member));

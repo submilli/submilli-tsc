@@ -27,9 +27,13 @@
 //! [`super::stated_types`]: to infer one could ask for the other in turn, a
 //! cycle that TypeScript has not (`k: ReturnType<typeof f>` within `f`).
 //! Which properties a type has is told more often than their types, and may
-//! tell enough (`lacks_what_each_requires`). What is not told leaves
-//! TypeScript's type, and that answer is kept for walks within the same
-//! resolution alone: a later one may be told.
+//! tell enough (`lacks_what_each_requires`), as what a class extends does;
+//! those of a mapped type that gives each its own type (`Readonly<K>`,
+//! `Pick<K, "a">`) are told by the type it maps. Of two types whose properties
+//! may tell them apart, once told, one object may be of both till then (I-1259).
+//! Whether the other side's member is of what stays is TypeScript's answer
+//! where it is not told. An answer of what is not told is kept for walks within
+//! the same resolution alone: a later one may be told.
 //!
 //! What it does not own: the `case` of a `switch`, which TypeScript narrows
 //! by its own comparison.
@@ -58,6 +62,10 @@
 use super::named_types::Asks;
 use super::walk_ends::EndKind;
 use crate::prelude::*;
+
+/// Most mapped types one in another whose properties are told by the type the
+/// innermost maps (`Readonly<Partial<K>>`).
+const MAPPED_IN_ANOTHER: u32 = 8;
 
 /// An equality test of the reference of a walk: its node, its operator and
 /// the other side.
@@ -287,7 +295,7 @@ impl<'a> Checker<'a> {
                 let shares = is_beyond != Some(false)
                     && self.share_an_object(&of_member, &views).unwrap_or_else(|| {
                         *told = false;
-                        false
+                        true
                     });
                 if shares && *is_beyond.get_or_insert_with(|| self.is_beyond(held, narrowed, told))
                 {
@@ -314,6 +322,9 @@ impl<'a> Checker<'a> {
         if stays.contains(&held) {
             return false;
         }
+        if let Some(extends) = self.is_of_a_class_in(held, &stays) {
+            return !extends;
+        }
         if !self.type_resolutions.is_empty() && self.lacks_what_each_requires(held, &stays) {
             return true;
         }
@@ -322,6 +333,32 @@ impl<'a> Checker<'a> {
         }
         *told = false;
         false
+    }
+
+    /// Whether an instance of the class `held` is of one of `stays`, by what
+    /// classes extend alone (row `nominal-classes`, O-30): each a primitive's or
+    /// a class, none generic; `None` where that does not tell.
+    fn is_of_a_class_in(&mut self, held: TypeId, stays: &[TypeId]) -> Option<bool> {
+        let is_class = |c: &mut Checker, t: TypeId| {
+            c.ty(t).object_flags.intersects(ObjectFlags::CLASS) && c.type_arguments_of(t).is_empty()
+        };
+        if !is_class(self, held) {
+            return None;
+        }
+        let mut is_told = true;
+        for &stay in stays {
+            if is_class(self, stay) {
+                if self.has_base_type(held, stay) {
+                    return Some(true);
+                }
+            } else {
+                is_told &= self
+                    .ty(stay)
+                    .flags
+                    .intersects(TypeFlags::PRIMITIVE | TypeFlags::NEVER);
+            }
+        }
+        is_told.then_some(false)
     }
 
     /// Whether each type of `stays` is a primitive's, or requires a property
@@ -470,13 +507,84 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether the properties of `t`, no union and no intersection, may be
-    /// asked for here, with its class's bases. (Those of a mapped type are
-    /// made of another's.)
+    /// asked for here, with its class's bases; those of a mapped type by the
+    /// type it maps and its keys.
     fn properties_are_told(&mut self, t: TypeId) -> bool {
-        let flags = self.ty(t).object_flags;
-        self.type_resolutions.is_empty()
-            || flags.intersects(ObjectFlags::MEMBERS_RESOLVED)
-            || !flags.intersects(ObjectFlags::MAPPED) && self.members_are_told(t)
+        let mut read = t;
+        for _ in 0..MAPPED_IN_ANOTHER {
+            let flags = self.ty(read).object_flags;
+            if self.type_resolutions.is_empty() || flags.intersects(ObjectFlags::MEMBERS_RESOLVED) {
+                return true;
+            }
+            if !flags.intersects(ObjectFlags::MAPPED) {
+                return self.members_are_told(read);
+            }
+            match self.type_mapped_by(read) {
+                Some(mapped) => read = mapped,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// The type whose properties the mapped type `t` maps, by names that ask
+    /// for no other: `K` of a `Readonly<K>` or a `Pick<K, "a">`, no union, no
+    /// intersection and no type parameter. None of one that renames them.
+    fn type_mapped_by(&mut self, t: TypeId) -> Option<TypeId> {
+        let ast = self.ast;
+        let declaration = self.ty(t).as_mapped_type().declaration();
+        if declaration.name_type(ast).is_some()
+            || !self.ask_written(|checker, names| checker.asks_no_expression(declaration, names))
+        {
+            return None;
+        }
+        if !self.is_mapped_type_with_keyof_constraint_declaration(t) {
+            let keys = self.get_constraint_type_from_mapped_type(t);
+            let are_literals = self.members_of(keys).into_iter().all(|key| {
+                self.ty(key)
+                    .flags
+                    .intersects(TypeFlags::STRING_OR_NUMBER_LITERAL_OR_UNIQUE)
+            });
+            if !are_literals {
+                return None;
+            }
+        }
+        let mapped = self.get_modifiers_type_from_mapped_type(t);
+        self.ty(mapped)
+            .flags
+            .intersects(TypeFlags::OBJECT)
+            .then_some(mapped)
+    }
+
+    /// The property of the type that a mapped type maps whose own type
+    /// `property`, the mapped type's, has (`T[P]`); none where the mapped type
+    /// gives its properties another.
+    fn property_mapped_as_it_is(&mut self, property: SymbolId) -> Option<SymbolId> {
+        let ast = self.ast;
+        let of = self
+            .value_symbol_links
+            .try_get_without_id(property)
+            .map(|links| links.containing_type)
+            .filter(|of| of.is_some())?;
+        self.type_mapped_by(of)?;
+        let declaration = self.ty(of).as_mapped_type().declaration();
+        let given = skip_type_parentheses(ast, declaration.type_(ast));
+        if given.is_nil() || given.kind(ast) != SyntaxKind::IndexedAccessType {
+            return None;
+        }
+        let declared = self.get_type_from_mapped_type_node(declaration);
+        let key = self.get_type_parameter_from_mapped_type(declared);
+        let mapped = self.get_modifiers_type_from_mapped_type(declared);
+        let given = self.get_type_from_type_node(given);
+        if !self.ty(given).flags.intersects(TypeFlags::INDEXED_ACCESS) {
+            return None;
+        }
+        let access = self.ty(given).as_indexed_access_type();
+        if access.object_type != mapped || access.index_type != key {
+            return None;
+        }
+        let origin = self.mapped_symbol_links.get(property).synthetic_origin;
+        origin.is_some().then_some(origin)
     }
 
     /// The type nodes by which the declarations of `property` state its
@@ -515,26 +623,43 @@ impl<'a> Checker<'a> {
     /// being resolved, or it is known, or stated by types that ask for no
     /// expression's.
     fn type_stated_is_told(&mut self, property: SymbolId) -> bool {
+        let mut property = property;
+        for _ in 0..MAPPED_IN_ANOTHER {
+            match self.is_type_known(property) {
+                Some(is_told) => return is_told,
+                None => match self.property_mapped_as_it_is(property) {
+                    Some(origin) => property = origin,
+                    None => return false,
+                },
+            }
+        }
+        false
+    }
+
+    /// [`Self::type_stated_is_told`] of a `property`, or `None` of a mapped
+    /// type's, which the one it maps tells.
+    fn is_type_known(&mut self, property: SymbolId) -> Option<bool> {
         if self.type_resolutions.is_empty()
             || self
                 .value_symbol_links
                 .try_get_without_id(property)
                 .is_some_and(|links| links.resolved_type.is_some())
         {
-            return true;
+            return Some(true);
         }
         let flags = self.sym(property).check_flags;
+        if flags.intersects(CheckFlags::MAPPED) {
+            return None;
+        }
         // (Made of another type's, which no declaration of its own states.)
-        if flags
-            .intersects(CheckFlags::MAPPED | CheckFlags::REVERSE_MAPPED | CheckFlags::DEFERRED_TYPE)
-        {
-            return false;
+        if flags.intersects(CheckFlags::REVERSE_MAPPED | CheckFlags::DEFERRED_TYPE) {
+            return Some(false);
         }
         let is_instantiated = flags.intersects(CheckFlags::INSTANTIATED);
         let Some(stated) = self.types_stated_for(property) else {
-            return false;
+            return Some(false);
         };
-        self.ask_written(|checker, names| {
+        Some(self.ask_written(|checker, names| {
             stated
                 .iter()
                 .all(|&written| match checker.asks(written, names) {
@@ -543,7 +668,27 @@ impl<'a> Checker<'a> {
                     Asks::Members => !is_instantiated,
                     Asks::Expressions => false,
                 })
-        })
+        }))
+    }
+
+    /// The types of the members of `t`, an object type made of another's (a
+    /// mapped type, an instance of a generic alias), where each may be asked
+    /// for here and it has no signature.
+    pub(super) fn member_types_told(&mut self, t: TypeId) -> Option<Vec<TypeId>> {
+        if !self.properties_are_told(t) || self.type_has_call_or_construct_signatures(t) {
+            return None;
+        }
+        let mut types = Vec::new();
+        for property in self.get_properties_of_type(t).to_vec() {
+            if !self.type_stated_is_told(property) {
+                return None;
+            }
+            types.push(self.get_type_of_symbol(property));
+        }
+        for info in self.get_index_infos_of_type(t).to_vec() {
+            types.push(self.index_info(info).value_type);
+        }
+        Some(types)
     }
 
     /// The values of `t` where each is a primitive, or `None`.

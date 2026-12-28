@@ -821,6 +821,85 @@ fn the_key_of_a_write_of_a_cases_test_makes_no_cycle() {
 }
 
 #[test]
+fn a_write_by_a_key_not_told_yet_is_one_of_every_property_of_its_object() {
+    // The key asks for the result being inferred, or is a `const` of a loop
+    // whose types are: which property the write is of is not told, so each
+    // of the object's has its declared type past it (I-1198).
+    let r = "interface R { a: string | null; b: string | null; q: string | null; n: R }\n";
+    for source in [
+        "function key(o: R) { return size(o, 1) ? \"q\" as const : \"b\" as const; }\nfunction size(o: R, n: number) { if (o.q) { const k = key(o); switch (n) { case (o[k] = null, 1): break; } return o.q; } return \"\"; }\nfunction use(o: R) { const probe = size(o, 1); }",
+        "function pick(): \"q\" { return \"q\"; }\nfunction size(o: R, n: number) { if (o.q) { const k = pick(); switch (n) { case (o[k] = null, 1): break; } return o.q; } return \"\"; }\nfunction use(o: R) { const probe = size(o, 1); }",
+        // The object the path goes through.
+        "function key(o: R) { return size(o, 1) ? \"q\" as const : \"b\" as const; }\nfunction size(o: R, n: number) { if (o.n.q) { const k = key(o); switch (n) { case (o.n[k] = null, 1): break; } return o.n.q; } return \"\"; }\nfunction use(o: R) { const probe = size(o, 1); }",
+        // A type written with a literal is told before the first value.
+        "function pick(): \"q\" { return \"q\"; }\nfunction size(o: R, n: number) { if (o.q) { const k: \"q\" = pick(); switch (n) { case (o[k] = null, 1): break; } return o.q; } return \"\"; }\nfunction use(o: R) { const probe = size(o, 1); }",
+        "function f(o: R, n: number): string { if (!o.q) { return \"\"; } while (n > 0) { const probe = o.q; const k = probe === \"z\" ? \"q\" : \"q\"; switch (n) { case (o[k] = null, 1): break; } n--; } return \"\"; }",
+    ] {
+        changed(&format!("{r}{source}"), "string", "string | null");
+    }
+    // A write of another object's, and a key told to be another property's, by
+    // a literal type written with it or as the result it calls for.
+    for source in [
+        "function pick(): \"b\" { return \"b\"; }\nfunction size(o: R, n: number) { if (o.q) { const k = pick(); switch (n) { case (o[k] = null, 1): break; } return o.q; } return \"\"; }\nfunction use(o: R) { const probe = size(o, 1); }",
+        "function key(o: R) { return size(o, o, 1) ? \"q\" as const : \"b\" as const; }\nfunction size(o: R, p: R, n: number) { if (o.q) { const k = key(o); switch (n) { case (p[k] = null, 1): break; } return o.q; } return \"\"; }\nfunction use(o: R) { const probe = size(o, o, 1); }",
+        "function key(o: R) { return size(o, 1) ? \"q\" as const : \"b\" as const; }\nfunction size(o: R, n: number) { if (o.q) { const k = key(o); switch (n) { case (o.n[k] = null, 1): break; } return o.q; } return \"\"; }\nfunction use(o: R) { const probe = size(o, 1); }",
+        "function pick(): \"b\" { return \"b\"; }\nfunction size(o: R, n: number) { if (o.q) { const k: \"b\" = pick(); switch (n) { case (o[k] = null, 1): break; } return o.q; } return \"\"; }\nfunction use(o: R) { const probe = size(o, 1); }",
+    ] {
+        kept(&format!("{r}{source}"), "string");
+    }
+}
+
+#[test]
+fn a_key_written_as_literals_is_told_while_its_type_is_not() {
+    // What the key may be is read off what is written (I-1198): no `q`.
+    let r = "interface R { a: string | null; b: string | null; q: string | null }\nconst KEY = \"a\";\nconst KEYS = { first: \"a\", second: \"b\" } as const;\nenum E { A = \"a\", B = \"b\" }\ntype Key = \"a\" | \"b\";\n";
+    let within = |key: &str| {
+        format!(
+            "{r}function size(o: R, n: number) {{ if (o.q) {{ const k{key}; switch (n) {{ case (o[k] = null, 1): break; }} return o.q; }} return \"\"; }}\nfunction use(o: R) {{ const probe = size(o, 1); }}"
+        )
+    };
+    for key in [
+        ": Key = n > 1 ? \"a\" : \"b\"",
+        " = KEY",
+        " = KEYS.first",
+        " = E.A",
+        " = (n > 1 ? \"a\" : \"b\") as Key",
+        " = n > 1 ? KEY : (\"b\" satisfies Key)",
+    ] {
+        kept(&within(key), "string");
+    }
+    let looped = |key: &str| {
+        format!(
+            "{r}function f(o: R, n: number): string {{ if (!o.q) {{ return \"\"; }} while (n > 0) {{ const probe = o.q; const k = probe === \"z\" ? {key}; switch (n) {{ case (o[k] = null, 1): break; }} n--; }} return \"\"; }}"
+        )
+    };
+    kept(&looped("\"a\" : \"b\""), "string");
+    // The key's one name is `q`.
+    changed(&looped("\"q\" : \"q\""), "string", "string | null");
+    for key in [" = n > 1 ? \"q\" : \"q\"", " = \"q\" as \"q\""] {
+        changed(&within(key), "string", "string | null");
+    }
+}
+
+#[test]
+fn reads_past_many_writes_by_keys_not_told_yet_are_checked_in_bounded_time() {
+    let count = 1500;
+    let members: String = (0..count)
+        .map(|at| format!("p{at}: string | null; "))
+        .collect();
+    let cases: String = (0..count)
+        .map(|at| format!("case (o.n{}[k] = null, {at}): break; ", at % 3))
+        .collect();
+    let reads: String = (0..count).map(|at| format!("o.p{at}; ")).collect();
+    let source = format!(
+        "interface R {{ {members} q: string | null; n0: R; n1: R; n2: R }}\nfunction key(o: R) {{ return size(o, 1) ? \"q\" as const : \"p1\" as const; }}\nfunction size(o: R, n: number) {{ if (o.q) {{ const k = key(o); switch (n) {{ {cases} case (o[k] = null, -1): break; }} {reads} return o.q; }} return \"\"; }}\nfunction use(o: R) {{ const probe = size(o, 1); }}"
+    );
+    let (checked, elapsed) = timed(source);
+    assert_eq!(checked.probes, vec!["string | null".to_string()]);
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+}
+
+#[test]
 fn reads_past_many_writes_by_an_assigned_key_are_checked_in_bounded_time() {
     let cases = "case (o[m] = \"x\"): break; ".repeat(1500);
     let reads = "o.r, ".repeat(40);

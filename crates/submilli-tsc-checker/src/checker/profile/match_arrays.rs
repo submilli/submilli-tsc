@@ -35,43 +35,83 @@ use rustc_hash::FxHashSet;
 
 use crate::prelude::*;
 
+/// Most unions, intersections and constraints one in another that
+/// [`Checker::spread_through`] reads: a variable in an intersection in a union,
+/// whose constraint is a union of intersections.
+const SPREAD_LEVELS: u32 = 8;
+
+/// The most members the intersection of what the parts of one are read as
+/// may have, by the product of theirs: the checker reports one too large,
+/// which the program did not write.
+const SPREAD_PRODUCT: usize = 1_000;
+
 /// The prelude's arrays of a regex match.
 const MATCH_ARRAYS: [&str; 2] = ["RegExpMatchArray", "RegExpExecArray"];
 
 impl Checker<'_> {
     /// Row `match-array-elements` (O-122): the type a spread of a value of
     /// `spread` in an array literal is typed by, in `submilli` mode: of a
-    /// match array or an interface over one, its base, `Array<string | undefined>`; of a union, its
-    /// members' each; of a type variable, its constraint's where that holds
-    /// a match array; of any other type, itself.
+    /// match array or an interface over one, its base, `Array<string |
+    /// undefined>`, through unions, intersections and type variables
+    /// ([`Self::spread_through`]); of any other type, itself.
     pub(crate) fn hook_match_array_spread(&mut self, spread: TypeId) -> TypeId {
         if self.compiler_options.submilli_scope().is_none() {
             return spread;
         }
-        let mut read = spread;
-        if self.ty(read).flags.intersects(TypeFlags::INSTANTIABLE) {
-            let constraint = self.get_base_constraint_of_type(read);
+        self.spread_through(spread, SPREAD_LEVELS).unwrap_or(spread)
+    }
+
+    /// `spread` with each match array it may be read as its base, `None`
+    /// where it is none: of a union each member, of a type variable its
+    /// constraint, and of an intersection (`T & RegExpMatchArray`, I-932) the
+    /// parts, which the value is all of (`string[] & RegExpMatchArray` stays
+    /// one of strings; so does one of a product past
+    /// [`SPREAD_PRODUCT`]). Unions, intersections and constraints nest `levels`
+    /// deep at most (a base constraint is of no type variable at its top).
+    fn spread_through(&mut self, spread: TypeId, levels: u32) -> Option<TypeId> {
+        let below = levels.checked_sub(1)?;
+        let flags = self.ty(spread).flags;
+        if flags.intersects(TypeFlags::INSTANTIABLE) {
+            let constraint = self.get_base_constraint_of_type(spread);
             if constraint.is_nil() {
-                return spread;
+                return None;
             }
-            read = constraint;
+            return self.spread_through(constraint, below);
         }
-        let members = if self.ty(read).flags.intersects(TypeFlags::UNION) {
-            self.ty(read).types().to_vec()
-        } else {
-            vec![read]
-        };
+        if !flags.intersects(TypeFlags::UNION_OR_INTERSECTION) {
+            return self.match_array_under(spread, true);
+        }
         let mut found = false;
-        let mut spreads = Vec::with_capacity(members.len());
-        for member in members {
-            let base = self.match_array_under(member, true);
-            found |= base.is_some();
-            spreads.push(base.unwrap_or(member));
+        let mut members = self.ty(spread).types().to_vec();
+        for member in &mut members {
+            if let Some(read) = self.spread_through(*member, below) {
+                *member = read;
+                found = true;
+            } else if flags.intersects(TypeFlags::INTERSECTION)
+                && self.ty(*member).flags.intersects(TypeFlags::INSTANTIABLE)
+            {
+                // (An unbounded one says nothing of the elements.)
+                let constraint = self.get_base_constraint_of_type(*member);
+                *member = if constraint.is_nil() {
+                    self.unknown_type
+                } else {
+                    constraint
+                };
+            }
         }
-        if found {
-            self.get_union_type(&spreads)
+        if !found {
+            None
+        } else if flags.intersects(TypeFlags::UNION) {
+            Some(self.get_union_type(&members))
         } else {
-            spread
+            let mut product = 1_usize;
+            for &member in &members {
+                let of = self.ty(member);
+                if of.flags.intersects(TypeFlags::UNION) {
+                    product = product.saturating_mul(of.types().len());
+                }
+            }
+            (product <= SPREAD_PRODUCT).then(|| self.get_intersection_type(&members))
         }
     }
 

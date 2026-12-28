@@ -59,6 +59,10 @@ pub(super) enum MappedInstance {
     Held(u8),
 }
 
+/// How many mapped types, one over another, a type parameter's constraint is
+/// read through ([`Checker::is_view_of`]).
+const VIEWS: usize = 8;
+
 impl Checker<'_> {
     /// The flow type of `reference`, the parameter a type predicate names or
     /// `this`, at `flow` in its function `container`, of a value of the type
@@ -273,7 +277,8 @@ impl Checker<'_> {
         }
         let mut held = 0;
         for member in self.members_of_union(constraint) {
-            // (`T extends Readonly<T> | string`: it adds nothing of its own.)
+            // (`T extends Readonly<T> | string`: what it lets through is told
+            // of the whole, `primitives_of_own_view`.)
             if member == mapped {
                 continue;
             }
@@ -288,7 +293,41 @@ impl Checker<'_> {
             }
             held |= self.primitives_of_kind(member);
         }
-        held
+        held | self.primitives_of_own_view(parameter)
+    }
+
+    /// The primitives ([`PRIMITIVE_BITS`]) that the constraint of
+    /// `parameter` lets through as its own view, all of them: `T extends
+    /// Readonly<T>` bounds nothing, as `Readonly<number>` is `number`
+    /// (I-1469). (Read as it is written: the constraint at a primitive, which
+    /// the program does not ask for, may be an error of its own.)
+    fn primitives_of_own_view(&mut self, parameter: TypeId) -> u8 {
+        let constraint = self.get_constraint_of_type_parameter(parameter);
+        let is_own_view = constraint.is_some()
+            && self
+                .members_of_union(constraint)
+                .into_iter()
+                .any(|member| self.is_view_of(member, parameter));
+        if is_own_view { 0b1111 } else { 0 }
+    }
+
+    /// Whether `t` is a mapped type over the properties of `parameter`, or
+    /// over such a one, that renames none: a primitive's is the primitive.
+    fn is_view_of(&mut self, t: TypeId, parameter: TypeId) -> bool {
+        let mut at = t;
+        for _ in 0..VIEWS {
+            if !self.is_generic_mapped_type(at)
+                || !self.is_mapped_type_with_keyof_constraint_declaration(at)
+                || self.get_name_type_from_mapped_type(at).is_some()
+            {
+                return false;
+            }
+            at = self.get_modifiers_type_from_mapped_type(at);
+            if at == parameter {
+                return true;
+            }
+        }
+        false
     }
 
     /// The primitives whose type the type `t` is of: a literal, an enum or a

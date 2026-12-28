@@ -148,6 +148,24 @@ fn a_program_a_layer_row_rejects_is_typescripts_in_pin_mode() {
 }
 
 #[test]
+fn a_setter_alone_read_past_a_cast_or_a_generic_is_typescripts_in_pin_mode() {
+    // `setter-only-read` (O-120), past a cast, by a key of a type parameter,
+    // in a mapped type and in an intersection (I-1045).
+    let none: [&str; 0] = [];
+    for body in [
+        "console.log((new W() as { w: number }).w);",
+        "function get<T, K extends keyof T>(o: T, k: K): T[K] { return o[k]; }\nconsole.log(get(new W(), \"w\"));",
+        "function ro<T>(x: T): Readonly<T> { return x; }\nconsole.log(ro(new W()).w);",
+        "console.log(Object.assign(new W(), { w: 3 }).w);",
+    ] {
+        let source = format!("class W {{ v = 1; set w(n: number) {{ this.v = n; }} }}\n{body}\n");
+        let (ours, pin) = codes(&source);
+        assert_eq!(pin, none, "{source}");
+        assert_eq!(ours, ["STC0118"], "{source}");
+    }
+}
+
+#[test]
 fn a_call_of_object_assign_is_of_the_type_of_its_value_in_submilli_mode_alone() {
     // Rows `object-assign-primitive-source` (O-215),
     // `object-assign-nullish-source` (O-216) and

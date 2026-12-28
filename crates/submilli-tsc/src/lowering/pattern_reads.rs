@@ -1295,11 +1295,17 @@ impl<'l> Lowerer<'l, '_> {
     /// literal's type (the literal as written, which its widened type is
     /// not) that has no such property (`getPropertyTypeForIndexType` with
     /// `AllowMissing`), which the value has not either ([`LiteralMiss::Missing`])
-    /// but where the literal has a spread, whose value may hold it, or the
+    /// but where the literal spreads a value that may hold it, or the
     /// name is one every object inherits ([`LiteralMiss::Spread`],
     /// [`LiteralMiss::Inherited`]).
     fn literal_miss(&mut self, held: &Held, name: &str) -> LiteralMiss {
-        crate::absent_member_rules::literal_miss(self.checker, held.checked, name)
+        crate::absent_member_rules::literal_miss(
+            self.checker,
+            self.ast,
+            &mut self.spread_names,
+            held.checked,
+            name,
+        )
     }
 
     /// The STC0025 error of a defaulted property `name` of the object

@@ -510,15 +510,24 @@ fn a_defaulted_property_a_literals_spread_may_hold_is_rejected() {
             "const { a, ...r } = { a: 1, r: 2 }; const g = ({ b = 2 } = { ...x }): void => console.log(b); g(); console.log(a, r);",
         ),
         ("x: { a: number }, { b = 2 } = { ...x }", "console.log(b);"),
-        // (A literal's type does not say which literal a value is of: that
-        // of the literals written there may stand for `{ ...x }`, I-930.)
+        // One value of several, and a value in a spread literal.
         (
             "x: { a: number }, d: boolean",
-            "const { a, b = 2 } = d ? { ...{ a: 1 } } : { ...x }; console.log(a, b);",
+            "const { a, b = 2 } = { ...(d ? { a: 1 } : x) }; console.log(a, b);",
         ),
         (
-            "d: boolean",
-            "const { a = 0, b = 2 } = { ...(d ? { a: 1 } : {}) }; console.log(a, b);",
+            "x: { a: number }",
+            "const { a, b = 2, c } = { ...{ c: 1, ...x } }; console.log(a, b, c);",
+        ),
+        // A literal written with the property, which a cast's type leaves
+        // out, and one written with a name no type tells.
+        (
+            "",
+            "const { a, b = 2 } = { ...({ a: 1, b: \"s\" } as { a: number }) }; console.log(a, b);",
+        ),
+        (
+            "k: number",
+            "const { a, b = 2 } = { ...({ [k]: \"s\" } as { a?: number }) }; console.log(a, b);",
         ),
         (
             "x: { a: number }",
@@ -549,6 +558,83 @@ fn a_defaulted_property_a_literals_spread_may_hold_is_rejected() {
     ] {
         accepted(&program(parameters, body));
     }
+}
+
+#[test]
+fn a_defaulted_property_of_a_literal_that_spreads_literals_alone_is_accepted() {
+    // Each property the value may have is written there (I-930).
+    for (parameters, body) in [
+        (
+            "d: boolean",
+            "const { a = 0, b = 2 } = { ...(d ? { a: 1 } : {}) }; console.log(a, b);",
+        ),
+        (
+            "v: number | undefined",
+            "const { a, b = 2 } = { a: 1, ...(v !== undefined && { a: 3 }) }; console.log(a, b);",
+        ),
+        ("{ a = 0, b = 2 } = { ...{ a: 1 } }", "console.log(a, b);"),
+        (
+            "d: boolean",
+            "const { a = 0, b = 2 } = { ...{ ...(d ? { a: 1 } : null) } }; console.log(a, b);",
+        ),
+        (
+            "d: boolean",
+            "let a: number, b: number; ({ a = 0, b = 2 } = { ...(d ? { a: 1 } : undefined) }); console.log(a, b);",
+        ),
+        (
+            "d: boolean",
+            "const { p: { a = 0, b = 2 } } = { p: { ...(d ? { a: 1 } : {}) } }; console.log(a, b);",
+        ),
+    ] {
+        accepted(&program(parameters, body));
+    }
+    // What the literal is given since, and another value beside it, are row
+    // `held-literal-default`'s; a name every object inherits is its own row's.
+    rejected(
+        "",
+        "const e = []; e.push({ ...{ a: 1 } }); const { b = 2 } = e[0]; console.log(b);",
+        "b",
+        "TypeScript types `b` by its default alone, as this object literal's type does not list it, but the object may have been given a `b` since",
+        DECLARED,
+    );
+    rejected(
+        "x: { a: number }, d: boolean",
+        "const { a, b = 2 } = d ? { ...{ a: 1 } } : { ...x }; console.log(a, b);",
+        "b",
+        "TypeScript types `b` by its default alone, as an object literal written here does not list it, but the value may be one of the type `{ a: number; }` instead, which may hold a `b`",
+        DECLARED,
+    );
+    let found = found(&program(
+        "",
+        "const { a, valueOf: v = 2 } = { ...{ a: 1 } }; console.log(a, v);",
+    ));
+    assert!(
+        matches!(found.as_slice(), [(at, message, _)] if at == "valueOf" && message.contains("inherits from `Object.prototype`")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_literal_of_many_spread_literals_is_read_within_a_time_bound() {
+    let mut value = "{ a: 1 }".to_string();
+    for at in 0..60 {
+        value = format!("{{ ...{value}, p{at}: 1 }}");
+    }
+    let wide: Vec<String> = (0..1_000)
+        .map(|at| format!("...{{ q{at}: 1 }}, "))
+        .collect();
+    let names: Vec<String> = (0..200).map(|at| format!("n{at} = 2, ")).collect();
+    let started = Instant::now();
+    accepted(&format!(
+        "function f(): void {{ const {{ {} ...rest }} = {{ {} ...{value} }}; console.log(n0, rest); }}\n",
+        names.concat(),
+        wide.concat()
+    ));
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]
@@ -999,4 +1085,198 @@ fn a_read_of_a_setter_that_hides_a_getter_is_the_setter_s_error() {
             "{found:?}"
         );
     }
+}
+
+/// What the programs of I-1045 declare.
+const GENERICS: &str = "class W { v = 1; set w(n: number) { this.v = n; } }
+class X extends W { get w(): number { return 9; } set w(n: number) { this.v = n; } }
+class Maybe { set w(n: number | undefined) { } }
+function get<T, K extends keyof T>(o: T, k: K): T[K] { return o[k]; }
+function first<T, K extends keyof T>(xs: readonly T[], k: K): T[K] | null { for (const x of xs) { return x[k]; } return null; }
+function pluck<T, K extends keyof T>(xs: T[], k: K): T[K][] { return xs.map((x) => x[k]); }
+interface Sink<A> { put(a: A): void; }
+function sink<T, K extends keyof T>(o: T, k: K): Sink<T[K]> { return { put: (a: T[K]): void => { o[k] = a; } }; }
+function set<T, K extends keyof T>(o: T, k: K, v: T[K]): T[K] { o[k] = v; return v; }
+function ro<T>(x: T): Readonly<T> { return x; }
+function opt<T>(x: T): Partial<T> { return x; }
+function same<T>(x: T): { [K in keyof T]: T[K] } { return x; }
+function pick<T, K extends keyof T>(o: T, ...ks: K[]): Pick<T, K> { return o; }
+function patched<T>(x: T, part: Partial<T>): Readonly<T> { return x; }
+function made<T>(text: string): Readonly<T> | null { return null; }
+function id<T>(x: T): T { return x; }
+function take(p: { readonly w: number }): number { return p.w; }
+";
+
+#[test]
+fn a_setter_a_generic_reads_by_a_key_is_write_only() {
+    for (body, at) in [
+        ("console.log(get(o, \"w\"));", "get(o, \"w\")"),
+        (
+            "const n: number = get(new W(), \"w\"); console.log(n);",
+            "get(new W(), \"w\")",
+        ),
+        (
+            "console.log(get(o, d ? \"v\" : \"w\"));",
+            "get(o, d ? \"v\" : \"w\")",
+        ),
+    ] {
+        write_only(
+            &format!("{GENERICS}function f(o: W, d: boolean): void {{ {body} }}\n"),
+            &[at],
+        );
+    }
+    for body in [
+        "console.log(get(o, \"v\"), pluck([o], \"v\"));",
+        // A getter beside it, a type with the `undefined` the read gives.
+        "console.log(get(new X(), \"w\"), get(new Maybe(), \"w\"));",
+        // A result that only holds a `T[K]` may be a value that read none.
+        "console.log(first([o], \"w\") === null, pluck([o], \"w\").length);",
+        "sink(o, \"w\").put(7); console.log(o.v);",
+        // A `T[K]` the function is given.
+        "console.log(set(o, \"w\", 3));",
+    ] {
+        accepted(&format!(
+            "{GENERICS}function f(o: W, d: boolean): void {{ {body} }}\n"
+        ));
+    }
+}
+
+#[test]
+fn a_setter_read_off_what_a_call_makes_of_its_type_is_write_only() {
+    for (body, at) in [
+        ("console.log(ro(o).w);", "ro(o).w"),
+        ("console.log(same(o)[\"w\"]);", "same(o)[\"w\"]"),
+        (
+            "console.log(pick(o, \"v\", \"w\").w);",
+            "pick(o, \"v\", \"w\").w",
+        ),
+        ("const r = ro(o); console.log(r.v, r.w);", "r.w"),
+        (
+            "const r = ro(o); const q = d ? r : r; console.log(q.w);",
+            "q.w",
+        ),
+        ("const { w } = ro(o); console.log(w);", "w"),
+        ("let w: number; ({ w } = ro(o)); console.log(w);", "w"),
+        // A use of it at a type that reads the property.
+        ("console.log(take(ro(o)));", "ro(o)"),
+        ("const r = ro(o); console.log(take(r));", "r"),
+        (
+            "console.log(Object.assign(o, { w: 3 }).w);",
+            "Object.assign(o, { w: 3 }).w",
+        ),
+        (
+            "const r = Object.assign(o, { w: 3 }); console.log(r.v, r.w);",
+            "r.w",
+        ),
+        (
+            "const { v, w } = Object.assign(o, { w: 3 }); console.log(v, w);",
+            "w",
+        ),
+        ("const r = ro(d ? o : new Z()); console.log(r.w);", "r.w"),
+    ] {
+        write_only(
+            &format!(
+                "{GENERICS}class Z {{ v = 2; set w(n: number) {{ this.v = n; }} }}\nfunction f(o: W, d: boolean): void {{ {body} }}\n"
+            ),
+            &[at],
+        );
+    }
+    for body in [
+        "const r = ro(o); console.log(r.v, id(r).v);",
+        "const { v } = pick(o, \"v\", \"w\"); console.log(v);",
+        "console.log(opt(o).w, ro(new X()).w);",
+        // A use of a union of its views, at the same type.
+        "const r = ro(u); console.log([r].map((q) => q.v), (({ v }) => v)(r));",
+        // A test told the value to be another member, or of the class below.
+        "const r = ro(o); if (r instanceof X) { console.log(r.w, take(r)); }",
+        "const r = ro(k); if (r.kind === \"p\") { const { w } = r; console.log(r.w, w, take(r)); }",
+        "const r = Object.assign(k, { t: 1 }); if (r.kind === \"p\") { console.log(r.w); }",
+        "const r = ro(o); console.log((r as X).w);",
+        // A view of a union with a member that has the property.
+        "const r = ro(u); if (!(r instanceof W)) { console.log(r.w, take(r)); }",
+        "const r = pick(u, \"v\", \"w\"); if (r instanceof W) { return; } const { w } = r; console.log(w);",
+        // The function may be given the value, or no `W` at all.
+        "console.log(patched(o, { w: 3 }).w, made<W>(\"\")?.w);",
+        // The write runs the setter; the value is a `W`.
+        "Object.assign(o, { w: 3 }); const r: W = Object.assign(o, { w: 3 }); r.w = 4; const s = Object.assign(o, { w: 3 }); s.w = 5; console.log(r.v, s.v);",
+        "console.log(Object.assign({ w: 1 }, { w: 3 }).w, Object.assign(new X(), { w: 3 }).w);",
+    ] {
+        accepted(&format!(
+            "{GENERICS}class K {{ readonly kind = \"k\"; v = 1; set w(n: number) {{ this.v = n; }} }}\nfunction f(o: W, u: W | {{ v: number; w: number }}, k: K | {{ readonly kind: \"p\"; w: number }}): void {{ {body} }}\n"
+        ));
+    }
+}
+
+#[test]
+fn a_cast_to_a_type_that_reads_a_setter_is_write_only() {
+    for (body, at) in [
+        ("console.log((o as { w: number }).w);", "o as { w: number }"),
+        (
+            "const r = <{ readonly w: number }>o; console.log(r.w);",
+            "<{ readonly w: number }>o",
+        ),
+        ("console.log((n as { w: number }).w);", "n as { w: number }"),
+    ] {
+        write_only(
+            &format!("{GENERICS}function f(o: W, n: W | null): void {{ {body} }}\n"),
+            &[at],
+        );
+    }
+    for body in [
+        // A class that derives from it, which a test tells; what the type
+        // does not read; the setter again; `undefined`.
+        "console.log((o as X).w);",
+        "console.log((o as { v: number }).v);",
+        // Which member of the union the value is.
+        "console.log((u as { w: number }).w);",
+        "const s = o as { set w(n: number) }; s.w = 3;",
+        "console.log((o as { readonly w?: number }).w);",
+        "console.log((o as W).v, o satisfies W);",
+    ] {
+        accepted(&format!(
+            "{GENERICS}function f(o: W, u: W | {{ w: number }}): void {{ {body} }}\n"
+        ));
+    }
+}
+
+#[test]
+fn many_uses_of_calls_with_a_setter_are_read_within_a_time_bound() {
+    // Each `const` of the one before it, and each read many times.
+    let mut body = String::from("const r0 = ro(o);");
+    for at in 1..1_500 {
+        write!(body, " const r{at} = r{};", at - 1).unwrap();
+    }
+    body.push_str(&" r1499.v;".repeat(1_500));
+    body.push_str(&" get(o, \"v\"); ro(o).v;".repeat(1_500));
+    let started = Instant::now();
+    accepted(&format!("{GENERICS}function f(o: W): void {{ {body} }}\n"));
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_generic_over_an_alias_that_grows_without_end_is_read_within_a_time_bound() {
+    // Each step of `J` is a new type: the parameters are read so far, once
+    // for each function.
+    let mut source = String::from("class W { v = 1; set w(n: number) { this.v = n; } }\n");
+    let mut calls = String::new();
+    for at in 0..16 {
+        write!(
+            source,
+            "type J{at}<T, U> = [T, J{at}<U, T | U[]>] | [];\nfunction f{at}<T>(t: T, x?: J{at}<T, T>): number {{ return 1; }}\nfunction r{at}<T>(t: T): J{at}<T, T> {{ return []; }}\n"
+        )
+        .unwrap();
+        write!(calls, "f{at}(new W()); r{at}(new W()); ").unwrap();
+    }
+    write!(source, "function main(): void {{ {calls} }}\nmain();\n").unwrap();
+    let started = Instant::now();
+    accepted(&source);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
 }

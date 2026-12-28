@@ -13,7 +13,9 @@
 //! - of `undefined` and `null`, nothing (row `object-assign-nullish-source`,
 //!   O-216). What may add nothing is, of one object type, the members that
 //!   no argument before it has, each optional (`Partial<S>`), and else its
-//!   type beside `{}`;
+//!   type beside `{}`. What a tuple of elements that may be missing adds is
+//!   an object type of its elements, each optional, beside its index
+//!   signature (I-1359);
 //! - of a class's instance, a built-in's value, an array, a tuple and a
 //!   function, its own properties (row `object-assign-instance-source`,
 //!   O-217), as a spread's type has them (`isSpreadableProperty`): no
@@ -271,7 +273,7 @@ impl Checker<'_> {
             .all(|&property| self.sym(property).flags.intersects(SymbolFlags::OPTIONAL));
         let infos = self.get_index_infos_of_type(added).to_vec();
         if !is_optional && !infos.is_empty() {
-            return None;
+            return self.elements_if_added(free, &infos);
         }
         let added = if free.len() == properties.len() {
             added
@@ -291,6 +293,33 @@ impl Checker<'_> {
         let partial = self.get_global_type_alias_symbol("Partial", 1, false);
         (partial.is_some() && self.is_declared_by_prelude(partial))
             .then(|| self.get_type_alias_instantiation(partial, &[added], None))
+    }
+
+    /// [`Self::if_added`] of a source of the properties `free` and the
+    /// index signatures `infos`, where these are an element each and the
+    /// elements' (a tuple's own, I-1359): each optional, beside the signatures,
+    /// which type an element that may be absent as they are. `None` of any
+    /// other, as `Partial` would type a signature's with `undefined`.
+    fn elements_if_added(&mut self, free: Vec<SymbolId>, infos: &[IndexInfoId]) -> Option<TypeId> {
+        let are_elements = free.iter().all(|&property| {
+            is_numeric_literal_name(self.ast.names.text(&self.sym(property).name))
+        }) && infos
+            .iter()
+            .all(|&info| self.index_info(info).key_type == self.number_type);
+        let partial = self.get_global_type_alias_symbol("Partial", 1, false);
+        if !are_elements || partial.is_nil() || !self.is_declared_by_prelude(partial) {
+            return None;
+        }
+        let members = self.symbols.new_table();
+        for property in free {
+            let name = self.sym(property).name;
+            self.symbols.set(members, &name, property);
+        }
+        let elements = self.new_anonymous_type(SymbolId::NIL, members, &[], &[], &[]);
+        let optional = self.get_type_alias_instantiation(partial, &[elements], None);
+        let signatures = self.symbols.new_table();
+        let rest = self.new_anonymous_type(SymbolId::NIL, signatures, &[], &[], infos);
+        Some(self.get_intersection_type(&[optional, rest]))
     }
 
     /// Whether a value that is of each type of `held` has a member of the

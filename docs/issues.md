@@ -13534,27 +13534,19 @@ said:
 
 ## I-756 — The covering by what a reported form makes is by type and class identity
 
-- Repro (`submilli` mode, features off): `class C { static self() {
-  return this; } }\nconst k = C.self();\nconst K2 = C;\nconsole.log(k,
-  K2);` gives STC0058 at `C` alone; once the repair is applied (`const K2
-  = () => new C();`), STC0025 "the type `typeof C`" appears at `self`.
-  Likewise `function f(a: string, ...r: number[]) {}` with `const q =
-  args(f);` of a generic `args<A extends unknown[]>(fn: (...a: A) =>
-  void): A | undefined` beside `let p: Parameters<typeof f> | undefined;`
-  gives STC0059 at `Parameters<typeof f>` alone; once `p` is fixed, the
-  refusal at `args(f)` appears (found by PRF-013's review, round 2,
-  2026-12-14).
-- Cause: the lowering covers a refusal of a type that holds a class's
-  constructor type whose read or type query the rule reported, and a
-  rest tuple a reported reference is (`feature_rules::Made`, D-867), by
-  the class's symbol and the interned tuple type, not by the form that
-  made the refused type. A form of no error (`this` in a static method,
-  an inference that interns the same tuple) is covered while the other
-  error stands.
+- Repro (`submilli` mode, features off): `class C { static self() { return this; } }\nconst k =
+  C.self();\nconst K2 = C;` gives STC0058 at `C` alone; once its repair is applied (`const K2 =
+  () => new C();`), STC0025 "the type `typeof C`" appears at `self`. Likewise a generic's inferred
+  rest tuple beside a `Parameters<typeof f>` that is the same tuple.
+- Cause: the lowering covers a refusal of a type that a reported form makes (`feature_rules::Made`,
+  D-867) by the class's symbol and the interned tuple, not by the form that made the refused type.
 - Pin behavior: accepted.
-- Owner: PRF-111 (profile closure: one root diagnostic per cause), or
-  EXT-001 once it lowers class values and rest tuples and the covering
-  goes.
+- Restated by PRF-111 (2026-12-28, D-1303): kept. The checker interns a type and records no form that
+  made it, so nothing tells the two apart; to cover by the form alone would report a second error for
+  each use of the first. No error is lost and none is wrong: the second appears when the first is
+  repaired. Tests state both halves (`crates/submilli-tsc/tests/feature_rules.rs`,
+  `an_inferred_rest_tuple_identical_…`, `a_class_a_static_method_gives_…`).
+- Owner: EXT-001, whose lowering of class values and rest tuples ends the refusals and the covering.
 
 ## I-757 — `new C!()` of a class is refused by the lowering
 
@@ -16346,39 +16338,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-881 — Row `closure-parameter-default` rejects some values that are never `undefined`
 
-- The rest closed by PRF-034 (D-1021): the row's analysis is removed.
-- Closed by PRF-031 (D-1009): each program is accepted but `Box2.of(1).get()`.
-  Left, over-refusals
-  with their repair in the note, as TypeScript itself would type the read by
-  the read: a value no annotation states (a `typeof`'s type, a member with no
-  annotation whose value is no primitive literal, a value typed by the
-  parameter that a later write may change, a `this` that its method
-  declares), a member of an index signature, whose value may be missing, a
-  generic call of a function with no written result (`Box2.of(1).get()`), one
-  whose arguments do
-  not tell each type parameter of its result or one of whose callbacks writes
-  its parameter's type, and an `||` or `&&` whose left operand's type is
-  computed.
-- Programs (PRF-030's reviews, 2026-12-24), each write in `function f(…, p:
-  number | undefined = 0): number { const g = (): number => p; <write>;
-  return g(); }`: `p = b.v` or `p = b.m()` where a base class or interface
-  declares the member; `const b = new Box(1); p = b.v`; `p = s.v` of a union
-  whose every member has `v: number`, or of the member a test of `s.kind`
-  left; `const l = { n: { v: 1 } }; p = l.n.v`; `for (const [, x] of m) { p =
-  x; }` of a `Map<string, number>`, `m.values()`, `xs.entries()`; `xs.map((x)
-  => x + 1)[0]`; `Box2.of(1).get()` where `of` declares no result; a
-  contextual parameter (`xs.forEach((x) => { p = x; })`); a computed or
-  generic alias's type (`Maybe<number>["v"]`); a barrel whose two `export *`s
-  give one name; what the parameter's value types and nothing writes since
-  (`const o = { v: p }; p = o.v`, `p = id(p)`).
-- TypeScript: accepts them, and JavaScript stores a number. Ours: TS2322 at
-  the closure's read, with the repair (`const v: number = b.v; p = v;`).
-- Cause: the written types (D-999) do not follow these; asking the checker
-  for the value's type there may ask for the read being typed.
-- Fix: follow heritage clauses with their type arguments, a union's members
-  and a nested literal; or decide the row after the check, from the recorded
-  type of each assigned value, as the layer's rules do.
-- Owner: PRF-111 (D-1011), for what is left.
+- Closed by PRF-111 (2026-12-28, D-1303): the row's analysis is gone since PRF-034 (D-1021), and with
+  it each over-refusal: a member of no annotation, a `this`, a generic call of no written result
+  (`Box2.of(1).get()`), a loop's variable, a callback's write. Parity
+  `1278_values_a_closure_reads_of_a_defaulted_parameter.ts`; hook test
+  `a_closure_reads_what_no_annotation_states_…`. A read that may find no value (`p = xs[9]`) is row
+  `missing-read-storage`'s, by its own decision.
 
 ## I-882 — A read after an `instanceof` nested in an `in` test is an error
 
@@ -17230,23 +17195,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-930 — A defaulted property is refused of a literal that spreads literals alone
 
-- Program (found by PRF-007's behavior review; the base refused it, STC0025):
-  `const { a = 0, b = 2 } = { ...(c ? { a: 1 } : {}) };`, and the common `{ a: 1,
-  ...(v !== undefined && { a: 3 }) }`. As the default of a parameter of no
-  annotation, `function f({ a = 0, b = 2 } = { ...{ a: 1 } })`, the base ran it
-  right, `"3"`, by TypeScript's type of the default, padded with the names of the
-  pattern; O-149 refuses it now, as it does `{ ...x }` there.
-- TypeScript: accepts it, and `b` is `2`: no spread value has a `b`.
-- Ours: STC0093 of row `literal-spread-member` (O-149), whose "may hold a `b`" is
-  not true of it. The type does not tell: TypeScript reduces a union of this
-  literal and of `{ ...x }` to one of the two, a variable may hold it, and a
-  literal with a computed key loses its index signature when it is spread. An
-  exemption by the literal behind the type gave a wrong value in silence each time
-  (PRF-007's first fix check) and was taken back.
-- Fix: read the pattern's own initializer: exempt where every value it makes is
-  such a literal, with no computed key, in the rule and in the lowering.
-- Repair for the program: a type (`const o: { a?: number; b?: number } = …`).
-- Owner: PRF-111.
+- Closed by PRF-111 (2026-12-28, D-1298): the rule reads the pattern's own initializer; where each
+  value it makes is a literal that spreads literals written there, by a condition, a `&&` or another
+  spread too, and none has the property, the default is its value. Left, by the row: a cast in it
+  whose literal has the property, a computed key that no type tells, and a value beside them. Tests:
+  `crates/submilli-tsc/tests/absent_member_rules.rs`; parity `1279`.
 
 ## I-931 — A defaulted element by a key of a literal and `number`, of a literal with an index signature, is not lowered
 
@@ -17259,36 +17212,30 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-932 — A spread of a type parameter's intersection with a regex match gives strings
 
-- Program (found by PRF-007's behavior review; the base has it): `function f<T>(m: T
-  & RegExpMatchArray): string[] { return [...m]; }`.
-- TypeScript: accepts it (its library's elements are strings); a group that took no
-  part is an `undefined` in the `string[]`.
-- Ours: the same; row `match-array-elements` (O-122) wants TS2322.
-  `match_array_under` (`checker/profile/match_arrays.rs`) reads an interface's bases
-  and a bound, and no intersection's members.
-- Owner: PRF-111.
+- Closed by PRF-111 (2026-12-28, D-1303): `match_array_under` reads the parts of an intersection
+  and the members of a union too, so the spread gives `(string | undefined)[]` and the program is
+  TS2322. Test: `global_scope.rs` (`a_match_arrays_groups_…`); parity `1283`.
 
-## I-954 — A local TypeScript narrows to a type its value is not of traps
+## I-954 — A narrowed read of a plain local whose value is of another type traps
 
-- Programs (PRF-032 and its behavior review, 2026-12-27): `type P = { a: number
-  }; type Q = { b: number }; function f(x: P | undefined, y: Q | undefined):
-  number { if (x === y) { return x === undefined ? 0 : 1; } return 2; }` called
-  with one `{ a: 1, b: 2 }` twice (row `narrowing-equality-overlap`); the same of
-  a `Box<P>` and a `Box<Q>` whose member is `readonly`; and `let c = v; if (c === (c = w, "a")) return
-  c.toUpperCase();` of a `w` that holds `5` (row `compared-operand-write`).
-- JavaScript: `1`, `1`, and a `TypeError` the program can catch.
-- Ours, on the pinned back end: the trap `cast failure`, which the program
-  cannot catch. The base does the same. Upstream's front end does not narrow so
-  (the first gives `1`) or rejects the program.
-- Cause: TypeScript's narrowing is unsound there, and the back end casts the
-  narrowed read of a local to its type by a cast whose failure is a trap; the
-  read of a global, a captured local or a path that may be stale throws a
-  `TypeError` where a use needs the type (D-1021).
-- Fix: the rows, where the operator approves them; for a row that is dropped, a
-  tested cast of the local, which throws a `TypeError`.
-- Owner: PRF-111, with the two rows.
-
-- Owner: DIA-004.
+- Upstream note (SUB-2880; row `misjudged-local-narrowing`). TypeScript narrows a local wrongly at
+  `let c = v; if (c === (c = w, "a")) return typeof c;` (row `compared-operand-write`, dropped by
+  O-257: TypeScript's behavior kept) and in the clause of `switch (x) { case y: … }` of an object
+  that is of both types (row `switch-equality-overlap`, `Proposed`). An `x === y` narrows as the
+  value is since PRF-052 (O-253).
+- JavaScript: the value as it is (`"number"`); a use that needs the type throws a `TypeError`.
+- The pinned back end: the trap `cast failure`, which the program cannot catch, at any read of the
+  narrowed local (`typeof c`, `String(c)`, a call). It follows such a value where the read is of a
+  path, a global or a captured local (`connect_live_narrow_read`), and where the value came through
+  an array, a field or a callback, which widens the local: parity `1285` runs as JavaScript.
+- Proposed fix (upstream): the read of a plain local whose narrowed type is not its declared one is
+  followed too, at least of one assigned after its declaration or narrowed to leave an object out.
+- A tested cast in our lowering, which this note asked for before, was built by PRF-111 and taken back
+  (D-1302): it throws where the use needs no type, so it broke each program that a widened local
+  runs right today, and it was a rewrite for the back end's sake (D-190).
+- Parity: `1287_a_local_narrowed_to_a_type_it_is_not_of.ts` and
+  `1288_an_object_a_case_leaves_out_of_its_switch.ts`, with their ledger entries.
+- Owner: upstream (SUB-2880).
 
 ## I-984 — A value TypeScript rules out, where the back end needs the type of its place
 
@@ -17413,26 +17360,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1045 — A setter alone read by a key of a type parameter, past a cast, or in a generic's mapped type or intersection, is accepted
 
-- Programs (PRF-008, D-1070; the last three by its behavior review, round 1):
-  `function get<T, K extends keyof T>(o: T, k: K): T[K]
-  { return o[k]; }`, `get(new W(), "w")` of a `class W { set w(n: number) {} }`; and
-  `(new W() as { w: number }).w`; `function ro<T>(x: T):
-  Readonly<T> { return x; }`, `ro(new W()).w` (a `Pick<T, keyof T>` or a mapped type of
-  one's own too); `Object.assign(new W(), { w: 3 }).w`; and
-  `function both<A, B>(a: A, b: B): A & B { … }`, `both(new W(), { w: 3 }).w`.
-- TypeScript: accepts each, typed `number`. JavaScript: `undefined`.
-- Ours: the same, as at the base. The first is `T["w"]` at the call, whose member
-  no rule reads; the second is the cast's, whose view the strict check does not
-  relate; the third is `Readonly<W>`, an ordinary property that any value may give, so
-  its read is no error (`const p: Readonly<W> = { v: 1, w: 2 }`), and its view of a `W`,
-  the error at `const p: Readonly<W> = new W()`, is related in the generic only, of a
-  `T`; the last two are `W & { w: number }`, whose member reads where one part's does
-  (`Object.assign` runs the setter, and defines no property).
-- Fix: the instance of `T[K]` of a setter alone is `undefined` in the strict check; a
-  call that instantiates a mapped type or an intersection with a type of a setter alone
-  relates the argument to the result's view of it; a cast to a type that reads such a
-  member is refused with rows `cast-erased`'s.
-- Owner: PRF-111.
+- Closed by PRF-111 (2026-12-28, D-1299) but for what a signature does not tell: a cast, a key of a
+  type parameter, a mapped type over a type parameter and `Object.assign` are STC0118 at the cast,
+  the call, or the read. Tests: `crates/submilli-tsc/tests/absent_member_rules.rs`,
+  `rules_in_both_modes.rs`; parity `1284`. The rest is I-1734.
 
 ## I-1046 — Second errors and a repair of the class and module rows in rare forms
 
@@ -17701,30 +17632,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1196 — What an operand may be is asked of its stated type alone
 
-- Found by PRF-035 (2026-12-27). Whether an operand of a condition may be
-  falsy and there, or truthy and not `true`, is asked of the type the program
-  states for it (`profile/stated_types.rs`), never of a flow walk, whose
-  answer would depend on the walk it is asked in. So rows O-205, O-206, O-210
-  and O-212 keep a wider type than JavaScript's values where that is wider
-  than the operand's own:
-  - an operand narrowed before: `if (typeof m === "boolean") { switch (true) {
-    case m || typeof x === "string": break; default: x; } }` of an `m: boolean |
-    "x"` leaves `x` a `string | number`;
-  - an operand of no read, no call and no test (`o[key] || …`);
-  - while another type is inferred (any `const v = p` of the clause asks so),
-    a call of a function whose result is neither written nor inferred yet, a
-    variable whose first value is one, and an object whose members ask for the
-    base a class computes. (A call of a type guard of the variable read is
-    known for a `boolean`: `case isDog(p):` narrows.)
-  And a way that row O-210 adds may read the first value of a variable that
-  asks for the function being inferred: `function g(): 1 | null { return 1; }
-  function f(n: number) { let y: 0 | 1 | null = f(n); if ((y &&=
-  g())?.toString()) { return y; } return null; }` is TS7023, as TypeScript has
-  it for `(y && g())?.toString()` (the rust review's first fix check).
-- TypeScript: the narrower type.
-- Ours: an error only where the program needs the narrower type; a test of its
-  own, or `!!(…)`, narrows.
-- Owner: PRF-111 (over-refusals of the profile's rules).
+- Closed by PRF-111 (2026-12-28, D-1300) for a variable of primitives, narrowed before
+  its condition, that nothing assigns, an operand read by a key (`m[k] || …`) and the direct cycle of
+  `(y &&= g())?.toString()`. Tests: `src/condition_value_hook_tests.rs`, `src/left_way_hook_tests.rs`;
+  parity `1281`. The rest, a property among it, is I-1735.
 
 ## I-1197 — The `false` of a negated logical expression has no way into a member read
 
@@ -17738,28 +17649,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1198 — A write of a `case`'s test by a key whose type is being inferred is passed over
 
-- Found by PRF-035's rust review (2026-12-27, first fix check), at the base for
-  every write of a property path: `interface R { a: string | null; b: string |
-  null; q: string | null } function key(o: R) { return size(o, 1) ? "q" as
-  const : "b" as const; } function size(o: R, n: number) { if (o.q) { const k =
-  key(o); switch (n) { case (o[k] = null, 1): break; } return o.q; } return "";
-  }`. Row `case-test-assignment` gives `o.q` its declared type past the
-  `switch`, but the name `k` gives asks for the result of `size`, which is being
-  inferred, a cycle TypeScript has not; so the write is passed over there
-  (`key_is_told`, `profile/case_writes.rs`).
-- Also passed over then: a key with a literal type written and a first value
-  that is no literal (`const k: "q" = pick()`), though the type tells the name;
-  and one whose written type, or `satisfies` type, asks for an expression's
-  (`const k: keyof ReturnType<typeof size> = "q"`). A read kept in a `const` of
-  a loop shows it too: `if (!o.q) { return; } while (n > 0) { const c = o.q;
-  const k = c === "z" ? "q" : "q"; switch (n) { case (o[k] = null, 1): break; }
-  n--; }` leaves `c` a `string`, which may be `null` on the second turn.
-- TypeScript: no error, and `size` is a `string`; JavaScript may return `null`.
-- Ours: as TypeScript's while the result is inferred.
-- Fix: take such a write for one of every property of its object, which rejects
-  sound programs too; ask a written literal type for the name before the first
-  value.
-- Owner: PRF-111 (the closure of the profile's rows).
+- Closed by PRF-111 (2026-12-28, D-1301): while the key is not told, such a write counts for one of
+  every property of its object; a literal type written with the key, and the written result of the
+  function its value calls, tell it. Tests: `src/loop_condition_hook_tests.rs`; parity `1286`. What it
+  costs is in I-1735.
 
 ## I-1199 — Writes of `case`s' tests by a constant key that no literal gives are asked again at each reset node
 
@@ -17917,27 +17810,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1259 — An equality in a function whose result is inferred may leave out a type its object is of
 
-- Found by PRF-052 (2026-12-27), row `narrowing-equality-overlap` (D-1140).
-  While a type is being inferred, the row asks only of members whose types are
-  written, as to ask for an inferred one could be a circularity TypeScript has
-  not, and leaves TypeScript's type where that does not tell:
-
-  ```ts
-  type K = { a: number; k: string }; type L = { b: number; k: string };
-  const f = (x: Readonly<K> | undefined, y: Readonly<L> | undefined) =>
-    x === y ? ((n: undefined): string => "q")(x) : "s";
-  ```
-
-  A mapped type's properties are not told there, so `x` is `undefined` in the
-  branch, though one object may be of both types. With the result of `f`
-  written (`): string =>`) the argument is an error, as the row says. A type
-  that names `f`'s own result (`k: ReturnType<typeof f>`) and a class with a
-  method of no written result, whose name what stays has too, do the same.
-- TypeScript: no error in either form; here the inferred one is accepted, as
-  before the row.
-- Fix: tell the members of a mapped or an instantiated type by those it is
-  made of, where these are written, and settle the others after the inference.
-- Owner: PRF-111.
+- Closed by PRF-111 (2026-12-28, D-1301): a mapped and an instantiated type are told by the members
+  they are made of. A type that names the function's own result is told once it is inferred, and may
+  be of one object with the other till then. Tests: `src/overlap_hook_tests.rs`; parity `1286`.
 
 ## I-1260 — A spread of a value that keeps `void` past a test gives an error with no note
 
@@ -18256,14 +18131,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1359 — An element of an optional array or tuple cannot be tested off the value of `Object.assign`
 
-- Found by PRF-061's rust review, fix check 1 (2026-12-28): `const r =
-  Object.assign({ z: 1 }, t); r[0] ?? "u"` of a `t: [number, string] |
-  undefined`: TS7053 (an implicit `any`), as `r` may be a `{ z: number }`
-  (O-216's union). The base refused it with STC0025.
-- TypeScript: accepts it, and types `r[0]` a `number`. JavaScript: the
-  element, or `"u"`.
-- A fix: an object type of optional elements for what a tuple may add.
-- Owner: PRF-111.
+- Closed by PRF-111 (2026-12-28, D-1303): what a tuple may add is an object type of its elements,
+  each optional, beside its index signature, so `r[0]` is a `number | undefined`. Tests:
+  `crates/submilli-tsc/tests/copy_rules.rs`; parity `1280`.
 
 ## I-1404 — A package's class that inherits a protected constructor is taken for the one that declares it
 
@@ -18585,20 +18455,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1469 — A type parameter bounded by its own view counts as always truthy
 
-- Programs (PRF-010's second fix check, 2026-12-28): `function g<T extends
-  Readonly<T>>(t: T & { a?: number }): false { return !t; }` at `g<number>(0)`,
-  and `function g<T extends Readonly<T>>(t: T, d: string): string { return
-  String(t || d); }` at `g<number>(0, "d")`.
-- JavaScript: `true` and `d`. TypeScript types them as ours.
-- Ours, as at PRF-010's base: both accepted; the first gives `false`, the second
-  traps ("type mismatch: expected T, got string"). It is a rest of row
-  `empty-object-route-truthiness` (O-190).
-- Cause: `primitives_an_instance_holds` (`profile/empty_object_route.rs`) passes
-  over a constraint that is the mapped type itself, as it adds nothing beside
-  others (`T extends Readonly<T> | string`). Alone it bounds nothing: every
-  primitive satisfies it.
-- Fix: where no other member of the constraint is left, every primitive.
-- Owner: PRF-111.
+- Closed by PRF-111 (2026-12-28, D-1303): a type parameter bounded by its own view (a
+  mapped type over it that renames nothing) holds each primitive.
+  Tests: `src/profile_hook_tests.rs`; parity
+  `1282`. The back end's truth of a `T & { a?: number }` that holds one is row
+  `structural-object-truthiness`'s. Left, as TypeScript has it: a constraint that is an intersection
+  with a weak type (`T extends Readonly<T> & { a?: number }`, `t && d` at `g<boolean>(true, "d")`),
+  I-1735.
 
 ## I-1494 — An import or a re-export with import attributes is refused, though it type checks
 
@@ -19232,4 +19095,100 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   type with each place after it (D-1291), 0.15 s at 200 places, 0.60 s at 400. Places of
   one type are asked of once.
 - TypeScript: accepts each in little time.
+- Owner: HRD-002.
+
+## I-1734 — Reads of a setter alone that no signature tells are accepted
+
+- What is left of I-1045 (PRF-111, 2026-12-28, D-1299), of a `class W { v = 1; set w(n: number) { … } }`:
+  - an intersection that a function of the program returns: `function both<A, B>(a: A, b: B): A & B`,
+    `both(new W(), { w: 3 }).w`, which is `undefined` where the body is `Object.assign(a, b)` and `3`
+    where it is `{ ...a, ...b }`;
+  - a generic that is given a `T[K]` or a `Partial<T>` too, or a callback (`part(new W(), { w: 4 }).w`):
+    the value may be the one given;
+  - a call whose declared result only holds a `T[K]` (`T[K] | null`, `T[K][]`, `Promise<T[K]>`,
+    `{ value: T[K] }`), which may be a value that read none (`function queue<T, K extends keyof T>(o: T,
+    k: K): T[K][] { return []; }`);
+  - a method of a generic class by the class's own parameter (`new Box(new W()).get("w")`), a generic
+    called through a variable of a function type that is itself generic, a mapped type within another
+    (`{ readonly value: Readonly<T> }`, `Readonly<T>[]`, `Readonly<Partial<T>>`), a view given to another
+    generic (`ro(ro(new W())).w`, `get(ro(new W()), "w")`), a view of a union with a member that has the
+    property otherwise (`ro(u).w` of the `u` below), which `instanceof W` tells no better than TypeScript
+    does, and a view that no `const` holds: one in a
+    `let`, a field or an array (`for (const r of [ro(new W())]) { r.w }`), a function's own result, a
+    parameter's default, a pattern's rest (`const { ...r } = ro(new W())`);
+  - a cast of a union with a member that has the property otherwise (`u as { w: number }` of a `u: W |
+    { w: number }`), which says which one the value is, and a cast of what holds the value (`[new W()] as
+    { w: number }[]`);
+  - a cast through `unknown` (`w as unknown as { w: number }`), rows `cast-erased`'s: the back end
+    tests it and throws a `TypeError`.
+- One the other way: `const r = ro(o); if (!(r instanceof W)) { r.w; }` of an `o: W` is STC0118 in a branch
+  that never runs, as the type of `r` is the view of `W` there (a view is no `W` by row `nominal-classes`).
+- TypeScript: accepts each, typed `number`. JavaScript: `undefined` at the first and, by the body, at
+  the others.
+- Ours: TypeScript's, but for the one.
+- Fix: read the called function's body where the program holds it (as `predicate_rules` does), or keep
+  TypeScript's typing.
+- Owner: PRF-145.
+
+## I-1735 — What a condition's operands and a `case`'s writes are while another type is inferred
+
+- What is left of I-1196 and I-1198 (PRF-111, 2026-12-28, D-1300, D-1301). In each, ours is the wider
+  type, an error only where the program needs the narrower:
+  - while a function's result is inferred, or any `const v = p` of the clause, an operand is asked of
+    its stated type alone: `function f(m: boolean | "x", x: string | number) { if (m === "x") return "";
+    switch (true) { case m || typeof x === "string": break; default: return x.toFixed(1); } return ""; }`
+    is TS2339, and no error with `: string` written; the target of a `??=` in the condition always is
+    (`if (ok === false) return; if (!(ok ??= typeof x === "string"))`), and so is an operand whose
+    narrowing a write may have made stale: a property (`if (typeof o.m !== "boolean") return ""; switch
+    (true) { case o.m || typeof x === "string": …`), which a call, another name of the object or a getter
+    may give another value, a variable that anything assigns (`m === (m = w, false)`), and one that may be
+    an object (`switch (m) { case y: … }` of one object of both types). To take TypeScript's narrowing of
+    these stopped programs that JavaScript runs;
+  - in a function whose result is inferred, or of a `const probe = o.q` in a loop, `case (o[k] = null,
+    1):` of a `const k` that no literal, condition of literals, `const`, enumeration member, written type
+    or written result tells (a function of an inferred result) resets each property of `o`, also one the
+    write is not of. A key written as a union that its value would narrow to one name (`const k: "q" |
+    "b" = pick()`) resets none, as the pin's assignment by it does. A `const k = KEYS["first"]` of an `as
+    const` object tells none either, where `KEYS.first` does.
+  A value assigned before a way of an operand that the pin's flow lacks, where it is a call that comes
+  back to the function being inferred through another (not by its own name), as a method (`let y: 0 | 1 | null
+  = this.f(n + 1)`) or within another expression (`= n > 0 ? f(n - 1) : null`), is TS7023, as before.
+- One the other way: a `T extends Readonly<T> & { a?: number }` is always truthy, as TypeScript has it,
+  though `g<boolean>` takes a `false`; so is one of another intersection with its view (`T extends Readonly<T> &
+  { readonly length: number }` at a `string`).
+- TypeScript: the narrower type.
+- Fix: ask again once the inference ends, with the errors that depend on it.
+- Repair: a written result; a condition of its own.
+- Owner: PRF-145.
+
+## I-1736 — An index of `Object.assign`'s value misses the target's own element where the source may add nothing
+
+- Found by PRF-111's behavior review (2026-12-28), at the base too: `function f(t: number[] | undefined, i:
+  number): string { const r = Object.assign({ 0: true, z: 1 }, t); const a: number | undefined = r[i];
+  return typeof a; }`.
+- TypeScript: no error (its `r[i]` is the index signature's `number`, whatever the target has at `0`).
+  JavaScript: `f(undefined, 0)` is `"boolean"`. Ours: the back end throws a `TypeError` (`expected number,
+  got boolean`) at the read.
+- Fix: row `object-assign-nullish-source` (O-216) keeps the target's elements beside the array's.
+- Owner: PRF-145.
+
+## I-1737 — A wide object pattern with defaults takes time and memory quadratic in its names
+
+- Found by PRF-111's rust review (2026-12-28), at the base too: `const { a0 = 0, a1 = 1, …, ...r } = { b0:
+  0, b1: 1, … };` of 2,000 names and 2,000 properties lowers in 5.9 s and 3.9 GB. Since D-1298 a literal
+  that spreads such a one (`{ ...{ b0: 0, … } }`), refused before, takes this way too (10 s, 5.6 GB).
+- TypeScript: no error. Ours: right, in time and memory quadratic in the source.
+- Cause: not looked into further. The rules' layer reads these once each; the lowering has most of it, and
+  a program with a type error elsewhere still takes 1.1 s and 1.3 GB at the base.
+- Owner: HRD-002.
+
+## I-1738 — Each use of a view asks each setter's name of each member of its union
+
+- Found by PRF-111's rust review (2026-12-28, fix check 2): `const r = ro(mk())` of a union of 80 classes
+  with 80 setters alone each and a member without them, given 3,200 times to a `t(q: { readonly v: number
+  })`: 13.2 s, 11.6 s at the base (80 classes: `class C0 { readonly k = "k0"; v = 1; set w0(n: number) { }
+  … }`).
+- TypeScript: no error, as ours; the time is uses × names × members, beside what the base spends there.
+- Fix: in `used_view` (`absent_member_rules/setters.rs`), ask `reader_of` for the context first, or keep the
+  answer by type and name.
 - Owner: HRD-002.

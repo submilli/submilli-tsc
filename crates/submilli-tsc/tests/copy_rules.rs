@@ -624,6 +624,48 @@ fn the_value_of_an_object_assign_is_of_what_it_is() {
 }
 
 #[test]
+fn an_element_of_a_tuple_that_may_add_nothing_is_read_off_the_value() {
+    // Each of the tuple's elements is optional (I-1359), as an array's is
+    // by its index.
+    let of = |body: &str| {
+        format!(
+            "function f(t: [number, string] | undefined, o: [number, string?] | null, d: readonly [number, string] | undefined, e: [] | undefined, xs: number[] | undefined, i: number): void {{ {body} }}\n"
+        )
+    };
+    for body in [
+        "const r = Object.assign({ z: 1 }, t); const a: number | undefined = r[0]; const b: string | undefined = r[1]; console.log(a, b, r.z);",
+        "const r = Object.assign({ z: 1 }, t); if (r[1] !== undefined) { console.log(r[1].toUpperCase()); }",
+        "console.log(Object.assign({ z: 1 }, o)[1] ?? \"\");",
+        "console.log(Object.assign({ z: 1 }, d)[i] ?? \"\");",
+        "console.log(Object.assign({ z: 1 }, e).z);",
+        "console.log(Object.assign({ z: 1 }, xs)[0] ?? 0);",
+        "const r = Object.assign({ z: 1 }, t, { q: 2 }); console.log(r[0] ?? r.q);",
+    ] {
+        accepted(&of(body));
+    }
+    for (body, message) in [
+        (
+            "const a: number = Object.assign({ z: 1 }, t)[0]; console.log(a);",
+            "Type 'number | undefined' is not assignable to type 'number'",
+        ),
+        (
+            "console.log(Object.assign({ z: 1 }, t)[1].length);",
+            "possibly 'undefined'",
+        ),
+        (
+            "console.log(Object.assign({ z: 1 }, t)[\"2x\"]);",
+            "implicitly has an 'any' type",
+        ),
+    ] {
+        let found = found(&of(body));
+        assert!(
+            matches!(found.as_slice(), [one] if one.3.contains(message)),
+            "{body}\n{found:#?}"
+        );
+    }
+}
+
+#[test]
 fn a_member_that_a_source_may_not_write_keeps_the_type_it_has() {
     // O-216: what may add nothing leaves the member as it is, so the type of
     // the source's is not the value's. (Of the first two TypeScript has the

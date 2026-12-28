@@ -734,6 +734,25 @@ fn an_inferred_rest_tuple_identical_to_a_reported_one_is_covered_by_it() {
 }
 
 #[test]
+fn a_class_a_static_method_gives_is_covered_by_the_error_at_the_class() {
+    // The same of a class's constructor type, by the class (I-756): that of
+    // `this` in `self` shows once `C` is no value.
+    let source = "class C { static self() { return this; } }\nconst k = C.self();\nconst K2 = C;\nconsole.log(k, K2);\n";
+    let all = found(without(Feature::ClassValues), source);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!((all[0].0.as_str(), all[0].1.as_str()), ("C", CLASS_VALUE));
+    let fixed = source.replace("const K2 = C;", "const K2 = () => new C();");
+    let all = found(without(Feature::ClassValues), &fixed);
+    assert!(
+        !all.is_empty()
+            && all
+                .iter()
+                .all(|(_, message, _)| message.starts_with(REFUSAL)),
+        "{all:?}"
+    );
+}
+
+#[test]
 fn a_reference_of_no_rest_tuple_where_it_is_written_is_accepted() {
     // An element of the tuple, a function of fixed parameters, and an
     // alias whose written tuple is the gate's (STC0052), not this rule's.

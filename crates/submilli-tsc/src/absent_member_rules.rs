@@ -19,7 +19,8 @@
 //! TypeScript types by the setter's parameter and JavaScript reads as
 //! `undefined`; so is the read of a compound assignment or an update
 //! (`o.w += 1`). (Such a value at a type whose `w` reads is the strict
-//! relation's error, `hook_member_variance`.)
+//! relation's error, `hook_member_variance`; at one a cast or a generic's
+//! call makes, `setters`.)
 //!
 //! **An object literal's type** (STC0093), which TypeScript takes to list
 //! every property its value has:
@@ -37,7 +38,8 @@
 //! - of a pattern's defaulted element, which TypeScript types as the
 //!   default where the literal lacks the property (`AllowMissing`):
 //!   `literal-spread-member` (O-149), a property the literal's spread may
-//!   hold (`const { b = 2 } = { ...x }`); `literal-inherited-member`
+//!   hold (`const { b = 2 } = { ...x }`; not where the literal spreads
+//!   literals written there alone, I-930); `literal-inherited-member`
 //!   (O-148), a name every object inherits (`const { valueOf: v = 2 } =
 //!   {}`); `literal-computed-key` (O-147), a key of a type with a member
 //!   that is no literal and that no index signature reads (`const { [n]: v = 9 } = { 1: 5 }`);
@@ -74,6 +76,7 @@
 )]
 
 mod operands;
+mod setters;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
@@ -83,13 +86,13 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use crate::ast::Ast;
 use crate::diagnostic::{Diagnostic, Stc};
 use crate::prelude::{
-    CheckMode, Checker, IterationUse, Node, ObjectFlags, SymbolFlags, SymbolId, SyntaxKind,
-    TypeFlags, TypeId,
+    CheckMode, Checker, IterationUse, Node, ObjectFlags, SignatureId, SymbolFlags, SymbolId,
+    SyntaxKind, TypeFlags, TypeId, try_get_property_name_text,
 };
 use crate::program::{CheckerPool, Program};
 use crate::quoting::{quoted_source, shortened};
 use crate::scanner_util::get_token_pos_of_node;
-use crate::sources::{Files, port_text};
+use crate::sources::{Files, port_text, text_of};
 use crate::span_sets::Inners;
 use crate::type_parts::{recorded_type, union_members};
 use operands::{Operand, Step};
@@ -132,7 +135,13 @@ pub(crate) enum LiteralMiss {
 /// property and no index signature for it (`getPropertyTypeForIndexType`
 /// with `AllowMissing`), and what JavaScript may find there. Shared with
 /// the lowering (`lowering/pattern_reads`).
-pub(crate) fn literal_miss(checker: &mut Checker<'_>, value: TypeId, name: &str) -> LiteralMiss {
+pub(crate) fn literal_miss(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    known: &mut SpreadNames,
+    value: TypeId,
+    name: &str,
+) -> LiteralMiss {
     let name_text = port_text(name);
     let mut spread = false;
     for part in union_members(checker, value) {
@@ -147,7 +156,10 @@ pub(crate) fn literal_miss(checker: &mut Checker<'_>, value: TypeId, name: &str)
         {
             return LiteralMiss::Present;
         }
-        spread |= flags.intersects(ObjectFlags::CONTAINS_SPREAD);
+        spread = spread
+            || (flags.intersects(ObjectFlags::CONTAINS_SPREAD)
+                && literal_of(checker, ast, part)
+                    .is_none_or(|literal| spread_may_hold(checker, ast, known, literal, name)));
     }
     if spread {
         LiteralMiss::Spread
@@ -156,6 +168,59 @@ pub(crate) fn literal_miss(checker: &mut Checker<'_>, value: TypeId, name: &str)
     } else {
         LiteralMiss::Missing
     }
+}
+
+/// The names written in each object literal and in the literals it spreads,
+/// read once; none of one that may hold others.
+pub(crate) type SpreadNames = FxHashMap<Node, Option<FxHashSet<String>>>;
+
+/// Whether the object literal `literal`, whose type does not list the
+/// property `name`, may hold one a spread copied. Not where all it spreads
+/// is literals written there, which write each property they have by a name
+/// (I-930): a type that does not list one of these (a cast's) is of a
+/// literal that writes `name`.
+fn spread_may_hold(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    known: &mut SpreadNames,
+    literal: Node,
+    name: &str,
+) -> bool {
+    known
+        .entry(literal)
+        .or_insert_with(|| names_of_literals(checker, ast, literal))
+        .as_ref()
+        .is_none_or(|names| names.contains(name))
+}
+
+/// The names written in `literal` and in the literals it spreads; none where
+/// it spreads another value, or a name of it is computed.
+fn names_of_literals(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    literal: Node,
+) -> Option<FxHashSet<String>> {
+    let mut names = FxHashSet::default();
+    let mut literals = vec![literal];
+    while let Some(literal) = literals.pop() {
+        if literal.kind(ast) != SyntaxKind::ObjectLiteralExpression {
+            return None;
+        }
+        for property in literal.properties(ast).iter() {
+            if property.kind(ast) != SyntaxKind::SpreadAssignment {
+                let written = try_get_property_name_text(ast, property.name(ast))?;
+                names.insert(text_of(&written));
+                continue;
+            }
+            for value in operands::of_expression(checker, ast, property.expression(ast)) {
+                match value {
+                    Operand::Literal(literal) => literals.push(literal),
+                    Operand::Typed { .. } => return None,
+                }
+            }
+        }
+    }
+    Some(names)
 }
 
 /// A rule of the module at a read.
@@ -246,18 +311,23 @@ pub(crate) fn check(
         checker,
         ast,
         verdicts: FxHashMap::default(),
+        spread_names: SpreadNames::default(),
+        setters: FxHashMap::default(),
+        held: FxHashMap::default(),
+        calls: FxHashMap::default(),
+        viewed: FxHashMap::default(),
         found: Vec::new(),
     };
     let mut diagnostics = Vec::new();
     for root in files.roots() {
-        // An explicit stack: a source nests as deep as the parser allows.
-        let mut stack = vec![root];
-        while let Some(node) = stack.pop() {
-            node.for_each_child(ast, |child| {
-                stack.push(child);
-                false
-            });
-            rules.read(root, node);
+        // (The uses of a call's value with a setter alone are read only where
+        // a call gives one.)
+        let mut gives_setter = false;
+        for_each_node(ast, root, |node| {
+            gives_setter |= rules.read(root, node);
+        });
+        if gives_setter {
+            for_each_node(ast, root, |node| rules.use_of_setter(node));
         }
         let mut placed: Vec<(Span, Found)> = Vec::new();
         for found in std::mem::take(&mut rules.found) {
@@ -288,6 +358,19 @@ pub(crate) fn check(
         }
     }
     Ok(diagnostics)
+}
+
+/// Calls `visit` with each node of the source `root`, by an explicit stack:
+/// a source nests as deep as the parser allows.
+fn for_each_node(ast: &Ast, root: Node, mut visit: impl FnMut(Node)) {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        node.for_each_child(ast, |child| {
+            stack.push(child);
+            false
+        });
+        visit(node);
+    }
 }
 
 /// What the members of a receiver's type say of a name.
@@ -439,14 +522,31 @@ struct Rules<'r, 'c, 'a> {
     ast: &'a Ast,
     /// What each receiver's type says of each name, asked once.
     verdicts: FxHashMap<(TypeId, String), Rc<Verdict>>,
+    /// The names each literal a pattern reads spreads.
+    spread_names: SpreadNames,
+    /// What the parameters of each function hold of each of its type
+    /// parameters, asked once.
+    held: FxHashMap<(SignatureId, TypeId), setters::Holds>,
+    /// The names each type has a setter alone of, asked once.
+    setters: FxHashMap<TypeId, setters::Names>,
+    /// The names the value of each call, and of each `const` one
+    /// initializes, has a setter alone of, asked once.
+    calls: FxHashMap<Node, setters::Names>,
+    viewed: FxHashMap<SymbolId, setters::Names>,
     found: Vec<Found>,
 }
 
 impl Rules<'_, '_, '_> {
     /// Adds the errors of the reads that `node`, of the source `root`, is.
-    fn read(&mut self, root: Node, node: Node) {
+    /// Whether it is a call whose value has a property with a setter alone
+    /// that its type may read (`setters`).
+    fn read(&mut self, root: Node, node: Node) -> bool {
         let ast = self.ast;
         match node.kind(ast) {
+            SyntaxKind::CallExpression => return self.call_of_setter(node),
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => {
+                self.cast_of_setter(node);
+            }
             SyntaxKind::PropertyAccessExpression => {
                 let name = node.name(ast);
                 if name.kind(ast) == SyntaxKind::Identifier {
@@ -491,6 +591,7 @@ impl Rules<'_, '_, '_> {
             }
             _ => {}
         }
+        false
     }
 
     /// The type of the values a `for…of` over `expression` gives.
@@ -1109,7 +1210,14 @@ impl Rules<'_, '_, '_> {
         name: &str,
         (made, values): (&mut Made, &mut Values),
     ) -> bool {
-        if literal_miss(self.checker, receiver, name) != LiteralMiss::Missing {
+        if literal_miss(
+            self.checker,
+            self.ast,
+            &mut self.spread_names,
+            receiver,
+            name,
+        ) != LiteralMiss::Missing
+        {
             return false;
         }
         let held = union_members(self.checker, receiver)
@@ -1144,7 +1252,7 @@ impl Rules<'_, '_, '_> {
     fn may_hold(&mut self, values: &mut Values, name: &str) -> Option<TypeId> {
         let ast = self.ast;
         let values = self.values(values);
-        let name = port_text(name);
+        let listed = port_text(name);
         values.iter().find_map(|value| match *value {
             Operand::Typed { ty, .. } => Some(ty),
             Operand::Literal(literal) => {
@@ -1153,8 +1261,9 @@ impl Rules<'_, '_, '_> {
                     && literal
                         .properties(ast)
                         .iter()
-                        .any(|property| property.kind(ast) == SyntaxKind::SpreadAssignment);
-                (spreads || self.lists(ty, &name)).then_some(ty)
+                        .any(|property| property.kind(ast) == SyntaxKind::SpreadAssignment)
+                    && spread_may_hold(self.checker, ast, &mut self.spread_names, literal, name);
+                (spreads || self.lists(ty, &listed)).then_some(ty)
             }
         })
     }
@@ -1191,7 +1300,13 @@ impl Rules<'_, '_, '_> {
     ) -> Option<(Rule, String)> {
         for text in names {
             let name = shortened(text);
-            match literal_miss(self.checker, receiver, text) {
+            match literal_miss(
+                self.checker,
+                self.ast,
+                &mut self.spread_names,
+                receiver,
+                text,
+            ) {
                 LiteralMiss::Spread => {
                     return Some((
                         Rule::SpreadMember,

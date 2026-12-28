@@ -967,6 +967,52 @@ fn a_type_parameter_whose_constraint_maps_itself_is_asked_once() {
 }
 
 #[test]
+fn a_type_parameter_bounded_by_its_own_view_alone_may_be_any_primitive() {
+    // Every primitive is of its own view, `number` of `Readonly<number>`:
+    // the bound tells nothing (I-1469). `probe` is `false` in TypeScript.
+    for (parameters, ty) in [
+        ("T extends Readonly<T>", "T & { a?: number }"),
+        ("T extends Partial<T>", "T & { a?: number }"),
+        ("T extends Readonly<Partial<T>>", "T & { a?: number }"),
+        ("T extends Readonly<T>, U extends T", "U & { a?: number }"),
+        ("T extends Readonly<T> | Partial<T>", "T & { a?: number }"),
+        (
+            "T extends { [K in keyof T]: unknown }",
+            "T & { a?: number }",
+        ),
+    ] {
+        let source =
+            format!("export function f<{parameters}>(t: {ty}): void {{ const probe = !t; }}");
+        let pinned = pin(&source);
+        assert_eq!(pinned.diagnostics, Vec::<String>::new(), "{source}");
+        assert_eq!(pinned.probes, ["false"], "{source}");
+        let ours = submilli(&source);
+        assert_eq!(ours.diagnostics, Vec::<String>::new(), "{source}");
+        assert_eq!(ours.probes, ["boolean"], "{source}");
+    }
+    // A bound no primitive is of still tells.
+    for (parameters, ty) in [
+        ("T extends Readonly<T> & object", "T"),
+        ("T extends Readonly<T> & { a: number }", "T"),
+        ("T extends { [K in keyof T]: T[K] } & object", "T"),
+        // The bound is not asked for at a primitive, where it may be an
+        // error of its own (TS2589, of a `bigint` here).
+        (
+            "U extends unknown, T extends Readonly<T> & { valueOf(): Loop<T> }",
+            "T",
+        ),
+    ] {
+        let source = format!(
+            "type Loop<U> = U extends bigint ? Loop<U> : unknown;\nexport function f<{parameters}>(t: {ty}): void {{ const probe = !t; }}"
+        );
+        for checked in [pin(&source), submilli(&source)] {
+            assert_eq!(checked.diagnostics, Vec::<String>::new(), "{source}");
+            assert_eq!(checked.probes, ["false"], "{source}");
+        }
+    }
+}
+
+#[test]
 fn the_facts_of_many_types_that_name_type_parameters_cost_what_their_relation_does() {
     // 2,000 types of type parameters, tested once each, and a type of 2,000
     // members tested 2,000 times: each type is asked once.
