@@ -52,6 +52,7 @@
 )]
 
 use super::relations::{FiredArgs, Undecided};
+use super::written_values::reads_a_literal;
 use crate::prelude::*;
 
 /// Row `array-invariance` (O-20).
@@ -73,12 +74,15 @@ const OPTIONAL_MEMBER_WIDTH: &str = "optional-member-width";
 /// `ReadonlySet`, `ReadonlyArray`) keep the pin's variances.
 const CONTAINERS: [&str; 4] = ["Map", "Set", "WeakMap", "WeakSet"];
 
+/// The prelude's array, by the name of its global type.
+pub(super) const ARRAY: &str = "Array";
+
 /// The prelude's iteration protocol interface, `Iterable<T>`, whose one
 /// member is `iterator(): Iterator<T>`.
 const ITERABLE: &str = "Iterable";
 
-/// How many base classes [`Checker::prelude_container_base`] follows from
-/// a class to the prelude container it extends; past them the class
+/// How many base types [`Checker::prelude_container_base`] follows from a
+/// class or an interface to the prelude container it extends; past them it
 /// relates structurally.
 const MAX_BASE_CHAIN: usize = 64;
 
@@ -193,12 +197,16 @@ struct SiteSpine {
 pub(super) struct SpineFacts {
     empty_array: bool,
     opaque: bool,
+    /// Whether it has a read of a member or an element of a literal written
+    /// there.
+    pub(super) reads_a_literal: bool,
 }
 
 impl SpineFacts {
     fn merge(&mut self, other: SpineFacts) {
         self.empty_array |= other.empty_array;
         self.opaque |= other.opaque;
+        self.reads_a_literal |= other.reads_a_literal;
     }
 }
 
@@ -231,13 +239,17 @@ enum Below {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SavedHeld(Option<TypeId>);
 
+/// What [`Checker::enter_written_function`] replaced, to give back.
+pub(crate) struct SavedFunction(Option<TypeId>);
+
 /// What [`Checker::enter_held_return`] replaced, to give back: the type held
-/// at the site alone, and the function known (which what it returns, of the
-/// same type, need not be).
+/// at the site alone, the function known (which what it returns, of the
+/// same type, need not be), and how the run holds its value.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SavedReturn {
     held: Option<TypeId>,
     known: Option<TypeId>,
+    hold: SavedHold,
 }
 
 /// What a site's written spine replaced ([`Checker::enter_written`]).
@@ -452,8 +464,8 @@ impl Checker<'_> {
     /// Whether, in a run whose value has an assignment's value below a
     /// literal (`StrictCheck::below`, I-809), `source` is a literal's type
     /// held at the assignment's target too: an object literal's written
-    /// in the site's value below an assignment there (its nearest above it
-    /// on the spine, [`Checker::nearest_assignment`], within the value);
+    /// in the site's value below an assignment there (its nearest above it,
+    /// [`Checker::nearest_assignment`], within the value);
     /// an array literal's, which no node names (the empty one's is
     /// shared), but the site's own value's (`StrictCheck::held_source`).
     fn is_below_assignment(&mut self, source: TypeId) -> bool {
@@ -463,9 +475,6 @@ impl Checker<'_> {
         let Some(literal) = self.object_literal_of(source) else {
             return true;
         };
-        if !self.is_written_literal(literal) {
-            return false;
-        }
         let Some(assignment) = self.nearest_assignment(literal) else {
             return false;
         };
@@ -477,9 +486,10 @@ impl Checker<'_> {
             .any(|&(value, _)| value.pos(ast) <= pos && end <= value.end(ast))
     }
 
-    /// The nearest aliasing assignment above `node` on its spine
-    /// ([`Checker::spine_parent`]) whose value `node` is part of; none
-    /// where the spine has none above it. Kept for each node the walk up
+    /// The nearest aliasing assignment whose value `node` is part of, on its
+    /// spine ([`Checker::spine_parent`]) or by a read of a member or an
+    /// element of a value there (`l = [{ v: "a" }][0]`); none where there is
+    /// none above it. Kept for each node the walk up
     /// meets below the assignment, so each is walked once.
     fn nearest_assignment(&mut self, node: Node) -> Option<Node> {
         let mut path = Vec::new();
@@ -489,7 +499,15 @@ impl Checker<'_> {
                 break known;
             }
             path.push(current);
-            let Some(parent) = self.spine_parent(current) else {
+            let read = current.parent(self.ast);
+            let is_read = read.is_some()
+                && matches!(
+                    read.kind(self.ast),
+                    SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                )
+                && read.expression(self.ast) == current;
+            let above = self.spine_parent(current);
+            let Some(parent) = above.or(is_read.then_some(read)) else {
                 break None;
             };
             if self.is_aliasing_assignment(parent) && parent.right(self.ast) == current {
@@ -748,7 +766,7 @@ impl Checker<'_> {
 
     /// The top of the spine `node` is part of ([`Checker::spine_parent`]),
     /// kept for each node the walk up meets, so each is walked once.
-    fn spine_top(&mut self, node: Node) -> Node {
+    pub(super) fn spine_top(&mut self, node: Node) -> Node {
         let mut path = Vec::new();
         let mut current = node;
         let top = loop {
@@ -805,7 +823,7 @@ impl Checker<'_> {
     /// of a `satisfies`, an assertion's operand, a nested literal's) gives
     /// the enclosing one its entry, so each node is walked once. Each
     /// literal met is noted on `top`.
-    fn spine_facts(&mut self, root: Node, top: Node) -> SpineFacts {
+    pub(super) fn spine_facts(&mut self, root: Node, top: Node) -> SpineFacts {
         if let Some(known) = self.strict_check.spine_facts.get(&root) {
             return known.facts;
         }
@@ -894,7 +912,13 @@ impl Checker<'_> {
                 | SyntaxKind::VoidExpression
                 | SyntaxKind::ClassExpression
                 | SyntaxKind::OmittedExpression => {}
-                _ => entry.facts.opaque = true,
+                kind => {
+                    entry.facts.opaque = true;
+                    entry.facts.reads_a_literal |= matches!(
+                        kind,
+                        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                    ) && reads_a_literal(ast, node);
+                }
             }
         }
         let facts = entry.facts;
@@ -1091,8 +1115,10 @@ impl Checker<'_> {
     /// hold (`function f(): {} { return { b: 5 }; }` at `() => { b?:
     /// string }`): held only where it is a mutable array's, whose members
     /// are an array literal's (D-933 (14)); and only where the value surely
-    /// is that function ([`Checker::returns_its_own`], D-1006). The caller
-    /// leaves with [`Checker::leave_held_return`].
+    /// is that function ([`Checker::returns_its_own`], D-1006). A value a
+    /// call makes is held by its caller alone in an aliased run too, whose
+    /// other place holds the function (I-825). The caller leaves with
+    /// [`Checker::leave_held_return`].
     pub(crate) fn enter_held_return(
         &mut self,
         hooks: SignatureHooks,
@@ -1102,6 +1128,11 @@ impl Checker<'_> {
         let saved = SavedReturn {
             held: self.strict_check.held_source,
             known: self.strict_check.known_function,
+            hold: SavedHold {
+                aliased: self.strict_check.aliased,
+                flowing: self.strict_check.flowing,
+                below: self.strict_check.below,
+            },
         };
         if self.may_hold_a_return(hooks) {
             let declaration = self.declared_as(source);
@@ -1114,6 +1145,17 @@ impl Checker<'_> {
             {
                 self.strict_check.held_source = Some(source_return);
             }
+            // (The type [`Checker::fresh_return`] built tells each part the
+            // call makes.)
+            if self.strict_check.held_source == Some(source_return)
+                || self.union_members(source_return).into_iter().any(|member| {
+                    self.ty(member)
+                        .object_flags
+                        .intersects(ObjectFlags::HELD_HERE)
+                })
+            {
+                (self.strict_check.aliased, self.strict_check.flowing) = (false, false);
+            }
         }
         self.strict_check.known_function = None;
         saved
@@ -1123,6 +1165,30 @@ impl Checker<'_> {
     pub(crate) fn leave_held_return(&mut self, saved: SavedReturn) {
         self.strict_check.held_source = saved.held;
         self.strict_check.known_function = saved.known;
+        self.leave_value_hold(saved.hold);
+    }
+
+    /// Whether an error at a function of the signature `source`, written at the
+    /// site, is of the function and not of what its call returns: what a call
+    /// makes ([`Checker::fresh_return`]) is told where the files are checked,
+    /// and a failure met before is another's (a return that a hook turned
+    /// false is undecided until then, [`Checker::relate_fresh_return`]).
+    pub(crate) fn is_no_error_of_the_return(&mut self, source: SignatureId) -> bool {
+        self.strict_check.elaborating
+            && !self.strict_check.deciding
+            && self.returns_a_made_value(self.declared_as(source))
+    }
+
+    /// While an error in the function written at a site is elaborated, of the
+    /// type `source`: the value is that function. The caller leaves with
+    /// [`Checker::leave_written_function`].
+    pub(crate) fn enter_written_function(&mut self, source: TypeId) -> SavedFunction {
+        SavedFunction(self.strict_check.known_function.replace(source))
+    }
+
+    /// After [`Checker::enter_written_function`].
+    pub(crate) fn leave_written_function(&mut self, saved: SavedFunction) {
+        self.strict_check.known_function = saved.0;
     }
 
     /// Whether, in a relation of signatures under `hooks`, a source's return
@@ -1133,7 +1199,6 @@ impl Checker<'_> {
             SignatureHooks::Assignable | SignatureHooks::AssignableUnderPreludeMethod
         ) && !self.strict_check.proving_cast
             && !self.strict_check.unhooked
-            && !self.strict_check.aliased
     }
 
     /// Whether every return of the function `declaration` (not a
@@ -1260,8 +1325,11 @@ impl Checker<'_> {
     /// as an array literal's type is (I-805). A class whose base chain
     /// reaches such a container (`class M extends Map<string, number>`)
     /// relates by that base, as its members are the container's, their
-    /// types the same (the pin checks an override's). `None` for any
-    /// other pair.
+    /// types the same (the pin checks an override's). So does an interface
+    /// over one, and an interface or a class over an array (`interface N
+    /// extends Array<string> { tag?: number }`, the prelude's array of a
+    /// regex match) at `ReadonlyArray`: the array itself is the pin's own
+    /// path (I-926). `None` for any other pair.
     pub(crate) fn hook_readonly_container_view(
         &mut self,
         r: &Rc<RefCell<Relater>>,
@@ -1269,7 +1337,11 @@ impl Checker<'_> {
         report_errors: bool,
         intersection_state: IntersectionState,
     ) -> Option<Ternary> {
-        const VIEWS: [(&str, &str); 2] = [("Map", "ReadonlyMap"), ("Set", "ReadonlySet")];
+        const VIEWS: [(&str, &str); 3] = [
+            ("Map", "ReadonlyMap"),
+            ("Set", "ReadonlySet"),
+            (ARRAY, "ReadonlyArray"),
+        ];
         if !self.member_hooks_run(r)
             || !self.ty(source).flags.intersects(TypeFlags::OBJECT)
             || !self
@@ -1296,6 +1368,7 @@ impl Checker<'_> {
         };
         if self.get_global_symbol(view_name, SymbolFlags::TYPE, None) != view_symbol
             || !self.declared_by_the_prelude(view_symbol)
+            || container_name == ARRAY && (self.is_array_type(source) || self.is_tuple_type(source))
         {
             return None;
         }
@@ -1370,21 +1443,31 @@ impl Checker<'_> {
     }
 
     /// The reference a relation of `source` to a container's view reads
-    /// (I-805): `source` itself where it is a reference to the prelude's
-    /// container `name` ([`Checker::is_invariant_container`]); else, where
-    /// `source` is a class's instance type (or a reference to a generic
-    /// class) whose base types are resolved, the base its one base class
-    /// gives, instantiated as the pin's `resolveTypeReferenceMembers`
-    /// instantiates it, and so on along the chain, at most
-    /// [`MAX_BASE_CHAIN`] steps. `None` where the chain reaches none, or
-    /// where a class of it declares an instance member of a name the
-    /// container declares ([`Checker::overrides_container_member`]): an
+    /// (I-805, I-926): `source` itself where it is a reference to the
+    /// prelude's container `name` ([`Checker::is_container_of`]); else,
+    /// where `source` is a class's instance type, an interface or a
+    /// reference to a generic one, whose base types are resolved, the base
+    /// that one of them gives, instantiated as the pin's
+    /// `resolveTypeReferenceMembers` instantiates it, and so on along the
+    /// bases, at most [`MAX_BASE_CHAIN`] types. `None` where they reach
+    /// none but through a type that declares an instance member of a name
+    /// the container declares ([`Checker::overrides_container_member`]): an
     /// override's results are its own (an `iterator()` that gives a
     /// stored tuple), not the container's.
-    fn prelude_container_base(&mut self, source: TypeId, name: &str) -> Option<TypeId> {
-        let mut current = source;
-        let mut classes: Vec<SymbolId> = Vec::new();
-        for _ in 0..MAX_BASE_CHAIN {
+    pub(super) fn prelude_container_base(&mut self, source: TypeId, name: &str) -> Option<TypeId> {
+        let container = self.get_global_symbol(name, SymbolFlags::TYPE, None);
+        if container.is_nil() {
+            return None;
+        }
+        let mut seen: FxHashSet<TypeId> = FxHashSet::default();
+        let mut pending = vec![source];
+        while let Some(current) = pending.pop() {
+            if !seen.insert(current) {
+                continue;
+            }
+            if seen.len() > MAX_BASE_CHAIN {
+                return None;
+            }
             let object_flags = self.ty(current).object_flags;
             let is_reference = object_flags.intersects(ObjectFlags::REFERENCE);
             let generic = if is_reference {
@@ -1392,16 +1475,7 @@ impl Checker<'_> {
             } else {
                 current
             };
-            if self.is_invariant_container(generic) && generic != self.global_array_type {
-                let symbol = self.ty(generic).symbol;
-                if symbol.is_nil() || self.ast.names.text(&self.sym(symbol).name) != name {
-                    return None;
-                }
-                for class in classes {
-                    if self.overrides_container_member(class, symbol) {
-                        return None;
-                    }
-                }
+            if self.is_container_of(generic, name) {
                 return Some(current);
             }
             // (A class's base types are resolved before the pin relates
@@ -1414,51 +1488,72 @@ impl Checker<'_> {
                 .data
                 .as_interface_type()
                 .is_some_and(|interface| interface.base_types_resolved);
-            if !self.ty(generic).object_flags.intersects(ObjectFlags::CLASS) || !resolved {
-                return None;
+            let declares = self.ty(generic).symbol;
+            if !self
+                .ty(generic)
+                .object_flags
+                .intersects(ObjectFlags::CLASS_OR_INTERFACE)
+                || !resolved
+                || declares.is_nil()
+                || self.overrides_container_member(declares, container)
+            {
+                continue;
             }
-            let class = self.ty(generic).symbol;
-            if class.is_nil() {
-                return None;
-            }
-            classes.push(class);
             let bases = self.get_base_types_shared(generic);
-            let &[base] = bases.as_ref() else {
-                return None;
-            };
-            current = if is_reference {
-                let parameters = self
-                    .ty(generic)
-                    .data
-                    .as_interface_type()?
-                    .all_type_parameters
-                    .clone();
-                let mut arguments = self.type_arguments_of(current).into_owned();
-                if arguments.len() == parameters.len().saturating_sub(1) {
-                    arguments.push(current);
-                }
-                let mapper = self.new_type_mapper(&parameters, &arguments);
+            if !is_reference {
+                pending.extend(bases.iter().rev().copied());
+                continue;
+            }
+            let parameters = self
+                .ty(generic)
+                .data
+                .as_interface_type()?
+                .all_type_parameters
+                .clone();
+            let mut arguments = self.type_arguments_of(current).into_owned();
+            if arguments.len() == parameters.len().saturating_sub(1) {
+                arguments.push(current);
+            }
+            let mapper = self.new_type_mapper(&parameters, &arguments);
+            for &base in bases.iter().rev() {
                 let instantiated = self.instantiate_type(base, mapper);
-                self.get_type_with_this_argument(instantiated, current, false)
-            } else {
-                base
-            };
+                pending.push(self.get_type_with_this_argument(instantiated, current, false));
+            }
         }
         None
     }
 
-    /// Whether the class `class` declares an instance member of a name the
-    /// prelude's container `container` declares one of (I-805): by the
-    /// binder's tables, which nothing resolves. A class that declares a
-    /// member of a computed name (bound late, past the tables) is taken
-    /// to declare one. Kept per class.
+    /// Whether the generic type `generic` is the prelude's container `name`:
+    /// a mutable one ([`Checker::is_invariant_container`]), or, of an
+    /// array, the readonly one too, whose elements a view reads alike.
+    fn is_container_of(&mut self, generic: TypeId, name: &str) -> bool {
+        if name == ARRAY {
+            return generic == self.global_array_type || generic == self.global_readonly_array_type;
+        }
+        if generic == self.global_array_type || !self.is_invariant_container(generic) {
+            return false;
+        }
+        let symbol = self.ty(generic).symbol;
+        symbol.is_some() && self.ast.names.text(&self.sym(symbol).name) == name
+    }
+
+    /// Whether the class or the interface `class` declares an instance
+    /// member of a name the prelude's container `container` declares one of
+    /// (I-805): by the binder's tables, which nothing resolves. One that
+    /// declares a member of a computed name (bound late, past the tables) is
+    /// taken to declare one. Kept per class and container.
     fn overrides_container_member(&mut self, class: SymbolId, container: SymbolId) -> bool {
-        if let Some(&known) = self.strict_check.container_overrides.get(&class) {
+        if let Some(&known) = self
+            .strict_check
+            .container_overrides
+            .get(&(class, container))
+        {
             return known;
         }
         let ast = self.ast;
         let late = self.sym(class).declarations.iter().any(|&declaration| {
-            is_class_like(ast, declaration)
+            (is_class_like(ast, declaration)
+                || declaration.kind(ast) == SyntaxKind::InterfaceDeclaration)
                 && declaration.members(ast).iter().any(|member| {
                     let name = member.name(ast);
                     name.is_some() && name.kind(ast) == SyntaxKind::ComputedPropertyName
@@ -1477,7 +1572,7 @@ impl Checker<'_> {
         };
         self.strict_check
             .container_overrides
-            .insert(class, overrides);
+            .insert((class, container), overrides);
         overrides
     }
 
@@ -1797,6 +1892,16 @@ impl Checker<'_> {
             let view = self.get_type_of_symbol(target_prop);
             return self.report_unreadable(r, Some(target_prop), view, report_errors);
         }
+        let later = self.hook_later_values(
+            r,
+            source,
+            (source_prop, target_prop),
+            report_errors,
+            intersection_state,
+        );
+        if later == Ternary::FALSE {
+            return later;
+        }
         if self.sym(target_prop).flags.intersects(SymbolFlags::METHOD)
             || self.is_readonly_symbol(target_prop)
         {
@@ -1828,7 +1933,7 @@ impl Checker<'_> {
             return Ternary::FALSE;
         }
         if hooks.held == HeldMember::CheckedRedeclaration
-            || self.is_held_here(source)
+            || self.is_held_here(source) && !self.may_keep_its_object(source)
             || self.is_primitive_apparent_type(source)
         {
             return related;
@@ -1975,7 +2080,9 @@ impl Checker<'_> {
             self.fire(READONLY_MEMBER_VIEW, message, args, report_errors);
             return Ternary::FALSE;
         }
-        if self.is_held_here(source) || self.is_primitive_apparent_type(source) {
+        if self.is_held_here(source) && !self.may_hold_unlisted(source, false)
+            || self.is_primitive_apparent_type(source)
+        {
             return related;
         }
         let view = self.index_info(target_info).value_type;
@@ -2037,7 +2144,9 @@ impl Checker<'_> {
     /// `source` lacks, reported (TS2324's reason), else none. A fresh
     /// object literal or an array literal held at the site (D-933), an
     /// object literal's type written in the site's value, the empty array
-    /// literal the site writes and a primitive are exempt; a tuple is not
+    /// literal the site writes and a primitive are exempt, but for a literal
+    /// known by a name or a written type that may hold members its own does
+    /// not list ([`Checker::may_hold_unlisted`]); a tuple is not
     /// (the pin's subtype relation exempts it, but a tuple at a tuple is
     /// the pin's arity check, and at an object type a view's write of an
     /// element it lacks is held past its length, D-933 (8)).
@@ -2049,8 +2158,8 @@ impl Checker<'_> {
         report_errors: bool,
     ) -> bool {
         if !self.member_hooks_run(r)
-            || self.is_held_here(source)
-            || self.is_literal_value_type(source)
+            || !self.may_hold_unlisted(source, true)
+                && (self.is_held_here(source) || self.is_literal_value_type(source))
             || (self.strict_check.flowing
                 || !self.strict_check.aliased
                     && !self.strict_check.below
@@ -2422,7 +2531,7 @@ impl Checker<'_> {
     /// Whether `node` is an assignment whose value is a value it stores
     /// (`=`, `&&=`, `||=`, `??=`): held by its target as by the place its
     /// value is held at (I-766).
-    fn is_aliasing_assignment(&self, node: Node) -> bool {
+    pub(super) fn is_aliasing_assignment(&self, node: Node) -> bool {
         let ast = self.ast;
         node.kind(ast) == SyntaxKind::BinaryExpression
             && matches!(

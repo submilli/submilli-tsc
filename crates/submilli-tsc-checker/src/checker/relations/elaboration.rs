@@ -568,9 +568,18 @@ impl<'a> Checker<'a> {
         let mut source_return = self.get_return_type_of_signature(source_sig);
         // SUBMILLI INTERVENTION (D-1006): in the strict check's elaboration,
         // the return type that tells what the call alone holds of the value
-        // (`fresh_return`), so that only a part held elsewhere is an error's;
+        // (`fresh_return`), so that only a part held elsewhere is an error's,
+        // held as the relation of the signatures holds it (I-825); and no
+        // elaboration of what it returns before that is told
+        // (`is_no_error_of_the_return`);
         // Go: checker/relater.go:elaborateArrowFunction.
-        if self.is_strict_check_elaborating() {
+        if self.is_no_error_of_the_return(source_sig) {
+            return false;
+        }
+        let written = self
+            .is_strict_check_elaborating()
+            .then(|| self.enter_written_function(source));
+        if written.is_some() {
             source_return = self.fresh_return(source_sig).unwrap_or(source_return);
         }
         let mut target_return_types: Vec<TypeId> = Vec::with_capacity(target_signatures.len());
@@ -578,12 +587,22 @@ impl<'a> Checker<'a> {
             target_return_types.push(self.get_return_type_of_signature(sig));
         }
         let target_return = self.get_union_type(&target_return_types);
-        if self.check_type_related_to(
+        let held = written
+            .is_some()
+            .then(|| self.enter_held_return(SignatureHooks::Assignable, source_sig, source_return));
+        let related = self.check_type_related_to(
             source_return,
             target_return,
             relation,
             Node::NIL, /*errorNode*/
-        ) {
+        );
+        if let Some(held) = held {
+            self.leave_held_return(held);
+        }
+        if let Some(written) = written {
+            self.leave_written_function(written);
+        }
+        if related {
             return false;
         }
         if return_expression.is_some()

@@ -478,6 +478,7 @@ impl<'a> Checker<'a> {
         if !self.notes_absorbed() {
             return;
         }
+        self.note_union_at(self.current_node, dropped.union);
         let noted = AbsorbingUnion {
             node: self.current_node,
             dropped: dropped.clone(),
@@ -1274,6 +1275,7 @@ impl<'a> Checker<'a> {
             errors = others;
         }
         self.report_value_errors(errors, operand);
+        self.note_dropped_report(operand);
         checked.reported.insert((operand, union));
         Met::Reported
     }

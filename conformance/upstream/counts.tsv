@@ -2,11 +2,11 @@
 # of each suite by outcome, and the lines of ledger.tsv by reason (a line of
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3158
-fixtures	pass	2618
+fixtures	pass	2629
 fixtures	refused	36
-fixtures	rejected	211
+fixtures	rejected	202
 fixtures	accepted	106
-fixtures	differs	182
+fixtures	differs	180
 fixtures	fails	5
 snapshots	cases	45
 snapshots	pass	39
@@ -60,7 +60,7 @@ reason	row accessor-half-redefinition	4
 reason	row and-falsy-operand	4
 reason	row any-ban	5
 reason	row array-api	4
-reason	row array-invariance	24
+reason	row array-invariance	19
 reason	row assertion-predicates	3
 reason	row builtin-namespace-write	1
 reason	row cast-call-missing-argument	1
@@ -79,7 +79,7 @@ reason	row generic-function-expressions	1
 reason	row generic-limits	2
 reason	row generic-spread	1
 reason	row generic-update-write	2
-reason	row generic-value-conversions	2
+reason	row generic-value-conversions	1
 reason	row guard-false-branch	8
 reason	row import-cycles	1
 reason	row index-variance	10
@@ -100,7 +100,7 @@ reason	row object-assign-member-type	7
 reason	row object-assign-primitive-source	1
 reason	row object-instance-spread	1
 reason	row optional-inherited-member-type	1
-reason	row optional-member-width	31
+reason	row optional-member-width	25
 reason	row path-narrowing-across-calls	1
 reason	row product-intrinsics	3
 reason	row readonly-member-view	35
@@ -124,5 +124,5 @@ reason	row update-write-soundness	4
 reason	row user-predicates	4
 reason	row void-member-narrowing	4
 reason	row void-position	7
-reason	row writable-member-invariance	53
+reason	row writable-member-invariance	48
 reason	typescript	225

@@ -93,7 +93,7 @@ row	and-falsy-operand	1
 row	any-ban	1137
 row	arguments	46
 row	array-holes	21
-row	array-invariance	54
+row	array-invariance	53
 row	array-length-constructor	8
 row	assertion-predicates	5
 row	builtin-namespace-write	1
@@ -134,7 +134,7 @@ row	getter-narrowing	5
 row	guard-false-branch	19
 row	import-cycles	16
 row	import-equals	384
-row	index-variance	38
+row	index-variance	37
 row	interface-instance-spread	1
 row	interface-merging	56
 row	loose-eq-as-strict	3
@@ -181,4 +181,4 @@ row	update-write-soundness	5
 row	user-predicates	25
 row	var	4159
 row	void-position	6
-row	writable-member-invariance	166
+row	writable-member-invariance	165

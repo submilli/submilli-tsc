@@ -207,8 +207,12 @@ impl Lowerer<'_, '_> {
         }
         // A narrowed `this` is read as the subclass's instance it is
         // narrowed to (`receivers`), as a narrowed variable is.
+        // A getter's read is of its type before the test (`getter_reads`).
         let checked = match annotation {
-            None => self.narrowed_this_part(initializer).unwrap_or(checked),
+            None => self
+                .narrowed_this_part(initializer)
+                .or_else(|| self.getter_reads.get(&initializer).map(|taken| taken.ty))
+                .unwrap_or(checked),
             Some(_) => checked,
         };
         // In source order: an annotation, then the initializer (a value

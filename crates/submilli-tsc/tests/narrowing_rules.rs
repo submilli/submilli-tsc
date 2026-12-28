@@ -2449,14 +2449,14 @@ class W { get g(): { t: string | null } { return { t: null }; } }
         (r"function f(c: I): number { if (c.g instanceof Q) { return c.g.v; } return 0; }", "c.g", 0),
         (r"function f(c: I): number { if (c.g instanceof Q) { return (c.g).v; } return 0; }", "c.g", 0),
         (r"function f(c: I): number { if (c.g instanceof Q) { return c.g.m(); } return 0; }", "c.g", 1),
-        (r#"function f(c: I): number { if (c.g instanceof Q) { return c.g["v"]; } return 0; }"#, "c.g", 1),
+        (r#"function f(c: I): number { if (c.g instanceof Q) { return c.g["v"]; } return 0; }"#, "c.g", 0),
         (r"function f(c: I): number { if (c.g instanceof Q) { return c.g.w; } return 0; }", "c.g", 0),
         (r"function f(c: I): number { if (c.g instanceof Q) { return c.g.o ?? 1; } return 0; }", "c.g", 0),
         (r"function f(c: I): number { if (c.g instanceof Q) { return c.g.u; } return 0; }", "c.g", 1),
         (r"function f(c: I): number { if (c.g instanceof Q) { c.g.v += 1; return 1; } return 0; }", "c.g", 1),
         (r"function f(c: I): number { if (c.g instanceof Q) { c.g.v++; return 1; } return 0; }", "c.g", 1),
         (r"function f(c: I): number { if (c.g instanceof Q) { [c.g.v] = [1]; return 1; } return 0; }", "c.g", 1),
-        (r"function f(c: I): number { if (c.g instanceof Q) { return c.g!.v; } return 0; }", "c.g", 1),
+        (r"function f(c: I): number { if (c.g instanceof Q) { return c.g!.v; } return 0; }", "c.g", 0),
         (r"function f(c: J): number { if (c.g instanceof P) { return c.g.v; } return 0; }", "c.g", 1),
         (r"function f(c: N): number { if (c.g !== null) { return [c.g].length; } return 0; }", "c.g", 0),
         (r"function f(c: N): number { if (c.g !== null) { return ([c.g]).length; } return 0; }", "c.g", 0),
@@ -3356,4 +3356,52 @@ fn many_paths_past_many_joins_and_clauses_are_checked_in_bounded_time() {
     }
     source.push_str("  return t;\n}\n");
     assert!(in_bounded_time("paths", &source).is_empty());
+}
+
+/// The forms of one read that are the getter's value taken anew (I-857,
+/// D-1233): a member that the classes share, by a name, a key or a pattern, of
+/// the read itself or of an operator's value that it is; not a member of one of
+/// them, or a value that another name holds.
+#[test]
+fn a_getters_value_is_taken_anew_by_each_form_of_a_shared_member() {
+    const TYPES: &str = r#"class C { get g(): string | null { return "x"; } }
+class A { kind = "a"; k = "ka"; j = 1; }
+class B { kind = "b"; k = "kb"; z = "zz"; }
+class D { get s(): A | B { return new A(); } }
+"#;
+    let rows: Vec<(String, Vec<(&str, &str)>)> = [
+        (r#"function f(d: D): string { if (d.s instanceof A) { return d.s.k; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return d["s"].k; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return d.s["k"]; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return d["s"]["k"]; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return (d.s ?? new B()).k; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return (d.s ?? new B())["k"]; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return (d.s ?? new B())!.k; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return d.s?.k; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return d.s?.["k"]; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return d.s!.k; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return (d.s satisfies A | B).k; } return "no"; }"#, 0),
+        (r#"function f(c: C): string { if (c.g !== null) { return String((c["g"] ?? "1") as string); } return "no"; }"#, 0),
+        (r#"function f(c: C): string { if (c.g !== null) { return String((c.g ?? "1") as string); } return "no"; }"#, 0),
+        (r#"function f(c: C): string { if (c.g !== null) { return ((c.g satisfies string | null) ?? "sat"); } return "no"; }"#, 0),
+        (r#"function f(c: C): string { if (c.g !== null) { return String(c.g ?? c.g ?? "deep"); } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { const { k } = d.s; return k; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { const { k: q, "kind": w } = d.s; return q + w; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { const { k } = d.s ?? new B(); return k; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { const { k } = d["s"]; return k; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { let { k } = d.s; k += "!"; return k; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { const { k = "z" } = d.s; return k; } return "no"; }"#, 0),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return String(d.s.j); } return "no"; }"#, 1),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return String(d.s["j"]); } return "no"; }"#, 1),
+        (r#"function f(d: D): string { if (d.s instanceof A) { const { j } = d.s; return String(j); } return "no"; }"#, 1),
+        (r#"function f(d: D): string { if (d.s instanceof A) { const { k, ...r } = d.s; return JSON.stringify(r); } return "no"; }"#, 1),
+        (r#"function f(d: D): string { if (d.s instanceof A) { const s: A | B = d.s; return s.k; } return "no"; }"#, 1),
+        (r#"function f(d: D): string { if (d.s instanceof A) { return String((d.s && d.s).k); } return "no"; }"#, 2),
+        (r#"function f(d: D): string { if (d.s instanceof A) { d.s.k = "n"; return "x"; } return "no"; }"#, 1),
+        (r#"function f(d: D): string { if (d.s instanceof A) { d.s["k"] = "n"; return "x"; } return "no"; }"#, 1),
+    ]
+    .into_iter()
+    .map(|(program, errors)| (format!("{TYPES}{program}"), vec![("d.s", "getter"); errors]))
+    .collect();
+    check(&rows);
 }

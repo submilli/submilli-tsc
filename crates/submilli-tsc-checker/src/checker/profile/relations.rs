@@ -347,7 +347,7 @@ struct SavedSite {
     in_fresh_instance: bool,
     trusts_guards: bool,
     held_source: Option<TypeId>,
-    sure: Option<super::fresh_values::Sure>,
+    sure: Option<super::sure_functions::Sure>,
     known_function: Option<TypeId>,
     written: Vec<(Node, Node)>,
     wrote_empty_array: bool,
@@ -552,7 +552,7 @@ pub struct StrictCheck {
     /// While the values of a site are related again (D-1006): the functions
     /// they surely are or hold ([`Checker::sure_functions`]). The pairs of
     /// such a run are held by keys of the set's own (`oriented_key`).
-    pub(super) sure: Option<super::fresh_values::Sure>,
+    pub(super) sure: Option<super::sure_functions::Sure>,
     /// While a member's types are related: its type, where the value there
     /// surely is the function a class declares
     /// ([`Checker::class_member_function`], D-1006). The pairs of which it
@@ -587,11 +587,12 @@ pub struct StrictCheck {
     /// Whether each generic type met as a container is a mutable one of
     /// the prelude, invariant (O-20, `is_invariant_container`).
     pub(super) containers: FxHashMap<TypeId, bool>,
-    /// Whether each class met on a base chain to a prelude container
-    /// declares an instance member of a name the container's declarations
-    /// hold (I-805, `prelude_container_base`): an override, which may make
-    /// what the container's members give otherwise. Kept per class.
-    pub(super) container_overrides: FxHashMap<SymbolId, bool>,
+    /// Whether each class or interface met on a base chain to a prelude
+    /// container declares an instance member of a name the container's
+    /// declarations hold (I-805 and I-926, `prelude_container_base`): an
+    /// override, which may make what the container's members give otherwise.
+    /// Kept per class or interface, and container.
+    pub(super) container_overrides: FxHashMap<(SymbolId, SymbolId), bool>,
     /// The unions and intersections each of whose members' base types the
     /// strict check found resolved (`hook_unresolved_bases`), which stay
     /// resolved.
@@ -691,9 +692,25 @@ pub struct StrictCheck {
     /// the target is weak and shares no property with the primitive's
     /// apparent type, of the two types alone.
     pub(super) weak_comparisons: FxHashMap<(TypeId, TypeId), bool>,
-    /// What `profile::fresh_values` found of the program's functions and
-    /// values.
+    /// What `profile::fresh_values` found of the program's values.
     pub(super) fresh: super::fresh_values::FreshValues,
+    /// The names `profile::read_once` was asked of.
+    pub(super) read_once: super::read_once::ReadOnce,
+    /// What `profile::sure_functions` found of the program's functions.
+    pub(super) functions: super::sure_functions::SureFunctions,
+    /// What the sites ask of the unions that dropped a member
+    /// (`values_apart`).
+    pub(super) apart: super::values_apart::ValuesApart,
+    /// By object literal: the members of a name not known there, and the
+    /// spreads, that it writes (`literal_members`).
+    pub(super) unnamed_members: FxHashMap<Node, Rc<[Node]>>,
+    /// By object literal and the type a member of it is seen at: which of
+    /// its `unnamed_members` give a value that a hook refuses there.
+    pub(super) later_values: FxHashMap<(Node, TypeId), Rc<[Node]>>,
+    /// By an object literal's type (one of a generic function's has one at each
+    /// instance): whether a member of it may keep it by its `this`
+    /// ([`Checker::may_keep_its_object`]).
+    pub(super) kept_by_a_member: FxHashMap<TypeId, bool>,
 }
 
 /// What made a pair of a strict cache fail: the first hook that fired in
@@ -990,7 +1007,13 @@ impl Default for StrictCheck {
             shared_type_parameter_values: FxHashSet::default(),
             brands: FxHashMap::default(),
             weak_comparisons: FxHashMap::default(),
+            read_once: super::read_once::ReadOnce::default(),
             fresh: super::fresh_values::FreshValues::default(),
+            functions: super::sure_functions::SureFunctions::default(),
+            apart: super::values_apart::ValuesApart::default(),
+            unnamed_members: FxHashMap::default(),
+            later_values: FxHashMap::default(),
+            kept_by_a_member: FxHashMap::default(),
         }
     }
 }
@@ -2045,7 +2068,27 @@ impl Checker<'_> {
     ) -> Outcome {
         // Unreported first, as most hold: a reported run writes out the
         // types of each level it fails at.
-        let run = self.run_strict(source, target, kind, cast.into(), None, None, None);
+        let stated = source;
+        let mut source = source;
+        let mut run = self.run_strict(source, target, kind, cast.into(), None, None, None);
+        // (The pin's type may leave out a value of the site's for another's
+        // of the same shape, `values_apart`.)
+        let mut apart = None;
+        if kind == RelationKind::Assignable && cast.is_none() && !run.undecided {
+            apart = match self.site_type_apart(stated) {
+                Err(Undecided) => return Outcome::Undecided,
+                Ok(apart) => apart,
+            };
+        }
+        if run.related
+            && let Some(apart) = apart
+        {
+            if self.strict_check.held_source == Some(stated) {
+                self.strict_check.held_source = Some(apart);
+            }
+            source = apart;
+            run = self.run_strict(source, target, kind, cast.into(), None, None, None);
+        }
         if run.related {
             return Outcome::Held;
         }
@@ -2061,11 +2104,9 @@ impl Checker<'_> {
         // the failure: the functions the value surely is or holds, and the
         // parts of it that a call makes (`fresh_values`). The pair is asked
         // again with them, and its own failure by a hook is then the site's.
-        let stated = source;
-        let mut source = source;
         let mut sure = None;
         if kind == RelationKind::Assignable && cast.is_none() && fired.row != RELATION_DEPTH {
-            let fresh = match self.fresh_site_source(source) {
+            let fresh = match self.fresh_site_source(stated) {
                 Err(Undecided) => return Outcome::Undecided,
                 Ok(fresh) => fresh,
             };
@@ -2073,7 +2114,10 @@ impl Checker<'_> {
                 sure = self.sure_functions(target);
             }
             if fresh.is_some() || sure.is_some() {
-                let again = fresh.unwrap_or(source);
+                let again = fresh.or(apart).unwrap_or(stated);
+                if fresh.is_none() && self.strict_check.held_source == Some(stated) {
+                    self.strict_check.held_source = Some(again);
+                }
                 let around = std::mem::replace(&mut self.strict_check.sure, sure.clone());
                 let run = self.run_strict(again, target, kind, cast.into(), None, None, None);
                 self.strict_check.sure = around;
@@ -2973,11 +3017,17 @@ impl Checker<'_> {
             None,
             None,
         );
-        if run.related {
-            return Outcome::Held;
-        }
         if run.undecided {
             return Outcome::Undecided;
+        }
+        if run.related {
+            // (Asked again with what the pin's type leaves out,
+            // `values_apart`.)
+            match self.site_type_apart(source) {
+                Err(Undecided) => return Outcome::Undecided,
+                Ok(None) => return Outcome::Held,
+                Ok(Some(_)) => {}
+            }
         }
         let error_node = self.pair_error_node(node, args, pair);
         if Some(error_node) == self.strict_check.applicability_node {

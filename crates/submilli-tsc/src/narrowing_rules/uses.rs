@@ -47,6 +47,7 @@ use rustc_hash::FxHashSet;
 
 use super::{Rules, stores};
 use crate::ast::Ast;
+use crate::getter_reads::{member_key, shares_pattern};
 use crate::prelude::{
     AssignmentKind, Checker, ContextFlags, Node, SymbolFlags, SyntaxKind, TypeData, TypeFacts,
     TypeFlags, TypeId, get_assignment_target_kind, get_containing_function,
@@ -100,9 +101,8 @@ pub(super) fn accepts(
                     return false;
                 }
                 return rules.checker.is_type_assignable_in_profile(ty, target)
-                    || skip_parentheses(ast, at) == node
-                        && (is_unchanged(rules, ast, read)
-                            || is_read_anew(rules, ast, read, read.node));
+                    || skip_parentheses(ast, at) == node && is_unchanged(rules, ast, read)
+                    || is_read_anew(rules, ast, read, parent);
             }
             SyntaxKind::SatisfiesExpression if !in_literal => {
                 let target = rules.checker.get_type_from_type_node(parent.type_(ast));
@@ -180,7 +180,9 @@ pub(super) fn accepts(
                 return !exhausts(rules.checker, ast, switch)
                     && takes_equality(rules, ast, switch.expression(ast), narrowed);
             }
-            SyntaxKind::PropertyAccessExpression if !in_literal => {
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                if !in_literal =>
+            {
                 if parent.expression(ast) != at || !is_only_read(ast, parent) {
                     return false;
                 }
@@ -242,6 +244,12 @@ pub(super) fn accepts(
             }
             SyntaxKind::VariableDeclaration => {
                 // (A pattern's variables take the value's parts, narrowed.)
+                if !in_literal
+                    && parent.type_(ast).is_nil()
+                    && is_read_anew(rules, ast, read, read.node)
+                {
+                    return shares_pattern(rules.checker, ast, parent.name(ast), (ty, narrowed));
+                }
                 return parent.type_(ast).is_some()
                     && parent.name(ast).kind(ast) == SyntaxKind::Identifier
                     && store_takes(rules, ast, at, ty, holder, Store::Narrowed(parent));
@@ -676,7 +684,8 @@ fn is_only_read(ast: &Ast, access: Node) -> bool {
 /// the first type of `types`, and of the second, the one TypeScript narrows
 /// it to: of no class's instance, whose members are its own, unless the
 /// receiver is the read, whose value is one of the second type
-/// ([`is_unchanged`]). `None` where the first lacks it, or a test narrows
+/// ([`is_unchanged`]), or the lowering reads the member at the first
+/// ([`is_read_anew`]). `None` where the first lacks it, or a test narrows
 /// the member itself.
 fn member(
     rules: &mut Rules<'_, '_, '_>,
@@ -688,18 +697,16 @@ fn member(
     if rules.checker.get_non_nullable_type(ty) != ty
         || (holds_instance(rules.checker, ty) || holds_instance(rules.checker, narrowed))
             && !(skip_parentheses(ast, access.expression(ast)) == read.node
-                && (is_unchanged(rules, ast, read) || is_read_anew(rules, ast, read, read.node)))
+                && is_unchanged(rules, ast, read)
+                || is_read_anew(rules, ast, read, access))
     {
         return None;
     }
     let checker = &mut *rules.checker;
     let facts = checker.typed_facts().expression(access).copied()?;
-    let name = access.name(ast);
-    if name.kind(ast) != SyntaxKind::Identifier {
-        return None;
-    }
+    let name = member_key(ast, access)?;
     let apparent = checker.get_apparent_type_exported(ty);
-    let member = checker.get_type_of_property_of_type(apparent, &name.text_name(ast));
+    let member = checker.get_type_of_property_of_type(apparent, &name);
     let own = facts.declared.unwrap_or(facts.ty);
     (member.is_some() && (member == own || own == facts.ty)).then_some((member, own))
 }

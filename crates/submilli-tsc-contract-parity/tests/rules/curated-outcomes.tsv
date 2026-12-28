@@ -17,8 +17,7 @@
 #   type of a string index signature);
 # - I-801: a package's program that the rows of PRF-020 (D-933) reject, as the
 #   operator approved them (an options object at a type of more optional
-#   members, a typed object at `Record<string, unknown>`, an array of a
-#   narrower element), the package then compiling on the engine's tree alone;
+#   members, an array of a narrower element), the package then compiling on the engine's tree alone;
 # (The rows `catch-binding-error`, `typed-multi-catch` and
 # `named-iterator-protocol` stopped three packages until PRF-012 built them,
 # D-791: `browserbase-stagehand`, `google-docs` and `posthog` compile since,
@@ -119,8 +118,15 @@
 @submilli/notion	authority	edge the engine's alone: edge Function multipartBody -> ? unresolved unresolved direct call target	I-670
 @submilli/notion	authority	edge the engine's alone: edge Function richText -> ? unresolved structural property may invoke an accessor	I-662
 @submilli/notion	authority	edge the engine's alone: edge Function validateUploadOptions -> ? unresolved unresolved direct call target	I-670
-@submilli/salesforce	compiles	the engine's alone compiles	I-801
-@submilli/salesforce	errors	lib:1978: Argument of type '{ feedElementType: string; subjectId: string; body: Record<string, unknown>; }' is not assignable to parameter of type 'Record<string, unknown>'.	I-801
+@submilli/salesforce	authority	callable Function cellValue: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/salesforce	authority	callable Function idOf: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/salesforce	authority	callable Function noteContent: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670
+@submilli/salesforce	authority	callable Function recordFrom: transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/salesforce	authority	callable Function typeOf: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
+@submilli/salesforce	authority	edge the engine's alone: edge Function cellValue -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/salesforce	authority	edge the engine's alone: edge Function idOf -> ? unresolved structural property may invoke an accessor	I-664
+@submilli/salesforce	authority	edge the engine's alone: edge Function noteContent -> ? unresolved unresolved direct call target	I-670
+@submilli/salesforce	authority	edge the engine's alone: edge Function typeOf -> ? unresolved structural property may invoke an accessor	I-664
 @submilli/slack-bot	compiles	the engine's alone compiles	I-801
 @submilli/slack-bot	errors	lib:546: Argument of type 'HistoryRequest' is not assignable to parameter of type 'PageRequest'.	I-801
 @submilli/slack-user	compiles	the engine's alone compiles	I-801

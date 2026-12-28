@@ -695,7 +695,7 @@ type Opt = { retry?: { max?: number; on?: (string | number)[] }; tags?: Record<s
 function c(x: number | Opt): void {}
 function xs(x: string | { xs: { v: string | number }[] }): void {}
 ";
-    const INNER: &str = "const inner = { b: \"x\" };\nconst outer = { a: { b: \"x\" } };\nfunction mk(): { b: string } { return inner; }\n";
+    const INNER: &str = "const inner = { b: \"x\" };\nconst outer = { a: { b: \"x\" } };\nfunction mk(): { b: string } { return inner; }\nouter;\n";
     for literal in [
         "m({ a: { b: \"x\" } });",
         "c({ retry: { max: 1, on: [\"a\"] }, tags: { k: \"v\" } });",
@@ -773,7 +773,7 @@ const ks = [\"a\"];
 }
 
 /// Views and values of the tests of what a call makes (I-878): `kept` and
-/// `ks` are held elsewhere.
+/// `ks` are held elsewhere (a name read twice is, D-1234).
 const MADE: &str = "type V = { v: string | null };
 type O = { o: V };
 const kept = { v: \"a\" };
@@ -781,6 +781,7 @@ const ks = [\"a\"];
 const flag = ks.length > 0;
 function run(h: () => V): void { h().v = null; }
 function deep(h: () => O): void { h().o.v = null; }
+kept;
 ";
 
 fn made(rest: &str) -> String {
@@ -1065,10 +1066,6 @@ fn a_call_s_result_is_another_s_where_the_callee_may_be_another_function() {
             "let mk = () => ({ v: \"a\" });\nmk = other;\nconst x: V = mk();",
             "x",
         ),
-        (
-            "function mk(): { v: string } { return { v: \"a\" }; }\nconst x: V = mk();",
-            "x",
-        ),
     ] {
         rejected(
             &beside_another(another),
@@ -1134,12 +1131,7 @@ fn a_callee_that_another_construct_gives_is_not_followed() {
         let _ = write!(table, " k{at}: () => 1,");
     }
     table.push_str(" };\nconst x: { t: { k0: () => number }; h: () => V } = { t: table, h: () => ({ v: \"a\" }) };\nx;");
-    rejected(
-        &made(&table),
-        "TS2322",
-        "({ v: \"a\" })",
-        WRITABLE_MEMBER_INVARIANCE,
-    );
+    rejected(&made(&table), "TS2322", "h", WRITABLE_MEMBER_INVARIANCE);
 }
 
 /// A call that gives back its argument, at the type parameter of its
@@ -1156,6 +1148,11 @@ fn a_call_that_gives_back_its_argument_is_followed_to_it() {
         "function log<T>(n: string, t: T): T { n; return t; }\nconst h: () => V = log(\"n\", () => ({ v: \"a\" }));",
         "const h = flag ? () => ({ a: () => \"x\" }) : id(() => ({ a: () => \"y\" }));",
         "const h = [() => ({ a: () => \"x\" }), id(() => ({ a: () => \"y\" }))];",
+        // A parameter with a default beside it, a name of the parameter, and
+        // a call within another.
+        "const h: () => V = later(() => ({ v: \"a\" }));",
+        "function named<T>(t: T): T { const u = t; return u; }\nconst h: () => V = named(() => ({ v: \"a\" }));",
+        "const h: () => V = id(id(() => ({ v: \"a\" })));",
         // No value is of `never`.
         "const h: () => V = flag ? () => ({ v: \"a\" }) : () => null!;",
         "const h: () => V = flag ? fail : () => ({ v: \"a\" });",
@@ -1179,13 +1176,21 @@ fn a_call_that_gives_back_its_argument_is_followed_to_it() {
             "const last: unknown = other;\nfunction as<T>(t: T): T { t; return last as T; }\nconst h: () => V = as(() => ({ v: \"a\" }));",
             "h",
         ),
+        // A default that assigns the parameter, or stands for it.
+        (
+            "function late<T>(t: T, n = (t = other as unknown as T, 1)): T { n; return t; }\nconst h: () => V = late(() => ({ v: \"a\" }));",
+            "h",
+        ),
+        (
+            "function some<T>(t: T = other as unknown as T): T { return t; }\nconst h: () => V = some<() => { v: string }>();",
+            "h",
+        ),
+        ("const h: () => V = id(id(other));", "h"),
         // A member that its body writes.
         (
             "function put<T extends { f: () => { v: string } }>(t: T): T { t.f = other; return t; }\nconst h: () => V = put({ f: () => ({ v: \"a\" }) }).f;",
             "h",
         ),
-        // (Over-refused, I-878: a parameter with a default beside it.)
-        ("const h: () => V = later(() => ({ v: \"a\" }));", "h"),
     ] {
         rejected(
             &made(&format!("{PASSES}{kept}")),
@@ -1601,7 +1606,7 @@ fn a_call_s_result_is_another_s_where_what_makes_it_keeps_it() {
             "x",
         ),
         (
-            "const l = ks.map((k) => ({ v: k }));\nconst x: V[] = l.reverse();",
+            "const l = ks.map((k) => ({ v: k }));\nconst x: V[] = l.reverse();\nl;",
             "x",
         ),
         ("const x: V[] = ks.flatMap((k) => [kept]);", "x"),
@@ -1638,6 +1643,8 @@ fn a_call_s_result_is_another_s_where_what_makes_it_keeps_it() {
         "const x: V[] = ks.map((k) => ({ v: k })).filter(Boolean);",
         "const n = 2;\nconst x: V[] = ks.map((k) => ({ v: k })).slice(0, n).slice(-1).slice();",
         "const x: Record<string, V> = ((k: string) => ({ [k]: { v: \"a\" } }))(\"b\");",
+        "const l = ks.map((k) => ({ v: k }));\nconst x: V[] = l.reverse();",
+        "function mk(): { v: string } { return { v: \"a\" }; }\nconst x: V = mk();",
     ] {
         accepted(&beside_another(held));
     }
@@ -1854,9 +1861,8 @@ fn what_calls_make_is_found_in_linear_time() {
     for (form, program) in forms {
         let time = |count: usize| {
             timed(&program(count), |ours| {
-                // (A call through a second name of the function is not
-                // followed.)
-                let rejected = if form == "chain" { count - 1 } else { 0 };
+                // (A call is followed through 48 names of its function.)
+                let rejected = if form == "chain" { count - 48 } else { 0 };
                 assert_eq!(ours.len(), rejected, "{form}");
             })
         };
@@ -2494,7 +2500,7 @@ fn a_literal_type_a_variable_holds_declares_every_optional_member_it_leaves_out(
 #[test]
 fn an_empty_array_held_elsewhere_declares_every_optional_member() {
     rejected(
-        "const o = { e: [] };\nconst v: never[] & { tag?: number } = o.e;\n",
+        "const o = { e: [] };\nconst v: never[] & { tag?: number } = o.e;\no;\n",
         "TS2322",
         "v",
         OPTIONAL_MEMBER_WIDTH,
@@ -2623,7 +2629,7 @@ fn a_fresh_literal_at_a_union_is_held_at_the_site_alone() {
     );
     // A value of the literal's type held elsewhere is no literal.
     rejected(
-        "const o = { t: 1 };\nconst x: number | { t: unknown } = o;\n",
+        "const o = { t: 1 };\nconst x: number | { t: unknown } = o;\no;\n",
         "TS2322",
         "x",
         WRITABLE_MEMBER_INVARIANCE,
@@ -3468,7 +3474,7 @@ fn an_empty_array_s_exemption_is_its_site_s_alone() {
     // Written alone, or with literals only, it is exempt, and the site's
     // answer is no answer for a value held elsewhere.
     rejected(
-        "type T = { length: number; a?: number };\nconst y: T[] = [[], []];\nconst w: T[] = [[], 1 > 0 ? [] : []];\nconst o = { e: [] };\nconst z: T = o.e;\n",
+        "type T = { length: number; a?: number };\nconst y: T[] = [[], []];\nconst w: T[] = [[], 1 > 0 ? [] : []];\nconst o = { e: [] };\nconst z: T = o.e;\no;\n",
         "TS2322",
         "z",
         OPTIONAL_MEMBER_WIDTH,

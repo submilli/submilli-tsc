@@ -14592,6 +14592,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Ours: accepted too. Row `optional-member-width` (O-33) exempts a fresh
   literal (as the row words it), and a spread copies every member the
   value holds at run time, not only those its type lists.
+- The same root, both accepted here as by TypeScript (PRF-109's review, 2026-12-28): a
+  computed name, `function f(key: string, val: string): { timeout?: number } { return {
+  [key]: val }; }`, whose `f("timeout", "x").timeout` is a string; and a hidden member
+  over a written one, `function f(t: { n: number }) { const w: { o: V; n: number } = { o:
+  { v: "a" }, ...t }; w.o.v = null; }` called with `{ n: 1, o: kept }`, which leaves `null`
+  in `kept.v: string`. A literal known by a name, a written type or an argument is
+  exempt only where its members are all known (D-1234).
 - Proposed row `optional-width-of-spread-literals` (`docs/divergences.md`
   §6, D-933): no exemption for a fresh literal with a spread. The
   operator's to decide; TypeScript's behavior holds until then.
@@ -14684,10 +14691,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   in programs of their own: an options object built in a variable and
   passed at a type of more optional members (`optional-member-width`,
   O-33: `browserbase-stagehand`'s `exchange(..., options)`, the Slack
-  packages' `HistoryRequest` at `PageRequest`), a `Record<string,
-  unknown>` parameter given a typed object (`index-variance`, O-47:
-  `salesforce`), a host class at a type of a writable member (`URL` in
-  `google-docs`). Each is the row's rejection as the operator approved
+  packages' `HistoryRequest` at `PageRequest`), a host class at a type of a
+  writable member (`URL` in `google-docs`). Each is the row's rejection as the operator approved
   it; recorded so the rows' cost to LLM-written code is visible.
 - Owner: PRF-020 recorded it; the upstream filing routine files it.
 
@@ -15081,6 +15086,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-822 — A fresh array beside an assignment in a held literal is over-refused
 
+- Closed by PRF-109 (2026-12-28, D-1231): what is beside the assignment is held at
+  the site alone. An assignment within a conditional's branch or a spread (`q: b ? (o
+  = { p: 2 }) : [3], r: [1]`) still ends the exemption of the literals beside it: I-1524.
 - Program (PRF-023 round 1, 2026-12-19): `let o: { p: number } = { p: 0
   }; export const v: { q: unknown; r: unknown[] } = { q: (o = { p: 2 }),
   r: [1] };`
@@ -15092,8 +15100,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   rejected the whole value.
 - Fix: block only an array literal on the assignment's own spine (its
   value or a part of it).
-- Owner: PRF-109 (profile closure, which classifies the corpus's
-  over-refusals); pick up there.
 
 ## I-823 — A generic overload escaped the strict check's overload site
 
@@ -15197,6 +15203,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-825 — An aliased run does not hold the fresh literal a function returns at its site alone
 
+- Closed by PRF-109 (2026-12-28, D-1231): what a call makes is held by its caller in an
+  aliased run too.
+  What is left at `monitor((p) => ({ p }), (p: number) => { p; })` is row
+  `rest-and-overrides`' (O-35(b)), which the error now names.
 - Program (PRF-023 round 2, 2026-12-19): `declare function monitor<T
   extends (...args: any) => any>(extractor: (...args: Parameters<T>) =>
   Record<string, unknown>, executor: T): (...args: Parameters<T>) =>
@@ -15211,8 +15221,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`thislessFunctionsNotContextSensitive1`, lines 230 and 234).
 - Fix: hold a fresh literal an arrow returns at each call at its site
   alone in an aliased run too, as D-933 does in a held one.
-- Owner: PRF-109 (profile closure, which classifies the corpus's
-  over-refusals); pick up there.
 
 ## I-826 — An overload's TS2394 of the strict check names no parameter or member
 
@@ -15845,6 +15853,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-857 — STC0079 rejects uses that take the read's type before the test
 
+- Closed by PRF-109 (2026-12-28, D-1233) but for what D-1010 rejects on purpose and
+  these, whose repair is a `const` that reads the getter before the test: `const s: A |
+  B = d.s; s.k` and `(d.s && d.s).k` (I-1524).
 - Closed by PRF-031 (D-1010) but for what stays rejected on purpose: a method's
   or an accessor's inferred result past a test (`get h() { if (this.g !== null)
   { return this.g; } … }` of no written result, whose type every other use
@@ -15855,7 +15866,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `(c.g ?? 1) as string`, a cast of the operator's value; `d["s"].k`,
   `d.s["k"]`, `const { k } = d.s`, `const s: A | B = d.s; s.k` and
   `(d.s ?? new B()).k`, the same shared field by another form. Repair: read
-  the getter once into a `const` before the test. Owner: PRF-109.
+  the getter once into a `const` before the test.
 - Closed in part by PRF-030 (D-1000): each program above is accepted but those
   the back end would run otherwise than JavaScript: `c.g ?? "d"` of a getter
   tested not to be `null` (the lowering drops the right operand by the
@@ -15881,7 +15892,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the round 2 review's criterion).
 - Fix: follow the reads after the store, the literal's discriminants and
   the target's type.
-- Owner: PRF-109 (D-1011), for what is left.
 
 ## I-858 — Past a budget of flow queries a path a predicate names is rejected
 
@@ -16289,6 +16299,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-878 — A literal nested in a literal that a function returns is not taken as fresh
 
+- Closed by PRF-109 (2026-12-28, D-1234): a member of a call's result, a variable read
+  once, a function of a written return type (its calls), an element of a made array, a
+  second name of the function, `id(id(f))`, `const u = t; return u;` and a parameter
+  with a default beside it. `(a: A) => a.m()` is refused rightly: a subclass may
+  override `m` with one that gives a value it holds. What is left of the lists below
+  is I-1524's.
 - Closed by PRF-031 (D-1006): both forms and their nestings are accepted. Left,
   over-refusals with the rows' repair: a member of a call's result (`mk().o`),
   a `const` that holds the result before it is returned (`const r = bs.map(…);
@@ -16357,7 +16373,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: ask the written literals, down their own members, whether each part
   the relation compares is a literal of the function's (as
   `is_written_literal` does of an argument).
-- Owner: PRF-109 (D-1011), for what is left; the rest was PRF-031's.
 
 ## I-879 — A key named by a flow walk within a loop's unfinished analysis names no one property
 
@@ -16543,6 +16558,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-888 — A literal that a union's reduction drops is not related to its site's type
 
+- Closed by PRF-109 (2026-12-28, D-1229): the operands of a union that dropped a
+  literal are related to the site's type apart.
 - Programs (PRF-031's differential fuzz, 2026-12-24; at its base too), after
   `type V = { v: string | null }; const kept = { v: "k" };`: `const x: { o: V
   }[] = [{ o: { v: "a" } }, { o: kept }];`, and `const x: { o: V } = b ? { o:
@@ -16559,7 +16576,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: relate the dropped member to the site's own target where the site's
   value holds the literal; `fresh_type` (`checker/profile/fresh_values.rs`)
   already builds the type of each way out apart.
-- Owner: PRF-109.
 
 ## I-889 — A generic rest call whose arguments are a missing read and an optional value publishes nothing
 
@@ -16630,6 +16646,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-893 — A literal's member that a computed key of the same literal may write again is taken as made there
 
+- Closed by PRF-109 (2026-12-28, D-1230): the later value is related to the member's
+  target too, a spread type parameter's by its constraint. What a value spread holds
+  beyond its type is I-797's.
 - Program (PRF-031's behavior review, 2026-12-24; at its base too): `type V =
   { v: string | null }; const inner = { v: "k" }; const k: string = "o"; const
   h: { o: V } = { o: { v: "a" }, [k]: inner }; h.o.v = null;`, after which
@@ -16641,7 +16660,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`Checker::is_held_here`), whatever a later computed key writes.
 - Fix: a member written before a computed key of the same literal is held
   here only where the key's value is made there too.
-- Owner: PRF-109.
 
 ## I-894 — The loop named for a read past many statements is looked for from the first one
 
@@ -16667,6 +16685,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-896 — A function that declares its `this` keeps a literal written at the site by its member
 
+- Closed by PRF-109 (2026-12-28, D-1230) but for a method held at a function type
+  before (`const f: () => void = h.keep; { v: "a", keep: f }`), which no type tells: still
+  accepted. Of a class's `h` the lowering refuses it (STC0025); of an interface's
+  (`const h: I = new H()`) it runs, and `keep` gets `h` as its `this` where JavaScript
+  gives it the literal (row `class-method-bound-on-read`), so the program that ends
+  with `null` in Node ends with `"h"` here. Owner: PRF-117 (I-1526).
 - Program (PRF-031, 2026-12-25; at its base too): `type V = { v: string | null
   }; let kept: { v: string } = { v: "k" }; function keep(this: { v: string }):
   void { kept = this; } const x: V & { keep(): void } = { v: "a", keep };
@@ -16678,11 +16702,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - A method read as a value (`{ v: "a", keep: h.keep }`) is the same function
   where the member's type is the method's own, which a literal that a call
   makes is rejected for (`may_read_this`); one held at a function type before
-  (`const f: () => void = h.keep;`) is not told. The lowering refuses a method
-  read as a value (STC0025), so neither runs yet.
+  (`const f: () => void = h.keep;`) is not told.
 - Fix: a literal with a member whose function declares its `this` is held by
   that function; to be done with, or before, the `this` parameter's lowering.
-- Owner: PRF-109, beside I-893.
 
 ## I-897 — Calls of the members of a large literal cost with its members at each call
 
@@ -16695,13 +16717,14 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-898 — `fresh_values.rs` holds two concerns
 
+- Closed by PRF-109 (2026-12-28, D-1228): `written_values`, `sure_functions` and
+  `fresh_values`.
 - PRF-031's third rust review: `checker/profile/fresh_values.rs` (some 2,600
   lines) walks a site's written values for the functions they surely are
   (`sure_functions`, `walk_sure`, `Places`), and builds the type of a value
   again with what is made there marked (`fresh_type`, `fresh_result`,
   `library_array`). Each asks the other at a few entries.
 - Fix: a module for each, with no change of behavior.
-- Owner: PRF-109, which works in both next.
 
 ## I-899 — A large value beside a function of its own at each site is related at each
 
@@ -17215,6 +17238,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-924 — A regex match or `[]` has no `filter` TypeScript's accepts
 
+- Closed by PRF-109 (2026-12-28, D-1232), with `slice`, `sort` and `reverse`.
 - Program (found by PRF-007; the base has it): `const words = ("ab
   cd".match(/\w+/g) ?? []).filter((word) => word !== undefined);`, a common
   form.
@@ -17226,7 +17250,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   of a `??` makes is held nowhere else. `for…of`, a spread, an index read and
   `const words: (string | undefined)[] = … ?? []` are accepted.
 - Repair for the program: `[...("ab cd".match(/\w+/g) ?? [])].filter(…)`.
-- Owner: PRF-109 (the profile's closure), with O-20's other over-refusals.
 
 ## I-925 — A `Record`'s read by a name every object inherits differs from JavaScript
 
@@ -17248,6 +17271,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-926 — A regex match, or an interface over a mutable array, is refused at a wider readonly array
 
+- Closed by PRF-109 (2026-12-28, D-1232). An interface over an array is not run by the
+  back end yet (row `array-base`).
 - Program (found by PRF-007's behavior review; the base has it): `function n(xs:
   readonly unknown[]): number { return xs.length; } function main(): string {
   return String(n("a".match(/a/)!)); }`.
@@ -17259,7 +17284,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   undefined | null)[]`, at a `T extends readonly unknown[]`, and of `interface N
   extends Array<string> { tag?: number }`. An array at each is accepted.
 - Repair for the program: `n([..."a".match(/a/)!])`.
-- Owner: PRF-109, with O-20's other over-refusals (I-924).
 
 ## I-927 — A value of a type parameter's or a `String` beside other values is not lowered
 
@@ -18681,6 +18705,86 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: take `declare` on an interface of a package (and on a type alias, which the same check,
   `only_exported`, refuses) as no modifier.
 - Owner: INT-098.
+
+## I-1524 — Sound programs that rows `array-invariance`, `writable-member-invariance` and `getter-narrowing` still refuse
+
+- What PRF-109 leaves of I-822, I-857 and I-878 (2026-12-28), after `type V = { v: string |
+  null };`, each TS2322 (TS2345) of O-20 or O-21 though no program can tell the value
+  from one made at the site:
+  - a function as a value, whose return type is written: `function mk(): { v: string }
+    { return { v: "a" }; } const h: () => V = mk;` (its calls are accepted);
+  - a callee that is one of several: `(b ? f : g)()`, `[mk, () => …]` beside another
+    unknown function, an assigned `let`, a `for…of` element, a parameter's default, a
+    member of a name the program writes anywhere, `id(o.i.mk)`;
+  - a variable read once beside another of its name in an inner scope; one read again
+    only for a primitive (`rows.push(r); console.log(r.id)`), an array filled in a loop
+    and returned (`const out = []; for (…) { out.push({ v: x }); } return out;`);
+  - `find`, `at` and the other library functions that give an element of an array made
+    there; two spreads in one literal; `u ?? t` of two parameters;
+  - a literal beside an assignment that a conditional or a spread holds;
+  - a wrapper that hands on another object's method, `{ run: s.run, v: { a: "q" } }` at a
+    type whose `v.a` is wider: accepted before D-1230, as `run` may be a class's method
+    that keeps its `this`. The repair: `run: (x) => s.run(x)`;
+  - `const c = { ...b, … }; return c;` at a type of an optional member that `b`'s type does
+    not declare, though `b` holds no such member (O-33);
+  - more than 4,096 values at one site.
+- STC0079 of O-38: `const s: A | B = d.s; s.k` and `(d.s && d.s).k` past `d.s instanceof
+  A`.
+- TypeScript: accepts them. Repairs, one line each: write the type where the value is
+  made (`(): V => …`, `const out: V[] = []`), copy it (`{ ...r }`, `[...xs]`), declare the
+  place `readonly`, or read the getter into a `const` first.
+- For the operator: is the repair the answer, as O-20 and O-21 state for any value held
+  elsewhere, or is a fuller proof wanted that nothing holds a value (which reads after
+  the site see it, by the flow graph)? The second is a row of its own: every read of
+  each name of the value, in each function that may run after.
+- Owner: PRF-117.
+
+## I-1525 — A read of a part of a literal beside a value no builder follows is refused
+
+- Program (PRF-109's generated programs, 2026-12-28): `const x: { o: V } = [{ ...(b ? { o:
+  { v: "a" } } : { o: { v: "b" } }) }, { o: { v: "c" } }][0]!;`, and `({ o: [{ v: "a" }][0]!,
+  [k]: b ? { v: "a" } : { v: "b" } }).o`.
+- TypeScript: accepts them, and so did we before D-1235, by a mark that `[{ v: "a" },
+  kept][1]` has too. Now TS2322 of row `writable-member-invariance`: the type built from
+  what is written follows no spread of a conditional, and compares the values of
+  computed names by identity.
+- Repair: read the part of a `const` of the wider type.
+- Fix: `fresh_spread` for each member of a union; the values of computed names related,
+  not identical.
+- Owner: PRF-117.
+
+## I-1526 — A method held at a function's type keeps the literal it is written into
+
+- Program (PRF-109's behavior review, 2026-12-28; at its base too): `interface I { v:
+  string; keep(): void } class H implements I { v = "h"; keep(): void { kept = this; } }
+  const hh: I = new H(); const g: () => void = hh.keep; const x: V & { keep: () => void } =
+  { v: "a", keep: g }; x.keep(); x.v = null;`, after which JavaScript has `null` in
+  `kept.v`, typed `string` (what I-896 leaves).
+- TypeScript: accepts it. Ours: accepted; the back end binds `this` at the read (row
+  `class-method-bound-on-read`), so `kept.v` is `"h"` there.
+- Fix: refuse the read where the method is held at a type that no longer says it is
+  one, or end the exemption of a literal that holds any function not written in the
+  program's view; the second rejects common callbacks, so it is the operator's.
+- Owner: PRF-117.
+
+## I-1527 — Members at a type of their own each ask every computed name after them
+
+- Program (PRF-109's rust review, 2026-12-28): `const x: { o0: { v: string | null; w0?:
+  number }; o1: …; } = { o0: { v: "a" }, …, [k]: { v: "b" }, … };` of `n` members, each at
+  another type, and `n` computed names: 0.34 s, 1.2 s and 2.4 s at 500, 1,000 and 2,000,
+  where the base takes 0.06 s, 0.11 s and 0.23 s. It ends. Members of one type are asked
+  once (`later_values`).
+- Fix: relate each distinct type of the computed values once at each type of a member
+  (each literal of one shape has a type of its own).
+- Owner: HRD-002 (D-204, D-984).
+
+## I-1528 — A chain of `||` over literals with no written type grows by the cube of its length
+
+- Program (PRF-109's rust review, 2026-12-28; at its base too): `const x = (b && { v: "a"
+  }) || (b && { v: "a" }) || …;`: 0.10 s, 0.62 s and 5.0 s at 60, 120 and 240 operands,
+  over 60 s at 500. It ends; with a type written of `x` it takes 0.1 s at 400.
+- TypeScript: accepts it; the pin's own cost is to be measured.
+- Owner: HRD-002 (D-204, D-984).
 
 ## I-1554 — A `for…of` head's variable that is assigned and then captured gives a module that does not load
 

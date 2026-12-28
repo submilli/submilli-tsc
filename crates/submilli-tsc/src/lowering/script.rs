@@ -3075,6 +3075,7 @@ impl Lowerer<'_, '_> {
         }
         if let Some(taken) = self.getter_reads.get(&node) {
             facts.ty = taken.ty;
+            facts.narrowed_inside = false;
             if facts.declared.is_some() {
                 facts.declared = Some(taken.ty);
             }

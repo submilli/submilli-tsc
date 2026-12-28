@@ -973,7 +973,9 @@ fn a_state_machine_with_a_long_loop_body_meets_no_limit() {
 // relation queries, the members its unions gather and the overloads its
 // call tries; a rotation through a call returning an intersection with a
 // fresh literal at each check adds 8,730 members to intersections within
-// its charged analyses, of its 1,929,583 (290,121 for the types read);
+// its charged analyses, of its 1,932,565 (293,103 for the types read,
+// 2,982 of them to find whether a member of the held literal may keep it,
+// asked of the type that each check makes of the literal, D-1230);
 // and a 20-state machine stepped through a method of 16 type parameters
 // defaulted to its first, in a function generic in the interface's
 // parameter, spends 648 units for the sources its mappers of 17 compare
@@ -992,7 +994,7 @@ fn the_flow_loop_work_of_a_charged_analysis_is_its_priced_work() {
         "declare function h<T, U>(v: T, o: U): T & U;",
         &|right| format!("h({right}, {{ k: 1 }})"),
     ));
-    assert_eq!(flow_loop_work_of(&intersections), 1_929_583);
+    assert_eq!(flow_loop_work_of(&intersections), 1_932_565);
     let defaults = source(&defaulted_parameters_machine(20, 16));
     assert_eq!(flow_loop_work_of(&defaults), 114_036);
 }

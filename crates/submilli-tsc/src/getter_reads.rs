@@ -8,8 +8,11 @@
 //! an `&&`, `||` or `??`, which TypeScript's narrowed type may leave the
 //! right operand out of (`c.g ?? "d"`); the operand of a cast to a
 //! primitive's type, which is then checked (`c.g as string`); the receiver
-//! of a field the types before the test share. Both ask [`taken`], so that
-//! what the one accepts the other lowers.
+//! of a field the types before the test share, by its name, a literal key or
+//! a pattern (`c.s.k`, `c.s["k"]`, `const { k } = c.s`); and what each of
+//! these takes of the value past a `!`, a `satisfies`, a comma or such an
+//! operator (`(c.s ?? d).k`, I-857). Both ask [`taken`], so that what the one
+//! accepts the other lowers.
 
 #![deny(
     clippy::unwrap_used,
@@ -34,10 +37,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::ast::Ast;
 use crate::narrowing_rules::{is_access, is_path_step, parts};
 use crate::prelude::{
-    AssignmentKind, Checker, ModifierFlags, Node, ObjectFlags, SymbolFlags, SymbolId, SyntaxKind,
-    TypeFacts, TypeFlags, TypeId, UnionReduction, get_assignment_target_kind,
+    AssignmentKind, Checker, ModifierFlags, Name, Node, ObjectFlags, SymbolFlags, SymbolId,
+    SyntaxKind, TypeFacts, TypeFlags, TypeId, UnionReduction, get_assignment_target_kind,
     get_source_file_of_node, is_const_type_reference, is_external_module, is_optional_chain,
-    skip_parentheses,
+    is_string_literal_like, skip_parentheses,
 };
 use crate::sources::Files;
 
@@ -201,9 +204,10 @@ pub(crate) fn is_of_global_scope(ast: &Ast, files: &Files<'_>, declaration: Node
 
 /// What the narrowed read `node` of a getter is lowered at where its use
 /// is one that the narrowed type would decide (the module documentation):
-/// itself at the type before the test, with the operator whose type that
-/// changes, or the member it is the receiver of. `None` where the use is
-/// another, or does not take that type.
+/// itself at the type before the test, with what its value goes through (a
+/// parenthesis, a `!`, a `satisfies`, a comma, the operators whose type that
+/// changes) and the cast or the member at the end. `None` where the use is
+/// another, or does not take that type. Bounded by the source's nesting.
 pub(crate) fn taken(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Option<Vec<Taken>> {
     if !is_access(ast, node)
         || is_optional_chain(ast, node)
@@ -212,112 +216,158 @@ pub(crate) fn taken(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Option<
         return None;
     }
     let facts = checker.typed_facts().expression(node).copied()?;
-    let declared = facts
-        .declared
-        .filter(|&declared| declared != facts.ty && !facts.narrowed_inside)?;
+    // (An access by a key is narrowed as its member's type is read.)
+    let before = match facts.symbol {
+        Some(symbol) if facts.narrowed_inside => Some(checker.get_type_of_symbol(symbol)),
+        _ => facts.declared,
+    };
+    let declared = before.filter(|&declared| declared != facts.ty)?;
     // (An `any` a variable's assignments type tells no value's type.)
     if checker.ty(declared).flags.intersects(TypeFlags::ANY) {
         return None;
     }
-    let mut taken = vec![Taken {
+    let at = |node, ty| Taken {
         node,
-        ty: declared,
+        ty,
         member: None,
-    }];
-    let (value, place) = past_parentheses(ast, node, declared, &mut taken);
+    };
     let recorded =
         |checker: &Checker<'_>, node| checker.typed_facts().expression(node).map(|facts| facts.ty);
-    match place.kind(ast) {
-        SyntaxKind::BinaryExpression => {
-            take_operators(checker, ast, declared, (value, place), &mut taken).then_some(taken)
-        }
-        SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => {
-            if is_const_type_reference(ast, place.type_(ast)) {
-                return None;
-            }
-            let target = recorded(checker, place)?;
-            is_primitive(checker, target).then_some(taken)
-        }
-        SyntaxKind::PropertyAccessExpression => {
-            if get_assignment_target_kind(ast, place) != AssignmentKind::NONE
-                || is_optional_chain(ast, place)
-                || place.name(ast).kind(ast) != SyntaxKind::Identifier
-                || !is_plain_read(ast, place)
-                || checker.get_non_nullable_type(declared) != declared
+    let mut taken = vec![at(node, declared)];
+    let (mut value, mut ty) = (node, declared);
+    // Whether an operator took the value: its own check is the use then.
+    let mut operated = false;
+    loop {
+        let place = value.parent(ast);
+        ty = match place.kind(ast) {
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression => ty,
+            SyntaxKind::NonNullExpression => checker.get_non_nullable_type(ty),
+            SyntaxKind::BinaryExpression
+                if place.operator_token(ast).kind(ast) == SyntaxKind::CommaToken
+                    && place.right(ast) == value =>
             {
-                return None;
+                ty
             }
-            let facts = checker.typed_facts().expression(place).copied()?;
-            let member = checker.get_property_of_type(declared, &place.name(ast).text_name(ast));
-            if member.is_nil() || checker.get_type_of_symbol(member) != facts.ty {
-                return None;
+            SyntaxKind::BinaryExpression if place.left(ast) == value => {
+                let token = place.operator_token(ast).kind(ast);
+                let right = recorded(checker, skip_parentheses(ast, place.right(ast)));
+                let (Some(left), Some(right), Some(own)) = (
+                    given_on(checker, token, ty),
+                    right,
+                    recorded(checker, place),
+                ) else {
+                    break;
+                };
+                operated = true;
+                let joined = checker.get_union_type(&[left, right]);
+                if joined == own {
+                    break;
+                }
+                joined
             }
-            taken.push(Taken {
-                node: place,
-                ty: facts.ty,
-                member: Some(member),
-            });
-            Some(taken)
-        }
-        _ => None,
-    }
-}
-
-/// The node `node`, of the type `ty`, past the parentheses around it, each
-/// added to `taken`, and that node's parent.
-fn past_parentheses(ast: &Ast, node: Node, ty: TypeId, taken: &mut Vec<Taken>) -> (Node, Node) {
-    let mut value = node;
-    let mut place = node.parent(ast);
-    while place.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => {
+                let target = recorded(checker, place)?;
+                if !is_const_type_reference(ast, place.type_(ast)) && is_primitive(checker, target)
+                {
+                    taken.push(at(place, target));
+                    return Some(taken);
+                }
+                break;
+            }
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                if place.expression(ast) == value =>
+            {
+                if let Some((member, own)) = shared_member(checker, ast, place, ty) {
+                    taken.push(Taken {
+                        node: place,
+                        ty: own,
+                        member: Some(member),
+                    });
+                    return Some(taken);
+                }
+                break;
+            }
+            SyntaxKind::VariableDeclaration
+                if place.initializer(ast) == value
+                    && shares_pattern(checker, ast, place.name(ast), (ty, facts.ty)) =>
+            {
+                return Some(taken);
+            }
+            _ => break,
+        };
+        taken.push(at(place, ty));
         value = place;
-        taken.push(Taken {
-            node: value,
-            ty,
-            member: None,
-        });
-        place = place.parent(ast);
     }
-    (value, place)
+    operated.then_some(taken)
 }
 
-/// Adds to `taken` the `&&`, `||` and `??` whose left operand is `value`, of
-/// the type `ty`, below `place`, and those whose left operand that one is
-/// in turn, as far as each one's type is another than the recorded one:
-/// whether there is any such operator. Bounded by the source's nesting.
-fn take_operators(
+/// The member that `access`, only read, names of a receiver of the type
+/// `receiver`, by an identifier or a literal key, where it has the type
+/// TypeScript gives the access: one that every value of the type has.
+fn shared_member(
     checker: &mut Checker<'_>,
     ast: &Ast,
-    ty: TypeId,
-    (value, place): (Node, Node),
-    taken: &mut Vec<Taken>,
-) -> bool {
-    let (mut ty, mut value, mut place) = (ty, value, place);
-    let mut found = false;
-    while place.kind(ast) == SyntaxKind::BinaryExpression && place.left(ast) == value {
-        let Some(left) = given_on(checker, place.operator_token(ast).kind(ast), ty) else {
-            break;
-        };
-        let facts = checker.typed_facts();
-        let right = facts.expression(skip_parentheses(ast, place.right(ast)));
-        let (Some(right), Some(own)) = (
-            right.map(|facts| facts.ty),
-            facts.expression(place).map(|facts| facts.ty),
-        ) else {
-            break;
-        };
-        found = true;
-        ty = checker.get_union_type(&[left, right]);
-        if ty == own {
-            break;
-        }
-        taken.push(Taken {
-            node: place,
-            ty,
-            member: None,
-        });
-        (value, place) = past_parentheses(ast, place, ty, taken);
+    access: Node,
+    receiver: TypeId,
+) -> Option<(SymbolId, TypeId)> {
+    if get_assignment_target_kind(ast, access) != AssignmentKind::NONE
+        || !is_plain_read(ast, access)
+        || checker.get_non_nullable_type(receiver) != receiver
+    {
+        return None;
     }
-    found
+    let name = member_key(ast, access)?;
+    let facts = checker.typed_facts().expression(access).copied()?;
+    let member = checker.get_property_of_type(receiver, &name);
+    (member.is_some() && checker.get_type_of_symbol(member) == facts.ty)
+        .then_some((member, facts.ty))
+}
+
+/// The name of the member that `access` reads: an identifier's, or a
+/// string's that keys it.
+pub(crate) fn member_key(ast: &Ast, access: Node) -> Option<Name> {
+    let key = match access.kind(ast) {
+        SyntaxKind::PropertyAccessExpression => {
+            Some(access.name(ast)).filter(|name| name.kind(ast) == SyntaxKind::Identifier)
+        }
+        SyntaxKind::ElementAccessExpression => Some(access.argument_expression(ast))
+            .filter(|key| key.is_some() && is_string_literal_like(ast, *key)),
+        _ => None,
+    }?;
+    Some(key.text_name(ast))
+}
+
+/// Whether the object pattern `pattern` takes of a value of the first type of
+/// `types` the members it takes of the second, the one TypeScript narrows
+/// it to: each named there, of the same type, with no pattern within.
+pub(crate) fn shares_pattern(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    pattern: Node,
+    (ty, narrowed): (TypeId, TypeId),
+) -> bool {
+    pattern.kind(ast) == SyntaxKind::ObjectBindingPattern
+        && checker.get_non_nullable_type(ty) == ty
+        && pattern.elements(ast).iter().all(|element| {
+            let name = element.name(ast);
+            let key = if element.property_name(ast).is_some() {
+                element.property_name(ast)
+            } else {
+                name
+            };
+            if element.dot_dot_dot_token(ast).is_some()
+                || name.kind(ast) != SyntaxKind::Identifier
+                || key.kind(ast) != SyntaxKind::Identifier && !is_string_literal_like(ast, key)
+            {
+                return false;
+            }
+            let key = key.text_name(ast);
+            let member = checker.get_property_of_type(ty, &key);
+            let own = checker.get_property_of_type(narrowed, &key);
+            member.is_some()
+                && own.is_some()
+                && checker.get_type_of_symbol(member) == checker.get_type_of_symbol(own)
+        })
 }
 
 /// What the `&&`, `||` or `??` `token` gives on of a left operand of the type

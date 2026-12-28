@@ -1,13 +1,11 @@
-types: 35 of 282 tsc entries compared, 0 differ
+types: 37 of 282 tsc entries compared, 0 differ
 
 errors:
 line 3: ours: `declare` is not allowed in a script (tsc accepts)
 line 9: ours: Argument of type '{ a: "hello"; b: () => 123; }' is not assignable to parameter of type '{ a?: any; b?: any; c?: any; }'. (tsc accepts)
 line 34: ours: `declare` is not allowed in a script (tsc accepts)
 line 54: ours: The type 'any' is excluded from this language profile. (tsc accepts)
-line 70: ours: Type '() => { bar2: number; }' is not assignable to type 'Record<string, unknown> | (() => Record<string, unknown>) | (() => Record<string, unknown>) | undefined'. (tsc accepts)
 line 73: ours: Type '(state123: { bar2: number; }) => number' is not assignable to type 'StateFunction<Record<string, unknown>>'. (tsc accepts)
-line 76: ours: Type '() => { bar2: number; }' is not assignable to type 'Record<string, unknown> | (() => Record<string, unknown>) | (() => Record<string, unknown>) | undefined'. (tsc accepts)
 line 79: ours: Type '(state: { bar2: number; }) => number' is not assignable to type 'StateFunction<Record<string, unknown>>'. (tsc accepts)
 line 89: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 91: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
@@ -20,5 +18,5 @@ line 139: ours: `declare` is not allowed in a script (tsc accepts)
 line 154: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 158: ours: `declare` is not allowed in a script (tsc accepts)
 line 224: ours: `declare` is not allowed in a script (tsc accepts)
-line 230: ours: Type '{ p: number; }' is not assignable to type 'Record<string, unknown>'. (tsc accepts)
-line 234: ours: Type '{ p: number; }' is not assignable to type 'Record<string, unknown>'. (tsc accepts)
+line 230: ours: Argument of type '(p: number) => { p: number; }' is not assignable to parameter of type '(...args: any[]) => Record<string, unknown>'. (tsc accepts)
+line 234: ours: Argument of type '(p: number) => { p: number; }' is not assignable to parameter of type '(...args: any[]) => Record<string, unknown>'. (tsc accepts)
