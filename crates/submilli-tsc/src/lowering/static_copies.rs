@@ -341,11 +341,8 @@ impl<'l> Lowerer<'l, '_> {
             }
             if let Some(found) = self.own_static(class, name) {
                 // (One a dependency's class lists though it inherits it is
-                // the static the checker resolved, of its type, unless a
-                // class between that its package does not export declares
-                // it again.)
-                let is_redeclared = !self.is_dependency_class(class)
-                    || self.is_declared_between(found, member.owner);
+                // the static the checker resolved, of its type.)
+                let is_redeclared = !self.is_dependency_class(class);
                 let declared = is_redeclared.then_some((member.owner, member.kind));
                 return ClassMember {
                     declared,

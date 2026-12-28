@@ -772,7 +772,9 @@ impl Lowerer<'_, '_> {
             return None;
         }
         match self.type_declaration(symbol) {
-            super::declared::TypeDeclaration::Declared(entry, _) => Some(entry.clone()),
+            super::declared::TypeDeclaration::Declared(entry, _) => {
+                Some(self.library.entry_as_declared(entry))
+            }
             _ => None,
         }
     }

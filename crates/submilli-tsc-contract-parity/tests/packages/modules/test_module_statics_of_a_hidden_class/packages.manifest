@@ -1,0 +1,7 @@
+# A package's test uses the statics of a class that no module exports,
+# through classes of a non-entry module, one of which the root does not export
+# (INT-182, D-1318): the test's scope completes the class from the marks of
+# the modules' classes too.
+# name     dir    deps     root
+@t/geo     geo    -
+main       test   @t/geo   root test=@t/geo

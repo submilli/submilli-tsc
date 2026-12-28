@@ -710,11 +710,11 @@ impl<'l> Lowerer<'l, '_> {
                         // (Over an accessor of no getter, whose read before
                         // the write JavaScript gives `undefined`, none:
                         // the write is refused, row `setter-only-read`.)
-                        // (Nor over an accessor a dependency's class lists,
-                        // which lies below the checker's field where the
-                        // dependency does not export the class that declares
-                        // it: the write runs its setter, or is refused,
-                        // `dependency_statics`.)
+                        // (Nor over an accessor a dependency's class lists.
+                        // A defence: it lies below the checker's field only
+                        // in a declaration that lacks the class its mark
+                        // names, `completed_statics`; the write runs its
+                        // setter, or is refused, `dependency_statics`.)
                         ClassMemberKind::StaticAccessor(_, accessor)
                             if through_super && !self.is_dependency_class(nearest.owner) =>
                         {

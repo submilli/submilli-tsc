@@ -665,11 +665,7 @@ impl<'l> Lowerer<'l, '_> {
             Some((_, ClassMemberKind::StaticMethod(_, sig))) if in_class => {
                 // (Of a dependency's class, the entry its subclass below
                 // lists, `dependency_statics`.)
-                let call = super::static_copies::StaticUse::Call;
-                let member = match member {
-                    Some(member) => Some(self.super_static(callee, member, call)?),
-                    None => None,
-                };
+                let member = member.map(|member| self.static_of_base(member));
                 let sig = match member.map(|member| member.kind) {
                     Some(ClassMemberKind::StaticMethod(_, found)) => found,
                     _ => sig,
@@ -950,7 +946,7 @@ impl<'l> Lowerer<'l, '_> {
         // as its own (`super.s` in a static of `Mine extends Sub`): its
         // entry, or a refusal where the use has no lowering
         // (`dependency_statics`).
-        let member = self.super_static(node, member, super::static_copies::StaticUse::Read)?;
+        let member = self.static_of_base(member);
         if let Some(running) = self.running_class()
             && let Some(stop) = self.refuse_dependency_half(
                 node,

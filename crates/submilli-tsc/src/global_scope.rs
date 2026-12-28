@@ -56,6 +56,7 @@
 )]
 
 mod aliases;
+mod completed_statics;
 mod entries;
 mod internal;
 mod names;
@@ -74,6 +75,7 @@ mod well_formed;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rustc_hash::FxHashMap;
 use submilli_front_end::compiler_error::{CompilerFailure, CompilerStage};
 use submilli_front_end::mangle::PRELUDE_PACKAGE;
 use submilli_front_end::{
@@ -82,6 +84,7 @@ use submilli_front_end::{
 };
 use submilli_tsc_core::options::{ClassAccessor, ClassInterface, SubmilliScope};
 
+pub(crate) use completed_statics::CompletedPackages;
 pub(crate) use entries::{Entries, Entry, Key, Meaning, Symbol, path_of};
 pub(crate) use internal::{CHECKER_ONLY, PLACEHOLDER_PREFIX};
 pub(crate) use names::RESERVED_PREFIX;
@@ -173,6 +176,11 @@ pub(crate) struct GlobalScope<'d> {
     /// (`PackageDeclaration::runtime_generics`), whose calls pass their
     /// type arguments.
     runtime_generics: BTreeSet<&'d MangledName>,
+    /// Every package's declaration, by name (the type-only ones included).
+    declarations: BTreeMap<&'d str, &'d PackageDeclaration>,
+    /// The entries whose statics were completed for this scope, as their
+    /// packages wrote them, by mangled name ([`Self::of_completed`]).
+    declared: FxHashMap<&'d MangledName, &'d TypeSymbol>,
     /// The functions of the virtual packages (`@mcp/<server>`, `@tools`:
     /// a declaration with a `virtual_dispatch`), by mangled name, each
     /// with its package's dispatch and its own name: a call of one is the
@@ -197,6 +205,41 @@ impl<'d> GlobalScope<'d> {
         transitive: &[&'d PackageDeclaration],
     ) -> Result<Self, CompilerFailure> {
         Self::for_owner(packages, transitive, None, &[])
+    }
+
+    /// [`Self::for_owner`] of completed declarations.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`]'s.
+    pub(crate) fn of_completed(
+        completed: &'d CompletedPackages<'d>,
+        owner: Option<&str>,
+        test_modules: &[(&'d ModulePath, &'d PackageDeclaration)],
+    ) -> Result<Self, CompilerFailure> {
+        let scope = Self::for_owner(
+            &completed.packages(),
+            &completed.transitive(),
+            owner,
+            test_modules,
+        )?;
+        Ok(Self {
+            declared: completed.declared().clone(),
+            ..scope
+        })
+    }
+
+    /// The type `entry` of the scope as its package declares it, without
+    /// the statics the scope completed it with: what a package that exports
+    /// the type again publishes.
+    pub(crate) fn entry_as_declared(&self, entry: &TypeSymbol) -> TypeSymbol {
+        match self.declared.get(&entry.mangled_name) {
+            Some(declared) => TypeSymbol {
+                kind: declared.kind.clone(),
+                ..entry.clone()
+            },
+            None => entry.clone(),
+        }
     }
 
     /// [`Self::new`] for a compile owned by the package `owner` (upstream's
@@ -367,6 +410,12 @@ impl<'d> GlobalScope<'d> {
                 .chain(type_only.values())
                 .flat_map(|declaration| &declaration.runtime_generics)
                 .collect(),
+            declarations: by_name
+                .iter()
+                .chain(&type_only)
+                .map(|(name, declaration)| (*name, *declaration))
+                .collect(),
+            declared: FxHashMap::default(),
             // (A type-only package's too: a program may import one through
             // another package's re-export of it.)
             virtual_functions: by_name
@@ -403,6 +452,17 @@ impl<'d> GlobalScope<'d> {
     /// at run time (upstream's `is_runtime_generic_host`).
     pub(crate) fn is_runtime_generic(&self, symbol: &MangledName) -> bool {
         self.runtime_generics.contains(symbol)
+    }
+
+    /// Whether the Wasm of the package that `symbol` is of has a function
+    /// or a global of that name.
+    pub(crate) fn is_runtime_symbol(&self, symbol: &MangledName) -> bool {
+        submilli_front_end::mangle::package_of(symbol)
+            .and_then(|package| self.declarations.get(package.as_ref()))
+            .is_some_and(|declaration| {
+                declaration.runtime_functions.contains_key(symbol)
+                    || declaration.runtime_globals.contains_key(symbol)
+            })
     }
 
     /// The module files of a package test's modules ([`Self::for_owner`]),

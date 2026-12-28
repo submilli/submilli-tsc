@@ -24,28 +24,16 @@
 //! or global that holds it). A consumer's lowering then names the
 //! subclass's, whatever the static reads (`dependency_statics`).
 //!
-//! Each names the class that declares it (`inherited_from`, CD-046) where
-//! a consumer's checker finds the static up the class's chain, which it
-//! then leaves it to, with its visibility, its optional property and each
-//! half as TypeScript has them (`class Mine extends Base` calls `Sub.prot()`
-//! as TypeScript allows): one that a class the consumer sees declares or
-//! lists, whatever classes lie between, and any accessor, which the entry
-//! of a class that the root does not export holds too (`runtime_types`). (A
-//! `protected` or optional one that such a class declares again below one
-//! the consumer sees is found at the latter.)
-//! Another, of a class no consumer sees (whose entry has no method and no
-//! field), is the listing class's own to the checker, so:
-//!
-//! - a public one is listed, unmarked, one too that such a class declares
-//!   again below a class the consumer sees, whose type or visibility may be
-//!   another;
-//! - a `protected` one too, but not where another class that extends the
-//!   declaring one, and not the listing one, has a static of the name: the
-//!   two would each declare one, where TypeScript has one of their base;
-//! - an optional field (row `static-field-init`'s error at its
-//!   declaration, O-08, which leaves the listing) is not: a listing has
-//!   no optional mark, and a class below could not declare it again as
-//!   TypeScript lets it.
+//! Each names the class that declares it (`inherited_from`, CD-046), one
+//! that no module exports too: a consumer's checker finds the static there,
+//! as TypeScript does, with its visibility and each half as TypeScript has
+//! them (`class Mine extends Base` calls `Sub.prot()` as TypeScript
+//! allows). The entry of a class that is not exported has no static method
+//! and no static field of its own (`runtime_types`), and the marks say
+//! which it declares (`global_scope`'s `completed_statics`, D-1318). (An
+//! optional field, row `static-field-init`'s error at its declaration,
+//! O-08, is listed as one of `T | undefined`: a listing has no optional
+//! mark.)
 //!
 //! A static the class declares itself and a `private` one (the class's
 //! alone, CD-045 rejected; an accessor's `private` half too) are not
@@ -107,38 +95,8 @@ pub(super) struct Planned<'l> {
     /// The nearest class up the chain that has it: one of the tree that
     /// declares it, or a dependency's that declares or lists it.
     pub(super) member: ClassMember<'l>,
-    /// What its declaration allows of its uses.
-    access: Access,
-    /// The class that declares it, where the listing names one
-    /// (`inherited_from`).
-    inherited_from: Option<MangledName>,
-}
-
-/// A class of the package that lists statics.
-struct PlannedClass<'l> {
-    entry: &'l TypeSymbol,
-    /// The classes it extends, the nearest first.
-    ancestors: Vec<&'l TypeSymbol>,
-    /// Whether a consumer of the package sees it.
-    is_consumers: bool,
-}
-
-impl PlannedClass<'_> {
-    /// Whether it is `class`, or extends it.
-    fn is_or_extends(&self, class: &TypeSymbol) -> bool {
-        std::iter::once(&self.entry)
-            .chain(&self.ancestors)
-            .any(|above| above.mangled_name == class.mangled_name)
-    }
-}
-
-/// The classes a consumer of the package sees, by their symbols.
-struct Seen {
-    /// Those the root module exports (every module's, of a build for the
-    /// package's tests).
-    by_consumers: FxHashSet<SymbolId>,
-    /// Those a module exports.
-    exported: FxHashSet<SymbolId>,
+    /// The class that declares it (`inherited_from`).
+    inherited_from: MangledName,
 }
 
 /// The statics a class of the package inherits that its declaration
@@ -158,8 +116,8 @@ struct Listed {
     /// property, the class it is inherited from (of the tree or a
     /// dependency's).
     owner: MangledName,
-    /// The class the listing names as declaring it.
-    inherited_from: Option<MangledName>,
+    /// The class that declares it.
+    inherited_from: MangledName,
     what: ListedKind,
 }
 
@@ -243,7 +201,7 @@ pub(super) type Listings = FxHashMap<MangledName, Listing>;
 
 impl<'l> Lowerer<'l, '_> {
     /// Decides the statics each class a module of the package exports lists
-    /// (see the module documentation), the bases first; none for a script.
+    /// (see the module documentation); none for a script.
     pub(super) fn plan_listings(&mut self) {
         if self.modules.root_module().is_none() {
             return;
@@ -253,156 +211,19 @@ impl<'l> Lowerer<'l, '_> {
         };
         let roots: Vec<Node> = self.modules.roots().collect();
         let exported = self.symbols_exported_by(&roots);
-        let by_consumers = if self.modules.is_test_build() {
-            exported.clone()
-        } else {
-            let root: Vec<Node> = roots
-                .into_iter()
-                .filter(|root| {
-                    self.modules
-                        .of_root(*root)
-                        .is_some_and(super::module_set::Module::is_package_root)
-                })
-                .collect();
-            self.symbols_exported_by(&root)
-        };
-        let seen = Seen {
-            by_consumers,
-            exported,
-        };
         // (A class no module exports is listed by no surface: none.)
-        let mut classes: Vec<(usize, &'l ScriptType, &'l TypeSymbol)> = Vec::new();
+        let mut plan = ListingPlan::default();
         for script_type in script.classes() {
-            if seen.exported.contains(&script_type.symbol)
+            if exported.contains(&script_type.symbol)
                 && let Some(entry) = script_type.built()
             {
-                classes.push((self.ancestors(entry).len(), script_type, entry));
+                let planned = self.planned_listing(entry);
+                if !planned.is_empty() {
+                    plan.insert(entry.mangled_name.clone(), planned);
+                }
             }
         }
-        classes.sort_by_key(|(depth, ..)| *depth);
-        let mut plan = ListingPlan::default();
-        for &(_, script_type, entry) in &classes {
-            let planned = self.planned_listing(script_type, entry, &seen, &plan);
-            if !planned.is_empty() {
-                plan.insert(entry.mangled_name.clone(), planned);
-            }
-        }
-        let classes: Vec<PlannedClass<'l>> = classes
-            .into_iter()
-            .map(|(_, script_type, entry)| PlannedClass {
-                entry,
-                ancestors: self.ancestors(entry),
-                is_consumers: seen.by_consumers.contains(&script_type.symbol),
-            })
-            .collect();
-        self.unlist_shared_protected(&classes, &mut plan);
         self.listing_plan = plan;
-    }
-
-    /// Takes from `plan` each `protected` static that a class of `classes`
-    /// lists as its own where another that extends the class declaring it,
-    /// and not the listing one, has a static of the name too: the consumer's
-    /// checker would find two declarations, neither derived from the other,
-    /// where TypeScript finds one of their base (`typeof B extends typeof
-    /// A`). With it goes what the classes below list on its strength.
-    fn unlist_shared_protected(&self, classes: &[PlannedClass<'l>], plan: &mut ListingPlan<'l>) {
-        // Those listed as the class's own, by the class that declares them
-        // and their name.
-        let mut listed: FxHashMap<&MangledName, BTreeMap<&str, Vec<&PlannedClass<'l>>>> =
-            FxHashMap::default();
-        for class in classes {
-            for (name, planned) in plan.get(&class.entry.mangled_name).into_iter().flatten() {
-                if planned.inherited_from.is_none() && planned.access == Access::Protected {
-                    listed
-                        .entry(&planned.member.owner.mangled_name)
-                        .or_default()
-                        .entry(name)
-                        .or_default()
-                        .push(class);
-                }
-            }
-        }
-        if listed.is_empty() {
-            return;
-        }
-        // Those of several classes, none of which extends another, or the
-        // one would have its static marked; then those of one class.
-        let mut shared: FxHashMap<&MangledName, BTreeSet<String>> = FxHashMap::default();
-        let mut alone: FxHashMap<&MangledName, Vec<(&str, &PlannedClass<'l>)>> =
-            FxHashMap::default();
-        for (owner, names) in &listed {
-            for (name, listers) in names {
-                let by_consumers = listers.iter().filter(|lister| lister.is_consumers).count();
-                for lister in listers {
-                    // (One of no consumer's shares it with any other.)
-                    let sharing = if lister.is_consumers {
-                        by_consumers
-                    } else {
-                        listers.len()
-                    };
-                    if sharing > 1 {
-                        shared
-                            .entry(&lister.entry.mangled_name)
-                            .or_default()
-                            .insert((*name).to_string());
-                    } else {
-                        alone.entry(owner).or_default().push((name, lister));
-                    }
-                }
-            }
-        }
-        for other in classes {
-            for owner in &other.ancestors {
-                for (name, lister) in alone.get(&owner.mangled_name).into_iter().flatten() {
-                    if (other.is_consumers || !lister.is_consumers)
-                        && !other.is_or_extends(lister.entry)
-                        && (self.own_static(other.entry, name).is_some()
-                            || plan
-                                .get(&other.entry.mangled_name)
-                                .is_some_and(|listing| listing.contains_key(*name)))
-                    {
-                        shared
-                            .entry(&lister.entry.mangled_name)
-                            .or_default()
-                            .insert((*name).to_string());
-                    }
-                }
-            }
-        }
-        if shared.is_empty() {
-            return;
-        }
-        let shared: FxHashMap<MangledName, BTreeSet<String>> = shared
-            .into_iter()
-            .map(|(class, names)| (class.clone(), names))
-            .collect();
-        let seen: FxHashSet<&MangledName> = classes
-            .iter()
-            .map(|class| &class.entry.mangled_name)
-            .collect();
-        for class in classes {
-            let Some(listing) = plan.get_mut(&class.entry.mangled_name) else {
-                continue;
-            };
-            // (Below a class a consumer sees that declares the name itself,
-            // it is that one's.)
-            let mut declared: BTreeSet<&str> = BTreeSet::new();
-            for above in std::iter::once(&class.entry).chain(&class.ancestors) {
-                for name in shared.get(&above.mangled_name).into_iter().flatten() {
-                    // (A public one is another declaration's.)
-                    if !declared.contains(name.as_str())
-                        && listing
-                            .get(name)
-                            .is_some_and(|planned| planned.access != Access::Public)
-                    {
-                        listing.remove(name);
-                    }
-                }
-                if seen.contains(&above.mangled_name) {
-                    declared.extend(declared_statics(above));
-                }
-            }
-        }
     }
 
     /// The classes the class `entry` extends, the nearest first, each once.
@@ -421,45 +242,12 @@ impl<'l> Lowerer<'l, '_> {
         ancestors
     }
 
-    /// The statics that the class `script_type` (built as `entry`) lists,
-    /// where `plan` holds those of the classes it extends.
-    fn planned_listing(
-        &mut self,
-        script_type: &ScriptType,
-        entry: &'l TypeSymbol,
-        seen: &Seen,
-        plan: &ListingPlan<'l>,
-    ) -> BTreeMap<String, Planned<'l>> {
+    /// The statics that the class `entry` lists.
+    fn planned_listing(&mut self, entry: &'l TypeSymbol) -> BTreeMap<String, Planned<'l>> {
         let own = declared_statics(entry);
-        let ancestors = self.ancestors(entry);
-        // The classes of the package a consumer of this one sees; another
-        // package's, always.
-        let is_consumers = seen.by_consumers.contains(&script_type.symbol);
-        let by_consumers = if is_consumers {
-            &seen.by_consumers
-        } else {
-            &seen.exported
-        };
-        let is_seen: Vec<bool> = ancestors
-            .iter()
-            .map(|ancestor| {
-                self.library
-                    .script()
-                    .and_then(|script| script.of_entry(ancestor))
-                    .is_none_or(|ancestor| by_consumers.contains(&ancestor.symbol))
-            })
-            .collect();
-        // What the nearest class above that a consumer sees lists: each
-        // static of a class above it that any class between lists.
-        let above = ancestors
-            .iter()
-            .zip(&is_seen)
-            .find(|(_, is_seen)| **is_seen)
-            .and_then(|(ancestor, _)| plan.get(&ancestor.mangled_name));
         let mut planned = BTreeMap::new();
         let mut decided: FxHashSet<&'l str> = FxHashSet::default();
-        let chain: Vec<(&'l TypeSymbol, bool)> = ancestors.into_iter().zip(is_seen).collect();
-        for (index, &(owner, is_seen)) in chain.iter().enumerate() {
+        for owner in self.ancestors(entry) {
             let mut halves: Option<Halves<'l>> = None;
             for name in declared_statics(owner) {
                 // (Each name at the nearest class that has it. JavaScript
@@ -473,39 +261,17 @@ impl<'l> Lowerer<'l, '_> {
                     continue;
                 };
                 let halves = halves.get_or_insert_with(|| halves_by_name(owner));
-                let Some(access) = self.listed_access(member, halves) else {
-                    continue;
-                };
-                // (A public one that an unseen class declares again is
-                // the class's own: another above has its type and its
-                // visibility.)
-                let is_above = above
-                    .and_then(|listed| listed.get(name))
-                    .is_some_and(|above| {
-                        access != Access::Public
-                            || above.member.owner.mangled_name == owner.mangled_name
-                    });
-                let is_marked = is_seen
-                    || is_above
-                    || matches!(member.kind, ClassMemberKind::StaticAccessor(..))
-                    || access != Access::Public && self.is_seen_above(name, &chain, index);
-                if access == Access::Optional && !is_marked {
+                if !self.is_listed(member, halves) {
                     continue;
                 }
-                let inherited_from = is_marked.then(|| match member.kind {
-                    // (One a dependency's class lists itself.)
-                    ClassMemberKind::StaticAccessor(_, accessor) => accessor
-                        .inherited_from
-                        .clone()
-                        .unwrap_or_else(|| owner.mangled_name.clone()),
-                    _ => owner.mangled_name.clone(),
-                });
+                // (One a dependency's class lists names the class that
+                // declares it.)
+                let declaring = member.inherited_from().unwrap_or(&owner.mangled_name);
                 planned.insert(
                     name.to_string(),
                     Planned {
                         member,
-                        access,
-                        inherited_from,
+                        inherited_from: declaring.clone(),
                     },
                 );
             }
@@ -513,62 +279,40 @@ impl<'l> Lowerer<'l, '_> {
         planned
     }
 
-    /// Whether a class that a consumer sees, above the class at `index` of
-    /// `chain` (a class's ancestors, each with whether it is seen), has a
-    /// static `name` that the one at `index`, unseen, declares again: the
-    /// consumer's checker finds the one above.
-    fn is_seen_above(&self, name: &str, chain: &[(&'l TypeSymbol, bool)], index: usize) -> bool {
-        chain
-            .iter()
-            .skip(index)
-            .any(|(class, is_seen)| *is_seen && self.own_static(class, name).is_some())
-    }
-
-    /// What the declaration of the static `member` allows of its uses, of
-    /// its class's accessors' halves `halves`; `None` where no class that
-    /// inherits it lists it (see the module documentation).
-    fn listed_access(&mut self, member: ClassMember<'l>, halves: &Halves<'_>) -> Option<Access> {
+    /// Whether a class that inherits the static `member`, of its class's
+    /// accessors' halves `halves`, lists it (see the module documentation).
+    fn is_listed(&mut self, member: ClassMember<'l>, halves: &Halves<'_>) -> bool {
         if mangle::is_builtin(&member.owner.mangled_name) {
-            return None;
+            return false;
         }
         let is_foreign = self.is_dependency_class(member.owner);
         let TypeKind::Class {
             static_visibility, ..
         } = &member.owner.kind
         else {
-            return None;
+            return false;
         };
         match member.kind {
             ClassMemberKind::StaticMethod(name, sig) => {
-                if is_foreign || sig.private_name {
-                    return None;
-                }
-                let visibility = static_visibility.get(name).copied();
-                Access::of(&[visibility.unwrap_or(Visibility::Public)])
+                !is_foreign
+                    && !sig.private_name
+                    && static_visibility.get(name) != Some(&Visibility::Private)
             }
             ClassMemberKind::StaticField(_, sig) => {
-                if sig.private_name || is_foreign && sig.readonly {
-                    return None;
-                }
-                let access = Access::of(&[sig.visibility])?;
-                Some(if sig.optional {
-                    Access::Optional
-                } else {
-                    access
-                })
+                !sig.private_name
+                    && !(is_foreign && sig.readonly)
+                    && sig.visibility != Visibility::Private
             }
             ClassMemberKind::StaticAccessor(name, accessor) => {
-                if accessor.private_name || is_foreign && !self.is_data_property(member) {
-                    return None;
-                }
-                let visibilities: Vec<Visibility> = halves
-                    .get(name)?
-                    .iter()
-                    .map(|half| half.visibility)
-                    .collect();
-                Access::of(&visibilities)
+                !accessor.private_name
+                    && (!is_foreign || self.is_data_property(member))
+                    && halves.get(name).is_some_and(|halves| {
+                        halves
+                            .iter()
+                            .any(|half| half.visibility != Visibility::Private)
+                    })
             }
-            ClassMemberKind::Field(..) | ClassMemberKind::Method(..) => None,
+            ClassMemberKind::Field(..) | ClassMemberKind::Method(..) => false,
         }
     }
 
@@ -791,7 +535,7 @@ impl<'l> Lowerer<'l, '_> {
                 ListedKind::Method { .. } => {
                     if let Some(method) = owner_statics.get(&listed.name) {
                         let method = MethodSig {
-                            inherited_from: listed.inherited_from.clone(),
+                            inherited_from: Some(listed.inherited_from.clone()),
                             ..method.clone()
                         };
                         statics.insert(listed.name.clone(), method);
@@ -805,7 +549,7 @@ impl<'l> Lowerer<'l, '_> {
                 ListedKind::Field { .. } => {
                     if let Some(field) = owner_fields.get(&listed.name) {
                         let field = FieldSig {
-                            inherited_from: listed.inherited_from.clone(),
+                            inherited_from: Some(listed.inherited_from.clone()),
                             ..field.clone()
                         };
                         static_fields.insert(listed.name.clone(), field);
@@ -817,7 +561,7 @@ impl<'l> Lowerer<'l, '_> {
                     if let Some(half) = half_of(named, *is_getter) {
                         static_accessors.push(StaticAccessorSig {
                             function: public.clone(),
-                            inherited_from: listed.inherited_from.clone(),
+                            inherited_from: Some(listed.inherited_from.clone()),
                             ..half.clone()
                         });
                     }
@@ -862,7 +606,7 @@ impl<'l> Lowerer<'l, '_> {
                         accessor,
                         function: function.clone(),
                         visibility,
-                        inherited_from: listed.inherited_from.clone(),
+                        inherited_from: Some(listed.inherited_from.clone()),
                         reads_this: *reads_this,
                         doc,
                     });
@@ -904,33 +648,6 @@ pub(super) fn declared_statics(class: &TypeSymbol) -> FxHashSet<&str> {
         .map(String::as_str)
         .chain(static_accessors.iter().map(|half| half.accessor.name()))
         .collect()
-}
-
-/// What a static's declaration says of its uses, as far as a class that
-/// lists it as its own would say otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Access {
-    /// Every use.
-    Public,
-    /// Not every use: a `protected` static, or an accessor with a half that
-    /// is not public.
-    Protected,
-    /// An optional field, `protected` or not.
-    Optional,
-}
-
-impl Access {
-    /// Of a static whose parts (its own, or each half's) have the
-    /// visibilities `visibilities`; `None` where each is `private`.
-    fn of(visibilities: &[Visibility]) -> Option<Self> {
-        if visibilities.iter().all(|one| *one == Visibility::Private) {
-            None
-        } else if visibilities.iter().all(|one| *one == Visibility::Public) {
-            Some(Self::Public)
-        } else {
-            Some(Self::Protected)
-        }
-    }
 }
 
 /// A class's static accessors' halves, by the property's name.

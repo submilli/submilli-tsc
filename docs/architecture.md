@@ -704,7 +704,11 @@ Its side table (`entries`) leads from a rendered declaration, by file, path
 of names and meaning, back to the declaration entry it stands for, for what
 the checker cannot carry (mangled names, dispatch, defaults); a round-trip
 test lowers every rendered entry's checker types back to the contract's
-`Type`. A type parameter's bound (`GenericParameters`) is its `extends`
+`Type`. A static that a declaration says outside its class's entry is put in
+the entry first (`completed_statics`, INT-182, D-1318, D-1319): those of a
+class its package does not export, which the listings below it name, and a
+field that a package of upstream's front end has a slot of the class for. A
+type parameter's bound (`GenericParameters`) is its `extends`
 clause, and upstream's `KeyOf` and `IndexedAccess` are `keyof T` and `T[K]`;
 the prelude's utility aliases, which upstream evaluates in Rust, are written
 as TypeScript's text in the internal file and recorded as the prelude's

@@ -4015,8 +4015,10 @@ written before it reads as before.
   writes such a class `abstract`.
 - `inherited_from` on `MethodSig`, `FieldSig` and `StaticAccessorSig` (CD-046,
   SUB-2684): the class that declares a static its subclass lists. Written since
-  INT-138 where a consumer finds the static up the class's chain (D-1078); the
-  renderer then leaves the static to that class.
+  INT-138, and since INT-182 on every listed static, whether or not the package
+  exports the class that declares it (D-1318); the renderer then leaves the
+  static to that class, which a consumer's scope completes from the marks where
+  the declaration drops its statics (`global_scope/completed_statics.rs`).
 - `reads_this` on `MethodSig` and `StaticAccessorSig` (CD-042, SUB-2682): the
   static reads `this` (or `super`). Written and read since INT-138 (D-1077).
   An absent field reads as `false`, which holds of a package that upstream's

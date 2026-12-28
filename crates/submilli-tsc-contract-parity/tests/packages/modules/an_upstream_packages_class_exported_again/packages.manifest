@@ -1,0 +1,10 @@
+# Packages that export again a class of a package that upstream's front end
+# compiled, by name, by a star, and one of them again: each
+# publishes the class as its package declares it, without the static the
+# scope finds in its slot (INT-182, D-1319), so a dependent finds one
+# declaration of it.
+# name     dir    deps               root
+@t/base    base   -                  upstream
+@t/mid     mid    @t/base
+@t/far     far    @t/mid,@t/base
+main       app    @t/far,@t/mid      root

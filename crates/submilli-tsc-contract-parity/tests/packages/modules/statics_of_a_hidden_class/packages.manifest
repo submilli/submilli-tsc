@@ -1,0 +1,7 @@
+# The statics of a class its package does not export are that class's to a
+# consumer, however many classes list them: a `protected` one of two classes,
+# a write through a class of the consumer's below (a property of its own), and
+# one that a class between declares again at another type (INT-182, D-1318).
+@test/base   lib   -
+@test/far    far   @test/base
+main         app   @test/base,@test/far   root

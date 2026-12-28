@@ -4,7 +4,7 @@
 //! (`crates/interpreter/tests/fixtures.rs` at the pin, `run_packages_fixture`):
 //!
 //! - a case is a directory with a `packages.manifest`, one package a line,
-//!   `<name> <dir> <deps|-> [root] [test=<package>] [config:<key>=<value>]…`:
+//!   `<name> <dir> <deps|-> [root] [upstream] [test=<package>] [config:<key>=<value>]…`:
 //!   the package `<name>` of the `.ts` files of `<dir>`, each a module by
 //!   its path in the directory without its extension (the root module
 //!   `lib`), which depends on `<deps>` (comma-separated), compiled with
@@ -13,7 +13,9 @@
 //!   script, one file, that depends on every package, and with `test=` a
 //!   test of that package at its path in `<dir>` (`tests/geo.test`), which
 //!   imports the package's non-entry modules by relative path, the package
-//!   compiled for its tests (`PackageSurface::WithTestModules`);
+//!   compiled for its tests (`PackageSurface::WithTestModules`); the entry
+//!   marked `upstream` compiles through the engine's own front end, as a
+//!   package that another compiler built;
 //! - each package compiles through our front end and the engine
 //!   (`compile_package_request` with `TscFrontEnd`), in the order of its
 //!   dependencies, against the declarations of its dependencies and,
@@ -56,7 +58,7 @@ use submilli_tsc_contract_parity::up;
 const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/packages");
 
 /// How many cases there are at least: one that goes missing is noticed.
-const CASES_AT_LEAST: usize = 130;
+const CASES_AT_LEAST: usize = 134;
 
 /// The outcomes of upstream's fixtures that do not run to the end.
 const OUTCOMES: &str = concat!(
@@ -164,6 +166,8 @@ struct Entry {
     dir: String,
     deps: Vec<String>,
     is_root: bool,
+    /// Whether the engine's own front end compiles it.
+    is_upstreams: bool,
     /// Of the root, the package it is a test of.
     test_of: Option<String>,
     /// The overrides of the package's `config` module, where it has any.
@@ -183,15 +187,18 @@ fn manifest(path: &Path) -> Result<Vec<Entry>, String> {
         let fields: Vec<&str> = line.split_whitespace().collect();
         let [name, dir, deps, rest @ ..] = fields.as_slice() else {
             return Err(format!(
-                "a manifest line is `<name> <dir> <deps|-> [root] [test=<package>] [config:<key>=<value>]…`: {line}"
+                "a manifest line is `<name> <dir> <deps|-> [root] [upstream] [test=<package>] [config:<key>=<value>]…`: {line}"
             ));
         };
         let mut is_root = false;
+        let mut is_upstreams = false;
         let mut test_of = None;
         let mut config: Option<BTreeMap<String, String>> = None;
         for field in rest {
             if *field == "root" {
                 is_root = true;
+            } else if *field == "upstream" {
+                is_upstreams = true;
             } else if let Some(package) = field.strip_prefix("test=") {
                 test_of = Some(package.to_string());
             } else if let Some((key, value)) = field
@@ -214,6 +221,7 @@ fn manifest(path: &Path) -> Result<Vec<Entry>, String> {
                 deps.split(',').map(str::to_string).collect()
             },
             is_root,
+            is_upstreams,
             test_of,
             config,
         });
@@ -337,15 +345,20 @@ fn run_case(
             config: entry.config.clone(),
             for_tests: root.test_of.as_ref() == Some(&entry.name),
         };
-        differences.extend(declaration_differences(
-            &entry.name,
-            &modules,
-            stdlib,
-            (&dependencies, &transitive),
-            &options,
-        ));
+        let compiler: &dyn FrontEnd = if entry.is_upstreams {
+            &up::EngineFrontEnd
+        } else {
+            differences.extend(declaration_differences(
+                &entry.name,
+                &modules,
+                stdlib,
+                (&dependencies, &transitive),
+                &options,
+            ));
+            front_end
+        };
         match compile_package_ours_with(
-            front_end,
+            compiler,
             &entry.name,
             &modules,
             stdlib,

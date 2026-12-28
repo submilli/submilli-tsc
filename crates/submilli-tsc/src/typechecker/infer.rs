@@ -51,7 +51,7 @@ use submilli_front_end::{
 
 use crate::features::Features;
 use crate::front_end::{self, SCRIPT_PATH, SourceModule};
-use crate::global_scope::{GlobalScope, check_well_formed};
+use crate::global_scope::{CompletedPackages, GlobalScope, check_well_formed};
 use crate::modules::{ModuleTable, Modules, TestFacts, TestModuleTable};
 use crate::sources::Edit;
 use crate::syntax_tree::SyntaxTree;
@@ -244,7 +244,8 @@ pub(crate) fn infer_script_structured(
         .flat_map(|test| test.modules.iter())
         .filter_map(|(path, module)| Some((path, module.evaluation.as_ref()?)))
         .collect();
-    let scope = GlobalScope::for_owner(packages, transitive, owning_package, &rendered)?
+    let completed = CompletedPackages::new(packages, transitive, &rendered);
+    let scope = GlobalScope::of_completed(&completed, owning_package, &rendered)?
         .with_test_evaluations(evaluations);
     let (path, importable) = match test_modules {
         None => (SCRIPT_PATH.to_string(), Modules::Script),
@@ -484,7 +485,8 @@ pub(crate) fn with_package_modules<T>(
     let packages: Vec<&PackageDeclaration> = external_packages.values().collect();
     let transitive: Vec<&PackageDeclaration> = transitive_packages.values().collect();
     check_well_formed(package_name, &packages, &transitive, &[])?;
-    let scope = GlobalScope::new(&packages, &transitive)?;
+    let completed = CompletedPackages::new(&packages, &transitive, &[]);
+    let scope = GlobalScope::of_completed(&completed, None, &[])?;
     check(&source_modules, &scope, table)
 }
 

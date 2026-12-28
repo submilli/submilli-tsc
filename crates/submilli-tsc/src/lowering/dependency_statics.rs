@@ -21,12 +21,20 @@
 //!   TypeScript code gives a subclass an own property (D-760); so is the
 //!   value an own property listed over a field reads, up its chain.
 //!
-//! What is left is refused: a method or a half that reads `this`, run on a
-//! class its package has no function of it for (the declaration holds no
-//! body to copy), and a static that may be an own property of a
-//! dependency's class between, which that class's declaration does not
-//! list. A class of the runtime's packages (`submilli:`) is no
-//! dependency's here: its statics read no `this`.
+//! What is left is refused (INT-278):
+//!
+//! - a method or a half that reads `this`, run on a class its package has
+//!   no function of it for: the declaration holds no body to copy (CD-167);
+//! - a use of a field that is of a dependency's class between, where that
+//!   class's declaration neither lists the field nor has a slot for it
+//!   (`global_scope`'s `completed_statics`);
+//! - a static that a class between declares again, which its package's
+//!   declaration does not say: a class that a package upstream's front end
+//!   compiled does not export. The package's Wasm has a function or a
+//!   global of the class's for it.
+//!
+//! A class of the runtime's packages (`submilli:`) is no dependency's here:
+//! its statics read no `this`.
 
 #![deny(
     clippy::unwrap_used,
@@ -47,11 +55,11 @@
 )]
 
 use rustc_hash::FxHashSet;
-use submilli_front_end::{TypeKind, TypeSymbol};
+use submilli_front_end::{TypeKind, TypeSymbol, mangle};
 
 use super::classes::{ClassMember, ClassMemberKind, skip_parentheses_and_assertions};
 use super::script::{Lowerer, Step, Stop};
-use super::static_copies::{Half, StaticUse};
+use super::static_copies::Half;
 use crate::prelude::{Node, SyntaxKind};
 
 /// What a use of a static does: reads it, writes it (its setter's call or
@@ -90,6 +98,9 @@ enum Crossing {
     /// A class of a dependency between may have an own property of the name,
     /// which its declaration does not list.
     Unlisted,
+    /// A class of a dependency between declares a static of the name, which
+    /// its package's declaration does not say.
+    Redeclared,
     /// JavaScript gives each class its own property of the name (`name`,
     /// `length`), which is not the static (I-661).
     OwnOfEveryClass,
@@ -101,7 +112,7 @@ impl<'l> Lowerer<'l, '_> {
     /// this compiler may have compiled, whose static members may read
     /// `this`.
     pub(super) fn is_dependency_class(&self, class: &TypeSymbol) -> bool {
-        !self.is_script_entry(class) && !submilli_front_end::mangle::is_builtin(&class.mangled_name)
+        !self.is_script_entry(class) && !mangle::is_builtin(&class.mangled_name)
     }
 
     /// Whether the static `member` is a data property: a static field, or
@@ -126,32 +137,6 @@ impl<'l> Lowerer<'l, '_> {
         }
     }
 
-    /// Whether a class between the class of the listed static `found` and
-    /// the class `owner` above it (neither included) declares it again: the
-    /// one its listing names, which its package does not export, or the
-    /// checker would have found the static there.
-    pub(super) fn is_declared_between(
-        &mut self,
-        found: ClassMember<'l>,
-        owner: &TypeSymbol,
-    ) -> bool {
-        let Some(declaring) = found.inherited_from() else {
-            return false;
-        };
-        let mut seen = FxHashSet::default();
-        let mut next = self.parent_class(found.owner);
-        while let Some(class) = next.take()
-            && class.mangled_name != owner.mangled_name
-            && seen.insert(&class.mangled_name)
-        {
-            if class.mangled_name == *declaring {
-                return true;
-            }
-            next = self.parent_class(class);
-        }
-        false
-    }
-
     /// The static `member` that `super` names in a static of the running
     /// class, as that class's base reaches it: of a dependency's class, the
     /// entry that the base lists, or the nearest above it. `member` itself
@@ -163,28 +148,6 @@ impl<'l> Lowerer<'l, '_> {
             }
             _ => member,
         }
-    }
-
-    /// [`Self::static_of_base`] of the read or the call (`used`) at `node`;
-    /// refused where the base's entry has another type than the checker's
-    /// `member` (a class its package does not export declares it again).
-    pub(super) fn super_static(
-        &mut self,
-        node: Node,
-        member: ClassMember<'l>,
-        used: StaticUse,
-    ) -> Step<ClassMember<'l>> {
-        let found = self.static_of_base(member);
-        if self.redeclared_static(node, found, used)?.is_none() {
-            return Ok(found);
-        }
-        let construct = format!(
-            "the static `{}.{}` that a class its package does not export redeclares at another type, through `super`",
-            member.owner.name,
-            member.name()
-        );
-        let note = "the package's declaration does not hold the class between (INT-182): give both declarations one type, or export the class".to_string();
-        Err(self.refuse_with_note(node, &construct, note))
     }
 
     /// Why the use `used` of the static `member`, as the class `through`
@@ -209,6 +172,9 @@ impl<'l> Lowerer<'l, '_> {
                 || self.package_class_between(through, member.owner).is_some())
         {
             return Some(Crossing::OwnOfEveryClass);
+        }
+        if self.is_redeclared_between(through, member) {
+            return Some(Crossing::Redeclared);
         }
         match member.kind {
             ClassMemberKind::StaticMethod(_, sig) => sig.reads_this.then_some(Crossing::ReadsThis),
@@ -286,15 +252,19 @@ impl<'l> Lowerer<'l, '_> {
         };
         let note = match crossing {
             Crossing::ReadsThis if used.writes => format!(
-                "a write of `{owner}.{name}` is of the class it is reached through, `{}` (its setter uses `this`, or it is a field of a class that the package does not export), and the package has a function of it for its own classes alone (INT-182): write it through `{owner}`; or, in the package, export the class that declares the field, or have the setter name its class instead of `this`",
+                "the setter of `{owner}.{name}` uses `this`, which JavaScript makes the class it is reached through, `{}`; the package has a function of it for its own classes alone, and its declaration holds no body to run on another (INT-278): write it through `{owner}`, or have the setter name its class instead of `this`",
                 through.name
             ),
             Crossing::ReadsThis => format!(
-                "`{owner}.{name}` reads `this`, which JavaScript makes the class it is reached through, `{}`; the package has a function of it for its own classes alone, and its declaration holds no body to run on another (INT-182): name it through `{owner}`, or declare it in the package without `this`",
+                "`{owner}.{name}` reads `this`, which JavaScript makes the class it is reached through, `{}`; the package has a function of it for its own classes alone, and its declaration holds no body to run on another (INT-278): name it through `{owner}`, or declare it in the package without `this`",
                 through.name
             ),
             Crossing::Unlisted => format!(
-                "a write through `{class}` gives `{class}` a property `{name}` of its own, which `{class}`'s package does not list in its declaration (a class between it and `{owner}` is not exported, or another compiler wrote the declaration; INT-182): name the static through `{owner}`, or export the class between",
+                "a write through `{class}` gives `{class}` a property `{name}` of its own, which `{class}`'s package, compiled by another compiler, does not say in its declaration (INT-278): name the static through `{owner}`",
+                class = subclass.unwrap_or(through).name
+            ),
+            Crossing::Redeclared => format!(
+                "a class between `{class}` and `{owner}` that the package does not export declares `{name}` again, which the package's declaration, written by another compiler, does not say (INT-278): declare `{name}` in `{class}`, or export the class between",
                 class = subclass.unwrap_or(through).name
             ),
             Crossing::OwnOfEveryClass => format!(
@@ -326,7 +296,7 @@ impl<'l> Lowerer<'l, '_> {
             "the static method `{class}.{method}` of a package's class, which reads `this`, read as a value"
         );
         let note = format!(
-            "JavaScript calls a static method read as a value with `this` `undefined`, where the package's function reads its class (row `static-method-value-this`, INT-182): call it through its class (`() => {class}.{method}(…)`)"
+            "JavaScript calls a static method read as a value with `this` `undefined`, where the package's function reads its class (row `static-method-value-this`, INT-278): call it through its class (`() => {class}.{method}(…)`)"
         );
         Some(self.refuse_with_note(node, &construct, note))
     }
@@ -374,9 +344,7 @@ impl<'l> Lowerer<'l, '_> {
             skip_parentheses_and_assertions(ast, left).kind(ast) == SyntaxKind::SuperKeyword;
         if is_super {
             // (An accessor's half, or a method, of the base, run on the
-            // class, or what a class its package does not export declares
-            // over the checker's field; a write of a field is of the
-            // class's own property.)
+            // class; a write of a field is of the class's own property.)
             let found = self.static_of_base(member);
             if !self.is_data_property(found) {
                 let running = self.running_class()?;
@@ -424,6 +392,27 @@ impl<'l> Lowerer<'l, '_> {
             }
         }
         None
+    }
+
+    /// Whether a class of a dependency along the `extends` chain from the
+    /// class `from` (itself included) up to the class of the static `member`
+    /// (not included), whose entries have no static of its name
+    /// (`resolved_static`), declares one all the same: its package's Wasm has
+    /// a function or a global of it.
+    fn is_redeclared_between(&mut self, from: &'l TypeSymbol, member: ClassMember<'l>) -> bool {
+        let mut class = from;
+        let mut seen = FxHashSet::default();
+        while class.mangled_name != member.owner.mangled_name && seen.insert(&class.mangled_name) {
+            let own = mangle::static_member(&class.mangled_name, member.name());
+            if self.is_dependency_class(class) && self.library.is_runtime_symbol(&own) {
+                return true;
+            }
+            let Some(parent) = self.parent_class(class) else {
+                return false;
+            };
+            class = parent;
+        }
+        false
     }
 
     /// The first class of a package the compile depends on

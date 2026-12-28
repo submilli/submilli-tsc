@@ -5989,7 +5989,7 @@ INT-030.
   `statics_run_on_a_dependents_class`, `statics_through_packages_subclasses`,
   `inherited_protected_statics`, `statics_below_a_hidden_class`,
   `test_module_protected_statics`. One that reads `this` stays refused where its
-  package has no function for the class: INT-182.
+  package has no function for the class: INT-278 (CD-167).
 
 ## I-359 — A static accessor read after a write is narrowed to the written value
 
@@ -16049,9 +16049,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `an_inherited_static_function_written_through_a_subclass_is_unresolved`);
   and less code. It does not cover an own property over an accessor
   (I-352), nor a redeclared field read early (I-354).
-- Nothing is wrong today: both run as JavaScript. Owner: INT-182 (INT-138
-  did not need the slots: a consumer's class gets our own property over a
-  dependency's field as over one of the tree).
+- Nothing is wrong today: both run as JavaScript.
+- **Closed by INT-182 (2026-12-28, D-1322):** a class of the tree keeps its own
+  property, which covers the accessors and the early reads too. The slots of a
+  package that upstream's front end compiled are read (D-1319).
 
 ## I-870 — A class a package exports under two names was two types to a consumer
 
@@ -17395,9 +17396,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   not exported, so `Sub` lists `s` as an accessor of its own with no mark
   (D-1078 (3)), and a consumer cannot tell it from an accessor whose setter
   reads `this`. Refused at INT-138's base too. The write through `Sub` lowers.
-- Fix: the listing says that it is a data property (a contract change), or the
-  package's declaration holds the hidden class for the mark to name.
-- Owner: INT-182.
+- **Closed by INT-182 (2026-12-28, D-1318):** the listing names `Base`, and the
+  consumer completes `Base` from the marks, so `s` is a field of `Base`'s. The
+  same write through a class of a package that upstream's front end compiled is
+  the class's own slot (D-1319). Parity cases `statics_of_a_hidden_class`,
+  `statics_of_an_upstream_package`.
 
 ## I-1075 — A static of classes a package does not export at all is not a consumer's where a listing cannot say what it is
 
@@ -17419,8 +17422,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   number = 2; }`, `export class A extends Hid {}`: `A.p` in a static of a consumer's
   `class M extends Top` is accepted (it gives `2`, as JavaScript), where TypeScript
   says TS2445.
-- Fix: that of I-1074, by the hidden class in the declaration.
-- Owner: INT-182.
+- **Closed by INT-182 (2026-12-28, D-1318):** every one is listed, marked with
+  the class that declares it, which the consumer's scope completes; both
+  programs are TypeScript's (`lowering_packages`,
+  `a_consumers_types_of_statics_below_a_hidden_class_are_typescripts`).
 
 ## I-1076 — An optional call of a static of a package's class that declares others is refused
 
@@ -19277,4 +19282,36 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - a caller's use of a type of `n` names whose constraints all name one other (`I0[]`)
     is quadratic, as each reserved alias declares `infer I0` again: 4 s at 8,000 names.
 - Each ends, by the contract's limits. TypeScript's results.
+
+## I-1794 — The declaration of a package that upstream's front end compiled drops the statics of a class it does not export
+
+- Program (INT-182's generated programs, 2026-12-28; its review base gives the same),
+  a package compiled by upstream's front end: `class Base { static s: string = "a";
+  static m(): string { return "m"; } }`, `export class Sub extends Base {}`; a
+  consumer's `Sub.m() + Sub.s`.
+- TypeScript accepts it; JavaScript gives `ma`.
+- Ours: TS2339 "Property 'm' does not exist on type 'typeof Sub'.", TS4113 for an
+  `override` of one, and no error for `typeof Sub` where only such a static, declared
+  again at another type, makes it unassignable.
+- Cause: a class that is not exported is in `runtime_types` with no static method and no
+  static field, and upstream's front end lists none on the classes below. A package this
+  compiler made has none of this (D-1318). A method and a `readonly` field the consumer
+  cannot repair: they are imported through a class's listing. A writable field it can: the
+  class below has a slot of its own (`Sub#static#s` with its `#own` flag, D-1319), whose
+  entry of `runtime_globals` holds the field's written type; that front end rejects
+  `protected`, and a `private` field's global has no flag.
+- Where a class above declares the name too, the use gave that class's value in silence
+  before INT-182; it is refused now (D-1323).
+- Remedy: compile the package with this compiler, or export the class. Fix in upstream's
+  front end: list the statics as CD-046 allows.
+- Owner: INT-279 (the writable field), INT-278 (the rest).
+
+## I-1795 — Listing the statics of a deep chain of classes grows faster than the source
+
+- Program (INT-182's rust review, 2026-12-28; its review base takes as long): a package
+  of 600 classes that it does not export, each below the one before with a static field
+  and a static method of its own that reads it, and an exported class below each: 43 s in
+  the `quick` profile, 44 s at the base. Each exported class lists every static above it,
+  180,000 fields and as many copies.
+- TypeScript: accepts it in little time.
 - Owner: HRD-002.

@@ -45,7 +45,7 @@ use submilli_tsc_core::options::Profile;
 
 use crate::front_end::{Library, SCRIPT_PATH, SourceModule, program_options_with};
 use crate::frontend::compiler::ProgramOptions;
-use crate::global_scope::GlobalScope;
+use crate::global_scope::{CompletedPackages, GlobalScope};
 use crate::modules::{Modules, Resolution};
 use crate::program::CheckerPool;
 use crate::sources::Files;
@@ -434,7 +434,7 @@ pub(crate) struct ScriptScope<'r, 'g> {
 /// `front_end::check` builds them. `check` checks it. Shared by the oracle
 /// and the detectors of the run-time causes (`causes`). It repeats the
 /// setup of `typechecker::infer::infer_script` for a script of no test
-/// owner (the declarations' check, `GlobalScope::for_owner`,
+/// owner (the declarations' check and completion, `GlobalScope::of_completed`,
 /// `Modules::Script`): a change of one is a change of the other.
 ///
 /// # Errors
@@ -464,12 +464,8 @@ pub(crate) fn with_script_program<T>(
         request.transitive,
         &[],
     )?;
-    let scope = GlobalScope::for_owner(
-        &importable,
-        request.transitive,
-        request.owner.package(),
-        &[],
-    )?;
+    let completed = CompletedPackages::new(&importable, request.transitive, &[]);
+    let scope = GlobalScope::of_completed(&completed, request.owner.package(), &[])?;
     let modules = [SourceModule {
         path: SCRIPT_PATH,
         file,

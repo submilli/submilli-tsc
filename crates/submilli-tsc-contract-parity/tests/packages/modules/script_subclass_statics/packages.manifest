@@ -2,6 +2,6 @@
 # through the subclass reads the base's, and a write through the subclass
 # defines the subclass's own property (the base keeps its value). A static
 # method of the package that reads `this`, run on the subclass, is a planned
-# refusal (INT-182: the declaration holds no body to run on it).
+# refusal (INT-278: the declaration holds no body to run on it).
 @test/base   lib   -
 main         app   @test/base   root

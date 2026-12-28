@@ -1,0 +1,8 @@
+# A package that upstream's front end compiled lists no static a class
+# inherits, but its module gives each class a slot of its own for a writable
+# static field it inherits (`runtime_globals`): a read or a write through the
+# subclass, by its name, by a further package's class or by a class of the
+# consumer's, is JavaScript's (INT-182, D-1319).
+@test/base   lib   -            upstream
+@test/mid    mid   @test/base
+main         app   @test/base,@test/mid   root

@@ -97,6 +97,18 @@ impl<'l> Library<'l> {
         self.scope.is_runtime_generic(symbol)
     }
 
+    /// The type `entry` of the scope as its package declares it
+    /// (`GlobalScope::entry_as_declared`).
+    pub(super) fn entry_as_declared(&self, entry: &TypeSymbol) -> TypeSymbol {
+        self.scope.entry_as_declared(entry)
+    }
+
+    /// Whether the Wasm of the package that `symbol` is of has a function
+    /// or a global of that name (`GlobalScope::is_runtime_symbol`).
+    pub(super) fn is_runtime_symbol(&self, symbol: &MangledName) -> bool {
+        self.scope.is_runtime_symbol(symbol)
+    }
+
     /// The dispatch and the name of the function `symbol` of a virtual
     /// package (`GlobalScope::virtual_function`).
     pub(super) fn virtual_function(
