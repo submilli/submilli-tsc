@@ -2576,6 +2576,51 @@ fn many_slots_of_a_deep_chain_are_completed_in_bounded_time() {
 }
 
 #[test]
+fn many_fields_of_many_hidden_classes_are_completed_in_bounded_time() {
+    // D-1368: a chain of 200 classes that a package of upstream's does not
+    // export, each with a static field of its own, and an exported class
+    // below each, with a slot for each field above it (20,000).
+    const DEPTH: usize = 200;
+    let mut source = String::new();
+    for i in 0..DEPTH {
+        let above = match i.checked_sub(1) {
+            Some(above) => format!(" extends H{above}"),
+            None => String::new(),
+        };
+        writeln!(
+            source,
+            "class H{i}{above} {{\n  static f{i}: number = {i};\n}}\nexport class E{i} extends H{i} {{}}"
+        )
+        .unwrap();
+    }
+    let names: Vec<[String; 3]> = (0..DEPTH)
+        .map(|i| [format!("H{i}"), format!("E{i}"), format!("f{i}")])
+        .collect();
+    let (mut declared, mut slots) = (Vec::new(), Vec::new());
+    for (i, [hidden, exported, own]) in names.iter().enumerate() {
+        declared.push((hidden.as_str(), own.as_str(), Type::Number));
+        for [_, _, field] in &names[..=i] {
+            slots.push((exported.as_str(), field.as_str(), Type::Number));
+            if field != own {
+                slots.push((hidden.as_str(), field.as_str(), Type::Number));
+            }
+        }
+    }
+    let package = declared_by_upstream(&source, &declared, &slots);
+    let last = DEPTH - 1;
+    let script = format!(
+        "import {{ E{last} }} from \"@acme/p\";\nfunction main(): number {{\n  E{last}.f0 = 3;\n  return E{last}.f0 + E{last}.f{last};\n}}\n"
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(
+        script_messages_against(&package, &script),
+        Vec::<String>::new()
+    );
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+}
+
+#[test]
 fn many_accesses_by_a_key_of_many_names_are_searched_in_bounded_time() {
     // I-660's search: 300 reads of a class by a key of 300 names, the last
     // one a `private` static's.
@@ -4313,6 +4358,231 @@ fn a_slot_is_read_of_the_nearest_static_of_its_name_alone() {
     );
 }
 
+/// The declaration of the package `source` as upstream's front end writes
+/// it (D-1319): no class lists a static that it inherits, and
+/// `runtime_globals` holds the global of each static field of `declared`
+/// (a class, a field and its type) and a slot, with its flag, for each of
+/// `inherited`.
+fn declared_by_upstream(
+    source: &str,
+    declared: &[(&str, &str, Type)],
+    inherited: &[(&str, &str, Type)],
+) -> PackageDeclaration {
+    let mut package = lowered(&[("lib", source)]).declaration;
+    for symbol in package.types.values_mut() {
+        if let TypeKind::Class {
+            statics,
+            static_fields,
+            static_accessors,
+            ..
+        } = &mut symbol.kind
+        {
+            statics.retain(|_, method| method.inherited_from.is_none());
+            static_fields.retain(|_, field| field.inherited_from.is_none());
+            static_accessors.retain(|half| half.inherited_from.is_none());
+        }
+    }
+    let classes: BTreeMap<String, _> = package
+        .types
+        .values()
+        .chain(package.runtime_types.values())
+        .map(|symbol| (symbol.name.clone(), symbol.mangled_name.clone()))
+        .collect();
+    for (globals, is_slot) in [(declared, false), (inherited, true)] {
+        for (class, field, ty) in globals {
+            let global = submilli_front_end::mangle::static_member(&classes[*class], field);
+            if is_slot {
+                let flag = submilli_front_end::mangle::extend(&global, "own");
+                package.runtime_globals.insert(flag, Type::Boolean);
+            }
+            package.runtime_globals.insert(global, ty.clone());
+        }
+    }
+    package
+}
+
+#[test]
+fn a_writable_static_of_a_hidden_class_is_found_through_the_slots_below_it() {
+    // D-1368: no entry of the package has the static fields of `Base`, which
+    // it does not export; the global of each and the slots of the classes
+    // below say the writable ones, once for every class below.
+    let package = declared_by_upstream(
+        "class Base {\n  static s: string = \"a\";\n  static \"a#b\": number = 1;\n  static readonly k: number = 1;\n  private static p: number = 1;\n}\nclass Between extends Base {}\nexport class Sub extends Between {}\nexport class Other extends Base {}\n",
+        &[
+            ("Base", "s", Type::String),
+            ("Base", "a#b", Type::Number),
+            ("Base", "k", Type::Number),
+            // (A `private` field's slots have no flag.)
+            ("Base", "p", Type::Number),
+            ("Between", "p", Type::Number),
+            ("Sub", "p", Type::Number),
+            ("Other", "p", Type::Number),
+        ],
+        &[
+            ("Between", "s", Type::String),
+            ("Between", "a#b", Type::Number),
+            ("Sub", "s", Type::String),
+            ("Sub", "a#b", Type::Number),
+            ("Other", "s", Type::String),
+            ("Other", "a#b", Type::Number),
+        ],
+    );
+    let messages = |class: &str, body: &str| {
+        script_messages_against(
+            &package,
+            &format!(
+                "import {{ Other, Sub }} from \"@acme/p\";\nclass Mine extends Sub {{\n  {class}\n}}\nfunction main(): void {{\n  const uses = [Other.s, Mine.s];\n  {body}\n}}\n"
+            ),
+        )
+    };
+    for (class, body) in [
+        ("", "Sub.s = Other.s + Mine.s;"),
+        ("", "Mine[\"s\"] += \"b\";"),
+        ("", "Sub[\"a#b\"] = 2;"),
+        ("", "const k: keyof typeof Sub = \"s\";"),
+        ("", "const s: (typeof Mine)[\"s\"] = Other.s;"),
+        ("static override s: string = \"m\";", "Mine.s = Sub.s;"),
+        (
+            "static f(): string { this.s = \"m\"; return super.s; }",
+            "Mine.f();",
+        ),
+    ] {
+        assert_eq!(
+            messages(class, body),
+            Vec::<String>::new(),
+            "{class} {body}"
+        );
+    }
+    for (class, body, expected) in [
+        (
+            "",
+            "Sub.s = 1;",
+            "Type 'number' is not assignable to type 'string'.",
+        ),
+        (
+            "static s: number = 1;",
+            "",
+            "Class static side 'typeof Mine' incorrectly extends base class static side 'typeof Sub'.",
+        ),
+        (
+            "",
+            "const p = Sub.p;",
+            "Property 'p' does not exist on type 'typeof Sub'.",
+        ),
+        // (The declaration says of a `readonly` one that it is there, and
+        // not that it is `readonly`: I-1794, INT-278.)
+        (
+            "",
+            "const k = Sub.k;",
+            "Property 'k' does not exist on type 'typeof Sub'.",
+        ),
+    ] {
+        let found = messages(class, body);
+        assert!(
+            found.iter().any(|message| message == expected),
+            "{class} {body}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_static_a_hidden_class_declares_again_is_that_classs() {
+    // D-1368: `Hidden` declares `Base`'s field again, at a narrower type.
+    let package = declared_by_upstream(
+        "export class Base {\n  static s: string | undefined = \"a\";\n}\nclass Hidden extends Base {\n  static s: string = \"b\";\n}\nexport class Sub extends Hidden {}\n",
+        &[
+            (
+                "Base",
+                "s",
+                Type::Union(vec![Type::String, Type::Undefined]),
+            ),
+            ("Hidden", "s", Type::String),
+        ],
+        &[("Sub", "s", Type::String)],
+    );
+    let messages = |body: &str| {
+        script_messages_against(
+            &package,
+            &format!(
+                "import {{ Base, Sub }} from \"@acme/p\";\nfunction main(): void {{\n  {body}\n}}\n"
+            ),
+        )
+    };
+    assert_eq!(
+        messages("Base.s = undefined;\n  Sub.s = \"c\";\n  const n: number = Sub.s.length;"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        messages("Sub.s = undefined;"),
+        ["Type 'undefined' is not assignable to type 'string'."]
+    );
+}
+
+#[test]
+fn a_global_upstream_states_as_unknown_is_read_at_the_written_type_alone() {
+    // D-1369: upstream's codegen states a global that a parameter's value is
+    // written to as `unknown`, and every slot below it.
+    let source = |export: &str, ty: &str, between: &str| {
+        format!(
+            "{export}class Base {{\n  static s: {ty} = \"a\";\n}}\nclass Between extends Base {{{between}}}\nexport class Sub extends Between {{}}\n"
+        )
+    };
+    let slots = [("Sub", "s", Type::Unknown)];
+    let own = [("Base", "s", Type::Unknown)];
+    let both = [
+        ("Base", "s", Type::Unknown),
+        ("Between", "s", Type::Unknown),
+    ];
+    let messages = |package: &PackageDeclaration| {
+        script_messages_against(
+            package,
+            "import { Sub } from \"@acme/p\";\nfunction main(): void {\n  Sub.s = \"b\";\n  const s = Sub.s;\n}\n",
+        )
+    };
+    // The entry of an exported class says the written type.
+    let exported = declared_by_upstream(&source("export ", "string", ""), &own, &slots);
+    assert_eq!(messages(&exported), Vec::<String>::new());
+    assert_eq!(
+        script_messages_against(
+            &exported,
+            "import { Sub } from \"@acme/p\";\nfunction main(): void {\n  Sub.s = 1;\n}\n"
+        ),
+        ["Type 'number' is not assignable to type 'string'."]
+    );
+    // Nothing says a hidden class's (I-1794).
+    let hidden = declared_by_upstream(&source("", "string", ""), &own, &slots);
+    assert_eq!(
+        messages(&hidden),
+        ["Property 's' does not exist on type 'typeof Sub'."; 2]
+    );
+    // Nor one that a hidden class between declares again, but where an
+    // exported class above has it at `unknown` (I-1946).
+    let again = "\n  static s: string = \"b\";\n";
+    let narrower = declared_by_upstream(&source("export ", "string", again), &both, &slots);
+    assert_eq!(
+        messages(&narrower),
+        [
+            not_lowered("the static `Base.s` through `Sub`, a package's class that inherits it"),
+            not_lowered("the static `Base.s` through `Sub`, a package's class that inherits it")
+        ]
+    );
+    let wide = declared_by_upstream(&source("export ", "unknown", again), &both, &slots);
+    assert_eq!(messages(&wide), Vec::<String>::new());
+    // A hidden class above whose field takes every value is no such class:
+    // `Sub.s = 1` would write a number to the `string` of `Between`.
+    let empty = Type::Object {
+        fields: BTreeMap::new(),
+        index: None,
+        more_indexes: Vec::new(),
+    };
+    let above = [("Base", "s", empty), ("Between", "s", Type::Unknown)];
+    let hidden_above = declared_by_upstream(&source("", "{}", again), &above, &slots);
+    assert_eq!(
+        messages(&hidden_above),
+        ["Property 's' does not exist on type 'typeof Sub'."; 2]
+    );
+}
+
 #[test]
 fn a_static_a_hidden_class_of_an_upstream_package_declares_again_is_refused() {
     // Upstream's declaration of a class it does not export holds no static
@@ -4399,6 +4669,119 @@ fn a_static_a_hidden_class_of_an_upstream_package_declares_again_is_refused() {
         )),
         "{notes:?}"
     );
+}
+
+#[test]
+fn a_field_whose_type_nothing_says_is_asked_for_by_classes_on_both_sides_of_it() {
+    // D-1369 (3): `Hid` is between `Root` and all but the one that `above`
+    // names, whichever is asked first (the slots are in the order of the
+    // classes' names).
+    for [above, below, further, last] in [
+        ["C", "A", "B", "D"],
+        ["A", "B", "C", "D"],
+        ["D", "C", "B", "A"],
+    ] {
+        let source = format!(
+            "export class Root {{\n  static s: string = \"r\";\n}}\nclass Plain extends Root {{}}\nclass Hid extends Plain {{\n  static s: string = \"h\";\n}}\nclass Under extends Hid {{}}\nexport class {below} extends Under {{}}\nexport class {further} extends {below} {{}}\nexport class {above} extends Plain {{}}\nexport class {last} extends Hid {{}}\n"
+        );
+        let package = declared_by_upstream(
+            &source,
+            &[("Root", "s", Type::Unknown), ("Hid", "s", Type::Unknown)],
+            &["A", "B", "C", "D", "Plain", "Under"].map(|class| (class, "s", Type::Unknown)),
+        );
+        for class in ["A", "B", "C", "D"] {
+            let expected = if class == above {
+                Vec::new()
+            } else {
+                vec![not_lowered(&format!(
+                    "the static `Root.s` through `{class}`, a package's class that inherits it"
+                ))]
+            };
+            assert_eq!(
+                script_messages_against(
+                    &package,
+                    &format!(
+                        "import {{ {class} }} from \"@acme/p\";\nfunction main(): void {{\n  {class}.s = \"x\";\n}}\n"
+                    )
+                ),
+                expected,
+                "{class}, {above} above"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_circle_of_hidden_classes_with_fields_ends() {
+    // A mistaken declaration: `Base` extends the class below it, and its
+    // field's type is told, or not (the walk goes on past it).
+    let source = "class Base {\n  static s: string = \"a\";\n}\nclass Mid extends Base {}\nexport class Sub extends Mid {}\n";
+    for ty in [Type::Unknown, Type::Error] {
+        let mut package =
+            declared_by_upstream(source, &[("Base", "s", ty)], &[("Sub", "s", Type::Unknown)]);
+        let TypeKind::Class { extends, .. } = &package.types["Sub"].kind else {
+            panic!("a class");
+        };
+        let circle = extends.clone();
+        for symbol in package.runtime_types.values_mut() {
+            if symbol.name == "Base"
+                && let TypeKind::Class { extends, .. } = &mut symbol.kind
+            {
+                extends.clone_from(&circle);
+            }
+        }
+        assert_eq!(
+            script_messages_against(
+                &package,
+                "import { Sub } from \"@acme/p\";\nfunction main(): void {\n  Sub.s = \"b\";\n}\n"
+            ),
+            ["Property 's' does not exist on type 'typeof Sub'."]
+        );
+    }
+}
+
+#[test]
+fn a_package_lists_no_static_that_a_hidden_class_above_it_declares_again() {
+    // D-1370: a further package's class below `Sub` listed `Base.s` as its
+    // own property, whose value a consumer then read for `Hidden`'s.
+    let source = |between: &str| {
+        format!(
+            "export class Base {{\n  static s: string = \"a\";\n  static t: string = \"t\";\n}}\nclass Hidden extends Base {{{between}}}\nexport class Sub extends Hidden {{}}\n"
+        )
+    };
+    let listed = |between: &str, declared: &[(&str, &str, Type)]| {
+        let slots = [("Sub", "t", Type::String)];
+        let package = declared_by_upstream(&source(between), declared, &slots);
+        let mid = check_against(
+            "@acme/mid",
+            &[(
+                "lib",
+                "import { Sub } from \"@acme/p\";\nexport class Mid extends Sub {}\n",
+            )],
+            None,
+            &[&package],
+        )
+        .unwrap();
+        assert!(mid.diagnostics.is_empty(), "{:?}", mid.diagnostics);
+        let TypeKind::Class {
+            static_accessors, ..
+        } = &mid.declaration.types["Mid"].kind
+        else {
+            panic!("a class");
+        };
+        let names: std::collections::BTreeSet<String> = static_accessors
+            .iter()
+            .map(|half| half.accessor.name().to_string())
+            .collect();
+        names.into_iter().collect::<Vec<_>>()
+    };
+    let base = [("Base", "s", Type::String), ("Base", "t", Type::String)];
+    assert_eq!(listed("", &base), ["s", "t"]);
+    let again = "\n  static s: string = \"b\";\n";
+    let [s, t] = base;
+    // (A type that nothing says: the class above is not the one a use reads.)
+    let declared = [s, t, ("Hidden", "s", Type::Unknown)];
+    assert_eq!(listed(again, &declared), ["t"]);
 }
 
 #[test]

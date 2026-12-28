@@ -1,0 +1,8 @@
+# The writable static fields of a class that a package upstream's front end
+# compiled does not export: its declaration has them in no entry, and its
+# module's globals say the class that declares each (INT-279, D-1368). A
+# global that upstream states as `unknown` is read at the type that an
+# exported class's entry writes (D-1369).
+@test/base   lib   -            upstream
+@test/mid    mid   @test/base
+main         app   @test/base,@test/mid   root

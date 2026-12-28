@@ -399,7 +399,11 @@ impl<'l> Lowerer<'l, '_> {
     /// (not included), whose entries have no static of its name
     /// (`resolved_static`), declares one all the same: its package's Wasm has
     /// a function or a global of it.
-    fn is_redeclared_between(&mut self, from: &'l TypeSymbol, member: ClassMember<'l>) -> bool {
+    pub(super) fn is_redeclared_between(
+        &mut self,
+        from: &'l TypeSymbol,
+        member: ClassMember<'l>,
+    ) -> bool {
         let mut class = from;
         let mut seen = FxHashSet::default();
         while class.mangled_name != member.owner.mangled_name && seen.insert(&class.mangled_name) {

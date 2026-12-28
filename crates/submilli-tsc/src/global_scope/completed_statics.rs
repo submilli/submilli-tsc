@@ -1,5 +1,5 @@
 //! The statics of dependencies' classes that their declarations say, but
-//! not in the class's own entry (INT-182, D-1318, D-1319).
+//! not in the class's own entry (INT-182, INT-279, D-1318, D-1319, D-1368).
 //!
 //! A consumer's checker finds a static up the `extends` chain, at the class
 //! that declares it, and its lowering names the entry of the nearest class
@@ -22,7 +22,16 @@
 //!   inherits, `<class>#static#<field>`, with a flag that says whether it
 //!   was written (`…#own`; `runtime_globals`). A read or a write of that
 //!   global is JavaScript's of the class, so the class lists the field,
-//!   marked with the class that declares it.
+//!   marked with the class that declares it. Where that class is one the
+//!   package does not export, no declaration has the field: its own global,
+//!   with no flag, says that it declares it, and at what type, so the field
+//!   is added there too. (A `readonly` field has no slot below its class,
+//!   and a `private` one's have no flag: neither is told by a slot.)
+//!
+//! Upstream's codegen states a global as `unknown` where a value of the
+//! field may be of another type than the written one. A slot so stated is
+//! the field's all the same; a hidden class's field is not added, as nothing
+//! says the written type.
 //!
 //! The completed declarations are the scope's alone: a package that exports
 //! a dependency's class again publishes the entry as its package wrote it
@@ -55,7 +64,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::{
-    AccessorSig, FieldSig, MangledName, MethodSig, ModulePath, PackageDeclaration,
+    AccessorSig, DocComment, FieldSig, MangledName, MethodSig, ModulePath, PackageDeclaration,
     StaticAccessorSig, Type, TypeKind, TypeSymbol, Visibility, mangle,
 };
 
@@ -126,7 +135,7 @@ enum Added<'d> {
 }
 
 /// The statics to add to each class, by its mangled name, then theirs.
-type AddedStatics<'d> = FxHashMap<&'d MangledName, BTreeMap<&'d str, Added<'d>>>;
+type AddedStatics<'d> = FxHashMap<&'d MangledName, BTreeMap<Cow<'d, str>, Added<'d>>>;
 
 /// The statics of the classes no package exports, as the marks of the
 /// classes that list them say.
@@ -172,7 +181,7 @@ fn hidden_statics<'d>(
             added
                 .entry(class)
                 .or_default()
-                .entry(name)
+                .entry(Cow::Borrowed(name))
                 .or_insert(added_static);
         }
     };
@@ -202,7 +211,8 @@ fn hidden_statics<'d>(
             if let Some(class) = &half.inherited_from
                 && let AccessorSig::Getter { name, ret_ty, .. } = &half.accessor
             {
-                add(class, name, Added::Field(field_of_halves(half, ret_ty)));
+                let field = writable_field(ret_ty, half.visibility, half.doc.clone());
+                add(class, name, Added::Field(field));
             }
         }
     }
@@ -217,12 +227,12 @@ fn own_field(field: &FieldSig) -> FieldSig {
     }
 }
 
-/// The writable static field that the own property of the getter `getter`,
-/// of the type `ty`, stands for.
-fn field_of_halves(getter: &StaticAccessorSig, ty: &Type) -> FieldSig {
+/// The writable static field of the type `ty` that something other than a
+/// field's own entry stands for: an own property's getter, or a global.
+fn writable_field(ty: &Type, visibility: Visibility, doc: Option<DocComment>) -> FieldSig {
     FieldSig {
         ty: ty.clone(),
-        visibility: getter.visibility,
+        visibility,
         readonly: false,
         optional: false,
         method: false,
@@ -230,12 +240,13 @@ fn field_of_halves(getter: &StaticAccessorSig, ty: &Type) -> FieldSig {
         abstract_property: false,
         private_name: false,
         inherited_from: None,
-        doc: getter.doc.clone(),
+        doc,
     }
 }
 
 /// Adds to `added` the inherited static fields that a class's package has a
-/// slot of the class for.
+/// slot of the class for, and each to the class that declares it where no
+/// package exports that class.
 fn add_slots<'d>(packages: &[&'d PackageDeclaration], added: &mut AddedStatics<'d>) {
     // (A class that is not exported has slots too, which no other package
     // imports.)
@@ -244,9 +255,12 @@ fn add_slots<'d>(packages: &[&'d PackageDeclaration], added: &mut AddedStatics<'
         .flat_map(|declaration| declaration.types.values())
         .map(|symbol| symbol.mangled_name.as_str())
         .collect();
-    let slots: Vec<Slot<'d>> = packages
+    let (slots, fields): (Vec<_>, Vec<_>) = packages
         .iter()
-        .flat_map(|declaration| slots(declaration))
+        .flat_map(|declaration| static_globals(declaration))
+        .partition(|global| global.is_slot);
+    let slots: Vec<StaticGlobal<'d>> = slots
+        .into_iter()
         .filter(|slot| exported.contains(slot.class))
         .collect();
     if slots.is_empty() {
@@ -262,63 +276,111 @@ fn add_slots<'d>(packages: &[&'d PackageDeclaration], added: &mut AddedStatics<'
             .entry(symbol.mangled_name.as_str())
             .or_insert(symbol);
     }
+    let mut hidden_fields = HiddenFields::default();
+    for StaticGlobal {
+        class, name, ty, ..
+    } in fields
+    {
+        if !exported.contains(class) {
+            hidden_fields.entry(class).or_default().insert(name, ty);
+        }
+    }
     let mut above = StaticsAbove {
         classes: &classes,
+        hidden_fields: &hidden_fields,
         nearest: FxHashMap::default(),
     };
-    for Slot { class, name, ty } in slots {
+    for StaticGlobal {
+        class, name, ty, ..
+    } in slots
+    {
         // (Upstream's own condition for a consumer to use it,
         // `imported_static_global_missing`.)
         if let Some(symbol) = classes.get(class).copied()
-            && let Some((name, field, declaring)) = above.inherited(symbol, &name)
-            && ty.lowered() == field.ty.lowered()
+            && let Some(declared) = above.inherited(symbol, &name)
+            && (*ty == Type::Unknown || ty.lowered() == declared.ty.lowered())
         {
-            let field = FieldSig {
-                inherited_from: Some(declaring.clone()),
-                ..field.clone()
+            let field = match declared.entry {
+                Some(entry) => entry.clone(),
+                None => {
+                    let field = writable_field(declared.ty, Visibility::Public, None);
+                    add_field(added, declared.class, name.clone(), field.clone());
+                    field
+                }
             };
-            added
-                .entry(&symbol.mangled_name)
-                .or_default()
-                .entry(name)
-                .or_insert(Added::Field(field));
+            let field = FieldSig {
+                inherited_from: Some(declared.class.clone()),
+                ..field
+            };
+            add_field(added, &symbol.mangled_name, name, field);
         }
     }
 }
 
-/// A class's own global for a static field that it inherits.
-struct Slot<'d> {
-    class: &'d str,
+/// Adds the static field `field` of the name `name` to the class `class`,
+/// where `added` has none for it.
+fn add_field<'d>(
+    added: &mut AddedStatics<'d>,
+    class: &'d MangledName,
     name: Cow<'d, str>,
-    ty: &'d Type,
+    field: FieldSig,
+) {
+    added
+        .entry(class)
+        .or_default()
+        .entry(name)
+        .or_insert(Added::Field(field));
 }
 
-/// The slots of the package `declaration`: its globals
-/// `<class>#static#<field>` (`mangle::static_member`) with a flag beside
-/// them that says whether they were written (upstream's
+/// The global of a package's module that holds a class's static field: one
+/// that the class declares, or a slot of its own for one that it inherits.
+pub(super) struct StaticGlobal<'d> {
+    pub(super) class: &'d str,
+    pub(super) name: Cow<'d, str>,
+    pub(super) ty: &'d Type,
+    pub(super) is_slot: bool,
+}
+
+/// The globals of the package `declaration` that hold static fields:
+/// `<class>#static#<field>` (`mangle::static_member`), a slot where a flag
+/// beside it says whether it was written (upstream's
 /// `inherited_static_own_flag`).
-fn slots(declaration: &PackageDeclaration) -> impl Iterator<Item = Slot<'_>> {
+pub(super) fn static_globals(
+    declaration: &PackageDeclaration,
+) -> impl Iterator<Item = StaticGlobal<'_>> {
     let globals = &declaration.runtime_globals;
     globals.iter().filter_map(|(global, ty)| {
         let (statics, _) = global.as_str().rsplit_once('#')?;
         let class = statics.strip_suffix("#static")?;
-        globals
-            .contains_key(&mangle::extend(global, "own"))
-            .then(|| Slot {
-                class,
-                name: mangle::last_segment(global),
-                ty,
-            })
+        Some(StaticGlobal {
+            class,
+            name: mangle::last_segment(global),
+            ty,
+            is_slot: globals.contains_key(&mangle::extend(global, "own")),
+        })
     })
 }
 
-/// A writable static field: its name, the field, and the class that
-/// declares it.
-type WritableField<'d> = (&'d str, &'d FieldSig, &'d MangledName);
+/// The types of the globals that hold the static fields of the classes no
+/// package exports, by the class and the field.
+type HiddenFields<'d> = FxHashMap<&'d str, FxHashMap<Cow<'d, str>, &'d Type>>;
+
+/// A writable static field, at the class that declares it.
+#[derive(Clone, Copy)]
+struct DeclaredField<'d> {
+    class: &'d MangledName,
+    ty: &'d Type,
+    /// The field in a class's entry; `None` of a class no package exports,
+    /// whose entry has no static.
+    entry: Option<&'d FieldSig>,
+}
 
 /// The static of a name that a class has of its own.
 enum Own<'d> {
-    Writable(WritableField<'d>),
+    Writable(DeclaredField<'d>),
+    /// A writable field of a class no package exports, whose written type
+    /// nothing says.
+    Untold,
     /// A method, an accessor, or a `readonly` or `private` field.
     Other,
 }
@@ -327,19 +389,24 @@ enum Own<'d> {
 /// asked once for each name.
 struct StaticsAbove<'c, 'd> {
     classes: &'c FxHashMap<&'d str, &'d TypeSymbol>,
+    hidden_fields: &'c HiddenFields<'d>,
     /// What each class asked, by its mangled name, reaches by a name, its
     /// own static included: a writable field, or no such.
-    nearest: FxHashMap<(&'d str, String), Option<WritableField<'d>>>,
+    nearest: FxHashMap<(&'d str, String), Option<DeclaredField<'d>>>,
 }
 
 impl<'d> StaticsAbove<'_, 'd> {
     /// The static `name` that the class `symbol` inherits, where the nearest
-    /// class above it that has one has a writable static field.
-    fn inherited(&mut self, symbol: &'d TypeSymbol, name: &str) -> Option<WritableField<'d>> {
-        if own_static(symbol, name).is_some() {
+    /// class above it that has one has a writable static field. A field whose
+    /// type nothing says is passed over for one above it alone that a class's
+    /// entry holds at the type `unknown` (I-1946).
+    fn inherited(&mut self, symbol: &'d TypeSymbol, name: &str) -> Option<DeclaredField<'d>> {
+        if self.own_static(symbol, name).is_some() {
             return None;
         }
         let mut passed = Vec::new();
+        // How many of `passed` are at or below a field whose type nothing says.
+        let mut untold = 0;
         let mut next = self.parent(symbol);
         let mut found = None;
         while let Some(class) = next {
@@ -351,19 +418,43 @@ impl<'d> StaticsAbove<'_, 'd> {
             // (Asked: a chain that comes back to it ends.)
             self.nearest.insert(key.clone(), None);
             passed.push(key);
-            match own_static(class, name) {
+            match self.own_static(class, name) {
                 Some(Own::Writable(field)) => {
                     found = Some(field);
                     break;
                 }
                 Some(Own::Other) => break,
+                Some(Own::Untold) => {
+                    untold = passed.len();
+                    next = self.parent(class);
+                }
                 None => next = self.parent(class),
             }
         }
-        for key in passed {
-            self.nearest.insert(key, found);
+        let past_untold =
+            found.filter(|field| field.entry.is_some() && *field.ty.lowered() == Type::Unknown);
+        for (index, key) in passed.into_iter().enumerate() {
+            let reached = if index < untold { past_untold } else { found };
+            self.nearest.insert(key, reached);
         }
-        found
+        if untold > 0 { past_untold } else { found }
+    }
+
+    /// The static `name` that the class `symbol` has of its own: in its
+    /// entry or, of a class no package exports, a field's global.
+    fn own_static(&self, symbol: &'d TypeSymbol, name: &str) -> Option<Own<'d>> {
+        own_static_of_entry(symbol, name).or_else(|| {
+            let fields = self.hidden_fields.get(symbol.mangled_name.as_str())?;
+            let ty = *fields.get(name)?;
+            Some(match ty {
+                Type::Unknown | Type::Error => Own::Untold,
+                _ => Own::Writable(DeclaredField {
+                    class: &symbol.mangled_name,
+                    ty,
+                    entry: None,
+                }),
+            })
+        })
     }
 
     /// The class that `symbol` extends.
@@ -380,7 +471,7 @@ impl<'d> StaticsAbove<'_, 'd> {
 }
 
 /// The static `name` that the entry `symbol` of a class has.
-fn own_static<'d>(symbol: &'d TypeSymbol, name: &str) -> Option<Own<'d>> {
+fn own_static_of_entry<'d>(symbol: &'d TypeSymbol, name: &str) -> Option<Own<'d>> {
     let TypeKind::Class {
         statics,
         static_fields,
@@ -390,14 +481,18 @@ fn own_static<'d>(symbol: &'d TypeSymbol, name: &str) -> Option<Own<'d>> {
     else {
         return None;
     };
-    if let Some((name, field)) = static_fields.get_key_value(name) {
-        let declaring = field
+    if let Some(field) = static_fields.get(name) {
+        let class = field
             .inherited_from
             .as_ref()
             .unwrap_or(&symbol.mangled_name);
         let is_writable = !field.readonly && field.visibility != Visibility::Private;
         return Some(if is_writable {
-            Own::Writable((name, field, declaring))
+            Own::Writable(DeclaredField {
+                class,
+                ty: &field.ty,
+                entry: Some(field),
+            })
         } else {
             Own::Other
         });
@@ -436,7 +531,7 @@ fn completed<'d>(
 }
 
 /// Adds `added` to the entry `symbol` of a class.
-fn add_statics(symbol: &mut TypeSymbol, added: &BTreeMap<&str, Added<'_>>) {
+fn add_statics(symbol: &mut TypeSymbol, added: &BTreeMap<Cow<'_, str>, Added<'_>>) {
     let TypeKind::Class {
         statics,
         static_visibility,
@@ -453,14 +548,14 @@ fn add_statics(symbol: &mut TypeSymbol, added: &BTreeMap<&str, Added<'_>>) {
                     inherited_from: None,
                     ..(*method).clone()
                 };
-                statics.entry((*name).to_string()).or_insert(method);
+                statics.entry(name.to_string()).or_insert(method);
                 static_visibility
-                    .entry((*name).to_string())
+                    .entry(name.to_string())
                     .or_insert(*visibility);
             }
             Added::Field(field) => {
                 static_fields
-                    .entry((*name).to_string())
+                    .entry(name.to_string())
                     .or_insert_with(|| field.clone());
             }
         }

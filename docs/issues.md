@@ -19302,26 +19302,36 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1794 — The declaration of a package that upstream's front end compiled drops the statics of a class it does not export
 
-- Program (INT-182's generated programs, 2026-12-28; its review base gives the same),
-  a package compiled by upstream's front end: `class Base { static s: string = "a";
-  static m(): string { return "m"; } }`, `export class Sub extends Base {}`; a
-  consumer's `Sub.m() + Sub.s`.
-- TypeScript accepts it; JavaScript gives `ma`.
-- Ours: TS2339 "Property 'm' does not exist on type 'typeof Sub'.", TS4113 for an
+- Program (INT-182's generated programs, 2026-12-28), a package compiled by upstream's
+  front end: `class Base { static readonly k: string = "a"; static m(): string { return
+  "m"; } static u: unknown = 1; static s: string = "s"; }`, `export class Sub extends Base
+  {}`, `export function set(s: string): void { Base.s = s; }`; a consumer's `Sub.m() +
+  Sub.k + Sub.u + Sub.s`.
+- TypeScript accepts it; JavaScript gives `ma1s`.
+- Ours: TS2339 "Property 'm' does not exist on type 'typeof Sub'." for each, TS4113 for an
   `override` of one, and no error for `typeof Sub` where only such a static, declared
   again at another type, makes it unassignable.
 - Cause: a class that is not exported is in `runtime_types` with no static method and no
   static field, and upstream's front end lists none on the classes below. A package this
   compiler made has none of this (D-1318). A method and a `readonly` field the consumer
-  cannot repair: they are imported through a class's listing. A writable field it can: the
-  class below has a slot of its own (`Sub#static#s` with its `#own` flag, D-1319), whose
-  entry of `runtime_globals` holds the field's written type; that front end rejects
-  `protected`, and a `private` field's global has no flag.
+  cannot repair: they are imported through a class's listing.
+- A writable field is repaired since INT-279 (D-1368): its class's global and the slots of
+  the classes below say it, with its type. What is left of it is a field whose global
+  upstream's codegen states as `unknown`: one written `unknown`, or one that the package
+  writes a parameter's value to (`set`), whose written type nothing says (D-1369). So is a
+  field through a class of a further package that upstream's front end compiled, which has no
+  slot of its own for it (that front end finds no such field either): STC0025.
 - Where a class above declares the name too, the use gave that class's value in silence
-  before INT-182; it is refused now (D-1323).
+  before INT-182; it is refused now (D-1323), through a further package too since INT-279
+  (D-1370), a write through its class and a read of what it wrote with it, which ran right.
+  A type alone still reads the class above's
+  type: with `class Base { static s: string | undefined = "a"; }`, `class Mid extends Base {
+  static readonly s: string = "b"; }`, `export class Sub extends Mid {}`, `export class Other
+  extends Base {}`, a consumer's `const x: (typeof Sub)["s"] = undefined` is TS2322 in
+  TypeScript and accepted here, as with an exported `Base` before INT-279.
 - Remedy: compile the package with this compiler, or export the class. Fix in upstream's
   front end: list the statics as CD-046 allows.
-- Owner: INT-279 (the writable field), INT-278 (the rest).
+- Owner: INT-278.
 
 ## I-1795 — Listing the statics of a deep chain of classes grows faster than the source
 
@@ -19330,6 +19340,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   and a static method of its own that reads it, and an exported class below each: 43 s in
   the `quick` profile, 44 s at the base. Each exported class lists every static above it,
   180,000 fields and as many copies.
+- And (INT-279's Rust review): `planned_listing` asks of each static of a dependency whether a
+  class between declares it again (`is_redeclared_between`, D-1370), which builds the static's
+  name at each class of the chain: 400 classes of a package below a dependency's class of 200
+  static fields, 11.5 s for 7.9 s. The engine's limits refuse that package. To ask
+  `is_dependency_class` first saves the names of the package's own classes.
 - TypeScript: accepts it in little time.
 - Owner: HRD-002.
 
@@ -19352,3 +19367,76 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   wrong.
 - Owner: INT-098 (the audit of the full lowering's refusals: follow the
   alias's one pass as the shape's read does, `shaping_index`).
+
+## I-1944 — A `private` static of a class that a package does not export is unknown to a consumer
+
+- Program (INT-279, 2026-12-28; its review base gives the same), a package compiled by
+  either front end: `class Base { private static p: number = 1; }`, `export class Sub extends
+  Base {}`; a consumer's `Sub.p`, and `class Mine extends Sub { static p: number = 2; }`.
+- TypeScript: TS2341 "Property 'p' is private and only accessible within class 'Base'.", and
+  TS2417 "Class static side 'typeof Mine' incorrectly extends base class static side 'typeof
+  Sub'.".
+- Ours: TS2339 "Property 'p' does not exist on type 'typeof Sub'.", and no error; `Mine.p` is
+  JavaScript's own property, 2.
+- Cause: no entry of the declaration has the static (D-1318 lists the public and `protected`
+  ones). A package of upstream's front end has a global of `Base`'s and of `Sub`'s for it with
+  no flag, which would say it of a writable one.
+- Fix: list it as CD-046 allows, or mark it on the hidden class; for a package of
+  upstream's, read the globals with no flag.
+- Owner: INT-278.
+
+## I-1945 — A test does not find the slots of a class that only a non-entry module exports
+
+- Program (INT-279, 2026-12-28), a package compiled by upstream's front end for its tests
+  whose module `x` has `class Base { static s: string = "a"; }`, `export class In extends Base
+  {}`, with `In` not exported by the root; its test, compiled by this compiler, imports `In`
+  from `"../src/x"` and reads `In.s`.
+- TypeScript accepts it; JavaScript gives `a`.
+- Ours: STC0025 "the static `Base.s` through `In`, a package's class that inherits it" (TS2339
+  before INT-279). The same of an exported `Base`. No tool compiles a package and its tests
+  with two compilers today.
+- Fix: complete the declarations of a test's modules too (`CompletedPackages`, which reads
+  the slots of the classes that the packages' `types` hold alone).
+- Owner: INT-278.
+
+## I-1946 — A write through a class below a hidden one that declares an `unknown` field again at a narrower type
+
+- Program (INT-279's behavior review, 2026-12-28; its review base gives the same), a package
+  compiled by upstream's front end: `export class Base { static s: unknown = "a"; }`, `class
+  Mid extends Base { static s: string = "b"; }`, `export class Sub extends Mid {}`, `export
+  function set(v: string): void { Mid.s = v; }`, `export function same(): string { return Sub.s
+  + "!"; }`; a consumer's `Sub.s = 5; return same();`.
+- TypeScript: TS2322 "Type 'number' is not assignable to type 'string'.".
+- Ours: accepted, `5!`; with `Sub.s.length` in the package, a `TypeError`. The checker finds
+  `Base.s`, and the slot, stated `unknown`, does not tell the two apart (D-1369 (3)). The same
+  for `Base.s` at `{}`, `object` or an alias of `unknown`.
+- To refuse it would refuse the same program with `Mid.s` at `unknown` too, which runs right:
+  `Mid`'s global is `unknown` in both.
+- Fix: upstream's front end lists the static as CD-046 allows, or its declaration states the
+  written type.
+- Owner: INT-278.
+
+## I-1947 — The written type of a field is copied to each class below it whose slot is stated `unknown`
+
+- Program (INT-279's Rust review, 2026-12-28), a package compiled by upstream's front end:
+  `export class Base { static s: { f0: number; … f499: number } | null = null; }`, 400 classes
+  `export class Si extends Base {}`, `export function set(x: { … }): void { Base.s = x; }`; a
+  consumer that imports `S1` alone: 185 ms, 19 ms before INT-279 (200 classes: 91 ms, 15 ms).
+- The scope holds the type once for each class (D-1369 (1)), where the declaration states
+  `unknown`; where it states the type it holds the copies itself. The work ends.
+- Fix: list the field on the classes that the program names alone.
+- Owner: HRD-002.
+
+## I-1948 — A type of a declaration that names a type parameter outside its scope is found by the lowering alone
+
+- Program (INT-279's Rust review, 2026-12-28; its review base gives the same), a hand-written
+  declaration whose `export class Base` has a static field of the type `TypeVar("T")`, which no
+  binder of the declaration has; a consumer's `const v = Base.s`.
+- Ours: "internal compiler failure … the typed AST is invalid: a type names a type parameter
+  outside its scope", where a malformed declaration's failure should name the declaration
+  (D-752). The same of the global of a hidden class's field (D-1368). No front end writes one.
+- And: a hidden class's global whose type holds `Error` within (`Array(Error)`) refuses a
+  script that never uses the field, as an entry's `Error` does; one that is `Error` itself is
+  left out (D-1368).
+- Fix: `check_references` follows the binders of a type.
+- Owner: HRD-002.

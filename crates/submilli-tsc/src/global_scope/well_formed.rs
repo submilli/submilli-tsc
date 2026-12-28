@@ -31,6 +31,9 @@
 //! a package this compiler writes holds them (`T & {...}`), and upstream's
 //! back end loads every form (D-752).
 //!
+//! The global of a static field of a class that no package exports is read
+//! as an entry's type is: the scope gives the class the field (D-1368).
+//!
 //! A value may not take the name of a class's static member or of a
 //! closure cache either, which the back end keeps beside the values.
 //!
@@ -52,6 +55,7 @@ use submilli_front_end::{
     stored_index_signatures,
 };
 
+use super::completed_statics::static_globals;
 use super::scope_packages;
 
 /// Rejects the declarations a global scope of `packages`, `transitive` and
@@ -141,13 +145,40 @@ pub(crate) fn check_well_formed(
         let mut failure = None;
         entry.for_each_type(&mut |root| {
             if failure.is_none() {
-                failure = check_references(root, entry, &scope).err();
+                failure = check_references(root, &|| entry.describe(), &scope).err();
             }
         });
         if let Some(failure) = failure {
             return Err(failure);
         }
         check_names(entry, &scope)?;
+    }
+    for (_, declaration) in &owners {
+        check_hidden_static_fields(declaration, &scope)?;
+    }
+    Ok(())
+}
+
+/// Rejects a type of a global that holds a static field of a class no
+/// package exports as [`check_references`] does an entry's: the scope gives
+/// the class the field at that type (`completed_statics`, D-1368).
+fn check_hidden_static_fields(
+    declaration: &PackageDeclaration,
+    scope: &Scope<'_, '_>,
+) -> Result<(), CompilerFailure> {
+    for global in static_globals(declaration) {
+        let is_hidden = !global.is_slot
+            && !scope.types.full.contains_key(global.class)
+            && scope.types.runtime.contains_key(global.class);
+        if is_hidden {
+            let describe = || {
+                format!(
+                    "the global of the static field `{}` of `{}` of `{}`",
+                    global.name, global.class, declaration.package_name
+                )
+            };
+            check_references(global.ty, &describe, scope)?;
+        }
     }
     Ok(())
 }
@@ -477,31 +508,32 @@ fn check_runtime_keys(
     Ok(())
 }
 
-/// Rejects a type within `root`, a type `entry` holds, that names the
+/// Rejects a type within `root`, a type that what `describe` names holds,
+/// that names the
 /// package `compiled`'s declaration, or a declaration of the scope as a
 /// kind it is not. Iterative: a declaration's type is as deep as the type
 /// limits allow.
 fn check_references(
     root: &Type,
-    entry: &Entry<'_>,
+    describe: &dyn Fn() -> String,
     scope: &Scope<'_, '_>,
 ) -> Result<(), CompilerFailure> {
     let mut pending = vec![root];
     while let Some(ty) = pending.pop() {
         if let Some((mangled, named)) = reference(ty) {
-            check_type_name(entry, mangled.as_str(), &[named], scope)?;
+            check_type_name(describe, mangled.as_str(), &[named], scope)?;
         }
         submilli_front_end::type_size::for_each_child(ty, |child| pending.push(child));
     }
     Ok(())
 }
 
-/// Rejects `mangled`, a type `entry` names as one of `named` (any kind
+/// Rejects `mangled`, a type that what `describe` names holds as one of `named` (any kind
 /// where empty), if it is a name of the package being compiled or the
 /// scope declares it as another kind. A name the scope does not declare is
 /// no malformation (I-048).
 fn check_type_name(
-    entry: &Entry<'_>,
+    describe: &dyn Fn() -> String,
     mangled: &str,
     named: &[Kind],
     scope: &Scope<'_, '_>,
@@ -510,7 +542,7 @@ fn check_type_name(
     if takes_name_of(mangled, compiled) {
         return Err(malformed(format!(
             "{} names `{mangled}`, a type of the package being compiled (`{compiled}`)",
-            entry.describe()
+            describe()
         )));
     }
     if let (Some((declaration, symbol)), Some(first)) = (scope.types.get(mangled), named.first()) {
@@ -518,7 +550,7 @@ fn check_type_name(
         if !named.contains(&declared) {
             return Err(malformed(format!(
                 "{} names `{mangled}` as {}, but {} is {}",
-                entry.describe(),
+                describe(),
                 first.article(),
                 declaration.describe(),
                 declared.article()
@@ -559,10 +591,10 @@ fn check_names(entry: &Entry<'_>, scope: &Scope<'_, '_>) -> Result<(), CompilerF
         return Ok(());
     };
     if let Some(ClassExtends { parent, args: _ }) = extends {
-        check_type_name(entry, parent.as_str(), &[Kind::Class], scope)?;
+        check_type_name(&|| entry.describe(), parent.as_str(), &[Kind::Class], scope)?;
     }
     for interface in implements {
-        check_type_name(entry, interface.as_str(), &[], scope)?;
+        check_type_name(&|| entry.describe(), interface.as_str(), &[], scope)?;
     }
     let statics = mangle::static_member(&symbol.mangled_name, "");
     if let Some(half) = static_accessors.iter().find(|half| {
@@ -616,7 +648,7 @@ fn check_default(
                 EnumVariantValue::Number(_) => Kind::NumberEnum,
                 EnumVariantValue::String(_) => Kind::StringEnum,
             };
-            check_type_name(entry, enum_mangled.as_str(), &[kind], scope)
+            check_type_name(&|| entry.describe(), enum_mangled.as_str(), &[kind], scope)
         }
         Some(_) | None => Ok(()),
     }

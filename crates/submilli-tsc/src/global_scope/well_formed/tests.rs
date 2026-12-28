@@ -1650,6 +1650,56 @@ fn a_type_declared_only_as_a_runtime_copy_is_named_by_its_kind() {
 }
 
 #[test]
+fn the_type_of_a_hidden_classs_static_field_is_read_as_an_entrys() {
+    // D-1368: the scope gives `Hidden` the field `s` at its global's type,
+    // where no package exports the class.
+    let with = |named: MangledName, is_exported: bool| {
+        let mut declaration = PackageDeclaration::with_package(KIT);
+        let secret = alias("Secret", Type::Number);
+        let mut hidden = alias("Hidden", Type::Number);
+        hidden.kind = class_kind(&|_| {});
+        for symbol in [&secret, &hidden] {
+            declaration
+                .runtime_types
+                .insert(symbol.mangled_name.as_str().to_string(), symbol.clone());
+        }
+        declaration.runtime_globals.insert(
+            mangle::static_member(&hidden.mangled_name, "s"),
+            Type::Array(Box::new(Type::InterfaceRef {
+                mangled: named,
+                package: submilli_front_end::Package(KIT.to_string()),
+                name: "Secret".to_string(),
+                args: Vec::new(),
+            })),
+        );
+        if is_exported {
+            declaration.types.insert("Hidden".to_string(), hidden);
+        }
+        declaration
+    };
+    let secret = mangle::package_symbol(KIT, "Secret");
+    assert_eq!(
+        check_beside_runtime(&[&with(secret.clone(), false)]),
+        Err(malformed(
+            "the global of the static field `s` of `@acme/kit#Hidden` of `@acme/kit` names `@acme/kit#Secret` as an interface, but the runtime type `Secret` of `@acme/kit` is an alias"
+        ))
+    );
+    assert_eq!(
+        check_beside_runtime(&[&with(mangle::package_symbol("main", "Q"), false)]),
+        Err(malformed(
+            "the global of the static field `s` of `@acme/kit#Hidden` of `@acme/kit` names `main#Q`, a type of the package being compiled (`main`)"
+        ))
+    );
+    // A name no package declares is no malformation, and an exported class's
+    // field is its entry's.
+    assert_eq!(
+        check_beside_runtime(&[&with(mangle::package_symbol(KIT, "Gone"), false)]),
+        Ok(())
+    );
+    assert_eq!(check_beside_runtime(&[&with(secret, true)]), Ok(()));
+}
+
+#[test]
 fn a_runtime_copy_of_what_is_no_class_is_the_whole_declaration() {
     // A copy of an interface or an alias is compared in whole with its
     // full declaration (a class's alone leaves out its statics).

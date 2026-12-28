@@ -264,6 +264,11 @@ impl<'l> Lowerer<'l, '_> {
                 if !self.is_listed(member, halves) {
                     continue;
                 }
+                // (A use of one through the class is refused, D-1323; listed,
+                // it would give a consumer the value of the class above.)
+                if self.is_dependency_class(owner) && self.is_redeclared_between(entry, member) {
+                    continue;
+                }
                 // (One a dependency's class lists names the class that
                 // declares it.)
                 let declaring = member.inherited_from().unwrap_or(&owner.mangled_name);
