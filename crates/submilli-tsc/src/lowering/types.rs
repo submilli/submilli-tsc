@@ -414,7 +414,9 @@ impl Lowerer<'_, '_> {
     pub(super) fn lower_type_within(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
         // The recursion's bound: past it the descent has only `MAX_TYPE_NODES`
         // to stop it; the memo's own check meets a copy placed too deep.
-        if depth > MAX_TYPE_DEPTH {
+        // (A question asked inside a type's lowering, `structures`'
+        // `is_mapped_intersection`, is as deep as its place.)
+        if depth.saturating_add(self.levels_around) > MAX_TYPE_DEPTH {
             return Err(TypeTooLarge::Depth.into());
         }
         // Inside a higher-order call lowered at its instance, the checker's

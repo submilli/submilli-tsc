@@ -1097,6 +1097,125 @@ impl<'l> Lowerer<'l, '_> {
         self.library_file(declaration).is_none()
     }
 
+    /// The types the lowering of `t` writes in it, as
+    /// [`Self::lower_type_kind`] writes each kind of type: under an alias's
+    /// label its arguments, but one its body does not name
+    /// ([`Self::lower_label_arguments`]), and the parts of its body
+    /// ([`Self::written_parts`]). (`Omit<this, "a">` is written as its
+    /// instance's members, which only its lowering finds.)
+    pub(super) fn written_children(&mut self, t: TypeId) -> Vec<TypeId> {
+        let mut children = Vec::new();
+        if let Some(alias) = self.alias_of(t)
+            && let TypeDeclaration::Declared(entry, package) = self.type_declaration(alias.symbol)
+            && matches!(entry.kind, TypeKind::Alias { .. })
+        {
+            let utility = Utility::of(entry, package);
+            if utility.is_some() && self.is_deferred(t) {
+                return alias.type_arguments.to_vec();
+            }
+            let named = if utility.is_none() {
+                self.parameters_named(entry)
+            } else {
+                None
+            };
+            let is_named = |index: usize| {
+                named
+                    .as_ref()
+                    .and_then(|named| named.get(index))
+                    .is_none_or(|named| *named)
+            };
+            let arguments = alias.type_arguments.iter().enumerate();
+            children.extend(
+                arguments
+                    .filter(|(index, _)| is_named(*index))
+                    .map(|(_, argument)| *argument),
+            );
+        }
+        children.extend(self.written_parts(t));
+        children
+    }
+
+    /// The types the lowering of `t` without its alias writes in it
+    /// ([`Self::lower_unaliased_type`]): a type parameter by its name, an
+    /// interface's or a class's reference by its type arguments, an object
+    /// type by its members, as an intersection of object types is with no
+    /// generic mapped type among them. One with a generic mapped type is
+    /// written by its own members or by those, as
+    /// [`Self::is_mapped_intersection`] says; here by its own, of which it
+    /// asks.
+    fn written_parts(&mut self, t: TypeId) -> Vec<TypeId> {
+        let (flags, object_flags) = {
+            let ty = self.checker.ty(t);
+            (ty.flags, ty.object_flags)
+        };
+        if flags.intersects(TypeFlags::ENUM_LIKE | TypeFlags::TYPE_PARAMETER) {
+            return Vec::new();
+        }
+        if flags.intersects(TypeFlags::UNION | TypeFlags::INTERSECTION) {
+            let reduced = self.checker.get_reduced_type(t);
+            if reduced != t {
+                return vec![reduced];
+            }
+        }
+        if let TypeData::Union(union) = &self.checker.ty(t).data {
+            let origin = union.origin;
+            return match self.written_union_members(t, origin) {
+                Some(written) => written,
+                None => self.expansion_children(t),
+            };
+        }
+        if flags.intersects(TypeFlags::INTERSECTION) {
+            let members = self.intersection_members(t);
+            let by_name = !self.has_mapped_part(t)
+                && members
+                    .iter()
+                    .all(|member| self.is_plain_object_type(*member));
+            return if by_name {
+                member_types(self.checker, t)
+            } else {
+                members
+            };
+        }
+        if let TypeData::Substitution(substitution) = &self.checker.ty(t).data {
+            return vec![substitution.base_type];
+        }
+        if !flags.intersects(TypeFlags::OBJECT) {
+            return self.expansion_children(t);
+        }
+        if let Some(arguments) = self.type_arguments_of(t) {
+            return arguments;
+        }
+        if object_flags.intersects(ObjectFlags::CLASS_OR_INTERFACE) {
+            return Vec::new();
+        }
+        if self.checker.is_generic_mapped_type(t) {
+            let mut parts = vec![
+                self.checker.get_constraint_type_from_mapped_type(t),
+                self.checker.get_template_type_from_mapped_type(t),
+            ];
+            let name = self.checker.get_name_type_from_mapped_type(t);
+            if name.is_some() {
+                parts.push(name);
+            }
+            return parts;
+        }
+        let mut parts = member_types(self.checker, t);
+        // A generic function type is written with its type parameters'
+        // bounds and defaults.
+        let calls = self
+            .checker
+            .get_signatures_of_type(t, crate::prelude::SignatureKind::CALL)
+            .to_vec();
+        for signature in calls {
+            for parameter in self.checker.sig(signature).type_parameters.to_vec() {
+                let bound = self.checker.get_constraint_of_type_parameter(parameter);
+                let default = self.checker.get_default_from_type_parameter(parameter);
+                parts.extend([bound, default].into_iter().filter(|part| part.is_some()));
+            }
+        }
+        parts
+    }
+
     /// The types [`Self::expanded_size`] counts below `t`.
     fn expansion_children(&mut self, t: TypeId) -> Vec<TypeId> {
         let checker = &mut *self.checker;
@@ -1376,7 +1495,8 @@ impl<'l> Lowerer<'l, '_> {
     /// An enum of the global scope, or one of its members: the contract's
     /// `NumberEnum` or `StringEnum`, a member with its value. The one
     /// member of an enum has the enum's own type, in TypeScript as in the
-    /// contract (`with_enum_member`).
+    /// contract (`with_enum_member`), and so has the member of an enum whose
+    /// members are all of one value.
     pub(super) fn lower_enum_type(&mut self, t: TypeId) -> Lowered {
         let (flags, symbol) = {
             let ty = self.checker.ty(t);
@@ -1395,7 +1515,11 @@ impl<'l> Lowerer<'l, '_> {
             symbol
         };
         let whole = self.enum_of(enum_symbol)?;
-        if !member {
+        // `NaN` twice (I-609): the declared type is the one member's type.
+        if !member
+            || self.checker.get_declared_type_of_symbol(enum_symbol)
+                == self.checker.get_regular_type_of_literal_type(t)
+        {
             return Ok(whole);
         }
         let TypeData::Literal(literal) = &self.checker.ty(t).data else {
@@ -1521,6 +1645,7 @@ impl<'l> Lowerer<'l, '_> {
         if !self.is_instance_of_declared(t, symbol) {
             return Err(Outside::Unexpressed.into());
         }
+        self.note_declaration(entry, symbol);
         let args = self.lower_types_within(arguments, depth.saturating_add(1), walk)?;
         let package = Package(package.to_string());
         Ok(match &entry.kind {

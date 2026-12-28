@@ -2140,8 +2140,11 @@ impl Lowerer<'_, '_> {
         node: Node,
         view: super::casts::CastCallView,
     ) -> Step<(TypedExprKind, Type)> {
+        // (With the `undefined` of the `?.` the call's dispatch tests, I-612.)
         let target = self.recorded_type(node)?;
+        let target = self.chains.with_absence(node, &target);
         let own = self.lower_type_at(view.ret, node)?;
+        let own = self.chains.with_absence(node, &own);
         self.cast_calls.insert(node, view);
         if own == target {
             let call = self.lower_call(node);

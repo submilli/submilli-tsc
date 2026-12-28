@@ -17,12 +17,12 @@ test262	pass	705
 test262	rejected	8
 test262	differs	1
 typescript	cases	995
-typescript	pass	826
-typescript	diverges	169
+typescript	pass	827
+typescript	diverges	168
 reason	class error-line	10
 reason	class global-scope	4
-reason	class runner-held-chain	7
-reason	class runner-same-span	1
+reason	class runner-held-chain	6
+reason	class runner-same-span	3
 reason	class type-rendering	7
 reason	defect SUB-1828	1
 reason	defect SUB-2376	2
@@ -54,7 +54,6 @@ reason	owner INT-047	1
 reason	owner INT-098	29
 reason	owner INT-101	1
 reason	owner INT-116	1
-reason	owner INT-127	2
 reason	owner INT-143	2
 reason	row absent-globals	3
 reason	row accessor-half-redefinition	4

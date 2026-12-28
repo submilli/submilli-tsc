@@ -421,15 +421,16 @@ fn a_for_in_holds_its_object_and_iterates_its_keys() {
 
 #[test]
 fn a_generic_objects_keys_are_strings_read_as_typescript_types_them() {
-    // TypeScript types the key `Extract<keyof T, string>`: the binding holds
-    // each string, and each read of it is viewed as that type.
+    // TypeScript types the key `Extract<keyof T, string>`: so is the
+    // binding, of the strings viewed as an array of that type, and each read
+    // is the binding's (I-611).
     let typed_ast = lowered(
         "function f<T extends object>(t: T): string {\n  let out = \"\";\n  for (const k in t) out = k;\n  return out;\n}\n",
     );
     let body = body_of(&typed_ast, "f");
     assert!(
-        body.contains("for (const k: string of")
-            && body.contains("(k viewed Extract<keyof T, string>)"),
+        body.contains("for (const k: Extract<keyof T, string> of (")
+            && body.contains(" as Extract<keyof T, string>[])) [Array] { out = k }"),
         "{body}"
     );
 }

@@ -1,16 +1,4 @@
-types: 122 of 369 tsc entries compared, 5 differ
-
-line 19: k
-  tsc:  Extract<keyof T, string>
-  ours: string
-
-line 27: k
-  tsc:  Extract<keyof T, string>
-  ours: string
-
-line 34: k
-  tsc:  Extract<keyof T, string>
-  ours: string
+types: 122 of 369 tsc entries compared, 2 differ
 
 line 102: v
   tsc:  { [x: string]: any; }

@@ -1,1 +1,1 @@
-line 4, 7, 17 type: owner INT-127 I-609 an empty enum in a union with `number` is kept by tsc, folded into `number` by the tree
+line 4, 7, 17 type: artifact an empty enum, which has no value, beside `number`: the contract's canonical union (`Type::union`) folds every enum into its primitive (D-1179)

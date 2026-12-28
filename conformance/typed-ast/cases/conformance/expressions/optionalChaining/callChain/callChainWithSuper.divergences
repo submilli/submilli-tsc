@@ -1,9 +1,1 @@
-types: 2 of 14 tsc entries compared, 2 differ
-
-line 4: super.method?.()
-  tsc:  void | undefined
-  ours: void
-
-line 5: super["method"]?.()
-  tsc:  void | undefined
-  ours: void
+types: 2 of 14 tsc entries compared, 0 differ

@@ -50,10 +50,12 @@ use submilli_front_end::{
 };
 
 use super::declared::TypeEntry;
+use super::elements::holds_mapped_intersection;
+use super::known_members::KnownMembers;
 use super::script::Lowerer;
 use super::structures::without_undefined;
 use super::types::TypeLimit;
-use crate::prelude::{SignatureKind, SymbolId, TypeData, TypeFlags, TypeId};
+use crate::prelude::{IndexInfoId, SignatureKind, SymbolId, TypeData, TypeFlags, TypeId};
 use crate::sources::{literal_text, text_of};
 
 /// An interface's members in an instance, its call signature's function
@@ -155,6 +157,11 @@ pub(super) struct InterfaceTests<'l> {
     /// was lowered from (the first of them): what the relation is asked
     /// about, and where a test's members are read.
     instances: BTreeMap<Type, TypeId>,
+    /// The checker's types each such reference was lowered from whose type
+    /// arguments hold an intersection with a generic mapped type, every one
+    /// of them: type parameters of one name and other bounds are written
+    /// alike, and TypeScript knows other members of each.
+    mapped_instances: BTreeMap<Type, BTreeSet<TypeId>>,
     /// The checker's types each object type was lowered from, every one
     /// of them: the lowering writes them as one type, whose values are
     /// each one's (INT-142's rust review, round 3).
@@ -270,9 +277,56 @@ impl<'l> Lowerer<'l, '_> {
     /// or the object type `reference`, was lowered from the checker's type
     /// `t`.
     pub(super) fn note_interface_instance(&mut self, reference: &Type, t: TypeId) {
+        if let Type::ClassRef { args, .. } = reference
+            && args.iter().any(holds_mapped_intersection)
+        {
+            self.interfaces
+                .mapped_instances
+                .entry(reference.clone())
+                .or_default()
+                .insert(t);
+        }
         if !self.interfaces.instances.contains_key(reference) {
             self.interfaces.instances.insert(reference.clone(), t);
         }
+    }
+
+    /// The type arguments `args` of the reference `reference` to a class, as
+    /// the tests of its fields compare them: each that holds an intersection
+    /// with a generic mapped type by the members TypeScript knows, of any
+    /// instance the reference was lowered from.
+    pub(super) fn tested_arguments(
+        &mut self,
+        reference: &Type,
+        args: &[Type],
+    ) -> Result<Vec<Type>, TypeLimit> {
+        let Some(instances) = self.interfaces.mapped_instances.get(reference).cloned() else {
+            return Ok(args.to_vec());
+        };
+        let mut tested = args.to_vec();
+        for (position, argument) in tested.iter_mut().enumerate() {
+            if !holds_mapped_intersection(argument) {
+                continue;
+            }
+            let mut forms = Vec::with_capacity(instances.len());
+            for instance in &instances {
+                let written = self
+                    .checker
+                    .type_arguments_of(*instance)
+                    .get(position)
+                    .copied();
+                if let Some(written) = written
+                    && let Some(form) = self.lower_by_members(written)?
+                    && !forms.contains(&form)
+                {
+                    forms.push(form);
+                }
+            }
+            if !forms.is_empty() {
+                *argument = Type::union(forms);
+            }
+        }
+        Ok(tested)
     }
 
     /// Notes that the object type `object` was lowered from the checker's
@@ -355,7 +409,7 @@ impl<'l> Lowerer<'l, '_> {
             .collect();
         let (mut members, call, seeds) = self.interface_members(entry, &bindings, instance)?;
         let (index, more_indexes) =
-            self.interface_indexes(index, more_indexes, &bindings, instance)?;
+            self.interface_indexes(mangled, index, more_indexes, &bindings, instance)?;
         let mut non_shape_carriers =
             self.interface_carriers(entry, package, args, instance, seeds)?;
         // A function satisfies an interface with a call signature where
@@ -607,6 +661,7 @@ impl<'l> Lowerer<'l, '_> {
     /// place: the two are stored by flags that may differ).
     fn interface_indexes(
         &mut self,
+        mangled: &MangledName,
         index: &Option<IndexSignature>,
         more_indexes: &[IndexSignature],
         bindings: &BTreeMap<&str, &Type>,
@@ -617,10 +672,11 @@ impl<'l> Lowerer<'l, '_> {
         if declared.is_empty() {
             return Ok((None, Vec::new()));
         }
+        let known = self.known_members_of(mangled);
         let in_instance = match instance {
             Some(instance) => {
                 let infos = self.checker.get_index_infos_of_type(instance);
-                self.lower_part(|lowerer, walk| lowerer.lower_index_signatures(&infos, 1, walk))?
+                self.lower_tested_indexes(&infos)?
                     .map(|(index, more)| index.into_iter().chain(more).collect::<Vec<_>>())
                     .filter(|lowered| lowered.len() == declared.len())
             }
@@ -641,13 +697,15 @@ impl<'l> Lowerer<'l, '_> {
                             value: lowered.value,
                             readonly: index.readonly,
                         }),
-                        None => signatures.push(self.substituted_index(index, bindings)?),
+                        None => {
+                            signatures.push(self.substituted_index(index, &known, bindings)?);
+                        }
                     }
                 }
             }
             None => {
                 for index in declared {
-                    signatures.push(self.substituted_index(index, bindings)?);
+                    signatures.push(self.substituted_index(index, &known, bindings)?);
                 }
             }
         }
@@ -695,7 +753,7 @@ impl<'l> Lowerer<'l, '_> {
                     continue;
                 }
                 let member = self.checker.get_type_of_symbol(symbol);
-                if let Some(lowered) = self.lower_type(member)? {
+                if let Some(lowered) = self.lower_tested(member)? {
                     in_instance.insert(name, lowered);
                     seeds.push(member);
                 }
@@ -732,11 +790,15 @@ impl<'l> Lowerer<'l, '_> {
                 },
             );
         }
+        let known = self.known_members_of(&entry.mangled_name);
         for (name, property) in properties {
             let ty = match in_instance.remove(name) {
                 Some(ty) if property.optional => without_undefined(ty),
                 Some(ty) => ty,
-                None => self.substituted(&property.ty, bindings)?,
+                None => {
+                    let declared = known.properties.get(name).unwrap_or(&property.ty);
+                    self.substituted(declared, bindings)?
+                }
             };
             members.insert(
                 name.clone(),
@@ -1816,17 +1878,43 @@ impl Lowerer<'_, '_> {
         Ok(function)
     }
 
-    /// The index signature `index` of a declaration with `bindings` for
-    /// the type parameters.
+    /// The index signatures `infos` of an instance, as its test compares
+    /// them ([`Self::lower_tested`]); `None` where one has no lowering.
+    fn lower_tested_indexes(
+        &mut self,
+        infos: &[IndexInfoId],
+    ) -> Result<Option<(Option<IndexSignature>, Vec<IndexSignature>)>, TypeLimit> {
+        let lower = |lowerer: &mut Self| {
+            lowerer.lower_part(|lowerer, walk| lowerer.lower_index_signatures(infos, 1, walk))
+        };
+        let lowered = lower(self)?;
+        let holds_mapped = lowered.as_ref().is_some_and(|(index, more_indexes)| {
+            submilli_front_end::stored_index_signatures(index, more_indexes)
+                .any(|signature| holds_mapped_intersection(&signature.value))
+        });
+        if holds_mapped {
+            self.by_members(lower)
+        } else {
+            Ok(lowered)
+        }
+    }
+
+    /// The index signature `index` of a declaration, whose types by the
+    /// members TypeScript knows are `known`, with `bindings` for the type
+    /// parameters.
     fn substituted_index(
         &mut self,
         index: &IndexSignature,
+        known: &KnownMembers,
         bindings: &BTreeMap<&str, &Type>,
     ) -> Result<IndexSignature, TypeLimit> {
         Ok(IndexSignature {
             string_keyof_includes_number: index.string_keyof_includes_number,
             key: Box::new(self.substituted(&index.key, bindings)?),
-            value: Box::new(self.substituted(&index.value, bindings)?),
+            value: Box::new(self.substituted(
+                known.indexes.get(&*index.key).unwrap_or(&index.value),
+                bindings,
+            )?),
             readonly: index.readonly,
         })
     }

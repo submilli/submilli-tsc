@@ -502,8 +502,12 @@ impl Lowerer<'_, '_> {
         if self.is_part_of_left_out(node) {
             return Ok(());
         }
+        let may_hold = match self.expression_facts(node).map(|facts| facts.ty) {
+            Some(own) => self.value_may_hold_generic(ty, own),
+            None => self.may_hold_generic(ty),
+        };
         // (As a generic value at a member of a union, above.)
-        if self.may_hold_generic(ty) && self.reaches_union_member_slot(node) {
+        if may_hold && self.reaches_union_member_slot(node) {
             return Err(self.refuse_at_union_member(node));
         }
         let place = crate::generic_conversions::flow_place(self.checker, self.ast, node);
@@ -514,7 +518,7 @@ impl Lowerer<'_, '_> {
             return match crate::generic_conversions::SpreadCall::of(self.checker, self.ast, spread)
             {
                 Some(call) => self.check_spread_argument(node, &call),
-                None if self.may_hold_generic(ty) => Err(self.refuse_unrecognized(node)),
+                None if may_hold => Err(self.refuse_unrecognized(node)),
                 None => Ok(()),
             };
         }
@@ -576,9 +580,9 @@ impl Lowerer<'_, '_> {
             if holds_function && held_generics(ty, &lowered) != HeldGenerics::Converted {
                 return Err(self.refuse_unconverted(node, slot));
             }
-            slot_may_hold = slot_may_hold || self.may_hold_generic(&lowered);
+            slot_may_hold = slot_may_hold || self.value_may_hold_generic(&lowered, slot);
         }
-        if !slot_may_hold && !self.may_hold_generic(ty) {
+        if !slot_may_hold && !may_hold {
             return Ok(());
         }
         // The rule's walk, which reads the checker's types (an interface's
@@ -734,6 +738,23 @@ impl Lowerer<'_, '_> {
             }
         }
         false
+    }
+
+    /// Whether a value of the checker's type `t`, lowered as `ty`, may hold a
+    /// generic function type ([`Self::may_hold_generic`]): of an intersection
+    /// with a generic mapped type (`Partial<T> & { x: number }`), by the
+    /// members TypeScript knows, as of an object type of these.
+    pub(super) fn value_may_hold_generic(&mut self, ty: &Type, t: TypeId) -> bool {
+        if !self.may_hold_generic(ty) {
+            return false;
+        }
+        if !super::elements::holds_mapped_intersection(ty) {
+            return true;
+        }
+        match self.lower_by_members(t) {
+            Ok(Some(known)) => self.may_hold_generic(&known),
+            Ok(None) | Err(_) => true,
+        }
     }
 
     /// Whether the rule's walk of the generic value `node`'s parameters and

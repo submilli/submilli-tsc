@@ -606,9 +606,10 @@ impl<'l> Lowerer<'l, '_> {
             // extra: number }`), as its property access; a key that is a
             // name runs after the receiver, held while it does.
             None if self.reads_by_name(&receiver_ty) => {
+                let members = self.known_members(left, &receiver_ty);
                 let Some((name, key)) = self
                     .member_key(node)?
-                    .filter(|(name, _)| self.holds_field(&receiver_ty, &name.name))
+                    .filter(|(name, _)| self.holds_field(&members, &name.name))
                 else {
                     return Err(self.refuse_element_of(node, &receiver_ty));
                 };
@@ -630,6 +631,19 @@ impl<'l> Lowerer<'l, '_> {
             }
             None => Err(self.refuse_element_of(node, &receiver_ty)),
         }
+    }
+
+    /// The type that declares the properties of the value `left`, of the
+    /// lowered type `ty`: of an intersection with a generic mapped type, the
+    /// object type of the members TypeScript knows
+    /// ([`Self::lower_type_of_members`]).
+    fn known_members(&mut self, left: Node, ty: &Type) -> Type {
+        let left = super::expressions::skip_parentheses(self.ast, left);
+        self.expression_facts(left)
+            .map(|facts| facts.ty)
+            .filter(|_| is_mapped_intersection(ty))
+            .and_then(|recorded| self.lower_type_of_members(recorded).ok().flatten())
+            .unwrap_or_else(|| ty.clone())
     }
 
     /// `read`, with the key `key` (where it is a name) run after the
@@ -1437,8 +1451,11 @@ impl<'l> Lowerer<'l, '_> {
         match viewed {
             // `peel` reads an intersection that holds a primitive as the
             // primitive (a branded primitive).
+            // (One of generic mapped types alone too, `Readonly<T> &
+            // Partial<T>`, I-613.)
             Type::Intersection(parts) => {
                 matches!(ty.peel(), Type::Intersection(_)) && parts.iter().any(own)
+                    || is_mapped_intersection(viewed)
             }
             _ => own(ty),
         }
@@ -1593,17 +1610,49 @@ pub(super) fn indexing(ty: &Type) -> Option<Indexing> {
         }
         Type::Union(members)
             if members.iter().all(|member| {
-                (matches!(
-                    member.peel(),
-                    Type::Object { .. } | Type::InterfaceRef { .. }
-                ) && !member.is_regexp_match_array())
-                    || is_generic_part(member)
+                is_object_or_generic_part(member) || is_mapped_intersection(member)
             }) =>
         {
             Some(Indexing::ByName)
         }
         _ => None,
     }
+}
+
+/// Whether a value of `part`, a member of a union, reads its elements by
+/// name: an object's, or a generic one's ([`is_generic_part`]).
+fn is_object_or_generic_part(part: &Type) -> bool {
+    (matches!(part.peel(), Type::Object { .. } | Type::InterfaceRef { .. })
+        && !part.is_regexp_match_array())
+        || is_generic_part(part)
+}
+
+/// Whether `ty` is an intersection of object types and generic mapped ones
+/// alone, one of these at least (`Partial<T> & { x: 1 }`, I-613).
+pub(super) fn is_mapped_intersection(ty: &Type) -> bool {
+    matches!(ty.peel(), Type::Intersection(parts)
+        if parts.iter().any(is_mapped_part) && parts.iter().all(is_mapped_or_object))
+}
+
+/// Whether `ty` holds an intersection [`is_mapped_intersection`] takes.
+pub(super) fn holds_mapped_intersection(ty: &Type) -> bool {
+    submilli_front_end::type_size::any_node(ty, &is_mapped_intersection)
+}
+
+/// Whether `part` is a generic mapped type.
+fn is_mapped_part(part: &Type) -> bool {
+    match part.peel() {
+        Type::Mapped { .. } => true,
+        Type::AliasRef { mangled, .. } => super::validate::is_labelled_utility(mangled),
+        _ => false,
+    }
+}
+
+/// Whether `part` is one of an intersection's that
+/// [`is_mapped_intersection`] takes: a generic mapped type, or an object
+/// type read by name.
+pub(super) fn is_mapped_or_object(part: &Type) -> bool {
+    is_mapped_part(part) || part.is_structural_object()
 }
 
 /// Whether `part`, of an intersection, is a type parameter or a form over

@@ -50,7 +50,7 @@ use std::collections::BTreeSet;
 
 use submilli_front_end::type_size::{TypeBudget, TypeLimits, map_children};
 use submilli_front_end::typed_ast::TypedExprKind;
-use submilli_front_end::{Dispatch, ExprId, MangledName, Type, TypeKind};
+use submilli_front_end::{Dispatch, ExprId, MangledName, Type, TypeKind, TypeSymbol};
 
 use super::expressions::skip_parentheses;
 use super::script::{Lowerer, Step, Stop};
@@ -190,11 +190,17 @@ impl Lowerer<'_, '_> {
         let wide = self.ruled_out_type(operand);
         let is_ruled_out =
             is_proven && wide.is_some_and(|wide| !self.checker.is_cast_proven(wide, target));
-        let check = (!is_proven || is_ruled_out).then(|| Box::new(self.cast_check(&target_ty)));
         // A proven cast tests nothing, so any target lowers (upstream's
         // rule too); a checked one only to a target the back end tests.
-        if !is_proven && let Some(untested) = self.untested_part(&target_ty) {
-            return Err(self.refuse_untested_cast(node, target, untested));
+        let mut check = None;
+        let mut by_members = None;
+        if !is_proven || is_ruled_out {
+            by_members = self.tested_by_members(target, &target_ty, node)?;
+            let tested = by_members.as_ref().unwrap_or(&target_ty);
+            if !is_proven && let Some(untested) = self.untested_part(tested) {
+                return Err(self.refuse_untested_cast(node, target, untested));
+            }
+            check = Some(Box::new(self.cast_check(tested)));
         }
         let span = self.span(node)?;
         let id = self.push_expr(
@@ -207,6 +213,10 @@ impl Lowerer<'_, '_> {
             target_ty.clone(),
         )?;
         self.externals.casts.insert(id);
+        if let Some(tested) = by_members {
+            self.record_runtime_type_test(&tested, span)?;
+            self.externals.checks_by_members.insert(id, tested);
+        }
         self.hold_value(node);
         Ok((id, target_ty))
     }
@@ -232,7 +242,9 @@ impl Lowerer<'_, '_> {
         if value_ty == *target_ty || value_ty == Type::Error {
             return Ok((value, value_ty));
         }
-        if let Some(untested) = self.untested_part(target_ty) {
+        let by_members = self.tested_by_members(declared, target_ty, declaration)?;
+        let tested = by_members.as_ref().unwrap_or(target_ty);
+        if let Some(untested) = self.untested_part(tested) {
             let annotation = declaration.type_(self.ast);
             let what = format!(
                 "the value `JSON.parse` gives the type `{}`",
@@ -240,7 +252,7 @@ impl Lowerer<'_, '_> {
             );
             return Err(self.refuse_untested(annotation, what, untested));
         }
-        let check = Some(Box::new(self.cast_check(target_ty)));
+        let check = Some(Box::new(self.cast_check(tested)));
         let span = self.span(initializer)?;
         let id = self.push_expr(
             TypedExprKind::Cast {
@@ -252,7 +264,35 @@ impl Lowerer<'_, '_> {
             target_ty.clone(),
         )?;
         self.externals.casts.insert(id);
+        if let Some(tested) = by_members {
+            self.record_runtime_type_test(&tested, span)?;
+            self.externals.checks_by_members.insert(id, tested);
+        }
         Ok((id, target_ty.clone()))
+    }
+
+    /// The type a checked cast of `node` to the checker's type `target`,
+    /// lowered to `target_ty`, tests its value against, where `target_ty`
+    /// holds an intersection with a generic mapped type (`Partial<T> & { x:
+    /// 1 }`, I-613): the target by the members TypeScript knows, which the
+    /// back end tests, where it tests nothing of the mapped type. `None` of
+    /// any other target.
+    pub(super) fn tested_by_members(
+        &mut self,
+        target: TypeId,
+        target_ty: &Type,
+        node: Node,
+    ) -> Step<Option<Type>> {
+        if !super::elements::holds_mapped_intersection(target_ty) {
+            return Ok(None);
+        }
+        match self.lower_by_members(target) {
+            Ok(tested) => Ok(tested),
+            Err(limit) => {
+                let span = self.span(node)?;
+                Err(Stop::Failed(limit.into_failure(Some(span))))
+            }
+        }
     }
 
     /// The type a checked cast to `target` tests its value against
@@ -322,6 +362,8 @@ impl Lowerer<'_, '_> {
             // name, INT-130).
             let accessor_names: BTreeSet<&str> =
                 accessors.iter().map(|accessor| accessor.name()).collect();
+            // (Each as it compares it: by the members TypeScript knows.)
+            let by_members = self.known_members_of(&name);
             let mut named = BTreeSet::new();
             for (field_name, field) in fields {
                 if field.private_name
@@ -334,14 +376,18 @@ impl Lowerer<'_, '_> {
                 {
                     continue;
                 }
-                named_type_parameters(&field.ty, &mut named);
+                let compared = by_members.properties.get(field_name).unwrap_or(&field.ty);
+                named_type_parameters(compared, &mut named);
             }
             class = extends.as_ref().map(|base| base.parent.clone());
             chain.push((
                 name,
                 generics.names.clone(),
                 named,
-                extends.as_ref().map(|base| base.args.clone()),
+                extends.as_ref().map(|base| {
+                    let known = by_members.base_arguments.as_ref();
+                    known.unwrap_or(&base.args).clone()
+                }),
             ));
         }
         // From the root down: a parameter is compared where a field names
@@ -393,19 +439,32 @@ impl Lowerer<'_, '_> {
 
     /// [`Self::untested_part`] of `ty`, walked.
     fn walk_untested_part(&mut self, ty: &Type) -> Option<Untested> {
-        let mut erased = None;
-        let mut callable = None;
-        let mut class_part = None;
-        let mut instance = None;
-        // The declarations walked, each once in each of its two forms.
-        let mut expanded: BTreeSet<(MangledName, bool)> = BTreeSet::new();
+        let mut found = UntestedParts {
+            roots: vec![(ty.clone(), false)],
+            ..UntestedParts::default()
+        };
+        while let Some((root, declared)) = found.roots.pop() {
+            self.walk_tested_type(&root, declared, &mut found);
+        }
+        found
+            .erased
+            .map(Untested::Erased)
+            .or_else(|| found.class_part.map(Untested::Class))
+            .or_else(|| found.callable.map(Untested::Callable))
+            .or_else(|| found.instance.map(Untested::Instance))
+    }
+
+    /// The parts of `root`, one of the types [`Self::walk_untested_part`]
+    /// walks, added to `found`; `declared` where it is a part of a
+    /// declaration whose reference is concrete.
+    fn walk_tested_type(&mut self, root: &Type, declared: bool, found: &mut UntestedParts) {
         // (Each type with whether it is of a declaration whose reference
         // is concrete, where a type parameter of the declaration stands
         // for a known argument: an erased form or an instance there is the
         // argument's, walked as one. A reference that names a type
         // parameter is tested by its declaration's generic form, whose
         // members are walked as the target's own.)
-        let mut pending: Vec<(&Type, bool)> = vec![(ty, false)];
+        let mut pending: Vec<(&Type, bool)> = vec![(root, declared)];
         while let Some((next, declared)) = pending.pop() {
             match next {
                 Type::KeyOf(_)
@@ -414,13 +473,13 @@ impl Lowerer<'_, '_> {
                 | Type::Conditional { .. }
                     if !declared =>
                 {
-                    erased.get_or_insert_with(|| next.clone());
+                    found.erased.get_or_insert_with(|| next.clone());
                 }
                 // (The back end's test of any utility's application passes,
                 // its arguments known or not: a string mapping's too.)
                 Type::AliasRef { .. } if next.is_utility_application() => {
                     if !declared {
-                        erased.get_or_insert_with(|| next.clone());
+                        found.erased.get_or_insert_with(|| next.clone());
                     }
                 }
                 // A string mapping the checker left unevaluated
@@ -433,14 +492,14 @@ impl Lowerer<'_, '_> {
                     ) =>
                 {
                     if !declared {
-                        erased.get_or_insert_with(|| next.clone());
+                        found.erased.get_or_insert_with(|| next.clone());
                     }
                 }
                 // The back end tests a function by its arity and its
                 // calling convention only (`emit_function_structural_test`,
                 // row `cast-targets`).
                 Type::Function { .. } => {
-                    callable.get_or_insert_with(|| next.clone());
+                    found.callable.get_or_insert_with(|| next.clone());
                 }
                 // A class by its `instanceof` (D-662), which every instance
                 // of it passes whatever its type arguments; at type
@@ -465,45 +524,67 @@ impl Lowerer<'_, '_> {
                         && !is_prelude_collection(mangled)
                         && !self.fields_name_every_parameter(mangled)
                     {
-                        class_part.get_or_insert_with(|| next.clone());
+                        found.class_part.get_or_insert_with(|| next.clone());
                     }
                     pending.extend(args.iter().map(|arg| (arg, declared)));
                     let mut class = (!args.is_empty()).then_some(mangled);
                     while let Some(name) = class.take()
-                        && expanded.insert((name.clone(), true))
+                        && found.expanded.insert((name.clone(), true))
                         && let Some((entry, _)) = self.library.type_by_mangled(name)
                         && let TypeKind::Class {
                             fields, extends, ..
                         } = &entry.kind
                     {
+                        let known = self.known_members_of(name);
                         pending.extend(
                             fields
+                                .iter()
+                                .filter(|(name, _)| !known.properties.contains_key(*name))
+                                .map(|(_, field)| &field.ty)
+                                .filter(|ty| super::interfaces::names_type_parameter(ty))
+                                .map(|ty| (ty, true)),
+                        );
+                        found.roots.extend(
+                            known
+                                .properties
                                 .values()
-                                .filter(|field| super::interfaces::names_type_parameter(&field.ty))
-                                .map(|field| (&field.ty, true)),
+                                .filter(|ty| super::interfaces::names_type_parameter(ty))
+                                .map(|ty| (ty.clone(), true)),
                         );
                         // A base at arguments that name a type parameter:
                         // its arguments are parts (`extends B<() => T>`, a
                         // field `f: U` of a function at every instance),
                         // and its fields at them.
+                        // (By the members TypeScript knows, as its fields.)
                         let base = extends.as_ref().filter(|base| {
-                            base.args
+                            known
+                                .base_arguments
+                                .as_ref()
+                                .unwrap_or(&base.args)
                                 .iter()
                                 .any(super::interfaces::names_type_parameter)
                         });
                         if let Some(base) = base {
-                            pending.extend(base.args.iter().map(|arg| (arg, true)));
+                            match &known.base_arguments {
+                                Some(arguments) => found
+                                    .roots
+                                    .extend(arguments.iter().map(|arg| (arg.clone(), true))),
+                                None => pending.extend(base.args.iter().map(|arg| (arg, true))),
+                            }
                         }
                         class = base.map(|base| &base.parent);
                     }
                 }
                 Type::InterfaceRef { mangled, args, .. } => {
-                    if !declared && instance.is_none() && self.is_carried_by_instantiation(next) {
-                        instance = Some(next.clone());
+                    if !declared
+                        && found.instance.is_none()
+                        && self.is_carried_by_instantiation(next)
+                    {
+                        found.instance = Some(next.clone());
                     }
                     pending.extend(args.iter().map(|arg| (arg, declared)));
                     let concrete = declared || !super::interfaces::names_type_parameter(next);
-                    if expanded.insert((mangled.clone(), concrete))
+                    if found.expanded.insert((mangled.clone(), concrete))
                         && let Some((entry, _)) = self.library.type_by_mangled(mangled)
                         && let TypeKind::Interface {
                             dispatch: Dispatch::VTable,
@@ -520,14 +601,33 @@ impl Lowerer<'_, '_> {
                         // An object of the interface's shape: its methods
                         // and signatures are tested by their names only.
                         if !methods.is_empty() || call.is_some() || construct.is_some() {
-                            callable.get_or_insert_with(|| next.clone());
+                            found.callable.get_or_insert_with(|| next.clone());
                         }
-                        pending.extend(properties.values().map(|field| (&field.ty, concrete)));
+                        // (Its test compares its members, and its bases'
+                        // test theirs, by the members TypeScript knows.)
+                        let known = self.known_members_of(mangled);
+                        pending.extend(
+                            properties
+                                .iter()
+                                .filter(|(name, _)| !known.properties.contains_key(*name))
+                                .map(|(_, field)| (&field.ty, concrete)),
+                        );
                         pending.extend(
                             submilli_front_end::stored_index_signatures(index, more_indexes)
+                                .filter(|signature| !known.indexes.contains_key(&*signature.key))
                                 .map(|signature| (signature.value.as_ref(), concrete)),
                         );
-                        pending.extend(extends.iter().map(|base| (base, concrete)));
+                        if known.bases.is_none() {
+                            pending.extend(extends.iter().map(|base| (base, concrete)));
+                        }
+                        found.roots.extend(
+                            known
+                                .properties
+                                .values()
+                                .chain(known.indexes.values())
+                                .chain(known.bases.iter().flatten())
+                                .map(|member| (member.clone(), concrete)),
+                        );
                     }
                 }
                 Type::AliasRef { args, .. } => {
@@ -545,7 +645,7 @@ impl Lowerer<'_, '_> {
                         .iter()
                         .find(|member| matches!(member.peel(), Type::ClassRef { .. }))
                     {
-                        class_part.get_or_insert_with(|| class.clone());
+                        found.class_part.get_or_insert_with(|| class.clone());
                     }
                     pending.extend(members.iter().map(|member| (member, declared)));
                 }
@@ -561,7 +661,7 @@ impl Lowerer<'_, '_> {
                         match variadic.ty.peel() {
                             Type::Array(element) => pending.push((element, declared)),
                             _ if !declared => {
-                                erased.get_or_insert_with(|| next.clone());
+                                found.erased.get_or_insert_with(|| next.clone());
                             }
                             _ => {}
                         }
@@ -586,18 +686,13 @@ impl Lowerer<'_, '_> {
                         .into_iter()
                         .find(|part| matches!(part.peel(), Type::ClassRef { .. }))
                     {
-                        class_part.get_or_insert_with(|| class.clone());
+                        found.class_part.get_or_insert_with(|| class.clone());
                     }
                     pending.push((ty, declared));
                 }
                 _ => {}
             }
         }
-        erased
-            .map(Untested::Erased)
-            .or_else(|| class_part.map(Untested::Class))
-            .or_else(|| callable.map(Untested::Callable))
-            .or_else(|| instance.map(Untested::Instance))
     }
 
     /// The error of the checked cast `node` to `target`, whose part
@@ -1206,6 +1301,22 @@ fn named_type_parameters(ty: &Type, named: &mut BTreeSet<String>) {
 fn is_prelude_collection(mangled: &MangledName) -> bool {
     *mangled == submilli_front_end::mangle::prelude("Map")
         || *mangled == submilli_front_end::mangle::prelude("Set")
+}
+
+/// What [`Lowerer::walk_untested_part`] has found: the first part of each
+/// kind, and what is left to walk.
+#[derive(Default)]
+struct UntestedParts {
+    erased: Option<Type>,
+    callable: Option<Type>,
+    class_part: Option<Type>,
+    instance: Option<Type>,
+    /// The declarations walked, each once in each of its two forms.
+    expanded: BTreeSet<(MangledName, bool)>,
+    /// The types still to walk, each with whether it is a part of a
+    /// declaration whose reference is concrete: the target, and the members
+    /// of a declaration as its test compares them.
+    roots: Vec<(Type, bool)>,
 }
 
 /// The type a checked cast to `target` tests its value against: `target`

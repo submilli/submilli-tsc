@@ -18,7 +18,7 @@ line 2: <T,>(y: T) => [x, y] as const
 
 line 2: [x, y]
   tsc:  readonly [T_1, T]
-  ours: [T_1, T_2]
+  ours: readonly [T_1, T_2]
 
 line 2: x
   tsc:  T_1

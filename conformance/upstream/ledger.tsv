@@ -560,7 +560,7 @@ test262/Temporal/Duration/prototype/with/partial-positive.ts	rejected TS2345[opt
 test262/Temporal/PlainMonthDay/from/basic.ts	rejected TS2345[writable-member-invariance]@63 TS2345[writable-member-invariance]@64 TS2345[writable-member-invariance]@65 TS2345[writable-member-invariance]@66	row writable-member-invariance
 typescript/classes/classDeclarations/mergedInheritedClassInterface.ts	diverges STC0114[interface-merging]@12 STC0114[interface-merging]@21	row interface-merging
 typescript/classes/constructorDeclarations/constructorParameters/constructorDefaultValuesReferencingThis.ts	diverges type@4(x: C) type@8(x: D<T>) type@12(x: E<T>)	class type-rendering
-typescript/classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition.ts	diverges type@13(x: boolean | undefined) type@81(paramProp: number | undefined) type@90(paramProp: number | undefined)	owner INT-127
+typescript/classes/constructorDeclarations/superCalls/derivedClassSuperStatementPosition.ts	diverges type@13(x: boolean | undefined) type@81(paramProp: number | undefined) type@90(paramProp: number | undefined)	class runner-same-span	a default's parameter in a function an error leaves out of the tree, whose slot the runner takes for the parameter (I-614)
 typescript/classes/propertyMemberDeclarations/accessorsOverrideProperty10.ts	diverges TS2415[readonly-member-view]@10	row readonly-member-view
 typescript/controlFlow/controlFlowAliasing.ts	diverges STC0079[stable-predicate-reference]@70	row stable-predicate-reference
 typescript/controlFlow/controlFlowDestructuringDeclaration.ts	diverges TS2322[index-variance]@58	row index-variance
@@ -598,7 +598,6 @@ typescript/expressions/functions/arrowFunctionExpressions.ts	diverges type@70(x:
 typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator1.ts	diverges type@52(maybeBool ?? true: unknown) type@56(maybeBool ?? true: unknown)	row narrowing-across-calls	an operator of which no more than the truth is used, and whose right operand TypeScript leaves out, `unknown` (D-1046)
 typescript/expressions/nullishCoalescingOperator/nullishCoalescingOperator8.ts	diverges STC0086[cast-targets]@4 STC0086[cast-targets]@5	row cast-targets
 typescript/expressions/optionalChaining/callChain/callChain.2.ts	diverges STC0086[cast-targets]@4 STC0086[cast-targets]@7 STC0086[cast-targets]@10	row cast-targets
-typescript/expressions/optionalChaining/callChain/thisMethodCall.ts	diverges type@6(this.method?.(): void)	class runner-held-chain
 typescript/expressions/optionalChaining/elementAccessChain/elementAccessChain.2.ts	diverges type@8(o2?.["b"]: { c: string }) type@9(o2?.b: { c: string })	class runner-held-chain
 typescript/expressions/optionalChaining/elementAccessChain/elementAccessChain.ts	diverges type@8(o2?.["b"]: { c: string }) type@9(o2?.b: { c: string }) STC0086[cast-targets]@19 type@30(o2?.["b"]!: { c: string }) type@30(o2?.["b"]: { c: string }) type@31(o2?.["b"]!: { c: string }) type@31(o2?.["b"]: { c: string }) type@32(o2?.["b"]!: { c: string }) type@32(o2?.["b"]: { c: string }) type@33(o2?.["b"]!: { c: string }) type@33(o2?.["b"]: { c: string })	row cast-targets; class runner-held-chain
 typescript/expressions/optionalChaining/optionalChainingInference.ts	diverges STC0086[cast-targets]@5 STC0086[cast-targets]@7 type@24(osu?.prop: string) type@27(osu?.prop: string)	row cast-targets; class runner-held-chain
@@ -631,7 +630,7 @@ typescript/jsdoc/tsNoCheckForTypescript.ts	diverges TS2416[suppression-directive
 typescript/jsdoc/tsNoCheckForTypescriptComments1.ts	diverges TS2416[suppression-directives]@14	row suppression-directives
 typescript/parser/ecmascript5/ArrayLiteralExpressions/parserArrayLiteralExpression1.ts	diverges type@2(v: unknown[])	row no-evolving-any
 typescript/parser/ecmascript5/ErrorRecovery/VariableLists/parserVariableStatement1.ts	diverges type@4(c: unknown)	row no-evolving-any
-typescript/parser/ecmascript5/MemberAccessorDeclarations/parserMemberAccessorDeclaration16.ts	diverges type@4(a: number | undefined)	owner INT-127
+typescript/parser/ecmascript5/MemberAccessorDeclarations/parserMemberAccessorDeclaration16.ts	diverges type@4(a: number | undefined)	class runner-same-span	a default's parameter in a function an error leaves out of the tree, whose slot the runner takes for the parameter (I-614)
 typescript/parser/ecmascript5/ObjectTypes/parserObjectType6.ts	diverges type@5(null as unknown as ({ a: B []; }): <error>)	class error-line
 typescript/parser/ecmascript5/Statements/parserForStatement9.ts	diverges type@4(!x: boolean) type@4(x = !x: boolean) type@5(!x: boolean) type@5(x = !x: boolean)	row narrowing-across-calls	a `!` whose operand may be another value than TypeScript's type of it, and what takes it, a `boolean` (D-1046)
 typescript/parser/ecmascript5/VariableDeclarations/parserVariableDeclaration7.ts	diverges type@2(b: unknown)	row no-evolving-any

@@ -1388,25 +1388,32 @@ impl Lowerer<'_, '_> {
         if !self.checker.is_type_assignable_to(checked, target_checked) {
             return Ok(false);
         }
-        self.refuse_generic_flow(at, (ty, checked), target)?;
+        self.refuse_generic_flow(at, (ty, checked), (target, target_checked))?;
         Ok(true)
     }
 
     /// Refuses a read of the type `ty` (the checker's `checked`) written to
-    /// a pattern's name or target of the type `target` where the two
-    /// differ and the read may hold a generic function: a defence
-    /// (D-339's fail-safe), as the write converts none (a name's type is
-    /// its element's read, or that read narrowed, a view).
+    /// a pattern's name or target of the type `target` (the checker's
+    /// `target_checked`) where the two differ and the read may hold a
+    /// generic function: a defence (D-339's fail-safe), as the write
+    /// converts none (a name's type is its element's read, or that read
+    /// narrowed, a view).
     pub(super) fn refuse_generic_flow(
         &mut self,
         at: Node,
         (ty, checked): (&Type, TypeId),
-        target: &Type,
+        (target, target_checked): (&Type, TypeId),
     ) -> Step<()> {
         // (A value of a generic type whose every instance is a primitive,
         // `T["w"]` of a `T extends { w: number }` through a utility type,
         // I-429, holds no function.)
-        if *ty != *target && self.may_hold_generic(ty) && !self.is_primitive_bounded(checked) {
+        if *ty != *target
+            && self.value_may_hold_generic(ty, checked)
+            && !self.is_primitive_bounded(checked)
+            // (One type the tree writes twice: a mapped type written out at
+            // each place, whose keys it names apart.)
+            && !self.checker.is_type_identical_to(checked, target_checked)
+        {
             let text = self.type_text(checked);
             // A binding pattern's element binds a name; an assignment
             // pattern's writes a target (a name, a property, an element).
@@ -1469,7 +1476,7 @@ impl Lowerer<'_, '_> {
         // The read flows into the binding where it is present: a value that
         // may hold a generic function, of another type, is refused, as a
         // read with no default is (D-339's fail-safe, I-293).
-        self.refuse_generic_flow(at, (&present_ty, present_checked), target)?;
+        self.refuse_generic_flow(at, (&present_ty, present_checked), (target, target_checked))?;
         let rejected = self.is_rejected_value(at, default)?;
         self.below(at, 1, |lowerer| {
             let cond = lowerer.below(at, 1, |lowerer| {

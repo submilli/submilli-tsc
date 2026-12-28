@@ -18,7 +18,7 @@ use submilli_front_end::{
 };
 
 use super::script::Lowerer;
-use super::types::{Lowered, NotLowered, Outside, Walk};
+use super::types::{Lowered, NotLowered, Outside, TypeLimit, Walk};
 use crate::prelude::{
     ElementFlags, IndexInfoId, MinArgumentCountFlags, ObjectFlags, SignatureId, SignatureKind,
     SymbolFlags, SymbolId, TypeData, TypeFlags, TypeId, TypePredicateId, TypePredicateKind,
@@ -51,6 +51,38 @@ pub(super) enum SignaturePredicate {
     /// guard that asserts no type: no form in the contract either.
     Malformed,
 }
+
+/// How many intersections with a generic mapped type the written form of one
+/// may hold, itself one: an alias applied twice in each of many nested
+/// aliases (`type L1<T> = Readonly<L0<T>> & Partial<L0<T>>`) doubles them at
+/// each, where TypeScript shares each type.
+const MAX_MAPPED_PARTS: u32 = 64;
+
+/// How many types deep the written form of such an intersection may nest: a
+/// mapped type applied to its own members (`{ [K in keyof T]: D<T[K]> }`)
+/// has no end.
+const MAX_MAPPED_DEPTH: u32 = 64;
+
+/// How many types the written form of such an intersection may hold, each
+/// place counted: an alias of an alias of few characters names more than any
+/// program holds.
+const MAX_MAPPED_TYPES: u32 = 1 << 12;
+
+/// What the written form of a type holds (`Lowerer::mapped_parts`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct MappedParts {
+    /// Its intersections with a generic mapped type.
+    count: u32,
+    /// The types it nests, itself the first.
+    height: u32,
+    /// The types it holds, each place counted.
+    types: u32,
+}
+
+/// Why a type's written form is not counted: it has no end, or is too large
+/// to tell.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Endless;
 
 impl Lowerer<'_, '_> {
     /// A union: its members in the contract's canonical form, which folds
@@ -101,7 +133,7 @@ impl Lowerer<'_, '_> {
     /// The members of the union `origin` that the checker flattened into
     /// `t`, where one of them is an alias of a union: what the source
     /// wrote. `None` for a union of no such origin.
-    fn written_union_members(&self, t: TypeId, origin: TypeId) -> Option<Vec<TypeId>> {
+    pub(super) fn written_union_members(&self, t: TypeId, origin: TypeId) -> Option<Vec<TypeId>> {
         if origin.is_nil() || origin == t {
             return None;
         }
@@ -116,10 +148,12 @@ impl Lowerer<'_, '_> {
         names_an_aliased_union.then_some(members)
     }
 
-    /// An intersection that normalizes: of object types, the object type
-    /// of their members; of one type parameter and one object type, the
-    /// parameter's refinement by it (`T & {}`). Any other is the contract's
-    /// intersection of its members (CD-004).
+    /// An intersection that normalizes: of object types whose members are
+    /// known, the object type of their members (so is one the tree writes no
+    /// generic mapped part of, [`Self::is_mapped_intersection`]); of one type
+    /// parameter and one object type, the parameter's refinement by it (`T &
+    /// {}`). Any other is the contract's intersection of its members
+    /// (CD-004).
     pub(super) fn lower_intersection_type(
         &mut self,
         t: TypeId,
@@ -156,16 +190,16 @@ impl Lowerer<'_, '_> {
                 ty: Box::new(ty),
             });
         }
-        for member in members.iter() {
-            if !self.is_plain_object_type(*member) {
-                return self.lower_generic_intersection(&members, depth, walk);
-            }
+        // (A generic mapped type, `Omit<T, "a">`, has members only `T` tells:
+        // the object type would lose them, I-613.)
+        if !members
+            .iter()
+            .all(|member| self.is_plain_object_type(*member))
+            || self.is_mapped_intersection_at(t, depth)
+        {
+            return self.lower_generic_intersection(&members, depth, walk);
         }
-        // The members of the intersection, each of the type the checker
-        // gives it there.
-        let properties = self.checker.get_properties_of_type(t);
-        let indexes = self.checker.get_index_infos_of_type(t);
-        let object = self.lower_object_members(&properties, &indexes, depth, walk)?;
+        let object = self.lower_known_members(t, depth, walk)?;
         // Kept for the object type's runtime test, as a structural type's
         // (I-673): TypeScript relates to the intersection what it relates
         // to each of its members.
@@ -176,6 +210,176 @@ impl Lowerer<'_, '_> {
             self.note_object_instance(&object, t);
         }
         Ok(object)
+    }
+
+    /// The object type of the members TypeScript knows of the intersection
+    /// `t`, each of the type the checker gives it there.
+    fn lower_known_members(&mut self, t: TypeId, depth: u32, walk: &mut Walk) -> Lowered {
+        let properties = self.checker.get_properties_of_type(t);
+        let indexes = self.checker.get_index_infos_of_type(t);
+        self.lower_object_members(&properties, &indexes, depth, walk)
+    }
+
+    /// `t` lowered as what a member of its values is found in: of an
+    /// intersection with a generic mapped type
+    /// ([`Self::is_mapped_intersection`]), whose values are plain objects
+    /// read by name, the object type of the members TypeScript knows; of
+    /// any other type, its lowering.
+    pub(super) fn lower_type_of_members(&mut self, t: TypeId) -> Result<Option<Type>, TypeLimit> {
+        if !self.is_mapped_intersection(t) {
+            return self.lower_type(t);
+        }
+        self.lower_part(|lowerer, walk| lowerer.lower_known_members(t, 1, walk))
+    }
+
+    /// Whether the tree writes `t` as an intersection of object types alone,
+    /// one a generic mapped type (`Partial<T> & { x: 1 }`, I-613). One whose
+    /// written form holds more than [`MAX_MAPPED_PARTS`] such intersections,
+    /// or itself, or a part the tree does not express or writes as a class's
+    /// instance (whose members the back end reads by the class) is written
+    /// as the object type of the members TypeScript knows. So is each while
+    /// what a run-time test compares is written ([`Self::by_members`]).
+    pub(super) fn is_mapped_intersection(&mut self, t: TypeId) -> bool {
+        self.is_mapped_intersection_at(t, 0)
+    }
+
+    /// [`Self::is_mapped_intersection`], asked `depth` types deep in the
+    /// type being lowered: the question lowers the members of `t`, so its
+    /// levels are counted from there (`levels_around`), however many
+    /// questions are open in one another.
+    fn is_mapped_intersection_at(&mut self, t: TypeId, depth: u32) -> bool {
+        let t = self.at_instance(t);
+        if self.members_only {
+            return false;
+        }
+        if let Some(known) = self.mapped_intersections.get(&t) {
+            return *known;
+        }
+        // Met in the lowering of its own members: it holds itself.
+        if let Some(met) = self.open_intersections.get_mut(&t) {
+            *met = true;
+            return false;
+        }
+        let mapped = self.has_mapped_part(t) && {
+            self.open_intersections.insert(t, false);
+            let writes = self.is_small_enough(t) && self.members_lower(t, depth);
+            // (What met it was written with its other form: that is its form.)
+            let met = self.open_intersections.remove(&t).unwrap_or(false);
+            writes && !met
+        };
+        self.mapped_intersections.insert(t, mapped);
+        mapped
+    }
+
+    /// Whether the written form of `t` ends within the limits of an
+    /// intersection's.
+    fn is_small_enough(&mut self, t: TypeId) -> bool {
+        self.checker.begin_query();
+        let mut visited = 0;
+        self.mapped_parts(t, 0, &mut visited)
+            .is_ok_and(|parts| parts.count <= MAX_MAPPED_PARTS)
+    }
+
+    /// Whether `t` is an intersection of object types alone, one a generic
+    /// mapped type.
+    pub(super) fn has_mapped_part(&mut self, t: TypeId) -> bool {
+        let members = self.intersection_members(t);
+        members
+            .iter()
+            .any(|member| self.checker.is_generic_mapped_type(*member))
+            && members
+                .iter()
+                .all(|member| self.is_plain_object_type(*member))
+    }
+
+    /// The members of the intersection `t`; none of any other type.
+    pub(super) fn intersection_members(&self, t: TypeId) -> Vec<TypeId> {
+        match &self.checker.ty(t).data {
+            TypeData::Intersection(intersection) => {
+                intersection.union_or_intersection.types.to_vec()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether each member of the intersection `t`, met `depth` types deep,
+    /// has a lowering within the type limits, which reads its members by
+    /// name.
+    fn members_lower(&mut self, t: TypeId, depth: u32) -> bool {
+        let around = self.levels_around;
+        self.levels_around = around.saturating_add(depth);
+        let lower = self.intersection_members(t).into_iter().all(|member| {
+            matches!(self.lower_type(member), Ok(Some(part))
+                    if super::elements::is_mapped_or_object(&part))
+        });
+        self.levels_around = around;
+        lower
+    }
+
+    /// The intersections with a generic mapped type in `t` written out as a
+    /// tree, itself one, each type's counted once ([`MappedParts`]);
+    /// `visited` is the types counted so far in the one asked about.
+    ///
+    /// # Errors
+    ///
+    /// Where `t` holds itself, or the type asked about nests past
+    /// [`MAX_MAPPED_DEPTH`] types or holds more than [`MAX_MAPPED_TYPES`].
+    /// (An error is not kept: it says nothing of a type inside.)
+    fn mapped_parts(
+        &mut self,
+        t: TypeId,
+        depth: u32,
+        visited: &mut u32,
+    ) -> Result<MappedParts, Endless> {
+        if !self
+            .checker
+            .ty(t)
+            .flags
+            .intersects(TypeFlags::STRUCTURED_OR_INSTANTIABLE)
+        {
+            return Ok(MappedParts::default());
+        }
+        let kept = match self.mapped_parts.get(&t) {
+            Some(kept) => Some((*kept)?),
+            None => None,
+        };
+        let (height, types) = kept.map_or((1, 1), |kept| (kept.height, kept.types));
+        *visited = visited.saturating_add(types);
+        if depth.saturating_add(height) > MAX_MAPPED_DEPTH || *visited > MAX_MAPPED_TYPES {
+            return Err(Endless);
+        }
+        if let Some(kept) = kept {
+            return Ok(kept);
+        }
+        // (Met again before it is counted: `t` holds itself.)
+        self.mapped_parts.insert(t, Err(Endless));
+        let counted = self.count_parts(t, depth, visited);
+        match counted {
+            Ok(_) => self.mapped_parts.insert(t, counted),
+            Err(Endless) => self.mapped_parts.remove(&t),
+        };
+        counted
+    }
+
+    /// [`Self::mapped_parts`] of a `t` not counted yet.
+    fn count_parts(
+        &mut self,
+        t: TypeId,
+        depth: u32,
+        visited: &mut u32,
+    ) -> Result<MappedParts, Endless> {
+        let mut parts = MappedParts {
+            count: u32::from(self.has_mapped_part(t)),
+            height: 1,
+            types: 1,
+        };
+        for child in self.written_children(t) {
+            let held = self.mapped_parts(child, depth.saturating_add(1), visited)?;
+            parts.count = parts.count.saturating_add(held.count);
+            parts.height = parts.height.max(held.height.saturating_add(1));
+            parts.types = parts.types.saturating_add(held.types);
+        }
+        Ok(parts)
     }
 
     /// Whether `t` is an object literal's type (fresh or regular), which an
@@ -197,7 +401,7 @@ impl Lowerer<'_, '_> {
     /// in the contract, read by index; outside the subset for its generic
     /// methods before INT-049, so never flattened with an object), and
     /// nothing called or constructed.
-    fn is_plain_object_type(&mut self, t: TypeId) -> bool {
+    pub(super) fn is_plain_object_type(&mut self, t: TypeId) -> bool {
         self.checker.ty(t).flags.intersects(TypeFlags::OBJECT)
             && !self.checker.is_array_or_tuple_type(t)
             && !self.is_generic_array_mapped_type(t)

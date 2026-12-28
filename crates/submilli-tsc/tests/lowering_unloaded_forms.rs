@@ -338,8 +338,8 @@ fn literal_views(typed_ast: &TypedAst) -> Vec<(Vec<TypedObjectMember>, usize, Ty
 
 #[test]
 fn a_spread_of_a_generic_mapped_type_s_intersection_is_built_by_name() {
-    // The intersection the tree types as its object part: the literal of
-    // `{}` built by name, viewed as that object type.
+    // The literal of `{}` built by name, viewed as TypeScript's
+    // intersection (I-613).
     for (parameter, bound) in [
         ("Partial<T> & { t?: 1 }", "object"),
         ("Readonly<T> & { t: 1 }", "object"),
@@ -351,17 +351,24 @@ fn a_spread_of_a_generic_mapped_type_s_intersection_is_built_by_name() {
         let typed_ast = lowered(&source);
         let views = literal_views(&typed_ast);
         assert!(
-            matches!(views.as_slice(), [(members, 0, Type::Object { .. })]
-                if matches!(members.as_slice(), [TypedObjectMember::Spread { .. }])),
+            matches!(views.as_slice(), [(members, 0, Type::Intersection(parts))]
+                if parts.len() == 2
+                    && matches!(members.as_slice(), [TypedObjectMember::Spread { .. }])),
             "{source}\n{views:#?}"
         );
     }
-    // Beside a written property: the literal of computed keys, of the
-    // object type itself, with no view (the base's form, INT-032).
+    // Beside a written property too: `Partial<T> & { b: number; t?: 1 }`.
     let typed_ast = lowered(
         "function f<T extends object>(o: Partial<T> & { t?: 1 }): unknown {\n  const r = { ...o, b: 2 };\n  return r;\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
-    assert!(literal_views(&typed_ast).is_empty());
+    assert!(
+        matches!(
+            literal_views(&typed_ast).as_slice(),
+            [(_, 0, Type::Intersection(_))]
+        ),
+        "{:#?}",
+        literal_views(&typed_ast)
+    );
     // Of a type parameter whose bound is a class's instance, a mapped type
     // that makes each member optional holds the copy, as TypeScript types
     // it; one that keeps a method, and an instance beside it, are row

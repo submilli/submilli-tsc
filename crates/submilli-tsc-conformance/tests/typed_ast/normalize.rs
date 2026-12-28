@@ -566,8 +566,9 @@ impl TypeText<'_> {
     }
 
     /// A function type's return type. (Ours.) A type predicate is the
-    /// `boolean` the function returns, and an assertion its `void`: a
-    /// `TypedAst` function type has no predicate (a call carries it).
+    /// `boolean` the function returns, and an assertion its `void`: the text
+    /// of a `TypedAst` function type leaves its predicate out (its
+    /// `predicate` holds it, and a call).
     fn return_type(&mut self) -> Option<String> {
         let start = self.pos;
         if self.eat("asserts ") && self.word().is_some() {

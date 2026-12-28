@@ -1662,20 +1662,40 @@ impl<'l> Lowerer<'l, '_> {
         if !self.takes_type_arguments(method) {
             return Ok(Vec::new());
         }
-        let type_args = self.call_type_arguments(node, signature, method.generics().len())?;
+        let mut type_args = self.call_type_arguments(node, signature, method.generics().len())?;
         // (A method of Submilli's own that takes them tests what it returns
-        // by them.)
+        // by them: as a cast to each does, whose `check` they are.)
         if mangle::is_builtin(&method.owner.mangled_name) {
-            for (index, type_arg) in type_args.iter().enumerate() {
-                self.refuse_untested_type_argument(node, index, type_arg)?;
+            let resolved =
+                signature.and_then(|resolved| self.checker.resolved_type_arguments(resolved));
+            for (index, type_arg) in type_args.iter_mut().enumerate() {
+                let written = resolved
+                    .as_ref()
+                    .and_then(|types| types.get(index))
+                    .copied();
+                let tested = match written {
+                    Some(written) => self.tested_by_members(written, type_arg, node)?,
+                    None => None,
+                };
+                let untested = self.untested_part(tested.as_ref().unwrap_or(type_arg));
+                if let Some(untested) = untested {
+                    return Err(
+                        self.refuse_untested_type_argument(node, index, type_arg, &untested)
+                    );
+                }
+                if let Some(tested) = tested {
+                    let span = self.span(node)?;
+                    self.record_runtime_type_test(&tested, span)?;
+                    *type_arg = tested;
+                }
             }
         }
         Ok(type_args)
     }
 
-    /// Refuses the call `node`, whose value the runtime tests by the type
-    /// argument `type_arg`, the `index`th (`r.json<T>()`), where the back end
-    /// cannot test it: the error of a cast to the type (rows `cast-erased`
+    /// The stop of the call `node`, whose value the runtime tests by the type
+    /// argument `type_arg`, the `index`th (`r.json<T>()`), whose part
+    /// `untested` the back end cannot test: the error of a cast to the type (rows `cast-erased`
     /// and `cast-targets`, O-40), at the argument as written, or at a call
     /// whose arguments TypeScript infers.
     fn refuse_untested_type_argument(
@@ -1683,24 +1703,25 @@ impl<'l> Lowerer<'l, '_> {
         node: Node,
         index: usize,
         type_arg: &Type,
-    ) -> Step<()> {
-        let Some(untested) = self.untested_part(type_arg) else {
-            return Ok(());
-        };
+        untested: &super::casts::Untested,
+    ) -> Stop {
         let ast = self.ast;
         let written = node.type_arguments(ast).iter().nth(index);
         let at = written.unwrap_or(node);
         let text =
             written.map_or_else(|| type_arg.to_string(), |written| self.source_text(written));
-        let note_at = self.span(at)?;
-        let (help, note) = super::casts::untested_texts(&untested);
-        Err(self.reject(
+        let note_at = match self.span(at) {
+            Ok(span) => span,
+            Err(stop) => return stop,
+        };
+        let (help, note) = super::casts::untested_texts(untested);
+        self.reject(
             at,
             untested.code(),
             format!("the result of this call cannot be checked at run time as `{text}`"),
             format!("the call checks its result as a cast to the type argument does: {help}"),
             (note_at, note),
-        ))
+        )
     }
 
     /// The method `method` as the call `node` of `signature`, the one the
@@ -2920,6 +2941,7 @@ impl<'l> Lowerer<'l, '_> {
         index: usize,
     ) -> Step<Packing> {
         let rest = self.rest_parameter_type(node, signature, index)?;
+        let rest = self.lower_type_at(rest, node)?;
         if let Some(packing) = rest_packing_of(&rest) {
             return Ok(packing);
         }
@@ -3795,18 +3817,19 @@ impl<'l> Lowerer<'l, '_> {
         signature: Option<SignatureId>,
         index: usize,
     ) -> Step<Packing> {
-        let rest = self.rest_parameter_type(node, signature, index)?;
+        let declared = self.rest_parameter_type(node, signature, index)?;
+        let rest = self.lower_type_at(declared, node)?;
         // A defence: a generic function packed into a rest parameter whose
         // bound holds a function type is called through the bound with no
         // type arguments (INT-050's review, round 10; the rule's
         // `through_bounds` reads a type argument that is a generic function
         // type, not one that holds one).
         // (Fail-safe: any part that may hold one, a named type's too,
-        // `generic_values`' `may_hold_generic`, review round 12. Not of a
+        // `generic_values`' `value_may_hold_generic`, review round 12. Not of a
         // call in `T`'s scope, which passes the copy of a value of `T`
         // itself, whose own call's check guards what it holds, round 13.)
         if !is_generic_rest(&rest)
-            && self.may_hold_generic(&rest)
+            && self.value_may_hold_generic(&rest, declared)
             && self.declared_rest_bound_holds_a_function(signature, index)?
         {
             let construct = format!(
@@ -3865,21 +3888,20 @@ impl<'l> Lowerer<'l, '_> {
 
     /// The checker's type of the parameter `index` of `signature`, the
     /// signature the call `node` resolved to (or reads its held arguments
-    /// as), lowered; a defence: a call's signature has the parameters its
+    /// as); a defence: a call's signature has the parameters its
     /// declaration renders.
     fn rest_parameter_type(
         &mut self,
         node: Node,
         signature: Option<SignatureId>,
         index: usize,
-    ) -> Step<Type> {
+    ) -> Step<TypeId> {
         let parameter = signature
             .and_then(|signature| self.checker.sig(signature).parameters.get(index).copied());
         let Some(parameter) = parameter else {
             return Err(self.refuse_kind(node));
         };
-        let rest = self.checker.get_type_of_symbol(parameter);
-        self.lower_type_at(rest, node)
+        Ok(self.checker.get_type_of_symbol(parameter))
     }
 
     /// The value an omitted argument of `param` has (upstream's

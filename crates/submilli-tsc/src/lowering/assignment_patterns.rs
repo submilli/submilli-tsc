@@ -378,7 +378,7 @@ impl Lowerer<'_, '_> {
             // The read past its default is written at the target's type,
             // which converts no generic function (D-339's fail-safe).
             let present_ty = self.lower_type_at(present, at)?;
-            self.refuse_generic_flow(at, (&present_ty, present), target)?;
+            self.refuse_generic_flow(at, (&present_ty, present), (target, target_checked))?;
             // The choice into a function's own local is of the type
             // TypeScript narrows it to, where the read and the default
             // cannot be `undefined`: a missing read in the default reaches

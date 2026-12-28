@@ -1,16 +1,4 @@
-types: 13 of 53 tsc entries compared, 3 differ
-
-line 16: [{ id: 'a', children: [{ id: 'b', children: [] }] }]
-  tsc:  readonly [{ readonly id: 'a'; readonly children: readonly [{ readonly id: 'b'; readonly children: readonly []; }]; }]
-  ours: [{ readonly children: readonly [{ readonly children: readonly []; readonly id: "b" }]; readonly id: "a" }]
-
-line 18: [{ id: 'b', children: [] }]
-  tsc:  readonly [{ readonly id: 'b'; readonly children: readonly []; }]
-  ours: [{ readonly children: readonly []; readonly id: "b" }]
-
-line 20: []
-  tsc:  readonly []
-  ours: []
+types: 13 of 53 tsc entries compared, 0 differ
 
 errors:
 line 14: ours: `declare` is not allowed in a script (tsc accepts)

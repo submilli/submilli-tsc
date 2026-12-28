@@ -1,1 +1,1 @@
-line 5 type: owner INT-127 I-615 a `let` of a literal-typed `const` assigned by a compound-like assignment keeps the literal type, tsc's declared type is widened
+line 5 type: artifact the target of the assignment: the tree gives the slot's declared type, which is `""` in tsc too; tsc prints the widened type it checks the assigned value against (D-1179)

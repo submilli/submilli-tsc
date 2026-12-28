@@ -131,6 +131,9 @@ pub(super) struct ChainState {
     /// I-394), the rest of the chain, which the call's dispatch builds
     /// where it finds a function to call ([`Lowerer::continue_after_call`]).
     links: FxHashMap<Node, Link>,
+    /// The dispatched calls that end their chain: each gives `undefined`
+    /// where it finds no function to call ([`Self::with_absence`]).
+    ended: FxHashSet<Node>,
     /// The values the `?.`s of a chain being lowered test inside a member's
     /// chain of its own in parentheses under `!` that a later step of the
     /// chain calls (`x` of `(x?.h.at!)?.(0)?.length`, I-438): where one is
@@ -208,6 +211,17 @@ impl ChainState {
     /// chain.
     pub(super) fn link_type(&self, node: Node) -> Option<Type> {
         self.links.get(&node).map(|link| link.ty.clone())
+    }
+
+    /// The type of the call `node` whose function gives `ty`: with
+    /// `undefined` where it is a dispatched call that ends its chain, whose
+    /// `?.` the dispatch tests (I-612).
+    pub(super) fn with_absence(&self, node: Node, ty: &Type) -> Type {
+        if self.ended.contains(&node) {
+            Type::union(vec![ty.clone(), Type::Undefined])
+        } else {
+            ty.clone()
+        }
     }
 
     /// Takes the rest of the chain the dispatched call `node` builds.
@@ -372,6 +386,7 @@ impl Lowerer<'_, '_> {
         // (A chain's nodes are its own: no other chain routes them.)
         self.chains.routed.remove(&top);
         self.chains.dispatched.remove(&top);
+        self.chains.ended.remove(&top);
         for step in &steps {
             self.chains.dispatched.remove(step);
             self.chains.links.remove(step);
@@ -555,8 +570,11 @@ impl Lowerer<'_, '_> {
                 self.chains.declared.remove(step);
             }
         }
+        if end == ChainEnd::Value && self.chains.dispatched.contains(&top) {
+            self.chains.ended.insert(top);
+        }
         if tested.is_empty() {
-            return self.lower_chain_end(top, end);
+            return self.lower_untested_chain(top, end);
         }
         self.chains.asserted.extend(marked.iter().copied());
         self.chains.missing.extend(missing.iter().copied());
@@ -2028,6 +2046,36 @@ impl Lowerer<'_, '_> {
             ChainEnd::Value | ChainEnd::Asserted => self.lower_chain_step(top),
             ChainEnd::Delete => self.lower_delete(top),
         }
+    }
+
+    /// The end `end` at `top` of a chain whose `?.`s all find a value, at the
+    /// current level: the plain accesses. Where TypeScript widened the chain by
+    /// the `undefined` of a `?.` all the same (an optional method of a base
+    /// called through `super`, `super.m?.()` of an `m?() { … }`, which the
+    /// base's prototype has; I-612), their value viewed as the chain's type.
+    fn lower_untested_chain(&mut self, top: Node, end: ChainEnd) -> Step<(TypedExprKind, Type)> {
+        let recorded = self.raw_type(top)?;
+        let own = self
+            .chains
+            .step_type(top)
+            .filter(|own| *own != recorded && end == ChainEnd::Value);
+        let (Some(own), false) = (own, self.chains.dispatched.contains(&top)) else {
+            return self.lower_chain_end(top, end);
+        };
+        let ty = self.chain_type(top)?;
+        if self.lower_type_at(own, top)? == ty {
+            return self.lower_chain_end(top, end);
+        }
+        let (value, _) = self.lower_chain_end_value(top, end)?;
+        self.externals.widened_chains.insert(value);
+        Ok((
+            TypedExprKind::Cast {
+                value,
+                target_ty: ty.clone(),
+                check: None,
+            },
+            ty,
+        ))
     }
 
     /// What an asserted chain gives where a `?.` found no value

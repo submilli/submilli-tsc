@@ -407,7 +407,13 @@ impl<'l> Lowerer<'l, '_> {
         let mut guards = Vec::new();
         let mut contexts = Vec::new();
         let mut class = self.class_by_mangled(mangled)?;
-        let mut arguments: Vec<Type> = args.clone();
+        let mut arguments = self.limited(|lowerer| lowerer.tested_arguments(key, args))?;
+        // (Those the reference writes otherwise are types of their own.)
+        for (tested, written) in arguments.iter().zip(args) {
+            if tested != written {
+                self.record_test(tested, Mode::Held, active, depth)?;
+            }
+        }
         // The checker's type of this instance, where the reference was
         // lowered from one: a field's type is read there, so that what it
         // names has its own instance (`interfaces`).
@@ -463,7 +469,7 @@ impl<'l> Lowerer<'l, '_> {
                 } else {
                     instance
                 };
-                let ty = self.class_field_type(at, name, field, &bindings)?;
+                let ty = self.class_field_type(at, &class.mangled_name, name, field, &bindings)?;
                 let target = ObjectField::widen_optional(field.optional, ty);
                 guards.push(InstantiatedFieldGuard {
                     field: name.clone(),
@@ -482,7 +488,8 @@ impl<'l> Lowerer<'l, '_> {
                 {
                     continue;
                 }
-                let ty = self.class_field_type(instance, name, field, &bindings)?;
+                let ty =
+                    self.class_field_type(instance, &class.mangled_name, name, field, &bindings)?;
                 fields.insert(
                     name.clone(),
                     ObjectField {
@@ -501,7 +508,8 @@ impl<'l> Lowerer<'l, '_> {
                 break;
             };
             let mut parent_arguments = Vec::with_capacity(extends.args.len());
-            for argument in &extends.args {
+            let known = self.known_members_of(&class.mangled_name);
+            for argument in known.base_arguments.as_ref().unwrap_or(&extends.args) {
                 parent_arguments
                     .push(self.limited(|lowerer| lowerer.substituted(argument, &bindings))?);
             }
@@ -524,6 +532,7 @@ impl<'l> Lowerer<'l, '_> {
     fn class_field_type(
         &mut self,
         instance: Option<TypeId>,
+        class: &MangledName,
         name: &str,
         field: &FieldSig,
         bindings: &BTreeMap<&str, &Type>,
@@ -534,7 +543,7 @@ impl<'l> Lowerer<'l, '_> {
                 .get_property_of_type_exported(instance, &crate::sources::port_text(name));
             if !property.is_nil() {
                 let declared = self.checker.get_type_of_symbol(property);
-                if let Some(lowered) = self.limited(|lowerer| lowerer.lower_type(declared))? {
+                if let Some(lowered) = self.limited(|lowerer| lowerer.lower_tested(declared))? {
                     return Ok(if field.optional {
                         without_undefined(lowered)
                     } else {
@@ -543,7 +552,9 @@ impl<'l> Lowerer<'l, '_> {
                 }
             }
         }
-        self.limited(|lowerer| lowerer.substituted(&field.ty, bindings))
+        let known = self.known_members_of(class);
+        let declared = known.properties.get(name).unwrap_or(&field.ty);
+        self.limited(|lowerer| lowerer.substituted(declared, bindings))
     }
 
     fn record_class_tests(

@@ -880,7 +880,7 @@ impl<'l> Lowerer<'l, '_> {
             // number>`, I-174).
             if matches!(reading, Some(Reading::Field))
                 && used == Use::Read
-                && !matches!(self.lower_type(ty), Ok(Some(lowered)) if self.holds_field(&lowered, name))
+                && !matches!(self.lower_type_of_members(ty), Ok(Some(lowered)) if self.holds_field(&lowered, name))
                 && let Some(through) = self.constraint_field(ty, name)
             {
                 return Some(through);
@@ -974,7 +974,7 @@ impl<'l> Lowerer<'l, '_> {
             if used != Use::Callee
                 && let Some(constraint) = self.generic_constraint(ty)
                 && matches!(self.checker.ty(ty).data, TypeData::Intersection(_))
-                && matches!(self.lower_type(ty), Ok(Some(lowered))
+                && matches!(self.lower_type_of_members(ty), Ok(Some(lowered))
                     if matches!(lowered.peel(), Type::Object { fields, index: None, more_indexes }
                         if !fields.contains_key(name) && more_indexes.is_empty()))
             {
@@ -1099,7 +1099,7 @@ impl<'l> Lowerer<'l, '_> {
                 if holder.is_nil() {
                     return None;
                 }
-                match self.lower_type(holder) {
+                match self.lower_type_of_members(holder) {
                     Ok(Some(lowered)) if self.holds_field(&lowered, name) => Some(Reading::Field),
                     // A class's instance holds its properties by name, an
                     // accessor's too, which the back end reads through its
@@ -1166,7 +1166,7 @@ impl<'l> Lowerer<'l, '_> {
         // (A branded primitive's parts are read by its tag's group, which is
         // a primitive's: this is the objects'.)
         let parts = intersection.union_or_intersection.types.to_vec();
-        let lowered = self.lower_type(apparent).ok()??;
+        let lowered = self.lower_type_of_members(apparent).ok()??;
         let mut unlabeled = &lowered;
         while let Type::Alias { ty: inner, .. } | Type::Readonly(inner) = unlabeled {
             unlabeled = inner;
@@ -2978,7 +2978,7 @@ impl<'l> Lowerer<'l, '_> {
         let ty = self
             .chains
             .link_type(node)
-            .unwrap_or_else(|| site.ty.clone());
+            .unwrap_or_else(|| self.chains.with_absence(node, &site.ty));
         self.enter(node)?;
         let built = self.dispatch_in(site, groups, branch);
         self.leave();
@@ -3022,7 +3022,7 @@ impl<'l> Lowerer<'l, '_> {
             let ty = self
                 .chains
                 .link_type(site.node)
-                .unwrap_or_else(|| site.ty.clone());
+                .unwrap_or_else(|| self.chains.with_absence(site.node, &site.ty));
             let link = self.chains.take_link(site.node);
             let end = link
                 .as_ref()

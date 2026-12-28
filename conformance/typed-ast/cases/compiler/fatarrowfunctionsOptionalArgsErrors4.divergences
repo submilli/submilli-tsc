@@ -1,9 +1,1 @@
-types: 21 of 90 tsc entries compared, 2 differ
-
-line 15: a
-  tsc:  number
-  ours: number | undefined
-
-line 16: a
-  tsc:  number
-  ours: number | undefined
+types: 21 of 90 tsc entries compared, 0 differ

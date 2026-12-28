@@ -1,12 +1,4 @@
-types: 82 of 316 tsc entries compared, 2 differ
-
-line 94: k
-  tsc:  Extract<K, string>
-  ours: string
-
-line 114: k
-  tsc:  Extract<K, string>
-  ours: string
+types: 82 of 316 tsc entries compared, 0 differ
 
 errors:
 line 52: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

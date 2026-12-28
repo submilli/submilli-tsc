@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use submilli_front_end::{
     ClosureBody, ExprId, Intrinsic, PostfixTarget, Span, StmtId, Type, TypedArrayElement, TypedAst,
-    TypedChainPart, TypedExpr, TypedExprKind, TypedStmtKind, syntax::BinOp,
+    TypedChainPart, TypedExpr, TypedExprKind, TypedStmtKind, narrowing::BindingId, syntax::BinOp,
 };
 
 #[derive(Default)]
@@ -235,7 +235,7 @@ impl Reachable {
                 ClosureBody::Block(stmt) => work.push(Work::Stmt(stmt)),
             },
             TypedExprKind::Sequence { stmts, result } => {
-                let binds_temporary = binds_temporary(ta, stmts, span);
+                let binds_temporary = binds_temporary(ta, stmts, *result, span);
                 if binds_temporary {
                     self.binding_temporaries.insert(id);
                 }
@@ -431,22 +431,32 @@ pub(super) fn is_hold(ta: &TypedAst, expr: &TypedExpr) -> bool {
     operand.span == expr.span && (is_primitives || is_widened)
 }
 
-/// Whether the sequence at `span` of `stmts` declares a temporary of a
-/// value of another span.
-fn binds_temporary(ta: &TypedAst, stmts: &[StmtId], span: Span) -> bool {
+/// Whether the sequence at `span` of `stmts` and `result` declares a
+/// temporary of a value of another span, or one its result narrows.
+fn binds_temporary(ta: &TypedAst, stmts: &[StmtId], result: ExprId, span: Span) -> bool {
     // (Ours.) A sequence that declares a temporary of a value of
     // another span is the construct the source wrote at its span
     // (`typeof y` of `y`, `(z = "x")` of `"x"`), and what it yields
     // there is its lowering's. One of a value at its own span is
     // the lowering's conversion of that value (a key, `#key` of
-    // `i` in `xs[i]`): the value is the source's.
+    // `i` in `xs[i]`): the value is the source's; unless what it yields is
+    // that value narrowed (`(f(), v).k`, whose value alone a test narrows,
+    // I-762), which is then the read the source wrote.
+    let narrowed = match ta.try_expr(result).map(|result| &result.kind) {
+        Ok(TypedExprKind::Narrowed { path, .. }) => match &path.root {
+            BindingId::Local { name, .. } => Some(name.as_str()),
+            _ => None,
+        },
+        _ => None,
+    };
     stmts.iter().any(|&stmt| {
         ta.try_stmt(stmt).is_ok_and(|stmt| {
             matches!(&stmt.kind,
                     TypedStmtKind::Let { name, value, .. }
                     | TypedStmtKind::Const { name, value, .. }
                         if name.name.starts_with('#')
-                            && ta.try_expr(*value).is_ok_and(|value| value.span != span))
+                            && (narrowed == Some(name.name.as_str())
+                                || ta.try_expr(*value).is_ok_and(|value| value.span != span)))
         })
     })
 }

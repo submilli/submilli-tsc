@@ -320,6 +320,26 @@ pub(super) struct Lowerer<'l, 'a> {
     pub(super) class_expressions_walked: FxHashSet<Node>,
     /// Each checker type lowered so far (`None`: outside the subset).
     pub(super) lowered_types: FxHashMap<TypeId, Result<Type, super::types::Outside>>,
+    /// Whether each intersection asked is written with its generic mapped
+    /// part (`structures`' `is_mapped_intersection`).
+    pub(super) mapped_intersections: FxHashMap<TypeId, bool>,
+    /// What the written form of each type asked holds (`structures`'
+    /// `mapped_parts`).
+    pub(super) mapped_parts:
+        FxHashMap<TypeId, Result<super::structures::MappedParts, super::structures::Endless>>,
+    /// The intersections whose question is being answered, and whether the
+    /// lowering of their members met them again (`structures`'
+    /// `is_mapped_intersection`).
+    pub(super) open_intersections: FxHashMap<TypeId, bool>,
+    /// How many types deep the open questions are asked, one in another
+    /// (`structures`' `members_lower`).
+    pub(super) levels_around: u32,
+    /// Whether what a run-time test compares is being written: with no
+    /// intersection kept with its generic mapped part (`known_members`).
+    pub(super) members_only: bool,
+    /// The interfaces and the classes whose members were asked for by the
+    /// members TypeScript knows (`known_members`).
+    pub(super) known_declarations: super::known_members::KnownDeclarations,
     /// How each type parameter met is a variadic element beside fixed
     /// ones (`variadic_uses`, INT-091).
     pub(super) variadic_uses: super::variadic_uses::VariadicUses,
@@ -1180,6 +1200,12 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             class_expressions_seen: FxHashSet::default(),
             class_expressions_walked: FxHashSet::default(),
             lowered_types: FxHashMap::default(),
+            mapped_intersections: FxHashMap::default(),
+            mapped_parts: FxHashMap::default(),
+            open_intersections: FxHashMap::default(),
+            levels_around: 0,
+            members_only: false,
+            known_declarations: super::known_members::KnownDeclarations::default(),
             variadic_uses: super::variadic_uses::VariadicUses::default(),
             generic_function_types: FxHashSet::default(),
             callee_instances: FxHashMap::default(),

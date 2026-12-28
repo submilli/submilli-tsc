@@ -46,7 +46,10 @@
 //! record records nothing, and nothing under it, so the table keeps the
 //! program's check; one of a node no check recorded records as before. So
 //! is a check of a pattern's default for the pattern's implied type,
-//! before the program's check is over too ([`Checker::implying`], D-1056).
+//! before the program's check is over too ([`Checker::implying`], D-1056),
+//! and one of a pattern's initializer for the type of its rest element,
+//! which does not read a generic value at its constraint, as the
+//! initializer's own check does (D-1178).
 //!
 //! The property is audited in tests ([`TypedFacts::mixed_record`], with the
 //! crate's `test-support`): each record keeps the types its check got
@@ -158,7 +161,8 @@ pub struct TypedFacts {
     // pattern's implied type (`Checker::implying`); Go:
     // checker.go:getTypeFromBindingElement
     /// The default of a pattern's element whose check, when it comes, is
-    /// for the type its pattern implies ([`Checker::implying`]): it
+    /// for the type its pattern implies ([`Checker::implying`]), or a
+    /// pattern's initializer whose check is for its rest element's type: it
     /// replaces no record.
     to_imply: Option<Node>,
     // SUBMILLI INTERVENTION (D-392): whether the program's check is over
@@ -337,8 +341,8 @@ impl TypedFacts {
                 // A check from outside its parent's: of a node whose record
                 // is held or pinned it records nothing, unless it is the
                 // check to pin; nor, once the program's check is over
-                // (D-392) or for a pattern's implied type (D-1056), of a
-                // node with any record.
+                // (D-392), for a pattern's implied type (D-1056) or for its
+                // rest element's (D-1178), of a node with any record.
                 None => {
                     !pinned
                         && (matches!(standing, Some(Standing::Held | Standing::Pinned))
@@ -688,8 +692,9 @@ impl Checker<'_> {
     }
 
     // SUBMILLI INTERVENTION (D-1056): new; called where the type a pattern
-    // implies takes an element's default; Go:
-    // checker.go:getTypeFromBindingElement
+    // implies takes an element's default, and (D-1178) where a rest
+    // element's type takes the pattern's initializer; Go:
+    // checker.go:getTypeFromBindingElement, getTypeForBindingElementParent
     /// Runs `check`, which checks `default`, a default of a destructuring
     /// pattern, for the type the pattern implies, the contextual type of
     /// the pattern's initializer: a check that reads the pattern's own

@@ -10660,7 +10660,10 @@ said:
   this route as the base had it.
 - Owner: INT-098 (the audit of the full lowering's refusals): a key of
   several names off a union with a type parameter is read by the names
-  (or refused, as I-600), never as an element.
+  (or refused, as I-600), never as an element. (INT-127 reads a union with
+  a generic mapped type's intersection so, through a view as any object:
+  `keyed`'s `reads_objects_by_name`. A type parameter's value may be an
+  array, which that view does not read.)
 
 ## I-602 — `c.log` of a `C | Console` is rejected by the back end's codegen
 
@@ -10805,7 +10808,8 @@ said:
 - Ours: the outer `TupleLiteral` is `[readonly [{}, 1], readonly [{},
   2]]` and the inner ones `[{}, 1]`, the cast `as const` alone readonly.
   The run is the same; the literal's type is not TypeScript's.
-- Owner: INT-127.
+- Closed by INT-127: an array literal keeps the `readonly` of its type, at every
+  depth; the validator and the back end take the form either way.
 
 ## I-608 — (withdrawn) A template expression typed `string`
 
@@ -10829,7 +10833,11 @@ said:
   E` is `number` in TypeScript too).
 - Ours: `E.A` stays `E.A`; `x` is `number | string` (the empty enums folded
   into `number`), narrowed to `number`.
-- Owner: INT-127.
+- Closed by INT-127: a member whose declared type is its enum's own (`NaN` twice, or
+  one member) is the enum. The second program stays as it is (D-1179): the contract's
+  canonical union, `Type::union`, folds every enum into its primitive, and an enum of
+  no member has no value, so `number` holds the same values; the case's `.triage` says
+  so.
 
 ## I-610 — A read of a generic value TypeScript types at its constraint
 
@@ -10841,7 +10849,9 @@ said:
 - TypeScript: the destructured `t` is `{ kind: "a"; a: string; }` (the
   narrowed constraint), `params` is `Params`.
 - Ours: `T` and `P`.
-- Owner: INT-127.
+- Closed by INT-127 (D-1178): the check of a pattern's initializer for its rest element
+  replaced the record of the initializer's own check, which reads the value at its
+  constraint. It replaces none now.
 
 ## I-611 — The key of a `for…in` over a generic object is `string`
 
@@ -10853,7 +10863,9 @@ said:
 - TypeScript: `k2` is `Extract<K, string>`, and `Extract<keyof T, string>`
   in `f2`.
 - Ours: `string` in both.
-- Owner: INT-127.
+- Closed by INT-127 (D-1180): a declared key is of TypeScript's type, and the loop is
+  over the object's keys viewed as an array of it. A `let` key that a closure captures
+  and the body writes, whose module did not load, runs too (parity `1189`).
 
 ## I-612 — An optional call of a `super` method is typed without `| undefined`
 
@@ -10863,7 +10875,9 @@ said:
   return super.method?.(); } }`.
 - TypeScript: `super.method?.()` is `void | undefined`.
 - Ours: `void`.
-- Owner: INT-127.
+- Closed by INT-127 (D-1180): the value of a chain whose `?.`s all find one is viewed as
+  the chain's type; and a dispatched optional method's call that ends its chain has the
+  `undefined` of the branch that finds none.
 
 ## I-613 — An intersection or a spread with a generic part loses the part
 
@@ -10876,7 +10890,9 @@ said:
   Readonly<TType> & { name: "ok"; }`.
 - Ours: `{ b: string }`; `{ name: "ok"; weak?: string }`, the generic
   part dropped.
-- Owner: INT-127.
+- Closed by INT-127 (D-1181): an intersection of object types one of which is a generic
+  mapped type is the contract's intersection. One written out as more than 64 of them,
+  or of no end, is the object type of its known members, as before.
 
 ## I-614 — The parameters of a function whose declaration or class has an error get no `parameter_initializations`
 
@@ -10903,7 +10919,12 @@ said:
   initializer an STC0065 error covers (`function c({ b, ...c } = a(), d =
   x)` of `a(): any`,
   `conformance/functions/parameterInitializersForwardReferencing.2.ts`).
-- Owner: INT-127.
+- Closed by INT-127: no fault of the tree. A function with an error is left out of the
+  tree, and `parameter_initializations` lists the tree's, which the validator holds it
+  to; the statements the conformance reads are what the lowering wrote before. The
+  `typed` stage takes `y === undefined ? <default> : y` at the parameter for its
+  default (`compare.rs`, `is_default_of`); upstream's own runner does not, so its two
+  cases are `class runner-same-span` in `conformance/upstream/ledger.tsv`.
 
 ## I-615 — A `let` of a literal-typed `const` assigned by a compound-like assignment
 
@@ -10912,7 +10933,10 @@ said:
   "" = ""; let foo = empty; foo = foo + "bar"`.
 - TypeScript: accepted; the target `foo` of the assignment is `string`.
 - Ours: `""`.
-- Owner: INT-127.
+- Closed by INT-127 (D-1179): no fault of the tree. TypeScript declares `foo` as `""`
+  too, and prints `string` at the assignment's target for the type it checks the value
+  against. The contract's `target_ty` is the slot's declared type; the value and the
+  reads after it are `string`.
 
 ## I-616 — The harness type writer slows down sharply on nested object literals
 
@@ -12012,9 +12036,8 @@ said:
   submilli mode reports the statement as TS7027 (`allowUnreachableCode:
   false`), so the `typed` stage no longer compares it: this entry keeps it
   recorded.
-- Owner: INT-127 (the `TypedAst` types the conformance finds differing
-  from TypeScript's): type such a declaration as the checker does, or
-  record why the tree's `unknown` means the same.
+- Closed by INT-127 (D-1179): the tree has no `any`, so every evolving `let` is
+  `unknown` in it (row `no-evolving-any`, O-05); one no flow reaches is no other.
 
 ## I-664 — The engine's authority analysis gives an element read no accessor effect
 
@@ -13969,7 +13992,10 @@ said:
 - Ours: the checker narrows it (`b`'s initializer is accepted), but the
   tree types the read `number | string`, the declared type, into the
   `number` slot.
-- Owner: INT-127.
+- Closed by INT-127: no fault of the tree, whose `Narrowed` of the comma's value is
+  `number` and is what `b` is given; the conformance paired the text with the read
+  inside it. `typed_reachability.rs` takes a sequence whose value narrows its own
+  temporary for the expression written.
 
 ## I-763 — A `switch` on an evolving array read later panics in `resolveStructuredTypeMembers`
 
@@ -14162,7 +14188,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   boolean`, its predicate dropped (the call's narrowing is the checker's,
   recorded, so the read is typed right); a written predicate lowers with
   the function type (INT-005).
-- Owner: INT-127 (the `TypedAst` types the conformance finds differing).
+- Closed by INT-127 (D-1179): no fault of the tree. The closure's type and
+  `foobarPred`'s have the inferred predicate (`Type::Function`'s `predicate`), which
+  the contract's `Display`, and so the conformance's text, leaves out.
 
 ## I-771 — A union of thousands of object types compared thousands of times takes minutes and gigabytes
 
@@ -18616,3 +18644,70 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   it for an instance's.
 - Fix: the refusal asks the class's entry whether a `#` name is an instance's.
 - Owner: EXT-001, whose refusal it is (I-322).
+
+## I-1374 — A member read or a spread of an alias applied twice in each of twenty nested aliases takes seconds
+
+- Found by INT-127's generated programs (2026-12-28; the base at `48a2ad36` has it):
+  `type L0<T> = Readonly<T> & Partial<T>`, `type L1<T> = Readonly<L0<T>> &
+  Partial<L0<T>>`, and so on; `function f<T extends { w?: number }>(o: L20<T>) {
+  return o.w; }` takes 3 s, and `{ ...o }` with a rest pattern of the same `o` 47 s;
+  each level doubles it. With a body that reads no member the program takes 0.05 s.
+- The result is right, and it ends. I-498 is of the views' questions, which have a
+  bound; these programs are below it or ask none.
+- Fix: find which walk visits a shared type again, and keep its answer per type.
+- Owner: HRD-002.
+
+## I-1375 — An object type of thousands of intersections with a generic mapped type passes the size limit a level sooner
+
+- Program (INT-127's rust review, round 1, 2026-12-28): `type L0<T> = Partial<T> & {
+  x: number }`, then `type L1<T> = { a: L0<T>; b: L0<T> }` and so on to `L13`;
+  `function f<T>(o: L13<T>): number { return 1; }`.
+- TypeScript: accepted. Ours: "type is larger than the compiler limit of 65536 parts";
+  at `48a2ad36` it lowered, and one level more (`L14`) was refused there too.
+- Cause: the tree writes each use of a shared type, and each of the 8,192
+  intersections is written with its mapped part (D-1181), two parts more. The
+  bound of D-1181 is of one intersection, not of a type that holds many.
+- The same of a class chain that wraps its argument at each `extends` (the review's second
+  fix check): `type W<T> = Partial<T> & { x: number }`, `class C1<U> extends C0<W<U>> { w:
+  W<U>[] = [] }` and so on, then `u as C14<W<T>>`: refused by the size at 14 levels (12
+  lower), where `48a2ad36` lowers 16. And of the back end's 16,777,216 steps over types: 400
+  interfaces in a chain, each `{ d: S<T>; e?: C<S<T>[]>; n?: Next<T>; o?: Next<T>[] }` with
+  `type S<T> = { [K in keyof T]: string } & { x: number }`, and a cast to the first, meet it
+  (350 do not), where `48a2ad36` runs 450 and meets it at 500.
+- Fix: a tree that shares a type written twice, or a lowering whose limit counts a
+  shared type once.
+- Owner: HRD-002.
+
+## I-1376 — Upstream note: a type argument with a utility type over a type parameter is tested by a descriptor that throws
+
+- Program (INT-127's behavior review, round 1, 2026-12-28; parity
+  `1190_a_type_argument_with_a_utility_part.ts`): `type Id<T> = Readonly<T> & { id:
+  number }`, `function present<U>(u: U | undefined): U { … return u as U; }`, called
+  `present(xs[0])` of an `xs: Id<T>[]`. The same of a class's type parameter its
+  method casts to, of a function of another package, and of a function declared in
+  another's body that reads its rest parameter of a type parameter's type
+  (`function k<A extends object[]>(...a: A): number { return a.length; }`, `k(o)`).
+- JavaScript: `4`. The back end: `TypeError: cannot validate an unresolved type
+  operator at runtime; pass a concrete type or a type parameter directly`.
+- Our tree: the call's type argument is TypeScript's, `Readonly<T> & { id: number }`.
+  Before D-1181 it was `{ id: number }`, so the program ran; a type argument
+  `Partial<T>` alone threw then too.
+- Cause: a descriptor of a type that holds a type operator or a utility's
+  application throws (`contains_unresolved_operator`,
+  `codegen/runtime_descriptors.rs`; it does not look into a class's type arguments, whose
+  fields it tests by the class table, which we write by the known members, D-1182), where a cast written to the same type passes
+  that part and tests the others (`emit_checked_value_test`).
+- Proposed fix (a runtime change): give the type argument the test a cast to it has.
+- Upstream issue: SUB-2856. Records: row `utility-type-argument` (§12); the ledger.
+
+## I-1377 — A spread of a class's instance with no method, beside a generic spread, is refused with no error of a rule
+
+- Program (INT-127's rust review, the landing's fix check, 2026-12-28): `class Plain { v = 1; }`,
+  `function f<T extends { v: number }>(o: Partial<T> & T) { const r = { ...o, ...new Plain() };
+  return r; }`.
+- TypeScript: accepted; the copy is typed `Partial<T> & T & Plain`. Ours: STC0025 "an object
+  literal of type `Partial<T> & T & Plain`" (`literals.rs`, `holds_class_instance`), alone; at
+  `0800ef05` too. The comment there says the error of a rule (`copy_rules`) covers the
+  refusal: no rule rejects a spread of a value of the class's own type, which loses no member.
+- Fix: write the copy with the class's part as the object type of its fields.
+- Owner: INT-098.

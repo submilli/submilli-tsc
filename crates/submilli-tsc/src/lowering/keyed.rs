@@ -537,7 +537,7 @@ impl<'l> Lowerer<'l, '_> {
         if holder.is_nil() {
             return Ok(None);
         }
-        self.lower_type(holder)
+        self.lower_type_of_members(holder)
     }
 
     /// The part of the intersection of the receiver `left` (of no
@@ -803,15 +803,22 @@ impl<'l> Lowerer<'l, '_> {
         Ok((TypedExprKind::IndexAccess { receiver, index }, ty))
     }
 
-    /// The receiver `left` of a type parameter's element, as it is; one
+    /// The receiver `left` of a type parameter's element, as it is (a union
+    /// that holds an intersection with a generic mapped type through its
+    /// view, [`reads_objects_by_name`]); one
     /// the checker typed through its error recovery (a placeholder) has no
     /// value to read by name: its error covers the element (INT-026).
     fn lower_generic_receiver(&mut self, node: Node) -> Step<(ExprId, Type)> {
-        let (receiver, receiver_ty) = self.lower_expression(node.expression(self.ast))?;
+        let left = node.expression(self.ast);
+        let ((receiver, receiver_ty), reached) =
+            self.reach(|lowerer| lowerer.lower_expression(left))?;
         if receiver_ty == Type::Error {
             return Err(Stop::Covered);
         }
-        Ok((receiver, receiver_ty))
+        if !reads_objects_by_name(&receiver_ty) {
+            return Ok((receiver, receiver_ty));
+        }
+        self.view_indexed(left, receiver, receiver_ty, reached)
     }
 
     /// Refuses the element `node` of type `element` of a generic receiver
@@ -1314,21 +1321,36 @@ impl<'l> Lowerer<'l, '_> {
         if receiver_ty == Type::Error {
             return Err(Stop::Covered);
         }
-        let Some(parts) = indexed_view(&receiver_ty) else {
-            return Ok(receiver);
+        Ok(self.view_indexed(left, receiver, receiver_ty, reached)?.0)
+    }
+
+    /// The receiver `receiver` of an element read, `left` lowered at the
+    /// current level to the type `ty` with `reached` levels below it, viewed
+    /// as what its values read elements as ([`indexed_view`]), a level above
+    /// it; as it is where its type reads them. Gives its type too.
+    fn view_indexed(
+        &mut self,
+        left: Node,
+        receiver: ExprId,
+        ty: Type,
+        reached: u32,
+    ) -> Step<(ExprId, Type)> {
+        let Some(view) = indexed_view(&ty) else {
+            return Ok((receiver, ty));
         };
         self.sink(left, reached, 1)?;
-        let viewed = self.refinement(left, receiver_ty, parts)?;
+        let viewed = self.refinement(left, ty, view)?;
         let span = self.span(left)?;
-        self.push_expr(
+        let cast = self.push_expr(
             TypedExprKind::Cast {
                 value: receiver,
                 target_ty: viewed.clone(),
                 check: None,
             },
             span,
-            viewed,
-        )
+            viewed.clone(),
+        )?;
+        Ok((cast, viewed))
     }
 
     /// The index of an element read `indexing`'s way by the key `key` as
@@ -2512,8 +2534,15 @@ impl<'l> Lowerer<'l, '_> {
 /// of a `number[] & { extra?: number }`), a union with such a member as the
 /// union of its members with each such intersection so viewed; `None` where
 /// `ty` holds none (or one with no such part, a defence: `element_groups`
-/// reads it by its part). Each part is the lowered type's own member.
+/// reads it by its part). Each part is the lowered type's own member. A
+/// union whose values read elements by name and that holds an intersection
+/// with a generic mapped type (`(Partial<T> & { x: 1 }) | { x: 2 }`,
+/// I-613), whose values are plain objects, is viewed as any object, which
+/// the tree reads by name ([`reads_objects_by_name`]).
 pub(super) fn indexed_view(ty: &Type) -> Option<Type> {
+    if reads_objects_by_name(ty) {
+        return Some(Type::any_object());
+    }
     let part_of = |member: &Type| -> Option<Type> {
         let unlabeled = unlabeled(member);
         let Type::Intersection(parts) = unlabeled else {
@@ -2540,6 +2569,21 @@ pub(super) fn indexed_view(ty: &Type) -> Option<Type> {
         Type::Union(_) => None,
         _ => part_of(ty),
     }
+}
+
+/// Whether `ty` is a union of object types and of intersections of one with
+/// a generic mapped type, one at least: every value a plain object, which
+/// the tree reads by name only through a view ([`indexed_view`]), as an
+/// intersection's member is none of its structural objects.
+pub(super) fn reads_objects_by_name(ty: &Type) -> bool {
+    let Type::Union(members) = unlabeled(ty) else {
+        return false;
+    };
+    let mapped = super::elements::is_mapped_intersection;
+    members.iter().any(mapped)
+        && members
+            .iter()
+            .all(|member| mapped(member) || member.is_structural_object())
 }
 
 /// Whether a key of `ty` is a number: an element's index as it is.

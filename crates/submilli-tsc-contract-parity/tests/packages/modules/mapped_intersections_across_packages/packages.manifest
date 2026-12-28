@@ -1,0 +1,8 @@
+# A package's declaration holding intersections with a generic mapped type
+# (`Readonly<T> & { x: number }`, INT-127, D-1181): a function's parameter and
+# result, an interface's member and a class's field, a cast to one, and a
+# spread's type; and interfaces the script's casts test by it (D-1182). The script passes and reads what `T` gives beside the object
+# type's own members, which a declaration of the known members alone would not
+# have (TS2353, TS2339).
+@test/mapped   lib   -
+main           app   @test/mapped   root

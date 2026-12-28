@@ -1,4 +1,4 @@
-types: 53 of 155 tsc entries compared, 10 differ
+types: 53 of 155 tsc entries compared, 9 differ
 
 line 29: resolveMapped
   tsc:  <K extends keyof typeof mapped>(key: K) => string
@@ -7,10 +7,6 @@ line 29: resolveMapped
 line 29: <K extends keyof typeof mapped>(key: K) => mapped[key].toString()
   tsc:  <K extends keyof typeof mapped>(key: K) => string
   ours: <K_2 extends "a" | "b">(arg0: K_2) => string
-
-line 33: ["foo", "12", 42]
-  tsc:  readonly ["foo", "12", 42]
-  ours: ["foo", "12", 42]
 
 line 52: resolveMapper1
   tsc:  <K extends keyof typeof mapper>(key: K, o: MapperArgs<K>) => PartMappings[K]

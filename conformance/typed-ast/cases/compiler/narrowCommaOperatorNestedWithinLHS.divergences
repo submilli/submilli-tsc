@@ -1,12 +1,4 @@
-types: 27 of 52 tsc entries compared, 2 differ
-
-line 10: (otherValue(), value).inner
-  tsc:  number
-  ours: number | string
-
-line 15: (otherValue(), value).inner
-  tsc:  number
-  ours: number | string
+types: 27 of 52 tsc entries compared, 0 differ
 
 errors:
 line 2: ours: The type 'any' is excluded from this language profile. (tsc accepts)

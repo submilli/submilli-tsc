@@ -119,23 +119,22 @@ impl Lowerer<'_, '_> {
         // A spread of a union of object types makes a union, of a type
         // parameter's value or of a generic mapped type's a generic type
         // (TypeScript's `isGenericObjectType`; an intersection with one is
-        // the parameter's refinement, O-50, or the object part alone): its
-        // fields are found at run time. One the tree types as an object
-        // type is the literal of computed keys its properties make, or, of
-        // spreads alone, which make no such literal, the generic literal
-        // viewed as that type (I-464).
-        let generic = self.is_generic_literal(node);
+        // the parameter's refinement or the contract's intersection, I-613,
+        // or, too large to write out, the object part alone): its fields are
+        // found at run time. One the tree types as an object type is the
+        // literal of computed keys its properties make, or, of spreads
+        // alone, which make no such literal, the generic literal viewed as
+        // that type (I-464).
         let Type::Object { fields, .. } = &ty else {
             return self.lower_object_by_name(node, written, ty);
         };
-        if generic
-            && written
+        if self.is_generic_literal(node) {
+            let only_spreads = written
                 .iter()
-                .all(|member| matches!(member, Written::Spread(_)))
-        {
-            return self.lower_generic_object(node, written, ty);
-        }
-        if generic {
+                .all(|member| matches!(member, Written::Spread(_)));
+            if only_spreads {
+                return self.lower_generic_object(node, written, ty);
+            }
             return self.lower_object_by_name(node, written, ty);
         }
         let fields = fields.clone();
@@ -810,9 +809,9 @@ impl Lowerer<'_, '_> {
     /// A literal of the generic type `ty` built by name: the literal of the
     /// type `{}`, which names no field (they are found at run time), viewed
     /// as `ty` by a cast with no check, a level above it. A `ty` that is an
-    /// object type (a generic mapped type over a type parameter intersected
-    /// with an object type, which the tree types as the object part, I-464)
-    /// is listed for the validator (`Externals::generic_literals`).
+    /// object type (an intersection with a generic mapped type too large to
+    /// write out, `structures`' `is_mapped_intersection`) is listed for the
+    /// validator (`Externals::generic_objects`).
     fn lower_generic_object(
         &mut self,
         node: Node,
@@ -843,7 +842,7 @@ impl Lowerer<'_, '_> {
         self.leave();
         let built = built?;
         if matches!(ty, Type::Object { .. }) {
-            self.externals.generic_literals.insert(built);
+            self.externals.generic_objects.insert(built);
         }
         Ok((
             TypedExprKind::Cast {
@@ -1005,14 +1004,11 @@ impl Lowerer<'_, '_> {
     /// elements of the type `unknown` (see the module documentation).
     pub(super) fn lower_array_literal(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         let ast = self.ast;
-        // A literal in a constant context (`[1, 2] as const`) is of a
-        // read-only type (`checkArrayLiteral`), which only forbids its
-        // writes: the literal is a new array of the type's mutable form,
-        // which its place views as read-only (INT-023).
-        let ty = match self.recorded_type(node)? {
-            Type::Readonly(mutable) => *mutable,
-            ty => ty,
-        };
+        // (A literal in a constant context, `[1, 2] as const`, is of a
+        // read-only type, `checkArrayLiteral`, which only forbids its writes:
+        // the literal holds its elements as one of the mutable form does,
+        // I-607.)
+        let ty = self.recorded_type(node)?;
         let written = node.elements(ast);
         // A copy of a union of tuples' value is viewed as the union (I-420,
         // below): the literal is a level below its view, its elements two.

@@ -354,7 +354,7 @@ impl<'l> Lowerer<'l, '_> {
         }
         let levels = if may_miss { 3 } else { 2 };
         let (receiver, index) = self.below(at, levels, |lowerer| {
-            let receiver = lowerer.read_pattern_value(at, held)?;
+            let receiver = lowerer.read_element_holder(at, held)?;
             let index = lowerer.computed_index(at, key, indexing)?;
             Ok((receiver, index))
         })?;
@@ -372,6 +372,27 @@ impl<'l> Lowerer<'l, '_> {
             &mut |lowerer| lowerer.key_name(at, key),
             access,
             (ty, checked),
+        )
+    }
+
+    /// The read of `held` whose element a computed key of the pattern reads,
+    /// at the current level: viewed as what reads it by name where its type
+    /// alone does not (`keyed`'s `indexed_view`, I-613).
+    fn read_element_holder(&mut self, at: Node, held: &Held) -> Step<ExprId> {
+        let Some(view) = super::keyed::indexed_view(&held.ty) else {
+            return self.read_pattern_value(at, held);
+        };
+        let viewed = self.refinement(at, held.ty.clone(), view)?;
+        let value = self.below(at, 1, |lowerer| lowerer.read_pattern_value(at, held))?;
+        let span = self.span(at)?;
+        self.push_expr(
+            TypedExprKind::Cast {
+                value,
+                target_ty: viewed.clone(),
+                check: None,
+            },
+            span,
+            viewed,
         )
     }
 

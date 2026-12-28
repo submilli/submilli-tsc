@@ -409,8 +409,8 @@ fn a_cast_of_any_target_the_run_time_tests_checks_that_target() {
 fn as_const_and_satisfies_change_no_value() {
     // `as const` is a cast to the operand's literal types, which in a
     // constant context are the operand's own: the operand. An array
-    // literal there is a new array of its read-only type's mutable form,
-    // which its place (the local, the field) views as read-only.
+    // literal there is of the read-only tuple type TypeScript gives it
+    // (I-607), at any depth.
     // `satisfies` is its operand.
     let source = "type P = { x: number };\nfunction f(): number {\n  const t = [1, 2] as const;\n  const k = \"a\" as const;\n  const o = { a: 1, b: [2, 3] } as const;\n  const p = { x: 1 } satisfies P;\n  const q = 3 satisfies number;\n  return t[0] + k.length + o.b[1] + p.x + q;\n}\n";
     assert_eq!(casts(source), []);
@@ -421,7 +421,59 @@ fn as_const_and_satisfies_change_no_value() {
         .filter(|typed| matches!(typed.kind, TypedExprKind::TupleLiteral { .. }))
         .map(|typed| typed.ty.to_string())
         .collect();
-    assert_eq!(literals, ["[1, 2]", "[2, 3]"]);
+    assert_eq!(literals, ["readonly [1, 2]", "readonly [2, 3]"]);
+}
+
+#[test]
+fn an_array_literal_under_as_const_is_read_only_and_no_other_is() {
+    let literals = |statement: &str| -> Vec<String> {
+        let source = format!("function f(xs: number[], n: number): void {{\n  {statement}\n}}\n");
+        let typed_ast = lowered(&source);
+        ids(&typed_ast)
+            .iter()
+            .map(|id| expr(&typed_ast, *id))
+            .filter(|typed| {
+                matches!(
+                    typed.kind,
+                    TypedExprKind::TupleLiteral { .. } | TypedExprKind::ArrayLiteral { .. }
+                )
+            })
+            .map(|typed| typed.ty.to_string())
+            .collect()
+    };
+    // I-607's program: each literal, the inner ones too.
+    assert_eq!(
+        literals("const pairs = [[{}, 1], [{}, 2]] as const;"),
+        [
+            "readonly [{}, 1]",
+            "readonly [{}, 2]",
+            "readonly [readonly [{}, 1], readonly [{}, 2]]"
+        ]
+    );
+    // In an object, in parentheses, under `satisfies`, with a spread.
+    assert_eq!(
+        literals("const o = { a: ([n]) } as const;"),
+        ["readonly [number]"]
+    );
+    assert_eq!(
+        literals("const t = [1, 2] as const satisfies readonly number[];"),
+        ["readonly [1, 2]"]
+    );
+    assert_eq!(
+        literals("const t = [...xs] as const;"),
+        ["readonly number[]"]
+    );
+    // No constant context: a mutable literal, though its place is not, and
+    // the argument of a call inside one.
+    assert_eq!(
+        literals("const t: readonly number[] = [1, 2];"),
+        ["number[]"]
+    );
+    assert_eq!(literals("const t: [number] = [1];"), ["[number]"]);
+    assert_eq!(
+        literals("const o = { a: JSON.stringify([n]) } as const;"),
+        ["number[]"]
+    );
 }
 
 #[test]

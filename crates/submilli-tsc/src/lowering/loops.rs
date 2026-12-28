@@ -43,8 +43,8 @@
 //! (row `for-in`, D-361). Each key is a string; where
 //! TypeScript's type of the loop variable is narrower
 //! (`getTypeForVariableLikeDeclaration`'s `for…in` branch:
-//! `Extract<keyof T, string>` of a generic object), the variable's reads
-//! are viewed as it (`widened_slots`).
+//! `Extract<keyof T, string>` of a generic object), a declared variable is
+//! of it, and the loop is over the keys viewed as an array of it (I-611).
 
 use submilli_front_end::typed_ast::{GlobalKind, TypedExprKind, TypedStmtKind};
 use submilli_front_end::{
@@ -552,7 +552,7 @@ impl<'l> Lowerer<'l, '_> {
                 let same = declared.is_some_and(|declared| {
                     declared == iterated || self.checker.is_type_identical_to(iterated, declared)
                 });
-                if !same && self.may_hold_generic(&ty) {
+                if !same && self.value_may_hold_generic(&ty, iterated) {
                     let name = self.source_text(target);
                     let construct = format!(
                         "a value of the type `{}`, which may hold a generic function, flowing into {}",
@@ -971,7 +971,7 @@ impl<'l> Lowerer<'l, '_> {
         let (Some(held), Some(binding), Some(body)) = (held, binding, body) else {
             return Err(Stop::Refused);
         };
-        let iter = self.below(statement, 1, |lowerer| lowerer.object_keys(held))?;
+        let iter = self.below(statement, 1, |lowerer| lowerer.loop_keys(held, &binding))?;
         let span = self.span(statement)?;
         self.push_stmt(
             TypedStmtKind::ForOf {
@@ -1007,22 +1007,19 @@ impl<'l> Lowerer<'l, '_> {
         self.lower_type_at(key, statement.initializer(self.ast))
     }
 
-    /// The binding of the head `head` of a `for…in`, a string, whose
-    /// reads TypeScript types `key_ty`.
+    /// The binding of the head `head` of a `for…in`, whose declared name
+    /// TypeScript types `key_ty`.
     fn bind_for_in_head(&mut self, head: &Head, key_ty: Type) -> Step<LoopBinding> {
         match *head {
             Head::Declared { kind, declaration } => {
                 let ast = self.ast;
                 let symbol = self.checker.get_symbol_of_declaration(declaration);
                 let name = declaration.name(ast);
-                self.bind_local(symbol, Type::String);
-                if key_ty != Type::String {
-                    self.widened_slots.insert(symbol);
-                }
+                self.bind_local(symbol, key_ty.clone());
                 Ok(LoopBinding {
                     kind,
                     name: self.ident(name)?,
-                    ty: Type::String,
+                    ty: key_ty,
                     variable: LoopVariable::Declared(symbol),
                 })
             }
@@ -1038,6 +1035,29 @@ impl<'l> Lowerer<'l, '_> {
             Head::Pattern { declaration, .. } => Err(self.refuse_kind(declaration)),
             Head::AssignedPattern { target } => Err(self.refuse_kind(target)),
         }
+    }
+
+    /// The keys the loop of `binding` iterates, at the current level: those
+    /// of the object `held` ([`Self::object_keys`]), viewed as an array of
+    /// the binding's type where TypeScript types a declared key of a generic
+    /// object `Extract<keyof T, string>` (I-611): it is that string, so the
+    /// view checks nothing.
+    fn loop_keys(&mut self, held: &HeldObject, binding: &LoopBinding) -> Step<ExprId> {
+        if binding.ty == Type::String {
+            return self.object_keys(held);
+        }
+        let keys = self.below(held.node, 1, |lowerer| lowerer.object_keys(held))?;
+        self.externals.loop_keys.insert(keys);
+        let viewed = Type::Array(Box::new(binding.ty.clone()));
+        self.push_expr(
+            TypedExprKind::Cast {
+                value: keys,
+                target_ty: viewed.clone(),
+                check: None,
+            },
+            held.span,
+            viewed,
+        )
     }
 
     /// `#for_in_n === undefined || #for_in_n === null ? [] :

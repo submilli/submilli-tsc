@@ -1,5 +1,1 @@
-types: 1 of 6 tsc entries compared, 1 differ
-
-line 6: a
-  tsc:  number
-  ours: number | undefined
+types: 1 of 6 tsc entries compared, 0 differ

@@ -1141,6 +1141,19 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // SUBMILLI INTERVENTION (D-1178): the check of the pattern's
+        // initializer for the type of a rest element (`{ a, ...r } = t`),
+        // where a generic value is not read at its constraint, replaces no
+        // record of the initializer's own check; nothing in `pin` mode, and
+        // the type is unchanged; Go: checker.go:getTypeForBindingElementParent
+        if check_mode.intersects(CheckMode::REST_BINDING_ELEMENT) {
+            return self.implying(node.initializer(self.ast), |checker| {
+                checker.get_type_for_variable_like_declaration(
+                    node, false, /*includeOptionality*/
+                    check_mode,
+                )
+            });
+        }
         self.get_type_for_variable_like_declaration(
             node, false, /*includeOptionality*/
             check_mode,

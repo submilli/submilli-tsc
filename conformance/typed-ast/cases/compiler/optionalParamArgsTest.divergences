@@ -1,32 +1,4 @@
-types: 48 of 344 tsc entries compared, 7 differ
-
-line 18: v
-  tsc:  number
-  ours: number | undefined
-
-line 18: p
-  tsc:  number
-  ours: number | undefined
-
-line 26: C1M3A1
-  tsc:  number
-  ours: number | undefined
-
-line 26: C1M3A2
-  tsc:  number
-  ours: number | undefined
-
-line 31: C1M5A2
-  tsc:  number
-  ours: number | undefined
-
-line 34: C1M5A2
-  tsc:  number
-  ours: number | undefined
-
-line 38: v2
-  tsc:  number
-  ours: number | undefined
+types: 48 of 344 tsc entries compared, 0 differ
 
 errors:
 line 49: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

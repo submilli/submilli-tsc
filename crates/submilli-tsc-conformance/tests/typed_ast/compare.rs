@@ -15,6 +15,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use submilli_front_end::syntax::BinOp;
 use submilli_front_end::{
     Diagnostic, ExprId, Intrinsic, Member, PostfixTarget, Severity, Span, StmtId, Type, TypedAst,
     TypedExpr, TypedExprKind, TypedStmtKind,
@@ -562,16 +563,44 @@ impl Claim {
 /// (Ours.) The spans of the parameters a default initializes: the slot of
 /// one is what a caller may pass, `T | undefined` where a required
 /// parameter follows it, and each read is viewed as TypeScript's type, as
-/// an uninitialized `let`'s (`uninitialized_slots`).
+/// an uninitialized `let`'s (`uninitialized_slots`). A function an error of
+/// its declaration or class leaves out of the tree is none of
+/// `parameter_initializations`' (I-614): what the lowering wrote of it
+/// before is still among the statements, and compared.
 fn initialized_parameters(typed: &TypedAst) -> BTreeSet<Span> {
-    typed
-        .parameter_initializations
-        .iter()
-        .filter_map(|&id| match &typed.try_stmt(id).ok()?.kind {
-            TypedStmtKind::AssignLocal { ident, .. } => Some(ident.span),
+    (0..typed.stmts_len())
+        .map(|i| StmtId(tree_id(i)))
+        .filter_map(|id| match &typed.try_stmt(id).ok()?.kind {
+            TypedStmtKind::AssignLocal { ident, value, .. }
+                if typed.parameter_initializations.contains(&id)
+                    || is_default_of(typed, *value, ident.span) =>
+            {
+                Some(ident.span)
+            }
             _ => None,
         })
         .collect()
+}
+
+/// (Ours.) Whether `value` is the lowering's initialization of the parameter
+/// named at `name` by its default, `y === undefined ? <default> : y`, all at
+/// the parameter's name but the default: one the source writes has a span of
+/// its own.
+fn is_default_of(typed: &TypedAst, value: ExprId, name: Span) -> bool {
+    let at_name = |id: ExprId| typed.try_expr(id).ok().filter(|e| e.span == name);
+    let Some(TypedExprKind::Ternary { cond, .. }) = at_name(value).map(|e| &e.kind) else {
+        return false;
+    };
+    let Some(TypedExprKind::Binary {
+        op: BinOp::Eq,
+        lhs,
+        rhs,
+    }) = at_name(*cond).map(|e| &e.kind)
+    else {
+        return false;
+    };
+    at_name(*lhs).is_some_and(|e| matches!(e.kind, TypedExprKind::LocalRef { .. }))
+        && at_name(*rhs).is_some_and(|e| matches!(e.kind, TypedExprKind::Undefined))
 }
 
 /// (Ours.) The spans of the bindings of a slot of a `let` declared without
@@ -1019,6 +1048,30 @@ mod tests {
     }
 
     #[test]
+    fn a_default_of_a_function_with_an_error_is_a_slot() {
+        // TS7019: the function is left out of the tree.
+        let source = "function f(x: string, y = 5, ...rest) {}\n\
+            function g(y: number | undefined, ...rest) {\n\
+            y = y === undefined ? 5 : y;\n}\n";
+        assert_eq!(slots(source, 1), ["y"]);
+        // A parameter of no default is none, nor is what the source writes
+        // as the lowering writes a default.
+        assert!(slots(source, 2).is_empty());
+        assert!(slots(source, 3).is_empty());
+    }
+
+    #[test]
+    fn a_held_value_narrowed_is_the_read() {
+        let source = "const o: { k: number | string } = { k: 1 };\n\
+            const f = () => true;\n\
+            if (typeof (f(), o).k === \"number\") {\n\
+            (f(), o).k;\n}\n";
+        let read = "(f(), o).k: number";
+        assert!(ours(source, 4).contains(&read.to_string()));
+        assert!(!ours(source, 3).contains(&read.to_string()));
+    }
+
+    #[test]
     fn a_slot_admits_undefined_beside_tsc_s_type_and_no_other_entry_does() {
         let entry = |ty: &str, slot: bool| Entry {
             text: "x".to_string(),
@@ -1203,7 +1256,10 @@ mod tests {
                  [{{ [(a = 1)]: b }} = [9, a] as const] = [[9, 8] as const], f(); }}\n"
             );
             let line = ours(&source, 2);
-            assert!(line.contains(&"[9, a]: [9, 0]".to_string()), "{prefix}");
+            assert!(
+                line.contains(&"[9, a]: readonly [9, 0]".to_string()),
+                "{prefix}"
+            );
             assert!(
                 !line
                     .iter()

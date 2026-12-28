@@ -102,3 +102,4 @@ packages/modules/reserved_export_names	SUB-2677	load	duplicate export name `@t/f
 packages/modules/test_module_early_read	SUB-2852	result	0	(nothing)
 packages/modules/test_merged_type_and_const	SUB-2853	throws	unknown import: `@t/geo::mod:@t/geo#more#Own`	(nothing)
 packages/modules/test_function_identity	SUB-2854	result	2 false	(nothing)
+1190_a_type_argument_with_a_utility_part.ts	SUB-2856	throws	cannot validate an unresolved type operator at runtime	(nothing)

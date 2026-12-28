@@ -1875,7 +1875,8 @@ impl Pass<'_, '_> {
         let TypedExprKind::ArrayLiteral { elements, .. } = &expr.kind else {
             return Ok(());
         };
-        if !matches!(expr.ty, Type::Array(_)) {
+        let readonly = matches!(expr.ty, Type::Readonly(_));
+        if !matches!(expr.ty.peel(), Type::Array(_)) {
             return Ok(());
         }
         let values: Vec<ExprId> = elements
@@ -1901,7 +1902,12 @@ impl Pass<'_, '_> {
         };
         let element = Type::union(std::iter::once(element_ty.clone()).chain(members).collect());
         *element_ty = element.clone();
-        expr.ty = Type::Array(Box::new(element));
+        let array = Type::Array(Box::new(element));
+        expr.ty = if readonly {
+            Type::Readonly(Box::new(array))
+        } else {
+            array
+        };
         self.written.push((expr.ty.clone(), expr.span));
         self.retyped.insert(id);
         Ok(())
@@ -1953,7 +1959,12 @@ impl Pass<'_, '_> {
             }
         }
         let written = element_types.clone();
-        if let Type::Tuple(tuple) = &mut expr.ty {
+        // (One in a constant context is of the read-only form, I-607.)
+        let tuple = match &mut expr.ty {
+            Type::Readonly(mutable) => mutable.as_mut(),
+            ty => ty,
+        };
+        if let Type::Tuple(tuple) = tuple {
             tuple.elements = written;
         }
         self.written.push((expr.ty.clone(), expr.span));

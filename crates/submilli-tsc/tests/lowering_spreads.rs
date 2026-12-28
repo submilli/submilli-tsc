@@ -328,10 +328,10 @@ fn a_spread_copies_the_fields_of_its_values_reduced_type() {
 
 #[test]
 fn a_spread_of_a_generic_mapped_types_value_is_built_by_name() {
-    // `Partial<T> & { x: number }` (lowered as its object part, O-50) and
-    // `Pick<T, K> & { x: number }` are generic (`isGenericObjectType`): their
-    // fields are found at run time, so the literal is built by name, of the
-    // lowered type, with no view.
+    // `Partial<T> & { x: number }` and `Pick<T, K> & { x: number }` are
+    // generic (`isGenericObjectType`): their fields are found at run time, so
+    // the literal is built by name as `{}`, viewed as the intersection
+    // (I-613).
     let typed_ast = lowered(
         "function f<T>(p: Partial<T>) { const o = { ...p, x: 1 }; return o.x; }\n\
          function g<T, K extends keyof T>(p: Pick<T, K>) { const o = { x: 2, ...p }; return o.x; }\n\
@@ -347,5 +347,10 @@ fn a_spread_of_a_generic_mapped_types_value_is_built_by_name() {
                 .any(|m| matches!(m, TypedObjectMember::Computed { .. }))
         );
     }
-    assert!(views(&typed_ast).is_empty());
+    let views = views(&typed_ast);
+    let types: Vec<String> = views.iter().map(|(_, _, _, ty)| ty.to_string()).collect();
+    assert_eq!(
+        types,
+        ["Partial<T> & { x: number }", "{ x: number } & Pick<T, K>"]
+    );
 }

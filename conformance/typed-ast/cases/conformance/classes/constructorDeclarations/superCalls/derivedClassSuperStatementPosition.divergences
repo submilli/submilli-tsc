@@ -1,16 +1,4 @@
-types: 16 of 123 tsc entries compared, 3 differ
-
-line 11: x
-  tsc:  boolean
-  ours: boolean | undefined
-
-line 79: paramProp
-  tsc:  number
-  ours: number | undefined
-
-line 88: paramProp
-  tsc:  number
-  ours: number | undefined
+types: 16 of 123 tsc entries compared, 0 differ
 
 errors:
 line 29: ours: The type 'any' is excluded from this language profile. (tsc accepts)

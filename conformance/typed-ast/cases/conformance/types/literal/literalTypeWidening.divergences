@@ -1,4 +1,4 @@
-types: 141 of 267 tsc entries compared, 4 differ
+types: 141 of 267 tsc entries compared, 3 differ
 
 line 125: langCodeSet
   tsc:  Record<"en" | "es" | "fr" | "it" | "nl", true | undefined>
@@ -11,10 +11,6 @@ line 125: Set('fr', 'en', 'es', 'it', 'nl')
 line 127: langCodeSet
   tsc:  Record<"en" | "es" | "fr" | "it" | "nl", true | undefined>
   ours: { en: true | undefined; es: true | undefined; fr: true | undefined; it: true | undefined; nl: true | undefined }
-
-line 135: { a: 'hello', ...rest }
-  tsc:  { a: string; } & Omit<T, "a">
-  ours: { a: string; b: T["b"] }
 
 errors:
 line 62: ours: `declare` is not allowed in a script (tsc accepts)

@@ -193,6 +193,17 @@ pub(super) struct Externals {
     /// `lower_cast_viewed_call`, I-340): the value of a `Cast` that the
     /// script's cast proves.
     pub(super) cast_calls: BTreeSet<ExprId>,
+    /// The values of the optional chains whose `?.`s all find one, each viewed
+    /// as the chain's type (`chains`' `lower_untested_chain`): the value of a
+    /// `Cast`.
+    pub(super) widened_chains: BTreeSet<ExprId>,
+    /// The checked casts whose target holds an intersection with a generic
+    /// mapped type, each with the target by the members TypeScript knows,
+    /// which its check tests (`casts`' `tested_by_members`).
+    pub(super) checks_by_members: BTreeMap<ExprId, Type>,
+    /// The keys a `for…in` over a generic object iterates, each viewed as an
+    /// array of the key's type (`loops`' `loop_keys`): the value of a `Cast`.
+    pub(super) loop_keys: BTreeSet<ExprId>,
     /// The views of a `this` in a branch no value reaches whose place only
     /// the intersection of its class and the classes it is narrowed to
     /// fits (`receivers`' `UnreachedThis::Checked`, I-448): each the view
@@ -211,14 +222,14 @@ pub(super) struct Externals {
     /// a write calls (CD-038, `static_copies`' `called_static_function`): a
     /// write's value is the call's argument, as a setter's of the tree.
     pub(super) static_setters: BTreeSet<MangledName>,
-    /// The object literals built by name as `{}` of a generic literal
-    /// (`literals`' `is_generic_literal`) that the tree types as an object
-    /// type: an intersection of a generic mapped type over a type
-    /// parameter and an object type, its object part (`{ ...o }` of an `o:
-    /// Partial<T> & { t?: 1 }`, I-464), whose fields are found at run time:
-    /// each the value of a `Cast` to that object type with no check, as a
-    /// generic literal of no object type is viewed as its own type.
-    pub(super) generic_literals: BTreeSet<ExprId>,
+    /// The object literals and rests built by name as `{}` of a generic value
+    /// that the tree types as an object type (an intersection with a generic
+    /// mapped type too large to write out, I-613; the rest of a narrowed
+    /// `this` whose class's member is typed by its `this`, `pattern_rests`,
+    /// I-476), whose fields are found at run time: each the value of a `Cast`
+    /// to that object type with no check, as a generic literal is viewed as
+    /// its own type.
+    pub(super) generic_objects: BTreeSet<ExprId>,
     /// The tuples packed for a rest parameter of a union of which the
     /// arguments are of no one member, each viewed as the union
     /// (`spreads`' `view_packed`, I-250, D-479): the value of a `Cast`
@@ -2911,7 +2922,7 @@ impl<'t> Validator<'t> {
                 let spreads = elements
                     .iter()
                     .any(|element| matches!(element, TypedArrayElement::Spread(_)));
-                let typed = match &expression.ty {
+                let typed = match mutable_form(&expression.ty) {
                     Type::Array(element) => **element == *element_ty,
                     Type::Tuple(_) => spreads && *element_ty == Type::Unknown,
                     // The copy of a spread of a value of a generic rest
@@ -2956,7 +2967,7 @@ impl<'t> Validator<'t> {
             } => {
                 // (Of no variadic tuple's type, whose elements a literal
                 // of no spread does not make, INT-091.)
-                if !matches!(&expression.ty, Type::Tuple(tuple)
+                if !matches!(mutable_form(&expression.ty), Type::Tuple(tuple)
                     if tuple.elements == *element_types && tuple.variadic.is_none())
                     || elements.len() != element_types.len()
                 {
@@ -3014,6 +3025,28 @@ impl<'t> Validator<'t> {
                     // no check, of the call's own type, to another.
                     if check.is_some() || *target_ty != expression.ty || viewed.ty == *target_ty {
                         return Err(invalid("a cast that is no view of a call through a cast"));
+                    }
+                } else if self.externals.widened_chains.contains(value) {
+                    // The value of an optional chain whose `?.`s all find one,
+                    // viewed as the chain's type, which has the `undefined`
+                    // TypeScript gives it too (I-612): with no check.
+                    let widened = Type::union(vec![viewed.ty.clone(), Type::Undefined]);
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || target_ty.without_aliases() != widened.without_aliases()
+                    {
+                        return Err(invalid("a cast that is no view of an optional chain"));
+                    }
+                } else if self.externals.loop_keys.contains(value) {
+                    // The keys a `for…in` iterates, strings, viewed as the
+                    // type of its key (I-611): with no check.
+                    let keys = Type::Array(Box::new(Type::String));
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || viewed.ty != keys
+                        || !matches!(target_ty, Type::Array(key) if is_loop_key(key))
+                    {
+                        return Err(invalid("a cast that is no view of a loop's keys"));
                     }
                 } else if self.externals.packed_views.contains(value) {
                     // A rest parameter's tuple of the arguments' own types
@@ -3100,13 +3133,17 @@ impl<'t> Validator<'t> {
                     // (The right operand of an operator typed `false` or
                     // `true`, tested as any boolean: `conditions`'
                     // `left_out_operand`.)
+                    let tested = self
+                        .externals
+                        .checks_by_members
+                        .get(&id)
+                        .filter(|_| super::elements::holds_mapped_intersection(target_ty))
+                        .unwrap_or(target_ty);
                     let tests_its_type = check.as_deref().is_none_or(|check| {
                         check == target_ty
                             || *check == super::stale_reads::tested_as(target_ty)
                             || *check
-                                == super::casts::check_of(target_ty, &mut |of| {
-                                    self.enum_values_of(of)
-                                })
+                                == super::casts::check_of(tested, &mut |of| self.enum_values_of(of))
                     });
                     if *target_ty != expression.ty || !tests_its_type || viewed.ty == *target_ty {
                         return Err(invalid("a written cast that is not of its type"));
@@ -3115,14 +3152,14 @@ impl<'t> Validator<'t> {
                     // An object literal of no object type, built by name as
                     // `{}` (`literals`, INT-032): viewed as its own type,
                     // with no check, wherever it is; of an object type, one
-                    // the lowering lists as generic (I-464).
+                    // the lowering lists as generic (I-476, I-613).
                     let spreads = members
                         .iter()
                         .any(|member| matches!(member, TypedObjectMember::Spread { .. }));
                     if check.is_some()
                         || *target_ty != expression.ty
                         || (matches!(target_ty, Type::Object { .. })
-                            && !self.externals.generic_literals.contains(value))
+                            && !self.externals.generic_objects.contains(value))
                         || !is_empty_object(&viewed.ty)
                         || !fields.is_empty()
                         || !spreads
@@ -7575,6 +7612,15 @@ pub(super) fn is_declared_slot(rest: &Type, position: usize, element: &Type) -> 
         .all(|part| held(part) || folded.contains(part))
 }
 
+/// The array or tuple type `ty` without its outer `readonly`, which an array
+/// literal in a constant context has (I-607); any other type as it is.
+fn mutable_form(ty: &Type) -> &Type {
+    match ty {
+        Type::Readonly(mutable) => mutable,
+        ty => ty,
+    }
+}
+
 /// Whether `viewed` is what a call views as its rest parameter's union
 /// (`spreads`' `Packing::Viewed`, `Packing::ViewedArray`): a tuple or an
 /// array literal of a tuple's type, an array literal of `unknown` elements
@@ -7961,10 +8007,17 @@ pub(super) fn is_generic_value(ty: &Type) -> bool {
 /// Whether `mangled` names one of the prelude's utility types that map an
 /// object's properties one by one (`Partial`, `Required`, `Readonly`,
 /// `Pick`, `Omit`).
-fn is_labelled_utility(mangled: &MangledName) -> bool {
+pub(super) fn is_labelled_utility(mangled: &MangledName) -> bool {
     super::named::Labelled::ALL
         .iter()
         .any(|labelled| *mangled == mangle::prelude(labelled.name()))
+}
+
+/// Whether `ty` is the type TypeScript gives a `for…in`'s key of a generic
+/// object, `Extract<keyof T, string>` (`loops`' `key_type`).
+fn is_loop_key(ty: &Type) -> bool {
+    matches!(ty, Type::AliasRef { mangled, args, .. }
+        if *mangled == mangle::prelude("Extract") && matches!(args.as_slice(), [_, Type::String]))
 }
 
 /// Whether a value of `ty` is of a union one member of which is a generic
@@ -7993,6 +8046,11 @@ fn views_parts(whole: &Type, target: &Type) -> bool {
     // A defence: both callers hold the original to the viewed value's type.
     if **original != *whole {
         return false;
+    }
+    // (A union of objects one of which is an intersection with a generic
+    // mapped type, viewed as any object, I-613.)
+    if super::keyed::reads_objects_by_name(whole) {
+        return **ty == Type::any_object();
     }
     let viewed: Vec<&Type> = match unlabeled(ty) {
         Type::Union(viewed) => viewed.iter().map(bare).collect(),

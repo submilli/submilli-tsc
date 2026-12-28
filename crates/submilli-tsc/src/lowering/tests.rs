@@ -6522,11 +6522,11 @@ fn a_refined_receiver_held_is_viewed_as_itself_by_its_one_group() {
 }
 
 #[test]
-fn a_generic_literal_of_an_object_type_is_viewed_by_name_where_it_is_listed() {
-    // `{ ...o }` of an `o: Partial<T> & { t?: 1 }`, which the tree types
-    // as `{ t?: 1 }`: the literal of `{}` built by name, viewed as that
-    // object type where the lowering lists it (I-464); unlisted, the
-    // literal would be of its own type.
+fn a_generic_rest_of_an_object_type_is_viewed_by_name_where_it_is_listed() {
+    // The rest of a narrowed `this` the tree types as an object type: the
+    // literal of `{}` built by name, viewed as that object type where the
+    // lowering lists it (I-476); unlisted, the literal would be of its own
+    // type.
     let of_t = Type::Object {
         fields: std::collections::BTreeMap::from([(
             "t".to_string(),
@@ -6565,7 +6565,7 @@ fn a_generic_literal_of_an_object_type_is_viewed_by_name_where_it_is_listed() {
         )
     });
     let mut listed = externals();
-    listed.generic_literals.insert(literal.get().unwrap());
+    listed.generic_objects.insert(literal.get().unwrap());
     assert_eq!(defect_with(&typed_ast, &listed), "valid");
     assert_eq!(
         defect_with(&typed_ast, &externals()),
@@ -19771,4 +19771,148 @@ fn a_for_of_of_a_union_of_iterators_takes_their_next() {
         super::loops::for_of_kind(&Type::Union(vec![iterator(Type::Number), Type::String])),
         ForOfKind::Iterable
     );
+}
+
+/// The casts of the lowering's own views of INT-127: an optional chain whose
+/// `?.` finds a value, a `for…in`'s keys, and a union read by name.
+const OPTIONAL_SUPER_CALL: &str = "class B {\n  m?(): number {\n    return 1;\n  }\n}\nclass D extends B {\n  f() {\n    return super.m?.();\n  }\n}";
+const GENERIC_KEYS: &str = "function f<T extends object>(o: T): void {\n  for (const k in o) {\n    const s: string = k;\n  }\n}";
+const UNION_BY_NAME: &str = "function f<T extends object>(\n  r: (Partial<T> & { a: 1; n: 1 }) | { a: 2; n: 2 },\n  k: \"a\" | \"n\",\n): unknown {\n  return r[k];\n}";
+
+/// The one cast of `t` whose target is `target`, as text.
+fn cast_to(t: &TypedAst, target: &str) -> ExprId {
+    let casts = expression_ids(
+        t,
+        |e| matches!(&e.kind, TypedExprKind::Cast { target_ty, .. } if target_ty.to_string() == target),
+    );
+    assert_eq!(casts.len(), 1, "{target}");
+    casts[0]
+}
+
+/// The defects of `source` with its cast to `target` given a check, a type
+/// of its own that is not its target, another target, and unlisted.
+fn view_defects(
+    source: &str,
+    target: &str,
+    other: &Type,
+    unlist: impl Fn(&mut super::validate::Externals),
+) -> [String; 4] {
+    let checked = defect_after(source, |t| {
+        let view = cast_to(t, target);
+        if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+            *check = Some(Box::new(Type::Unknown));
+        }
+    });
+    let typed = defect_after(source, |t| {
+        let view = cast_to(t, target);
+        t.try_expr_mut(view).unwrap().ty = other.clone();
+    });
+    let targeted = defect_after(source, |t| {
+        let view = cast_to(t, target);
+        if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+            *target_ty = other.clone();
+        }
+        t.try_expr_mut(view).unwrap().ty = other.clone();
+    });
+    let (typed_ast, mut externals) = lowered_tree(source);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    unlist(&mut externals);
+    let unlisted = defect_with(&typed_ast, &externals);
+    [checked, typed, targeted, unlisted]
+}
+
+#[test]
+fn the_view_of_an_optional_chain_that_finds_its_value_adds_undefined_alone() {
+    let [checked, typed, targeted, unlisted] = view_defects(
+        OPTIONAL_SUPER_CALL,
+        "number | undefined",
+        &Type::Number,
+        |externals| {
+            externals.widened_chains.clear();
+        },
+    );
+    let message = "a cast that is no view of an optional chain";
+    assert_eq!([checked, typed, targeted], [message; 3]);
+    assert_ne!(unlisted, "valid");
+}
+
+#[test]
+fn the_view_of_a_loop_s_keys_is_an_array_of_the_key_s_type() {
+    let [checked, typed, targeted, unlisted] = view_defects(
+        GENERIC_KEYS,
+        "Extract<keyof T, string>[]",
+        &Type::Boolean,
+        |externals| {
+            externals.loop_keys.clear();
+        },
+    );
+    let message = "a cast that is no view of a loop's keys";
+    assert_eq!([checked, typed, targeted], [message; 3]);
+    assert_ne!(unlisted, "valid");
+    // To an array of no key's type.
+    let to_strings = defect_after(GENERIC_KEYS, |t| {
+        let view = cast_to(t, "Extract<keyof T, string>[]");
+        let strings = Type::Array(Box::new(Type::String));
+        if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+            *target_ty = strings.clone();
+        }
+        t.try_expr_mut(view).unwrap().ty = strings;
+    });
+    assert_eq!(to_strings, message);
+    // Of keys that are strings alone.
+    let of_others = defect_after(GENERIC_KEYS, |t| {
+        let view = cast_to(t, "Extract<keyof T, string>[]");
+        if let TypedExprKind::Cast { value, .. } = t.try_expr(view).unwrap().kind {
+            t.try_expr_mut(value).unwrap().ty = Type::Array(Box::new(Type::Number));
+        }
+    });
+    assert_ne!(of_others, "valid");
+}
+
+#[test]
+fn a_cast_to_an_intersection_with_a_mapped_part_checks_its_known_members() {
+    let source = "function f<T extends object>(u: unknown): number { return (u as Partial<T> & { x: number }).x; }\n";
+    let target = "Partial<T> & { x: number }";
+    let with_check = |ty: Type| {
+        defect_after(source, |t| {
+            let cast = expression_ids(
+                t,
+                |e| matches!(&e.kind, TypedExprKind::Cast { target_ty, check: Some(_), .. } if target_ty.to_string() == target),
+            )[0];
+            if let TypedExprKind::Cast { check, .. } = &mut t.try_expr_mut(cast).unwrap().kind {
+                *check = Some(Box::new(ty));
+            }
+        })
+    };
+    assert_ne!(with_check(Type::any_object()), "valid");
+    // Unlisted, it checks its target alone.
+    let (typed_ast, mut externals) = lowered_tree(source);
+    externals.checks_by_members.clear();
+    assert_ne!(defect_with(&typed_ast, &externals), "valid");
+}
+
+#[test]
+fn a_union_with_a_generic_mapped_part_is_viewed_as_any_object_alone() {
+    let (typed_ast, externals) = lowered_tree(UNION_BY_NAME);
+    assert_eq!(defect_with(&typed_ast, &externals), "valid");
+    let view =
+        |t: &TypedAst| expression_ids(t, |e| matches!(&e.kind, TypedExprKind::Cast { .. }))[0];
+    let with = |refined: Type| {
+        defect_after(UNION_BY_NAME, |t| {
+            let view = view(t);
+            let TypedExprKind::Cast { value, .. } = t.try_expr(view).unwrap().kind else {
+                panic!("a view");
+            };
+            let viewed = Type::Refined {
+                original: Box::new(t.try_expr(value).unwrap().ty.clone()),
+                ty: Box::new(refined.clone()),
+            };
+            if let TypedExprKind::Cast { target_ty, .. } = &mut t.try_expr_mut(view).unwrap().kind {
+                *target_ty = viewed.clone();
+            }
+            t.try_expr_mut(view).unwrap().ty = viewed;
+        })
+    };
+    assert_eq!(with(Type::any_object()), "valid");
+    assert_ne!(with(Type::Array(Box::new(Type::Unknown))), "valid");
 }
