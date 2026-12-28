@@ -23,6 +23,7 @@ use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{BinOp, ExprId, GenericParameters, Ident, MangledName, Type, UnOp};
 
 use super::higher_order::FreeCall;
+use super::overload_sets::is_generic_overload_set;
 use super::script::{Binding, Lowerer, Step, Stop};
 use super::shared_arguments::Route;
 use crate::prelude::{
@@ -203,6 +204,10 @@ impl Lowerer<'_, '_> {
             // flows (`generic_values`, INT-038).
             Ok((lowered, reached)) if lowered.1.is_generic_function() => {
                 self.convert_generic_value(converted, lowered, reached, Some(mark))
+            }
+            // (An overloaded function's with a generic signature too.)
+            Ok((lowered, reached)) if is_generic_overload_set(&lowered.1) => {
+                self.convert_overload_set(converted, lowered, reached, Some(mark))
             }
             // One whose type holds a generic function type inside it flows
             // as it is, where its slots hold its type parameters there too

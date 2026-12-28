@@ -1,0 +1,5 @@
+# An error of the implementation reaches the caller of an overloaded
+# function's value (CD-035).
+# name     dir    deps     root
+@t/ov      ov     -        overloads=check
+main       main   @t/ov   root

@@ -41,12 +41,16 @@
 //!   (another generic type, several signatures) are the rule's (STC0036),
 //!   and a value that holds a generic function inside its type flows as
 //!   it is (INT-049).
+//! - **Overload sets.** The value of a package's overloaded function with a
+//!   generic signature is received as one of its signatures:
+//!   `overload_sets`.
 
 use rustc_hash::FxHashMap;
 use submilli_front_end::typed_ast::TypedExprKind;
 use submilli_front_end::{ExprId, GenericParameters, Type};
 
 use super::held_generics::{HeldGenerics, held_generics};
+use super::overload_sets::function_types;
 use super::script::{Lowerer, Step, Stop};
 use super::types::{Lowered, Outside, Walk};
 use super::variadic_uses::TypeArgumentSite;
@@ -66,7 +70,7 @@ struct PutAside {
 
 /// Where a value of a generic function type flows, as the checker reads
 /// the expression ([`Lowerer::conversion_of`]).
-enum Conversion {
+pub(super) enum Conversion {
     /// To no function type (`unknown`, an object type, a type parameter):
     /// the value is passed as it is, or nowhere (a callee, an operand).
     None,
@@ -342,17 +346,7 @@ impl Lowerer<'_, '_> {
                 Ok((value, ty))
             }
             Conversion::Instantiate { type_args, target } => {
-                self.sink(node, reached, 1)?;
-                let span = self.span(node)?;
-                let id = self.push_expr(
-                    submilli_front_end::typed_ast::TypedExprKind::InstantiateFunction {
-                        value,
-                        type_args,
-                    },
-                    span,
-                    target.clone(),
-                )?;
-                Ok((id, target))
+                self.push_instantiation(node, (value, reached), type_args, target)
             }
             Conversion::Placeholder => {
                 if let Some(mark) = walked_since {
@@ -381,25 +375,16 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// Where the expression `node`, of the generic function type `ty`,
-    /// flows, as the rule of row `generic-value-conversions` reads it too
-    /// (`generic_conversions::root_conversion`): a branch of a conditional
-    /// callee at the call's type arguments ([`Self::instance_at_call`]),
-    /// the right operand of an `=` whose value is read where its write
-    /// converts it (`assignments`), and any other value where the relation
-    /// relates it to its slot.
-    fn conversion_of(&mut self, node: Node, ty: &Type) -> Step<Conversion> {
-        if let Some((type_args, instance)) = self.callee_instances.get(&node).cloned() {
-            return self.instance_at_call(node, &type_args, instance);
-        }
-        if self.deferred_conversions.contains(&node) {
-            return Ok(Conversion::None);
-        }
+    /// How the value of the expression `node`, of a generic function type
+    /// or an overload set's (`overload_sets`), flows at its root where it
+    /// is, as the rule of row `generic-value-conversions` reads it
+    /// (`generic_conversions::root_conversion`).
+    pub(super) fn root_conversion_of(&mut self, node: Node) -> RootConversion {
         // (An argument packed into a member of a rest parameter's union
         // flows into that member's element, where TypeScript's relation of
         // the arguments' tuple to the member instantiates it, I-412.)
         // (Taken: the call notes it again where it packs it again.)
-        let root = match self.packed_argument_slots.remove(&node) {
+        match self.packed_argument_slots.remove(&node) {
             Some(slot) => {
                 self.checker.begin_query();
                 crate::generic_conversions::root_conversion_at(
@@ -415,7 +400,44 @@ impl Lowerer<'_, '_> {
                 &mut self.argument_positions,
                 node,
             ),
-        };
+        }
+    }
+
+    /// The `InstantiateFunction` of `value`, which the expression `node`
+    /// is and whose lowering entered `reached` levels below the current
+    /// one, at `type_args`, of the type `target`.
+    pub(super) fn push_instantiation(
+        &mut self,
+        node: Node,
+        (value, reached): (ExprId, u32),
+        type_args: Vec<Type>,
+        target: Type,
+    ) -> Step<(ExprId, Type)> {
+        self.sink(node, reached, 1)?;
+        let span = self.span(node)?;
+        let id = self.push_expr(
+            TypedExprKind::InstantiateFunction { value, type_args },
+            span,
+            target.clone(),
+        )?;
+        Ok((id, target))
+    }
+
+    /// Where the expression `node`, of the generic function type `ty`,
+    /// flows, as the rule of row `generic-value-conversions` reads it too
+    /// (`generic_conversions::root_conversion`): a branch of a conditional
+    /// callee at the call's type arguments ([`Self::instance_at_call`]),
+    /// the right operand of an `=` whose value is read where its write
+    /// converts it (`assignments`), and any other value where the relation
+    /// relates it to its slot.
+    fn conversion_of(&mut self, node: Node, ty: &Type) -> Step<Conversion> {
+        if let Some((type_args, instance)) = self.callee_instances.get(&node).cloned() {
+            return self.instance_at_call(node, &type_args, instance);
+        }
+        if self.deferred_conversions.contains(&node) {
+            return Ok(Conversion::None);
+        }
+        let root = self.root_conversion_of(node);
         // An operand TypeScript leaves out of its operator's type, or a part
         // of it, flows to no slot of that type.
         if !matches!(root, RootConversion::None) && self.is_part_of_left_out(node) {
@@ -866,7 +888,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// The refusal at `node` of its value at the type `slot`.
-    fn refuse_unconverted(&mut self, node: Node, slot: TypeId) -> super::script::Stop {
+    pub(super) fn refuse_unconverted(&mut self, node: Node, slot: TypeId) -> super::script::Stop {
         let construct = format!(
             "a value of the type `{}` used as `{}`",
             self.recorded_text(node),
@@ -999,18 +1021,28 @@ impl Lowerer<'_, '_> {
         // it holds a function, I-395.)
         let instantiated = self.expression_facts(node).map(|facts| facts.ty);
         let instance = instantiated.map(|ty| self.present_type(ty));
+        let inner_ty = self.expression_facts(inner).map(|facts| facts.ty);
+        self.refuse_ruled_instantiation(node, inner_ty)?;
+        // (Of an overloaded function, each signature that takes the type
+        // arguments is instantiated: the implementation's are those of the
+        // one of most type parameters, CD-035.)
+        let overloaded = inner_ty.is_some_and(|ty| {
+            let present = self.present_value(ty);
+            crate::generic_conversions::is_generic_overload_set(self.checker, self.ast, present)
+        });
         let type_arguments = instance.and_then(|ty| {
             let signatures = self.checker.get_signatures_of_type(ty, SignatureKind::CALL);
             let constructs = self
                 .checker
                 .get_signatures_of_type(ty, SignatureKind::CONSTRUCT);
-            let mut each = signatures.iter();
-            match (each.next(), each.next(), constructs.is_empty()) {
-                (Some(signature), None, true) => self.checker.resolved_type_arguments(*signature),
-                _ => None,
+            if !constructs.is_empty() || (signatures.len() > 1 && !overloaded) {
+                return None;
             }
+            signatures
+                .iter()
+                .filter_map(|signature| self.checker.resolved_type_arguments(*signature))
+                .max_by_key(|arguments| arguments.len())
         });
-        let inner_ty = self.expression_facts(inner).map(|facts| facts.ty);
         // A value of a type parameter whose base constraint is a generic
         // function type (`h<number>` of an `h: F`, `F extends typeof id`)
         // is instantiated through that constraint, which TypeScript
@@ -1018,6 +1050,7 @@ impl Lowerer<'_, '_> {
         // through it as a type parameter's value through its bound (I-414).
         let bounded = inner_ty.and_then(|ty| self.generic_function_bounded(ty));
         let generic = bounded.is_some()
+            || overloaded
             || inner_ty.is_some_and(|ty| {
                 let present = self.present_value(ty);
                 self.is_generic_function_type(present)
@@ -1057,7 +1090,7 @@ impl Lowerer<'_, '_> {
         let mut signature_view = None;
         if let Some(generic_type) = generic_type {
             let lowered = self.lower_type_at(generic_type, inner)?;
-            if !matches!(lowered.peel(), Type::Function { .. }) {
+            if !matches!(lowered.peel(), Type::Function { .. }) && !overloaded {
                 let signatures = self
                     .checker
                     .get_signatures_of_type(generic_type, SignatureKind::CALL);
@@ -1214,9 +1247,9 @@ impl Lowerer<'_, '_> {
 
     /// `InstantiateFunction` of `value`, of the generic function type
     /// `value_ty`, at the lowered `type_arguments` (each with its runtime
-    /// test), of the plain function type `target`. A defence: TypeScript
-    /// instantiates a generic function type's own type parameters, all of
-    /// them, into a plain function type.
+    /// test), of the plain function type `target`, or of an overload set's of
+    /// plain ones. A defence: TypeScript instantiates a generic function
+    /// type's own type parameters, all of them, into a plain function type.
     fn instantiation_of(
         &mut self,
         node: Node,
@@ -1224,13 +1257,11 @@ impl Lowerer<'_, '_> {
         type_arguments: &[TypeId],
         target: &Type,
     ) -> Step<TypedExprKind> {
-        let arity = match value_ty.peel() {
-            Type::Function { generics, .. } => Some(generics.len()),
-            _ => None,
-        };
-        if arity != Some(type_arguments.len())
-            || !matches!(target.peel(), Type::Function { generics, .. } if generics.is_empty())
-        {
+        let takes = |signature: &Type| matches!(signature, Type::Function { generics, .. } if !generics.is_empty() && generics.len() == type_arguments.len());
+        let generic = function_types(value_ty).iter().any(takes);
+        let targets = function_types(target);
+        let plain = !targets.is_empty() && !targets.iter().any(Type::is_generic_function);
+        if !generic || !plain {
             return Err(self.refuse_kind(node));
         }
         if let Some(source) = self.sole_call_signature(node) {
@@ -1633,7 +1664,7 @@ impl Lowerer<'_, '_> {
     /// `target` (`compareSignaturesRelated`), each with its runtime test,
     /// and the target's type, which must be a function type of the
     /// contract.
-    fn instantiation(
+    pub(super) fn instantiation(
         &mut self,
         node: Node,
         source: SignatureId,

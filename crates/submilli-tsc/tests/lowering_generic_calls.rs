@@ -920,7 +920,7 @@ fn a_package_functions_overloads_are_declared_and_called_at_the_resolved_one() {
         "{calls:?}"
     );
     let wrong = "import * as dep from \"@acme/dep\";\nexport const n = dep.pick(1);\n";
-    let (_, diagnostics) = inferred_with(wrong, &[dep.clone()], &[]);
+    let (_, diagnostics) = inferred_with(wrong, &[dep], &[]);
     let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
     // (The one overload of one parameter is the pin's candidate for the
     // error.)
@@ -928,23 +928,7 @@ fn a_package_functions_overloads_are_declared_and_called_at_the_resolved_one() {
         messages,
         ["Argument of type 'number' is not assignable to parameter of type 'string'."]
     );
-    // Its value, of a type of several call signatures, has no form in
-    // the contract: CD-035's (owner INT-125, D-694), not row `overloads`'s
-    // (a program's own repeated call signatures, `lowering.rs`).
-    let value =
-        "import * as dep from \"@acme/dep\";\nfunction main(): void { const f = dep.pick; }\n";
-    let (_, diagnostics) = inferred_with(value, &[dep], &[]);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert!(
-        diagnostics[0]
-            .message
-            .starts_with("this compiler cannot lower the type `{"),
-        "{diagnostics:#?}"
-    );
-    assert!(
-        diagnostics[0].notes[0].1.contains("CD-035, owner INT-125"),
-        "{diagnostics:#?}"
-    );
+    // (Its value: `lowering_overload_sets.rs`.)
 }
 
 #[test]

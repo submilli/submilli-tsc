@@ -758,7 +758,12 @@ impl<'l> Lowerer<'l, '_> {
             for symbol in symbols.iter().copied() {
                 let name = literal_text(self.ast.names.text(&self.checker.sym(symbol).name));
                 let is_member = methods.contains_key(&name) || properties.contains_key(&name);
-                if !is_member {
+                // (A method of several signatures is written from its
+                // declaration, `method_value_type`.)
+                let overloaded = methods
+                    .get(&name)
+                    .is_some_and(|sig| !sig.overloads.is_empty());
+                if !is_member || overloaded {
                     continue;
                 }
                 let member = self.checker.get_type_of_symbol(symbol);

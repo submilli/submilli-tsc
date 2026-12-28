@@ -1,0 +1,6 @@
+# A package exports a dependency's overloaded function, its value and types
+# that hold it (CD-035).
+# name     dir    deps     root
+@t/ov      ov     -        overloads=parse,format,log,isText,box,key,either,load
+@t/re      re     @t/ov
+main       main   @t/ov,@t/re   root

@@ -2104,16 +2104,7 @@ fn a_call_that_may_run_what_writes_ends_the_member_proof() {
         let source = format!(
             "{shapes}export function f(b: V{parameters}): b is V & {{ v: string }} {{\n  {test}\n  {body}\n}}\n"
         );
-        let mut expected = vec![error(at, GUARD)];
-        if body.contains("= Object.assign") {
-            // (Its value has several signatures: `overloads`, INT-125.)
-            expected.push((
-                "STC0025".to_string(),
-                "Object.assign".to_string(),
-                Some("not-lowered"),
-            ));
-        }
-        let found = rejected(&source, &expected);
+        let found = rejected(&source, &[error(at, GUARD)]);
         assert!(
             found[0]
                 .message

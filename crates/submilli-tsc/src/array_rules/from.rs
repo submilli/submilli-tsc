@@ -70,6 +70,82 @@ pub(super) fn error(
     let signature = checker.typed_facts().expression(call.call)?.signature?;
     checker.begin_query();
     let (sources, mappers) = arguments(checker, ast, call)?;
+    let misread = misread(checker, signature, sources, &mappers)?;
+    let ty = shortened(&checker.type_to_string(misread.seen_at));
+    let (message, repair) = match misread.given {
+        Some(given) => {
+            let part = shortened(&checker.type_to_string(misread.source));
+            let given = shortened(&checker.type_to_string(given));
+            (
+                format!(
+                    "`Array.from` gives the elements of `{part}`, a member of the source's union, as `{given}`, and the element type `{ty}` does not hold them"
+                ),
+                UNION_REPAIR,
+            )
+        }
+        None => (
+            format!(
+                "`Array.from` gives `undefined` for each element of a value that has only a `length`, and the element type `{ty}` does not hold `undefined`"
+            ),
+            REPAIR,
+        ),
+    };
+    Some(Diagnostic::stc(Stc::ArrayFromArrayLike, span, message).with_note(repair))
+}
+
+/// Whether `signature` is one of the prelude's `Array.from`, or an instance
+/// of one.
+pub(crate) fn is_array_from(checker: &mut Checker<'_>, ast: &Ast, signature: SignatureId) -> bool {
+    let declaration = checker.sig(signature).declaration;
+    if declaration.is_nil() || declaration.kind(ast) != SyntaxKind::MethodSignature {
+        return false;
+    }
+    let (name, owner) = (declaration.name(ast), declaration.parent(ast));
+    name.kind(ast) == SyntaxKind::Identifier
+        && name.text(ast) == "from"
+        && owner.kind(ast) == SyntaxKind::InterfaceDeclaration
+        && owner.name(ast).text(ast) == "ArrayConstructor"
+        && checker.is_prelude_declaration(declaration)
+}
+
+/// Whether the value of `Array.from`, received at a function type of the
+/// signature `target` as its overload `instance`, gives a caller that
+/// passes `target`'s parameters what [`error`] rejects of a call.
+pub(crate) fn is_misread_at(
+    checker: &mut Checker<'_>,
+    instance: SignatureId,
+    target: SignatureId,
+) -> bool {
+    let passed = checker.get_parameter_count(target);
+    // (A target of no parameter: `Array.from` is not assignable to it.)
+    if passed == 0 {
+        return false;
+    }
+    let source = checker.get_type_at_position_exported(target, 0);
+    let mapper = (passed > 1).then(|| checker.get_type_at_position_exported(target, 1));
+    let mappers: Vec<TypeId> = mapper.into_iter().collect();
+    misread(checker, instance, vec![source], &mappers).is_some()
+}
+
+/// A source whose elements are seen at a type that does not hold them.
+struct Misread {
+    /// The source, or the member of its union.
+    source: TypeId,
+    /// The type of its elements; `None` where it has none, but a `length`.
+    given: Option<TypeId>,
+    /// The type they are seen at.
+    seen_at: TypeId,
+}
+
+/// The first of `sources`, given to `Array.from` as `signature` with one of
+/// the callbacks `mappers`, whose elements are seen at a type that does not
+/// hold them.
+fn misread(
+    checker: &mut Checker<'_>,
+    signature: SignatureId,
+    sources: Vec<TypeId>,
+    mappers: &[TypeId],
+) -> Option<Misread> {
     let mut by_length = Vec::new();
     for source in sources {
         by_length.extend(passed_by_length(checker, signature, source));
@@ -77,39 +153,21 @@ pub(super) fn error(
     if by_length.is_empty() {
         return None;
     }
-    let seen_at = seen_at(checker, signature, &mappers);
+    let types = seen_at(checker, signature, mappers);
     let undefined = checker.undefined_type;
-    for part in by_length {
-        let given = iterated_type(checker, part);
+    by_length.into_iter().find_map(|source| {
+        let given = iterated_type(checker, source);
         let element = given.unwrap_or(undefined);
-        let Some(&ty) = seen_at
+        let seen_at = types
             .iter()
-            .find(|&&ty| !checker.is_type_assignable_to_exported(element, ty))
-        else {
-            continue;
-        };
-        let ty = shortened(&checker.type_to_string(ty));
-        let (message, repair) = match given {
-            Some(given) => {
-                let part = shortened(&checker.type_to_string(part));
-                let given = shortened(&checker.type_to_string(given));
-                (
-                    format!(
-                        "`Array.from` gives the elements of `{part}`, a member of the source's union, as `{given}`, and the element type `{ty}` does not hold them"
-                    ),
-                    UNION_REPAIR,
-                )
-            }
-            None => (
-                format!(
-                    "`Array.from` gives `undefined` for each element of a value that has only a `length`, and the element type `{ty}` does not hold `undefined`"
-                ),
-                REPAIR,
-            ),
-        };
-        return Some(Diagnostic::stc(Stc::ArrayFromArrayLike, span, message).with_note(repair));
-    }
-    None
+            .copied()
+            .find(|&ty| !checker.is_type_assignable_to_exported(element, ty))?;
+        Some(Misread {
+            source,
+            given,
+            seen_at,
+        })
+    })
 }
 
 /// The types the call's source may have, and its callback: the arguments',

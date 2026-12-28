@@ -1,0 +1,5 @@
+# The value of a package's overloaded function, called at each of its
+# signatures and passed where values go (CD-035).
+# name     dir    deps     root
+@t/ov      ov     -        overloads=parse,format,log,isText
+main       main   @t/ov   root

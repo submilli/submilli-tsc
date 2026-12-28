@@ -390,6 +390,12 @@ pub(super) struct Lowerer<'l, 'a> {
     /// converts them (`assignments`, INT-048): lowered as the generic
     /// value they are.
     pub(super) deferred_conversions: FxHashSet<Node>,
+    /// Of a package, the types of the sets of `Array.from` and
+    /// `Object.assign` its types hold (`ruled_values`).
+    pub(super) ruled_sets: Vec<(super::ruled_values::Ruled, Type)>,
+    /// The function type the call last asked about views its callee as
+    /// (`overload_sets`), which the view takes.
+    pub(super) call_view: Option<(Node, Type)>,
     /// The aliases that each kept lowering writes out with their bodies
     /// (`Type::Alias`), for the kept types that write any (`types`).
     pub(super) lowered_labels: FxHashMap<TypeId, Vec<SymbolId>>,
@@ -1326,6 +1332,8 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             schema_problems: FxHashMap::default(),
             compared_parameters: std::collections::BTreeMap::new(),
             deferred_conversions: FxHashSet::default(),
+            ruled_sets: Vec::new(),
+            call_view: None,
             lowered_labels: FxHashMap::default(),
             tested_types: std::collections::BTreeMap::new(),
             unfollowed_tests: std::collections::BTreeSet::new(),
@@ -1346,7 +1354,7 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             instantiated_calls: FxHashSet::default(),
             generic_parameter_names: FxHashMap::default(),
             argument_positions: crate::generic_conversions::ArgumentPositions::default(),
-            rule_memo: crate::generic_conversions::WalkMemo::default(),
+            rule_memo: crate::generic_conversions::WalkMemo::of_the_lowering(),
             binder_names: FxHashMap::default(),
             states_implied_constraints: true,
             implied_constraint_nodes: 0,
@@ -3943,26 +3951,13 @@ impl Lowerer<'_, '_> {
         self.refuse_type_outside(node, t, outside)
     }
 
-    /// Whether `t` is the type of a function or a method a package
-    /// declares (its symbol a function's or a method's, each declaration in
-    /// a library file): an overloaded one's value (`ask`, `Array.from`) is
-    /// CD-035's (D-694, D-1020), not a program's own overloads.
-    fn is_package_function_type(&mut self, t: TypeId) -> bool {
-        let symbol = self.checker.ty(t).symbol;
-        if symbol.is_nil()
-            || !self
-                .checker
-                .sym(symbol)
-                .flags
-                .intersects(SymbolFlags::FUNCTION | SymbolFlags::METHOD)
-        {
-            return false;
-        }
-        let declarations = self.checker.sym(symbol).declarations.to_vec();
-        !declarations.is_empty()
-            && declarations
-                .iter()
-                .all(|declaration| !self.is_script_declaration(*declaration))
+    /// Whether `t` is the type of a package's function or method
+    /// (`generic_conversions::is_package_function_type`): an overloaded
+    /// one's value (`ask`, `Array.from`) is lowered (`overload_sets`,
+    /// CD-035); a program's own overloads, and a type of several call
+    /// signatures written as one, are not.
+    pub(super) fn is_package_function_type(&mut self, t: TypeId) -> bool {
+        crate::generic_conversions::is_package_function_type(self.checker, self.ast, t)
     }
 
     /// [`refuse_type`](Self::refuse_type) of `t`, which is outside the
@@ -4038,13 +4033,6 @@ impl Lowerer<'_, '_> {
                 let text = self.type_text(t);
                 let construct = format!("the type `{text}`");
                 let note = match outside {
-                    super::types::Outside::Overloads if self.is_package_function_type(t) => {
-                        "the value of an overloaded function or method of a package (a type of \
-                         several call signatures) is not lowered yet (CD-035, owner INT-125); \
-                         call it where it is named, or pass a function of one signature that \
-                         calls it"
-                            .to_string()
-                    }
                     super::types::Outside::Overloads => {
                         "a type of several call signatures (an overloaded function's value, or a \
                          type literal of repeated call signatures) has no form in the runtime's \

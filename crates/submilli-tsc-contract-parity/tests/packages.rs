@@ -4,7 +4,7 @@
 //! (`crates/interpreter/tests/fixtures.rs` at the pin, `run_packages_fixture`):
 //!
 //! - a case is a directory with a `packages.manifest`, one package a line,
-//!   `<name> <dir> <deps|-> [root] [upstream] [test=<package>] [config:<key>=<value>]…`:
+//!   `<name> <dir> <deps|-> [root] [upstream] [test=<package>] [overloads=<function>,…] [config:<key>=<value>]…`:
 //!   the package `<name>` of the `.ts` files of `<dir>`, each a module by
 //!   its path in the directory without its extension (the root module
 //!   `lib`), which depends on `<deps>` (comma-separated), compiled with
@@ -15,7 +15,12 @@
 //!   imports the package's non-entry modules by relative path, the package
 //!   compiled for its tests (`PackageSurface::WithTestModules`); the entry
 //!   marked `upstream` compiles through the engine's own front end, as a
-//!   package that another compiler built;
+//!   package that another compiler built; each function of `overloads=` is
+//!   declared as an overloaded one, as a package of another compiler may
+//!   declare it (Submilli writes no overloads, row `overloads`): the module
+//!   exports its signatures in order as `<function>__1`, `<function>__2`, …,
+//!   which the declaration holds as the overloads of `<function>`, whose
+//!   body implements them ([`declare_overloads`]);
 //! - each package compiles through our front end and the engine
 //!   (`compile_package_request` with `TscFrontEnd`), in the order of its
 //!   dependencies, against the declarations of its dependencies and,
@@ -51,14 +56,17 @@ use common::back_end::{
 use common::ledger::{Ledger, NO_RESULT};
 use common::on_big_stack;
 use common::stated::Stated;
-use submilli_front_end::{CheckedPackage, FrontEnd, ModulePath, PackageDeclaration, Severity};
+use submilli_front_end::{
+    CheckedPackage, FrontEnd, MethodOverload, ModulePath, PackageDeclaration, Severity, ValueKind,
+    ValueSymbol,
+};
 use submilli_tsc::{Feature, FeaturedFrontEnd, Features, TscFrontEnd};
 use submilli_tsc_contract_parity::up;
 
 const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/packages");
 
 /// How many cases there are at least: one that goes missing is noticed.
-const CASES_AT_LEAST: usize = 135;
+const CASES_AT_LEAST: usize = 144;
 
 /// The outcomes of upstream's fixtures that do not run to the end.
 const OUTCOMES: &str = concat!(
@@ -170,6 +178,8 @@ struct Entry {
     is_upstreams: bool,
     /// Of the root, the package it is a test of.
     test_of: Option<String>,
+    /// The functions its declaration overloads.
+    overloads: Vec<String>,
     /// The overrides of the package's `config` module, where it has any.
     config: Option<BTreeMap<String, String>>,
 }
@@ -187,12 +197,13 @@ fn manifest(path: &Path) -> Result<Vec<Entry>, String> {
         let fields: Vec<&str> = line.split_whitespace().collect();
         let [name, dir, deps, rest @ ..] = fields.as_slice() else {
             return Err(format!(
-                "a manifest line is `<name> <dir> <deps|-> [root] [upstream] [test=<package>] [config:<key>=<value>]…`: {line}"
+                "a manifest line is `<name> <dir> <deps|-> [root] [upstream] [test=<package>] [overloads=<function>,…] [config:<key>=<value>]…`: {line}"
             ));
         };
         let mut is_root = false;
         let mut is_upstreams = false;
         let mut test_of = None;
+        let mut overloads = Vec::new();
         let mut config: Option<BTreeMap<String, String>> = None;
         for field in rest {
             if *field == "root" {
@@ -201,6 +212,8 @@ fn manifest(path: &Path) -> Result<Vec<Entry>, String> {
                 is_upstreams = true;
             } else if let Some(package) = field.strip_prefix("test=") {
                 test_of = Some(package.to_string());
+            } else if let Some(functions) = field.strip_prefix("overloads=") {
+                overloads = functions.split(',').map(str::to_string).collect();
             } else if let Some((key, value)) = field
                 .strip_prefix("config:")
                 .and_then(|pair| pair.split_once('='))
@@ -223,6 +236,7 @@ fn manifest(path: &Path) -> Result<Vec<Entry>, String> {
             is_root,
             is_upstreams,
             test_of,
+            overloads,
             config,
         });
     }
@@ -302,6 +316,58 @@ fn transitive(entry: &Entry, entries: &[Entry]) -> Vec<String> {
     seen
 }
 
+/// Declares each of `functions` of `declaration` as overloaded, by the
+/// signatures of the functions `<function>__1`, `<function>__2`, … it
+/// declares, which it declares no more: the function's own body stays the
+/// one implementation, with its type parameters at run time.
+fn declare_overloads(
+    declaration: &mut PackageDeclaration,
+    functions: &[String],
+) -> Result<(), String> {
+    for name in functions {
+        let mut signatures = (1..)
+            .map_while(|position| declaration.values.remove(&format!("{name}__{position}")))
+            .map(|value| {
+                let mut signatures = value.kind.function_signatures().unwrap_or_default();
+                signatures.pop().filter(|_| signatures.is_empty())
+            });
+        let (Some(Some(first)), Some(rest)) = (
+            signatures.next(),
+            signatures.collect::<Option<Vec<MethodOverload>>>(),
+        ) else {
+            return Err(format!("`{name}` has no signatures of one function each"));
+        };
+        let value = declaration.values.get_mut(name);
+        let Some(ValueSymbol {
+            mangled_name,
+            kind:
+                ValueKind::Function {
+                    generics,
+                    params,
+                    ret,
+                    type_predicate,
+                    overloads,
+                    ..
+                },
+            ..
+        }) = value
+        else {
+            return Err(format!("the package declares no function `{name}`"));
+        };
+        if let Some(runtime) = declaration.runtime_functions.get_mut(mangled_name)
+            && !generics.is_empty()
+        {
+            runtime.generic_count = generics.len();
+        }
+        *generics = first.generics;
+        *params = first.params;
+        *ret = first.ret;
+        *type_predicate = first.predicate;
+        *overloads = rest;
+    }
+    Ok(())
+}
+
 /// The run of the case at `path`: its packages compiled through our front
 /// end `front_end` and the engine, then its script compiled and run with
 /// them linked; with, in `differences`, how each package's check (every
@@ -365,7 +431,8 @@ fn run_case(
             (&dependencies, &transitive),
             &options,
         ) {
-            Ok(package) => {
+            Ok(mut package) => {
+                declare_overloads(&mut package.declaration, &entry.overloads)?;
                 compiled.insert(entry.name.clone(), package);
                 order.push(entry.name.clone());
             }

@@ -557,6 +557,9 @@ impl<'l> Lowerer<'l, '_> {
         callee: Node,
         receiver: Option<&super::dispatch::Temporary>,
     ) -> Step<(TypedExprKind, Type)> {
+        if let Some(call) = self.overload_object_call(node, callee, receiver)? {
+            return Ok(call);
+        }
         let ast = self.ast;
         let ((value, value_ty), reached) =
             self.reach(|lowerer| lowerer.lower_expression(callee))?;

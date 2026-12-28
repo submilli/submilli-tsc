@@ -1,0 +1,5 @@
+# A generic overloaded function's value converted to a function type tests its
+# cast by the type argument the conversion infers (CD-035).
+# name     dir    deps     root
+@t/ov      ov     -        overloads=box,key,either,load
+main       main   @t/ov   root

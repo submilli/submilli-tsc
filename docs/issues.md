@@ -16862,20 +16862,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `Array(n).fill("x")` as its `new` (D-1098; a test gives the prelude the call
   signatures), so the re-pin adds a parity script of it and nothing else.
 
-## I-909 — The value of an overloaded function of the prelude is refused
-
-- Programs (INT-160, 2026-12-25): `const f = Array.from; f([1])`, `{ from:
-  Array.from }`, `const a = Object.assign`, `const find = xs.find`, and
-  `Array.from` or `Object.assign` passed as a callback.
-- TypeScript: accepted (a value of an overload set); JavaScript runs them
-  (`xs.find` called apart from `xs` throws).
-- Ours: "the value of an overloaded function" (STC0025), as of a package's
-  (CD-035): the prelude at `f354577a` gives `Array.from`, `Object.assign`,
-  `every`, `filter`, `find` and `findLast` several signatures (SUB-2694),
-  where each had one before and was a value the lowering wrote. Their calls
-  lower by the signature TypeScript chose.
-- Owner: INT-125 (CD-035 `Approved`, SUB-2645).
-
 ## I-910 — The retry of timing tests does not know a clock read in another file
 
 - Found by INT-160's gate (2026-12-25) on a loaded machine:
@@ -19498,3 +19484,192 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   SUB-2390), so the program does not run lowered either until that is fixed.
 - Owner: INT-098 (the audit of the full lowering's refusals): pack the arguments as
   the base takes them, an array of its element type or its tuple, held at the interface.
+
+## I-2034 — Upstream note: a direct call of an overload shorter than the function's merged parameters does not compile
+
+- Program (INT-125, 2026-12-28): a package declares `parse(text: string): number;
+  parse(text: string, radix: number): number;` over one implementation, `parse(text:
+  string, radix?: number)`; a script calls `parse("7")`. A generic one: `box<T>(value: T):
+  Box<T>; box<T>(value: T, times: number): Box<T>[];`, called `box("a")`.
+- JavaScript: `7`; `{ value: "a" }`.
+- The pinned back end: "direct-call argument count mismatch" (codegen); the generic one's
+  module does not load ("type mismatch: expected (ref null $type) but nothing on stack").
+  The review base gives the same. The import's parameters are the merge of the overloads',
+  two, and the call holds the one argument of the overload it resolved to, as upstream's own
+  front end writes it (`infer_single_function_candidate`); `emit_direct_call` asks for as
+  many arguments as the merge has.
+- The function's value runs (`const f = parse; f("7")`): its call passes the arguments
+  written, and the closure's adapter fills in the rest.
+- Proposed fix: fill in the arguments a direct call leaves out of the merge with
+  `undefined`, as the adapter does.
+- Linear: SUB-2882. Row `overload-direct-call`; parity
+  `packages/modules/overloaded_direct_call_of_fewer_arguments` and
+  `packages/modules/overloaded_generic_direct_call_of_fewer_arguments`, in the ledger.
+- Owner: none to build here; the re-pin that brings the fix.
+
+## I-2035 — The value of an overloaded function of a virtual package is refused
+
+- Program (INT-125, 2026-12-28): `const f = search;` of a function of a virtual package
+  (`@tools`, `@mcp/…`) that its declaration gives two signatures.
+- TypeScript: accepted.
+- Ours: "a generic or overloaded function of a virtual package read as a value" (STC0025),
+  as at the review base. Such a function has no implementation in the engine to take the
+  value of: the lowering writes an adapter with the parameters of the one signature it
+  dispatches (`function_values`' `virtual_value`), and one of several signatures needs an
+  adapter that passes on the arguments it is given. The catalogs that declare virtual
+  packages give each function one signature, so no program meets it today.
+- Owner: INT-098 (the audit of the full lowering's refusals).
+
+## I-2036 — Upstream note: an overloaded function's value at a rest function type is called with the packed array
+
+- Program (INT-125's generated programs, 2026-12-28): a package declares `label(name: string,
+  ...levels: number[]): string; label(name: number): string;` over one implementation,
+  `label(name: string | number, level?: number)`; a script holds `const f: (name: string,
+  ...levels: number[]) => string = label;` and calls `f("a", 1, 2)` and `f("a")`.
+- JavaScript: `a/1`, `a/undefined`.
+- The pinned back end: `a/1,2`, `a/`: the call packs its arguments by the type, and the
+  implementation takes the array as `level`. The program was refused before INT-125 (STC0025).
+  A call of the set's own value is right, as it is viewed at the call's arguments (D-1398).
+  An implementation whose rest parameter is at another place than the type's is called so too
+  (`gr<T>(...xs: T[])` held at `(a: string, ...n: string[]) => string[]`).
+- The cause is row `fixed-function-at-rest-type`'s: the back end has no adapter that hands a
+  packed array's elements to the parameters of the function it calls. That row's programs of one
+  signature are rejected since PRF-018 (O-35(b)); an overload's declared parameters match the
+  type here, and only the implementation's, which the program does not see, do not.
+- Proposed fix: the adapter of SUB-1828, chosen by `RuntimeFunction::has_rest` and the
+  implementation's parameters, for a `FunctionRef` of an overloaded function too.
+- Linear: SUB-1828. Parity `packages/modules/overloaded_value_at_a_rest_type`, in the ledger.
+- Owner: none to build here; the re-pin that brings the fix.
+
+## I-2037 — A function of a rest parameter counts an optional argument its call leaves out
+
+- Program (INT-125's generated programs, 2026-12-28; the same at the base): `function
+  many(...xs: unknown[]): number { return xs.length; } const f: (a: string, b?: number) =>
+  number = many; f("x");`.
+- JavaScript: `1`.
+- Ours: `2`: a call of a function value writes `undefined` for each optional parameter it leaves
+  out, and the function packs it. The value of an overloaded function is called at the arguments
+  the call writes (`overload_sets`' `overload_view`, D-1398), which gives JavaScript's count; a
+  value of one signature could be viewed the same way.
+- Owner: INT-098 (the audit of the full lowering).
+
+## I-2038 — The value of `Array.from` or `Object.assign` where the rules of its calls do not see it
+
+- Programs (INT-125's behavior review, round 1, 2026-12-28), each refused (STC0025) since D-1401,
+  as the value was before INT-125: `const f: (s: { readonly length: number }) => number[] =
+  Array.from`; `const f: (t: { a: number }, s: Q) => { a: number } & Q = Object.assign`;
+  `const f = Array.from<number>`; a package's `export const assign = Object.assign`. Of the first
+  fix check: `const f: <T>(s: { readonly length: number }) => T[] = Array.from`, the same from
+  inside another value (`[Array.from]` at an array of that type), and `function mk<T extends {},
+  U>(): (t: T, u: U) => T & U { return Object.assign; }`.
+- TypeScript: accepted. JavaScript: `f({ length: 2 })[0]` is `undefined`, `f({ a: 1 }, new
+  Q()).m()` throws, and a consumer's `assign(c, { v: "x" })` leaves a string in a number.
+- The rules of rows `array-from-array-like` (O-124), `object-assign-member-type` (O-174),
+  `interface-instance-spread` (O-169) and `builtin-namespace-write` (O-151), and the type of the
+  call of rows `object-assign-*-source` (O-215 to O-217), know the call by the method's
+  declaration. A function type of the program's has another, and a package's declaration none.
+- What is left: the first two are errors of those rows, not limits of the lowering, and should be
+  written so, at the flow; the instantiation and the export have right uses too (`f([1])`), which
+  need the mark of the method kept through `getInstantiatedTypePart`'s copy of its signatures (a
+  flow of such a value from inside an object is seen by no conversion) and in the declaration of a
+  package (the contract has no form for it: a consumer could know the set by its shape). At a
+  function type of type parameters the value is refused whole, so also where it is right (`<T>(s:
+  Iterable<T>) => T[]`): each overload is to be asked as at a plain one; a type parameter of an
+  enclosing function is what each instance makes it, which no rule reads (`Object.assign(t, u)`
+  itself, of a `u: U` that is a string, gives a `T & U` whose `length` is not there, at the base
+  too).
+- Owner: PRF-185.
+
+## I-2039 — A value of an instantiation expression of `Object.assign` declares its result with an error
+
+- Program (INT-125's behavior review, round 1, 2026-12-28; the same at the base): `class Q { q = 2;
+  m(): number { return 2; } } const f = Object.assign<{ a: number }, Q>; const r = f({ a: 1 }, new
+  Q()); r.q`.
+- TypeScript: accepted. Ours: TS2322 at `r`, "Type '{ a: number; } & { q: number; }' is not
+  assignable to type '{ a: number; } & Q'", though nothing there is written. The same of a `string`
+  source and of one that may be `undefined`; `Object.assign<…>(…)` itself and `f<…>(…)` of a plain
+  value are right.
+- The call's type is corrected (`hook_object_assign`), and the declared type of `r` is read by
+  another way that does not correct it: a signature of no type parameters left is resolved with no
+  inference, so `getReturnTypeOfSingleNonGenericSignature` may type it. To trace.
+- The program is refused beside it (I-2038), so nothing else shows it.
+- Owner: PRF-185.
+
+## I-2040 — A set of overloads kept once for each call and flow of its value
+
+- Program (INT-125's Rust review, round 1, 2026-12-28): a package's function of N overloads of one
+  literal each, `const f = f0;` and M calls `f("k…")`: 100 × 500 take 0.17 s and 113 MB, 200 × 2000
+  1.3 s and 681 MB, 400 × 4000 5.4 s and 2.6 GB (0.24 s and 44 MB called by name); M flows to a
+  function type as much a flow.
+- Each call's view writes the whole set in its `Type::Refined` (the contract's form of a view, twice
+  in a `Cast`), and finds its overload among the N. It ends, and no source grows it past signatures
+  × calls (D-204).
+- Owner: HRD-002.
+
+## I-2041 — Uses of an overloaded function's value that TypeScript takes and the lowering refuses
+
+- Programs (INT-125's behavior review, round 1, 2026-12-28), each STC0025, as at the base, with a
+  package's `either(value: string): string; either<T>(value: T[], at: number): T | undefined` and
+  `box<T>(value: T): Box<T>; box<T>(value: T, times: number): Box<T>[]`:
+  - `const f: (v: string[], at: number) => number | undefined = either`, which TypeScript takes
+    only as it relates the overload with its type parameter erased: no instance of it fits;
+  - `const b: ((v: string) => Box<string>) & ((v: number) => Box<number>) = box` (an instance for
+    each part);
+  - `const c: typeof b = box` of a `const b = box<string>` (the same, of two signatures);
+  - `boxes<number>` of another package's `export const boxes = box`: a consumer reads its type as a
+    written one of several signatures (a flow of `boxes` to a function type runs).
+- Owner: INT-047 (the forms of a generic value that wait for upstream's conversions, SUB-2406); the
+  last may be lowered with no change of upstream's.
+
+## I-2042 — An optional call of a field of an interface intersected with a function type fails the compile
+
+- Program (INT-125's behavior review, round 1, 2026-12-28; the same at the base): `interface S { (a:
+  string): string } const g: { m?: S & ((a: number) => string) } = { m: (a: string | number):
+  string => `${a}!` }; g.m?.("s");`.
+- JavaScript: `s!`. Ours: "internal compiler failure … a cast that is no callee's view" (the call
+  resolved to the interface's signature, past a `?.`). `g.m?.(2)`, and the same type held in a
+  local, run.
+- Owner: INT-098 (the audit of the full lowering).
+
+## I-2043 — The value of a package's overloaded function received with other type parameters traps at a checked cast
+
+- Programs (INT-125's behavior review, fix check 1, 2026-12-28), each STC0025 at the base, with a
+  package's `function twice(a: string): string; function twice<B>(a: unknown, b: unknown): B;
+  function twice<B>(a: unknown, b?: unknown): B | string { return b === undefined ? "s" : (b as B); }`
+  and `two` of the overloads `<A, B>(a: unknown, b: unknown) => B` and `<A>(a: unknown) => A`:
+  - `const f: (a: string, b: unknown) => unknown = twice; f("a", 5)`: the first overload that fits,
+    `(a: string) => string`, has no type parameters, so the value is viewed as it and the one
+    implementation is given no `B`;
+  - `const f: <Y, X>(a: unknown, b: unknown) => Y = two; f<number, string>("a", 5)`: the type
+    arguments are the target's by position, not the overload's.
+- JavaScript: `5`, `5`. Ours: `TypeError: type mismatch: expected B, got number`, at the
+  implementation's `b as B`. Where it checks no value at a type parameter, the result is right.
+- The first is to be instantiated with `unknown` for each type parameter, as a generic overload of
+  fewer is (`convert_overload_set`); the second is form G2 of row `generic-value-conversions`
+  (O-141), which a program's own function has as STC0036 and a set of overloads has not.
+- Owner: INT-047.
+
+## I-2044 — The view of a call through a part of a program's own intersection has no type limit
+
+- Program (INT-125's Rust review, fix check 1, 2026-12-28; the same at the base): `function go(f: ((x:
+  A | undefined) => number) & ((x: B | string) => number)): number { return f(undefined) + f("a"); }`
+  of two object types `A` and `B` of 22,000 fields each.
+- JavaScript: `2`, and ours. The callee's view writes the intersection and the part called in one
+  type, past the 65,536 parts that a type may have, and nothing checks it (`view_function_part`); a
+  package's overload set is checked there (INT-125), since its value was refused before.
+- The limit is of a type the program has, not of a view the lowering writes: count the view's own
+  type once, or check the view and refuse what ran. It is at most twice the limit a view.
+- Owner: HRD-002.
+
+## I-2045 — `Object.assign` of a source typed as a `Pick` of a class's method takes the method as copied
+
+- Program (INT-125's behavior review, fix check 2, 2026-12-28; the same at the base): `class Q { q = 2;
+  m(): string { return "m" + this.q; } } const q: Pick<Q, "m"> = new Q(); Object.assign({ a: 1 },
+  q).m()`.
+- JavaScript: throws a `TypeError`, the method is the prototype's. Ours: `"m2"`, in silence, of a
+  direct call and of the value at a function type of that source. Rows `object-assign-instance-source`
+  (O-217) and `interface-instance-spread` (O-169) read a class or an interface, not a type mapped
+  from one.
+- Beside it (the Rust review's): `const j: { from: <T>(s: { readonly length: number }) => T[] } =
+  Array;`, which the checker rejects, has the lowering's STC0025 at the same place as a second error.
+- Owner: PRF-185.

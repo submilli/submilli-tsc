@@ -22,7 +22,7 @@
 //! as `Object`'s call signature calls a union with an interface member.
 
 use submilli_front_end::typed_ast::TypedExprKind;
-use submilli_front_end::{ExprId, Member, Span, Type};
+use submilli_front_end::{ExprId, GenericArgument, GenericParameters, Member, Span, Type};
 
 use super::calls::covered_view;
 use super::script::{Lowerer, Step};
@@ -45,7 +45,7 @@ pub(super) enum ByType {
 
 /// Which signature of `Object` a call of a union's value goes through.
 #[derive(Clone, Copy)]
-enum ObjectSignature {
+pub(super) enum ObjectSignature {
     /// A call: the value's call signature.
     Call,
     /// A `new`: the value's construct signature (CD-015).
@@ -110,6 +110,9 @@ impl Lowerer<'_, '_> {
         callee: Node,
         receiver: Option<&super::dispatch::Temporary>,
     ) -> Step<(TypedExprKind, Type)> {
+        if let Some(call) = self.overload_object_call(node, callee, receiver)? {
+            return Ok(call);
+        }
         let resolved = self.resolved_signature(node);
         // A union with a member that is no function type (an interface with
         // a call signature, `StringConstructor`) is called through the call
@@ -405,12 +408,7 @@ impl Lowerer<'_, '_> {
             original: Box::new(value_ty),
             ty: Box::new(function),
         };
-        if let Err(exceeded) = submilli_front_end::type_size::check(&refined) {
-            let span = self.span(callee)?;
-            return Err(super::script::Stop::Failed(
-                super::types::TypeLimit::from(exceeded).into_failure(Some(span)),
-            ));
-        }
+        self.check_view(callee, &refined)?;
         Ok(refined)
     }
 
@@ -507,15 +505,30 @@ impl Lowerer<'_, '_> {
             // StrFn`), TypeScript calls it by the one the arguments fit: the
             // function type whose signature the checker resolved the call to
             // (I-249). (One of an interface is called through it, `calls`.)
-            _ => match self.resolved_function_part(node, callee, &value_ty) {
-                Some(function) => function,
-                None => return Ok((value, value_ty)),
-            },
+            // One of several function types is viewed at the call's
+            // arguments (`overload_sets`).
+            sole => {
+                let view = if sole.is_some() {
+                    self.resolved_function_part(node, callee, &value_ty)
+                } else {
+                    self.overload_view(node, callee, &value_ty)
+                };
+                match view {
+                    Some(function) => function,
+                    None => return Ok((value, value_ty)),
+                }
+            }
         };
         let viewed = Type::Refined {
             original: Box::new(value_ty.clone()),
             ty: Box::new(function),
         };
+        // (Not of an intersection the program writes, whose view may be past
+        // the limit where its type is not: I-2044.)
+        let own = self.expression_facts(callee).map(|facts| facts.ty);
+        if own.is_some_and(|own| self.is_of_package_functions(own)) {
+            self.check_view(callee, &viewed)?;
+        }
         let span = self.span(callee)?;
         self.sink(node, reached, 1)?;
         let cast = self.push_expr(
@@ -541,7 +554,7 @@ impl Lowerer<'_, '_> {
     /// does (a signature of another part, an interface's, an instance the
     /// call made). The intersection has as many parts as the checker made,
     /// each looked at once.
-    fn resolved_function_part(
+    pub(super) fn resolved_function_part(
         &mut self,
         node: Node,
         callee: Node,
@@ -564,15 +577,19 @@ impl Lowerer<'_, '_> {
         } else {
             ty
         };
+        // (Of `f?.(x)`, the type of the value that is called.)
+        let ty = self.checker.get_non_nullable_type(ty);
         let constituents = match &self.checker.ty(ty).data {
             crate::prelude::TypeData::Intersection(intersection) => {
                 intersection.union_or_intersection.types.to_vec()
             }
-            _ => return None,
+            // An overloaded function's own type (`overload_sets`).
+            _ => vec![ty],
         };
-        // The part that holds the signature itself; where none does, the part
-        // of its declaration: a call of an optional chain resolves to the
-        // checker's copy of the signature (`getOptionalCallSignature`). Two
+        // The signature itself; where no part has it, the one of its
+        // declaration: a call of an optional chain resolves to the
+        // checker's copy of the signature (`getOptionalCallSignature`), and
+        // one of a generic signature to its instance. Two
         // parts of one declaration (instances of one generic alias,
         // `G<number> & G<string>`) are told apart by the signature only.
         let declaration = self.checker.sig(signature).declaration;
@@ -582,24 +599,31 @@ impl Lowerer<'_, '_> {
             let signatures = self
                 .checker
                 .get_signatures_of_type(constituent, SignatureKind::CALL);
-            if signatures.contains(&signature) {
-                held.push(constituent);
-            } else if declaration.is_some()
-                && signatures
-                    .iter()
-                    .any(|own| self.checker.sig(*own).declaration == declaration)
-            {
-                declared.push(constituent);
+            let overloaded = signatures.len() > 1;
+            for own in signatures.iter() {
+                let found = (constituent, overloaded.then_some(*own));
+                if *own == signature {
+                    held.push(found);
+                } else if declaration.is_some() && self.checker.sig(*own).declaration == declaration
+                {
+                    declared.push(found);
+                }
             }
         }
-        let found = match (held.as_slice(), declared.as_slice()) {
+        let (part, overload) = match (held.as_slice(), declared.as_slice()) {
             ([one], _) | ([], [one]) => *one,
             // Several parts of one signature or declaration: no one part.
             _ => return None,
         };
         // (The part was lowered with the callee's type: no refusal here.)
-        let lowered = self.lower_type(found).ok().flatten()?;
-        parts.into_iter().find(|part| **part == lowered).cloned()
+        let lowered = match overload {
+            Some(own) => self.lower_overload(own).ok().flatten()?,
+            None => self.lower_type(part).ok().flatten()?,
+        };
+        parts
+            .into_iter()
+            .find(|part| **part == lowered || *part.peel() == lowered)
+            .cloned()
     }
 
     /// Whether the checker's type of the callee `callee` (in parentheses
@@ -688,7 +712,7 @@ impl Lowerer<'_, '_> {
     /// is recorded as its type parameter, where TypeScript reads a reference
     /// of a union-bounded one as its bound, `getNarrowableTypeForReference`),
     /// `None` where the subset has none.
-    fn callee_type(&mut self, callee: Node) -> Option<Type> {
+    pub(super) fn callee_type(&mut self, callee: Node) -> Option<Type> {
         let ty = self.expression_facts(callee).map(|facts| facts.ty)?;
         let ty = if self
             .checker
@@ -764,16 +788,36 @@ impl Lowerer<'_, '_> {
 
     /// The call `node` of the value `callee` of a union with a member that
     /// is no function type, through `signature`, the function type of the
-    /// call's signature: a `MethodCall` of `Object`'s call signature on the
-    /// value (upstream's `union_has_interface_member`), the callee first,
-    /// then the arguments; for a `new` of a union of constructor types,
-    /// of `Object`'s construct signature (CD-015).
+    /// call's signature ([`Self::object_call`]), the callee first, then the
+    /// arguments.
     fn lower_object_call(
         &mut self,
         node: Node,
         callee: Node,
         signature: &Type,
         kind: ObjectSignature,
+    ) -> Step<(TypedExprKind, Type)> {
+        let (receiver, receiver_ty) = self.lower_receiver(callee)?;
+        covered_view(&receiver_ty)?;
+        let plain = GenericParameters::default();
+        self.object_call(node, (callee, receiver), (signature, &plain), kind, None)
+    }
+
+    /// The call `node` of the value `receiver` (of the expression `callee`)
+    /// by `signature`, the function type its arguments bind: a `MethodCall`
+    /// of `Object`'s call signature on the value (upstream's
+    /// `union_has_interface_member`); for a `new` of a union of constructor
+    /// types, of `Object`'s construct signature (CD-015). Of an overload set
+    /// (`overload_sets`), `generics` are the type parameters of the
+    /// signature the call resolved to, whose type arguments it passes.
+    /// `held` the temporaries of the written arguments, where they are held.
+    pub(super) fn object_call(
+        &mut self,
+        node: Node,
+        (callee, receiver): (Node, ExprId),
+        (signature, generics): (&Type, &GenericParameters),
+        kind: ObjectSignature,
+        held: Option<&[super::dispatch::Temporary]>,
     ) -> Step<(TypedExprKind, Type)> {
         // (A defence: the signature is a function type, `lower_function_type`.)
         let Type::Function {
@@ -789,10 +833,9 @@ impl Lowerer<'_, '_> {
             });
         };
         let span = self.span(callee)?;
-        let (receiver, receiver_ty) = self.lower_receiver(callee)?;
-        covered_view(&receiver_ty)?;
         // Its parameters bind the arguments (INT-037).
-        let args = self.bind_by_function_type(node, params, *optional, *has_rest, &[], None)?;
+        let args = self.bind_by_function_type(node, params, *optional, *has_rest, &[], held)?;
+        let type_args = self.value_call_type_arguments(node, generics)?;
         let iface = submilli_front_end::mangle::prelude("Object");
         let (key, member) = match kind {
             ObjectSignature::Call => (MethodKey::Call, Member::CallSignature(span)),
@@ -805,12 +848,12 @@ impl Lowerer<'_, '_> {
             .insert(Arity {
                 params: params.len(),
                 packs_rest: *has_rest,
-                type_arguments: 0,
+                type_arguments: type_args.len(),
                 predicate: false,
                 defaults_to_array: false,
             });
         let ty = self.recorded_type(node)?;
-        Ok((
+        let call = if type_args.is_empty() {
             TypedExprKind::MethodCall {
                 private_name: None,
                 receiver,
@@ -818,9 +861,24 @@ impl Lowerer<'_, '_> {
                 member,
                 args,
                 type_predicate: None,
-            },
-            ty,
-        ))
+            }
+        } else {
+            let args = args.into_iter().map(|expr| GenericArgument {
+                expr,
+                is_generic: false,
+            });
+            TypedExprKind::GenericMethodCall {
+                private_name: None,
+                receiver,
+                iface,
+                member,
+                type_args,
+                args: args.collect(),
+                return_cast: None,
+                type_predicate: None,
+            }
+        };
+        Ok((call, ty))
     }
 
     /// The checker's signature `signature` lowered as a function type, or
@@ -902,7 +960,7 @@ fn is_union_of_callables(ty: &Type) -> bool {
 /// value of it is called as its function part ([`function_part`]) or, of
 /// several call signatures, as the part the call resolved to
 /// (`resolved_function_part`, I-249). `None` for any other type.
-fn function_parts(ty: &Type) -> Option<Vec<&Type>> {
+pub(super) fn function_parts(ty: &Type) -> Option<Vec<&Type>> {
     let Type::Intersection(parts) = super::elements::unlabeled(ty) else {
         return None;
     };

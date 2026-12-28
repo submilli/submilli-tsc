@@ -70,6 +70,7 @@ mod methods;
 mod tuple_mutators;
 mod tuple_order;
 
+pub(crate) use from::{is_array_from, is_misread_at};
 pub(crate) use methods::iterated_type;
 
 use crate::diagnostic::{Diagnostic, Stc};

@@ -77,7 +77,51 @@ pub(super) struct ModuleSurface {
     types: BTreeMap<String, (bool, TypeSymbol)>,
 }
 
+/// The types the value `value` is declared with: a function's overloads'
+/// and its own signature's, a global's.
+pub(super) fn value_types(value: &ValueSymbol) -> Vec<&submilli_front_end::Type> {
+    match &value.kind {
+        ValueKind::Function {
+            overloads,
+            generics,
+            params,
+            ret,
+            type_predicate,
+            doc: _,
+        } => {
+            let mut types: Vec<_> = generics.constraints.values().collect();
+            types.extend(params.iter().map(|param| &param.ty));
+            types.push(ret);
+            types.extend(type_predicate.iter().map(|of| &of.asserted_type));
+            for overload in overloads {
+                types.extend(overload.generics.constraints.values());
+                types.extend(overload.params.iter().map(|param| &param.ty));
+                types.push(&overload.ret);
+                types.extend(overload.predicate.iter().map(|of| &of.asserted_type));
+            }
+            types
+        }
+        ValueKind::Let { ty, doc: _ } | ValueKind::Const { ty, doc: _ } => vec![ty],
+    }
+}
+
 impl ModuleSurface {
+    /// The value it exports as `name`.
+    pub(super) fn exported_value(&self, name: &str) -> Option<&ValueSymbol> {
+        self.values
+            .get(name)
+            .filter(|(exported, _)| *exported)
+            .map(|(_, value)| value)
+    }
+
+    /// The type it exports as `name`.
+    pub(super) fn exported_type(&self, name: &str) -> Option<&TypeSymbol> {
+        self.types
+            .get(name)
+            .filter(|(exported, _)| *exported)
+            .map(|(_, symbol)| symbol)
+    }
+
     fn exported_values(&self) -> BTreeMap<String, ValueSymbol> {
         self.values
             .iter()

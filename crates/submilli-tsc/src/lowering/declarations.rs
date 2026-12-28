@@ -1415,15 +1415,14 @@ fn type_declarations(ast: &Ast, root: Node) -> Vec<(Node, Option<Node>)> {
     found
 }
 
-/// The script's types that the entry `entry` names, by their index:
-/// what its members, its body and its type parameters' bounds refer to.
-/// Iterative: a type nests as deep as its limits allow.
-fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
+/// The types the entry `entry` writes: its members', its body and its type
+/// parameters' bounds. (The interfaces a class implements and the class it
+/// extends are names of its entry, no types.)
+pub(super) fn types_named(entry: &TypeSymbol) -> Vec<&Type> {
     fn push_generics<'t>(generics: &'t GenericParameters, roots: &mut Vec<&'t Type>) {
         roots.extend(generics.constraints.values());
     }
     let mut roots: Vec<&Type> = Vec::new();
-    let mut named = Vec::new();
     match &entry.kind {
         TypeKind::Interface {
             extends,
@@ -1460,8 +1459,7 @@ fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
             push_generics(generics, &mut roots);
             roots.push(ty);
         }
-        // A class's members' types (`classes`): one that names a refused
-        // declaration is refused after it.
+        // A class's members' types (`classes`).
         TypeKind::Class {
             generics,
             fields,
@@ -1470,19 +1468,8 @@ fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
             constructor,
             statics,
             static_fields,
-            implements,
-            extends,
             ..
         } => {
-            // The interfaces it implements and the class it extends, which
-            // its declaration names: one whose base is refused is refused
-            // after it.
-            named.extend(
-                implements
-                    .iter()
-                    .chain(extends.as_ref().map(|extends| &extends.parent))
-                    .filter_map(|mangled| script.index_of_mangled(mangled)),
-            );
             push_generics(generics, &mut roots);
             roots.extend(fields.values().map(|field| &field.ty));
             roots.extend(static_fields.values().map(|field| &field.ty));
@@ -1504,7 +1491,31 @@ fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
         }
         TypeKind::NumberEnum { .. } | TypeKind::StringEnum { .. } => {}
     }
-    let mut pending = roots;
+    roots
+}
+
+/// The script's types that the entry `entry` names, by their index:
+/// what its members, its body and its type parameters' bounds refer to
+/// ([`types_named`]): one that names a refused declaration is refused after
+/// it. Iterative: a type nests as deep as its limits allow.
+fn script_types_named(script: &ScriptTypes, entry: &TypeSymbol) -> Vec<usize> {
+    let mut named = Vec::new();
+    // The interfaces a class implements and the class it extends, which
+    // its declaration names: one whose base is refused is refused after it.
+    if let TypeKind::Class {
+        implements,
+        extends,
+        ..
+    } = &entry.kind
+    {
+        named.extend(
+            implements
+                .iter()
+                .chain(extends.as_ref().map(|extends| &extends.parent))
+                .filter_map(|mangled| script.index_of_mangled(mangled)),
+        );
+    }
+    let mut pending = types_named(entry);
     while let Some(ty) = pending.pop() {
         if let Type::InterfaceRef { mangled, .. }
         | Type::ClassRef { mangled, .. }

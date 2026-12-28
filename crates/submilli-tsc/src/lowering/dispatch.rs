@@ -47,6 +47,7 @@ use submilli_front_end::typed_ast::{
 };
 use submilli_front_end::{ExprId, Ident, MangledName, Span, StmtId, Type, TypeSymbol, mangle};
 
+use super::callees::ObjectSignature;
 use super::calls::{HeldArguments, Method};
 use super::classes::{ClassMember, ClassMemberKind};
 use super::declared::{InterfaceMember, MemberKind};
@@ -2323,6 +2324,11 @@ impl<'l> Lowerer<'l, '_> {
                             }
                             None => self.reach(|lowerer| lowerer.lower_receiver(callee))?,
                         };
+                    if let Some(call) =
+                        self.overloaded_field_call(node, callee, (callee_read, &callee_ty))?
+                    {
+                        return Ok(call);
+                    }
                     // A union of function types is called through the
                     // call's signature (`callees`, INT-042).
                     let signature = self.resolved_signature(node);
@@ -2463,6 +2469,36 @@ impl<'l> Lowerer<'l, '_> {
         // `lower_receiver` views such a value (I-215).
         let (callee, field_ty, reached) =
             self.held_callee_through_bound(node, (callee, field_ty, reached), member)?;
+        // A field that holds an overloaded function a package declares, or
+        // a value of several function types the program writes, where no one
+        // of them has the call (`overload_sets`): the first by `Object`'s
+        // call signature, which has no `this` to pass and it reads none; the
+        // second viewed as the call's signature, by which the receiver is
+        // passed, as below.
+        let by_object = self.overload_by_object(node, callee_node, &field_ty)?;
+        let (callee, field_ty, reached) = match (by_object, self.resolved_signature(node)) {
+            (Some(call), _) if self.is_of_package_functions(member) => {
+                let object = (&call.signature, &call.generics);
+                return self.object_call(
+                    node,
+                    (callee_node, callee),
+                    object,
+                    ObjectSignature::Call,
+                    Some(held),
+                );
+            }
+            // (The view would pass no type arguments.)
+            (Some(call), _) if !call.generics.is_empty() => {
+                return Err(self.refuse_property_call(node, &name.name, &field_ty));
+            }
+            (Some(_), Some(signature)) => {
+                let span = self.span(node)?;
+                let (view, viewed) =
+                    self.signature_view(node, span, (callee, reached), signature)?;
+                (view, viewed, 0)
+            }
+            (_, _) => (callee, field_ty, reached),
+        };
         // A union of function types is called through the
         // signature of the group's member (`callees`, INT-042).
         // (A union of function types TypeScript makes no one signature of,
@@ -2502,6 +2538,29 @@ impl<'l> Lowerer<'l, '_> {
         let this = self.receiver_read(node, Some(&held_receiver))?;
         let kind = self.closure_call(node, callee, &callee_ty, &name.name, Some(held), this)?;
         Ok((kind, call_ty))
+    }
+
+    /// The call `node` of `callee`, the value of a field that holds an
+    /// overloaded function, of the lowered type `callee_ty`, where that is
+    /// one of `Object`'s call signature (`overload_sets`); `None` for any
+    /// other. (A dispatch's is [`Self::held_field_call`]'s.)
+    fn overloaded_field_call(
+        &mut self,
+        node: Node,
+        callee_node: Node,
+        (callee, callee_ty): (ExprId, &Type),
+    ) -> Step<Option<(TypedExprKind, Type)>> {
+        let Some(call) = self.overload_by_object(node, callee_node, callee_ty)? else {
+            return Ok(None);
+        };
+        self.object_call(
+            node,
+            (callee_node, callee),
+            (&call.signature, &call.generics),
+            ObjectSignature::Call,
+            None,
+        )
+        .map(Some)
     }
 
     /// The signature the call `node` calls the group's member of the

@@ -1448,6 +1448,90 @@ fn a_static_through_a_scripts_subclass_of_a_packages_subclass_lowers() {
 }
 
 #[test]
+fn a_package_does_not_export_the_value_of_array_from_or_object_assign() {
+    // (INT-125, owner PRF-185.) A consumer would read its type as function
+    // types alone, with none of the errors of the methods' calls.
+    let refused = |name: &str, method: &str| {
+        not_lowered(&format!(
+            "the export `{name}`, whose type holds that of `{method}`"
+        ))
+    };
+    for (source, name, method) in [
+        (
+            "export const assign = Object.assign;\n",
+            "assign",
+            "Object.assign",
+        ),
+        (
+            "export const tools = { copy: Array.from };\n",
+            "tools",
+            "Array.from",
+        ),
+        (
+            "export function copier(): typeof Array.from { return Array.from; }\n",
+            "copier",
+            "Array.from",
+        ),
+        (
+            "interface Tools { copies: (typeof Array.from)[] }\nexport function tools(): Tools { return { copies: [Array.from] }; }\n",
+            "tools",
+            "Array.from",
+        ),
+        (
+            "export interface Tools { copy: typeof Array.from }\n",
+            "Tools",
+            "Array.from",
+        ),
+        (
+            "class Base { copy = Array.from; }\nexport class Tools extends Base {}\n",
+            "Tools",
+            "Array.from",
+        ),
+        (
+            "const from = Array.from;\nexport { from as copy };\n",
+            "copy",
+            "Array.from",
+        ),
+        (
+            "export type Both = typeof Array.from & typeof Object.assign;\n",
+            "Both",
+            "Array.from",
+        ),
+    ] {
+        assert_eq!(
+            messages_of("@acme/p", &[("lib", source)]),
+            [refused(name, method)],
+            "{source}"
+        );
+    }
+    // (At a generic function type the flow itself is refused.)
+    let generic = messages_of(
+        "@acme/p",
+        &[(
+            "lib",
+            "export const copy: <T>(s: { readonly length: number }) => T[] = Array.from;\n",
+        )],
+    );
+    assert_eq!(generic.len(), 1, "{generic:#?}");
+    assert!(
+        generic[0].starts_with("this compiler cannot lower a value of the type"),
+        "{generic:#?}"
+    );
+    // What stays in the package, and a function type of the program's.
+    for source in [
+        "const from = Array.from;\nexport function copy(xs: number[]): number[] { return from(xs); }\n",
+        "interface Tools { copy: typeof Array.from }\nconst tools: Tools = { copy: Array.from };\nexport function copy(xs: number[]): number[] { return tools.copy(xs); }\n",
+        "export const copy: (xs: Iterable<number>) => number[] = Array.from;\n",
+    ] {
+        assert_eq!(
+            messages_of("@acme/p", &[("lib", source)]),
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn an_exported_interface_over_a_class_s_non_public_member_is_a_planned_refusal() {
     let messages = messages_of(
         "@acme/p",

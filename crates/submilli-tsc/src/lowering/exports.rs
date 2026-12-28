@@ -365,6 +365,10 @@ impl Lowerer<'_, '_> {
             }
             if package {
                 let surface = self.surface_of(root, &exported, &values, &statics);
+                // (A module's own surface is read by the package's tests.)
+                if entry || self.modules.is_test_build() {
+                    self.refuse_published_ruled_values(&exported, &surface)?;
+                }
                 self.surfaces.push(surface);
             }
         }

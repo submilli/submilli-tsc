@@ -347,3 +347,102 @@ fn takes(checker: &mut Checker<'_>, member: TypeId, written: TypeId) -> bool {
         || checker.ty(member).flags.intersects(TypeFlags::NEVER)
         || checker.is_type_assignable_in_profile(written, member)
 }
+
+/// Whether the value of `Object.assign`, received at a function type of the
+/// signature `target` as its overload `instance`, is no function of that
+/// type by the rows of its calls: what a caller that passes `target`'s
+/// parameters gets is not of `target`'s result (O-215 to O-217), a source
+/// writes what a member of an argument before it does not take
+/// ([`misfits`]), a parameter's type is not known ([`is_open`]), the result
+/// has a method of an interface's source
+/// (O-169), or the target is the `console` (O-151).
+pub(crate) fn is_mistyped_at(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    instance: SignatureId,
+    target: SignatureId,
+) -> bool {
+    let passed: Vec<TypeId> = (0..checker.get_parameter_count(target))
+        .map(|position| checker.get_type_at_position(target, position))
+        .collect();
+    // (Row `builtin-namespace-write`, O-151: the other namespaces are no
+    // values.)
+    let console = crate::namespace_rules::global_value(checker, "console")
+        .map(|console| checker.get_type_of_symbol(console));
+    if console.is_some() && passed.first().copied() == console {
+        return true;
+    }
+    // Of a parameter whose type is an enclosing function's type parameter,
+    // or built from one, no rule reads what an instance passes (a string,
+    // a class's instance).
+    if passed.iter().any(|&argument| is_open(checker, argument)) {
+        return true;
+    }
+    let mut before: Vec<TypeId> = Vec::with_capacity(passed.len());
+    for &argument in &passed {
+        if before
+            .iter()
+            .any(|&held| misfit(checker, ast, None, argument, held).is_some())
+        {
+            return true;
+        }
+        let own = if before.is_empty() {
+            argument
+        } else {
+            let own = own_parts(checker, argument);
+            checker.get_union_type_exported(&own)
+        };
+        before.push(own);
+    }
+    let result = checker.get_return_type_of_signature(target);
+    // (Of the rest signature the result is an `any`, as its calls' is.)
+    if checker.ty(result).flags.intersects(TypeFlags::VOID)
+        || checker.signature_has_rest_parameter(instance)
+    {
+        return false;
+    }
+    let parts = checker.assigned_parts(instance);
+    let value = checker.get_intersection_type(&parts);
+    if !checker.is_type_assignable_in_profile(value, result) {
+        return true;
+    }
+    let Some((&onto, sources)) = passed.split_first() else {
+        return false;
+    };
+    sources.iter().any(|&source| {
+        let bound = checker.get_base_constraint_or_type(source);
+        union_members(checker, bound)
+            .into_iter()
+            .any(|part| adds_an_interfaces_method(checker, part, onto))
+    })
+}
+
+/// Whether a member of the type `t` is a type parameter, or a type whose
+/// members one decides (`U`, `U & { a: number }`, `U["a"]`).
+fn is_open(checker: &mut Checker<'_>, t: TypeId) -> bool {
+    union_members(checker, t).into_iter().any(|member| {
+        checker.ty(member).flags.intersects(TypeFlags::INSTANTIABLE)
+            || checker.is_generic_object_type(member)
+    })
+}
+
+/// Whether `source` is an interface that declares a method or an accessor
+/// that a value of `target` has not: the class of a value held at it may
+/// declare it, whose own properties alone are copied.
+fn adds_an_interfaces_method(checker: &mut Checker<'_>, source: TypeId, target: TypeId) -> bool {
+    let symbol = checker.ty(source).symbol;
+    let is_interface =
+        symbol.is_some() && checker.sym(symbol).flags.intersects(SymbolFlags::INTERFACE);
+    is_interface
+        && checker
+            .get_properties_of_type(source)
+            .iter()
+            .any(|&member| {
+                let (name, flags) = {
+                    let symbol = checker.sym(member);
+                    (symbol.name, symbol.flags)
+                };
+                flags.intersects(SymbolFlags::METHOD | SymbolFlags::ACCESSOR)
+                    && checker.get_property_of_type(target, &name).is_nil()
+            })
+}

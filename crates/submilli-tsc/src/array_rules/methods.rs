@@ -168,7 +168,8 @@ pub(super) fn check(
 pub(super) struct MethodCall {
     pub(super) method: Method,
     pub(super) call: Node,
-    /// The expression the method is read off.
+    /// The expression the method is read off; of a value of `from`, which
+    /// needs no receiver, the value.
     pub(super) receiver: Node,
 }
 
@@ -226,18 +227,21 @@ fn method_call(
     let signature = checker.typed_facts().expression(node)?.signature?;
     let method = *declarations.get(&checker.sig(signature).declaration)?;
     let callee = unwrapped(ast, node.expression(ast));
-    // (A method held in a variable and called with no receiver throws in
-    // JavaScript; the lowering refuses its read, CD-020.)
-    if !matches!(
-        callee.kind(ast),
-        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-    ) {
-        return None;
-    }
+    let receiver = match callee.kind(ast) {
+        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+            callee.expression(ast)
+        }
+        // `const from = Array.from; from({ length: 2 })` (CD-035).
+        _ if method == Method::From => callee,
+        // (A method of an array held in a variable and called with no
+        // receiver throws in JavaScript; the lowering refuses its read,
+        // CD-020.)
+        _ => return None,
+    };
     Some(MethodCall {
         method,
         call: node,
-        receiver: callee.expression(ast),
+        receiver,
     })
 }
 

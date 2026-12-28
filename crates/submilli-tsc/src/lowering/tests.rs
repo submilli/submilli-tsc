@@ -20220,3 +20220,186 @@ fn a_union_with_a_generic_mapped_part_is_viewed_as_any_object_alone() {
     assert_eq!(with(Type::any_object()), "valid");
     assert_ne!(with(Type::Array(Box::new(Type::Unknown))), "valid");
 }
+
+// ----------------------------------------------------------------------
+// The value of an overloaded package function (INT-125, CD-035)
+// ----------------------------------------------------------------------
+
+#[test]
+fn an_overloaded_functions_value_is_valid_and_each_defect_found() {
+    use submilli_front_end::{
+        FileId, GenericParameters, MethodOverload, PackageDeclaration, Param, Span, ValueKind,
+        ValueSymbol, mangle,
+    };
+    const KIT: &str = "@acme/kit";
+    // `half(p: string, ...q: number[]): string; half<T>(p: T[]): T`.
+    let element = || Type::TypeVar("T".to_string());
+    let mut rest = Param::new("q", Type::Array(Box::new(Type::Number)));
+    rest.rest = true;
+    let mut package = PackageDeclaration::with_package(KIT);
+    package.values.insert(
+        "half".into(),
+        ValueSymbol {
+            name: "half".into(),
+            mangled_name: mangle::package_symbol(KIT, "half"),
+            declaration_span: Span::at(FileId(0)),
+            kind: ValueKind::Function {
+                generics: GenericParameters::default(),
+                params: vec![Param::new("p", Type::String), rest],
+                ret: Type::String,
+                type_predicate: None,
+                overloads: vec![MethodOverload {
+                    generics: GenericParameters::unconstrained(vec!["T".into()]),
+                    params: vec![Param::new("p", Type::Array(Box::new(element())))],
+                    ret: element(),
+                    predicate: None,
+                }],
+                doc: None,
+            },
+        },
+    );
+    let defect_after = |body: &str, mutate: &dyn Fn(&mut TypedAst)| {
+        let source = format!(
+            "import {{ half }} from \"{KIT}\";\nfunction f(): unknown {{\n  {body}\n}}\nf();\n"
+        );
+        match lowered_with_externals(&source, std::slice::from_ref(&package)).0 {
+            Ok(Ok(lowered)) => validated_then(lowered, &source, mutate),
+            other => panic!("{source}: {other:?}"),
+        }
+    };
+    let the_one = |t: &TypedAst, is: fn(&TypedExprKind) -> bool| {
+        let found = expression_ids(t, |e| is(&e.kind));
+        assert_eq!(found.len(), 1);
+        found[0]
+    };
+    let is_cast = |kind: &TypedExprKind| matches!(kind, TypedExprKind::Cast { .. });
+    let is_reference = |kind: &TypedExprKind| matches!(kind, TypedExprKind::FunctionRef { .. });
+    let is_instance =
+        |kind: &TypedExprKind| matches!(kind, TypedExprKind::InstantiateFunction { .. });
+    // The view's function type, changed.
+    let review = |t: &mut TypedAst, change: &dyn Fn(&mut Type)| {
+        let cast = t.try_expr_mut(the_one(t, is_cast)).unwrap();
+        let Type::Refined { ty, .. } = &mut cast.ty else {
+            panic!("a refinement")
+        };
+        change(ty);
+        let changed = cast.ty.clone();
+        if let TypedExprKind::Cast { target_ty, .. } = &mut cast.kind {
+            *target_ty = changed.clone();
+        }
+        record_type(t, &changed);
+    };
+    let checked = |t: &mut TypedAst| {
+        let cast = t.try_expr_mut(the_one(t, is_cast)).unwrap();
+        if let TypedExprKind::Cast {
+            check, target_ty, ..
+        } = &mut cast.kind
+        {
+            *check = Some(Box::new(target_ty.clone()));
+        }
+    };
+    let with_result = |ty: &mut Type| {
+        if let Type::Function { ret, .. } = ty {
+            **ret = Type::Boolean;
+        }
+    };
+
+    // Its type is no function's, and no set of functions.
+    let read = "const h = half;\n  return h;";
+    for wrong in [
+        Type::Number,
+        Type::Intersection(vec![
+            Type::any_object(),
+            Type::Function {
+                generics: GenericParameters::default(),
+                params: Vec::new(),
+                optional: 0,
+                ret: Box::new(Type::String),
+                has_rest: false,
+                predicate: None,
+            },
+        ]),
+    ] {
+        assert_eq!(
+            defect_after(read, &|t| {
+                let id = the_one(t, is_reference);
+                t.try_expr_mut(id).unwrap().ty = wrong.clone();
+                record_type(t, &wrong);
+            }),
+            "a function reference of no function type",
+            "{wrong}"
+        );
+    }
+
+    // A call's view: with a check; of another result; of a parameter that
+    // is neither the overload's nor an element of its rest parameter; and
+    // still of a rest parameter.
+    let call = "const h = half;\n  return h(\"a\", 1, 2);";
+    let no_view = "a cast that is no callee's view";
+    assert_eq!(defect_after(call, &checked), no_view);
+    assert_eq!(defect_after(call, &|t| review(t, &with_result)), no_view);
+    for at in [0, 2] {
+        assert_eq!(
+            defect_after(call, &|t| review(t, &|ty| {
+                if let Type::Function { params, .. } = ty {
+                    params[at] = Type::Boolean;
+                }
+            })),
+            no_view,
+            "{at}"
+        );
+    }
+    assert_eq!(
+        defect_after(call, &|t| review(t, &|ty| {
+            if let Type::Function { has_rest, .. } = ty {
+                *has_rest = true;
+            }
+        })),
+        no_view
+    );
+
+    // Of more optional parameters than the overload's.
+    assert_eq!(
+        defect_after(call, &|t| review(t, &|ty| {
+            if let Type::Function { optional, .. } = ty {
+                *optional = 1;
+            }
+        })),
+        no_view
+    );
+
+    // A flow's view: with a check, or of no overload.
+    let flow = "const h: (p: string) => string = half;\n  return h;";
+    assert_eq!(
+        defect_after(flow, &checked),
+        "a cast that is no view of an overload"
+    );
+    assert_eq!(
+        defect_after(flow, &|t| review(t, &with_result)),
+        "a cast that is no receiver's view"
+    );
+
+    // An instantiation of no overload's number of type parameters; of a
+    // value that is no function; to a generic function type.
+    let instance = "const h: (p: number[]) => number = half;\n  return h;";
+    let not_plain = "an instantiation is not of a generic function to a plain function type";
+    assert_eq!(
+        defect_after(instance, &|t| {
+            let id = the_one(t, is_instance);
+            if let TypedExprKind::InstantiateFunction { type_args, .. } =
+                &mut t.try_expr_mut(id).unwrap().kind
+            {
+                type_args.push(Type::Number);
+            }
+        }),
+        not_plain
+    );
+    assert_eq!(
+        defect_after(instance, &|t| {
+            let set = t.try_expr(the_one(t, is_reference)).unwrap().ty.clone();
+            let id = the_one(t, is_instance);
+            t.try_expr_mut(id).unwrap().ty = set;
+        }),
+        not_plain
+    );
+}

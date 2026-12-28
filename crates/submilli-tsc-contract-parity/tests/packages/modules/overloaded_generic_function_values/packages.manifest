@@ -1,0 +1,6 @@
+# The value of an overloaded function with type parameters: called at type
+# arguments, instantiated, and converted where it flows to a function type of
+# one signature, by the first of its own that fits (CD-035).
+# name     dir    deps     root
+@t/ov      ov     -        overloads=box,key,either,load,last
+main       main   @t/ov   root

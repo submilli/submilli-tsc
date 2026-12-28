@@ -130,3 +130,6 @@ packages/modules/test_function_identity	SUB-2854	result	2 false	(nothing)
 1276_an_array_at_the_iterator_member_of_an_iterable.ts	SUB-2877	throws	TypeError: type mismatch: expected () => Iterator<number>, got undefined	(nothing)
 1287_a_local_narrowed_to_a_type_it_is_not_of.ts	SUB-2880	throws	cast failure	(nothing)
 1288_an_object_a_case_leaves_out_of_its_switch.ts	SUB-2880	throws	cast failure	(nothing)
+packages/modules/overloaded_direct_call_of_fewer_arguments	SUB-2882	codegen	direct-call argument count mismatch
+packages/modules/overloaded_generic_direct_call_of_fewer_arguments	SUB-2882	load	type mismatch: expected (ref null $type) but nothing on stack
+packages/modules/overloaded_value_at_a_rest_type	SUB-1828	result	a/1,2 a/	(nothing)

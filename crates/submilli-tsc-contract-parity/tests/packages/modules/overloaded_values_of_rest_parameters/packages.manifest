@@ -1,0 +1,5 @@
+# A call of an overloaded function's value passes the arguments it writes,
+# whatever parameters the one implementation has (CD-035).
+# name     dir    deps     root
+@t/ov      ov     -        overloads=count,label,join,passed,tail,pair
+main       main   @t/ov   root

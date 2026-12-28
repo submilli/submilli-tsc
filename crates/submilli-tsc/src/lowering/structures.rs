@@ -720,9 +720,15 @@ impl Lowerer<'_, '_> {
                 self.generic_function_types.insert(t);
                 self.lower_generic_function_type(*signature, depth, walk)
             }
-            // An overloaded function's value (a package's, INT-091).
+            // An overloaded function's or method's value, a package's
+            // (`overload_sets`, CD-035); a program's own overloads are row
+            // `overloads`'.
             [_, _, ..] if properties.is_empty() && indexes.is_empty() => {
-                Err(Outside::Overloads.into())
+                if self.is_package_function_type(t) {
+                    self.lower_overload_set(&calls, depth, walk)
+                } else {
+                    Err(Outside::Overloads.into())
+                }
             }
             _ => Err(Outside::Unexpressed.into()),
         }

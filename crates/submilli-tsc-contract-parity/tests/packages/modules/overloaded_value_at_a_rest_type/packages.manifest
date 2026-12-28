@@ -1,0 +1,6 @@
+# An overloaded function's value held at a function type of a rest parameter,
+# where its one implementation has none there (row
+# `fixed-function-at-rest-type`, SUB-1828).
+# name     dir    deps     root
+@t/ov      ov     -        overloads=label
+main       main   @t/ov   root

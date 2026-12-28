@@ -1,0 +1,5 @@
+# A call by name of a generic overloaded function, at a signature of fewer
+# parameters than its longest one.
+# name     dir    deps     root
+@t/ov      ov     -        overloads=box,key,either,load
+main       main   @t/ov   root

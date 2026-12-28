@@ -74,6 +74,7 @@ use submilli_front_end::{
 use super::elements::unlabeled;
 use super::held_generics::{HeldGenerics, held_generics};
 use super::module_set::ModuleSet;
+use super::overload_sets::{function_types, is_generic_overload_set};
 use super::script::MAX_TYPED_HEIGHT;
 
 /// The member an interface call goes through, owned: upstream's
@@ -2535,9 +2536,11 @@ impl<'t> Validator<'t> {
             TypedExprKind::FunctionRef { mangled, .. } => {
                 if !self.externals.function_values.contains(mangled) {
                     self.function(mangled)?;
-                } else if !matches!(unlabeled(&expression.ty), Type::Function { .. }) {
+                } else if function_types(&expression.ty).is_empty() {
                     // A function of the global scope read as a value is of
-                    // its function type (`function_values`, INT-052).
+                    // its function type (`function_values`, INT-052), or,
+                    // overloaded, of its signatures' intersection
+                    // (`overload_sets`, CD-035).
                     return Err(invalid("a function reference of no function type"));
                 }
             }
@@ -2771,12 +2774,20 @@ impl<'t> Validator<'t> {
             // (INT-038).
             TypedExprKind::InstantiateFunction { value, type_args } => {
                 let converted = self.typed_ast.try_expr(*value).map_err(arena)?;
-                let Type::Function { generics, .. } = converted.ty.peel() else {
+                // (Or an overloaded function's, of one signature's type
+                // parameters, CD-035.)
+                let signatures = function_types(&converted.ty);
+                if signatures.is_empty() {
                     return Err(invalid("an instantiation's value is no function"));
-                };
-                if generics.is_empty()
-                    || type_args.len() != generics.names.len()
-                    || !matches!(expression.ty.peel(), Type::Function { generics, .. } if generics.is_empty())
+                }
+                let instantiated = signatures.iter().any(|signature| {
+                    matches!(signature, Type::Function { generics, .. }
+                        if !generics.is_empty() && generics.names.len() == type_args.len())
+                });
+                let targets = function_types(&expression.ty);
+                if !instantiated
+                    || targets.is_empty()
+                    || targets.iter().any(Type::is_generic_function)
                 {
                     return Err(invalid(
                         "an instantiation is not of a generic function to a plain function type",
@@ -3409,12 +3420,17 @@ impl<'t> Validator<'t> {
                     if matches!(viewed.kind, TypedExprKind::Cast { .. }) {
                         value_place = Place::Callee;
                     }
-                } else if place == Place::Callee && is_union_of_callables(&viewed.ty) {
+                } else if place == Place::Callee
+                    && (is_union_of_callables(&viewed.ty)
+                        || has_overloads(&viewed.ty) && matches!(target_ty, Type::Function { .. }))
+                {
                     // The view of a value of a union of function types as
                     // the function type of the call's signature (`callees`,
                     // INT-042): with no check, as upstream casts it. Its
                     // value is the callee's: a type parameter's is its view
-                    // through its bound.
+                    // through its bound. So is a field's value of several
+                    // function types, no one of which has the call, which
+                    // passes a receiver (`dispatch`'s `held_field_call`).
                     if check.is_some()
                         || *target_ty != expression.ty
                         || !matches!(target_ty, Type::Function { .. })
@@ -3426,10 +3442,12 @@ impl<'t> Validator<'t> {
                     // A callee's view through its bound (`callees`): the
                     // refinement of a type parameter's or a generic
                     // intersection's own type, with no check; or of an
-                    // intersection by its function part (I-249).
+                    // intersection by its function part (I-249), one of
+                    // several at the call's arguments (`overload_sets`).
                     let of_viewed = matches!(target_ty, Type::Refined { original, .. } if **original == viewed.ty);
-                    let as_function = views_part(&viewed.ty, target_ty)
-                        && matches!(target_ty.peel(), Type::Function { .. });
+                    let as_function = matches!(target_ty.peel(), Type::Function { .. })
+                        && (views_part(&viewed.ty, target_ty)
+                            || views_function_at_arguments(&viewed.ty, target_ty));
                     if check.is_some()
                         || !of_viewed
                         || !(is_generic_value(&viewed.ty) || as_function)
@@ -3476,6 +3494,17 @@ impl<'t> Validator<'t> {
                     // its key runs: with no check, an upcast.
                     if check.is_some() || *target_ty != expression.ty {
                         return Err(invalid("a cast that is no class's view of a union"));
+                    }
+                } else if is_generic_overload_set(&viewed.ty) && views_part(&viewed.ty, target_ty) {
+                    // An overloaded function's value viewed as the overload
+                    // it is received as (`overload_sets`, CD-035), wherever
+                    // it flows: with no check, one of its parts, which has
+                    // no type parameters (one that has is instantiated).
+                    if check.is_some()
+                        || *target_ty != expression.ty
+                        || target_ty.peel().is_generic_function()
+                    {
+                        return Err(invalid("a cast that is no view of an overload"));
                     }
                 } else if place != Place::Receiver {
                     return Err(invalid("a cast that is no receiver's view"));
@@ -7975,6 +8004,73 @@ fn views_part(whole: &Type, target: &Type) -> bool {
     **original == *whole
         && matches!(whole.peel(), Type::Intersection(_))
         && matches!(intersection, Type::Intersection(parts) if parts.contains(&**ty))
+}
+
+/// Whether `target` views a value of `whole`, an intersection of several
+/// function types, as one of them at a call's arguments (`overload_sets`):
+/// the refinement of `whole` by a function type of no rest parameter whose
+/// parameters are the part's first ones, then elements of its rest
+/// parameter, and which is the part's otherwise.
+fn views_function_at_arguments(whole: &Type, target: &Type) -> bool {
+    let Type::Refined { original, ty } = target else {
+        return false;
+    };
+    let Type::Function {
+        generics,
+        params,
+        optional,
+        ret,
+        has_rest: false,
+        predicate,
+    } = &**ty
+    else {
+        return false;
+    };
+    let is_of = |part: &Type| {
+        let Type::Function {
+            generics: own_generics,
+            params: own_params,
+            optional: own_optional,
+            ret: own_ret,
+            has_rest,
+            predicate: own_predicate,
+        } = part.peel()
+        else {
+            return false;
+        };
+        let (fixed, element) = match own_params.split_last() {
+            Some((rest, fixed)) if *has_rest => match rest.peel() {
+                Type::Array(element) => (fixed, Some(&**element)),
+                _ => return false,
+            },
+            _ => (own_params.as_slice(), None),
+        };
+        generics == own_generics
+            && ret == own_ret
+            && predicate == own_predicate
+            && *optional == own_optional.saturating_sub(fixed.len().saturating_sub(params.len()))
+            && params
+                .iter()
+                .enumerate()
+                .all(|(position, param)| fixed.get(position).or(element) == Some(param))
+    };
+    **original == *whole
+        && matches!(unlabeled(whole.peel()), Type::Intersection(parts)
+            if parts.iter().filter(|part| matches!(part.peel(), Type::Function { .. })).count() > 1
+                && parts.iter().any(is_of))
+}
+
+/// Whether a value of `ty`, or of a member of its union, is of an
+/// intersection of several function types.
+fn has_overloads(ty: &Type) -> bool {
+    let overloads = |ty: &Type| {
+        matches!(unlabeled(ty.peel()), Type::Intersection(parts)
+            if parts.iter().filter(|part| matches!(part.peel(), Type::Function { .. })).count() > 1)
+    };
+    match ty.peel() {
+        Type::Union(members) => members.iter().any(overloads),
+        _ => overloads(ty),
+    }
 }
 
 /// Whether `op` is an arithmetic, a bitwise or a relational operator,

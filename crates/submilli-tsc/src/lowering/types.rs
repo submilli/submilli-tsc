@@ -19,8 +19,8 @@
 //!   declaration, so a type that names it is no error of its own;
 //! - `any` (row `any-ban`), a symbol (row `symbols`), a generic closure,
 //!   a class's constructor value, a tuple's rest element (the Cargo
-//!   features of CD-008), an overload set, a function type with a `this`
-//!   parameter or an assertion signature (CD-012, approved: lowered
+//!   features of CD-008), an overload set of the program's own, a function type with
+//!   a `this` parameter or an assertion signature (CD-012, approved: lowered
 //!   after the re-pin that brings SUB-2276), an object type with index
 //!   signatures of different values (CD-013, approved: lowered after the
 //!   re-pin that brings SUB-2110);
@@ -98,9 +98,10 @@ pub(super) enum Outside {
     /// as the tuple would be (D-693).
     RestElementInstance,
     /// It is or holds an object type of several call signatures and
-    /// nothing else (an overloaded function's value, a type literal of
-    /// repeated call signatures), which row `overloads` puts behind a
-    /// Cargo feature, off (O-48, PRF-001).
+    /// nothing else (a program's own overloaded function's value, a type
+    /// literal of repeated call signatures), which row `overloads` puts
+    /// behind a Cargo feature, off (O-48, PRF-001). (A package's
+    /// overloaded function's is lowered, `overload_sets`.)
     Overloads,
     /// It is or holds the checker's error type where a question the
     /// lowering asked reached the checker's instantiation depth or count

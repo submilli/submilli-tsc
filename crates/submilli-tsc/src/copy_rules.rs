@@ -62,6 +62,8 @@ mod bounds;
 mod instances;
 mod rests;
 
+pub(crate) use assign::is_mistyped_at;
+
 use rustc_hash::FxHashSet;
 use submilli_front_end::Span;
 use submilli_front_end::compiler_error::CompilerFailure;

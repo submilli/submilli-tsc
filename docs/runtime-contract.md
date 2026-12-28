@@ -3906,8 +3906,11 @@ meaning.
   (`FunctionRef` of an overloaded function, typed as the intersection of
   its signatures; `InstantiateFunction` of a generic overload's). This
   compiler writes no `runtime_functions` (its tests fill the fields);
-  CD-035's value of an overloaded package function is INT-125's to
-  build.
+  the value of an overloaded package function is written as CD-035 has
+  it (`Implemented`, INT-125, D-1398): the `FunctionRef` typed as the
+  intersection, each call a view of it as the resolved signature at the
+  call's argument count, or `Object`'s call signature where the call has
+  a spread.
 
 **23.2 The engine.** Codegen imports a dependency class's public and
 protected static accessor halves as functions

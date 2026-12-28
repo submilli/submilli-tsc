@@ -96,7 +96,9 @@ use crate::diagnostic::{Diagnostic, Stc};
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 
-use crate::ast::Ast;
+use crate::ast::{Ast, get_source_file_of_node};
+use crate::frontend::diagnosticwriter::FileLike;
+use crate::global_scope::is_library_file;
 use crate::prelude::{
     Checker, ContextFlags, Node, ObjectFlags, SignatureId, SignatureKind, SymbolFlags, SymbolId,
     SyntaxKind, TypeData, TypeFlags, TypeId, UnionReduction, VarianceFlags,
@@ -181,7 +183,9 @@ pub(crate) fn check(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rejection {
     /// G1: the generic function type `generic` inside the value is
-    /// received as the function type `plain`, of no type parameters.
+    /// received as the function type `plain`, of no type parameters; also
+    /// `Array.from` or `Object.assign` at another function type
+    /// ([`Rule::ruled_set_received`], the lowering's alone).
     Nested { generic: TypeId, plain: TypeId },
     /// G2: the generic function type `generic` is received as the generic
     /// function type `other`, whose type parameters differ by position.
@@ -305,6 +309,8 @@ pub(crate) struct WalkMemo {
     holds: FxHashMap<TypeId, Holds>,
     budget: usize,
     positions: ArgumentPositions,
+    /// [`Rule::refuses_ruled_sets`].
+    refuses_ruled_sets: bool,
 }
 
 /// How many pairs and types one of the lowering's questions may explore
@@ -314,6 +320,14 @@ pub(crate) struct WalkMemo {
 const FLOW_BUDGET: usize = 1 << 18;
 
 impl WalkMemo {
+    /// The lowering's, whose walks find [`Rule::ruled_set_received`] too.
+    pub(crate) fn of_the_lowering() -> Self {
+        WalkMemo {
+            refuses_ruled_sets: true,
+            ..WalkMemo::default()
+        }
+    }
+
     /// This memo with a budget of its own for one question.
     fn for_one_flow(mut self) -> Self {
         self.budget = FLOW_BUDGET;
@@ -329,6 +343,7 @@ impl Default for WalkMemo {
             holds: FxHashMap::default(),
             budget: PROGRAM_BUDGET,
             positions: ArgumentPositions::default(),
+            refuses_ruled_sets: false,
         }
     }
 }
@@ -343,6 +358,7 @@ impl<'c, 'a, 's> Rule<'c, 'a, 's> {
             holds: memo.holds,
             budget: memo.budget,
             positions: memo.positions,
+            refuses_ruled_sets: memo.refuses_ruled_sets,
             branches: BranchInstances::default(),
             held_walks: higher_order::HeldWalks::default(),
         }
@@ -355,6 +371,7 @@ impl<'c, 'a, 's> Rule<'c, 'a, 's> {
             holds: self.holds,
             budget: self.budget,
             positions: self.positions,
+            refuses_ruled_sets: self.refuses_ruled_sets,
         }
     }
 }
@@ -477,6 +494,9 @@ struct Rule<'c, 'a, 's> {
     budget: usize,
     /// The arguments' positions of the calls asked about.
     positions: ArgumentPositions,
+    /// Whether [`Self::ruled_set_received`] is a finding: of the lowering's
+    /// walks, which refuse it (owner PRF-185). It is no form of the row.
+    refuses_ruled_sets: bool,
     /// The instances of the generic branches of the conditional callees
     /// met so far (a call is met before its callee's branches).
     branches: BranchInstances,
@@ -607,7 +627,10 @@ impl Rule<'_, '_, '_> {
         if let Some(found) = self.walked.get(&(own, slot)) {
             return *found;
         }
-        let found = self.walk_pairs((own, slot));
+        let found = match self.ruled_set_received((own, slot)) {
+            Some(rejection) => Walked::Found(rejection),
+            None => self.walk_pairs((own, slot)),
+        };
         self.walked.insert((own, slot), found);
         found
     }
@@ -1022,6 +1045,24 @@ impl Rule<'_, '_, '_> {
         if !self.holds(own).signature {
             return None;
         }
+        // (An overload set converted at its root, as one generic value is:
+        // the lowering's, which refuses a form of the row below it. One
+        // received through its callee's bounds is the row's.)
+        if is_generic_overload_set(self.checker, ast, own) {
+            match root_conversion(self.checker, ast, &mut self.positions, node) {
+                RootConversion::Instantiate { .. } | RootConversion::Ambiguous { .. } => {
+                    return None;
+                }
+                RootConversion::Rejected(rejection @ Rejection::Bound { .. }) => {
+                    return Some(Finding::Flow {
+                        value: own,
+                        slot: rejection.slot(),
+                        rejection,
+                    });
+                }
+                _ => {}
+            }
+        }
         let slot = slot_type(self.checker, ast, node)?;
         if slot == own || !(self.holds(own).generic || self.holds(slot).generic) {
             return None;
@@ -1201,6 +1242,9 @@ impl Rule<'_, '_, '_> {
     fn enter_pair(&mut self, pair: Pair) -> EnteredPair {
         let (value, receiver) = pair;
         self.budget = self.budget.saturating_sub(1);
+        if let Some(rejection) = self.ruled_set_received(pair) {
+            return EnteredPair::Rejected(rejection);
+        }
         // A value of an object type of a generic call signature beside
         // properties (an interface, which is no generic function type)
         // received at a type of plain call signatures only: called
@@ -1243,6 +1287,32 @@ impl Rule<'_, '_, '_> {
             };
         }
         EnteredPair::Below(self.pairs_within_budget(pair))
+    }
+
+    /// The value of `Array.from` or `Object.assign`, with all its
+    /// overloads, received at another function type (INT-125): a call
+    /// through that type loses the rules of the method's calls
+    /// (`lowering::ruled_values`). A plain one is a value's root's to
+    /// convert, which reads what the type gives.
+    fn ruled_set_received(&mut self, (value, receiver): Pair) -> Option<Rejection> {
+        if !self.refuses_ruled_sets || !is_ruled_set(self.checker, self.ast, value) {
+            return None;
+        }
+        let members = union_members(self.checker, receiver);
+        if members.contains(&value) {
+            return None;
+        }
+        let plain = members.into_iter().find(|member| {
+            let apparent = self.checker.get_apparent_type(*member);
+            !self
+                .checker
+                .get_signatures_of_type(apparent, SignatureKind::CALL)
+                .is_empty()
+        })?;
+        Some(Rejection::Nested {
+            generic: value,
+            plain,
+        })
     }
 
     /// The pairs below `value` received as `receiver` ([`pairs`]), each
@@ -2974,6 +3044,57 @@ pub(crate) fn is_generic_function_type(checker: &mut Checker<'_>, t: TypeId) -> 
     sole_generic_signature(checker, t).is_some()
 }
 
+/// Whether the checker's type `t` is that of the prelude's `Array.from` or
+/// `Object.assign`: its overloads, not one instance of them.
+fn is_ruled_set(checker: &mut Checker<'_>, ast: &Ast, t: TypeId) -> bool {
+    let signatures = checker.get_signatures_of_type(t, SignatureKind::CALL);
+    let [first, _, ..] = signatures.as_ref() else {
+        return false;
+    };
+    checker.is_object_assign(*first) || crate::array_rules::is_array_from(checker, ast, *first)
+}
+
+/// Whether the checker's type `t` is that of a function or a method a
+/// package declares, or an instance of one (`Array.from<number>`): each
+/// call signature of it is a function's or a method's declaration in a
+/// library file. (A program's own overloads, and a type of several call
+/// signatures written as one, are row `overloads`'.)
+pub(crate) fn is_package_function_type(checker: &mut Checker<'_>, ast: &Ast, t: TypeId) -> bool {
+    let signatures = checker.get_signatures_of_type(t, SignatureKind::CALL);
+    !signatures.is_empty()
+        && signatures.iter().all(|signature| {
+            let declaration = checker.sig(*signature).declaration;
+            !declaration.is_nil()
+                && matches!(
+                    declaration.kind(ast),
+                    SyntaxKind::FunctionDeclaration
+                        | SyntaxKind::MethodDeclaration
+                        | SyntaxKind::MethodSignature
+                )
+                && is_library_file(
+                    FileLike::Source(get_source_file_of_node(ast, declaration)).file_name(ast),
+                )
+        })
+}
+
+/// Whether the checker's type `t` is a package's overloaded function's or
+/// method's ([`is_package_function_type`]) with a signature that has type
+/// parameters (`lowering::overload_sets`).
+pub(crate) fn is_generic_overload_set(checker: &mut Checker<'_>, ast: &Ast, t: TypeId) -> bool {
+    has_generic_call_signature(checker, t)
+        && checker.get_signatures_of_type(t, SignatureKind::CALL).len() > 1
+        && is_package_function_type(checker, ast, t)
+}
+
+/// Whether a value of the checker's type `t` is converted at its root where
+/// it flows to a function type: a generic function type's
+/// ([`is_generic_function_type`]), or a generic overload set's
+/// ([`is_generic_overload_set`]), which the lowering receives as one of its
+/// signatures.
+fn is_converted_at_its_root(checker: &mut Checker<'_>, ast: &Ast, t: TypeId) -> bool {
+    is_generic_function_type(checker, t) || is_generic_overload_set(checker, ast, t)
+}
+
 /// Whether the checker's type `t` has a call signature with type
 /// parameters, a generic function type's or an interface's beside its
 /// properties (`interface Tagged { <T>(key: string): T; t?: 1 }`): a value
@@ -3181,7 +3302,13 @@ pub(crate) fn flow_place(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Fl
         child = parent;
         parent = parent.parent(ast);
     }
+    // (Not an overload set's: a part of the set's own type is `Whole`, which
+    // leaves the question to the composite, and one no root converts is
+    // asked at its slot here.)
+    let own = checker.typed_facts().expression(node).map(|facts| facts.ty);
+    let is_set = own.is_some_and(|own| is_generic_overload_set(checker, ast, own));
     if is_composite(ast, node)
+        && !is_set
         && checker
             .get_contextual_type(child, ContextFlags::NONE)
             .is_some()
@@ -3255,10 +3382,9 @@ pub(crate) fn flow_place(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Fl
             .typed_facts()
             .expression(parent)
             .map(|facts| facts.ty);
-        let own = checker.typed_facts().expression(node).map(|facts| facts.ty);
         if let (Some(whole), Some(own)) = (whole, own)
             && whole == own
-            && is_generic_function_type(checker, whole)
+            && is_converted_at_its_root(checker, ast, whole)
         {
             return FlowPlace::Whole;
         }
@@ -3717,7 +3843,7 @@ pub(crate) fn slot_type(checker: &mut Checker<'_>, ast: &Ast, node: Node) -> Opt
         // One of another (TypeScript reduced the whole to one of its parts
         // by the subtype relation, `c ? k1 : k2`) is related to the
         // whole's, as any value at a generic slot.
-        if is_generic_function_type(checker, whole) {
+        if is_converted_at_its_root(checker, ast, whole) {
             return (own != whole).then_some(whole);
         }
         return Some(if contextual.is_some() {
