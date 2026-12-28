@@ -41,8 +41,21 @@
     clippy::cast_precision_loss
 )]
 
-use super::written_values::member_name;
+use super::fresh_values::STEPS;
+use super::relations::Undecided;
+use super::written_values::{member_name, ways_out};
 use crate::prelude::*;
+
+/// What a value may be that is read off another object ([`Checker::method_of_a_member`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Read {
+    /// No member of an object.
+    None,
+    /// A member of an object, of this type.
+    Of(TypeId),
+    /// One that the walk's bound left untold.
+    Untold,
+}
 
 impl Checker<'_> {
     /// Row `writable-member-invariance` (O-21), where the pin related the
@@ -174,7 +187,9 @@ impl Checker<'_> {
     fn values_it_may_give(&mut self, property: Node, name: Option<&Name>) -> Vec<TypeId> {
         let ast = self.ast;
         if property.kind(ast) != SyntaxKind::SpreadAssignment {
-            let key = self.check_computed_property_name(property.name(ast));
+            let Some(key) = self.computed_key(property) else {
+                return Vec::new();
+            };
             if name.is_some_and(|name| !self.may_be_named(key, name)) {
                 return Vec::new();
             }
@@ -238,7 +253,7 @@ impl Checker<'_> {
     }
 
     /// Whether a key of the type `key` may be the name `name`.
-    fn may_be_named(&mut self, key: TypeId, name: &Name) -> bool {
+    pub(super) fn may_be_named(&mut self, key: TypeId, name: &Name) -> bool {
         self.union_members(key).into_iter().any(|member| {
             let flags = self.ty(member).flags;
             if flags.intersects(TypeFlags::STRING_OR_NUMBER_LITERAL_OR_UNIQUE) {
@@ -267,6 +282,7 @@ impl Checker<'_> {
         // (The types the literal's check gave: a member's symbol of the
         // tree would check its value again.)
         let mut types = Vec::new();
+        let mut values = Vec::new();
         for property in self.get_properties_of_type(source).to_vec() {
             let declaration = self.sym(property).value_declaration;
             if declaration.is_some()
@@ -276,26 +292,173 @@ impl Checker<'_> {
                     SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment
                 )
             {
-                types.push(self.get_type_of_symbol(property));
+                let ty = self.get_type_of_symbol(property);
+                types.push(ty);
+                values.push((ty, declaration));
             }
         }
         for info in self.get_index_infos_of_type(source).to_vec() {
             types.push(self.index_info(info).value_type);
         }
-        let found = types.into_iter().any(|ty| {
-            self.union_members(ty).into_iter().any(|member| {
-                self.get_signatures_of_type(member, SignatureKind::CALL)
-                    .to_vec()
-                    .into_iter()
-                    .any(|signature| {
-                        let declaration = self.sig(signature).declaration;
-                        declaration.is_some()
-                            && declaration.kind(ast) == SyntaxKind::MethodSignature
-                            && !self.is_prelude_declaration(declaration)
-                    })
-            })
-        });
+        let mut found = types
+            .into_iter()
+            .any(|ty| self.is_an_interface_s_method(ty));
+        for (ty, property) in values {
+            if found {
+                break;
+            }
+            found = match self.method_of_a_member(ty, property) {
+                Ok(Read::None) => false,
+                Ok(Read::Of(ty)) => self.is_an_interface_s_method(ty),
+                Ok(Read::Untold) => true,
+                // (No answer: a relation that holds is kept.)
+                Err(Undecided) => {
+                    self.abandon_undecided();
+                    return false;
+                }
+            };
+        }
         self.strict_check.kept_by_a_member.insert(source, found);
         found
+    }
+
+    /// Whether a function of the type `ty`, or of a member of the union it is,
+    /// is a method that an interface of the program's declares.
+    fn is_an_interface_s_method(&mut self, ty: TypeId) -> bool {
+        self.union_members(ty).into_iter().any(|member| {
+            self.get_signatures_of_type(member, SignatureKind::CALL)
+                .to_vec()
+                .into_iter()
+                .any(|signature| {
+                    let declaration = self.sig(signature).declaration;
+                    declaration.is_some()
+                        && declaration.kind(self.ast) == SyntaxKind::MethodSignature
+                        && !self.is_prelude_declaration(declaration)
+                })
+        })
+    }
+
+    /// Whether a value of the type `ty` may be a function.
+    fn is_called(&mut self, ty: TypeId) -> bool {
+        self.union_members(ty).into_iter().any(|member| {
+            !self
+                .get_signatures_of_type(member, SignatureKind::CALL)
+                .is_empty()
+        })
+    }
+
+    /// The member of another object that the member `property` of an object
+    /// literal, of the type `ty`, is, where a cast or the written type of a
+    /// variable that nothing assigns again hides it (`const f: () => void =
+    /// h.keep; { v: "a", keep: f }`, I-1526); none where `ty` tells its function,
+    /// or the value is no such read. Told where the files are checked.
+    pub(super) fn method_of_a_member(
+        &mut self,
+        ty: TypeId,
+        property: Node,
+    ) -> Result<Read, Undecided> {
+        let ast = self.ast;
+        let value = match property.kind(ast) {
+            SyntaxKind::PropertyAssignment => property.initializer(ast),
+            SyntaxKind::ShorthandPropertyAssignment => property.name(ast),
+            _ => return Ok(Read::None),
+        };
+        let mut ways = Vec::new();
+        ways_out(ast, value, &mut ways);
+        let mut found = Read::None;
+        for way in ways {
+            let Some(value) = self.value_hidden_by(way) else {
+                continue;
+            };
+            let read = match self.member_that_it_is(value) {
+                Ok(Read::None) => continue,
+                read => read,
+            };
+            if !self.is_called(ty) {
+                return Ok(Read::None);
+            }
+            found = self.either_read(found, read?);
+        }
+        Ok(found)
+    }
+
+    /// The value that `way` hides the type of: a cast's or a `!`'s operand, and
+    /// what a variable that nothing assigns again was given.
+    fn value_hidden_by(&mut self, way: Node) -> Option<Node> {
+        let ast = self.ast;
+        match way.kind(ast) {
+            SyntaxKind::AsExpression
+            | SyntaxKind::TypeAssertionExpression
+            | SyntaxKind::NonNullExpression => Some(way.expression(ast)),
+            SyntaxKind::Identifier => self.value_of_variable(way),
+            _ => None,
+        }
+    }
+
+    /// The member of an object that the value `value` is, on any way out of it,
+    /// through what each hides ([`Checker::value_hidden_by`]). Each value is
+    /// walked once: one that a walk found none from holds none, and one that a
+    /// walk found a member from before the files are checked waits for that.
+    fn member_that_it_is(&mut self, asked: Node) -> Result<Read, Undecided> {
+        let ast = self.ast;
+        let mut found = Read::None;
+        let mut walked: FxHashSet<Node> = FxHashSet::default();
+        let mut pending = vec![asked];
+        while let Some(value) = pending.pop() {
+            if let Some(&known) = self.strict_check.members_that_are.get(&value) {
+                found = self.either_read(found, known);
+                continue;
+            }
+            if !self.strict_check.deciding && self.strict_check.members_to_ask.contains(&value) {
+                self.strict_check.members_to_ask.insert(asked);
+                return Err(Undecided);
+            }
+            if !walked.insert(value) {
+                continue;
+            }
+            if walked.len() > STEPS {
+                found = Read::Untold;
+                break;
+            }
+            let mut ways = Vec::new();
+            ways_out(ast, value, &mut ways);
+            for way in ways {
+                if matches!(
+                    way.kind(ast),
+                    SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                ) {
+                    if !self.strict_check.deciding {
+                        self.strict_check.members_to_ask.insert(asked);
+                        return Err(Undecided);
+                    }
+                    let read = Read::Of(self.type_of_value(way));
+                    found = self.either_read(found, read);
+                } else {
+                    pending.extend(self.value_hidden_by(way));
+                }
+            }
+        }
+        if found == Read::None {
+            let none = walked.into_iter().map(|value| (value, Read::None));
+            self.strict_check.members_that_are.extend(none);
+        } else {
+            self.strict_check.members_that_are.insert(asked, found);
+        }
+        Ok(found)
+    }
+
+    /// The read that is `one` or `other`.
+    fn either_read(&mut self, one: Read, other: Read) -> Read {
+        match (one, other) {
+            (Read::None, read) | (read, Read::None) => read,
+            (Read::Of(one), Read::Of(other)) if one == other => Read::Of(one),
+            (Read::Of(one), Read::Of(other)) => Read::Of(self.get_union_type_ex(
+                &[one, other],
+                UnionReduction::LITERAL,
+                None,
+                TypeId::NIL,
+            )),
+            _ => Read::Untold,
+        }
     }
 }

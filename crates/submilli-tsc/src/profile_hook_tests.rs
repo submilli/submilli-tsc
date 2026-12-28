@@ -1707,6 +1707,58 @@ fn checked_files(files: &[(String, String)], profile: Profile) -> Vec<String> {
     .unwrap()
 }
 
+/// The entries of a container are held alike in each order of a program's files,
+/// where a class of one of them has its own `entries()` (D-1339).
+#[test]
+fn the_entries_of_a_container_are_held_alike_in_each_order_of_files() {
+    let site = (
+        "/a.ts".to_string(),
+        "const m = new Map<string, number>();\nexport const x: Iterator<[string, number | string]> = m.entries();\n".to_string(),
+    );
+    let with = |gives: &str| {
+        let class = format!(
+            "export class Z extends Map<string, number> {{ override entries(): Iterator<[string, number]> {{ return {gives}; }} }}\nconst z = new Z();\nexport const y: Iterator<[string, number | string]> = z.entries();\n"
+        );
+        ("/b.ts".to_string(), class)
+    };
+    let checked =
+        |files: &[(String, String)]| checked_files(files, Profile::Submilli(Default::default()));
+    // (One error, the site's of any `Map`; what `Z` makes is told by its method.)
+    let makes = with("super.entries()");
+    assert_eq!(checked(&[site.clone(), makes.clone()]), ["TS2322"]);
+    assert_eq!(checked(&[makes.clone(), site.clone()]), ["TS2322"]);
+    assert_eq!(checked(&[makes]), Vec::<String>::new());
+    let none = ("/b.ts".to_string(), "export const n = 1;\n".to_string());
+    assert_eq!(checked(&[site.clone(), none.clone()]), Vec::<String>::new());
+    assert_eq!(checked(&[none, site]), Vec::<String>::new());
+}
+
+/// Each member of a literal that a spread after it may have too is told by the
+/// names of the literal's members, found once (D-1340).
+#[test]
+fn many_members_before_a_spread_that_may_have_them_cost_what_the_pin_s_cost() {
+    let mut members = String::new();
+    for i in 0..3_000 {
+        let _ = write!(members, "o{i}: {{ v: \"a\" }}, ");
+    }
+    let source = format!(
+        "const b = [1].length > 3;\nexport const x: {{ o0: {{ v: string | null }} }} = {{ {members}...(b && {{ {members} }}) }};\n"
+    );
+    let files = [("/main.ts".to_string(), source)];
+    let started = std::time::Instant::now();
+    let ours = checked_files(&files, Profile::Submilli(Default::default()));
+    let ours_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let pin = checked_files(&files, Profile::Pin);
+    let pin_time = started.elapsed();
+    assert_eq!((ours, pin), (Vec::new(), Vec::new()));
+    eprintln!("{ours_time:?} against {pin_time:?}");
+    assert!(
+        ours_time < pin_time * 3 + std::time::Duration::from_millis(400),
+        "{ours_time:?} against {pin_time:?}"
+    );
+}
+
 /// Many files, each with a site of one large union of another module's
 /// types, absorbed into a class (`c ? u : k`): the pin's cache of the
 /// union is the program's, and so are the strict check's pairs that held

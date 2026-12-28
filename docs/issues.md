@@ -16272,7 +16272,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   accepted. Of a class's `h` the lowering refuses it (STC0025); of an interface's
   (`const h: I = new H()`) it runs, and `keep` gets `h` as its `this` where JavaScript
   gives it the literal (row `class-method-bound-on-read`), so the program that ends
-  with `null` in Node ends with `"h"` here. Owner: PRF-117 (I-1526).
+  with `null` in Node ends with `"h"` here (I-1526, fixed for a method that a name of one
+  value tells; row `method-behind-function-type` for the rest).
 - Program (PRF-031, 2026-12-25; at its base too): `type V = { v: string | null
   }; let kept: { v: string } = { v: "k" }; function keep(this: { v: string }):
   void { kept = this; } const x: V & { keep(): void } = { v: "a", keep };
@@ -18093,7 +18094,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - a literal beside an assignment that a conditional or a spread holds;
   - a wrapper that hands on another object's method, `{ run: s.run, v: { a: "q" } }` at a
     type whose `v.a` is wider: accepted before D-1230, as `run` may be a class's method
-    that keeps its `this`. The repair: `run: (x) => s.run(x)`;
+    that keeps its `this`; and the same by a name of a function type (`const run: (x: number)
+    => void = s.run; { run, … }`), accepted before D-1341. The repair: `run: (x) => s.run(x)`;
   - `const c = { ...b, … }; return c;` at a type of an optional member that `b`'s type does
     not declare, though `b` holds no such member (O-33);
   - more than 4,096 values at one site;
@@ -18115,7 +18117,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   elsewhere, or is a fuller proof wanted that nothing holds a value (which reads after
   the site see it, by the flow graph)? The second is a row of its own: every read of
   each name of the value, in each function that may run after.
-- Owner: PRF-117.
+- Closed by the operator's answer (2026-12-28, D-1450): the repair is the answer, as O-20 and
+  O-21 state, and no fuller proof is wanted.
 
 ## I-1525 — A read of a part of a literal beside a value no builder follows is refused
 
@@ -18129,7 +18132,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Repair: read the part of a `const` of the wider type.
 - Fix: `fresh_spread` for each member of a union; the values of computed names related,
   not identical.
-- Owner: PRF-117.
+- Fixed by PRF-117 (2026-12-28, D-1340): both programs accepted, and refused where one of
+  the values is held elsewhere. Tests: `held_here.rs`
+  (`a_spread_of_one_of_several_literals_gives_a_member_of_any`,
+  `a_member_that_a_key_may_write_is_made_where_each_value_is`); parity `1289`.
 
 ## I-1526 — A method held at a function's type keeps the literal it is written into
 
@@ -18143,7 +18149,16 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: refuse the read where the method is held at a type that no longer says it is
   one, or end the exemption of a literal that holds any function not written in the
   program's view; the second rejects common callbacks, so it is the operator's.
-- Owner: PRF-117.
+- Fixed by PRF-117 (2026-12-28, D-1341) for the program and for every read that names one
+  value: a `const` or a variable nothing assigns again, a cast, a `!`, each way of a
+  conditional. Test: `held_here.rs`
+  (`a_method_known_by_a_written_function_type_may_keep_its_object`).
+- Left, and TypeScript's by the operator's decision (O-611, D-1448): a method past a parameter (`mk(h.keep)`), an assigned variable,
+  another object's member (`{ k: h.keep }`, then `o.k`) and a spread of one (`{ v: "a", ...o
+  }`). Row `method-behind-function-type`, `Dropped`.
+- Left, and not the operator's, for each names one value: a pattern of a written type (`const {
+  keep: g }: { keep: () => void } = h;`), a `const g` that another file or a namespace exports
+  (`N.g`). Owner: PRF-161.
 
 ## I-1527 — Members at a type of their own each ask every computed name after them
 
@@ -18585,11 +18600,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `null` alone, so the value's own type is asked of `cache`. The review base refuses it
   too. Fix: leave out the members that the value is none of, as `places_between` does
   (D-1291).
-- An error that a subclass's own `entries()` or `iterator()` causes (D-1289) names the
-  types and the row, and not the class: the same line is accepted in a program without
-  it. A note naming the class and its member would tell the reader the cause (found by
-  INT-186's review).
-- Owner: PRF-117.
+- Fixed by PRF-117 (2026-12-28, D-1339): each program above accepted, and refused where the
+  tuple is one that something else holds. Tests: `held_here.rs`
+  (`entries_in_an_aliased_run_are_held_where_each_place_reads_them`,
+  `a_cache_of_a_nullable_type_holds_a_made_value`,
+  `a_subclass_that_makes_its_entries_gives_them_as_the_library_does`); parity `1290` to
+  `1292`. A `for…of` over an iterator at an `Iterable` meets I-1706 as before. Left: I-1855
+  (the error's text) and I-1856.
 
 ## I-1705 — Upstream note: the test of an interface instance inside another type asks the generic form
 
@@ -18617,7 +18634,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   Record<string, Iterable<T>> = { a: xs }; let n = 0; for (const x of r["a"]) n++; return
   n; }`, `f("ab")`: JavaScript `2`; "TypeError: type mismatch: expected Iterable<T>, got
   string". The test is the generic form's, which cannot say at which `T` a string is one
-  (I-116's family). Owner: PRF-117.
+  (I-116's family).
+  Not fixed here (PRF-117, 2026-12-28): a string among the generic form's carriers would have
+  the back end take one at every nested instance too, `Iterable<number>` included, for that
+  form is the test it asks there (the defect above), so a refused value would pass as a
+  `number`'s. Once SUB-2878 is fixed the generic form is asked at a type parameter alone, and
+  the carrier is right. Condition: the re-pin that brings SUB-2878. Owner: PRF-161.
 
 ## I-1706 — Upstream note: a built-in iterator at an `Iterable<T>` has no `iterator` member
 
@@ -18959,6 +18981,158 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts it in little time.
 - Owner: HRD-002.
 
+## I-1854 — A member that a computed name may write, in a literal that is spread, is accepted
+
+- Program (PRF-117's generated programs, 2026-12-28; at its base too): `const kept = { v: "a"
+  }; const x: { o: { v: string | null } } = { ...{ o: { v: "b" }, ["o" + e]: kept } }; x.o.v =
+  null;` of an `e: string` that is empty, after which JavaScript and the back end have `null`
+  in `kept.v`, a `string`. So does a spread of one of several literals (`...(b ? { o: …, [k]:
+  kept } : …)`), one nested in another, and one of a literal that spreads a `Record`.
+- TypeScript: accepts it. Ours: row `writable-member-invariance` refuses the literal itself at
+  the type (`{ o: { v: "b" }, ["o" + e]: kept }`, D-1230) and not its spread:
+  `hook_later_values` asks a member of the literal at the site alone, and the spread's member
+  is written in another.
+- Fix: for a member that a spread gives, the last spread that surely has it, and each computed
+  name or spread after it in the literal it spreads, by `values_it_may_give`, priced as the
+  literal's own.
+- Owner: PRF-161.
+
+## I-1855 — The error a subclass's own `entries()` causes does not name the class
+
+- Program (INT-186's review, 2026-12-28; restated by PRF-117): `class M extends Map<string,
+  number> { override entries() { return stored.values(); } }` and, anywhere in the program,
+  `const e: Iterator<[string, number | string]> = m.entries();`: TS2322 names the types and
+  row `array-invariance`, and not `M`, though the same line is accepted in a program without
+  it (D-1289, D-1339).
+- TypeScript: accepts it.
+- Fix: a related note at the member that may give a tuple it stores.
+- Owner: PRF-161.
+
+## I-1856 — Entries that rows `array-invariance` and `writable-member-invariance` still refuse
+
+- What PRF-117 leaves of I-1704 (2026-12-28), each accepted by TypeScript and refused with row
+  `array-invariance`'s error, as at its base:
+  - a subclass whose own `entries()` or `iterator()` fills an array and gives its values
+    (`const out: [string, number][] = []; this.forEach((v, k) => { out.push([k, v]); });
+    return out.values();`): nothing tells that no other place holds a tuple, as of I-1524's
+    `out`;
+  - one whose `super.entries()` is another class's of the program that declares its own;
+  - `[...m]` and `Array.from(m)` of an instance of a subclass with its own `iterator()`,
+    whatever it gives: the tuple's type is the member's, not the container's;
+  - the entries of any `Map` or `Set` in a program of several files one of which declares such a
+    subclass, whatever its method gives: a form in a file that is not checked yet tells
+    nothing, and an answer by what is checked would be the files' order's (PRF-117's review).
+- Repair: declare the place at the entry's type, or map the entries (`[...m].map(([k, v]):
+  [string, number | string] => [k, v])`).
+- Owner: PRF-161.
+
+## I-1857 — A literal of many members and a spread of as many takes quadratic time to lower
+
+- Program (PRF-117's reviews, 2026-12-28; at its base too): `const b = [1].length > 3; const x = {
+  o0: { v: "a" }, …, ...(b && { o0: { v: "a" }, … }) };` of n members each: 0.23 s at 400
+  members and 3.3 s at 1,600 through `oracle::check_submilli`, and with the back end 1.2 s and
+  18 s. The check alone (`submilli-tsc check`) takes 0.04 s: the time is the lowering's.
+- Pin: no counterpart, as it lowers nothing.
+- It ends, and no size stops it. Fix: find what each member's lowering asks of every other.
+- Owner: HRD-002.
+
+## I-1858 — A literal whose one member is refused beside a spread has the error at each member
+
+- Program (PRF-117's review, 2026-12-28; at its base too): `{ o0: { v: "a" }, o1: { v: "a" }, ...(b
+  && { o0: (slot = { v: "b" }) }) }` at a type of wider members: TS2322 of row
+  `writable-member-invariance` at `o0` and at `o1`, though `o0` alone is held elsewhere.
+- TypeScript: accepts it.
+- Fix: the elaboration relates each member at the type told apart, not the literal's.
+- Owner: PRF-161.
+
+## I-1859 — What a function of another file makes is told by the order of the files
+
+- Program (PRF-117's review, 2026-12-28; at its base too): two files in an import cycle, one with
+  `export function mk(): { v: string }[] { return ["a"].map((v) => ({ v })); }` and the other
+  with `const x: { v: string | null }[] = mk();`: accepted where the function's file is
+  checked first, else TS2322 of row `array-invariance`.
+- TypeScript: accepts it in each order.
+- Cause: what a function makes is read from what its body's check recorded (`resolved_call`,
+  `profile/sure_functions.rs`), and the site is asked when its own file ends.
+- Fix: ask the sites of a program of several files when every file is checked, or a call's
+  signature on demand.
+- Owner: PRF-161.
+
+## I-1860 — A value that a union's wider member holds beside a narrower place is accepted
+
+- Program (PRF-117's fix check, 2026-12-28; at its base too): `let c: number[] | (number |
+  string)[] = []; const x: number[] = (c = [1]); const d = c; (d as (number | string)[])
+  .push("z");`, after which JavaScript and the back end have `"z"` in `x`, a `number[]`.
+- TypeScript: accepts it. Ours: accepted: the assignment's place is related to the site's as
+  one type, and the member of it that fits the site answers for the other.
+- Fix: relate each member of the place that the value fits, where one is wider than the site's.
+- Owner: PRF-161.
+
+## I-1861 — A method known through a cast at each of many sites is looked for again at each
+
+- Program (PRF-117's last fix check, 2026-12-28): `const g: () => void = b ? (f0 as () => void) : …
+  f0;` of n names, each a member read (`const f0: () => void = o.f;`), and n literals `{ v: "a",
+  k: g as () => void }` at a wider `v`: 0.54 s at 400 and 2.8 s at 800, where the base takes
+  0.15 s and 0.35 s. A chain of names asked from its far end first is a milder case.
+- Pin: accepts it, with no such walk.
+- Cause: `member_that_it_is` (`profile/literal_members.rs`) keeps an answer for the value first
+  asked of, here the operand of each site's own cast, and walks the variable's value again.
+- It ends: a walk stops at 4,096 values. Fix: keep it for the variable's initializer too.
+- Owner: HRD-002.
+
+## I-1862 — A held value that a call gives beside a made one of its type is accepted
+
+- Program (PRF-117's review, 2026-12-29; at its base too): with `const mk = () => ({ v: "b" }); const id
+  = <T>(t: T): T => t;`, `const o = mk();`, `const os = [o];` and a `p: { v: string | null }`: `const r =
+  [mk(), id(o), p]; r[1]!.v = null;`, or `[mk(), ...os.filter(() => true), p]`: `o.v`, a `string`, is
+  then `null`. (An `o` of a declared type is refused.) So does a member read of a literal that holds it:
+  `[mk(), { ...{ o } }.o, p]`.
+- TypeScript: accepts it. Ours: accepted: the union drops the literal's type, and the operands asked
+  beside the literal are those that name a value (D-1343); `[mk(), o, p]` is refused.
+- Fix: ask a call by what it surely makes (`sure_functions`, as D-1006 does at a site), so that
+  `ns.map((v) => ({ v }))` and `.find(…)` over made values stay accepted.
+- Owner: PRF-161.
+
+## I-1863 — An element read out of an evolving array before a wider push is accepted
+
+- Program (PRF-117's review, 2026-12-29; at its base too): `const xs = []; xs.push({ v: "b" });
+  const o = xs[0]!; s = o; xs.push(w); xs[0]!.v = null;` with `s: { v: string }` and `w: { v: string |
+  null }`: `s.v` is then `null`.
+- TypeScript: accepts it: the array's type at each read is the union of what was pushed until there.
+  Ours: accepted: the literal is held by the array alone where it is pushed, and the read before the
+  wider push is not asked of.
+- Fix: take an evolving array whose element is read out before a later push of a wider type for an
+  array that is held at the narrower type.
+- Owner: PRF-161.
+
+## I-1864 — A wide array pattern whose value is in parentheses takes quadratic time for each of them
+
+- Program (PRF-117's review, 2026-12-29; at its base too): `[x, x, …] = ((…[w, w, …]…));` of n targets in
+  20 parentheses: 3.4 s at 400 and 14 s at 800, the base the same; in 400 parentheses, more than 25 s at
+  400.
+- Pin: accepts it. The walk that finds an element's contextual type, or its assigned one, starts again
+  from the target for each element, and passes the parentheses each time (compare I-555).
+- It ends. Owner: HRD-002.
+
+## I-1865 — Many targets of a pattern that take one wide literal relate its elements again each
+
+- Program (PRF-117's fix check, 2026-12-29): `let q: V[] = []; ({ a: q, a: q, … } = { a: [(w = { v: "a" }),
+  …] });` of n targets and n elements: 1.6 s at 1000, 5.1 s at 2000 and 17 s at 4000, where the base takes
+  0.3 s, 0.6 s and 0.7 s. The product of two lengths of the source; it ends.
+- Pin: accepts it, and relates the literal's type once.
+- Fix: keep what is related by the value and the slot's type (`strict_check_parts_taken`,
+  `profile/pattern_values.rs`).
+- Owner: HRD-002.
+
+## I-1866 — A held value that a union drops in a pattern's value has two errors
+
+- Program (PRF-117's fix check, 2026-12-29): `[x] = [c ? w : (s = { v: "b" })];` of an `s: { v: string }` and
+  an `x: { v: string | null }`: TS2322 at `x` (D-1342) and at the operand that the union drops (D-1229).
+  `x = c ? w : (s = { v: "b" });` has the second alone.
+- TypeScript: accepts it. The refusal is right; one of the two errors is enough.
+- Fix: leave out the target's error where a dropped operand of its part has one.
+- Owner: PRF-161.
+
 ## I-1884 — A rest parameter written through more than one variadic alias is refused at an array
 
 - Programs (found by INT-126's probes, 2026-12-28; the base refuses them,
@@ -19123,7 +19297,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   takes apart is not read past the assignment.
 - Fix: the element that a pattern's target takes is related at the target's type with the
   hold of an aliased run.
-- Owner: PRF-117.
+- Fixed by PRF-117 (2026-12-29, D-1342): each object that an assignment holds in the part a target takes is
+  related to the target's type as an assignment of it is (`profile/pattern_values.rs`). Tests:
+  `crates/submilli-tsc/tests/pattern_values.rs`; parity `1304`. Left: I-1863, I-1865, I-1866.
 
 ## I-2005 — An object at an index signature may hold a member its type does not list
 
@@ -19186,7 +19362,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   is the type of an object literal, taking the operand for the literal itself; a call that makes the
   literal, and a variable that holds an earlier result, have that type too.
 - Fix: leave out the other operands only where the operand is the literal (`Slot::Literal`).
-- Owner: PRF-117.
+- Fixed by PRF-117 (2026-12-29, D-1343): the other operands are left out where the operand is the literal
+  (`is_operand`), and else those that name no value (`names_a_value`). Tests:
+  `crates/submilli-tsc/tests/pattern_values.rs`; parity `1304`. Left: a value that a call gives (I-1862).
 
 ## I-2009 — The return type that a `nominal-classes` repair declares may not fit the member an override replaces
 

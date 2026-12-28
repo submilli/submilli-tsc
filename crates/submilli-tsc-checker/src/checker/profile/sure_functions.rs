@@ -1568,15 +1568,34 @@ impl Checker<'_> {
         }
         match bound.kind(ast) {
             SyntaxKind::FunctionDeclaration | SyntaxKind::ClassDeclaration => Some(bound),
-            SyntaxKind::VariableDeclaration
-                if bound.type_(ast).is_nil()
-                    && bound.name(ast).kind(ast) == SyntaxKind::Identifier
-                    && (is_var_const(ast, bound) || self.is_never_assigned(symbol)) =>
-            {
-                Some(past_transparent(ast, bound.initializer(ast))).filter(|value| value.is_some())
+            SyntaxKind::VariableDeclaration if bound.type_(ast).is_nil() => {
+                self.initial_value(symbol, bound)
             }
             _ => None,
         }
+    }
+
+    /// The initializer of the variable `symbol`, declared by `bound`, where
+    /// nothing assigns it another value.
+    fn initial_value(&mut self, symbol: SymbolId, bound: Node) -> Option<Node> {
+        let ast = self.ast;
+        if bound.name(ast).kind(ast) != SyntaxKind::Identifier
+            || !(is_var_const(ast, bound) || self.is_never_assigned(symbol))
+        {
+            return None;
+        }
+        Some(past_transparent(ast, bound.initializer(ast))).filter(|value| value.is_some())
+    }
+
+    /// The value of the variable `name`, of a written type or none, where
+    /// nothing assigns it another.
+    pub(super) fn value_of_variable(&mut self, name: Node) -> Option<Node> {
+        let mut names = self.written_names();
+        let symbol = self.sure_value(name, &mut names)?;
+        let bound = self.sym(symbol).value_declaration;
+        (bound.is_some() && bound.kind(self.ast) == SyntaxKind::VariableDeclaration)
+            .then(|| self.initial_value(symbol, bound))
+            .flatten()
     }
 
     /// Whether the variable `symbol` is one of a `let` that nothing assigns,

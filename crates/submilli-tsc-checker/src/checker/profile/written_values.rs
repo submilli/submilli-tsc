@@ -74,6 +74,31 @@ pub(super) fn ways_out(ast: &Ast, node: Node, ways: &mut Vec<Node>) {
     }
 }
 
+/// Adds the ways out of `value` that may give an object to `ways`: a
+/// conditional's branches, an operator's operands (the left one of an `&&`
+/// gives a primitive alone), what a `!` and an `as const` are of. Whether it is
+/// one of these.
+pub(super) fn object_ways(ast: &Ast, value: Node, ways: &mut Vec<Node>) -> bool {
+    match value.kind(ast) {
+        SyntaxKind::ConditionalExpression => {
+            ways.extend([value.when_true(ast), value.when_false(ast)]);
+        }
+        SyntaxKind::BinaryExpression => match value.operator_token(ast).kind(ast) {
+            SyntaxKind::CommaToken | SyntaxKind::AmpersandAmpersandToken => {
+                ways.push(value.right(ast));
+            }
+            SyntaxKind::BarBarToken | SyntaxKind::QuestionQuestionToken => {
+                ways.extend([value.left(ast), value.right(ast)]);
+            }
+            _ => return false,
+        },
+        SyntaxKind::NonNullExpression => ways.push(value.expression(ast)),
+        _ if is_const_assertion(ast, value) => ways.push(value.expression(ast)),
+        _ => return false,
+    }
+    true
+}
+
 /// The value that `node` reads a member or an element of, however deep:
 /// itself where it is no such read.
 pub(super) fn read_of(ast: &Ast, node: Node) -> Node {
@@ -161,7 +186,8 @@ pub(super) fn constructed_array(ast: &Ast, node: Node) -> Option<Node> {
 
 /// The calls, the names and the constructed arrays whose values are parts of
 /// `value`, or that it reads a part of, and the literals written there that
-/// it reads a part of or spreads.
+/// it reads a part of or spreads; and the spreads of an array literal, whose
+/// elements may be made as they are given (a `Map`'s entries).
 pub(super) fn made_elsewhere(ast: &Ast, value: Node) -> Vec<Node> {
     let mut found = Vec::new();
     let mut pending = vec![value];
@@ -179,6 +205,7 @@ pub(super) fn made_elsewhere(ast: &Ast, value: Node) -> Vec<Node> {
                 SyntaxKind::ArrayLiteralExpression => {
                     pending.extend(way.elements(ast).iter().map(|element| {
                         if element.kind(ast) == SyntaxKind::SpreadElement {
+                            found.push(element);
                             element.expression(ast)
                         } else {
                             element

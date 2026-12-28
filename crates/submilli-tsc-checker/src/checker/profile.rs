@@ -203,6 +203,7 @@ mod member_variance;
 mod named_types;
 mod object_assign;
 mod overloads;
+mod pattern_values;
 mod primitive_views;
 mod read_once;
 mod relations;

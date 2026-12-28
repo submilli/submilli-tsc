@@ -54,11 +54,13 @@
     clippy::cast_precision_loss
 )]
 
+use super::iterable_members::ITERATOR_METHOD;
+use super::literal_members::Read;
 use super::member_variance::ARRAY;
 use super::relations::{SignatureHooks, Undecided};
 use super::written_values::{
-    constructed_array, has_plain_name, holds_itself, is_value, made_elsewhere, past_transparent,
-    reads_literals_alone,
+    constructed_array, has_plain_name, holds_itself, is_value, made_elsewhere, member_name,
+    past_transparent, reads_literals_alone,
 };
 use crate::prelude::*;
 
@@ -89,7 +91,7 @@ const MAKES_ARRAYS: [(&str, &str, Filled); 27] = [
     ("ReadonlyArray", "slice", Filled::FromReceiver),
     ("ReadonlyArray", "concat", Filled::Otherwise),
     ("ReadonlyArray", "flat", Filled::Otherwise),
-    ("ArrayConstructor", "from", Filled::ByCallback(1)),
+    ("ArrayConstructor", "from", Filled::FromIterable),
     ("ArrayConstructor", "of", Filled::Otherwise),
     ("ObjectConstructor", "keys", Filled::Otherwise),
     ("ObjectConstructor", "values", Filled::Otherwise),
@@ -115,11 +117,18 @@ const MAKES_ENTRIES: [(&str, &str); 8] = [
     ("ReadonlyArray", "entries"),
 ];
 
+/// The default library's methods that return an iterator of an array's
+/// elements, by the names of their owner's type and their own.
+const GIVES_ELEMENTS: [(&str, &str); 2] = [("Array", "values"), ("ReadonlyArray", "values")];
+
 /// What the elements of an array the default library makes are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Filled {
     /// What the callback at this argument returns.
     ByCallback(usize),
+    /// What the callback at the second argument returns; with none, what the
+    /// first gives as it is iterated.
+    FromIterable,
     /// The elements of the arrays the callback at this argument returns.
     ByCallbacksArrays(usize),
     /// Elements of the receiver.
@@ -210,6 +219,26 @@ struct Built {
     called: bool,
     /// Whether each part of it but the primitives is held there alone.
     whole: bool,
+}
+
+/// What the computed names of an object literal write.
+#[derive(Default)]
+struct Keys {
+    /// The type of every value, where all are made there whole and of one type.
+    one: Option<TypeId>,
+    /// What those of a key of each type write, in the order of their first.
+    each: Vec<Keyed>,
+    /// How many more values the literal's members are related to.
+    steps: usize,
+}
+
+/// What the computed names of an object literal whose key is of one type write.
+struct Keyed {
+    key: TypeId,
+    /// Where the last of them is written.
+    last: i32,
+    /// One of the values; none where a member is written as no value, a method.
+    value: Option<Built>,
 }
 
 /// One question's bounds, and the mappers of the instantiation the value
@@ -407,7 +436,8 @@ impl Checker<'_> {
                 || self.gives_back_alone(declaration).is_some()
                 || self.is_prelude_declaration(declaration)
                     && (self.fills_an_array(declaration).is_some()
-                        || self.makes_entries(declaration)))
+                        || self.makes_entries(declaration)
+                        || self.gives_elements(declaration)))
     }
 
     /// The type of what the function of the signature `source` returns,
@@ -967,7 +997,15 @@ impl Checker<'_> {
                     .into_iter()
                     .any(|property| {
                         let ty = self.get_type_of_symbol(property);
+                        let written = self.sym(property).value_declaration;
                         self.may_read_this(ty, literal)
+                            || written.is_some()
+                                && written.parent(ast) == literal
+                                && match self.method_of_a_member(ty, written) {
+                                    Ok(Read::Of(ty)) => self.may_read_this(ty, literal),
+                                    Ok(Read::Untold) => true,
+                                    Ok(Read::None) | Err(Undecided) => false,
+                                }
                     })
             });
         self.strict_check
@@ -1011,8 +1049,7 @@ impl Checker<'_> {
         let ast = self.ast;
         self.resolve_structured_type_members(ty);
         // (A member written before a spread or a computed name may have the
-        // value of either: it is known where a computed name's is of the same
-        // type, and both wholly made there.)
+        // value of either: one that a computed name's fits is either.)
         let replaced = literal
             .properties(ast)
             .iter()
@@ -1022,11 +1059,20 @@ impl Checker<'_> {
         let unnamed = self.written_by_a_key(literal);
         let keyed = unnamed.last().map(|property| property.pos(ast));
         let by_a_key: FxHashSet<Node> = unnamed.iter().copied().collect();
-        let value_of_keys = self.fresh_value_of_keys(&unnamed, walk);
+        let mut keys = self.fresh_values_of_keys(&unnamed, walk);
         let spread = if unnamed.is_empty() {
             self.fresh_spread(literal, walk)
         } else {
             None
+        };
+        let before: FxHashSet<Name> = if spread.is_some() {
+            literal
+                .properties(ast)
+                .iter()
+                .filter_map(|property| self.name_it_writes(property))
+                .collect()
+        } else {
+            FxHashSet::default()
         };
         let members = self.symbols.new_table();
         let (mut called, mut whole) = (false, true);
@@ -1053,18 +1099,12 @@ impl Checker<'_> {
                 (value, part)
             });
             let part = match built {
-                Some((value, part))
-                    if keyed.is_none_or(|keyed| value.pos(ast) > keyed)
-                        || value_of_keys.is_some_and(|keys| {
-                            part.whole && self.is_type_identical_to(part.ty, keys)
-                        }) =>
-                {
-                    part
-                }
-                Some(_) => self.elsewhere(stated, &walk.mappers),
+                Some((value, part)) => self
+                    .written_or_keyed((value, part), &mut keys, &name)
+                    .unwrap_or_else(|| self.elsewhere(stated, &walk.mappers)),
                 None => spread
                     .filter(|_| declaration.is_nil() || declaration.parent(ast) != literal)
-                    .and_then(|spread| self.spread_part(spread, &name))
+                    .and_then(|spread| self.spread_part((spread, &before), (&name, stated)))
                     .unwrap_or_else(|| self.elsewhere(stated, &walk.mappers)),
             };
             called |= part.called;
@@ -1151,28 +1191,94 @@ impl Checker<'_> {
                 {
                     return false;
                 }
-                let key = self.check_computed_property_name(property.name(ast));
-                !self.is_type_usable_as_property_name(key)
+                self.computed_key(property)
+                    .is_some_and(|key| !self.is_type_usable_as_property_name(key))
             })
             .collect()
     }
 
-    /// The type that each of the values that a computed name writes, those of
-    /// the members `unnamed`, is of, where all are wholly made there.
-    fn fresh_value_of_keys(&mut self, unnamed: &[Node], walk: &mut Walk) -> Option<TypeId> {
+    /// What the computed names of the members `unnamed` write.
+    fn fresh_values_of_keys(&mut self, unnamed: &[Node], walk: &mut Walk) -> Keys {
         let ast = self.ast;
-        let mut found = None;
+        let mut keys = Keys {
+            steps: STEPS,
+            ..Keys::default()
+        };
+        let mut alike = true;
+        let mut by_key: FxHashMap<TypeId, usize> = FxHashMap::default();
+        let mut written: Vec<(TypeId, i32, Vec<Option<Built>>)> = Vec::new();
         for &property in unnamed {
-            if property.kind(ast) != SyntaxKind::PropertyAssignment {
-                return None;
-            }
-            let built = self.fresh_type(property.initializer(ast), None, walk);
-            let first = *found.get_or_insert(built.ty);
-            if !built.whole || !self.is_type_identical_to(built.ty, first) {
-                return None;
+            let Some(key) = self.computed_key(property) else {
+                continue;
+            };
+            let value = (property.kind(ast) == SyntaxKind::PropertyAssignment)
+                .then(|| self.fresh_type(property.initializer(ast), None, walk));
+            alike &= value.is_some_and(|value| {
+                let one = *keys.one.get_or_insert(value.ty);
+                value.whole && self.is_type_identical_to(value.ty, one)
+            });
+            let at = *by_key.entry(key).or_insert(written.len());
+            match written.get_mut(at) {
+                Some((_, last, values)) => {
+                    *last = property.pos(ast);
+                    values.push(value);
+                }
+                None => written.push((key, property.pos(ast), vec![value])),
             }
         }
-        found
+        if !alike {
+            keys.one = None;
+        }
+        for (key, last, values) in written {
+            // (Of one value, however many write it.)
+            let values: Option<Vec<Built>> = values.into_iter().collect();
+            let value = values.map(|values| self.united(&values));
+            keys.each.push(Keyed { key, last, value });
+        }
+        keys
+    }
+
+    /// The member `name` that an object literal writes by the expression
+    /// `value`, of the built type `part`, or one of the computed names `keys`
+    /// after it that may be the name, where what each writes fits the member;
+    /// none where one does not, is written as no value, or the literal's steps
+    /// are spent.
+    fn written_or_keyed(
+        &mut self,
+        (value, part): (Node, Built),
+        keys: &mut Keys,
+        name: &Name,
+    ) -> Option<Built> {
+        let one = keys.one.filter(|_| part.whole);
+        if one.is_some_and(|one| self.is_type_identical_to(part.ty, one)) {
+            return Some(part);
+        }
+        let at = value.pos(self.ast);
+        let mut parts = vec![part];
+        for keyed in &keys.each {
+            keys.steps = keys.steps.checked_sub(1)?;
+            if keyed.last < at || !self.may_be_named(keyed.key, name) {
+                continue;
+            }
+            let written = keyed.value?;
+            // (Each member is of all of them.)
+            keys.steps = keys
+                .steps
+                .checked_sub(self.union_members(written.ty).len())?;
+            // (No member of a primitive is written.)
+            if self.is_all_primitive(written.ty) {
+                continue;
+            }
+            if !self.is_type_assignable_to(written.ty, part.ty) {
+                return None;
+            }
+            parts.push(written);
+        }
+        Some(if parts.len() == 1 {
+            part
+        } else {
+            self.united(&parts)
+        })
     }
 
     /// The one value that the object literal `literal` spreads: its members
@@ -1191,22 +1297,55 @@ impl Checker<'_> {
         built.held.then_some(built)
     }
 
-    /// The member `name` that the value `spread` surely gives the literal it
-    /// is spread in.
-    fn spread_part(&mut self, spread: Built, name: &Name) -> Option<Built> {
-        if !self.ty(spread.ty).flags.intersects(TypeFlags::OBJECT) {
+    /// The member `name`, of the pin's type `stated`, that the value an
+    /// object literal spreads, `spread`, gives it; the literal writes those of
+    /// `before` too. A spread of one of several
+    /// values (a conditional's) makes a literal of each, whose member is of any
+    /// of them that has one (I-1525).
+    fn spread_part(
+        &mut self,
+        (spread, before): (Built, &FxHashSet<Name>),
+        (name, stated): (&Name, TypeId),
+    ) -> Option<Built> {
+        let members = self.union_members(spread.ty);
+        let several = members.len() > 1;
+        let mut types = Vec::with_capacity(members.len());
+        let mut lacking = false;
+        for member in members {
+            let flags = self.ty(member).flags;
+            if several && flags.intersects(TypeFlags::PRIMITIVE) {
+                lacking = true;
+                continue;
+            }
+            if !flags.intersects(TypeFlags::OBJECT) {
+                return None;
+            }
+            let property = self.get_property_of_type(member, name);
+            if several && property.is_nil() {
+                lacking = true;
+                continue;
+            }
+            if property.is_nil()
+                || self
+                    .sym(property)
+                    .flags
+                    .intersects(SymbolFlags::OPTIONAL | SymbolFlags::ACCESSOR)
+            {
+                return None;
+            }
+            let ty = self.get_type_of_symbol(property);
+            // (One that is not of this literal's member, a discriminant's.)
+            if several && !self.is_type_assignable_to(ty, stated) {
+                return None;
+            }
+            types.push(ty);
+        }
+        // (A member written before the spread is kept where that has none.)
+        let kept = lacking && before.contains(name);
+        if types.is_empty() || kept {
             return None;
         }
-        let property = self.get_property_of_type(spread.ty, name);
-        if property.is_nil()
-            || self
-                .sym(property)
-                .flags
-                .intersects(SymbolFlags::OPTIONAL | SymbolFlags::ACCESSOR)
-        {
-            return None;
-        }
-        let ty = self.get_type_of_symbol(property);
+        let ty = self.get_union_type_ex(&types, UnionReduction::LITERAL, None, TypeId::NIL);
         Some(Built {
             ty,
             held: self.is_held_type(ty),
@@ -1310,8 +1449,7 @@ impl Checker<'_> {
                     self.elsewhere(undefined, &[])
                 }
                 SyntaxKind::SpreadElement => {
-                    let spread = self.fresh_type(element.expression(ast), None, walk);
-                    match self.elements_of(spread) {
+                    match self.elements_given(element.expression(ast), walk) {
                         Some(part) => part,
                         // (Another iterable's elements: the pin's type of
                         // the literal's.)
@@ -1370,6 +1508,109 @@ impl Checker<'_> {
         self.held_reference(stated, &[element]).map(|built| Built {
             called: true,
             ..built
+        })
+    }
+
+    /// What the value `iterable` gives as it is iterated: an array's elements,
+    /// the entries that a `Map` makes, or what an iterator made there gives;
+    /// none of another iterable.
+    fn elements_given(&mut self, iterable: Node, walk: &mut Walk) -> Option<Built> {
+        let built = self.fresh_type(iterable, None, walk);
+        if let Some(elements) = self.elements_of(built) {
+            return Some(elements);
+        }
+        let mut parts = Vec::new();
+        for member in self.union_members(built.ty) {
+            if built.held && self.is_the_iterator(member) {
+                let ty = self.get_type_arguments(member).first().copied()?;
+                parts.push(Built { ty, ..built });
+                continue;
+            }
+            let entry = self.entry_of_map(member)?;
+            if self.gives_made_entries("Map", ITERATOR_METHOD).ok() != Some(true) {
+                return None;
+            }
+            parts.push(self.made_entry(entry)?);
+        }
+        Some(self.united(&parts))
+    }
+
+    /// The tuple type `entry` of an entry that the library makes as it gives
+    /// it, of parts that its container holds.
+    fn made_entry(&mut self, entry: TypeId) -> Option<Built> {
+        let parts: Vec<Built> = self
+            .get_type_arguments(entry)
+            .to_vec()
+            .into_iter()
+            .map(|part| self.elsewhere(part, &[]))
+            .collect();
+        let entry = self.held_reference(entry, &parts)?;
+        Some(Built {
+            called: true,
+            whole: false,
+            ..entry
+        })
+    }
+
+    /// The type `ty` with each tuple it may be held where it is given.
+    pub(super) fn with_tuples_held(&mut self, ty: TypeId) -> TypeId {
+        let mut types = Vec::new();
+        for member in self.union_members(ty) {
+            let made = if self.is_tuple_type(member) {
+                self.made_entry(member)
+            } else {
+                None
+            };
+            types.push(made.map_or(member, |made| made.ty));
+        }
+        self.get_union_type_ex(&types, UnionReduction::LITERAL, None, TypeId::NIL)
+    }
+
+    /// Whether the value `value` is an iterator that makes each entry it gives,
+    /// whichever it is ([`Checker::library_entries`]).
+    pub(super) fn is_iterator_of_made(&mut self, value: Node) -> Result<bool, Undecided> {
+        if !self.strict_check.deciding {
+            return Err(Undecided);
+        }
+        let made = self.type_as_made(value);
+        Ok(self.gives_held_tuples(made))
+    }
+
+    /// Drops the types built so far, which rest on an answer that did not hold.
+    pub(super) fn build_types_again(&mut self) {
+        self.strict_check.fresh.types.clear();
+        self.strict_check.fresh.results.clear();
+    }
+
+    /// Whether the method `form` of a class returns such an iterator at each
+    /// call. It is asked apart from the values being built, of which the
+    /// method's own may be one.
+    pub(super) fn makes_its_entries(&mut self, form: Node) -> bool {
+        let building = std::mem::take(&mut self.strict_check.fresh.building);
+        let signature = self.get_signature_from_declaration(form);
+        let built = self.followed(|c, walk| c.fresh_result(form, signature, walk));
+        self.strict_check.fresh.building = building;
+        built.is_some_and(|built| self.gives_held_tuples(built.ty))
+    }
+
+    /// Whether each value of the type `ty`, one built here, is an iterator that
+    /// gives tuples made as it gives them.
+    fn gives_held_tuples(&mut self, ty: TypeId) -> bool {
+        self.union_members(ty).into_iter().all(|member| {
+            self.is_the_iterator(member)
+                && self
+                    .get_type_arguments(member)
+                    .first()
+                    .copied()
+                    .is_some_and(|given| {
+                        self.union_members(given).into_iter().all(|given| {
+                            self.is_tuple_type(given)
+                                && self
+                                    .ty(given)
+                                    .object_flags
+                                    .intersects(ObjectFlags::HELD_HERE)
+                        })
+                    })
         })
     }
 
@@ -1446,6 +1687,9 @@ impl Checker<'_> {
         if self.is_prelude_declaration(declaration) {
             if self.makes_entries(declaration) {
                 return self.library_entries(call, declaration, walk);
+            }
+            if self.gives_elements(declaration) {
+                return self.library_elements(call, declaration, walk);
             }
             return self.library_array(call, declaration, walk);
         }
@@ -1525,18 +1769,34 @@ impl Checker<'_> {
             .is_some_and(|names| MAKES_ENTRIES.contains(&names))
     }
 
-    /// The iterator that `call` of the default library's method `declaration`
-    /// returns ([`MAKES_ENTRIES`]), each of whose entries is held by the step
-    /// that gives it alone.
-    fn library_entries(&mut self, call: Node, declaration: Node, walk: &Walk) -> Option<Built> {
+    /// Whether the default library's method `declaration` returns an iterator
+    /// of an array's elements ([`GIVES_ELEMENTS`]).
+    fn gives_elements(&self, declaration: Node) -> bool {
+        self.names_of_a_librarys(declaration)
+            .is_some_and(|names| GIVES_ELEMENTS.contains(&names))
+    }
+
+    /// The receiver of `call`, of a method, where it is written as one.
+    fn receiver_of(&self, call: Node) -> Option<Node> {
         let ast = self.ast;
         let callee = past_transparent(ast, call.expression(ast));
-        let receiver = matches!(callee.kind(ast), SyntaxKind::PropertyAccessExpression)
-            .then(|| callee.expression(ast))?;
+        (callee.kind(ast) == SyntaxKind::PropertyAccessExpression).then(|| callee.expression(ast))
+    }
+
+    /// The iterator that `call` of the default library's method `declaration`
+    /// returns ([`MAKES_ENTRIES`]), each of whose entries is held by the step
+    /// that gives it alone; of a subclass's instance too, as every form that
+    /// the program has of the method makes them (I-1704).
+    fn library_entries(&mut self, call: Node, declaration: Node, walk: &Walk) -> Option<Built> {
+        let receiver = self.receiver_of(call)?;
         let (owner, method) = self.names_of_a_librarys(declaration)?;
         let (owner, method) = (owner.to_string(), method.to_string());
-        if !self.is_a_librarys(receiver, declaration.parent(ast))
-            || self.subclass_redeclares(&owner, &method)
+        let of_super = receiver.kind(self.ast) == SyntaxKind::SuperKeyword
+            && self.is_the_librarys_super(receiver, &owner);
+        if !of_super
+            && (!self.is_a_containers(receiver, &owner)
+                && !self.is_a_librarys(receiver, declaration.parent(self.ast))
+                || self.gives_made_entries(&owner, &method).ok() != Some(true))
         {
             return None;
         }
@@ -1547,18 +1807,45 @@ impl Checker<'_> {
         if !self.is_tuple_type(entry) {
             return None;
         }
-        let parts: Vec<Built> = self
-            .get_type_arguments(entry)
-            .to_vec()
-            .into_iter()
-            .map(|part| self.elsewhere(part, &[]))
-            .collect();
-        let entry = self.held_reference(entry, &parts)?;
+        let entry = self.made_entry(entry)?;
         Some(Built {
             ty: self.create_type_reference(iterator, &[entry.ty]),
-            held: true,
+            ..entry
+        })
+    }
+
+    /// The iterator that `call` of the default library's method `declaration`
+    /// returns ([`GIVES_ELEMENTS`]), of the elements of an array made there,
+    /// each of which it gives once.
+    fn library_elements(
+        &mut self,
+        call: Node,
+        declaration: Node,
+        walk: &mut Walk,
+    ) -> Option<Built> {
+        let receiver = self.receiver_of(call)?;
+        if !self.is_a_librarys(receiver, declaration.parent(self.ast)) {
+            return None;
+        }
+        let array = self.fresh_type(receiver, None, walk);
+        let elements = self.elements_of(array).filter(|elements| elements.held)?;
+        let stated = self.type_of_value(call);
+        let iterator = self.reference_target(stated)?;
+        Some(Built {
+            ty: self.create_type_reference(iterator, &[elements.ty]),
             called: true,
-            whole: false,
+            ..elements
+        })
+    }
+
+    /// Whether the value of `receiver` is an instance of the prelude's container
+    /// `owner`, or of a class or an interface over it, whatever that declares.
+    fn is_a_containers(&mut self, receiver: Node, owner: &str) -> bool {
+        let ty = self.type_of_value(receiver);
+        let ty = self.get_non_nullable_type(ty);
+        self.union_members(ty).into_iter().all(|member| {
+            let member = self.get_apparent_type(member);
+            self.extends_container(member, owner)
         })
     }
 
@@ -1568,9 +1855,7 @@ impl Checker<'_> {
         let ast = self.ast;
         let filled = self.fills_an_array(declaration)?;
         let arguments: Vec<Node> = call.arguments(ast).iter().collect();
-        let callee = past_transparent(ast, call.expression(ast));
-        let receiver = matches!(callee.kind(ast), SyntaxKind::PropertyAccessExpression)
-            .then(|| callee.expression(ast))?;
+        let receiver = self.receiver_of(call)?;
         if !self.is_a_librarys(receiver, declaration.parent(ast)) {
             return None;
         }
@@ -1578,6 +1863,13 @@ impl Checker<'_> {
             return self.receiver_given(call, receiver, position, walk);
         }
         let made = match filled {
+            Filled::FromIterable => match arguments.as_slice() {
+                &[iterable] if !is_spread_element(ast, iterable) => {
+                    self.elements_given(iterable, walk)
+                }
+                &[_, callback, ..] => self.fresh_callback(callback, walk),
+                _ => None,
+            },
             Filled::ByCallback(position) => arguments
                 .get(position)
                 .and_then(|&callback| self.fresh_callback(callback, walk)),

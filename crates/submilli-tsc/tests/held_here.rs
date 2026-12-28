@@ -2772,3 +2772,469 @@ fn a_long_chain_through_lesser_views_is_checked_in_linear_time() {
     // (Four times the program: at a square's growth, sixteen times.)
     assert!(large < small * 10, "{small:?} then {large:?}");
 }
+
+/// Asserts that `program` has row `array-invariance`'s one error in `submilli`
+/// mode, at the text `at`, or none, and no diagnostic in `pin` mode. An iterator
+/// is an `Iterable` in `submilli` mode alone (row `named-iterator-protocol`): a
+/// program that takes one so is no program of `pin` mode's.
+fn holds_entries(program: &str, at: Option<&str>) {
+    let iterates = ["Iterable<", "[...", "Array.from("];
+    if !iterates.iter().any(|form| program.contains(form)) {
+        assert!(checked(program, true).is_empty(), "pin: {program}");
+    }
+    checks_to(program, at.map(|at| (at, ARRAY_INVARIANCE)));
+}
+
+/// A program of the spread and computed-key tests: `x`, held at a wider type,
+/// is `value`, among a `kept` object of the narrow one and an unknown `b`.
+fn of_a_part(value: &str) -> String {
+    format!(
+        "type V = {{ v: string | null }};\nconst k: string = String([].length);\nconst b = k.length > 3;\nconst KEY = \"o\";\nconst NAMES = {{ o: \"o\" }} as const;\nconst kept = {{ v: \"k\" }};\nconst x: {{ o: V }} = {value};\nfunction main(): string {{ x.o.v = null; return kept.v; }}\n"
+    )
+}
+
+/// I-1525: a spread of a conditional makes a literal of each way, whose member is
+/// any of theirs; a value that something holds is held where it is spread.
+#[test]
+fn a_spread_of_one_of_several_literals_gives_a_member_of_any() {
+    for value in [
+        "[{ ...(b ? { o: { v: \"a\" } } : { o: { v: \"b\" } }) }, { o: { v: \"c\" } }][0]!",
+        "[{ ...(b ? { ...(b ? { o: { v: \"a\" } } : { o: { v: \"d\" } }) } : { o: { v: \"b\" } }) }][0]!",
+        "({ p: { ...(b ? { o: { v: \"a\" } } : { o: { v: \"b\" } }) } }).p",
+        "{ o: { v: \"b\" }, ...(b && { o: { v: \"a\" } }) }",
+        "{ o: { v: \"b\" }, ...(b ? { o: { v: \"a\" } } : {}) }",
+    ] {
+        accepted(&of_a_part(value));
+    }
+    for value in [
+        "[{ ...(b ? { o: kept } : { o: { v: \"b\" } }) }, { o: { v: \"c\" } }][0]!",
+        "[{ ...(b ? { o: { v: \"b\" } } : { ...(b ? { o: kept } : { o: { v: \"b\" } }) }) }][0]!",
+        // The member written before the spread, where a way has none.
+        "[{ o: kept, ...(b ? { o: { v: \"a\" } } : {}) }][0]!",
+        "[{ o: kept, ...(b && { o: { v: \"a\" } }) }][0]!",
+        // By a key that is one name too.
+        "[{ [KEY]: kept, ...(b ? { o: { v: \"a\" } } : {}) }][0]!",
+        "[{ [NAMES.o]: kept, ...(b ? { o: { v: \"a\" } } : {}) }][0]!",
+        "[{ [\"o\" as \"o\"]: kept, ...(b ? { o: { v: \"a\" } } : {}) }][0]!",
+    ] {
+        refused(
+            &of_a_part(value),
+            &[("TS2322", "x", WRITABLE_MEMBER_INVARIANCE)],
+        );
+    }
+}
+
+/// A member written before a spread that may have it is the value of either,
+/// whichever of them another place holds.
+#[test]
+fn a_member_before_a_spread_is_held_where_either_value_is() {
+    let program = |value: &str| {
+        format!(
+            "const k: string = String([].length);\nconst b = k.length > 3;\nconst KEY = \"o\";\nlet slot = {{ v: \"s\" }};\nconst x: {{ o: {{ v: string | null }} }} = {value};\nfunction main(): string {{ x.o.v = null; return slot.v; }}\n"
+        )
+    };
+    for value in [
+        "{ o: { v: \"a\" }, ...(b && { o: (slot = { v: \"b\" }) }) }",
+        "{ o: { v: \"a\" }, ...(b ? { o: (slot = { v: \"b\" }) } : {}) }",
+        "{ o: (slot = { v: \"a\" }), ...(b && { o: { v: \"b\" } }) }",
+    ] {
+        refused(
+            &program(value),
+            &[("TS2322", "o", WRITABLE_MEMBER_INVARIANCE)],
+        );
+    }
+    refused(
+        &program("{ [KEY]: { v: \"a\" }, ...(b && { o: (slot = { v: \"b\" }) }) }"),
+        &[("TS2418", "[KEY]", WRITABLE_MEMBER_INVARIANCE)],
+    );
+    for value in [
+        "{ o: { v: \"a\" }, ...(b && { o: { v: \"b\" } }) }",
+        "{ [KEY]: { v: \"a\" }, ...(b && { o: { v: \"b\" } }) }",
+    ] {
+        accepted(&program(value));
+    }
+}
+
+/// I-1525: a member that a computed name may write is of either value, each made
+/// there, though the types TypeScript gives them are not one.
+#[test]
+fn a_member_that_a_key_may_write_is_made_where_each_value_is() {
+    let program = |value: &str| {
+        format!(
+            "const k: string = String([].length);\nconst b = k.length > 3;\nconst kept = {{ v: \"k\" }};\nconst x: {{ v: string | null }} = ({value}).o;\nfunction main(): string {{ x.v = null; return kept.v; }}\n"
+        )
+    };
+    for value in [
+        "{ o: [{ v: \"a\" }][0]!, [k]: b ? { v: \"a\" } : { v: \"b\" } }",
+        "{ o: { v: \"a\" }, [k]: [{ v: \"b\" }][0]! }",
+        // (No member of a primitive is written.)
+        "{ o: { v: \"a\" }, [\"p\" + k]: { v: \"b\" }, [k + k]: { v: \"c\" } }",
+        "{ [k]: kept, o: { v: \"a\" } }",
+    ] {
+        accepted(&program(value));
+    }
+    for value in [
+        "{ o: [{ v: \"a\" }][0]!, [k]: b ? kept : { v: \"b\" } }",
+        "{ o: { v: \"a\" }, [k]: { v: \"b\" }, [k + k]: kept }",
+        "{ o: kept, [k]: { v: \"b\" } }",
+    ] {
+        refused(
+            &program(value),
+            &[("TS2322", "x", WRITABLE_MEMBER_INVARIANCE)],
+        );
+    }
+}
+
+/// I-1526: a method of an interface that a variable of a written function type
+/// names may keep the object it is a member of, as one read there may (D-1230).
+#[test]
+fn a_method_known_by_a_written_function_type_may_keep_its_object() {
+    let program = |rest: &str| {
+        format!(
+            "interface I {{ v: string; keep(): void }}\nlet kept: {{ v: string }} = {{ v: \"k\" }};\nclass H implements I {{ v = \"h\"; keep(): void {{ kept = this; }} }}\nconst h: I = new H();\ntype X = {{ v: string | null; keep: () => void }};\n{rest}\nfunction main(): string {{ x.keep(); x.v = null; return kept.v; }}\n"
+        )
+    };
+    for rest in [
+        "const g: () => void = h.keep;\nconst x: X = { v: \"a\", keep: g };",
+        "const keep: () => void = h.keep;\nconst x: X = { v: \"a\", keep };",
+        "const g: () => void = h[\"keep\"];\nconst x: X = { v: \"a\", keep: g };",
+        "const x: X = { v: \"a\", keep: h.keep as () => void };",
+        "const g: () => void = h.keep;\nconst g2: () => void = g;\nconst x: X = { v: \"a\", keep: kept.v === \"k\" ? g2 : () => {} };",
+    ] {
+        refused(
+            &program(rest),
+            &[("TS2322", "x", WRITABLE_MEMBER_INVARIANCE)],
+        );
+    }
+    refused(
+        &program(
+            "const g: () => void = h.keep;\nfunction mk() { return { v: \"a\", keep: g }; }\nconst x: X = mk();",
+        ),
+        &[("TS2322", "x", WRITABLE_MEMBER_INVARIANCE)],
+    );
+    for rest in [
+        // A function that calls the method keeps no other object.
+        "const g: () => void = () => h.keep();\nconst x: X = { v: \"a\", keep: g };",
+        // Nor does a member that is a function's, or no function.
+        "const o: { f: () => void } = { f: () => {} };\nconst g: () => void = o.f;\nconst x: X = { v: \"a\", keep: g };",
+        "const g: string = h.v;\nconst x: X & { s: string } = { v: \"a\", keep: () => {}, s: g };",
+    ] {
+        accepted(&program(rest));
+    }
+}
+
+/// I-1704: entries that go through a place of an aliased run are held there, and
+/// at the site, as given: nothing holds a tuple before a step makes it.
+#[test]
+fn entries_in_an_aliased_run_are_held_where_each_place_reads_them() {
+    let map = "const m = new Map<string, number>();\n";
+    for rest in [
+        "let q: Iterator<[string, number]> = m.entries();\nexport const p: Iterable<[string, number | string]> = (q = m.entries());\nq;\n",
+        "let p: Iterable<[string, number | string]> = [];\nlet q: Iterator<[string, number]> = m.entries();\nlet a: unknown;\np = (a = q = m.entries());\np; q; a;\n",
+        "let r: Iterable<[string, number | string]> = [];\nexport const q: Iterable<[string, number]> = (r = m);\nr;\n",
+        "function f<T extends Iterable<[string, number | string]>>(xs: T): T { return xs; }\nexport const a = f(m.entries());\nexport const b = f(m);\n",
+        "export const e: Iterable<[string, number | string]> = [...m];\n",
+        "export const e: [string, number | string][] = [...m, [\"b\", \"q\"]];\n",
+        "export const e: [string, number | string][] = [...m.entries()];\n",
+        "export const e: [string, number | string][] = Array.from(m);\n",
+        "export const e: [string, number | string][] = Array.from(m.entries());\n",
+        "export const e: Iterator<{ v: string | null }> = [{ v: \"a\" }].values();\n",
+    ] {
+        holds_entries(&format!("{map}{rest}"), None);
+    }
+    let held = "const xs: [string, number][] = [[\"a\", 1]];\nconst n = new Map<string, number[]>();\nconst m = new Map<string, number>();\n";
+    for (rest, at) in [
+        (
+            "let q: Iterator<[string, number]> = xs.values();\nexport const p: Iterable<[string, number | string]> = (q = xs.values());\nq;\n",
+            "p",
+        ),
+        (
+            "let q: Iterator<[string, number[]]> = n.entries();\nexport const p: Iterable<[string, (number | string)[]]> = (q = n.entries());\nq;\n",
+            "p",
+        ),
+        (
+            "let r: Iterable<[string, number]> = [];\nexport const p: Iterable<[string, number | string]> = (r = xs);\nr;\n",
+            "p",
+        ),
+        // The site may write what the map is.
+        (
+            "let r: Iterable<[string, number | string]> = [];\nexport const p: Map<string, number | string> = (r = m);\nr;\n",
+            "p",
+        ),
+        (
+            "function f<T extends Iterable<[string, number | string]>>(it: T): T { return it; }\nf(xs.values());\n",
+            "xs.values()",
+        ),
+        (
+            "export const e: [string, number | string][] = [...xs];\n",
+            "e",
+        ),
+        (
+            "export const e: [string, (number | string)[]][] = [...n];\n",
+            "e",
+        ),
+        (
+            "export const e: [string, number | string][] = Array.from(xs);\n",
+            "e",
+        ),
+    ] {
+        holds_entries(&format!("{held}{rest}"), Some(at));
+    }
+}
+
+/// I-1704: a cache that starts at `null` holds the made value at its other
+/// members, so a read-only view beside it is covariant (I-818).
+#[test]
+fn a_cache_of_a_nullable_type_holds_a_made_value() {
+    for program in [
+        "let cache: (number | string)[] | null = null;\nexport const q: readonly (number | string)[] = (cache = [1].map((x) => x));\ncache;\n",
+        "let cache: (number | string)[] | undefined;\nexport const q: Iterable<number | string> = (cache = [1].map((x) => x));\ncache;\n",
+        "let cache: { v: string | null } | undefined;\nexport const q: { readonly v: string | null } = (cache = { v: \"a\" });\ncache;\n",
+        // Of two members, the place says which holds the value.
+        "let c: { v: string } | { v: string | null } | null = null;\nexport const x: { v: string | null } = (c = { v: \"a\" });\nc;\n",
+        "let c: number[] | (number | string)[] | null = null;\nexport const x: (number | string)[] = (c = [1]);\nc;\n",
+    ] {
+        holds_entries(program, None);
+    }
+    for (program, at) in [
+        (
+            "let cache: (number | string)[] | null = null;\nconst xs = [1];\nexport const q: readonly (number | string)[] = (cache = xs);\ncache;\nxs;\n",
+            "cache",
+        ),
+        (
+            "let cache: number[] | null = null;\nexport const q: (number | string)[] = (cache = [1].map((x) => x));\ncache;\n",
+            "q",
+        ),
+    ] {
+        holds_entries(program, Some(at));
+    }
+}
+
+/// I-1704: a subclass whose own `entries()` or `iterator()` makes its tuples, as
+/// the library's do, leaves them held where they are given, and one that may give
+/// what it stores does not.
+#[test]
+fn a_subclass_that_makes_its_entries_gives_them_as_the_library_does() {
+    let program = |member: &str| {
+        format!(
+            "const stored: [string, number][] = [[\"s\", 1]];\nclass M extends Map<string, number> {{ {member} }}\nconst m = new M();\nexport const e: Iterator<[string, number | string]> = m.entries();\nstored;\n"
+        )
+    };
+    for member in [
+        "override entries(): Iterator<[string, number]> { return super.entries(); }",
+        "override entries(): Iterator<[string, number]> { return super.iterator(); }",
+        "override entries(): Iterator<[string, number]> { return this.iterator(); }",
+        "override entries(): Iterator<[string, number]> { const it = super.entries(); return it; }",
+        "override entries(): Iterator<[string, number]> { return new Map<string, number>([[\"q\", 2]]).entries(); }",
+        "override entries(): Iterator<[string, number]> { return [...this].map((x): [string, number] => [x[0], x[1]]).values(); }",
+        "override entries(): Iterator<[string, number]> { return Array.from(this, (x): [string, number] => [x[0], x[1]]).values(); }",
+        "override entries(): Iterator<[string, number]> { return [...super.entries()].reverse().values(); }",
+        "override entries(): Iterator<[string, number]> { return this.size > 1 ? super.entries() : new Map<string, number>().entries(); }",
+        "override get(k: string): number | undefined { return 7; }",
+    ] {
+        holds_entries(&program(member), None);
+    }
+    for member in [
+        "override entries(): Iterator<[string, number]> { return stored.values(); }",
+        "override entries(): Iterator<[string, number]> { return [...super.entries(), stored[0]!].values(); }",
+        "override entries(): Iterator<[string, number]> { return this.size > 1 ? super.entries() : stored.values(); }",
+        "override entries(): Iterator<[string, number]> { const own: [string, number] = [\"z\", 1]; return [own].values(); }",
+        // A member that is no method, or by a name in brackets.
+        "override entries = (): Iterator<[string, number]> => stored.values();",
+        "override [\"entries\"](): Iterator<[string, number]> { return stored.values(); }",
+        // (One form that gives what is stored is every form's.)
+        "override entries(): Iterator<[string, number]> { return this.iterator(); } override iterator(): Iterator<[string, number]> { return stored.values(); }",
+    ] {
+        holds_entries(&program(member), Some("e"));
+    }
+}
+
+/// What one container's forms give may rest on another's: where that one stores
+/// what it gives, neither makes its entries, whichever is asked first.
+#[test]
+fn forms_that_call_each_other_are_told_by_the_one_that_stores() {
+    let set = |gives: &str| {
+        format!(
+            "class S extends Set<number> {{ override entries(): Iterator<[number, number]> {{ return this.size > 1 ? new Map<number, number>().entries() : {gives}; }} }}\n"
+        )
+    };
+    let map = "class M extends Map<number, number> { override entries(): Iterator<[number, number]> { return this.size > 1 ? new Set<number>().entries() : super.entries(); } }\n";
+    let of_map = "export const e: Iterator<[number, number | string]> = new Map<number, number>().entries();\n";
+    let of_set =
+        "export const f: Iterator<[number, number | string]> = new Set<number>().entries();\n";
+    let stored = "const stored: [number, number][] = [[1, 1]];\n";
+    for sites in [format!("{of_map}{of_set}"), format!("{of_set}{of_map}")] {
+        for classes in [
+            format!("{}{map}", set("stored.values()")),
+            format!("{map}{}", set("stored.values()")),
+        ] {
+            let found = checked(&format!("{stored}{classes}{sites}"), false);
+            let rows: Vec<_> = found.iter().filter_map(|error| error.rule).collect();
+            assert_eq!(rows, [ARRAY_INVARIANCE; 2], "{classes}{sites}: {found:#?}");
+        }
+        let classes = format!("{}{map}", set("super.entries()"));
+        accepted(&format!("{stored}{classes}{sites}"));
+    }
+}
+
+/// `super`'s `entries()` is the library's where the class extends the container by
+/// its name, and any class's of the program where its base is another expression.
+#[test]
+fn a_supers_entries_are_the_librarys_only_over_the_container() {
+    let mixed = |base: &str| {
+        format!(
+            "const stored: [string, number][] = [[\"s\", 1]];\nclass A extends Map<string, number> {{ override entries(): Iterator<[string, number]> {{ return stored.values(); }} }}\nfunction mix(Base: new () => Map<string, number>) {{ return class extends {base} {{ poke(): void {{ const e: Iterator<[string, number | string]> = super.entries(); e.next(); }} }}; }}\nmix(A);\n"
+        )
+    };
+    let refusals = |program: &str| {
+        let found = checked(program, false);
+        found
+            .iter()
+            .filter(|error| error.rule == Some(ARRAY_INVARIANCE))
+            .count()
+    };
+    assert_eq!(refusals(&mixed("Base")), 1);
+    assert_eq!(refusals(&mixed("Map<string, number>")), 0);
+}
+
+/// A literal that relates many values to one another spends its own steps: what
+/// else its site makes is told as before, and past them its own part is not.
+#[test]
+fn a_literal_of_many_keyed_values_leaves_the_others_of_its_site_told() {
+    let program = |members: usize| {
+        let kinds = each(100, |at| {
+            format!("interface N{at} {{ kind: \"n{at}\"; a{at}: number }}\n")
+        });
+        let any = each(100, |at| format!(" | N{at}"));
+        let config = each(members, |at| format!("m{at}: {{ t: {at} }}, "));
+        format!(
+            "{kinds}type Any ={any};\nconst nodes: Any[] = [{{ kind: \"n0\", a0: 1 }}];\nfunction key(): string {{ return \"zz\"; }}\nfunction mk() {{ return {{ v: \"a\" }}; }}\nexport const x: {{ cfg: Record<string, Any | {{ t: number }}>; o: {{ v: string | null }} }} = {{ cfg: {{ {config}[key()]: nodes[0]! }}, o: mk() }};\n"
+        )
+    };
+    accepted(&program(10));
+    accepted(&program(110));
+}
+
+/// A chain of names past the bound of the walk is told as a method's, which may
+/// keep its object.
+#[test]
+fn a_method_behind_a_long_chain_of_names_may_keep_its_object() {
+    let program = |first: &str, count: usize| {
+        let names = each(count, |at| {
+            let next = at + 1;
+            format!("const g{next}: () => void = g{at};\n")
+        });
+        format!(
+            "interface I {{ v: string; keep(): void }}\nfunction f(h: I): void {{ h.keep(); }}\nexport function go(h: I): void {{\nconst g0: () => void = {first};\n{names}const x: {{ v: string | null; keep: () => void }} = {{ v: \"a\", keep: g{count} }};\nx.keep(); f(h);\n}}\n"
+        )
+    };
+    let error: &[Seen] = &[("TS2322", "x", WRITABLE_MEMBER_INVARIANCE)];
+    refused(&program("h.keep", 50), error);
+    accepted(&program("() => h.keep()", 50));
+    refused(&program("h.keep", 4200), error);
+}
+
+/// What makes a subclass's entries, what a computed name may write, and a chain
+/// of iterators and of names are each asked once.
+#[test]
+fn many_forms_keys_and_places_are_told_in_linear_time() {
+    let forms = |count: usize| {
+        let classes = each(count, |at| {
+            format!(
+                "class C{at} extends Map<string, number> {{ override entries(): Iterator<[string, number]> {{ return super.entries(); }} }}\n"
+            )
+        });
+        let views = each(count, |at| {
+            format!("export const e{at}: Iterable<[string, number | string]> = m.entries();\n")
+        });
+        (
+            format!("const m = new Map<string, number>();\n{classes}{views}"),
+            0,
+        )
+    };
+    let keys = |count: usize| {
+        let members = each(count, |at| format!("o{at}: {{ v: \"a\" }}, "));
+        let keyed = each(count, |at| format!("[k + \"{at}\"]: {{ v: \"b\" }}, "));
+        (
+            format!(
+                "const k: string = String([].length);\nexport const x: {{ v: string | null }} = ({{ {members}{keyed} }}).o0;\n"
+            ),
+            0,
+        )
+    };
+    let places = |count: usize| {
+        let declared = each(count, |at| {
+            format!("let q{at}: Iterator<[string, number]> = m.entries();\n")
+        });
+        let chain = each(count, |at| format!("(q{at} = "));
+        let reads = each(count, |at| format!("q{at};\n"));
+        (
+            format!(
+                "const m = new Map<string, number>();\n{declared}export const p: Iterable<[string, number | string]> = {chain}m.entries(){};\n{reads}",
+                ")".repeat(count)
+            ),
+            0,
+        )
+    };
+    let methods = |count: usize| {
+        let names = each(count, |at| {
+            let next = at + 1;
+            format!("const g{next}: () => void = g{at};\n")
+        });
+        let uses = each(count, |at| {
+            format!(
+                "export const x{at}: {{ v: string | null; k: () => void }} = {{ v: \"a\", k: g{at} }};\n"
+            )
+        });
+        (
+            format!("const g0: () => void = () => {{}};\n{names}{uses}"),
+            0,
+        )
+    };
+    let ways = |count: usize| {
+        let ways = each(count, |_| "b ? f : ".to_string());
+        let uses = each(count, |at| {
+            format!(
+                "export const x{at}: {{ v: string | null; k: () => void }} = {{ v: \"a\", k: g }};\n"
+            )
+        });
+        (
+            format!(
+                "const b = [1].length > 3;\nconst f = () => {{}};\nconst g: () => void = {ways}f;\n{uses}"
+            ),
+            0,
+        )
+    };
+    let reads = |count: usize| {
+        let names = each(count, |at| format!("const f{at}: () => void = o.f;\n"));
+        let ways = each(count, |at| format!("b ? f{at} : "));
+        let uses = each(count, |at| {
+            format!(
+                "export const x{at}: {{ v: string | null; k: () => void }} = {{ v: \"a\", k: g }};\n"
+            )
+        });
+        (
+            format!(
+                "const b = [1].length > 3;\nconst o: {{ f: () => void }} = {{ f: () => {{}} }};\n{names}const g: () => void = {ways}f0;\n{uses}"
+            ),
+            0,
+        )
+    };
+    let shapes: [(&str, usize, Form); 6] = [
+        ("forms", 400, &forms),
+        ("keys", 400, &keys),
+        ("places", 100, &places),
+        ("methods", 200, &methods),
+        ("ways", 200, &ways),
+        ("reads", 200, &reads),
+    ];
+    for (name, count, form) in shapes {
+        let (program, errors) = form(count);
+        let small = timed(&program, errors).max(Duration::from_millis(5));
+        let (program, errors) = form(count * 4);
+        let large = timed(&program, errors);
+        eprintln!("{name}: {small:?} then {large:?}");
+        // (Four times the program: at a square's growth, sixteen times.)
+        assert!(large < small * 10, "{name}: {small:?} then {large:?}");
+    }
+}

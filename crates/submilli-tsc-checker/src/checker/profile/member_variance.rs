@@ -52,6 +52,7 @@
 )]
 
 use super::iterable_members::{ITERABLE, ITERATOR_METHOD};
+use super::pattern_values::is_in_a_pattern;
 use super::relations::{FiredArgs, Undecided};
 use super::written_values::reads_a_literal;
 use crate::prelude::*;
@@ -1375,7 +1376,14 @@ impl Checker<'_> {
         let target_arguments = self.own_type_arguments(target)?;
         if view_name == ITERABLE {
             let iterated = target_arguments.first().copied()?;
-            let (given, made) = self.given_at_iterable(source, target)?;
+            let (given, made) = match self.given_at_iterable(source, target) {
+                Ok(given) => given?,
+                // (No answer: a relation that holds is kept.)
+                Err(Undecided) => {
+                    self.abandon_undecided();
+                    return Some(Ternary::FALSE);
+                }
+            };
             // (An entry is made at each step, wherever else the map is held.)
             let saved = made.then(|| {
                 let flowing = self.strict_check.flowing;
@@ -1426,34 +1434,43 @@ impl Checker<'_> {
     /// `[K, V]`, as an array literal's type; and whether it is made as it is
     /// given. `None` for any other source, and where `Iterable` has another
     /// member than `iterator`, which the structural comparison then relates.
-    fn given_at_iterable(&mut self, source: TypeId, target: TypeId) -> Option<(TypeId, bool)> {
+    fn given_at_iterable(
+        &mut self,
+        source: TypeId,
+        target: TypeId,
+    ) -> Result<Option<(TypeId, bool)>, Undecided> {
         let members = self.get_properties_of_type(target);
         let only = matches!(members.as_ref(), [only]
             if self.ast.names.text(&self.sym(*only).name) == ITERATOR_METHOD);
         if !only {
-            return None;
+            return Ok(None);
         }
         if let Some(element) = self.iterated_of_array(source) {
-            return Some((element, false));
+            return Ok(Some((element, false)));
         }
-        let map = match self.prelude_container_base(source, "Map") {
-            Some(map) => map,
-            None => self.readonly_map(source)?,
+        let Some(entry) = self.entry_of_map(source) else {
+            return Ok(None);
         };
         // (Whose entries a subclass may hold.)
-        if self.subclass_redeclares("Map", ITERATOR_METHOD) {
-            return None;
+        if !self.gives_made_entries("Map", ITERATOR_METHOD)? {
+            return Ok(None);
         }
+        Ok(Some((self.create_array_literal_type(entry), true)))
+    }
+
+    /// The type `[K, V]` of the entries of `source`, a `Map` of the prelude's or
+    /// its read-only view.
+    pub(super) fn entry_of_map(&mut self, source: TypeId) -> Option<TypeId> {
+        let map = self.map_like(source)?;
         let &[key, value] = self.own_type_arguments(map)?.as_slice() else {
             return None;
         };
-        let tuple = self.create_tuple_type(&[key, value]);
-        Some((self.create_array_literal_type(tuple), true))
+        Some(self.create_tuple_type(&[key, value]))
     }
 
     /// `source` where it is the prelude's `ReadonlyMap`, whose values are
     /// maps alone: a script declares no `[Symbol.iterator]`, which it asks.
-    fn readonly_map(&mut self, source: TypeId) -> Option<TypeId> {
+    pub(super) fn readonly_map(&mut self, source: TypeId) -> Option<TypeId> {
         let view = self.get_global_symbol("ReadonlyMap", SymbolFlags::TYPE, None);
         let generic = self.reference_target(source)?;
         (view.is_some() && self.ty(generic).symbol == view && self.declared_by_the_prelude(view))
@@ -1477,6 +1494,26 @@ impl Checker<'_> {
         if container.is_nil() {
             return None;
         }
+        self.container_base(source, name, |c, class| {
+            !c.overrides_container_member(class, container)
+        })
+    }
+
+    /// Whether `source` is a reference to the prelude's container `name`, or a
+    /// class's instance type or an interface whose base types reach one, whatever
+    /// members they declare.
+    pub(super) fn extends_container(&mut self, source: TypeId, name: &str) -> bool {
+        self.container_base(source, name, |_, _| true).is_some()
+    }
+
+    /// See [`Checker::prelude_container_base`]: along the bases of the classes
+    /// and the interfaces that `follows` takes.
+    fn container_base(
+        &mut self,
+        source: TypeId,
+        name: &str,
+        follows: impl Fn(&mut Self, SymbolId) -> bool,
+    ) -> Option<TypeId> {
         let mut seen: FxHashSet<TypeId> = FxHashSet::default();
         let mut pending = vec![source];
         while let Some(current) = pending.pop() {
@@ -1513,7 +1550,7 @@ impl Checker<'_> {
                 .intersects(ObjectFlags::CLASS_OR_INTERFACE)
                 || !resolved
                 || declares.is_nil()
-                || self.overrides_container_member(declares, container)
+                || !follows(self, declares)
             {
                 continue;
             }
@@ -2452,8 +2489,11 @@ impl Checker<'_> {
                 // (A member read of a value is part of it: of a literal an
                 // assignment's value is, or one is part of, `(o = { q: {
                 // p: 1 } }).q`, held there too.)
+                // (A primitive read of it is a copy.)
                 SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
-                    pending.push((node.expression(ast), false, true));
+                    if !self.reads_a_primitive(node) {
+                        pending.push((node.expression(ast), false, true));
+                    }
                 }
                 SyntaxKind::ConditionalExpression => {
                     pending.push((node.when_true(ast), false, read));
@@ -2510,6 +2550,20 @@ impl Checker<'_> {
         }
         self.strict_check.spine_holds.insert(root, held);
         held
+    }
+
+    /// Whether the member that `node`, a member read, resolved to is declared of
+    /// primitives alone, whose read is a copy that nothing else holds. By the
+    /// type the pin resolved for it (a resolution here could report a
+    /// circularity the pin does not).
+    fn reads_a_primitive(&self, node: Node) -> bool {
+        self.symbol_node_links
+            .try_get(node)
+            .map(|links| links.resolved_symbol)
+            .filter(|member| member.is_some())
+            .and_then(|member| self.value_symbol_links.try_get_without_id(member))
+            .map(|links| links.resolved_type)
+            .is_some_and(|ty| ty.is_some() && self.is_all_primitive(ty))
     }
 
     /// Whether `node` reads a variable of the pin's automatic type (`let
@@ -2651,6 +2705,11 @@ impl Checker<'_> {
             parent = parent.parent(ast);
         }
         if parent.is_nil() || !self.is_aliasing_assignment(parent) || parent.right(ast) != child {
+            return false;
+        }
+        // (A default of a pattern's target is held there alone: the pattern's
+        // own value is what it takes apart.)
+        if is_in_a_pattern(ast, parent) {
             return false;
         }
         let object_value =

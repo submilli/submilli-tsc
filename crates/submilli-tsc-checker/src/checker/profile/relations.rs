@@ -132,7 +132,9 @@
 )]
 
 use super::iterable_members::Redeclared;
+use super::literal_members::Read;
 use super::member_variance::{SpineEntry, ValueHold};
+use super::pattern_values::is_in_a_pattern;
 use super::shared_type_parameters::SHARED_TYPE_PARAMETER_ASSIGNMENT;
 use crate::diagnostics::Message;
 use crate::prelude::*;
@@ -608,7 +610,8 @@ pub struct StrictCheck {
     /// Kept per class or interface, and container.
     pub(super) container_overrides: FxHashMap<(SymbolId, SymbolId), bool>,
     /// The members that the program's subclasses declare, once asked for
-    /// ([`Checker::subclass_redeclares`]).
+    /// ([`Checker::gives_made_entries`]), and whether each makes the entries it
+    /// gives.
     pub(super) redeclared: Option<Redeclared>,
     /// The unions and intersections each of whose members' base types the
     /// strict check found resolved (`hook_unresolved_bases`), which stay
@@ -718,6 +721,8 @@ pub struct StrictCheck {
     pub(super) weak_comparisons: FxHashMap<(TypeId, TypeId), bool>,
     /// What `profile::fresh_values` found of the program's values.
     pub(super) fresh: super::fresh_values::FreshValues,
+    /// The parts of values that patterns take (`pattern_values`).
+    pub(super) pattern_values: super::pattern_values::PatternValues,
     /// The names `profile::read_once` was asked of.
     pub(super) read_once: super::read_once::ReadOnce,
     /// What `profile::sure_functions` found of the program's functions.
@@ -735,6 +740,12 @@ pub struct StrictCheck {
     /// instance): whether a member of it may keep it by its `this`
     /// ([`Checker::may_keep_its_object`]).
     pub(super) kept_by_a_member: FxHashMap<TypeId, bool>,
+    /// By a value written elsewhere than in a literal that holds it: the member
+    /// of another object that it is ([`Checker::member_that_it_is`]).
+    pub(super) members_that_are: FxHashMap<Node, Read>,
+    /// The values of those that a walk before the files are checked found to be a
+    /// member of an object, whose type is asked then.
+    pub(super) members_to_ask: FxHashSet<Node>,
 }
 
 /// What made a pair of a strict cache fail: the first hook that fired in
@@ -1104,13 +1115,33 @@ impl Default for StrictCheck {
             weak_comparisons: FxHashMap::default(),
             read_once: super::read_once::ReadOnce::default(),
             fresh: super::fresh_values::FreshValues::default(),
+            pattern_values: super::pattern_values::PatternValues::default(),
             functions: super::sure_functions::SureFunctions::default(),
             apart: super::values_apart::ValuesApart::default(),
             unnamed_members: FxHashMap::default(),
             later_values: FxHashMap::default(),
             kept_by_a_member: FxHashMap::default(),
+            members_that_are: FxHashMap::default(),
+            members_to_ask: FxHashSet::default(),
         }
     }
+}
+
+/// The value that the chain of assignments which is a site's one value
+/// (`values`) assigns, `v` of `(a = b = v)`; the value itself where it is none,
+/// nil where the site has none.
+fn last_assigned(ast: &Ast, values: &[Node]) -> Node {
+    let &[value] = values else {
+        return Node::NIL;
+    };
+    let mut value = skip_parentheses(ast, value);
+    while value.is_some()
+        && value.kind(ast) == SyntaxKind::BinaryExpression
+        && value.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+    {
+        value = skip_parentheses(ast, value.right(ast));
+    }
+    value
 }
 
 /// The count of the tuple `tuple`'s leading required elements, as
@@ -1805,7 +1836,7 @@ impl Checker<'_> {
                         if self.met_by_the_program_since(elaborated, error_node) {
                             continue;
                         }
-                        self.strict_check_held_at(
+                        self.strict_check_site(
                             (source, target),
                             kind,
                             cast,
@@ -1992,7 +2023,7 @@ impl Checker<'_> {
             self.note_assignment_target(error_node, target);
         }
         let values = [if expr.is_some() { expr } else { error_node }];
-        let outcome = self.strict_check_held_at(
+        let outcome = self.strict_check_site(
             (source, target),
             kind,
             cast,
@@ -2094,6 +2125,55 @@ impl Checker<'_> {
         self.strict_check.site_values = saved;
     }
 
+    /// The strict check of a site of the program: [`Checker::strict_check_held_at`],
+    /// then, where its error node is a target that takes a part of a value
+    /// (`pattern_values`), of each part that another place holds.
+    fn strict_check_site(
+        &mut self,
+        pair: (TypeId, TypeId),
+        kind: RelationKind,
+        cast: Option<CastValue>,
+        place: (Node, Node, Option<&'static Message>),
+        mut output: Option<&mut Vec<Diagnostic>>,
+        values: &[Node],
+    ) -> Outcome {
+        let (error_node, expr, head_message) = place;
+        let outcome =
+            self.strict_check_held_at(pair, kind, cast, place, output.as_deref_mut(), values);
+        if outcome != Outcome::Held || kind != RelationKind::Assignable {
+            return outcome;
+        }
+        // (The pin relates a pattern's target as its own value, and a loop's
+        // variable by the value looped over. A target's default is an
+        // assignment, whose site's value is no part of the pattern's.)
+        let parent = error_node.parent(self.ast);
+        let takes_a_part = expr == error_node
+            || parent.is_some() && parent.kind(self.ast) == SyntaxKind::ForOfStatement;
+        if !takes_a_part {
+            return outcome;
+        }
+        self.strict_check_parts_taken(pair.1, (error_node, head_message), output)
+    }
+
+    /// The strict check of an assignability from `source` to `target`, of the
+    /// expressions `values`, held besides at the site as `hold` says.
+    pub(super) fn strict_check_held_as(
+        &mut self,
+        pair: (TypeId, TypeId),
+        (error_node, head_message): (Node, Option<&'static Message>),
+        output: Option<&mut Vec<Diagnostic>>,
+        (values, hold): (&[Node], ValueHold),
+    ) -> Outcome {
+        self.strict_check_held_by(
+            pair,
+            (RelationKind::Assignable, None),
+            (error_node, Node::NIL, head_message),
+            output,
+            values,
+            Some(hold),
+        )
+    }
+
     /// [`Checker::strict_check_at`] of a relation whose source is the
     /// type of the expressions `values`: an assignability relates by how
     /// they are held besides at the site (D-933, I-766,
@@ -2101,12 +2181,26 @@ impl Checker<'_> {
     /// value's own type.
     fn strict_check_held_at(
         &mut self,
-        (source, target): (TypeId, TypeId),
+        pair: (TypeId, TypeId),
         kind: RelationKind,
         cast: Option<CastValue>,
+        place: (Node, Node, Option<&'static Message>),
+        output: Option<&mut Vec<Diagnostic>>,
+        values: &[Node],
+    ) -> Outcome {
+        self.strict_check_held_by(pair, (kind, cast), place, output, values, None)
+    }
+
+    /// [`Checker::strict_check_held_at`], of a value held as `known` says (none:
+    /// as its expressions do).
+    fn strict_check_held_by(
+        &mut self,
+        (source, target): (TypeId, TypeId),
+        (kind, cast): (RelationKind, Option<CastValue>),
         (error_node, expr, head_message): (Node, Node, Option<&'static Message>),
         output: Option<&mut Vec<Diagnostic>>,
         values: &[Node],
+        known: Option<ValueHold>,
     ) -> Outcome {
         // (A site met inside another's run is checked after it, before the
         // hold's own relation runs, I-786: `strict_check_at` asks again,
@@ -2119,7 +2213,7 @@ impl Checker<'_> {
         // aliased one, but for the empty array literal's shortcut.)
         let mut flowing = false;
         let pair = if kind == RelationKind::Assignable {
-            let mut hold = self.value_hold(values);
+            let mut hold = known.unwrap_or_else(|| self.value_hold(values));
             if matches!(hold, ValueHold::Here) && self.is_flowing_assignment_value(values) {
                 hold = ValueHold::Aliased;
                 flowing = true;
@@ -2139,9 +2233,11 @@ impl Checker<'_> {
         };
         let HeldPair { source, target, .. } = pair;
         // (A declaration of no written type is the pin's widening of its
-        // value; a `satisfies` holds its value at no place, O-67.)
+        // value; a `satisfies` holds its value at no place, O-67, but where a
+        // pattern's target is written with one.)
         let unheld = kind == RelationKind::Assignable
-            && (self.is_widening_site(error_node) || self.is_satisfies_site(error_node));
+            && (self.is_widening_site(error_node)
+                || self.is_satisfies_site(error_node) && !is_in_a_pattern(self.ast, error_node));
         self.at_held_site(site, |c| {
             let saved_unhooked = c.strict_check.unhooked;
             c.strict_check.unhooked |= unheld;
@@ -3007,10 +3103,17 @@ impl Checker<'_> {
             // instance is held by the parameter at the pin's inferred type
             // too, as a callback the parameter gives it: aliased, as each
             // argument of a differing parameter, `escapes`.)
-            if target != pair.target && escapes {
-                hold = ValueHold::Aliased;
-            }
             let mut source = pair.source;
+            if target != pair.target && escapes {
+                let (held, aliased) = match self.held_elsewhere_too(&values, source) {
+                    Ok(held) => held,
+                    Err(Undecided) => return Outcome::Undecided,
+                };
+                source = held;
+                if aliased {
+                    hold = ValueHold::Aliased;
+                }
+            }
             if let PairPlace::Rest(_) = pair.place {
                 if let ValueHold::Assigned(_) = hold {
                     hold = ValueHold::Aliased;
@@ -3109,8 +3212,21 @@ impl Checker<'_> {
             {
                 return Ok(own);
             }
-            ValueHold::Aliased => return Ok(HeldPair::new(true, source, target)),
-            ValueHold::Assigned(assigned) => assigned,
+            ValueHold::Aliased => {
+                let (source, aliased) = self.held_elsewhere_too(values, source)?;
+                return Ok(HeldPair::new(aliased, source, target));
+            }
+            // (The value is none of the members it is not of: the `null` of a
+            // `let cache: V[] | null`; of two that it may be, which one holds it
+            // is the place's to say.)
+            ValueHold::Assigned(assigned) => {
+                let of_the_value = self.members_of_a_value(assigned, source);
+                if self.union_members(of_the_value).len() == 1 {
+                    of_the_value
+                } else {
+                    assigned
+                }
+            }
         };
         // (Where neither type relates to the other, or the site's place
         // takes the value's own type by its narrowing on assignment,
@@ -3121,7 +3237,11 @@ impl Checker<'_> {
         // whose literal is exempt where its value is held at a site.)
         let narrows = self.ty(target).flags.intersects(TypeFlags::UNKNOWN);
         let mut decided = None;
-        for (held, view) in [(assigned, target), (target, assigned)] {
+        // (What a place gives as the value makes it is held by none, I-1704.)
+        let last = last_assigned(self.ast, values);
+        let place = self.as_given_by(last, source, assigned)?;
+        let site = self.as_given_by(last, source, target)?;
+        for (held, view, by_the_site) in [(place, target, false), (site, assigned, true)] {
             let saved = self.enter_value_hold(false, false, false);
             let run = self.run_strict(
                 held,
@@ -3149,8 +3269,7 @@ impl Checker<'_> {
                 } else {
                     assigned
                 };
-                if held == target
-                    && held != assigned
+                if by_the_site
                     && self.unrelated_as_made(values, source, there)?.is_none()
                     && let Some(pair) = self.unrelated_as_made(values, source, target)?
                 {
@@ -3180,9 +3299,10 @@ impl Checker<'_> {
             return Ok(pair);
         }
         if decided.is_none() || narrows {
-            let saved = self.enter_value_hold(true, false, false);
+            let (held, aliased) = self.held_elsewhere_too(values, source)?;
+            let saved = self.enter_value_hold(aliased, false, false);
             let run = self.run_strict(
-                source,
+                held,
                 assigned,
                 RelationKind::Assignable,
                 RunOf::Plain,
@@ -3195,10 +3315,26 @@ impl Checker<'_> {
                 return Err(Undecided);
             }
             if !run.related && run.fired.is_some() {
-                return Ok(HeldPair::new(true, source, assigned));
+                return Ok(HeldPair::new(aliased, held, assigned));
             }
+            return Ok(decided.unwrap_or_else(|| HeldPair::new(aliased, held, target)));
         }
         Ok(decided.unwrap_or_else(|| HeldPair::new(true, source, target)))
+    }
+
+    /// How a run relates the value of the type `source`, that of the
+    /// expressions `values`, which another place holds at its own type too: its
+    /// type and whether the run is aliased. An iterator that makes each entry it
+    /// gives holds nothing that a write through either place reaches, but what
+    /// its entries hold (I-1704).
+    fn held_elsewhere_too(
+        &mut self,
+        values: &[Node],
+        source: TypeId,
+    ) -> Result<(TypeId, bool), Undecided> {
+        let value = last_assigned(self.ast, values);
+        let given = self.as_given_by(value, source, source)?;
+        Ok((given, given == source))
     }
 
     /// The pair that fails, held as it is here, where the value of
@@ -3270,6 +3406,8 @@ impl Checker<'_> {
             return Ok(Between::Vouched);
         };
         let target = self.members_of_a_value(target, source);
+        let last = last_assigned(ast, values);
+        let seen = self.as_given_by(last, source, target)?;
         let mut met: FxHashSet<TypeId> = FxHashSet::default();
         let mut value = skip_parentheses(ast, first);
         while value.kind(ast) == SyntaxKind::BinaryExpression
@@ -3281,10 +3419,11 @@ impl Checker<'_> {
                 // (A variable of the pin's automatic type, or a pattern: the
                 // value is held at its own type.)
                 ValueHold::Aliased if self.is_aliasing_assignment(value) => {
-                    if self.relates_held(source, target, true)? {
+                    let (held, aliased) = self.held_elsewhere_too(values, source)?;
+                    if self.relates_held(held, target, aliased)? {
                         continue;
                     }
-                    return Ok(Between::Fails(HeldPair::new(true, source, target)));
+                    return Ok(Between::Fails(HeldPair::new(aliased, held, target)));
                 }
                 _ => continue,
             };
@@ -3292,12 +3431,13 @@ impl Checker<'_> {
                 continue;
             }
             let place = self.members_of_a_value(place, source);
-            if self.relates_held(place, target, false)? {
+            let given = self.as_given_by(last, source, place)?;
+            if self.relates_held(given, target, false)? {
                 return Ok(Between::Vouched);
             }
             // (A place of a view that says less: a write through the site's
             // is one that it holds.)
-            if self.relates_held(target, place, false)? {
+            if self.relates_held(seen, place, false)? {
                 continue;
             }
             for (held, view) in [(place, target), (target, place)] {
@@ -3317,7 +3457,7 @@ impl Checker<'_> {
     /// The members of the union `ty` that a value of the type `source` may be
     /// of, by the pin's relation; `ty` itself where it is no union, or where
     /// `source` is a union that no one member takes.
-    fn members_of_a_value(&mut self, ty: TypeId, source: TypeId) -> TypeId {
+    pub(super) fn members_of_a_value(&mut self, ty: TypeId, source: TypeId) -> TypeId {
         if !self.ty(ty).flags.intersects(TypeFlags::UNION) {
             return ty;
         }

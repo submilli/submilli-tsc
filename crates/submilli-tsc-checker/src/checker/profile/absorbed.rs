@@ -76,6 +76,7 @@
 
 use super::relations::Outcome;
 use super::walk_ends::WalkKind;
+use super::written_values::{object_ways, past_transparent, read_of};
 use crate::checker::flow::{FlowState, SharedFlow};
 use crate::prelude::*;
 
@@ -1273,12 +1274,17 @@ impl<'a> Checker<'a> {
         checked: &mut Checked,
     ) -> Met {
         let met = self.strict_check_dropped(source, union, operand, checked);
-        // (An object literal's type is its own.)
-        if met != Met::HeldHere || self.object_literal_of(source).is_some() {
+        // (A literal that is an operand gives its type to no other; what a call
+        // makes by one, and a variable that holds an earlier result of it, have
+        // one type, I-2008.)
+        let literal = self.object_literal_of(source);
+        if met != Met::HeldHere
+            || literal.is_some_and(|literal| is_operand(self.ast, literal, place.node))
+        {
             return met;
         }
         for other in self.operands_of(source, place, checked) {
-            if other == operand {
+            if other == operand || literal.is_some() && !names_a_value(self.ast, other) {
                 continue;
             }
             match self.strict_check_dropped(source, union, other, checked) {
@@ -1648,6 +1654,52 @@ fn union_chain(base: &mut Base, union: TypeId, keys: &FxHashSet<TypeId>) {
     }
     items.sort_unstable();
     base.by_union.insert(union, items);
+}
+
+/// Whether `value` is, through parentheses and a `satisfies`, an operand that `owner` unites:
+/// an element, a branch, an operand of an operator, or what the function
+/// returns.
+fn is_operand(ast: &Ast, value: Node, owner: Node) -> bool {
+    let mut parent = value.parent(ast);
+    while parent.is_some()
+        && matches!(
+            parent.kind(ast),
+            SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
+        )
+    {
+        parent = parent.parent(ast);
+    }
+    parent.is_some()
+        && (parent == owner
+            || parent.kind(ast) == SyntaxKind::ReturnStatement
+                && get_containing_function(ast, parent) == owner)
+}
+
+/// Whether a way out of `operand`, or of what it spreads, reads a value by a
+/// name, or assigns it, which another place then holds. What a call gives is
+/// taken for a value that it makes (I-1862).
+fn names_a_value(ast: &Ast, operand: Node) -> bool {
+    let mut pending = vec![operand];
+    while let Some(node) = pending.pop() {
+        let node = past_transparent(ast, node);
+        if node.is_nil() || object_ways(ast, node, &mut pending) {
+            continue;
+        }
+        match node.kind(ast) {
+            SyntaxKind::SpreadElement
+            | SyntaxKind::AsExpression
+            | SyntaxKind::TypeAssertionExpression => pending.push(node.expression(ast)),
+            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                pending.push(read_of(ast, node));
+            }
+            SyntaxKind::Identifier | SyntaxKind::ThisKeyword | SyntaxKind::BinaryExpression => {
+                return true;
+            }
+            SyntaxKind::ArrayLiteralExpression => pending.extend(node.elements(ast)),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The node of `slot` at `place`.

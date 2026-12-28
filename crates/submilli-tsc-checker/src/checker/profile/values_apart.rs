@@ -49,7 +49,7 @@
 )]
 
 use super::relations::Undecided;
-use super::written_values::{is_value, past_transparent};
+use super::written_values::{is_value, member_name, past_transparent};
 use crate::prelude::*;
 
 /// Most levels of a value whose operands are told apart: those of the syntax
@@ -354,16 +354,20 @@ impl Checker<'_> {
         let apart: FxHashMap<Node, TypeId> = values.into_iter().zip(parts).collect();
         self.resolve_structured_type_members(ty);
         let members = self.symbols.new_table();
+        let written = self.given_members_before_spreads(&properties);
         for property in self.get_properties_of_object_type(ty) {
             let stated = self.get_type_of_symbol(property);
             let declaration = self.sym(property).value_declaration;
-            // (A shorthand's value and a method are no operands told apart.)
-            let part = if declaration.is_some() && declaration.parent(ast) == literal {
+            let part = if declaration.is_some()
+                && declaration.parent(ast) == literal
+                && !written.contains_key(&self.sym(property).name)
+            {
+                // (A shorthand's value and a method are no operands told apart.)
                 (declaration.kind(ast) == SyntaxKind::PropertyAssignment)
                     .then(|| apart.get(&declaration.initializer(ast)).copied())
                     .flatten()
             } else {
-                self.spread_member_apart(&properties, property, &apart)
+                self.spread_member_apart((&properties, &written), property, &apart)
             };
             let member = match part {
                 Some(part) if part != stated => self.create_symbol_with_type(property, part),
@@ -396,18 +400,28 @@ impl Checker<'_> {
 
     /// The type that the spreads of an object literal's `properties` give its
     /// member `member`, each of its type in `apart`: the last one that surely
-    /// has it, and those after that may.
+    /// has it, or the value `written` there before them, and those after that
+    /// may.
     fn spread_member_apart(
         &mut self,
-        properties: &[Node],
+        (properties, written): (&[Node], &FxHashMap<Name, Node>),
         member: SymbolId,
         apart: &FxHashMap<Node, TypeId>,
     ) -> Option<TypeId> {
         let ast = self.ast;
         let name = self.sym(member).name.clone();
+        let own = written.get(&name).copied();
         let mut types = Vec::new();
         for &property in properties.iter().rev() {
             if property.kind(ast) != SyntaxKind::SpreadAssignment {
+                if own == Some(property) {
+                    if property.kind(ast) == SyntaxKind::ShorthandPropertyAssignment {
+                        types.push(self.type_of_value(property.name(ast)));
+                    } else {
+                        types.extend(apart.get(&property.initializer(ast)));
+                    }
+                    return Some(self.told_apart(&types));
+                }
                 continue;
             }
             let &spread = apart.get(&property.expression(ast))?;
@@ -434,5 +448,50 @@ impl Checker<'_> {
         key == self.string_type && !self.is_symbol_with_symbol_name(member)
             || key == self.number_type && self.is_symbol_with_numeric_name(member)
             || key == self.es_symbol_type && self.is_symbol_with_symbol_name(member)
+    }
+
+    /// The members of an object literal, of its `properties`, that it writes a
+    /// value for by a name, with a spread after each that may have the member
+    /// too.
+    fn given_members_before_spreads(&mut self, properties: &[Node]) -> FxHashMap<Name, Node> {
+        let ast = self.ast;
+        let mut given = FxHashMap::default();
+        let last = properties
+            .iter()
+            .rposition(|property| property.kind(ast) == SyntaxKind::SpreadAssignment);
+        for &property in properties.iter().take(last.unwrap_or(0)) {
+            if matches!(
+                property.kind(ast),
+                SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment
+            ) && let Some(name) = self.name_it_writes(property)
+            {
+                given.insert(name, property);
+            }
+        }
+        given
+    }
+
+    /// The type of the key of `property`'s computed name; none where its name is
+    /// no such one (a `bigint` literal, TypeScript's error).
+    pub(super) fn computed_key(&mut self, property: Node) -> Option<TypeId> {
+        let name = property.name(self.ast);
+        (name.is_some() && name.kind(self.ast) == SyntaxKind::ComputedPropertyName)
+            .then(|| self.check_computed_property_name(name))
+    }
+
+    /// The name of the member that `property` of an object literal writes, by a
+    /// computed name whose key is one too (`[KEY]`, an enum's member); none of a
+    /// spread and of a key that is any of several.
+    pub(super) fn name_it_writes(&mut self, property: Node) -> Option<Name> {
+        let ast = self.ast;
+        if property.kind(ast) == SyntaxKind::SpreadAssignment {
+            return None;
+        }
+        if let Some(name) = member_name(ast, property) {
+            return Some(name);
+        }
+        let key = self.computed_key(property)?;
+        self.is_type_usable_as_property_name(key)
+            .then(|| self.get_property_name_from_type_as_name(key))
     }
 }
