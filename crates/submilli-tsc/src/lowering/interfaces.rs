@@ -835,7 +835,9 @@ impl<'l> Lowerer<'l, '_> {
     /// `non_shape_interface_carriers`). Where no instance is known (a
     /// reference no type of the program lowered to), the relation has
     /// nothing to compare, and the carriers are the ones the interface's
-    /// own name gives.
+    /// own name gives: of the prelude's `Iterable<T>` a `T[]`, whatever `T`
+    /// is. The back end tests by the generic form's test each instance of the
+    /// interface inside another type (I-1705).
     fn interface_carriers(
         &mut self,
         entry: &'l TypeSymbol,
@@ -847,8 +849,14 @@ impl<'l> Lowerer<'l, '_> {
         let TypeKind::Interface { dispatch, .. } = &entry.kind else {
             return Ok(BTreeSet::new());
         };
-        let carriers = direct_interface_carriers(package, &entry.name, *dispatch);
+        let mut carriers = direct_interface_carriers(package, &entry.name, *dispatch);
         let Some(instance) = instance else {
+            if is_prelude(entry, "Iterable")
+                && let [element] = args
+            {
+                let array = Type::Array(Box::new(element.clone()));
+                carriers.insert(InterfaceCarrier::Array(array));
+            }
             return Ok(carriers);
         };
         let Some(fits) = self.carrier_fits(entry) else {
@@ -1166,6 +1174,9 @@ impl<'l> Lowerer<'l, '_> {
                     carriers.insert(InterfaceCarrier::ArrayAny);
                 }
             }
+            Fit::PerInstantiation if let Some(element) = self.array_of_iterated(instance)? => {
+                carriers.insert(InterfaceCarrier::Array(Type::Array(Box::new(element))));
+            }
             Fit::PerInstantiation => {
                 let candidates = self.candidates_once(&asked.seeds, candidates)?;
                 let mut matches = Vec::new();
@@ -1273,14 +1284,46 @@ impl<'l> Lowerer<'l, '_> {
             }
             return Ok(());
         }
+        // Of an `Iterable` of what an entry is as an `Iterable` itself, by its
+        // key and its value: a map of what that one iterates has every other
+        // that fits in it, since a map is tested by its values.
+        let element = self.checker.iterated_of_iterable(instance);
+        let (mut rest, iterated) = element.map_or((None, Vec::new()), |element| {
+            self.iterated_of_members(element)
+        });
+        let mut fitted = !iterated.is_empty();
+        for &ty in &iterated {
+            if let Some(map) = self.family_type(Family::Map, &[ty, ty])
+                && self.is_related(map, instance)
+                && let Some(lowered) = self.lower_type(ty)?
+            {
+                carriers.insert(InterfaceCarrier::Map(lowered.clone(), lowered));
+            } else {
+                fitted = false;
+            }
+        }
+        if !fitted {
+            // (An interface over `Iterable` that asks for more than a map of
+            // that has.)
+            rest = None;
+        } else if rest.is_none() {
+            return Ok(());
+        }
         // Each pair of candidates is tried, as the key and the value.
         let candidates = self.candidates_once(&asked.seeds, candidates)?;
         let mut matches = Vec::new();
         for key in candidates.iter() {
             for value in candidates.iter() {
-                if let Some(map) = self.family_type(Family::Map, &[key.checker, value.checker])
-                    && self.is_related(map, instance)
-                {
+                let fits = if let Some(rest) = rest {
+                    let entry = self
+                        .checker
+                        .create_tuple_type(&[key.checker, value.checker]);
+                    self.is_related(entry, rest)
+                } else {
+                    self.family_type(Family::Map, &[key.checker, value.checker])
+                        .is_some_and(|map| self.is_related(map, instance))
+                };
+                if fits {
                     matches.push((key.lowered.clone(), value.lowered.clone()));
                 }
             }
@@ -1295,6 +1338,50 @@ impl<'l> Lowerer<'l, '_> {
             );
         }
         Ok(())
+    }
+
+    /// The lowered type of what the interface instance `instance`, one over the
+    /// prelude's `Iterable`, iterates, where an array of it satisfies the
+    /// instance: that array has every other one that fits in it, since an array
+    /// is tested by its elements.
+    fn array_of_iterated(&mut self, instance: TypeId) -> Result<Option<Type>, TypeLimit> {
+        let Some(element) = self.checker.iterated_of_iterable(instance) else {
+            return Ok(None);
+        };
+        let array = self.checker.create_array_type(element);
+        if !self.is_related(array, instance) {
+            return Ok(None);
+        }
+        self.lower_type(element)
+    }
+
+    /// What each member of `element` (itself, or a union's) that is the
+    /// prelude's `Iterable`, or extends it, iterates; and the union of the
+    /// other members that are no primitive, where there are both.
+    fn iterated_of_members(&mut self, element: TypeId) -> (Option<TypeId>, Vec<TypeId>) {
+        let members = if self.checker.ty(element).flags.intersects(TypeFlags::UNION) {
+            self.checker.ty(element).types().to_vec()
+        } else {
+            vec![element]
+        };
+        let mut iterated = Vec::new();
+        let mut rest = Vec::new();
+        for member in members {
+            if let Some(ty) = self.checker.iterated_of_iterable(member) {
+                iterated.push(ty);
+            } else if !self
+                .checker
+                .ty(member)
+                .flags
+                .intersects(TypeFlags::PRIMITIVE)
+            {
+                rest.push(member);
+            }
+        }
+        if iterated.is_empty() || rest.is_empty() {
+            return (None, iterated);
+        }
+        (Some(self.checker.get_union_type(&rest)), iterated)
     }
 
     /// The two elements of `element`, a tuple of two, which lowers to
@@ -1695,6 +1782,13 @@ impl<'l> Lowerer<'l, '_> {
             }
             for (name, ty) in properties {
                 members.insert(name, mentions(ty));
+            }
+            // An array has the `iterator` of the prelude's `Iterable` (row
+            // `named-iterator-protocol`), as the checker relates it to that
+            // interface and to a mapped type of it, and to no type that
+            // declares an `iterator` of its own.
+            if *family == Family::Array {
+                members.insert("iterator", true);
             }
             // Every value has the members of `Object` too: TypeScript
             // finds a member a type lacks there.

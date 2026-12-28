@@ -122,3 +122,9 @@ packages/modules/test_function_identity	SUB-2854	result	2 false	(nothing)
 1259_parameter_properties_over_host_class_accessors.ts	SUB-2649	result	3	3\n4\n6\n7\n8\n
 1261_regexp_flags_of_a_redeclared_property.ts	SUB-2651	result	1	1\n2\n4\n
 1262_last_index_declared_over_regexp_s.ts	SUB-2650	result	1	1\n2\n
+1271_an_iterator_at_an_iterable.ts	SUB-2876	throws	TypeError: Member is not callable	(nothing)
+1272_an_array_at_an_interface_over_iterable.ts	SUB-2877	throws	TypeError: Value is not callable	(nothing)
+1273_strings_in_nested_iterables.ts	SUB-2878	throws	TypeError: type mismatch: expected Iterable<string>[], got array at $[0] (expected T_2[], got string)	(nothing)
+1274_a_set_of_a_byte_array.ts	SUB-2879	throws	Error: Set ctor: initializer is not iterable	(nothing)
+1275_an_iterator_in_a_record_of_iterables.ts	SUB-2876	throws	TypeError: type mismatch: expected Iterable<number>, got object at $["iterator"] (expected () => Iterator<number>, got undefined)	(nothing)
+1276_an_array_at_the_iterator_member_of_an_iterable.ts	SUB-2877	throws	TypeError: type mismatch: expected () => Iterator<number>, got undefined	(nothing)

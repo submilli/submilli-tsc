@@ -308,6 +308,110 @@ fn a_for_of_and_a_spread_iterate_by_the_named_protocol() {
     assert_eq!(submilli(&source).probes, ["number", "string | number"]);
 }
 
+/// I-769: an array, a tuple and a built-in's iterator are the prelude's
+/// `Iterable`, and what they give is inferred of them, as the pin does of its
+/// library's; `pin` mode asks them for the prelude's `iterator`, as ever.
+#[test]
+fn an_array_and_an_iterator_are_the_preludes_iterable() {
+    let each = "declare function each<T>(xs: Iterable<T>): T;\n";
+    for (statement, probe) in [
+        ("const probe = each([1, 2]);", "number"),
+        (
+            "const t: readonly [number, string] = [1, \"a\"];\nconst probe = each(t);",
+            "string | number",
+        ),
+        ("const probe = each([1].values());", "number"),
+        (
+            "const probe = each(new Map<string, number>().entries());",
+            "[string, number]",
+        ),
+        ("const probe = each(new Set([true]));", "boolean"),
+        ("const probe = each(\"ab\");", "string"),
+        // The context of an array literal's elements.
+        (
+            "declare function run(fs: Iterable<(n: number) => void>): void;\nrun([(probe) => { const p = probe; }]);",
+            "",
+        ),
+        // What the context `Iterable` gives a call that makes an array.
+        (
+            "const xs: Iterable<[string, number]> = [\"a\"].map((x, i) => [x, i]);\nconst probe = each(xs);",
+            "[string, number]",
+        ),
+        (
+            "declare function boxed<U>(u: U): readonly U[];\nconst xs: Iterable<\"a\" | \"b\"> = boxed(\"a\");\nconst probe = 1;",
+            "1",
+        ),
+        (
+            "type Of<X> = X extends Iterable<infer U> ? U : never;\ndeclare const probe: Of<number[]>;",
+            "number",
+        ),
+    ] {
+        let source = format!("{each}{statement}\n");
+        let found = submilli(&source);
+        assert_eq!(found.diagnostics, Vec::<String>::new(), "{statement}");
+        if !probe.is_empty() {
+            assert_eq!(found.probes, [probe], "{statement}");
+        }
+    }
+    // At a weak form of it, an array and an iterator have its member too; an
+    // instance of another class has none.
+    for value in ["[1]", "[1].values()"] {
+        let source = format!("const xs: Partial<Iterable<string>> = {value};\n");
+        assert!(!has(&submilli(&source), "TS2559"), "{value}");
+        assert!(has(&pin(&source), "TS2559"), "{value}");
+    }
+    assert_eq!(
+        submilli("const xs: Partial<Iterable<number>> = [1];\n").diagnostics,
+        Vec::<String>::new()
+    );
+    for statement in ["each([1, 2]);", "each([1].values());"] {
+        let found = pin(&format!("{each}{statement}\n"));
+        assert!(has(&found, "TS2741"), "{statement}: {found:?}");
+    }
+}
+
+/// What the pin's library does not type as an `Iterable` is none in the
+/// product either: another type of an `iterator()`, a class that implements
+/// `Iterator`, an optional `[Symbol.iterator]`, elements of another type, and
+/// `iterator()` read off an array.
+#[test]
+fn nothing_else_is_made_an_iterable() {
+    for (statement, code) in [
+        (
+            "interface Other<T> { iterator(): Iterator<T> }\nconst xs: Other<number> = [1];",
+            "TS2741",
+        ),
+        (
+            "const xs: { iterator(): Iterator<number> } = [1];",
+            "TS2741",
+        ),
+        ("const xs: Iterable<number> = new Count();", "TS2741"),
+        ("const xs: Iterable<number> = [\"a\"];", "TS2322"),
+        (
+            "declare const o: { [Symbol.iterator]?(): Iterator<number> };\nconst xs: Iterable<number> = o;",
+            "TS2741",
+        ),
+        (
+            "declare const o: { readonly length: number; readonly [n: number]: number };\nconst xs: Iterable<number> = o;",
+            "TS2741",
+        ),
+        ("const xs: number[] = [1];\nxs.iterator();", "TS2339"),
+        ("const xs: { iterator?: number } = [1];", "TS2559"),
+        (
+            "class Other { n: number = 1; }\nconst xs: Partial<Iterable<number>> = new Other();",
+            "TS2559",
+        ),
+        (
+            "const xs: Iterable<number> = [1];\nconst ys: number[] = xs;",
+            "TS2740",
+        ),
+    ] {
+        let source = format!("{COUNTS}{statement}\n");
+        let found = submilli(&source);
+        assert!(has(&found, code), "{statement}: {found:?}");
+    }
+}
+
 #[test]
 fn a_destructuring_and_a_mixed_union_stay_the_pins() {
     // The row is `for…of`'s and the spread's: an array pattern of a value

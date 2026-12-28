@@ -17,6 +17,10 @@
 # no TS1196 and is the variable's type (TS2339 of a member `Error` lacks).
 # named-iterator-protocol (O-95): an `Iterator` value is iterated by its
 # `next()`, no TS2488, and its element type checked (TS2322).
+# An array and an `Iterator` are related to the prelude's `Iterable`, as
+# TypeScript's library types them: the pin's errors over the prelude's scope go
+# (TS2741 of the member `iterator`, the TS2322, TS2345 and TS2352 of a union, an
+# argument or a cast that holds one), where its baseline has none.
 # no-evolving-any (O-05, O-177): a read the flow walk cannot type is no
 # implicit `any` (the pin's TS7034, TS7005 go) but the fallback, `unknown[]`
 # for an array and `undefined` or `null` for a `let` nothing assigns after its
@@ -45,8 +49,17 @@
 # narrowing-equality-overlap (O-253): the equal branch keeps an object type, so
 # a comparison the pin reports once (TS2367) and then makes of two `never`s
 # is reported each time.
+compiler/arrayFrom.ts	missing	TS2741	15	named-iterator-protocol
 compiler/catchClauseRestProperties.ts	missing	TS2700	3	catch-binding-error
 compiler/catchClauseWithInitializer1.ts	extra	TS2322	3	catch-binding-error
+compiler/computedPropertiesWithSetterAssignment.ts	missing	TS2741	17	named-iterator-protocol
+compiler/computedPropertiesWithSetterAssignment.ts	missing	TS2741	18	named-iterator-protocol
+compiler/computedPropertiesWithSetterAssignment.ts	missing	TS2741	19	named-iterator-protocol
+compiler/computedPropertiesWithSetterAssignment.ts	missing	TS2741	20	named-iterator-protocol
+compiler/contextualTypeIterableUnions.ts	missing	TS2322	7	named-iterator-protocol
+compiler/contextualTypeIterableUnions.ts	missing	TS2322	8	named-iterator-protocol
+compiler/contextualTypeIterableUnions.ts	missing	TS2741	4	named-iterator-protocol
+compiler/contextualTypeIterableUnions.ts	missing	TS2741	6	named-iterator-protocol
 compiler/controlFlowArrayErrors.ts	missing	TS2345	48	no-evolving-any
 compiler/controlFlowArrayErrors.ts	missing	TS2345	56	no-evolving-any
 compiler/controlFlowArrayErrors.ts	missing	TS7005	13	no-evolving-any
@@ -84,8 +97,23 @@ compiler/implicitAnyInCatch.ts	missing	TS18046	3	catch-binding-error
 compiler/inOperator.ts	missing	TS7005	3	no-evolving-any
 compiler/inOperator.ts	missing	TS7005	5	no-evolving-any
 compiler/inOperator.ts	missing	TS7034	1	no-evolving-any
+compiler/iteratorZip.ts	missing	TS2322	b.ts:34	named-iterator-protocol
+compiler/iteratorZip.ts	missing	TS2322	b.ts:34	named-iterator-protocol
+compiler/iteratorZip.ts	missing	TS2741	a.ts:141	named-iterator-protocol
+compiler/iteratorZip.ts	missing	TS2741	a.ts:146	named-iterator-protocol
+compiler/iteratorZip.ts	missing	TS2741	a.ts:146	named-iterator-protocol
+compiler/iteratorZip.ts	missing	TS2741	b.ts:29	named-iterator-protocol
+compiler/iteratorZip.ts	missing	TS2741	b.ts:29	named-iterator-protocol
+compiler/iteratorZip.ts	missing	TS2741	b.ts:30	named-iterator-protocol
+compiler/iteratorZip.ts	missing	TS2741	b.ts:30	named-iterator-protocol
+compiler/iteratorZip.ts	missing	TS2741	b.ts:31	named-iterator-protocol
+compiler/iteratorZip.ts	missing	TS2741	b.ts:31	named-iterator-protocol
+compiler/iteratorZip.ts	missing	TS2741	b.ts:33	named-iterator-protocol
+compiler/iteratorZip.ts	missing	TS2741	b.ts:35	named-iterator-protocol
 compiler/localVariablesReturnedFromCatchBlocks.ts	extra	TS2339	4	catch-binding-error
 compiler/localVariablesReturnedFromCatchBlocks.ts	missing	TS18046	4	catch-binding-error
+compiler/mapConstructor.ts	missing	TS2352	3	named-iterator-protocol
+compiler/mapConstructor.ts	missing	TS2352	6	named-iterator-protocol
 compiler/narrowSwitchOptionalChainContainmentEvolvingArrayNoCrash1.ts	missing	TS7005	5	no-evolving-any
 compiler/narrowSwitchOptionalChainContainmentEvolvingArrayNoCrash1.ts	missing	TS7034	1	no-evolving-any
 compiler/promiseEmptyTupleNoException.ts	missing	TS7005	3	no-evolving-any
@@ -96,6 +124,9 @@ compiler/redeclareParameterInCatchBlock.ts	message	TS2488	15	catch-binding-error
 compiler/selfReferencingSpreadInLoop.ts	missing	TS7005	3	no-evolving-any
 compiler/selfReferencingSpreadInLoop.ts	missing	TS7034	1	no-evolving-any
 compiler/stringMatchAll.ts	missing	TS2488	2	named-iterator-protocol
+compiler/thislessFunctionsNotContextSensitive1.ts	missing	TS2345	144	named-iterator-protocol
+compiler/thislessFunctionsNotContextSensitive1.ts	missing	TS2345	145	named-iterator-protocol
+compiler/thislessFunctionsNotContextSensitive1.ts	missing	TS2345	146	named-iterator-protocol
 compiler/useUnknownInCatchVariables01.ts	extra	TS2339	13	catch-binding-error
 compiler/useUnknownInCatchVariables01.ts	extra	TS2339	19	catch-binding-error
 compiler/useUnknownInCatchVariables01.ts	extra	TS2339	6	catch-binding-error
@@ -122,6 +153,7 @@ conformance/es6/for-ofStatements/for-of12.ts	missing	TS2488	2	named-iterator-pro
 conformance/es6/for-ofStatements/for-of13.ts	missing	TS2488	2	named-iterator-protocol
 conformance/expressions/arrayLiterals/arrayLiterals2ES5.ts	missing	TS7005	53	no-evolving-any
 conformance/expressions/arrayLiterals/arrayLiterals2ES5.ts	missing	TS7034	43	no-evolving-any
+conformance/expressions/contextualTyping/iterableContextualTyping1.ts	missing	TS2741	1	named-iterator-protocol
 conformance/parser/ecmascript5/CatchClauses/parserCatchClauseWithTypeAnnotation1.ts	missing	TS1196	2	typed-multi-catch
 conformance/parser/ecmascript5/Statements/parserForStatement2.ts	missing	TS7034	2	no-evolving-any
 conformance/parser/ecmascript5/Statements/parserForStatement2.ts	missing	TS7005	4	no-evolving-any
@@ -150,6 +182,8 @@ conformance/types/typeRelationships/comparable/equalityWithIntersectionTypes01.t
 conformance/types/typeRelationships/comparable/equalityWithIntersectionTypes01.ts	extra	TS2367	21	narrowing-equality-overlap
 conformance/types/typeRelationships/comparable/equalityWithIntersectionTypes01.ts	extra	TS2367	23	narrowing-equality-overlap
 conformance/types/typeRelationships/comparable/equalityWithIntersectionTypes01.ts	extra	TS2367	23	narrowing-equality-overlap
+conformance/types/typeRelationships/typeInference/unionAndIntersectionInference3.ts	missing	TS2345	49	named-iterator-protocol
+conformance/types/typeRelationships/typeInference/unionAndIntersectionInference3.ts	missing	TS2345	50	named-iterator-protocol
 conformance/types/unknown/unknownType2.ts	extra	TS2344	41	loose-eq-as-strict
 conformance/types/unknown/unknownType2.ts	extra	TS2344	45	loose-eq-as-strict
 conformance/types/unknown/unknownType2.ts	extra	TS2344	49	loose-eq-as-strict

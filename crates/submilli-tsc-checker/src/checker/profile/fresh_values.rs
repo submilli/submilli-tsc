@@ -18,7 +18,8 @@
 //! comma operator; and the result of a call that runs a function the callee
 //! surely is (a function's declaration, a `const`'s function), by what that
 //! function returns, or a method of the library's that makes an array
-//! ([`MAKES_ARRAYS`]), with what its callback returns as the elements; the
+//! ([`MAKES_ARRAYS`]), with what its callback returns as the elements, or an
+//! iterator of entries ([`MAKES_ENTRIES`]), whose tuples are made there; the
 //! variable that one expression alone reads ([`super::read_once`]); and a
 //! member, an element or the spread of any of these (I-878, D-1234). Any
 //! other part has the type the pin gives it, widened, which has no mark: a
@@ -94,6 +95,20 @@ const MAKES_ARRAYS: [(&str, &str, Filled); 25] = [
     ("String", "split", Filled::Otherwise),
     ("Array", "sort", Filled::Receiver),
     ("Array", "reverse", Filled::Receiver),
+];
+
+/// The default library's methods that return an iterator of entries, each a
+/// tuple made at the step that gives it (I-818), by the names of their
+/// owner's type and their own.
+const MAKES_ENTRIES: [(&str, &str); 8] = [
+    ("Map", "entries"),
+    ("Map", "iterator"),
+    ("ReadonlyMap", "entries"),
+    ("ReadonlyMap", "iterator"),
+    ("Set", "entries"),
+    ("ReadonlySet", "entries"),
+    ("Array", "entries"),
+    ("ReadonlyArray", "entries"),
 ];
 
 /// What the elements of an array the default library makes are.
@@ -377,7 +392,8 @@ impl Checker<'_> {
             && (self.gives_a_made_value(declaration)
                 || self.gives_back_alone(declaration).is_some()
                 || self.is_prelude_declaration(declaration)
-                    && self.fills_an_array(declaration).is_some())
+                    && (self.fills_an_array(declaration).is_some()
+                        || self.makes_entries(declaration)))
     }
 
     /// The type of what the function of the signature `source` returns,
@@ -1344,6 +1360,9 @@ impl Checker<'_> {
             return self.library_array(call, declaration, walk);
         }
         if self.is_prelude_declaration(declaration) {
+            if self.makes_entries(declaration) {
+                return self.library_entries(call, declaration, walk);
+            }
             return self.library_array(call, declaration, walk);
         }
         if !self.is_surely(call.expression(self.ast), declaration) {
@@ -1389,9 +1408,9 @@ impl Checker<'_> {
         })
     }
 
-    /// How the default library's method `declaration` fills the array it
-    /// makes, where it makes one ([`MAKES_ARRAYS`]).
-    fn fills_an_array(&self, declaration: Node) -> Option<Filled> {
+    /// The names of the type that declares the default library's method
+    /// `declaration`, and of the method.
+    fn names_of_a_librarys(&self, declaration: Node) -> Option<(&str, &str)> {
         let ast = self.ast;
         let owner = declaration.parent(ast);
         if !matches!(
@@ -1402,11 +1421,61 @@ impl Checker<'_> {
         {
             return None;
         }
-        let (owner, method) = (owner.name(ast).text(ast), declaration.name(ast).text(ast));
+        Some((owner.name(ast).text(ast), declaration.name(ast).text(ast)))
+    }
+
+    /// How the default library's method `declaration` fills the array it
+    /// makes, where it makes one ([`MAKES_ARRAYS`]).
+    fn fills_an_array(&self, declaration: Node) -> Option<Filled> {
+        let (owner, method) = self.names_of_a_librarys(declaration)?;
         MAKES_ARRAYS
             .iter()
             .find(|&&(of, name, _)| of == owner && name == method)
             .map(|&(_, _, filled)| filled)
+    }
+
+    /// Whether the default library's method `declaration` returns an iterator
+    /// of the entries it makes ([`MAKES_ENTRIES`]).
+    fn makes_entries(&self, declaration: Node) -> bool {
+        self.names_of_a_librarys(declaration)
+            .is_some_and(|names| MAKES_ENTRIES.contains(&names))
+    }
+
+    /// The iterator that `call` of the default library's method `declaration`
+    /// returns ([`MAKES_ENTRIES`]), each of whose entries is held by the step
+    /// that gives it alone.
+    fn library_entries(&mut self, call: Node, declaration: Node, walk: &Walk) -> Option<Built> {
+        let ast = self.ast;
+        let callee = past_transparent(ast, call.expression(ast));
+        let receiver = matches!(callee.kind(ast), SyntaxKind::PropertyAccessExpression)
+            .then(|| callee.expression(ast))?;
+        let (owner, method) = self.names_of_a_librarys(declaration)?;
+        let (owner, method) = (owner.to_string(), method.to_string());
+        if !self.is_a_librarys(receiver, declaration.parent(ast))
+            || self.subclass_redeclares(&owner, &method)
+        {
+            return None;
+        }
+        let stated = self.type_of_value(call);
+        let stated = self.seen_through(stated, &walk.mappers);
+        let iterator = self.reference_target(stated)?;
+        let entry = self.get_type_arguments(stated).first().copied()?;
+        if !self.is_tuple_type(entry) {
+            return None;
+        }
+        let parts: Vec<Built> = self
+            .get_type_arguments(entry)
+            .to_vec()
+            .into_iter()
+            .map(|part| self.elsewhere(part, &[]))
+            .collect();
+        let entry = self.held_reference(entry, &parts)?;
+        Some(Built {
+            ty: self.create_type_reference(iterator, &[entry.ty]),
+            held: true,
+            called: true,
+            whole: false,
+        })
     }
 
     /// The array that `call` of the default library's method `declaration`

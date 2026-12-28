@@ -1146,16 +1146,24 @@ fn a_prelude_collection_carries_its_own_interface_at_its_arguments() {
         );
     }
     // The runtime's `Iterable` is what has `iterator()`: a string and a
-    // set of the element type, and a map of the pair.
+    // set of the element type, and a map of the pair; and an array of the
+    // element type, whose values it iterates (INT-186, D-1290).
+    let array = |element: Type| Carrier::Array(array_of(element));
     assert_eq!(
         carriers("Iterable<string>"),
-        BTreeSet::from([Carrier::String, Carrier::Set(Type::String)])
+        BTreeSet::from([
+            Carrier::String,
+            array(Type::String),
+            Carrier::Set(Type::String),
+        ])
     );
+    let pair = Type::Tuple(vec![Type::String, Type::Number].into());
     assert_eq!(
         carriers("Iterable<[string, number]>"),
         BTreeSet::from([
+            array(pair.clone()),
             Carrier::Map(Type::String, Type::Number),
-            Carrier::Set(Type::Tuple(vec![Type::String, Type::Number].into())),
+            Carrier::Set(pair),
         ])
     );
     // The element is the instance's own: a set of the union, and no set
@@ -1164,7 +1172,12 @@ fn a_prelude_collection_carries_its_own_interface_at_its_arguments() {
     let either = Type::Union(vec![Type::Number, Type::String]);
     assert_eq!(
         carriers("Iterable<string | number>"),
-        BTreeSet::from([Carrier::String, Carrier::Uint8Array, Carrier::Set(either)])
+        BTreeSet::from([
+            Carrier::String,
+            Carrier::Uint8Array,
+            array(either.clone()),
+            Carrier::Set(either),
+        ])
     );
     // An interface of the vtable is carried by no host value.
     assert_eq!(carriers("Console"), BTreeSet::new());
@@ -2994,5 +3007,128 @@ fn a_match_arrays_carrier_is_dropped_by_any_instances_arrays_in_either_order() {
                 && !carriers.contains(&Carrier::RegExpMatchArray),
             "{source}{test:#?}"
         );
+    }
+}
+
+/// The prelude's `Iterable<T>` is carried by what the checker relates to it, an
+/// array and a tuple among them (INT-186, D-1290): by its instance, and by its
+/// generic form, which the back end asks of an instance inside another type,
+/// an array of the element. An interface of another `iterator` has no array.
+#[test]
+fn an_iterable_is_carried_by_an_array_of_its_element() {
+    use InterfaceCarrier as Carrier;
+    let source = "interface Other<T> { iterator(): Iterator<T> }\nfunction f<T>(a: Record<string, Iterable<number>>, b: Record<string, Iterable<T>>, c: Record<string, Other<number>>): void {\n  const xs: number[] = [1];\n  const s = new Set<number>();\n  xs;\n  s;\n  a;\n  b;\n  c;\n}\n";
+    let typed_ast = lowered(source);
+    let carriers: Vec<(String, &BTreeSet<Carrier>)> = typed_ast
+        .runtime_type_tests
+        .iter()
+        .filter_map(|(ty, test)| match test {
+            FieldNarrowingTest::Interface(test) => Some((ty.to_string(), &test.non_shape_carriers)),
+            _ => None,
+        })
+        .collect();
+    let of = |name: &str| {
+        let found: Vec<_> = carriers.iter().filter(|(ty, _)| ty == name).collect();
+        assert_eq!(found.len(), 1, "{name}: {carriers:#?}");
+        found[0].1
+    };
+    assert!(
+        of("Iterable<number>").contains(&Carrier::Array(array_of(Type::Number))),
+        "{carriers:#?}"
+    );
+    assert!(
+        carriers.iter().any(|(ty, carriers)| {
+            ty.starts_with("Iterable<")
+                && ty != "Iterable<number>"
+                && carriers.iter().any(|carrier| {
+                    matches!(carrier, Carrier::Array(Type::Array(element)) if matches!(**element, Type::TypeVar(_)))
+                })
+        }),
+        "{carriers:#?}"
+    );
+    assert!(
+        !of("Other<number>")
+            .iter()
+            .any(|carrier| matches!(carrier, Carrier::Array(_) | Carrier::ArrayAny)),
+        "{carriers:#?}"
+    );
+}
+
+/// The carriers that each interface instance of `source` has, by its type.
+fn interface_carriers(source: &str) -> Vec<(String, BTreeSet<InterfaceCarrier>)> {
+    lowered(source)
+        .runtime_type_tests
+        .iter()
+        .filter_map(|(ty, test)| match test {
+            FieldNarrowingTest::Interface(test) => {
+                Some((ty.to_string(), test.non_shape_carriers.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A `Map`'s entry is an `Iterable` of its key and its value (row
+/// `named-iterator-protocol`): one map of what the inner `Iterable` iterates
+/// carries an `Iterable` of one, as its values are tested, beside the maps of
+/// each other form of the element.
+#[test]
+fn an_iterable_of_iterables_is_carried_by_one_map_of_what_they_iterate() {
+    use InterfaceCarrier as Carrier;
+    let either = || Type::Union(vec![Type::Number, Type::String]);
+    let carriers = interface_carriers(
+        "interface Sized<T> extends Iterable<T> { readonly size: number }\nfunction f(a: Record<string, Iterable<Iterable<string | number>>>, b: Record<string, Sized<Iterable<number>>>, c: Record<string, Iterable<Iterable<number> | readonly boolean[]>>): void {\n  a;\n  b;\n  c;\n}\n",
+    );
+    let maps = |name: &str| -> Vec<Carrier> {
+        let found: Vec<_> = carriers.iter().filter(|(ty, _)| ty == name).collect();
+        assert_eq!(found.len(), 1, "{name}: {carriers:#?}");
+        found[0]
+            .1
+            .iter()
+            .filter(|carrier| matches!(carrier, Carrier::Map(..) | Carrier::MapAny))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        maps("Iterable<Iterable<number | string>>"),
+        [Carrier::Map(either(), either())]
+    );
+    assert_eq!(
+        maps("Sized<Iterable<number>>"),
+        [Carrier::Map(Type::Number, Type::Number)]
+    );
+    // (The candidates of the array's form are tried, as of any type of an
+    // element: the literals of `boolean` too.)
+    let of_union = maps("Iterable<readonly boolean[] | Iterable<number>>");
+    for ty in [Type::Number, Type::Boolean] {
+        let map = Carrier::Map(ty.clone(), ty);
+        assert!(of_union.contains(&map), "{of_union:#?}");
+    }
+}
+
+/// The carriers of an `Iterable` nested deeper than the pin relates its types
+/// (past 100 levels it takes them as related) are as many at each level.
+#[test]
+fn the_carriers_of_a_deeply_nested_iterable_are_few() {
+    for (name, levels) in [("Iterable", 120), ("Iterable", 240), ("Tagged", 120)] {
+        let nested = format!(
+            "{}number{}",
+            format!("{name}<").repeat(levels),
+            ">".repeat(levels)
+        );
+        let carriers = interface_carriers(&format!(
+            "interface Tagged<T> extends Iterable<T> {{ tag?: number }}\nfunction f(e: {nested}): number {{ let c = 0; for (const x of e) c++; return c; }}\n"
+        ));
+        assert!(!carriers.is_empty(), "{name}, {levels}");
+        for (_, carriers) in &carriers {
+            let of_entries = carriers.iter().filter(|carrier| {
+                matches!(
+                    carrier,
+                    InterfaceCarrier::Map(..) | InterfaceCarrier::Array(_)
+                )
+            });
+            let count = of_entries.count();
+            assert!(count <= 2, "{name}, {levels}: {count}");
+        }
     }
 }

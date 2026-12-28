@@ -131,6 +131,7 @@
     clippy::cast_precision_loss
 )]
 
+use super::iterable_members::Redeclared;
 use super::member_variance::{SpineEntry, ValueHold};
 use super::shared_type_parameters::SHARED_TYPE_PARAMETER_ASSIGNMENT;
 use crate::diagnostics::Message;
@@ -606,6 +607,9 @@ pub struct StrictCheck {
     /// override, which may make what the container's members give otherwise.
     /// Kept per class or interface, and container.
     pub(super) container_overrides: FxHashMap<(SymbolId, SymbolId), bool>,
+    /// The members that the program's subclasses declare, once asked for
+    /// ([`Checker::subclass_redeclares`]).
+    pub(super) redeclared: Option<Redeclared>,
     /// The unions and intersections each of whose members' base types the
     /// strict check found resolved (`hook_unresolved_bases`), which stay
     /// resolved.
@@ -818,6 +822,71 @@ pub(super) enum Outcome {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Undecided;
 
+/// The pair that a held value's site relates, and how its run holds the value
+/// ([`Checker::decided_hold`]).
+struct HeldPair {
+    /// As [`Checker::enter_value_hold`]'s.
+    aliased: bool,
+    below: bool,
+    source: TypeId,
+    target: TypeId,
+    /// The value that is related as if the assignments it is the value of did
+    /// not hold it ([`Checker::unrelated_as_made`]); none where it is the site's.
+    made: Option<Node>,
+}
+
+impl HeldPair {
+    /// The pair of the site's own value.
+    fn new(aliased: bool, source: TypeId, target: TypeId) -> Self {
+        HeldPair {
+            aliased,
+            below: false,
+            source,
+            target,
+            made: None,
+        }
+    }
+
+    /// How the site of the expressions `values` holds the value for this pair.
+    fn site(&self, values: Vec<Node>) -> HeldSite {
+        HeldSite {
+            source: self.source,
+            values: self.made.map_or(values, |made| vec![made]),
+            aliased: self.aliased,
+            flowing: false,
+            below: self.below,
+            exempt: !self.aliased,
+        }
+    }
+}
+
+/// What the places between a site and its value say
+/// ([`Checker::places_between`]).
+enum Between {
+    /// A place's type relates to the site's: what its own site let in, the
+    /// site does.
+    Vouched,
+    /// A write through a place, or through the site's, is one that the other
+    /// does not hold.
+    Fails(HeldPair),
+    /// None fails: the value of the last assignment.
+    Value(Node),
+}
+
+/// A site's value and how it is held there ([`Checker::at_held_site`]).
+struct HeldSite {
+    /// Its type, the relation's source.
+    source: TypeId,
+    /// Its expressions.
+    values: Vec<Node>,
+    /// As [`Checker::enter_value_hold`]'s.
+    aliased: bool,
+    flowing: bool,
+    below: bool,
+    /// Whether a literal it is may be held there alone.
+    exempt: bool,
+}
+
 /// A site of the strict check whose relation a hook could not decide
 /// while a resolution was in progress, checked again when the source
 /// file's check ends (D-907).
@@ -998,6 +1067,7 @@ impl Default for StrictCheck {
             assignment_targets: FxHashMap::default(),
             containers: FxHashMap::default(),
             container_overrides: FxHashMap::default(),
+            redeclared: None,
             bases_resolved: FxHashSet::default(),
             deferred: Vec::new(),
             redeferred: FxHashSet::default(),
@@ -2015,50 +2085,76 @@ impl Checker<'_> {
         // value, as an element, is held at both, I-766: its run is an
         // aliased one, but for the empty array literal's shortcut.)
         let mut flowing = false;
-        let mut below = false;
-        let (aliased, source, target) = if kind == RelationKind::Assignable {
+        let pair = if kind == RelationKind::Assignable {
             let mut hold = self.value_hold(values);
             if matches!(hold, ValueHold::Here) && self.is_flowing_assignment_value(values) {
                 hold = ValueHold::Aliased;
                 flowing = true;
             }
-            below = hold == ValueHold::Below;
-            match self.decided_hold(source, target, hold) {
+            match self.decided_hold(source, target, hold, values) {
                 Ok(decided) => decided,
                 Err(Undecided) => return Outcome::Undecided,
             }
         } else {
-            (false, source, target)
+            HeldPair::new(false, source, target)
         };
-        let below = below && !aliased;
-        let saved = self.enter_value_hold(aliased, aliased && flowing, below);
-        let held = if aliased || kind != RelationKind::Assignable {
-            None
-        } else {
-            self.held_literal_source(values, source).or_else(|| {
-                below
-                    .then(|| self.held_array_literal_source(values, source))
-                    .flatten()
-            })
+        let site = pair.site(values.to_vec());
+        let site = HeldSite {
+            flowing: site.aliased && flowing,
+            exempt: site.exempt && kind == RelationKind::Assignable,
+            ..site
         };
-        let saved_held = std::mem::replace(&mut self.strict_check.held_source, held);
-        let (saved_written, decided) = self.enter_written(values);
+        let HeldPair { source, target, .. } = pair;
         // (A declaration of no written type is the pin's widening of its
         // value; a `satisfies` holds its value at no place, O-67.)
         let unheld = kind == RelationKind::Assignable
             && (self.is_widening_site(error_node) || self.is_satisfies_site(error_node));
-        let saved_unhooked = self.strict_check.unhooked;
-        self.strict_check.unhooked |= unheld;
-        let saved_values = std::mem::replace(&mut self.strict_check.site_values, values.to_vec());
+        self.at_held_site(site, |c| {
+            let saved_unhooked = c.strict_check.unhooked;
+            c.strict_check.unhooked |= unheld;
+            let place = (error_node, expr, head_message);
+            let outcome = c.strict_check_at(source, target, kind, cast, place, output);
+            c.strict_check.unhooked = saved_unhooked;
+            outcome
+        })
+    }
+
+    /// Runs `check`, the strict check of a value held as `site` says, with
+    /// that hold, the literal it is, its spine and its expressions the strict
+    /// check's; undecided where the spine is ([`Checker::enter_written`]).
+    fn at_held_site(
+        &mut self,
+        site: HeldSite,
+        check: impl FnOnce(&mut Self) -> Outcome,
+    ) -> Outcome {
+        let HeldSite {
+            source,
+            values,
+            aliased,
+            flowing,
+            below,
+            exempt,
+        } = site;
+        let saved = self.enter_value_hold(aliased, flowing, below);
+        // (A value written as an object literal or a function expression is
+        // held there alone, as is an array literal beside an assignment.)
+        let held = if exempt {
+            self.held_literal_source(&values, source).or_else(|| {
+                below
+                    .then(|| self.held_array_literal_source(&values, source))
+                    .flatten()
+            })
+        } else {
+            None
+        };
+        let saved_held = std::mem::replace(&mut self.strict_check.held_source, held);
+        let (saved_written, decided) = self.enter_written(&values);
+        let saved_values = std::mem::replace(&mut self.strict_check.site_values, values);
         let outcome = match decided {
-            Ok(()) => {
-                let place = (error_node, expr, head_message);
-                self.strict_check_at(source, target, kind, cast, place, output)
-            }
+            Ok(()) => check(self),
             Err(Undecided) => Outcome::Undecided,
         };
         self.strict_check.site_values = saved_values;
-        self.strict_check.unhooked = saved_unhooked;
         self.leave_written(saved_written);
         self.strict_check.held_source = saved_held;
         self.leave_value_hold(saved);
@@ -2882,35 +2978,13 @@ impl Checker<'_> {
                 // is the call's own array.)
                 source = self.map_type(source, &mut |c, t| c.create_array_literal_type(t));
             }
-            let below = hold == ValueHold::Below;
-            let (aliased, source, target) = match self.decided_hold(source, target, hold) {
+            let decided = match self.decided_hold(source, target, hold, &values) {
                 Ok(decided) => decided,
                 Err(Undecided) => return Outcome::Undecided,
             };
-            let below = below && !aliased;
-            let saved = self.enter_value_hold(aliased, false, below);
-            // (An argument written as an object literal or a function
-            // expression is held there alone, as at any site.)
-            let held = if aliased {
-                None
-            } else {
-                self.held_literal_source(&values, source).or_else(|| {
-                    below
-                        .then(|| self.held_array_literal_source(&values, source))
-                        .flatten()
-                })
-            };
-            let saved_held = std::mem::replace(&mut self.strict_check.held_source, held);
-            let (saved_written, decided) = self.enter_written(&values);
-            let saved_values = std::mem::replace(&mut self.strict_check.site_values, values);
-            let outcome = match decided {
-                Ok(()) => self.strict_check_pair(node, args, pair, source, target),
-                Err(Undecided) => Outcome::Undecided,
-            };
-            self.strict_check.site_values = saved_values;
-            self.leave_written(saved_written);
-            self.strict_check.held_source = saved_held;
-            self.leave_value_hold(saved);
+            let outcome = self.at_held_site(decided.site(values), |c| {
+                c.strict_check_pair(node, args, pair, decided.source, decided.target)
+            });
             if outcome != Outcome::Held {
                 return outcome;
             }
@@ -2956,36 +3030,45 @@ impl Checker<'_> {
         ))
     }
 
-    /// How a site's value of `source`, held at `target` and besides as
-    /// `hold` says ([`Checker::value_hold`]), is related (D-933): whether
-    /// the run is aliased, and the pair it relates. A value of primitives
-    /// only is held by no other place (it is copied): the pair as is. An
-    /// assignment's value is held at the assignment's target type too: that
-    /// type is related to `target`, where the pin's relation relates them,
-    /// else `target` to it (`let a: number[] | string`, whose `string` the
-    /// value is not), so a write through either place is one the other
-    /// holds; where neither (two unions each with a member the other lacks)
-    /// the value's own type, aliased. Where neither, or where the site's
-    /// place narrows on assignment to the value's own type (`unknown`),
-    /// the value's own type is related at the assignment's
-    /// target too, aliased, as that pair's failure. Undecided where a
-    /// strict run of theirs is.
+    /// How a site's value of `source`, that of the expressions `values`,
+    /// held at `target` and besides as `hold` says ([`Checker::value_hold`]),
+    /// is related (D-933): whether the run is aliased, and the pair it relates.
+    /// A value of primitives only is held by no other place (it is copied): the
+    /// pair as is. An assignment's value is held at the assignment's target type
+    /// too: that type is related to `target`, where the pin's relation relates
+    /// them, else `target` to it (`let a: number[] | string`, whose `string` the
+    /// value is not), so a write through either place is one the other holds.
+    /// But the assignment's place may say less than the value's type does (a
+    /// read-only view, an `Iterable`): where `target` is related to it, or a
+    /// hook fails it at `target` where the pin's relation fails too, the value
+    /// is related to `target` as at a site with no assignment
+    /// ([`Checker::unrelated_as_made`]), and the pair that fails there is the
+    /// site's (D-1291). Where neither type relates to the other (two
+    /// unions each with a member the other lacks), the value's own type,
+    /// aliased; there, and where the site's place narrows on assignment to the
+    /// value's own type (`unknown`), the value's own type is related at the
+    /// assignment's target too, aliased, as that pair's failure. Undecided where
+    /// a strict run of theirs is.
     fn decided_hold(
         &mut self,
         source: TypeId,
         target: TypeId,
         hold: ValueHold,
-    ) -> Result<(bool, TypeId, TypeId), Undecided> {
+        values: &[Node],
+    ) -> Result<HeldPair, Undecided> {
+        let own = HeldPair {
+            below: hold == ValueHold::Below,
+            ..HeldPair::new(false, source, target)
+        };
         let assigned = match hold {
-            ValueHold::Here => return Ok((false, source, target)),
+            ValueHold::Here | ValueHold::Below => return Ok(own),
             _ if self.every_type(source, &mut |c: &mut Checker, t: TypeId| {
                 c.ty(t).flags.intersects(TypeFlags::PRIMITIVE)
             }) =>
             {
-                return Ok((false, source, target));
+                return Ok(own);
             }
-            ValueHold::Aliased => return Ok((true, source, target)),
-            ValueHold::Below => return Ok((false, source, target)),
+            ValueHold::Aliased => return Ok(HeldPair::new(true, source, target)),
             ValueHold::Assigned(assigned) => assigned,
         };
         // (Where neither type relates to the other, or the site's place
@@ -3012,10 +3095,48 @@ impl Checker<'_> {
             if run.undecided {
                 return Err(Undecided);
             }
-            if run.related || run.fired.is_some() {
-                decided = Some((false, held, view));
+            if run.related {
+                // (Where it is the site's type that relates, the
+                // assignment's place may be a view that says less than the
+                // value's type does, an `Iterable` or a read-only array of
+                // a mutable one: the value is related at the site too, as
+                // with no run. One that the assignment's place takes no
+                // more is the assignment's own error, D-1291.)
+                // (`unknown` is the value's own type there, by its narrowing.)
+                let there = if self.ty(assigned).flags.intersects(TypeFlags::UNKNOWN) {
+                    source
+                } else {
+                    assigned
+                };
+                if held == target
+                    && held != assigned
+                    && self.unrelated_as_made(values, source, there)?.is_none()
+                    && let Some(pair) = self.unrelated_as_made(values, source, target)?
+                {
+                    return Ok(pair);
+                }
+                decided = Some(HeldPair::new(false, held, view));
                 break;
             }
+            if run.fired.is_none() {
+                continue;
+            }
+            if self.is_type_assignable_to(held, view) {
+                decided = Some(HeldPair::new(false, held, view));
+                break;
+            }
+            // (A hook may fire in a relation that the pin's does not hold
+            // either, a `ReadonlyMap` at a `Map`, which says nothing of the
+            // value: the value itself then answers, as with no run, D-1291.)
+            if let Some(pair) = self.unrelated_as_made(values, source, target)? {
+                return Ok(pair);
+            }
+        }
+        // (Neither says anything of the places beyond the assignment's.)
+        if decided.is_none()
+            && let Between::Fails(pair) = self.places_between(values, source, target)?
+        {
+            return Ok(pair);
         }
         if decided.is_none() || narrows {
             let saved = self.enter_value_hold(true, false, false);
@@ -3033,10 +3154,165 @@ impl Checker<'_> {
                 return Err(Undecided);
             }
             if !run.related && run.fired.is_some() {
-                return Ok((true, source, assigned));
+                return Ok(HeldPair::new(true, source, assigned));
             }
         }
-        Ok(decided.unwrap_or((true, source, target)))
+        Ok(decided.unwrap_or_else(|| HeldPair::new(true, source, target)))
+    }
+
+    /// The pair that fails, held as it is here, where the value of
+    /// the assignment that is a site's one value (`values`), of the type
+    /// `source`, is related to `target` as if the assignment's place did not
+    /// hold it: a value that is made there, as
+    /// [`Checker::strict_check_held_at`] relates one; none where it relates.
+    /// Of a chain of assignments, the value of the last, beside the places
+    /// between, which hold it too ([`Checker::places_between`]).
+    fn unrelated_as_made(
+        &mut self,
+        values: &[Node],
+        source: TypeId,
+        target: TypeId,
+    ) -> Result<Option<HeldPair>, Undecided> {
+        let value = match self.places_between(values, source, target)? {
+            Between::Vouched => return Ok(None),
+            Between::Fails(pair) => return Ok(Some(pair)),
+            Between::Value(value) => value,
+        };
+        // (What the value makes is made here, whatever its parts read or
+        // assign: a run below an assignment finds those that another place
+        // holds.)
+        let hold = match self.value_hold(&[value]) {
+            ValueHold::Aliased => ValueHold::Below,
+            hold => hold,
+        };
+        let pair = HeldPair {
+            aliased: matches!(hold, ValueHold::Aliased | ValueHold::Assigned(_)),
+            below: hold == ValueHold::Below,
+            source,
+            target,
+            made: Some(value),
+        };
+        // (Its error is the site's to report, by the pair it decides.)
+        let mut unreported = Vec::new();
+        let outcome = self.at_held_site(pair.site(Vec::new()), |c| {
+            c.strict_check_runs(
+                source,
+                target,
+                RelationKind::Assignable,
+                None,
+                (value, Node::NIL, None),
+                Some(&mut unreported),
+            )
+        });
+        match outcome {
+            Outcome::Undecided => Err(Undecided),
+            Outcome::Held => Ok(None),
+            Outcome::Reported => Ok(Some(pair)),
+        }
+    }
+
+    /// The places that hold a site's value between the site and the value,
+    /// where the site's one value (`values`), of the type `source`, is a chain
+    /// of assignments (`(a = b = v)`, of which `b`'s), each related to `target`,
+    /// the site's type, as [`Checker::decided_hold`] relates the first
+    /// assignment's: up to one whose type relates to the site's, for what its
+    /// own site let in, the site does. The members of a union that the value is
+    /// none of are left out. Each type is asked of once.
+    fn places_between(
+        &mut self,
+        values: &[Node],
+        source: TypeId,
+        target: TypeId,
+    ) -> Result<Between, Undecided> {
+        let ast = self.ast;
+        let Some(&first) = values.first() else {
+            return Ok(Between::Vouched);
+        };
+        let target = self.members_of_a_value(target, source);
+        let mut met: FxHashSet<TypeId> = FxHashSet::default();
+        let mut value = skip_parentheses(ast, first);
+        while value.kind(ast) == SyntaxKind::BinaryExpression
+            && value.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+        {
+            value = skip_parentheses(ast, value.right(ast));
+            let place = match self.value_hold(&[value]) {
+                ValueHold::Assigned(place) => place,
+                // (A variable of the pin's automatic type, or a pattern: the
+                // value is held at its own type.)
+                ValueHold::Aliased if self.is_aliasing_assignment(value) => {
+                    if self.relates_held(source, target, true)? {
+                        continue;
+                    }
+                    return Ok(Between::Fails(HeldPair::new(true, source, target)));
+                }
+                _ => continue,
+            };
+            if !met.insert(place) {
+                continue;
+            }
+            let place = self.members_of_a_value(place, source);
+            if self.relates_held(place, target, false)? {
+                return Ok(Between::Vouched);
+            }
+            // (A place of a view that says less: a write through the site's
+            // is one that it holds.)
+            if self.relates_held(target, place, false)? {
+                continue;
+            }
+            for (held, view) in [(place, target), (target, place)] {
+                if self.is_type_assignable_to(held, view) {
+                    return Ok(Between::Fails(HeldPair::new(false, held, view)));
+                }
+            }
+            for view in [target, place] {
+                if !self.relates_held(source, view, true)? {
+                    return Ok(Between::Fails(HeldPair::new(true, source, view)));
+                }
+            }
+        }
+        Ok(Between::Value(value))
+    }
+
+    /// The members of the union `ty` that a value of the type `source` may be
+    /// of, by the pin's relation; `ty` itself where it is no union, or where
+    /// `source` is a union that no one member takes.
+    fn members_of_a_value(&mut self, ty: TypeId, source: TypeId) -> TypeId {
+        if !self.ty(ty).flags.intersects(TypeFlags::UNION) {
+            return ty;
+        }
+        let members = self.filter_type(ty, &mut |c: &mut Checker, member: TypeId| {
+            c.is_type_assignable_to(source, member)
+        });
+        if self.ty(members).flags.intersects(TypeFlags::NEVER) {
+            ty
+        } else {
+            members
+        }
+    }
+
+    /// Whether the strict assignability relates `source` to `target`; of an
+    /// aliased run, also where the pin's own relation alone fails.
+    fn relates_held(
+        &mut self,
+        source: TypeId,
+        target: TypeId,
+        aliased: bool,
+    ) -> Result<bool, Undecided> {
+        let saved = self.enter_value_hold(aliased, false, false);
+        let run = self.run_strict(
+            source,
+            target,
+            RelationKind::Assignable,
+            RunOf::Plain,
+            None,
+            None,
+            None,
+        );
+        self.leave_value_hold(saved);
+        if run.undecided {
+            return Err(Undecided);
+        }
+        Ok(run.related || aliased && run.fired.is_none())
     }
 
     /// The strict check of the relation `pair` of the call `node` of the

@@ -1269,3 +1269,48 @@ fn a_row_shared_type_parameter_assignment_error_in_a_literal_is_the_values() {
         );
     }
 }
+
+/// The elements of an array, a tuple and an iterator at the prelude's
+/// `Iterable`, whose member an array does not declare (INT-186, D-1288), are
+/// paired as those of a `Set` are, and as an array's at a readonly array.
+#[test]
+fn a_generic_function_an_iterable_gives_at_a_plain_one_is_rejected() {
+    const PLAIN: &str = "(x: number) => number";
+    for (setup, at, target) in [
+        ("const a = [id];", "a", format!("Iterable<{PLAIN}>")),
+        (
+            "const a = new Set([id]);",
+            "a",
+            format!("Iterable<{PLAIN}>"),
+        ),
+        (
+            "const a = [id].values();",
+            "a",
+            format!("Iterable<{PLAIN}>"),
+        ),
+        (
+            "const a: [typeof id] = [id];",
+            "a",
+            format!("Iterable<{PLAIN}>"),
+        ),
+        (
+            "const a = [[id]];",
+            "a",
+            format!("Iterable<Iterable<{PLAIN}>>"),
+        ),
+        (
+            "const a = [{ f: id }];",
+            "a",
+            format!("Iterable<{{ readonly f: {PLAIN} }}>"),
+        ),
+    ] {
+        let source = format!("{ID}{setup}\nexport const e: {target} = {at};\n");
+        let found = rejected(&source);
+        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
+        assert_eq!(found[0].0, at, "{source}\n{found:#?}");
+    }
+    for element in ["(x) => x", "(x) => id(x)"] {
+        let source = format!("{ID}export const e: Iterable<{PLAIN}> = [{element}];\n");
+        assert_eq!(located(&source), [], "{source}");
+    }
+}

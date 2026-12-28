@@ -250,6 +250,10 @@ impl<'a> Checker<'a> {
                     && !target_prop_check_flags.intersects(CheckFlags::PARTIAL)
             {
                 let source_prop = self.get_property_of_type(source, &target_prop_name);
+                // SUBMILLI INTERVENTION (O-95): an array and an iterator lack
+                // no member of the prelude's `Iterable` (`hook_iterable_member`,
+                // D-1288); Go: checker/relater.go:getUnmatchedPropertiesWorker.
+                let source_prop = self.hook_iterable_member(source, source_prop, target_prop);
                 if source_prop.is_nil() {
                     match props_out.as_deref_mut() {
                         None => return target_prop,

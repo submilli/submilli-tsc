@@ -1,1 +1,4 @@
-types: 56 of 127 tsc entries compared, 0 differ
+types: 57 of 127 tsc entries compared, 0 differ
+
+errors:
+line 15: tsc TS2741: Property 'iterator' is missing in type 'A[]' but required in type 'Iterable<unknown>'. (we accept)

@@ -79,7 +79,9 @@ impl<'a> Checker<'a> {
                 return true;
             }
         }
-        false
+        // SUBMILLI INTERVENTION (O-95): what an array or an iterator has for
+        // the prelude's `Iterable#iterator` is a common member.
+        self.hook_common_iterable_member(source, target)
     }
 
     // Go: checker/relater.go:717 isKnownProperty

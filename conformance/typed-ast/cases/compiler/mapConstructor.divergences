@@ -1,1 +1,5 @@
-types: 13 of 26 tsc entries compared, 0 differ
+types: 15 of 26 tsc entries compared, 0 differ
+
+errors:
+line 3: tsc TS2352: Conversion of type '[string, number][]' to type 'Iterable<[string, number]>' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first. (we accept)
+line 6: tsc TS2352: Conversion of type '[string, number][]' to type 'Iterable<[string, number]>' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first. (we accept)

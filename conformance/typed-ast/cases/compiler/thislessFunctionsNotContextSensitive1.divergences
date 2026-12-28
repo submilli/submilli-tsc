@@ -1,6 +1,9 @@
-types: 37 of 282 tsc entries compared, 0 differ
+types: 35 of 282 tsc entries compared, 0 differ
 
 errors:
+line 144: tsc TS2345: Argument of type 'string[]' is not assignable to parameter of type 'never'. (we accept)
+line 145: tsc TS2345: Argument of type '{ foo(): void; }[]' is not assignable to parameter of type 'never'. (we accept)
+line 146: tsc TS2345: Argument of type '{ foo(): void; }[]' is not assignable to parameter of type 'never'. (we accept)
 line 3: ours: `declare` is not allowed in a script (tsc accepts)
 line 9: ours: Argument of type '{ a: "hello"; b: () => 123; }' is not assignable to parameter of type '{ a?: any; b?: any; c?: any; }'. (tsc accepts)
 line 34: ours: `declare` is not allowed in a script (tsc accepts)

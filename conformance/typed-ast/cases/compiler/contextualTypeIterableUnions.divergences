@@ -1,4 +1,8 @@
-types: 9 of 27 tsc entries compared, 0 differ
+types: 8 of 27 tsc entries compared, 0 differ
 
 errors:
+line 4: tsc TS2741: Property 'iterator' is missing in type '[string, number][]' but required in type 'Iterable<[unknown, unknown]>'. (we accept)
+line 6: tsc TS2741: Property 'iterator' is missing in type '{ a: true; }[]' but required in type 'Iterable<{ a: true; }>'. (we accept)
+line 7: tsc TS2322: Type '{ b: false; }[]' is not assignable to type 'Iterable<{ a: true; }> | Iterable<{ b: false; }>'. (we accept)
+line 8: tsc TS2322: Type '2' is not assignable to type '1'. (we accept)
 line 1: ours: `declare` is not allowed in a script (tsc accepts)

@@ -731,6 +731,12 @@ impl<'a> Checker<'a> {
             // compares ids instead of hashing and comparing text.
             let name = self.sym(target_prop).name.clone();
             let source_prop = self.get_property_of_type(source, &name);
+            // SUBMILLI INTERVENTION (O-95): what an array or an iterator
+            // iterates is inferred to the prelude's `Iterable`, and what the
+            // `Iterable` gives to an array
+            // (`hook_iterable_inferred_member`, D-1288); Go:
+            // checker/inference.go:inferFromProperties.
+            let source_prop = self.hook_iterable_inferred_member(source, source_prop, target_prop);
             // PERF: the skip set is empty outside the language service, and
             // then no declaration is in it, so the scan is skipped.
             if source_prop.is_some()

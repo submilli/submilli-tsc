@@ -600,6 +600,23 @@ fn no_field_difference_of_a_primitive_an_array_a_function_or_a_union_target() {
     }
 }
 
+/// An array and an iterator are the prelude's `Iterable` with no `iterator`
+/// member (row `named-iterator-protocol`): none is missing where their elements
+/// are of another type. Another object's is.
+#[test]
+fn no_iterator_is_missing_of_an_array_or_an_iterator_at_an_iterable() {
+    for value in ["[\"a\"].values()", "[1].map((x) => \"\" + x)"] {
+        let source = format!("export const xs: Iterable<number> = {value};\n");
+        let helps = one(&source, "TS2322");
+        assert!(!has(&helps, "field_diff", "missing"), "{helps:?}");
+    }
+    let helps = one(
+        "const own = { length: 1 };\nexport const xs: Iterable<number> = own;\n",
+        "TS2741",
+    );
+    assert!(has(&helps, "field_diff", "missing: `iterator"), "{helps:?}");
+}
+
 #[test]
 fn a_spread_that_may_leave_a_field_out_says_to_give_it_after() {
     let source =

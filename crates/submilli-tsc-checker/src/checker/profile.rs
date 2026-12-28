@@ -33,6 +33,10 @@
 //!   another iterable is rejected (TS2488), as no one protocol iterates
 //!   it; a spread's iteration is cached apart from a destructuring's,
 //!   which the row leaves the pin's.
+//! - `hook_iterable_member` and `hook_iterable_inferred_member` (the same
+//!   row; INT-186, D-1288; `iterable_members`): an array, a tuple and an
+//!   `Iterator<T>` value are the prelude's `Iterable`, whose `iterator`
+//!   the prelude does not declare on them.
 //!
 //! The rows of PRF-015:
 //!
@@ -181,6 +185,7 @@ mod equal_objects;
 mod finished_loops;
 mod fresh_values;
 mod held_arrays;
+mod iterable_members;
 mod json_slots;
 mod left_out_tests;
 mod left_ways;

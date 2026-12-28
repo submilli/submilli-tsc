@@ -2181,6 +2181,8 @@ fn pairs(
             continue;
         }
         let own = checker.get_property_of_type(value_apparent, &name);
+        // (An array's or an iterator's at the prelude's `Iterable`, D-1288.)
+        let own = checker.hook_iterable_member(value_apparent, own, *property);
         if own.is_nil() {
             continue;
         }

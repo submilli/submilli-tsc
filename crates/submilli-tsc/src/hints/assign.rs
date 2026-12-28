@@ -364,6 +364,17 @@ impl Hinter<'_, '_, '_, '_> {
             };
             let found = self.checker.get_property_of_type(source, &name);
             let expected = self.checker.get_type_of_symbol(property);
+            // (An array and an iterator have what the prelude's `Iterable` asks
+            // under another name, or by themselves, and a written `iterator`
+            // would repair nothing.)
+            if found.is_nil()
+                && self
+                    .checker
+                    .hook_iterable_member(source, found, property)
+                    .is_some()
+            {
+                continue;
+            }
             if found.is_nil() {
                 let optional = self
                     .checker

@@ -51,6 +51,7 @@
     clippy::cast_precision_loss
 )]
 
+use super::iterable_members::{ITERABLE, ITERATOR_METHOD};
 use super::relations::{FiredArgs, Undecided};
 use super::written_values::reads_a_literal;
 use crate::prelude::*;
@@ -76,10 +77,6 @@ const CONTAINERS: [&str; 4] = ["Map", "Set", "WeakMap", "WeakSet"];
 
 /// The prelude's array, by the name of its global type.
 pub(super) const ARRAY: &str = "Array";
-
-/// The prelude's iteration protocol interface, `Iterable<T>`, whose one
-/// member is `iterator(): Iterator<T>`.
-const ITERABLE: &str = "Iterable";
 
 /// How many base types [`Checker::prelude_container_base`] follows from a
 /// class or an interface to the prelude container it extends; past them it
@@ -465,7 +462,8 @@ impl Checker<'_> {
     /// literal (`StrictCheck::below`, I-809), `source` is a literal's type
     /// held at the assignment's target too: an object literal's written
     /// in the site's value below an assignment there (its nearest above it,
-    /// [`Checker::nearest_assignment`], within the value);
+    /// [`Checker::nearest_assignment`], within the value), or one that is
+    /// not written there, which a variable read in it holds;
     /// an array literal's, which no node names (the empty one's is
     /// shared), but the site's own value's (`StrictCheck::held_source`).
     fn is_below_assignment(&mut self, source: TypeId) -> bool {
@@ -475,6 +473,10 @@ impl Checker<'_> {
         let Some(literal) = self.object_literal_of(source) else {
             return true;
         };
+        // (One that a variable read there holds.)
+        if !self.is_written_literal(literal) {
+            return true;
+        }
         let Some(assignment) = self.nearest_assignment(literal) else {
             return false;
         };
@@ -1322,11 +1324,12 @@ impl Checker<'_> {
     /// relate invariantly (D-933). So it relates a `Map` to the prelude's
     /// `Iterable`, whose one member `iterator(): Iterator<T>` gives those
     /// entries: `[K, V]`, made at each step and held nowhere else, at `T`
-    /// as an array literal's type is (I-805). A class whose base chain
-    /// reaches such a container (`class M extends Map<string, number>`)
-    /// relates by that base, as its members are the container's, their
-    /// types the same (the pin checks an override's). So does an interface
-    /// over one, and an interface or a class over an array (`interface N
+    /// as an array literal's type is (I-805); and an array or a tuple, whose
+    /// elements it gives, at `T` as at `ReadonlyArray<T>` (I-769). A class
+    /// whose base chain reaches such a container (`class M extends
+    /// Map<string, number>`) relates by that base, as its members are the
+    /// container's, their types the same (the pin checks an override's). So
+    /// does an interface over one, and an interface or a class over an array (`interface N
     /// extends Array<string> { tag?: number }`, the prelude's array of a
     /// regex match) at `ReadonlyArray`: the array itself is the pin's own
     /// path (I-926). `None` for any other pair.
@@ -1337,10 +1340,11 @@ impl Checker<'_> {
         report_errors: bool,
         intersection_state: IntersectionState,
     ) -> Option<Ternary> {
-        const VIEWS: [(&str, &str); 3] = [
+        const VIEWS: [(&str, &str); 4] = [
             ("Map", "ReadonlyMap"),
             ("Set", "ReadonlySet"),
             (ARRAY, "ReadonlyArray"),
+            ("Map", ITERABLE),
         ];
         if !self.member_hooks_run(r)
             || !self.ty(source).flags.intersects(TypeFlags::OBJECT)
@@ -1360,11 +1364,7 @@ impl Checker<'_> {
         // relation of an object type to a reference.)
         let (container_name, view_name) = {
             let view_name = self.ast.names.text(&self.sym(view_symbol).name);
-            if view_name == ITERABLE {
-                ("Map", ITERABLE)
-            } else {
-                *VIEWS.iter().find(|&&(_, read)| read == view_name)?
-            }
+            *VIEWS.iter().find(|&&(_, read)| read == view_name)?
         };
         if self.get_global_symbol(view_name, SymbolFlags::TYPE, None) != view_symbol
             || !self.declared_by_the_prelude(view_symbol)
@@ -1372,20 +1372,33 @@ impl Checker<'_> {
         {
             return None;
         }
+        let target_arguments = self.own_type_arguments(target)?;
+        if view_name == ITERABLE {
+            let iterated = target_arguments.first().copied()?;
+            let (given, made) = self.given_at_iterable(source, target)?;
+            // (An entry is made at each step, wherever else the map is held.)
+            let saved = made.then(|| {
+                let flowing = self.strict_check.flowing;
+                self.enter_value_hold(false, flowing, false)
+            });
+            let related = self.is_related_to_ex(
+                r,
+                given,
+                iterated,
+                RecursionFlags::BOTH,
+                report_errors,
+                None,
+                intersection_state,
+            );
+            if let Some(saved) = saved {
+                self.leave_value_hold(saved);
+            }
+            return Some(related);
+        }
         let container = self.prelude_container_base(source, container_name)?;
         // (A base class's reference holds the class's `this` too, past
         // the container's own type parameters.)
         let source_arguments = self.own_type_arguments(container)?;
-        let target_arguments = self.own_type_arguments(target)?;
-        if view_name == ITERABLE {
-            return self.relate_fresh_entries(
-                r,
-                (&source_arguments, &target_arguments),
-                target,
-                report_errors,
-                intersection_state,
-            );
-        }
         if source_arguments.len() != target_arguments.len() {
             return None;
         }
@@ -1407,39 +1420,44 @@ impl Checker<'_> {
         Some(result)
     }
 
-    /// [`Checker::hook_readonly_container_view`] of a `Map`, of the type
-    /// arguments `[K, V]`, at the prelude's `Iterable` `target`, of the
-    /// type arguments `[T, ...]` (the two the pin adds are unused): the
-    /// entry `[K, V]`, as an array literal's type, related to `T`. `None`
-    /// where `Iterable` has another member than `iterator`, which the
-    /// structural comparison then relates.
-    fn relate_fresh_entries(
-        &mut self,
-        r: &Rc<RefCell<Relater>>,
-        (source_arguments, target_arguments): (&[TypeId], &[TypeId]),
-        target: TypeId,
-        report_errors: bool,
-        intersection_state: IntersectionState,
-    ) -> Option<Ternary> {
-        let (&[key, value], Some(&iterated)) = (source_arguments, target_arguments.first()) else {
-            return None;
-        };
-        let iterator = self.ast.names.intern("iterator");
+    /// The type of what `source` gives at the prelude's `Iterable`
+    /// `target` ([`Checker::hook_readonly_container_view`]): an array's or a
+    /// tuple's element, which the array holds; of a `Map<K, V>` the entry
+    /// `[K, V]`, as an array literal's type; and whether it is made as it is
+    /// given. `None` for any other source, and where `Iterable` has another
+    /// member than `iterator`, which the structural comparison then relates.
+    fn given_at_iterable(&mut self, source: TypeId, target: TypeId) -> Option<(TypeId, bool)> {
         let members = self.get_properties_of_type(target);
-        if !matches!(members.as_ref(), [only] if self.sym(*only).name == iterator) {
+        let only = matches!(members.as_ref(), [only]
+            if self.ast.names.text(&self.sym(*only).name) == ITERATOR_METHOD);
+        if !only {
             return None;
         }
+        if let Some(element) = self.iterated_of_array(source) {
+            return Some((element, false));
+        }
+        let map = match self.prelude_container_base(source, "Map") {
+            Some(map) => map,
+            None => self.readonly_map(source)?,
+        };
+        // (Whose entries a subclass may hold.)
+        if self.subclass_redeclares("Map", ITERATOR_METHOD) {
+            return None;
+        }
+        let &[key, value] = self.own_type_arguments(map)?.as_slice() else {
+            return None;
+        };
         let tuple = self.create_tuple_type(&[key, value]);
-        let entry = self.create_array_literal_type(tuple);
-        Some(self.is_related_to_ex(
-            r,
-            entry,
-            iterated,
-            RecursionFlags::BOTH,
-            report_errors,
-            None,
-            intersection_state,
-        ))
+        Some((self.create_array_literal_type(tuple), true))
+    }
+
+    /// `source` where it is the prelude's `ReadonlyMap`, whose values are
+    /// maps alone: a script declares no `[Symbol.iterator]`, which it asks.
+    fn readonly_map(&mut self, source: TypeId) -> Option<TypeId> {
+        let view = self.get_global_symbol("ReadonlyMap", SymbolFlags::TYPE, None);
+        let generic = self.reference_target(source)?;
+        (view.is_some() && self.ty(generic).symbol == view && self.declared_by_the_prelude(view))
+            .then_some(source)
     }
 
     /// The reference a relation of `source` to a container's view reads

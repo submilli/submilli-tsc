@@ -13877,7 +13877,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - A rejection TypeScript does not make, with no row: the prelude's array
   (and the other built-in iterables) should satisfy the prelude's
   `Iterable<T>`.
-- Owner: INT-186 (split from PRF-009, D-1087).
+- Fixed by INT-186 (2026-12-28, D-1288): the checker names the member of an
+  array, and of an iterator, that stands for the prelude's `Iterable#iterator`.
+  Tests: `profile_hook_tests.rs`
+  (`an_array_and_an_iterator_are_the_preludes_iterable`,
+  `nothing_else_is_made_an_iterable`); parity `1270`.
 
 
 ## I-770 — An arrow whose type predicate TypeScript infers is written with a `boolean` result
@@ -14967,7 +14971,14 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`relate_fresh_entries` for `MapIterator`), and `Array` in
   `prelude_container_base`'s chain; an aliased readonly view is
   covariant only where no other view writes.
-- Owner: INT-186 (split from PRF-009, D-1087).
+- Fixed by INT-186 (2026-12-28): the entries (D-1289) and the aliased run
+  (D-1291). The `Array` subclass is accepted since PRF-109 (I-926); its
+  lowering is a planned refusal of every class over `Array` (EXT-001, I-572).
+  Tests: `held_here.rs`
+  (`the_entries_of_a_library_s_container_are_held_where_they_are_given`,
+  `the_entries_of_a_program_whose_subclass_gives_its_own_are_held_elsewhere`,
+  `a_readonly_view_in_an_aliased_run_is_covariant`); parity `1270`. Left:
+  I-1704.
 
 ## I-819 — One inference inside a generic target's own body gets two rows' errors
 
@@ -17552,6 +17563,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   error, as the parameter `{ readonly length: number }` has no `0`; accepted. The prelude's signature (SUB-2694) is not of
   `ArrayLike<T>`, and upstream's checks beside it are its front end's own (SUB-1464).
 - Proposed fix (a runtime change): declare `ArrayLike<T>` and read the elements by index.
+- The parameter `{ readonly length: number }` also lets a mutable element widen
+  (INT-186's search, 2026-12-28, its base too): `Array.from<(number | string)[]>(c)` of a
+  `c: number[][]` is accepted, for the array is of that member of the union, and a
+  `push("s")` to an element of the result is one to `c`'s. TypeScript accepts it by its own
+  covariance; row `array-invariance` refuses it at each other type that names the
+  elements, and here with `ArrayLike<T>`.
 - Upstream issue: SUB-2850. When it is fixed, O-124's condition is met: row
   `array-from-array-like`'s rule (STC0128) goes, or the operator decides what TypeScript
   itself leaves unsound of it.
@@ -19082,3 +19099,137 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the place's type, as `Input::Receiver` does of the other receivers; if the back end
   still builds no module of that tree, the note is upstream's.
 - Owner: INT-262.
+
+## I-1704 — Views of a container's entries that INT-186 left over-refused
+
+- Programs (INT-186, 2026-12-28), of `const m = new Map<string, number>();`:
+  an iterator in an aliased run (`let p: Iterable<[string, number | string]>; let q:
+  Iterator<[string, number]>; p = (q = m.entries());`, in a chain too, `p = (a = q =
+  m.entries())` of an `a: unknown`); a declared narrower view of an
+  aliased run (`let r: Iterable<[string, number | string]>; const q: Iterable<[string,
+  number]> = (r = m);`); the entries of a subclass's instance (`class M extends
+  Map<string, number> {} const it: Iterator<[string, number | string]> = new
+  M().entries();`); an iterator at a type parameter's bound (`declare function f<T
+  extends Iterable<[string, number | string]>>(xs: T): T; f(m.entries());`); the array
+  a spread or `Array.from` makes of the entries (`const e: Iterable<[string, number |
+  string]> = [...m];`); and the
+  entries of any `Map` in a program with a subclass of `Map` whose own `entries()` makes
+  each tuple it gives (D-1289).
+- TypeScript: accepts each. Ours (`submilli`): row `array-invariance`'s error.
+- The review base refused each but the last, whose `Iterable<[string, number | string]>`
+  of a `Map` it accepted whatever the subclass's `iterator()` gives, a stored tuple too.
+- Fix: hold what `library_entries` gives of a class whose base chain reaches the
+  container; read what the subclass's own method returns (`fresh_return`'s walk); the
+  aliased ones with the run's own hold (I-1524's family).
+- A value made in an aliased run whose assignment's place may be `null`, at a view: `let
+  cache: (number | string)[] | null; const q: readonly (number | string)[] = (cache =
+  [1].map((x) => x));` (at an `Iterable` too). Neither type relates to the other, for the
+  `null` alone, so the value's own type is asked of `cache`. The review base refuses it
+  too. Fix: leave out the members that the value is none of, as `places_between` does
+  (D-1291).
+- An error that a subclass's own `entries()` or `iterator()` causes (D-1289) names the
+  types and the row, and not the class: the same line is accepted in a program without
+  it. A note naming the class and its member would tell the reader the cause (found by
+  INT-186's review).
+- Owner: PRF-117.
+
+## I-1705 — Upstream note: the test of an interface instance inside another type asks the generic form
+
+- Program (INT-186): `const byKey: Record<string, Iterable<string>[]> = { a: ["ab"] };
+  for (const xs of byKey["a"]) { for (const x of xs) out += x; }`, and `Record<string,
+  Box<Iterable<string>>>` of an `interface Box<T> { v: T }`.
+- JavaScript: `ab`. TypeScript: accepts it.
+- The tree: the runtime tests hold the instance's, `Iterable<string>`, with a string
+  among its carriers, and the generic form's, `Iterable<T>`.
+- The back end: "TypeError: type mismatch: expected Iterable<string>[], got array at
+  $[0] (expected T_2[], got string)". The validator of a nested instance uses the
+  generic form's test, which has no string: one is iterable at some `T` alone. The review
+  base throws too. `Record<string, Iterable<string>>`, not nested, runs. An array is a
+  carrier of the generic form (D-1290), so arrays run nested.
+- Proposed fix (a runtime change): the nested validator uses the instance's own test
+  where the module lists it.
+- Upstream issue: SUB-2878. Records: row `nested-interface-instance-test` (§12); parity
+  `tests/lowering/1273_strings_in_nested_iterables.ts`.
+- The same of a string that is a key or a value of a `Map`, read as an entry: `const o:
+  Record<string, Iterable<Iterable<Iterable<string>>>> = { a: new Map<string,
+  string[]>([["kk", ["v"]]]) }` and a loop over `o["a"]`: JavaScript runs; "TypeError:
+  type mismatch: expected Iterable<Iterable<Iterable<string>>>, got object".
+- Not reached by that fix, and ours (met by INT-186's review; its base has it too): an
+  `Iterable<T>` of a type parameter, `function f<T>(xs: Iterable<T>): number { const r:
+  Record<string, Iterable<T>> = { a: xs }; let n = 0; for (const x of r["a"]) n++; return
+  n; }`, `f("ab")`: JavaScript `2`; "TypeError: type mismatch: expected Iterable<T>, got
+  string". The test is the generic form's, which cannot say at which `T` a string is one
+  (I-116's family). Owner: PRF-117.
+
+## I-1706 — Upstream note: a built-in iterator at an `Iterable<T>` has no `iterator` member
+
+- Program (INT-186, I-818's first): `const e: Iterable<number> = [1, 2].values(); for
+  (const x of e) total += x;`; likewise `entries()`, `keys()` and a `Map`'s and a
+  `Set`'s iterators.
+- JavaScript: `3`. TypeScript: accepts it (its library's iterators iterate themselves).
+- The tree: a `for…of` of `ForOfKind::Iterable`, as of any value of the type.
+- The back end: "TypeError: Member is not callable": the live dispatch of
+  `Iterable#iterator` finds no such member on the iterator's object. A spread,
+  `Array.from`, `new Set` and `new Map` of the same value run: their host code takes a
+  value with no `iterator` for the iterator itself.
+- Read from a record, `const r: Record<string, Iterable<number>> = { a: [3].values() };
+  [...r["a"]]`: JavaScript `[3]`; "TypeError: type mismatch: expected Iterable<number>, got
+  object at $["iterator"] (expected () => Iterator<number>, got undefined)". The test of the
+  value read asks for the member, and the contract's `InterfaceCarrier` has no kind for an
+  iterator. The first fix below does not reach it, the second does.
+- Proposed fix (a runtime change): the live lookup gives a receiver with a `next` and no
+  `iterator` itself; or the built-in iterators have an `iterator()` that returns them.
+- Upstream issue: SUB-2876. Records: row `iterator-at-iterable` (§12); parity
+  `tests/lowering/1271_an_iterator_at_an_iterable.ts` and
+  `1275_an_iterator_in_a_record_of_iterables.ts`.
+
+## I-1707 — Upstream note: `for…of` of an array at an interface that extends `Iterable<T>`
+
+- Program (INT-186): `interface Sized<T> extends Iterable<T> { length: number }`,
+  `function sum(xs: Sized<number>): number { … for (const x of xs) … }`, `sum([1, 2])`.
+- JavaScript: runs. TypeScript: accepts it.
+- The back end: "TypeError: Value is not callable": the loop calls `iterator` through
+  the value's own interface, and only the prelude's `Iterable` dispatches live, where an
+  array's `iterator` is its `values`. A `Set` there runs, a spread of the array, and the
+  loop where the type is `Iterable<number> & { length: number }`.
+- The same member called through a type made of the interface: `const p:
+  Pick<Iterable<number>, "iterator"> = [1, 2]; p.iterator()`, and `const s: { iterator():
+  Iterator<number> } = it` of an `it: Iterable<number>` that is an array: "TypeError: type
+  mismatch: expected () => Iterator<number>, got undefined". TypeScript accepts both of
+  its `[Symbol.iterator]`, which gives an array's elements; `it.iterator()` itself and a
+  loop over `p` run.
+- Proposed fix (a runtime change): the member is called through the interface that
+  declares it, or `method_dispatches_live` answers for an interface over `Iterable`.
+- Upstream issue: SUB-2877. Records: row `interface-over-iterable` (§12); parity
+  `tests/lowering/1272_an_array_at_an_interface_over_iterable.ts` and
+  `1276_an_array_at_the_iterator_member_of_an_iterable.ts`.
+
+## I-1708 — Upstream note: `new Set` of a byte array throws
+
+- Program (met by INT-186; its review base has it too): `new Set(new Uint8Array([1,
+  2])).size`, and of an `Iterable<number>` that holds one.
+- JavaScript: `2`. TypeScript: accepts it.
+- The back end: "Error: Set ctor: initializer is not iterable". `for…of`, a spread and
+  `Array.from` of the byte array run.
+- Proposed fix (a runtime change): the constructor iterates a byte array as `Array.from`
+  does.
+- Upstream issue: SUB-2879. Records: row `set-of-a-byte-array` (§12); parity
+  `tests/lowering/1274_a_set_of_a_byte_array.ts`.
+
+## I-1709 — Work that grows faster than the source, met by INT-186's review
+
+- An `Iterable` nested past 100 levels through arrays, `function f(e:
+  Iterable<Iterable<…number…>[]>): number { let c = 0; for (const x of e) c++; return c; }`
+  (also `readonly Iterable<…>[]` at each level): INT-186's review base and INT-186 alike,
+  6.9 s and 1.0 GB at 100 of each, not done in 25 s and 5 GB at 150. The pairs of types
+  that `map_carriers` tries as a map's key and value
+  (`crates/submilli-tsc/src/lowering/interfaces.rs`), of which the pin relates every one
+  past its depth. INT-186 derives the one pair of an element that is an `Iterable`
+  (D-1290); an element that is an array has one the same way.
+- A chain of assignments whose places have as many types, none related to another: `const
+  q: (number | string)[] = (a0 = (a1 = … xs.map(f)))` of `a0: readonly (number | string |
+  { t0: 1 })[]`, `a1: readonly (number | string | { t1: 1 })[]`: each site compares its
+  type with each place after it (D-1291), 0.15 s at 200 places, 0.60 s at 400. Places of
+  one type are asked of once.
+- TypeScript: accepts each in little time.
+- Owner: HRD-002.

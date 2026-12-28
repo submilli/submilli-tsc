@@ -1983,3 +1983,505 @@ fn a_chain_of_operands_is_told_apart_at_the_cost_of_its_check() {
     let told = at("{ v: string | null } | false");
     assert!(told < plain * 6, "{plain:?} then {told:?}");
 }
+
+/// Asserts that `program`, whose relations to the prelude's `Iterable` or in an
+/// aliased run are `submilli` mode's, has the one error `error` there, at a text
+/// and of a row, or none.
+fn checks_to(program: &str, error: Option<(&str, &str)>) {
+    checks_to_each(program, error.as_slice());
+}
+
+/// The program is refused with these errors alone, each the text it is at and
+/// its rule.
+fn checks_to_each(program: &str, errors: &[(&str, &str)]) {
+    let found = checked(program, false);
+    let seen: Vec<_> = found
+        .iter()
+        .map(|error| {
+            let start = usize::try_from(error.span.start).unwrap();
+            let end = usize::try_from(error.span.end).unwrap();
+            (&program[start..end], error.rule.unwrap_or_default())
+        })
+        .collect();
+    assert_eq!(seen, errors, "{program}\n{found:#?}");
+}
+
+/// Row `named-iterator-protocol` (I-769) under row `array-invariance`: an array
+/// or a tuple at the prelude's `Iterable` is related as at a readonly array, by
+/// its elements alone.
+#[test]
+fn an_array_at_an_iterable_is_related_as_at_a_readonly_array() {
+    for program in [
+        "const xs: number[] = [1];\nexport const e: Iterable<number | string> = xs;\n",
+        "const t: [number, string] = [1, \"a\"];\nexport const e: Iterable<number | string> = t;\n",
+        "const xs: number[][] = [[1]];\nexport const e: Iterable<readonly (number | string)[]> = xs;\n",
+        "const xs: number[][] = [[1]];\nexport const e: Iterable<Iterable<number | string>> = xs;\n",
+        "export const e: Iterable<(number | string)[]> = [[1]];\n",
+        "let e: Iterable<number | string> = [];\nconst xs: number[] = [1];\nexport const q: number[] = (e = xs);\ne;\n",
+    ] {
+        checks_to(program, None);
+    }
+    for (program, at) in [
+        (
+            "const xs: number[][] = [[1]];\nexport const e: Iterable<(number | string)[]> = xs;\n",
+            "e",
+        ),
+        (
+            "const t: [number[]] = [[1]];\nexport const e: Iterable<(number | string)[]> = t;\n",
+            "e",
+        ),
+        (
+            "const xs: number[] = [1];\nexport const e: Iterable<(number | string)[]> = [xs];\n",
+            "e",
+        ),
+        (
+            "const xs: number[][] = [[1]];\nexport const e: Iterable<(number | string)[]> = xs.values();\n",
+            "e",
+        ),
+    ] {
+        checks_to(program, Some((at, ARRAY_INVARIANCE)));
+    }
+}
+
+/// I-818: the entries that a `Map`, a `Set` or an array gives are made at each
+/// step, so nothing else holds one, at an `Iterable` and at an `Iterator`; what
+/// an entry holds is held by its collection.
+#[test]
+fn the_entries_of_a_library_s_container_are_held_where_they_are_given() {
+    for program in [
+        "const m = new Map<string, number>();\nexport const e: Iterable<[string, number | string]> = m.entries();\n",
+        "const m = new Map<string, number>();\nexport const e: Iterator<[string, number | string]> = m.iterator();\n",
+        "const m = new Map<string, number>();\nconst it = m.entries();\nexport const e: Iterable<[string, number | string]> = it;\n",
+        "export function f(m: ReadonlyMap<string, number>): Iterable<[string, number | string]> { return m; }\n",
+        "export function f(m: ReadonlyMap<string, number>): Iterator<[string, number | string]> { return m.entries(); }\n",
+        "const s = new Set<number>();\nexport const e: Iterable<[number, number | string]> = s.entries();\n",
+        "const xs: number[] = [1];\nexport const e: Iterable<[number, number | string]> = xs.entries();\n",
+        "const m = new Map<string, number>();\nlet e: Iterable<[string, number | string]> = [];\nexport const q: Map<string, number> = (e = m);\ne;\n",
+        // A subclass that declares other members gives the library's.
+        "class M extends Map<string, number> { total(): number { return 1; } }\nconst m: Map<string, number> = new M();\nexport const e: Iterable<[string, number | string]> = m.entries();\n",
+        // So does a class that is no `Map`, whatever it extends.
+        "class M { entries(): number { return 1; } }\nnew M();\nconst m = new Map<string, number>();\nexport const e: Iterable<[string, number | string]> = m.entries();\n",
+        "class B {}\nclass M extends B { entries(): number { return 1; } }\nnew M();\nconst m = new Map<string, number>();\nexport const e: Iterable<[string, number | string]> = m.entries();\n",
+        "class M extends Error { entries(): number { return 1; } }\nnew M();\nconst m = new Map<string, number>();\nexport const e: Iterable<[string, number | string]> = m.entries();\n",
+        "class S extends Set<number> { override entries(): Iterator<[number, number]> { return super.entries(); } }\nnew S();\nconst m = new Map<string, number>();\nexport const e: Iterable<[string, number | string]> = m.entries();\n",
+    ] {
+        checks_to(program, None);
+    }
+    for (program, at) in [
+        (
+            "const m = new Map<string, number[]>();\nexport const e: Iterable<[string, (number | string)[]]> = m.entries();\n",
+            "e",
+        ),
+        (
+            "export function f(it: Iterator<[string, number]>): Iterator<[string, number | string]> { return it; }\n",
+            "return",
+        ),
+        (
+            "const pairs: [string, number][] = [[\"a\", 1]];\nexport const e: Iterable<[string, number | string]> = pairs.values();\n",
+            "e",
+        ),
+    ] {
+        checks_to(program, Some((at, ARRAY_INVARIANCE)));
+    }
+}
+
+/// A subclass's own `entries()` or `iterator()` may give tuples that it stores:
+/// a program that declares one has no entries that nothing else holds, however
+/// the member is declared and whichever type the value is held at.
+#[test]
+fn the_entries_of_a_program_whose_subclass_gives_its_own_are_held_elsewhere() {
+    const AT_ENTRIES: &str = "export function f(m: Map<string, number>): void { const e: Iterator<[string, number | string]> = m.entries(); for (const x of e) x[1] = \"bad\"; }\n";
+    const OWN: &str = "entries(): Iterator<[string, number]> { return [this.e].values(); }";
+    let field = "e: [string, number] = [\"z\", 1];";
+    for class in [
+        format!("class M extends Map<string, number> {{ {field} override {OWN} }}\nnew M();\n"),
+        format!(
+            "class N extends (class M extends Map<string, number> {{ {field} override {OWN} }}) {{}}\nnew N();\n"
+        ),
+        format!(
+            "function mk(): Map<string, number> {{ return new (class extends Map<string, number> {{ {field} override {OWN} }})(); }}\nmk();\n"
+        ),
+        // (A base that is no class's name may be any.)
+        format!(
+            "const Base = Map;\nclass M extends Base<string, number> {{ {field} override {OWN} }}\nnew M();\n"
+        ),
+        format!(
+            "class P extends Map<string, number> {{}}\nclass M extends P {{ {field} override {OWN} }}\nnew M();\n"
+        ),
+        "class M extends Map<string, number> { constructor(public override entries: () => Iterator<[string, number]>) { super(); } }\nM;\n".to_string(),
+    ] {
+        let found = checked(&format!("{class}{AT_ENTRIES}"), false);
+        let rows: Vec<_> = found.iter().filter_map(|error| error.rule).collect();
+        assert!(rows.contains(&ARRAY_INVARIANCE), "{class}: {found:#?}");
+    }
+    // `iterator()` is what an `Iterable` calls, and no other member is.
+    let at_iterable = "export function f(m: Map<string, number>): void { const e: Iterable<[string, number | string]> = m; for (const x of e) x[1] = \"bad\"; }\n";
+    let own = OWN.replace("entries", "iterator");
+    let source = format!(
+        "class M extends Map<string, number> {{ {field} override {own} }}\nnew M();\n{at_iterable}"
+    );
+    let found = checked(&source, false);
+    let rows: Vec<_> = found.iter().filter_map(|error| error.rule).collect();
+    assert_eq!(rows, [ARRAY_INVARIANCE], "{found:#?}");
+    let source = format!(
+        "class M extends Map<string, number> {{ {field} override {OWN} }}\nnew M();\n{at_iterable}"
+    );
+    assert!(checked(&source, false).is_empty(), "{source}");
+}
+
+/// I-818: a read-only view in an aliased run is held at the view's type by what
+/// the run stores it in, and at its own by what comes after; a mutable view of
+/// another type is refused there as anywhere.
+#[test]
+fn a_readonly_view_in_an_aliased_run_is_covariant() {
+    for program in [
+        "const m = new Map<string, number>();\nlet r: ReadonlyMap<string, number | string> = new Map();\nexport const q = (r = m);\nr;\n",
+        "const s = new Set<number>();\nlet r: ReadonlySet<number | string> = new Set();\nexport const q: Set<number> = (r = s);\nr;\n",
+        "let m: Map<string, number> = new Map();\nexport const r: ReadonlyMap<string, number | string> = (m = new Map<string, number>());\nm;\n",
+        "function g(m: Map<string, number>): number { return m.size; }\nlet r: ReadonlyMap<string, number | string> = new Map();\nexport const n = g((r = new Map<string, number>()));\nr;\n",
+    ] {
+        checks_to(program, None);
+    }
+    for (program, at) in [
+        (
+            "const m = new Map<string, number>();\nlet r: Map<string, number | string> = new Map();\nexport const q = (r = m);\nr;\n",
+            "r",
+        ),
+        (
+            "const m = new Map<string, number[]>();\nlet r: ReadonlyMap<string, (number | string)[]> = new Map();\nexport const q = (r = m);\nr;\n",
+            "r",
+        ),
+    ] {
+        checks_to(program, Some((at, ARRAY_INVARIANCE)));
+    }
+}
+
+/// D-1291: the value of an aliased run is held at the site's type too, where the
+/// assignment's place is a view that says less than the value's type does: a
+/// value that the site would refuse with no run is refused there, whatever the
+/// place it goes through.
+#[test]
+fn a_value_through_a_lesser_view_in_an_aliased_run_is_related_at_the_site() {
+    const W: &str = "number | string";
+    let map = "const v = new Map<string, number>();";
+    let nested = "const v = new Map<string, number[]>();";
+    let array = "const v: number[] = [1];";
+    for (value, through, site) in [
+        (
+            map,
+            format!("ReadonlyMap<string, {W}>"),
+            format!("Map<string, {W}>"),
+        ),
+        (
+            map,
+            format!("Iterable<[string, {W}]>"),
+            format!("Map<string, {W}>"),
+        ),
+        (
+            map,
+            "{ readonly size: number }".into(),
+            format!("Map<string, {W}>"),
+        ),
+        (map, "unknown".into(), format!("Map<string, {W}>")),
+        (
+            "const v = new Set<number>();",
+            format!("ReadonlySet<{W}>"),
+            format!("Set<{W}>"),
+        ),
+        (
+            nested,
+            format!("ReadonlyMap<string, readonly ({W})[]>"),
+            format!("ReadonlyMap<string, ({W})[]>"),
+        ),
+        (array, format!("Iterable<{W}>"), format!("({W})[]")),
+        (array, format!("readonly ({W})[]"), format!("({W})[]")),
+    ] {
+        for (form, at) in [
+            (format!("export const q: {site} = (r = v);\nr;\n"), "q"),
+            (
+                format!("function put(q: {site}): void {{ q; }}\nput(r = v);\nr;\n"),
+                "r = v",
+            ),
+            (
+                format!("export function give(): {site} {{ return (r = v); }}\nr;\n"),
+                "return",
+            ),
+        ] {
+            let program = format!("{value}\nlet r: {through} = v;\n{form}");
+            checks_to(&program, Some((at, ARRAY_INVARIANCE)));
+        }
+        // Through the view alone, and at the value's own type.
+        checks_to(
+            &format!("{value}\nlet r: {through} = v;\nexport const q: {through} = (r = v);\nr;\n"),
+            None,
+        );
+    }
+}
+
+/// D-1291: a value made in the assignment is held by the two places alone, at a
+/// type each writes through; an error at the assignment's own place is not one
+/// of the site's too.
+#[test]
+fn a_value_made_in_an_aliased_run_is_related_as_at_a_site_without_one() {
+    let get = "(number | string)[]";
+    for (cache, value) in [
+        ("(number | string)[] | null", "[1, 2].map((x) => x * 2)"),
+        ("(number | string)[] | null", "[1]"),
+        ("readonly (number | string)[]", "[1].filter((x) => x > 0)"),
+        ("Iterable<number | string>", "[1].slice()"),
+        ("unknown", "([1, 2].map((x) => x))"),
+        ("unknown", "(last = [1, 2].map((x) => x))"),
+    ] {
+        checks_to(
+            &format!(
+                "let last: readonly (number | string)[] = [];\nlet cache: {cache} = [];\nexport function get(): {get} {{ return (cache = {value}); }}\nlast;\ncache;\n"
+            ),
+            None,
+        );
+    }
+    // One of its branches is held elsewhere.
+    checks_to(
+        &format!(
+            "const xs: number[] = [1];\nlet cache: unknown;\nexport function get(b: boolean): {get} {{ return (cache = b ? [1].map((x) => x) : xs); }}\ncache;\n"
+        ),
+        Some(("return", ARRAY_INVARIANCE)),
+    );
+    checks_to(
+        &format!(
+            "let cache: {get} | null = null;\nexport function get(m: number[]): {get} {{ return (cache = m); }}\ncache;\n"
+        ),
+        Some(("cache", ARRAY_INVARIANCE)),
+    );
+}
+
+/// D-1291: each place of a chain of assignments holds the value too: the site is
+/// related to one between that a write through either would break, and not to one
+/// that says less.
+#[test]
+fn a_value_through_a_chain_of_assignments_is_related_to_each_place_of_it() {
+    const WIDE: &str = "(number | string)[]";
+    for (between, first, site, value, refused) in [
+        ("number[]", "Iterable<number | string>", WIDE, "[1]", true),
+        ("number[]", "object", WIDE, "[1]", true),
+        ("number[]", "unknown", WIDE, "[1].slice()", true),
+        (
+            "number[]",
+            "readonly (number | string)[]",
+            WIDE,
+            "[1].map((x) => x)",
+            true,
+        ),
+        ("readonly number[]", "unknown", WIDE, "[1]", true),
+        // A write through the place between.
+        (
+            WIDE,
+            "readonly (number | string)[]",
+            "Iterable<number>",
+            "[1]",
+            true,
+        ),
+        (WIDE, "object", "number[]", "[1]", true),
+        // One that says less, or the same of the value.
+        (
+            "readonly (number | string)[]",
+            "unknown",
+            WIDE,
+            "[1]",
+            false,
+        ),
+        (
+            "readonly (number | string)[]",
+            "unknown",
+            "(number | string)[] | null",
+            "[1].slice()",
+            false,
+        ),
+        (
+            "(number | string)[] | null",
+            "Iterable<number | string> | null",
+            WIDE,
+            "[1].map((x) => x)",
+            false,
+        ),
+        (
+            "number[]",
+            "Iterable<number | string>",
+            "number[]",
+            "xs",
+            false,
+        ),
+        (
+            "{ readonly length: number }",
+            "unknown",
+            WIDE,
+            "[1].slice()",
+            false,
+        ),
+    ] {
+        let program = format!(
+            "const xs: number[] = [1];\nlet b: {between} = [1];\nlet a: {first} = [1];\nexport const q: {site} = (a = b = {value});\na;\nb;\nxs;\n"
+        );
+        checks_to(&program, refused.then_some(("q", ARRAY_INVARIANCE)));
+    }
+    // (`unknown` narrows to the value's own type, so both places hold a
+    // `number[]` that `b` may write a string to.)
+    checks_to_each(
+        "let b: (number | string)[] = [1];\nlet a: unknown;\nexport const q: number[] = (a = b = [1]);\na;\nb;\n",
+        &[("q", ARRAY_INVARIANCE), ("a", ARRAY_INVARIANCE)],
+    );
+    // Fields, at a `return`.
+    checks_to(
+        "class K {\n  b: number[] = [];\n  a: Iterable<number | string> = [];\n  go(): (number | string)[] { return (this.a = this.b = [1]); }\n}\nnew K();\n",
+        Some(("return", ARRAY_INVARIANCE)),
+    );
+    // A write through the site is one a read-only member holds.
+    checks_to(
+        "let b: { readonly v: number | string } = { v: 1 };\nlet a: unknown;\nexport const q: { v: number | string } = (a = b = { v: 1 });\na;\nb;\n",
+        None,
+    );
+}
+
+/// D-1291: a value made in an aliased run whose parts another place holds (an
+/// assignment in it, a variable it reads) is held here but for them.
+#[test]
+fn a_part_that_a_made_value_assigns_or_reads_is_held_there_in_an_aliased_run() {
+    const WIDE: &str = "(number | string)[]";
+    const READ: &str = "readonly (number | string)[]";
+    for (part, site, refused) in [
+        ("b = [1]", WIDE, true),
+        ("c ? (b = [1]) : [2]", WIDE, true),
+        ("[b = [1]][0]", WIDE, true),
+        ("evolved", WIDE, true),
+        ("evolved = [1]", WIDE, true),
+        ("xs", WIDE, true),
+        ("b = [1]", READ, false),
+        ("c ? (b = [1]) : [2]", READ, false),
+        ("[b = [1]][0]", READ, false),
+        ("evolved", READ, false),
+        ("c ? [1] : [2]", WIDE, false),
+        ("[1]", WIDE, false),
+    ] {
+        for (first, target, value) in [
+            ("unknown", format!("({site})[]"), format!("[{part}]")),
+            (
+                "Iterable<Iterable<number | string>>",
+                format!("({site})[]"),
+                format!("[{part}]"),
+            ),
+            (
+                "object",
+                format!("{{ l: {site} }}"),
+                format!("{{ l: {part} }}"),
+            ),
+            (
+                "unknown",
+                format!("({site})[]"),
+                format!("c ? [{part}] : []"),
+            ),
+        ] {
+            let program = format!(
+                "const xs: number[] = [1];\nexport function go(c: boolean) {{\n  let evolved; evolved = [1];\n  let b: number[] = [1];\n  let a: {first};\n  const q: {target} = (a = {value});\n  return [q, a, b, evolved, xs];\n}}\n"
+            );
+            let found = checked(&program, false);
+            assert_eq!(!found.is_empty(), refused, "{program}\n{found:#?}");
+            assert!(
+                found
+                    .iter()
+                    .all(|error| error.rule == Some(ARRAY_INVARIANCE)),
+                "{program}\n{found:#?}"
+            );
+        }
+    }
+    for (program, at) in [
+        // A member, at an argument, with no `Iterable`.
+        (
+            "let b: { v: number } = { v: 1 };\nlet a: object = {};\nfunction f(x: { v: number | string }[]) { x.length; }\nf(a = [b = { v: 1 }]);\na;\nb;\n",
+            "writable-member-invariance",
+        ),
+        // The variable of a chain that the pin types by its flow.
+        (
+            "export function go() {\n  let evolved;\n  let a: object;\n  const q: (number | string)[] = (a = evolved = [1]);\n  return [q, a, evolved];\n}\n",
+            ARRAY_INVARIANCE,
+        ),
+        // An object that a variable holds, in the literal.
+        (
+            "export function go(c: boolean) {\n  let evolved; evolved = { v: 1 };\n  let a: unknown;\n  const q: { v: number | string }[] = (a = [c ? evolved : { v: 2 }]);\n  return [q, a, evolved];\n}\n",
+            "writable-member-invariance",
+        ),
+    ] {
+        let found = checked(program, false);
+        assert_eq!(
+            found.iter().map(|error| error.rule).collect::<Vec<_>>(),
+            [Some(at)],
+            "{program}\n{found:#?}"
+        );
+    }
+}
+
+/// D-1291 under row `nominal-classes`: an instance that goes through a view
+/// both classes have is refused at an unrelated class.
+#[test]
+fn an_instance_in_an_aliased_run_is_nominal_at_the_site() {
+    let classes = "class A { id: number = 1; }\nclass B extends A { b: number = 2; }\nclass C { id: number = 3; b: number = 4; }\n";
+    for (through, site, value, refused) in [
+        ("A", "B", "new B()", false),
+        ("{ readonly id: number }", "B", "new B()", false),
+        ("unknown", "A", "new B()", false),
+        ("{ readonly id: number }", "B", "new C()", true),
+        ("unknown", "A", "new C()", true),
+    ] {
+        checks_to(
+            &format!(
+                "{classes}let r: {through} = new B();\nexport const q: {site} = (r = {value});\nr;\n"
+            ),
+            refused.then_some(("q", "nominal-classes")),
+        );
+    }
+}
+
+/// The classes of a program are read once for what they redeclare, however many
+/// views ask.
+#[test]
+fn many_views_among_many_classes_are_checked_in_linear_time() {
+    let program = |count: usize| {
+        let classes = each(count, |at| {
+            format!(
+                "class C{at} extends Map<string, number> {{ m{at}(): number {{ return 1; }} }}\n"
+            )
+        });
+        let views = each(count, |at| {
+            format!("const e{at}: Iterable<[string, number | string]> = m.entries(); e{at};\n")
+        });
+        format!("const m = new Map<string, number>();\n{classes}{views}")
+    };
+    let small = timed(&program(500), 0).max(Duration::from_millis(5));
+    let large = timed(&program(2000), 0);
+    // (Four times the program: at a square's growth, sixteen times.)
+    assert!(large < small * 10, "{small:?} then {large:?}");
+}
+
+/// D-1291: the value at the end of a chain of assignments, each place a lesser
+/// view, is asked of at each once.
+#[test]
+fn a_long_chain_through_lesser_views_is_checked_in_linear_time() {
+    let program = |count: usize| {
+        let places = each(count, |at| {
+            let ty = if at % 2 == 0 {
+                "unknown"
+            } else {
+                "readonly (number | string)[]"
+            };
+            format!("let a{at}: {ty} = xs;\n")
+        });
+        let chain = each(count, |at| format!("(a{at} = "));
+        let reads = each(count, |at| format!("a{at};\n"));
+        format!(
+            "const xs: number[] = [1];\n{places}export const q: (number | string)[] = {chain}xs.map((x) => x){};\n{reads}",
+            ")".repeat(count)
+        )
+    };
+    let small = timed(&program(100), 0).max(Duration::from_millis(5));
+    let large = timed(&program(400), 0);
+    // (Four times the program: at a square's growth, sixteen times.)
+    assert!(large < small * 10, "{small:?} then {large:?}");
+}

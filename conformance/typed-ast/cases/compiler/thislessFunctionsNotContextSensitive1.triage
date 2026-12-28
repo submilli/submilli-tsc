@@ -1,1 +1,4 @@
 line 73, 79, 230, 234 extra: row rest-and-overrides a function type of a rest parameter held by a function of other declared parameters or no rest (O-35(b))
+line 144 missed: row named-iterator-protocol an array at an `Iterable` of the prelude's (O-95), as TypeScript's library types it
+line 145 missed: row named-iterator-protocol an array at an `Iterable` of the prelude's (O-95), as TypeScript's library types it
+line 146 missed: row named-iterator-protocol an array at an `Iterable` of the prelude's (O-95), as TypeScript's library types it
