@@ -77,6 +77,15 @@
 //!   or `let` that a direct `JSON.parse` call initializes takes the call's
 //!   `unknown`, which the lowering tests against the annotation.
 //!
+//! The type rows of PRF-061 (`object_assign`):
+//!
+//! - `hook_object_assign` (rows `object-assign-primitive-source`, O-215,
+//!   `object-assign-nullish-source`, O-216, and
+//!   `object-assign-instance-source`, O-217): a call of the prelude's
+//!   `Object.assign` has its target's type and what each source adds to
+//!   it: nothing of a primitive, `undefined` or `null`, and the own
+//!   properties alone of an instance, an array or a function.
+//!
 //! The type rows of PRF-027:
 //!
 //! - `hook_nan_literal` (row `nan-literal-truthiness`, O-191): a number
@@ -163,6 +172,7 @@ mod left_ways;
 mod match_arrays;
 mod member_variance;
 mod named_types;
+mod object_assign;
 mod overloads;
 mod primitive_views;
 mod relations;

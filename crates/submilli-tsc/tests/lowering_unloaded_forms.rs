@@ -362,41 +362,37 @@ fn a_spread_of_a_generic_mapped_type_s_intersection_is_built_by_name() {
         "function f<T extends object>(o: Partial<T> & { t?: 1 }): unknown {\n  const r = { ...o, b: 2 };\n  return r;\n}\nfunction main(): number {\n  return 0;\n}\n",
     );
     assert!(literal_views(&typed_ast).is_empty());
-    // Of a type parameter whose bound is a class's instance, alone or in
-    // an intersection: TypeScript types the copy with the class's
-    // methods, which JavaScript's copy has not: refused as a spread of `T`
-    // is (row `generic-instance-spread`, owner PRF-061).
-    for (parameter, printed) in [
-        ("Partial<T> & { t: 1 }", "Partial<T> & { t: 1; }"),
-        ("Required<T>", "Required<T>"),
-        (
-            "Readonly<T> & { t?: 1 }",
-            "Readonly<T> & { t?: 1 | undefined; }",
-        ),
-        // (Round 2: a class's instance beside the mapped type, and mapped
-        // types over generic types whose bound holds one.)
-        ("Partial<U> & K", "Partial<U> & K"),
-        ("Required<V[\"a\"]>", "Required<V[\"a\"]>"),
-        ("Partial<T & { x: 1 }>", "Partial<T & { x: 1; }>"),
-        (
-            "Partial<NonNullable<T>> & { t?: 1 }",
-            "Partial<NonNullable<T>> & { t?: 1 | undefined; }",
-        ),
-    ] {
-        let source = format!(
+    // Of a type parameter whose bound is a class's instance, a mapped type
+    // that makes each member optional holds the copy, as TypeScript types
+    // it; one that keeps a method, and an instance beside it, are row
+    // `generic-instance-spread`'s errors (`copy_rules`).
+    let of = |parameter: &str| {
+        format!(
             "class K {{\n  k = 1;\n  m(): number {{\n    return 2;\n  }}\n}}\nfunction f<T extends K, U extends object, V extends {{ a: K }}>(o: {parameter}): unknown {{\n  const r = {{ ...o }};\n  return r;\n}}\nfunction main(): number {{\n  return 0;\n}}\n"
-        );
+        )
+    };
+    for parameter in [
+        "Partial<T>",
+        "Partial<T> & { t: 1 }",
+        "Partial<T & { x: 1 }>",
+        "Partial<NonNullable<T>> & { t?: 1 }",
+    ] {
+        let source = of(parameter);
+        let typed_ast = lowered(&source);
+        assert_eq!(literal_views(&typed_ast).len(), 1, "{source}");
+    }
+    for parameter in [
+        "Required<T>",
+        "Readonly<T> & { t?: 1 }",
+        "Partial<U> & K",
+        "Required<V[\"a\"]>",
+    ] {
+        let source = of(parameter);
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
-        assert_eq!(diagnostics.len(), 1, "{source}\n{diagnostics:#?}");
-        assert_eq!(
-            diagnostics[0].message,
-            not_lowered(&format!("the spread of a value of type `{printed}`")),
-            "{source}"
-        );
         assert!(
-            diagnostics[0].notes[0]
-                .1
-                .contains("generic-instance-spread")
+            matches!(diagnostics.as_slice(), [one]
+                if one.message.contains("copies its own fields only, and is no `")),
+            "{source}\n{diagnostics:#?}"
         );
     }
     // An object rest of such a value: built by name, viewed as the rest's

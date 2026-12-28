@@ -1715,7 +1715,6 @@ impl<'l> Lowerer<'l, '_> {
         method: &Method<'l>,
         signature: Option<SignatureId>,
     ) -> Step<Method<'l>> {
-        self.refuse_assigned_value(node, method, signature)?;
         match self.method_at_signature(method, signature) {
             Some(called) => Ok(called),
             // A defence: the checker resolves a call of no error to a
@@ -3514,8 +3513,8 @@ impl<'l> Lowerer<'l, '_> {
     /// (`getEffectiveCallArguments`): a spread before the `index`th
     /// position its tuple's elements up to a rest one, an optional one an
     /// argument (the run time's positions may differ, TypeScript's own
-    /// unsoundness, row `optional-spread-generic-rest`, kept as
-    /// TypeScript's, D-481, D-485); a spread across the position its
+    /// unsoundness, row `optional-spread-generic-rest`, whose rule rejects
+    /// it, `spread_rules`; D-481, D-485); a spread across the position its
     /// elements past it, a rest one's too (I-409, D-485). `None` where the
     /// checker has none the lowering reads: a spread before the position
     /// whose rest begins before it, or of a value of no tuple (the pin's

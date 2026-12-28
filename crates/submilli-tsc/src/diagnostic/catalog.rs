@@ -107,11 +107,14 @@ pub enum Stc {
     ArrayFromArrayLike,
     ConcatArrayElement,
     TupleElementOrder,
+    SpreadBuiltIn,
+    GenericCopy,
+    ObjectAssignMember,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 96] = [
+    pub const ALL: [Stc; 99] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -208,6 +211,9 @@ impl Stc {
         Stc::ArrayFromArrayLike,
         Stc::ConcatArrayElement,
         Stc::TupleElementOrder,
+        Stc::SpreadBuiltIn,
+        Stc::GenericCopy,
+        Stc::ObjectAssignMember,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -310,6 +316,9 @@ impl Stc {
             Stc::ArrayFromArrayLike => 128,
             Stc::ConcatArrayElement => 155,
             Stc::TupleElementOrder => 156,
+            Stc::SpreadBuiltIn => 173,
+            Stc::GenericCopy => 174,
+            Stc::ObjectAssignMember => 175,
         }
     }
 
@@ -419,6 +428,9 @@ impl Stc {
             Stc::ArrayFromArrayLike => "an `Array.from` whose elements are missing",
             Stc::ConcatArrayElement => "a `concat` that spreads an array meant as an element",
             Stc::TupleElementOrder => "a call that moves or replaces a tuple's elements",
+            Stc::SpreadBuiltIn => "a spread of an array or a built-in's value into an object",
+            Stc::GenericCopy => "a copy of a generic value that may be no plain object",
+            Stc::ObjectAssignMember => "an `Object.assign` of a property the target does not take",
         }
     }
 
@@ -468,6 +480,10 @@ impl Stc {
                 "super-write-narrowing",
                 "this-mapped-spread",
                 "abstract-this-construct",
+                "generic-instance-spread",
+                "interface-instance-spread",
+                "this-mapped-rest",
+                "object-instance-spread",
             ],
             Stc::BuiltinNamespaceWrite => &["builtin-namespace-write"],
             Stc::CircularPatternRead => &["circular-pattern-read"],
@@ -526,7 +542,11 @@ impl Stc {
             Stc::InferredGuard => &["inferred-guard-default"],
             Stc::FlatStaticType => &["flat-static-type"],
             Stc::RecordKeys => &["feature:record-keys"],
-            Stc::SpreadPositionShift => &["spread-position-shift", "spread-over-optionals"],
+            Stc::SpreadPositionShift => &[
+                "spread-position-shift",
+                "spread-over-optionals",
+                "optional-spread-generic-rest",
+            ],
             Stc::TupleMutators => &["tuple-mutators", "tuple-rest-mutators"],
             Stc::LiteralAbsentMember => &[
                 "literal-computed-key",
@@ -549,6 +569,9 @@ impl Stc {
             Stc::ArrayFromArrayLike => &["array-from-array-like"],
             Stc::ConcatArrayElement => &["concat-array-element"],
             Stc::TupleElementOrder => &["tuple-element-order"],
+            Stc::SpreadBuiltIn => &["spread-built-in", "spread-built-in-instance"],
+            Stc::GenericCopy => &["generic-spread", "generic-rest"],
+            Stc::ObjectAssignMember => &["object-assign-member-type"],
         }
     }
 

@@ -297,7 +297,8 @@ pub type Checked = (
 /// `this`, statics and interfaces (`class_declaration_rules`), of default
 /// exports (`module_rules`), of a `toString` no conversion calls
 /// (`conversion_rules`), of the class forms TypeScript types unsoundly
-/// (`class_rules`), of the writes to a built-in namespace
+/// (`class_rules`), of the copies that are not of their type (`copy_rules`),
+/// of the writes to a built-in namespace
 /// (`namespace_rules`), of a pattern's circular reads (`pattern_rules`),
 /// of the length form of the `Array` constructor (`array_rules`) and of
 /// the exceptions, a thrown value of no `Error` class and a catch clause no
@@ -363,6 +364,7 @@ pub(crate) fn submilli_checks(
     reported.extend(crate::module_rules::check(program, pool, files)?);
     reported.extend(crate::conversion_rules::check(program, pool, files)?);
     reported.extend(crate::class_rules::check(program, pool, files)?);
+    reported.extend(crate::copy_rules::check(program, pool, files, &pin_errors)?);
     reported.extend(crate::override_rules::check(program, pool, files)?);
     reported.extend(crate::namespace_rules::check(program, pool, files)?);
     reported.extend(crate::pattern_rules::check(program, pool, files)?);

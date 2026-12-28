@@ -430,7 +430,7 @@ fn an_unknown_function_beside_another_value_hides_what_it_may_be() {
         // (The function written there gives a primitive.)
         "function f(p?: N): { a: () => V; b: N } { return { a: mk, b: p ?? ((n) => n) }; }",
         "function pair<T>(t: T, u: T) { return [t, u]; }\nconst x: { a: () => V; b: (t: number, u: number) => number[] } = { a: mk, b: pair };",
-        "function f<T extends object>(t: T): { a: () => V; b: { id: number } } { return { a: mk, b: { id: 1, ...t } }; }",
+        "function f<T extends { n: number }>(t: T): { a: () => V; b: { id: number } } { return { a: mk, b: { id: 1, ...t } }; }",
     ] {
         accepted(&program(code));
     }
@@ -1402,7 +1402,7 @@ const BESIDE: [(&str, &str, &str, &str); 6] = [
         "1",
     ),
     (
-        "function merge<T extends object, U extends object>(t: T, u: U) { return { ...t, ...u }; }",
+        "function merge<T extends { n: number }, U extends { m: number } | { readonly g: object }>(t: T, u: U) { return { ...t, ...u }; }",
         "merge({ n: 1 }, _)",
         "{ g }",
         "{ m: 2 }",
@@ -1511,14 +1511,14 @@ fn a_generic_function_s_literal_beside_a_function_is_accepted() {
         "function f<T>(t: T, u: T): { a: () => V; b: T } { return { a: () => ({ v: \"a\" }), b: flag ? t : u }; }\nf(1, 2);",
         "function f<T>(t: T, u: T): { a: () => V; b: T[] } { return { a: () => ({ v: \"a\" }), b: [t, u] }; }\nf(1, 2);",
         "function f<T extends object>(t: T, u?: T): { a: () => V; b: T } { return { a: () => ({ v: \"a\" }), b: u ?? t }; }\nf({});",
-        "function f<T extends object>(t: T): { a: () => V } { return { ...t, a: () => ({ v: \"a\" }) }; }\nf({});",
+        "function f<T extends Record<string, unknown>>(t: T): { a: () => V } { return { ...t, a: () => ({ v: \"a\" }) }; }\nf({});",
     ] {
         accepted(&made(around));
     }
     // What is spread after a member may give it another value.
     rejected(
         &made(&format!(
-            "{TWO_FUNCTIONS}function f<T extends object>(t: T): {{ a: () => V }} {{ const x: {{ a: () => V }} = {{ a: mk, ...t }}; return x; }}\nf({{ a: other }});"
+            "{TWO_FUNCTIONS}function f<T extends Record<string, unknown>>(t: T): {{ a: () => V }} {{ const x: {{ a: () => V }} = {{ a: mk, ...t }}; return x; }}\nf({{ a: other }});"
         )),
         "TS2322",
         "a",

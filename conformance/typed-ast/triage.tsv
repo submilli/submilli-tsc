@@ -11,6 +11,8 @@ extra	*	a call whose type arguments TypeScript infers from the type parameters o
 extra	*	a call whose generic result `*` TypeScript infers from a generic argument is held as a value			row generic-value-conversions a held generic result (STC0036)
 extra	*	a call in an optional chain of a value of the generic function type `*`			row generic-value-conversions an optional call of a generic function value (STC0036)
 extra	*	method `*` declares type parameters, but `*`, which it implements, does not			row generic-value-conversions G3: a generic method over a method of no type parameters (STC0036)
+extra	*	TypeScript types this spread as `*`, but it is a plain object, and `*` may be *			row generic-spread a spread of a type parameter whose bound admits no plain object (STC0174, O-133)
+extra	*	TypeScript types this rest as `*`, but it is a plain object, and `*` may be *			row generic-rest an object rest of a type parameter whose bound admits no plain object (STC0174, O-146)
 extra	*	the value of `super(…)` is used: TypeScript types it `void`, but it is the instance			row super-call-value the value of `super(…)` (O-152)
 extra	*	Decorators are excluded from this language profile.			row decorators a decorator (STC0005, the syntax gate)
 extra	*	'var' declarations are excluded from this language profile.			row var a `var` (STC0007, the syntax gate)

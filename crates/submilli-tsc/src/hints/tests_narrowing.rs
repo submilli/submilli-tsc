@@ -1392,3 +1392,58 @@ fn a_value_that_keeps_void_names_the_row_and_the_result_to_declare() {
         assert!(notes_of_row(source, "void-member-narrowing").is_empty());
     }
 }
+
+#[test]
+fn a_member_a_source_of_an_object_assign_has_and_its_value_lacks_names_the_row() {
+    let of = |body: &str| {
+        format!(
+            "class P {{\n  x = 1;\n  m(): number {{\n    return this.x;\n  }}\n}}\nfunction f<T extends {{ b: number }}>(o: T | undefined, p: P, xs: number[], maybe?: P): void {{\n  {body}\n}}\n"
+        )
+    };
+    let nullish = "object-assign-nullish-source";
+    let instance = "object-assign-instance-source";
+    for (body, row, repair) in [
+        (
+            "console.log(Object.assign({ a: 1 }, o).b);",
+            nullish,
+            "`{ ...target, ...source }`",
+        ),
+        (
+            "const r = Object.assign({ a: 1 }, { c: 1 }, o);\n  console.log(r.b);",
+            nullish,
+            "`{ ...target, ...source }`",
+        ),
+        (
+            "const r = Object.assign({}, p);\n  console.log(r.m());",
+            instance,
+            "call the member on the source itself",
+        ),
+        // (A member no copy has, whether the source is there or not.)
+        (
+            "console.log(Object.assign({ a: 1 }, maybe).m());",
+            instance,
+            "call the member on the source itself",
+        ),
+        (
+            "console.log((Object.assign({}, xs)).length);",
+            instance,
+            "call the member on the source itself",
+        ),
+    ] {
+        let source = of(body);
+        let notes = notes_of_row(&source, row);
+        assert_eq!(notes.len(), 1, "{source}: {:?}", structured(&source));
+        assert!(notes[0].1.contains(repair), "{notes:?}");
+    }
+    // A member no source has, and a value that is no such call's.
+    for body in [
+        "console.log(Object.assign({ a: 1 }, o).other);",
+        "const r = { a: 1 };\n  console.log(r.b);",
+        "let r = Object.assign({ a: 1 }, o);\n  console.log(r.b);",
+    ] {
+        let source = of(body);
+        assert_eq!(structured(&source).len(), 1, "{source}");
+        assert!(notes_of_row(&source, nullish).is_empty(), "{source}");
+        assert!(notes_of_row(&source, instance).is_empty(), "{source}");
+    }
+}

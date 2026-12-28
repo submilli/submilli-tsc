@@ -1,5 +1,6 @@
-//! The rules of rows `spread-position-shift` (O-145, D-381) and
-//! `spread-over-optionals` (O-294, D-1097; PRF-052), STC0091, of the
+//! The rules of rows `spread-position-shift` (O-145, D-381),
+//! `spread-over-optionals` (O-294, D-1097; PRF-052) and
+//! `optional-spread-generic-rest` (O-170, PRF-061), STC0091, of the
 //! layer after the check (D-231), which only add their errors in `submilli`
 //! mode: a spread argument whose run-time length the checker does not
 //! know, before arguments it types by their written places, or over
@@ -27,9 +28,16 @@
 //!   them (row `spread-over-optionals`): `f(1, ...xs)` of an `xs: string[]`
 //!   and an `f(a: number, b?: string, c?: boolean)`, or `...c: boolean[]`.
 //!
+//! A spread that shifts among a rest parameter's own elements is row
+//! `optional-spread-generic-rest`'s (O-170, D-497; PRF-061): one of a type
+//! parameter's type, of a tuple's (`f(...opt, ...xs)` of an `f(a: number,
+//! b?: number, ...ys: [number, number])`, I-410), or of a union of tuples,
+//! whose fixed elements are those of the member that has the most. Within a
+//! union's elements only an optional element of a tuple shifts: TypeScript
+//! types any other spread there by the elements it may give.
+//!
 //! At the spread, with the operator's repair. None where the pin reports
-//! an error within the call. A rest parameter of a type parameter's tuple is
-//! row `optional-spread-generic-rest`'s (O-170, PRF-061).
+//! an error within the call.
 
 #![deny(
     clippy::unwrap_used,
@@ -132,6 +140,8 @@ pub(crate) fn check(
 const SHIFT: &str = "spread-position-shift";
 /// Row `spread-over-optionals` (O-294).
 const OVER_OPTIONALS: &str = "spread-over-optionals";
+/// Row `optional-spread-generic-rest` (O-170).
+const GENERIC_REST: &str = "optional-spread-generic-rest";
 
 /// An error found: the spread it is at, its message and its row.
 struct Found {
@@ -154,6 +164,9 @@ struct Width {
     /// Of a tuple with a required element after its rest element, the
     /// place of the first of those.
     after_rest: Option<usize>,
+    /// Of a tuple, how many of its elements are optional: TypeScript gives
+    /// each a place, whatever type the rest parameter has.
+    optional: usize,
 }
 
 impl Width {
@@ -163,7 +176,20 @@ impl Width {
         fewest: 1,
         most: Some(1),
         after_rest: None,
+        optional: 0,
     };
+
+    /// The width as TypeScript types the arguments of a rest parameter of a
+    /// tuple's type or a union of tuples: a spread of any length is the
+    /// tuple's own spread element there (`[...T, 4]`, of each member of a
+    /// union `T`), and an optional element of a tuple is always one place.
+    fn of_typed_elements(self) -> Width {
+        Width {
+            fewest: self.places.saturating_sub(self.optional),
+            most: Some(self.places),
+            ..self
+        }
+    }
 
     /// Whether the number of values is known.
     fn is_known(self) -> bool {
@@ -249,13 +275,18 @@ impl Rules<'_, '_, '_> {
         self.checker.begin_query();
         let Parameters {
             fixed,
+            of_elements,
+            tuple_rest,
             closed_tuple_rest,
         } = self.parameters(signature);
         let mut position = Position::FIRST;
+        // The position by the optional elements of tuples alone.
+        let mut among_elements = Position::FIRST;
         // The spreads of unknown length with no error yet, a value that shifts
-        // being each such spread's before it, each with the message of an
-        // element of its own that no parameter it is checked against takes.
-        let mut unknown: Vec<(Node, Option<String>)> = Vec::new();
+        // being each such spread's before it, each with whether it is a tuple
+        // of optional elements and with the message of an element of its own
+        // that no parameter it is checked against takes.
+        let mut unknown: Vec<(Node, bool, Option<String>)> = Vec::new();
         let mut found: Vec<Found> = Vec::new();
         for argument in arguments {
             let spread = argument.kind(ast) == SyntaxKind::SpreadElement;
@@ -265,10 +296,20 @@ impl Rules<'_, '_, '_> {
                 Width::ONE
             };
             // (An empty tuple's spread puts no value anywhere.)
-            if width.most != Some(0) && position.shifts(fixed) {
+            let shifts = position.shifts(fixed);
+            if width.most != Some(0) && (shifts || among_elements.shifts(of_elements)) {
                 let value = quoted_source(ast, root, argument);
                 let parameter = self.parameter_name(signature, position.place);
-                for (spread, _) in std::mem::take(&mut unknown) {
+                let row = if tuple_rest.is_some_and(|rest| spread || position.place >= rest) {
+                    GENERIC_REST
+                } else {
+                    SHIFT
+                };
+                let (shifting, others) = std::mem::take(&mut unknown)
+                    .into_iter()
+                    .partition(|&(_, optional, _)| shifts || optional);
+                unknown = others;
+                for (spread, _, _) in shifting {
                     let source = quoted_source(ast, root, spread.expression(ast));
                     let message = format!(
                         "TypeScript checks `{value}` against {parameter}, but the length of `{source}`, known only at run time, decides which parameter takes it"
@@ -276,7 +317,7 @@ impl Rules<'_, '_, '_> {
                     found.push(Found {
                         spread,
                         message,
-                        row: SHIFT,
+                        row,
                     });
                 }
             }
@@ -310,12 +351,13 @@ impl Rules<'_, '_, '_> {
                     } else {
                         None
                     };
-                    unknown.push((argument, untaken));
+                    unknown.push((argument, width.optional > 0, untaken));
                 }
             }
             position = position.after(width);
+            among_elements = among_elements.after(width.of_typed_elements());
         }
-        found.extend(unknown.into_iter().filter_map(|(spread, message)| {
+        found.extend(unknown.into_iter().filter_map(|(spread, _, message)| {
             Some(Found {
                 spread,
                 message: message?,
@@ -388,21 +430,52 @@ impl Rules<'_, '_, '_> {
     /// What `signature` gives each position.
     fn parameters(&mut self, signature: SignatureId) -> Parameters {
         let count = usize::try_from(self.checker.get_parameter_count(signature)).unwrap_or(0);
-        if self.checker.has_effective_rest_parameter(signature) {
-            return Parameters {
-                fixed: count.saturating_sub(1),
-                closed_tuple_rest: false,
-            };
-        }
-        let declared = self.checker.sig(signature).parameters.last().copied();
-        let closed_tuple_rest = self.checker.signature_has_rest_parameter(signature)
-            && declared.is_some_and(|rest| {
-                let ty = self.checker.get_type_of_symbol(rest);
-                self.checker.is_tuple_type(ty)
-            });
+        let declared = self.checker.sig(signature).parameters.clone();
+        let rest = declared
+            .last()
+            .copied()
+            .filter(|_| self.checker.signature_has_rest_parameter(signature))
+            .map(|rest| self.checker.get_type_of_symbol(rest));
+        let before = declared.len().saturating_sub(1);
+        // The most fixed elements a tuple of the rest parameter has: a
+        // union's by its members, of which TypeScript checks one or another.
+        let members = rest.map(|rest| union_members(self.checker, rest));
+        let elements = members
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|member| {
+                if self
+                    .checker
+                    .ty(member)
+                    .flags
+                    .intersects(TypeFlags::TYPE_PARAMETER)
+                {
+                    return Some(0);
+                }
+                let flags = self
+                    .checker
+                    .is_tuple_type(member)
+                    .then(|| tuple_element_flags(self.checker, member))?
+                    .unwrap_or_default();
+                Some(
+                    flags
+                        .iter()
+                        .take_while(|flags| !flags.intersects(ElementFlags::VARIABLE))
+                        .count(),
+                )
+            })
+            .max();
+        let of_parameters = if self.checker.has_effective_rest_parameter(signature) {
+            count.saturating_sub(1)
+        } else {
+            count
+        };
         Parameters {
-            fixed: count,
-            closed_tuple_rest,
+            fixed: of_parameters,
+            of_elements: elements.map_or(0, |elements| before.saturating_add(elements)),
+            tuple_rest: elements.map(|_| before),
+            closed_tuple_rest: !self.checker.has_effective_rest_parameter(signature)
+                && rest.is_some_and(|rest| self.checker.is_tuple_type(rest)),
         }
     }
 
@@ -535,6 +608,7 @@ impl Rules<'_, '_, '_> {
                 fewest: one.fewest.min(other.fewest),
                 most: one.most.zip(other.most).map(|(one, other)| one.max(other)),
                 after_rest: None,
+                optional: 0,
             })
             .map_or(UNKNOWN, |width| Width {
                 places: 1,
@@ -574,12 +648,14 @@ impl Rules<'_, '_, '_> {
             fewest: 0,
             most: Some(0),
             after_rest: None,
+            optional: 0,
         };
         let mut open = false;
         for (place, (flags, bound)) in elements.into_iter().enumerate() {
             let element = if flags.intersects(ElementFlags::REQUIRED) {
                 Width::ONE
             } else if flags.intersects(ElementFlags::OPTIONAL) {
+                width.optional = width.optional.saturating_add(1);
                 Width {
                     fewest: 0,
                     ..Width::ONE
@@ -608,6 +684,7 @@ const UNKNOWN: Width = Width {
     fewest: 0,
     most: None,
     after_rest: None,
+    optional: 0,
 };
 
 /// The values a spread gives any number of: their type, and the checker's
@@ -623,6 +700,13 @@ struct Parameters {
     /// The first positions of one parameter each, before the rest
     /// parameter, the fixed elements of its tuple among them.
     fixed: usize,
+    /// Those positions and the fixed elements of a rest parameter of a union
+    /// of tuples, by the member that has the most; none where the rest
+    /// parameter is no tuple's.
+    of_elements: usize,
+    /// The position of its rest parameter, where that is of a tuple's, a
+    /// union of tuples' or a type parameter's type.
+    tuple_rest: Option<usize>,
     /// Whether its rest parameter is a tuple of no rest element.
     closed_tuple_rest: bool,
 }

@@ -22,7 +22,10 @@ function rejects(run: () => void): boolean {
   return false;
 }
 
-function copy(source: Store): Store {
+// (Upstream's copies a `Store`: a spread of an interface of a method is row
+// `interface-instance-spread`'s error, O-169, PRF-061.)
+type Reader = { read: <T>(key: string) => T | undefined };
+function copy(source: Reader): Reader {
   return { ...source };
 }
 

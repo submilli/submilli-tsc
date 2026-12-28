@@ -204,7 +204,7 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "generic_spread_value_unresolved",
-        "function f<T extends object>(t: T) {\n  return { ...t, x: missing };\n}\nfunction main(): number {\n  return 0;\n}\n",
+        "function f<T extends { y: number }>(t: T) {\n  return { ...t, x: missing };\n}\nfunction main(): number {\n  return 0;\n}\n",
         &["missing"],
     ),
     (
@@ -214,7 +214,7 @@ const CASES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "generic_spread_around",
-        "function f<T extends object>(t: T): number {\n  const o: number = { ...t };\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
+        "function f<T extends { y: number }>(t: T): number {\n  const o: number = { ...t };\n  return 0;\n}\nfunction main(): number {\n  return 0;\n}\n",
         &[],
     ),
     (

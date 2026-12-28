@@ -5209,10 +5209,19 @@ impl<'l> Lowerer<'l, '_> {
                 };
                 let Some(part) = fitting.or_else(|| {
                     parts
-                        .into_iter()
+                        .iter()
+                        .copied()
                         .find(|part| self.is_instance_extending(*part, owner))
                 }) else {
-                    return Ok(ClassReceiver::Other);
+                    // A field a copy of an instance of `owner` holds
+                    // (`Object.assign(new P(), new Q()).y`, a `P & { y:
+                    // number }` whose `y` `Q` declares) is the object
+                    // part's own.
+                    return Ok(if self.is_field_of_copy(&parts, symbol) {
+                        ClassReceiver::Own
+                    } else {
+                        ClassReceiver::Other
+                    });
                 };
                 // An intersection the contract writes as one object type
                 // (the class's members with the other parts', `types`)
@@ -5250,6 +5259,24 @@ impl<'l> Lowerer<'l, '_> {
             }
             _ => Ok(ClassReceiver::Other),
         }
+    }
+
+    /// Whether an anonymous object type among `parts`, of an intersection,
+    /// has the property `symbol`: a copy's, whose fields the class of the
+    /// value copied declares.
+    fn is_field_of_copy(
+        &mut self,
+        parts: &[crate::prelude::TypeId],
+        symbol: crate::prelude::SymbolId,
+    ) -> bool {
+        let name = self.checker.sym(symbol).name;
+        parts.iter().any(|&part| {
+            self.checker
+                .ty(part)
+                .object_flags
+                .intersects(crate::prelude::ObjectFlags::ANONYMOUS)
+                && self.checker.get_property_of_type(part, &name).is_some()
+        })
     }
 
     /// The view of a value of the union of the instances `parts` through

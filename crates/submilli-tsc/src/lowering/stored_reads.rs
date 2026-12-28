@@ -2919,7 +2919,7 @@ fn is_discarded(ast: &crate::ast::Ast, child: Node, parent: Node) -> bool {
 }
 
 /// Whether the value of `node` goes nowhere ([`is_discarded`]).
-pub(super) fn is_dropped(ast: &crate::ast::Ast, node: Node) -> bool {
+pub(crate) fn is_dropped(ast: &crate::ast::Ast, node: Node) -> bool {
     let (child, parent) = outside_parentheses(ast, node);
     is_discarded(ast, child, parent)
 }

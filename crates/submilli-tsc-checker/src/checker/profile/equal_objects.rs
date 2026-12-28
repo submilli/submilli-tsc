@@ -370,7 +370,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The parts of the intersection `t`, itself where it is none.
-    fn parts_of(&self, t: TypeId) -> Vec<TypeId> {
+    pub(super) fn parts_of(&self, t: TypeId) -> Vec<TypeId> {
         if self.ty(t).flags.intersects(TypeFlags::INTERSECTION) {
             self.ty(t).types().to_vec()
         } else {
@@ -379,7 +379,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The members of `t`, itself where it is no union.
-    fn members_of(&self, t: TypeId) -> Vec<TypeId> {
+    pub(super) fn members_of(&self, t: TypeId) -> Vec<TypeId> {
         if self.ty(t).flags.intersects(TypeFlags::UNION) {
             self.ty(t).types().to_vec()
         } else {

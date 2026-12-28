@@ -1,7 +1,7 @@
-//! Each rejected program of the layer rows of PRF-052 in both modes: `pin`
+//! Each rejected program of the layer rows of PRF-052 and PRF-061 in both modes: `pin`
 //! mode, TypeScript's check, reports nothing of it, and `submilli` mode the
 //! row's one error. The rows' own tests hold the messages and repairs
-//! (`array_method_rules`, `spread_rules`, `absent_member_rules`).
+//! (`array_method_rules`, `spread_rules`, `absent_member_rules`, `copy_rules`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -72,6 +72,69 @@ fn a_program_a_layer_row_rejects_is_typescripts_in_pin_mode() {
             "STC0093",
             "function read(o: { a: number } | {} | undefined): number | undefined { return (o ?? {}).a; }\nread({});\n",
         ),
+        // `optional-spread-generic-rest` (O-170), of a generic rest, a
+        // tuple's and a union's of tuples.
+        (
+            "STC0091",
+            "function h<T extends number[]>(f: (a: number, b?: number, ...ys: T) => number, xs: T, pair: [number, number?]): number { return f(...pair, ...xs); }\nconsole.log(h);\n",
+        ),
+        (
+            "STC0091",
+            "function f(a: number, b?: number, ...ys: [number, number]): number { return ys.length; }\nfunction g(opt: [number, number?], xs: [number, number]): number { return f(...opt, ...xs); }\nconsole.log(g);\n",
+        ),
+        (
+            "STC0091",
+            "function u(...xs: [number, string | undefined, number] | [boolean]): number { return xs.length; }\nfunction g(one: [number, string?]): number { return u(...one, 5); }\nconsole.log(g);\n",
+        ),
+        // `spread-built-in` (O-118) and `spread-built-in-instance` (O-134).
+        (
+            "STC0173",
+            "const m = new Map([[\"a\", 1]]);\nconsole.log({ ...m });\n",
+        ),
+        ("STC0173", "const xs = [1];\nconsole.log({ ...xs });\n"),
+        ("STC0173", "console.log({ ...new Error(\"m\") });\n"),
+        // `generic-spread` (O-133) and `generic-rest` (O-146).
+        (
+            "STC0174",
+            "function f<T>(t: T) { return { x: 1, ...t }; }\nconsole.log(f);\n",
+        ),
+        (
+            "STC0174",
+            "function f<T extends object>(t: T) { const { ...r } = t; return r; }\nconsole.log(f);\n",
+        ),
+        // `generic-instance-spread` (O-168), of an instance and of a mapped
+        // type over `this`.
+        (
+            "STC0037",
+            "class Q { x = 1; m(): number { return 2; } }\nfunction s<T extends Q>(v: T): number { const o = { ...v }; return o.m(); }\nconsole.log(s(new Q()));\n",
+        ),
+        (
+            "STC0037",
+            "class C { x = 1; m(): number { return 2; } f<T extends Pick<this, \"m\">>(t: T): number { const o = { ...t }; return o.m(); } }\nconsole.log(new C().x);\n",
+        ),
+        // `interface-instance-spread` (O-169), and of `Object.assign`.
+        (
+            "STC0037",
+            "interface I { x: number; m(): number }\nfunction s(v: I): number { return { ...v }.m(); }\nconsole.log(s);\n",
+        ),
+        (
+            "STC0037",
+            "interface I { x: number; m(): number }\nfunction s(v: I): number { return Object.assign({}, v).m(); }\nconsole.log(s);\n",
+        ),
+        // `this-mapped-rest` (O-181) and `object-instance-spread` (O-182).
+        (
+            "STC0037",
+            "class P { v = 1; m(): number { return 2; } c(s: Readonly<this>): number { const { ...rest } = s; return rest.m(); } }\nconsole.log(new P().v);\n",
+        ),
+        (
+            "STC0037",
+            "class P { v = 1; m(): number { return 2; } }\nfunction s(v: { m: () => number }): number { return { ...v }.m(); }\nconsole.log(s(new P()));\n",
+        ),
+        // `object-assign-member-type` (O-174).
+        (
+            "STC0175",
+            "const user = { name: \"a\" };\nconst source = { name: 1 };\nObject.assign(user, source);\nconsole.log(user);\n",
+        ),
     ] {
         let (ours, pin) = codes(source);
         assert_eq!(pin, none, "{source}");
@@ -80,6 +143,34 @@ fn a_program_a_layer_row_rejects_is_typescripts_in_pin_mode() {
     // `never-type-argument` (O-255): neither mode has an error.
     let (ours, pin) = codes(
         "const none: Record<string, never> = {};\nconst xs: Array<never> = [];\nconsole.log(none, xs);\n",
+    );
+    assert_eq!((ours, pin), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_call_of_object_assign_is_of_the_type_of_its_value_in_submilli_mode_alone() {
+    // Rows `object-assign-primitive-source` (O-215),
+    // `object-assign-nullish-source` (O-216) and
+    // `object-assign-instance-source` (O-217): each read the value has not is
+    // an error, and TypeScript's own type accepts it.
+    let none: [&str; 0] = [];
+    let (ours, pin) = codes(
+        "function f(o?: { b: number }): number { const r = Object.assign({ a: 1 }, o); return r.b; }\nconsole.log(f());\n",
+    );
+    assert_eq!((ours, pin), (vec!["TS2322".to_string()], Vec::new()));
+    for source in [
+        "class P { x = 1; m(): number { return 2; } }\nconsole.log(Object.assign({}, new P()).m());\n",
+        "console.log(Object.assign({}, [1, 2]).length);\n",
+        "function f(s: string): number { return Object.assign({ a: 1 }, s).length; }\nconsole.log(f(\"a\"));\n",
+    ] {
+        let (ours, pin) = codes(source);
+        assert_eq!(pin, none, "{source}");
+        assert_eq!(ours, ["TS2339"], "{source}");
+    }
+    // A member of the target, which a primitive source hides from no read
+    // (O-135 reads the member of `{ a: number } & false` as the primitive's).
+    let (ours, pin) = codes(
+        "function f(flag: false): number { return Object.assign({ a: 1 }, flag).a; }\nconsole.log(f(false));\n",
     );
     assert_eq!((ours, pin), (Vec::new(), Vec::new()));
 }

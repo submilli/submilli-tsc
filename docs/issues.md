@@ -6467,6 +6467,8 @@ INT-030.
 - Owner: PRF-061 (rows `spread-built-in`, `generic-instance-spread`,
   `interface-instance-spread`, `object-assign-instance-source`), once the
   operator decides.
+- Done by PRF-061 (D-1168, D-1169): both forms are STC0037 (row
+  `interface-instance-spread`), `Object.assign`'s where its value is used.
 
 ## I-404 — A spread of a generic value a caller instantiates with a class's instance traps at the caller
 
@@ -6484,6 +6486,11 @@ INT-030.
   the tree is right, so the lowering keeps TypeScript's behavior.
 - Owner: PRF-061, with row `generic-instance-spread`'s second part
   (`Proposed`, D-477), once the operator decides.
+- Closed by PRF-061: O-168 (D-497) keeps TypeScript's behavior for a bound
+  of object types of fields, the proposal's second part not taken, so the
+  first program runs as recorded. The second is an error since the profile
+  relates a writable member's type both ways (row
+  `writable-member-invariance`).
 
 ## I-405 — A method of a generic element whose constraint is an object type literal is refused with no owner
 
@@ -6579,6 +6586,10 @@ INT-030.
   spread is STC0091's error (row `spread-position-shift`, O-145); a spread
   alone over a fixed parameter and a union's rest (`opt(...short)`) stays
   O-170's, PRF-061.
+- Done by PRF-061 (D-1171): the forms with an argument after the spread are
+  STC0091's errors, those at a union's elements too (row
+  `optional-spread-generic-rest`); `opt(...short)` is `Proposed` row
+  `optional-spread-last` (I-1349).
 
 ## I-412 — A generic function value at a union of function types it fits at other instances is refused
 
@@ -6963,6 +6974,10 @@ INT-030.
   T["m"] }`, no generic mapped type) is lowered and its copy read as
   holding `m`, which JavaScript's has not (node `undefined`, ours the
   method): owner PRF-061 (row `generic-instance-spread`).
+- The `Pick<T, "m"> & { t?: 1 }` left is STC0037 since PRF-061 (row
+  `object-instance-spread`), as `Required<T>` and `Partial<T> & K` are (row
+  `generic-instance-spread`); `Partial<T>` and an intersection of it with an
+  object type are lowered, as the copy's type has the method optional.
 
 ## I-465 — A `new` of a class expression in a pattern's later default fails internally
 
@@ -9844,6 +9859,7 @@ said:
   unsoundness, for the operator to decide.
 - Owner: PRF-061 (spreads and rests of class instances). The operator
   decided the row on 2026-12-04: rejected (O-181, D-677).
+- Done by PRF-061 (D-1169): STC0037 at the rest (row `this-mapped-rest`).
 
 ## I-567 — O-161 rejects a read through `super` that a test after the write narrowed soundly
 
@@ -9928,6 +9944,7 @@ said:
   rule should take a constraint that is a mapped type over `this` that
   keeps a method, by O-162's criterion). The operator extended O-168 so
   on 2026-12-04 (D-677).
+- Done by PRF-061 (D-1169): STC0037 (row `generic-instance-spread`).
 
 ## I-571 — A spread of an object type whose property the instance's method is assignable to keeps the method
 
@@ -9946,6 +9963,9 @@ said:
   `object-instance-spread` (`Proposed`).
 - Owner: PRF-061, with O-169's rule. The operator decided the row on
   2026-12-04: rejected (O-182, D-677).
+- Done by PRF-061 (D-1169): the program is TS2322 by the profile's
+  relation; of a `readonly` property it is STC0037 (row
+  `object-instance-spread`).
 
 ## I-572 — A class extending the prelude's `Array` would reach the length form through `super(n)` and its inherited constructor
 
@@ -18371,6 +18391,197 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   packages alike. Across packages the accepted script runs and reads the class.
 - A defect of TypeScript itself; recorded here only (no report to microsoft).
   The pin is the target (D-173): nothing to change here.
+
+## I-1344 — An object rest of a value that may be an instance keeps the methods
+
+- Found by PRF-061 (2026-12-28): `interface I { x: number; m(): number }`,
+  `class Q { x = 1; m(): number { return 2; } }`, `function f(i: I): number {
+  const { x, ...r } = i; return r.m(); }`, `f(new Q())`; the same of a
+  parameter `{ x: number; m(): number }`; `const { ...r } = new Error("m");
+  r.message.length`; `const { ...r } = [1, 2]; r.length`.
+- TypeScript: accepts them. JavaScript: `TypeError: r.m is not a function`,
+  a `TypeError` at `length`, and `undefined`.
+- Ours: `2`; the `TypeError`; a refusal of the rest's type (STC0025).
+- `Proposed` row `instance-rest`.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1345 — A spread of an interface whose method is a property of a function type keeps a class's method
+
+- Found by PRF-061 (2026-12-28): `interface I { x: number; m: () => number }`,
+  `function f(i: I): number { const r = { ...i }; return r.m(); }` of an
+  instance whose class has the method `m`.
+- TypeScript: accepts it. JavaScript: `TypeError: r.m is not a function`.
+- Ours: the method's result. The object type of the same members is
+  STC0037 (O-182).
+- `Proposed` row `interface-function-property-spread`.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1346 — A spread of an instance of a class that extends `Error` is typed with its `message`
+
+- Found by PRF-061 (2026-12-28): `class E2 extends Error { code = 1; }`,
+  `const o = { ...new E2("m") }; return o.message;`.
+- TypeScript: accepts it, a `string`. JavaScript and ours: `undefined`.
+- `Proposed` row `built-in-subclass-spread`.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1347 — `Object.assign` of an instance held at an object type keeps the class's methods
+
+- Found by PRF-061 (2026-12-28): `class P { x = 1; m(): number { return 2; }
+  }`, `const p: Readonly<P> = new P(); return Object.assign({}, p).m();`, and
+  of a parameter `p: { m: () => number }`. A script's own `function merge<T
+  extends object, U>(t: T, u: U): T & U { return Object.assign(t, u); }`
+  gives `merge({}, new P())` the type `P` too, by its written result, and
+  `function g<T extends object>(t: T) { return Object.assign({}, t); }` by
+  the parameter's.
+- TypeScript: accepts them. JavaScript: `TypeError: … is not a function`.
+- Ours: `2`, as `Object.assign` of the back end copies an instance's methods.
+- `Proposed` row `object-assign-held-instance`.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1348 — A spread of a `Partial<T>` whose `T` is an array traps at the caller
+
+- Found by PRF-061 (2026-12-28): `function f<T>(t: Partial<T>): Partial<T> {
+  return { ...t }; }`, `f<number[]>([1]).length`.
+- TypeScript: accepts it, a `number`. JavaScript: `undefined`.
+- Ours: `cast failure` where the result is viewed as the array.
+- `Proposed` row `generic-mapped-copy`.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1349 — A spread of an optional element into the start of a union's rest leaves a tuple of no length of its type
+
+- Program: `function opt(a: number, ...xs: [number | undefined] | [string,
+  string]): number { return xs.length; }`, `opt(...short)` of a `short:
+  [number, number?] = [1]` (I-410's last form, INT-083).
+- TypeScript: accepts it; by its types `xs.length` is `1` or `2`. JavaScript
+  and ours: `0`.
+- `Proposed` row `optional-spread-last`.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1350 — `Object.assign` onto a primitive throws in the back end
+
+- Found by PRF-061 (2026-12-28), at the pinned back end: `const r =
+  Object.assign("abc", { a: 1 }); return typeof r + ":" + String(r.a);`.
+- JavaScript: `object:1` (the target is converted by `ToObject`). The back end:
+  "TypeError: Object.assign target must be an object; primitive wrappers are
+  unsupported" (`runtime/prelude/object/assign.rs`).
+- Proposed fix: a plain object for the wrapper (of a string, with its
+  characters by index), onto which the sources are assigned.
+- Upstream issue: SUB-2855 (related to SUB-2818, a `Uint8Array` target).
+  Records: row `object-assign-primitive-target`; parity script
+  `tests/lowering/1187_object_assign_onto_a_primitive.ts`, in the ledger.
+
+## I-1351 — A spread of a union whose members make one object type is a refusal
+
+- Found by INT-156 (upstream's `spread_of_conditional_or_union.ts:34`),
+  recorded by PRF-061 (2026-12-28), whose rules do not name it: `const v: { k:
+  number } | { k: number; m: string | null } = c ? { k: 1 } : { k: 2, m: null
+  }; const o = { m: "keep" as string | null, ...v };`.
+- TypeScript: accepts it; `o` is a `{ k: number; m: string | null }`, one
+  object type, as each member of the union gives it.
+- Ours: STC0025, "the spread of a value of type" the union: a literal of an
+  object type asks the spread of the value alone for its fields
+  (`spread_contribution`), which is a union. The literal of a union type is
+  built by name and lowers.
+- Owner: INT-098.
+
+## I-1352 — `Object.assign` of an instance onto an instance writes the source's methods in the back end
+
+- Found by PRF-061's generated programs (2026-12-28), at the pinned back end:
+  `class P { x = 1; m(): number { return this.x; } }`, `class Q extends P { m():
+  number { return 9; } }`, `Object.assign(new P(), new Q()).m()` and
+  `Object.assign(new P(), new P(), { x: 3 }).m()`.
+- JavaScript: `1` and `3`: a method is its class's, no own property of the
+  source. The back end: `9` and `1`, the source's method bound to the source.
+- Proposed fix: write the source's own fields and accessors only, or copy a
+  method only where the target has none of its name (SUB-2129's).
+- Upstream issue: SUB-2129, which has the first program. Records: row
+  `object-assign-instance-methods`; parity script
+  `tests/lowering/1188_object_assign_of_an_instance_onto_an_instance.ts`, in
+  the ledger.
+
+## I-1353 — `Object.assign` of a `Record` writes a named member unchecked
+
+- Found by PRF-061's behavior review, round 1 (2026-12-28): `const c: { n:
+  number } = { n: 1 }; const m: Record<string, string> = { n: "x" };
+  Object.assign(c, m); c.n.toFixed(1);`.
+- TypeScript: accepts it. JavaScript and ours: a `TypeError`.
+- `Proposed` row `object-assign-index-source`.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1354 — A copy of an optional property that holds `undefined` is typed without it
+
+- Found by PRF-061's behavior review, round 1 (2026-12-28): `function g(o: {
+  a?: number }): number { return Object.assign({ a: 1 }, o).a; }`, `g({ a:
+  undefined }).toFixed(1)`; the same of `{ a: 1, ...o }.a`.
+- An option that is absent, over a wider member (fix check 1): `Object.assign({
+  sel: null as string | null }, o).sel.toUpperCase()` of an `o: { sel?:
+  string }`, called with `{}`.
+- TypeScript: accepts them. JavaScript and ours: a `TypeError`.
+- `Proposed` row `written-undefined-copy`.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1355 — The rule of O-182 asks each class of a method for each type spread
+
+- Found by PRF-061's rust review, round 1 (2026-12-28): N classes that each
+  have a method `same`, and N functions that each spread their own `{ yI:
+  number; same: () => number }`: 0.22 s at 400, 0.83 s at 800, 3.3 s at 1,600
+  (base 0.05, 0.11, 0.23 s). Classes are looked up by the member's name and
+  each type is asked once, so only types and classes that share a name meet.
+- A fix: compare the names of the type's required properties first.
+- Owner: HRD-002.
+
+## I-1356 — A value of `Object.assign` of several optional sources of no one type doubles
+
+- Found by PRF-061 (2026-12-28), what is left of its rust review's m1:
+  where a source may be `undefined` and no one type says what it may add,
+  `{}` stands beside its type (D-1168), and N such sources give up to 2^N
+  members, which the limit of 65,536 parts ends: of a type parameter or an
+  array, of an object type of a required member and an index signature (`{
+  b0: number; [k: string]: number } | undefined`: an error at 14 sources in a
+  chain, accepted at the base), of a union (`{ b: number } | { c: number } |
+  undefined`: an error at 12, accepted in 3.2 s at the base, which doubles
+  too), and of a member that only some values of the target's union have. A
+  source of any other object type is one type (`Partial`) and does not double.
+- TypeScript: accepts them.
+- Owner: HRD-002.
+
+## I-1357 — A call's or a function's result in an argument of `Object.assign` is compared leniently
+
+- Found by PRF-061's reviews, fix check 1 (2026-12-28): `Object.assign(u, {
+  cur: ps.find((p) => p.id === 9) })` onto a `cur: P`, `{ n: m.get("q") }` of
+  a `Map<string, number>` onto a `n: number`, `{ k: id(text) }` onto a `k: "a"
+  | "b"`, `{ xs: s.map((x) => x) }` of a `(string | null)[]` onto a `string[]`,
+  `{ f: () => s }` of a `s: string | null` onto a `() => string`, and `{ r: {
+  cb: () => {}, n: m } }` of a `m: number | null`, whose function excuses `n`.
+- TypeScript: accepts them. JavaScript and ours: the member holds what its
+  type has not, a `TypeError` where it is used; so at the base.
+- D-1170 (3) says why. A first step: ask that the member takes the
+  `undefined` and `null` of the type written, which no context takes away,
+  and look for a call at the property that does not fit alone.
+- `Proposed` row `object-assign-inferred-source`.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1358 — A union's member written over another leaves the other's optional property
+
+- Found by PRF-061's behavior review, fix check 1 (2026-12-28): `type R = {
+  k: "a"; x?: string } | { k: "b"; x?: number }; function f(r: R, over: R): R
+  { return Object.assign({}, r, over); }`, `f({ k: "a", x: "s" }, { k: "b" })`,
+  and `Object.assign(r, { k: "b" })`.
+- TypeScript: accepts them, and a read of `x` as a `number` where `k` is
+  `"b"`. JavaScript and ours: `"s"`, a `TypeError` at `x.toFixed(1)`.
+- `Proposed` row `object-assign-member-leftover`.
+- Owner: PRF-010 (the operator's decision first).
+
+## I-1359 — An element of an optional array or tuple cannot be tested off the value of `Object.assign`
+
+- Found by PRF-061's rust review, fix check 1 (2026-12-28): `const r =
+  Object.assign({ z: 1 }, t); r[0] ?? "u"` of a `t: [number, string] |
+  undefined`: TS7053 (an implicit `any`), as `r` may be a `{ z: number }`
+  (O-216's union). The base refused it with STC0025.
+- TypeScript: accepts it, and types `r[0]` a `number`. JavaScript: the
+  element, or `"u"`.
+- A fix: an object type of optional elements for what a tuple may add.
+- Owner: PRF-010.
 
 ## I-1404 — A package's class that inherits a protected constructor is taken for the one that declares it
 

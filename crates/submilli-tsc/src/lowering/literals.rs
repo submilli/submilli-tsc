@@ -97,6 +97,17 @@ impl Lowerer<'_, '_> {
     /// The object literal `node`.
     pub(super) fn lower_object_literal(&mut self, node: Node) -> Step<(TypedExprKind, Type)> {
         self.refuse_written_this_parameter(node)?;
+        // A copy a rule rejects (`copy_rules`) may be of a type no tree
+        // holds, whose refusal has the rule's error as its root.
+        if self.has_errors() && self.spreads_rejected(node)? {
+            let ty = self.expression_facts(node).map(|facts| facts.ty);
+            let is_held = ty.is_some_and(
+                |ty| matches!(self.lower_type(ty), Ok(Some(held)) if !holds_class_instance(&held)),
+            );
+            if !is_held {
+                return Err(self.refused_elsewhere());
+            }
+        }
         let ty = self.recorded_type(node)?;
         let written = self.written_members(node)?;
         if written
@@ -788,7 +799,7 @@ impl Lowerer<'_, '_> {
         // parameter, which a copy is typed as): the copy is a plain object
         // of the instance's own fields, no instance of the class, which no
         // view makes it (row `this-spread`: its rule rejects it, O-158,
-        // `class_rules`, and its error covers this refusal).
+        // `copy_rules`, and its error covers this refusal).
         if holds_class_instance(&ty) {
             let text = self.recorded_text(node);
             return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
@@ -817,7 +828,6 @@ impl Lowerer<'_, '_> {
             let text = self.recorded_text(node);
             return Err(self.refuse(node, &format!("an object literal of type `{text}`")));
         }
-        self.refuse_generic_instance_spread(&written)?;
         let span = self.span(node)?;
         self.enter(node)?;
         let built = self.members_by_name(written).and_then(|members| {
@@ -845,104 +855,18 @@ impl Lowerer<'_, '_> {
         ))
     }
 
-    /// Refuses a spread among `written`, the members of a literal of a
-    /// generic type, of a value of a type parameter, of a generic indexed
-    /// access or of an intersection with one (`{ ...v }` of a `v: T`, `T
-    /// extends Q`; `{ ...p[k] }` of a `P[K]`, I-370; `{ ...v! }`, `T & {}`)
-    /// whose base constraint holds a class's instance:
-    /// TypeScript types the copy as the generic type, whose members are the
-    /// class's, though JavaScript's copy is a plain object of the value's
-    /// own fields, with no method or accessor of its class's prototype, so
-    /// no view of it as the class (the reads of its members) holds it, and
-    /// the back end traps there (`cast failure`). Row
-    /// `generic-instance-spread` (`Proposed`, rule 4, D-472), owner PRF-061;
-    /// a bound of object types and interfaces is lowered.
-    fn refuse_generic_instance_spread(&mut self, written: &[Written]) -> Step<()> {
-        for member in written {
-            let Written::Spread(spread) = member else {
-                continue;
-            };
-            let operand = super::expressions::skip_parentheses(self.ast, *spread);
-            let Some(ty) = self.expression_facts(operand).map(|facts| facts.ty) else {
-                continue;
-            };
-            // (Narrowed or asserted present too, `T & {}`: any generic
-            // object type, by its base constraint; review round 1.)
-            let generic = self
-                .checker
-                .ty(ty)
-                .flags
-                .intersects(crate::prelude::TypeFlags::TYPE_PARAMETER)
-                || self.checker.is_generic_object_type(ty);
-            if !generic {
-                continue;
-            }
-            if !self.bound_holds_class_instance(ty) && !self.copies_class_members(ty) {
-                continue;
-            }
-            // A mapped type over `this` that keeps a method or an accessor:
-            // the rule of row `this-mapped-spread` rejects the spread (O-162,
-            // `class_rules`), its error the refusal's root.
-            let assignment = spread.parent(self.ast);
-            if assignment.kind(self.ast) == SyntaxKind::SpreadAssignment
-                && self.is_reported_at_node(assignment)?
+    /// Whether a rule after the check reports a spread of the object literal
+    /// `literal` (`copy_rules`, at the spread).
+    fn spreads_rejected(&self, literal: Node) -> Step<bool> {
+        let ast = self.ast;
+        for member in literal.properties(ast) {
+            if member.kind(ast) == SyntaxKind::SpreadAssignment
+                && self.is_reported_at_node(member)?
             {
-                return Err(self.refused_elsewhere());
+                return Ok(true);
             }
-            let text = self.recorded_text(operand);
-            let note = format!(
-                "JavaScript's copy of a class's instance is a plain object of its own fields, with no method or accessor of the class, while TypeScript types the copy as `{text}` (row `generic-instance-spread`, `Proposed`, owner PRF-061); spread a value of an object type of the fields, or copy the fields by name"
-            );
-            let construct = format!("the spread of a value of type `{text}`");
-            return Err(self.refuse_with_note(*spread, &construct, note));
         }
-        Ok(())
-    }
-
-    /// Whether the base constraint of the generic type `ty` holds a class's
-    /// instance. (A bound of no lowering is refused where the copy is read.)
-    /// (Of an intersection, by each part: the tree may write `K & { x: 1
-    /// }` as the object of its members.)
-    fn bound_holds_class_instance(&mut self, ty: TypeId) -> bool {
-        let bound = self.checker.get_base_constraint_of_type(ty);
-        if bound.is_nil() {
-            return false;
-        }
-        let parts = match &self.checker.ty(bound).data {
-            TypeData::Intersection(intersection) => {
-                let mut parts = intersection.union_or_intersection.types.to_vec();
-                parts.push(bound);
-                parts
-            }
-            _ => vec![bound],
-        };
-        parts.into_iter().any(|part| {
-            matches!(self.lower_type(part), Ok(Some(lowered)) if holds_class_instance(&lowered))
-        })
-    }
-
-    /// Whether TypeScript types a copy of a value of the generic type `ty`
-    /// with members of a class's instance JavaScript's copy has not: a part
-    /// of its intersection that is a class's instance (`Partial<T> & K`),
-    /// or a generic mapped type over a generic type whose base constraint
-    /// holds one (`Partial<T>`, `Required<T["a"]>`, `Partial<T & { x: 1 }>`
-    /// of a `T extends K`; I-464's reviews), as a copy of a `T` is.
-    fn copies_class_members(&mut self, ty: TypeId) -> bool {
-        let parts = match &self.checker.ty(ty).data {
-            TypeData::Intersection(intersection) => {
-                intersection.union_or_intersection.types.to_vec()
-            }
-            _ => vec![ty],
-        };
-        parts.into_iter().any(|part| {
-            if self.checker.is_generic_mapped_type(part) {
-                let modifiers = self.checker.get_modifiers_type_from_mapped_type(part);
-                return !modifiers.is_nil()
-                    && modifiers != part
-                    && self.bound_holds_class_instance(modifiers);
-            }
-            matches!(self.lower_type(part), Ok(Some(lowered)) if holds_class_instance(&lowered))
-        })
+        Ok(false)
     }
 
     /// The name each of `written`, the members of a literal built by name,

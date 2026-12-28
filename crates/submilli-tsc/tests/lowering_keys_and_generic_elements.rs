@@ -364,57 +364,9 @@ fn a_member_of_an_element_by_a_key_of_a_type_parameter_is_read_through_its_const
 }
 
 #[test]
-fn a_spread_of_a_generic_value_bounded_by_a_class_is_refused() {
-    // The copy is a plain object, no instance of the class TypeScript types
-    // it as (row `generic-instance-spread`, `Proposed`, D-472): refused at
-    // the spread, with a note naming the row.
-    for (parameters, spread, text) in [
-        ("<T extends Q>(v: T)", "{ ...v }", "T"),
-        ("<T extends Q>(v: T)", "{ z: 1, ...v }", "T"),
-        (
-            "<K extends \"a\" | \"b\">(p: P, k: K)",
-            "{ ...p[k] }",
-            "P[K]",
-        ),
-        ("<T extends Q | { y: number }>(v: T)", "{ ...v }", "T"),
-        // Asserted or narrowed present (`T & {}`, review round 1).
-        (
-            "<T extends Q | undefined>(v: T)",
-            "{ ...v! }",
-            "NonNullable<T>",
-        ),
-        (
-            "<K extends \"a\" | \"b\">(p: P, k: K)",
-            "{ ...p[k]! }",
-            "P[K]",
-        ),
-    ] {
-        let source = format!(
-            "class Q {{\n  x = 1;\n}}\nclass P {{\n  a = new Q();\n  b = new Q();\n}}\nfunction s{parameters}: unknown {{\n  const o = {spread};\n  return o;\n}}\n"
-        );
-        let found = diagnostics(&source);
-        assert_eq!(found.len(), 1, "{source}\n{found:#?}");
-        assert_eq!(
-            found[0].message,
-            not_lowered(&format!("the spread of a value of type `{text}`")),
-            "{source}"
-        );
-        assert!(
-            found[0].notes[0]
-                .1
-                .contains("row `generic-instance-spread`, `Proposed`, owner PRF-061"),
-            "{found:#?}"
-        );
-    }
-    // Narrowed past `undefined` by a test.
-    let source = "class Q {\n  x = 1;\n}\nfunction s<T extends Q | undefined>(v: T): number {\n  if (v) {\n    const o = { ...v };\n    return o.x;\n  }\n  return 0;\n}\n";
-    let found = diagnostics(source);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(
-        found[0].message,
-        not_lowered("the spread of a value of type `NonNullable<T>`")
-    );
-    // A bound of an object type or an interface lowers.
+fn a_spread_of_a_generic_value_bounded_by_an_object_type_lowers() {
+    // (Of a class's instance the rule of row `generic-instance-spread`
+    // rejects it, `copy_rules`.)
     for bound in ["{ x: number }", "I"] {
         let source = format!(
             "interface I {{ x: number }}\nfunction s<T extends {bound}>(v: T): number {{\n  const o = {{ ...v }};\n  return o.x;\n}}\n"
@@ -425,11 +377,9 @@ fn a_spread_of_a_generic_value_bounded_by_a_class_is_refused() {
 
 #[test]
 fn a_spread_of_an_interfaces_value_copies_the_fields_its_type_names() {
-    // Row `interface-instance-spread` (`Proposed`, I-399): TypeScript keeps
-    // the interface's method in the spread's type, and the tree copies the
-    // field it names (TypeScript's behavior, the base's), where JavaScript
-    // copies an instance's own fields only.
-    let source = "interface I {\n  x: number;\n  m(): number;\n}\nfunction s(v: I): number {\n  const o = { ...v };\n  return o.x;\n}\n";
+    // (An interface that declares a method not optional is row
+    // `interface-instance-spread`'s error, `copy_rules`.)
+    let source = "interface I {\n  x: number;\n  m: () => number;\n}\nfunction s(v: I): number {\n  const o = { ...v };\n  return o.x;\n}\n";
     let typed_ast = lowered(source);
     let literal = exprs(&typed_ast)
         .into_iter()
@@ -818,11 +768,12 @@ fn the_rows_constructs_in_programs_with_errors_have_the_checkers_diagnostics_alo
 }
 
 #[test]
-fn a_refused_spread_beside_an_error_elsewhere_is_reported_beside_it() {
-    // The spread of a generic value bounded by a class is refused whatever
-    // else the program has (row `generic-instance-spread`): beside an error
-    // the checker reports in another member, the refusal stays, as it would
-    // once that error is fixed (INT-026).
+fn a_rejected_spread_beside_an_error_elsewhere_is_reported_beside_it() {
+    // The spread of a generic value bounded by a class is rejected whatever
+    // else the program has (row `generic-instance-spread`, `copy_rules`):
+    // beside an error the checker reports in another member, the rule's
+    // stays, as it would once that error is fixed (INT-026), and the
+    // lowering adds none.
     let source = "class Q {\n  x = 1;\n}\nfunction f<T extends Q>(v: T): unknown {\n  return { ...v, y: missing };\n}\n";
     let found = located(source);
     assert_eq!(
@@ -833,8 +784,8 @@ fn a_refused_spread_beside_an_error_elsewhere_is_reported_beside_it() {
                 "Cannot find name 'missing'.".to_string()
             ),
             (
-                "v".to_string(),
-                not_lowered("the spread of a value of type `T`")
+                "...v".to_string(),
+                "a spread of a value of type `T` copies its own fields only, and is no `Q`, which TypeScript types it as".to_string()
             ),
         ],
         "{found:#?}"

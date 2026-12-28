@@ -50,7 +50,7 @@ option-mismatch		2923
 pass		1558
 relax	named-iterator-protocol	1
 relax	typed-multi-catch	1
-strict	any-ban	191
+strict	any-ban	190
 strict	array-invariance	1
 strict	assertion-predicates	2
 strict	cast-targets	1
@@ -58,6 +58,7 @@ strict	definite-assignment-assertion	1
 strict	empty-object-type	1
 strict	eq-null	2
 strict	generic-limits	1
+strict	generic-spread	1
 strict	guard-false-branch	5
 strict	index-variance	4
 strict	method-parameter-variance	5
@@ -117,11 +118,14 @@ row	feature:using	89
 row	flat-static-type	2
 row	function-expando	83
 row	generic-limits	35
+row	generic-rest	1
+row	generic-spread	5
 row	generic-value-conversions	48
 row	getter-narrowing	5
 row	guard-false-branch	19
 row	import-equals	186
 row	index-variance	37
+row	interface-instance-spread	1
 row	interface-merging	37
 row	loose-eq-as-strict	3
 row	method-parameter-variance	16
@@ -149,6 +153,7 @@ row	rest-and-overrides	94
 row	runtime-evaluation	25
 row	setter-only-read	2
 row	shared-contextual-type-parameters	1
+row	spread-built-in	1
 row	stable-predicate-reference	10
 row	static-field-init	108
 row	static-method-value-this	8

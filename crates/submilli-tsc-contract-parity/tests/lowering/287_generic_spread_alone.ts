@@ -3,7 +3,7 @@
 // TypeScript's type `T`, built as `{}` and viewed as `T`; the copy holds
 // the value's fields. Until `00c48549` (SUB-2362, INT-041's re-pin) the
 // back end gave a module that did not load, row `generic-spread-alone`.
-function clone<T extends object>(t: T): T { return { ...t }; }
+function clone<T extends { a: number }>(t: T): T { return { ...t }; }
 function main(): number {
   const o = clone({ a: 2 });
   if (o.a !== 2) return 1;

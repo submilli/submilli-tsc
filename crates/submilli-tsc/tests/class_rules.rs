@@ -2447,8 +2447,7 @@ fn past_its_bound_the_search_of_a_property_s_type_holds_the_member() {
 #[test]
 fn a_spread_of_a_mapped_type_over_this_of_fields_or_optional_members_is_no_rule_s() {
     // `Partial<this>` makes the method optional, `Pick<this, "v">` keeps a
-    // field alone: no rule's error (the lowering's refusal of a generic
-    // instance's spread, row `generic-instance-spread`, PRF-061, stays).
+    // field alone: no rule's error.
     for ty in ["Partial<this>", "Pick<this, \"v\">"] {
         let source = format!(
             "class P {{\n  v = 1;\n  m(): number {{\n    return 2;\n  }}\n  a(): number {{\n    const s: {ty} = this;\n    const r = {{ ...s }};\n    return Object.keys(r).length;\n  }}\n}}\nfunction main(): number {{ return new P().a(); }}"

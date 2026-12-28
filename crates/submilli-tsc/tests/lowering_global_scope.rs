@@ -5945,219 +5945,58 @@ fn a_view_of_a_class_with_no_alias_in_the_prelude_reads_the_classs_members() {
     );
 }
 
+/// What the programs of an `Object.assign` declare.
+const ASSIGNED: &str = "class P {\n  x = 1;\n  m(): number {\n    return this.x;\n  }\n}\nclass Q extends P {\n  y = 2;\n}\ninterface Shape {\n  x: number;\n}\nfunction keep<T>(v: T): T {\n  return v;\n}\n";
+
 #[test]
-fn an_object_assign_of_a_source_that_may_be_a_primitive_is_refused_where_its_value_is_used() {
-    // TypeScript types the call `T & U`, a `{ a: number } & false` here,
-    // though its value is the target (row `object-assign-primitive-source`).
+fn an_object_assign_of_any_source_is_lowered_where_its_value_is_used() {
+    // The call is of the type of its value (rows
+    // `object-assign-primitive-source`, `object-assign-nullish-source` and
+    // `object-assign-instance-source`, O-215 to O-217), which each use
+    // takes.
     for call in [
         "Object.assign({ a: 1 }, flag && { b: 2 })",
         "Object.assign({}, text && { b: 2 })",
         "Object.assign({}, { a: 1 }, 5)",
         "Object?.assign({ a: 1 }, text)",
+        "Object.assign(text, { a: 1 })",
+        "Object.assign({ a: 1 }, maybe)",
+        "Object.assign({ a: 1 }, data)",
+        "Object.assign({ a: 1 }, ...rest)",
+        "Object.assign({}, p)",
+        "Object.assign({}, p, { x: 2 })",
+        "Object.assign({ k: 1 }, { l: 1 }, q)",
+        "Object.assign({}, held)",
+        "Object.assign({}, t)",
+        "Object.assign({}, u)",
+        "Object.assign(p, q)",
+        "Object.assign(q, p)",
+        "Object.assign(either, p)",
+        "Object.assign({}, new Error(\"no\"))",
+        "Object.assign({}, new Map<string, number>())",
+        "Object.assign({}, call)",
+        "Object.assign({ k: 1 }, xs)",
+        "Object.assign([1, 2], xs)",
+        "Object.assign({}, fixed)",
+        "Object.assign({}, p).x",
+        "[Object.assign({}, p)]",
+        "{ ...Object.assign({}, p) }",
     ] {
-        let source = format!(
-            "function f(flag: boolean, text: string): void {{\n  console.log({call});\n}}\n"
-        );
-        let expected = not_lowered(
-            &source,
-            call,
-            "the value of an `Object.assign` of a source that may be a primitive",
-        );
-        let note = "the value is always the target object, but TypeScript types it as the primitive that a source may be (`false` of `flag && { b: 2 }`) too (owner PRF-061): spread the source (`{ ...target, ...(flag && { b: 2 }) }`), or pass an object in each case (`flag ? { b: 2 } : {}`)";
-        let expected = Diagnostic {
-            notes: vec![(expected.span, note.to_string())],
-            ..expected
-        };
-        assert_eq!(refused(&source), [expected], "{source}");
+        for body in [
+            format!("keep({call});"),
+            format!("const r = {call};\n  keep(r);\n  const s: unknown = r;\n  keep(s);"),
+            format!("({call});"),
+        ] {
+            lowered(&format!(
+                "{ASSIGNED}function f<T extends P, U extends object>(flag: boolean, text: string, maybe: {{ b: number }} | undefined, data: unknown, rest: unknown[], p: P, q: Q, held: P | undefined, either: P | Shape, t: T, u: U, call: () => number, xs: number[], fixed: readonly [number, string]): void {{\n  {body}\n}}\n"
+            ));
+        }
     }
-    // (Onto a primitive, the value is an object that wraps it.)
-    let call = "Object.assign(text, { a: 1 })";
-    let source = format!("function f(text: string): void {{\n  console.log({call});\n}}\n");
-    let expected = not_lowered(
-        &source,
-        call,
-        "the value of an `Object.assign` onto a value that may be a primitive",
-    );
-    let note = "the value is an object that wraps the primitive, but TypeScript types it as the primitive (owner PRF-061): assign onto an object (`Object.assign({}, source)`), or use the primitive itself";
-    let expected = Diagnostic {
-        notes: vec![(expected.span, note.to_string())],
-        ..expected
-    };
-    assert_eq!(refused(&source), [expected], "{source}");
-    // The value of none of these is a primitive's by its type, or it goes
-    // nowhere.
-    for call in [
-        "Object.assign({ a: 1 }, flag && { b: 2 });",
-        "void (Object.assign({ a: 1 }, text));",
-        "console.log(Object.assign({ a: 1 }, flag ? { b: 2 } : {}));",
-        "console.log(Object.assign({ a: 1 }, maybe));",
-        "console.log(Object.assign({ a: 1 }, data));",
-        "console.log(Object.assign({ a: 1 }, ...rest));",
-    ] {
-        lowered(&format!(
-            "function f(flag: boolean, text: string, maybe: {{ b: number }} | undefined, data: unknown, rest: unknown[]): void {{\n  {call}\n}}\n"
-        ));
-    }
+    lowered(&format!(
+        "{ASSIGNED}export const r = Object.assign({{}}, new P());\n"
+    ));
     // Another `assign` is no `Object.assign`.
     lowered(
         "const own = {\n  assign: (a: number, b: number): number => a + b,\n};\nconsole.log(own.assign(1, 2));\n",
     );
-}
-
-/// What the programs of a source that is an instance declare.
-const ASSIGNED: &str = "class P {\n  x = 1;\n  m(): number {\n    return this.x;\n  }\n}\nclass Q extends P {\n  y = 2;\n}\ninterface Shape {\n  x: number;\n}\nfunction keep<T>(v: T): T {\n  return v;\n}\n";
-
-#[test]
-fn an_object_assign_of_an_instance_is_refused_where_its_value_is_used() {
-    // The value is the target, of the source's own properties, though
-    // TypeScript types it as the class or array too (row
-    // `object-assign-instance-source`).
-    let object = "spread the source into an object (`{ ...target, ...source }`), which TypeScript types by its own properties";
-    let array = "copy the array (`[...source]`)";
-    for (call, part, repair) in [
-        ("Object.assign({}, p)", "P", object),
-        ("Object.assign({}, p, { x: 2 })", "P", object),
-        ("Object.assign({ k: 1 }, { l: 1 }, q)", "Q", object),
-        ("Object.assign({}, maybe)", "P", object),
-        ("Object.assign({}, t)", "P", object),
-        // (An instance of the base is none of the class.)
-        ("Object.assign(p, q)", "Q", object),
-        // (One of the target's types is no `P`.)
-        ("Object.assign(either, p)", "P", object),
-        ("Object.assign({}, new Error(\"no\"))", "Error", object),
-        (
-            "Object.assign({}, new Map<string, number>())",
-            "Map<string, number>",
-            object,
-        ),
-        ("Object.assign({}, call)", "() => number", object),
-        ("Object.assign({ k: 1 }, xs)", "number[]", array),
-        (
-            "Object.assign({}, fixed)",
-            "readonly [number, string]",
-            array,
-        ),
-    ] {
-        let source = format!(
-            "{ASSIGNED}function f<T extends P>(p: P, q: Q, maybe: P | undefined, either: P | Shape, t: T, call: () => number, xs: number[], fixed: readonly [number, string]): void {{\n  keep({call});\n}}\n"
-        );
-        let expected = not_lowered(
-            &source,
-            call,
-            "the value of an `Object.assign` of a source that is an instance, an array or a function",
-        );
-        let note = format!(
-            "the value is always the target object, which is no `{part}`, but TypeScript types it as the source's `{part}` too (owner PRF-061): {repair}, or assign onto a `{part}`"
-        );
-        let expected = Diagnostic {
-            notes: vec![(expected.span, note)],
-            ..expected
-        };
-        assert_eq!(refused(&source), [expected], "{source}");
-    }
-    // The target is of the source's class or array already, the source is of
-    // an object type, or the value goes nowhere.
-    for call in [
-        "keep(Object.assign(new P(), p));",
-        "keep(Object.assign(new P(), { x: 2 }));",
-        "keep(Object.assign(q, p));",
-        "keep(Object.assign([1, 2], xs));",
-        "keep(Object.assign([], xs));",
-        "keep(Object.assign({}, shape));",
-        "keep(Object.assign({}, shape, { call: () => 1 }));",
-        "keep(Object.assign({}, u));",
-        "Object.assign(shape, p);",
-    ] {
-        lowered(&format!(
-            "{ASSIGNED}function f<U extends object>(p: P, q: Q, xs: number[], shape: Shape, u: U): void {{\n  {call}\n}}\n"
-        ));
-    }
-}
-
-/// What is read of the value of `Object.assign` by a type that something
-/// else gives: an own field of the source's instance alone, or nothing.
-#[test]
-fn an_object_assign_of_an_instance_used_at_a_shape_of_its_fields_is_lowered() {
-    let of = |body: &str| {
-        format!(
-            "{ASSIGNED}interface Wide {{\n  k: number;\n  length: number;\n}}\nclass Counted {{\n  get n(): number {{\n    return 1;\n  }}\n}}\nfunction show(v: unknown): void {{\n  console.log(v);\n}}\nfunction f(p: P, xs: number[], c: Counted, e: Error): unknown {{\n  {body}\n  return 1;\n}}\n"
-        )
-    };
-    for body in [
-        "show(Object.assign({}, p));",
-        "show((Object.assign({}, p)));",
-        "show(Object.assign({}, xs));",
-        "const o: object = Object.assign({}, p);\n  show(o);",
-        "const s: Shape | null = Object.assign({}, p);\n  show(s);",
-        "if (p.x > 0) return Object.assign({}, p);",
-        "const g = (): Shape => Object.assign({}, p);\n  show(g());",
-        "const s = Object.assign({}, p) as Shape;\n  show(s.x);",
-        // A `const`, by each of its uses; another of its name is none.
-        "const r = Object.assign({}, p);\n  r;\n  show(r);\n  {\n    const r = 1;\n    show(r + 1);\n  }\n  show({ r: 1 }.r);\n  {\n    const r = 1;\n    show({ r });\n  }",
-        // The target has what the instance's class gives it.
-        "const w: { length: number } = Object.assign({ length: 1 }, xs);\n  show(w);",
-        "const w: Wide = Object.assign({ k: 1, length: 1 }, e, xs);\n  show(w);",
-    ] {
-        lowered(&of(body));
-    }
-    for (body, call) in [
-        // A method, an accessor, a member the runtime declares.
-        (
-            "const m: { m(): number } = Object.assign({}, p);\n  show(m);",
-            "Object.assign({}, p)",
-        ),
-        (
-            "const n: { readonly n: number } = Object.assign({}, c);\n  show(n);",
-            "Object.assign({}, c)",
-        ),
-        (
-            "const n: { length: number } = Object.assign({}, xs);\n  show(n);",
-            "Object.assign({}, xs)",
-        ),
-        (
-            "const n: { message: string } = Object.assign({}, e);\n  show(n);",
-            "Object.assign({}, e)",
-        ),
-        // At the class, in one of the union's members too.
-        (
-            "const n: P | null = Object.assign({}, p);\n  show(n);",
-            "Object.assign({}, p)",
-        ),
-        // Read by what gives no type of its own, or by a `const` read so.
-        ("show([Object.assign({}, p)]);", "Object.assign({}, p)"),
-        ("show(Object.assign({}, p).x);", "Object.assign({}, p)"),
-        (
-            "const r = Object.assign({}, p);\n  show(r);\n  show(r.x);",
-            "Object.assign({}, p)",
-        ),
-        (
-            "const r = Object.assign({}, p);\n  show({ r });",
-            "Object.assign({}, p)",
-        ),
-        (
-            "let r = Object.assign({}, p);\n  show(r);",
-            "Object.assign({}, p)",
-        ),
-        (
-            "const { x } = Object.assign({}, p);\n  show(x);",
-            "Object.assign({}, p)",
-        ),
-    ] {
-        let source = of(body);
-        let found = refused(&source);
-        let expected = not_lowered(
-            &source,
-            call,
-            "the value of an `Object.assign` of a source that is an instance, an array or a function",
-        );
-        assert!(
-            matches!(found.as_slice(), [one] if one.span == expected.span && one.message == expected.message),
-            "{source}\n{found:#?}"
-        );
-    }
-    // Another module may read the `const` as the class.
-    let exported = format!("{ASSIGNED}export const r = Object.assign({{}}, new P());\n");
-    assert_eq!(refused(&exported).len(), 1);
-    let exported = format!("{ASSIGNED}const r = Object.assign({{}}, new P());\nexport {{ r }};\n");
-    assert_eq!(refused(&exported).len(), 1);
 }

@@ -391,3 +391,59 @@ fn many_spreads_over_many_optional_parameters_are_checked_within_a_time_bound() 
         started.elapsed()
     );
 }
+
+#[test]
+fn a_spread_that_shifts_a_rest_parameters_own_elements_is_rejected() {
+    // Row `optional-spread-generic-rest` (O-170): a rest of a type
+    // parameter's type, of a tuple's and of a union of tuples (I-410).
+    for (declared, call, at, value, parameter, spread) in [
+        (
+            "function h<T extends number[]>(f: (a: number, b?: number, ...ys: T) => number, xs: T, pair: [number, number?]): number",
+            "f(...pair, ...xs)",
+            "...pair",
+            "...xs",
+            "ys",
+            "pair",
+        ),
+        (
+            "function f(a: number, b?: number, ...ys: [number, number]): number { return ys.length; }\nfunction g(opt: [number, number?], xs: [number, number]): number",
+            "f(...opt, ...xs)",
+            "...opt",
+            "...xs",
+            "ys",
+            "opt",
+        ),
+        (
+            "function u(...xs: [number, string | undefined, number] | [boolean]): number { return xs.length; }\nfunction g(one: [number, string?]): number",
+            "u(...one, 5)",
+            "...one",
+            "5",
+            "xs",
+            "one",
+        ),
+        (
+            "function f(a: number, ...xs: [number | undefined, number] | [string]): number { return xs.length; }\nfunction g(opt: [number, number?]): number",
+            "f(...opt, 5)",
+            "...opt",
+            "5",
+            "xs",
+            "opt",
+        ),
+    ] {
+        rejected(
+            &format!("{declared} {{ return {call}; }}\n"),
+            &[(at, &shifts(value, parameter, spread))],
+        );
+    }
+    // Tuples of a known length, a spread that ends the arguments, and
+    // spreads that TypeScript types by the elements each may give.
+    for source in [
+        "function f(a: number, ...xs: [number, number] | [string]): number { return xs.length; }\nfunction g(t: [number, number]): number { return f(...t, 5); }\n",
+        "function h<T extends number[]>(f: (a: number, b: number, ...ys: T) => number, xs: T, pair: [number, number]): number { return f(...pair, ...xs); }\n",
+        "function h<T extends number[]>(f: (a: number, ...ys: T) => number, xs: T): number { return f(1, ...xs); }\n",
+        "function z(...xs: [number, number] | [string, string, number]): number { return xs.length; }\nfunction g(v: [number] | [string, string]): number { return z(...v, 4); }\n",
+        "function u(...xs: number[] | string[]): number { return xs.length; }\nfunction g(xs: number[]): number { return u(...xs, 1); }\n",
+    ] {
+        accepted(source);
+    }
+}

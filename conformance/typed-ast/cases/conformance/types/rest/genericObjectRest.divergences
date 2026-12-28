@@ -1,1 +1,5 @@
 types: 41 of 71 tsc entries compared, 0 differ
+
+errors:
+line 16: ours: TypeScript types this rest as `T`, but it is a plain object, and `T` may be an array (tsc accepts)
+line 20: ours: TypeScript types this rest as `T`, but it is a plain object, and `T` may be a primitive, an array or a function (tsc accepts)

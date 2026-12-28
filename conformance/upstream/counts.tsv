@@ -3,19 +3,18 @@
 # two reasons counts at both). Written by the update, as ledger.tsv.
 fixtures	cases	3158
 fixtures	pass	2619
-fixtures	refused	40
-fixtures	rejected	202
-fixtures	accepted	111
-fixtures	differs	181
+fixtures	refused	36
+fixtures	rejected	210
+fixtures	accepted	106
+fixtures	differs	182
 fixtures	fails	5
 snapshots	cases	45
 snapshots	pass	39
 snapshots	accepted	2
 snapshots	differs	4
 test262	cases	714
-test262	pass	706
-test262	refused	1
-test262	rejected	6
+test262	pass	705
+test262	rejected	8
 test262	differs	1
 typescript	cases	995
 typescript	pass	826
@@ -47,18 +46,16 @@ reason	dropped nested-function-tdz	7
 reason	dropped override-compat	2
 reason	dropped plus-no-coercion	1
 reason	dropped self-applied-utility	2
-reason	dropped spread-host-backed	1
 reason	dropped string-escapes	1
 reason	dropped type-query-order	2
 reason	dropped unknown-condition	2
 reason	owner EXT-001	29
 reason	owner INT-047	1
-reason	owner INT-098	30
+reason	owner INT-098	29
 reason	owner INT-101	1
 reason	owner INT-116	1
 reason	owner INT-127	2
 reason	owner INT-143	2
-reason	owner PRF-061	5
 reason	row absent-globals	3
 reason	row accessor-half-redefinition	4
 reason	row and-falsy-operand	4
@@ -81,10 +78,12 @@ reason	row folded-literal-member	1
 reason	row function-expando	13
 reason	row generic-function-expressions	1
 reason	row generic-limits	2
+reason	row generic-spread	1
 reason	row generic-value-conversions	2
 reason	row guard-false-branch	8
 reason	row import-cycles	1
 reason	row index-variance	10
+reason	row interface-instance-spread	3
 reason	row interface-merging	2
 reason	row method-parameter-variance	1
 reason	row method-slot-write	10
@@ -97,7 +96,9 @@ reason	row no-function-type	3
 reason	row nominal-classes	1
 reason	row nominal-enums	3
 reason	row nominal-method-interfaces	1
-reason	row object-assign-member-type	1
+reason	row object-assign-member-type	7
+reason	row object-assign-primitive-source	1
+reason	row object-instance-spread	1
 reason	row optional-inherited-member-type	1
 reason	row optional-member-width	31
 reason	row path-narrowing-across-calls	1
@@ -107,7 +108,7 @@ reason	row relational-same-type	1
 reason	row rest-and-overrides	3
 reason	row setter-only-read	1
 reason	row setter-over-getter	1
-reason	row spread-built-in	3
+reason	row spread-built-in-instance	2
 reason	row spread-position-shift	1
 reason	row stable-predicate-reference	13
 reason	row suppression-directives	4

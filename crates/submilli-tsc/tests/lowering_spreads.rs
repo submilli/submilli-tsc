@@ -230,12 +230,12 @@ fn a_literal_of_a_union_type_is_built_by_name_and_viewed_as_the_union() {
 
 #[test]
 fn a_spread_of_a_type_parameters_value_keeps_the_checkers_type() {
-    // Row `generic-spread` (Proposed): `{ ...t }` is `T` and `{ ...t, x: 1 }`
-    // TypeScript's `T & { x: number }` (the parameter's refinement, O-50),
-    // though the copy is a plain object of `t`'s own fields.
+    // `{ ...t }` is `T` and `{ ...t, x: 1 }` TypeScript's `T & { x: number }`
+    // (the parameter's refinement, O-50), of a bound of named fields (any
+    // other is row `generic-spread`'s error, O-133, `copy_rules`).
     let typed_ast = lowered(
-        "function clone<T extends object>(t: T): T { return { ...t }; }\n\
-         function withX<T extends object>(t: T) { return { ...t, x: 1 }; }\n\
+        "function clone<T extends { y: string }>(t: T): T { return { ...t }; }\n\
+         function withX<T extends { y: string }>(t: T) { return { ...t, x: 1 }; }\n\
          function main(): number { return 0; }",
     );
     let found = views(&typed_ast);
@@ -254,18 +254,22 @@ fn a_spread_of_a_type_parameters_value_keeps_the_checkers_type() {
 }
 
 #[test]
-fn a_spread_of_an_array_into_an_object_literal_is_refused_as_its_type() {
-    // TypeScript's spread type of an array holds `Array`'s methods, some of
-    // a `this` parameter (CD-012).
-    let found = messages(
-        "function f(xs: number[]): number { const o = { ...xs }; return o[0]; }\n\
-         function main(): number { return 0; }",
-    );
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(
-        found[0].starts_with("this compiler cannot lower the type `{ [n: number]: number;"),
-        "{found:?}"
-    );
+fn a_spread_a_rule_rejects_has_no_refusal_beside_the_rules_error() {
+    // The copy's type, which holds `Array`'s methods (CD-012) or is the
+    // class's `this`, is one no tree has: the rule's error alone
+    // (`copy_rules`). The literal's other members are lowered no further.
+    for source in [
+        "function f(xs: number[]): number { const o = { ...xs }; return o[0]; }\nfunction main(): number { return 0; }",
+        "function f(xs: number[] | { a: number }): void { const o = { b: 1, ...xs }; }\nfunction main(): number { return 0; }",
+        "class P { x = 1; m(): number { return 1; } c(): void { const o = { y: 1, ...this }; } }\nfunction main(): number { return 0; }",
+        "class P { x = 1; }\nfunction f<T extends P>(v: T): void { const o = { ...v }; }\nfunction main(): number { return 0; }",
+    ] {
+        let found = messages(source);
+        assert!(
+            matches!(found.as_slice(), [one] if !one.starts_with("this compiler cannot lower")),
+            "{source}\n{found:?}"
+        );
+    }
 }
 
 #[test]

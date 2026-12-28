@@ -46,6 +46,9 @@
 //! - **Values typed `void`** (`void_values`, PRF-052): why a test leaves
 //!   `void` in a type, with the declared result that repairs it.
 //!
+//! - **Values of `Object.assign`** (`assigned_values`, PRF-061): why a
+//!   member of a source is none of the call's value.
+//!
 //! All the hints of one program share one budget of work ([`WORK`],
 //! `rank::Work`, D-830): a program that spends it gets no more hints.
 
@@ -68,6 +71,7 @@
 )]
 
 mod assign;
+mod assigned_values;
 mod bounds;
 mod calls;
 mod casts;
@@ -472,6 +476,7 @@ pub(crate) fn attach(
             if let Some(&node) = nodes.get(&index).or_else(|| enclosing.get(&index)) {
                 helps.extend(hinter.refused_narrowings(&refused, node, &mut related)?);
                 helps.extend(hinter.void_note(diagnostic, node));
+                helps.extend(hinter.assigned_note(diagnostic, node));
             }
             if let Some(target) = projected.get(index)
                 && names_rendered(target, &helps)

@@ -147,7 +147,6 @@ mod module_set;
 mod named;
 mod narrowed_this;
 mod narrowing;
-mod object_assign;
 mod operators;
 mod outer_bindings;
 mod own_calls;
@@ -197,6 +196,7 @@ pub(crate) use auto_accessors::is_auto_accessor_storage;
 pub(crate) use evaluations::take_evaluation;
 use rustc_hash::FxHashMap;
 pub(crate) use script::LoweringFailure;
+pub(crate) use stored_reads::is_dropped;
 
 /// What a compile lowers: a script (or a package's test script), or the
 /// modules of a package, whose program paths `table` gives and whose root

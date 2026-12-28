@@ -1,5 +1,5 @@
 //! The class forms TypeScript types otherwise than JavaScript runs them
-//! (the operator's O-152 to O-158, D-430, INT-068; O-159 to O-162, D-450,
+//! (the operator's O-152 to O-157, D-430, INT-068; O-159 to O-161, D-450,
 //! and O-166, O-167, D-497, INT-078): rules of the layer after the check
 //! (D-231), which only add their errors (STC0037) in `submilli` mode, each
 //! with its repair, and the readings of those forms that the lowering
@@ -32,13 +32,6 @@
 //!   reads `this` or calls through `super` ([`reads_this_of_its_own`]),
 //!   read as a value (an access, or an object binding pattern's element):
 //!   its call as a value runs it with `this` `undefined`.
-//! - **O-158**, row `this-spread`, with **O-162**, row
-//!   `this-mapped-spread`: a spread of a value of a class's `this` type
-//!   into an object literal, which TypeScript types as `this` and
-//!   JavaScript copies as a plain object of the instance's own fields; or
-//!   of a mapped type over `this` that keeps a member of the class that is
-//!   not spreadable (TypeScript's `isSpreadableProperty`: a method or an
-//!   accessor), not optional ([`Rules::holds_this`]).
 //! - **O-160**, row `static-this-construct`: a subclass's constructor
 //!   that does not take the arguments of a `new this(…)` in a static
 //!   method or accessor of a class it extends, which runs on it, or a
@@ -53,7 +46,8 @@
 //!   accessor constructs `this`, which TypeScript checks against the
 //!   base's constructor (no TS2511): the instance lacks the members.
 //!
-//! What it does not own: what the checker reports of the same programs
+//! What it does not own: the copies of a class's instance (O-158, O-162 and
+//! their family, `copy_rules`); what the checker reports of the same programs
 //! (each rejected program is one TypeScript accepts; a form the pin
 //! rejects, such as `super(…)` outside a constructor, is the checker's
 //! error), and the lowering's refusals of these forms (`lowering`), which
@@ -118,10 +112,6 @@ pub(crate) fn check(
         sources: files.roots().collect(),
         instances: crate::this_construct::Instances::default(),
         subclass_arguments: FxHashMap::default(),
-        spread_properties: FxHashMap::default(),
-        unspreadable_members: FxHashMap::default(),
-        unspreadable: FxHashMap::default(),
-        takes_member: FxHashMap::default(),
     };
     // Each finding in the file of its node, which O-160's may take from
     // another file than the class's (an inherited constructor's
@@ -287,9 +277,6 @@ enum Finding {
         named: bool,
         reads: ThisRead,
     },
-    /// O-158, O-162: a spread of `this`, or (`mapped`) of a mapped type
-    /// over it that keeps a method or an accessor.
-    ThisSpread { mapped: bool },
     /// O-160: `new this(…)` in the static member `member` of the class
     /// `base` constructs the class `class` where it runs on it, whose
     /// constructor (the class `owner`'s: its own, or one it inherits) does
@@ -364,8 +351,6 @@ impl Finding {
                 Hidden::Field => "super-write-below-setter",
             },
             Finding::StaticMethodValue { .. } => "static-method-value-this",
-            Finding::ThisSpread { mapped: false } => "this-spread",
-            Finding::ThisSpread { mapped: true } => "this-mapped-spread",
             Finding::ThisConstruct { .. } => "static-this-construct",
             Finding::SuperWriteNarrowed { .. } => "super-write-narrowing",
             Finding::AbstractThisConstruct { .. } => "abstract-this-construct",
@@ -458,11 +443,6 @@ impl Finding {
                 };
                 (message, help)
             }
-            Finding::ThisSpread { .. } => (
-                "a spread of `this` copies its own fields only, not its class's methods".to_string(),
-                "copy the fields by name, or spread a value typed by an interface of the fields"
-                    .to_string(),
-            ),
             Finding::ThisConstruct {
                 member,
                 base,
@@ -566,40 +546,7 @@ struct Rules<'c, 'a, 's> {
     /// (O-160), by the `new`'s type, the class and the base: each site of
     /// the same `new` shares them.
     subclass_arguments: FxHashMap<(TypeId, SymbolId, SymbolId), SubclassArguments>,
-    /// Of a mapped type a spread copies, its properties of a type that
-    /// admits no `undefined` and not optional (O-162).
-    spread_properties: FxHashMap<TypeId, Rc<Named<TypeId>>>,
-    /// Of a class's `this` type, its instance's members that are not
-    /// spreadable (O-162).
-    unspreadable_members: FxHashMap<TypeId, Rc<Named<SymbolId>>>,
-    /// Whether a mapped type keeps a member of the class of a `this` type
-    /// that is not spreadable (the type, the `this`; O-162).
-    unspreadable: FxHashMap<(TypeId, TypeId), bool>,
-    /// Whether a property's type (the type, the `this`, the member) takes
-    /// the instance's member (O-162, [`Rules::takes_member`]).
-    takes_member: FxHashMap<(TypeId, TypeId, SymbolId), bool>,
 }
-
-/// Values by name, in the order they were found (O-162's properties and
-/// members, each side looked up in the other).
-#[derive(Default)]
-struct Named<T> {
-    order: Vec<(Name, T)>,
-    by_name: FxHashMap<Name, T>,
-}
-
-impl<T: Copy> Named<T> {
-    /// Adds `value` of the name `name` (the first of a name kept).
-    fn push(&mut self, name: Name, value: T) {
-        if let std::collections::hash_map::Entry::Vacant(entry) = self.by_name.entry(name) {
-            entry.insert(value);
-            self.order.push((name, value));
-        }
-    }
-}
-
-/// The types [`Rules::holds_type`] visits per search at most (O-162).
-const MAX_HELD_STEPS: usize = 256;
 
 /// The checker's flow queries O-161's walks ask per program at most
 /// ([`Rules::reaches_super_write`]'s declared-type stop). Each query walks
@@ -675,11 +622,6 @@ impl Rules<'_, '_, '_> {
             {
                 if let Some(finding) = self.static_method_bound(node) {
                     report(node, finding);
-                }
-            }
-            SyntaxKind::SpreadAssignment => {
-                if let Some(mapped) = self.holds_this(node.expression(ast)) {
-                    report(node, Finding::ThisSpread { mapped });
                 }
             }
             _ => {}
@@ -1331,249 +1273,6 @@ impl Rules<'_, '_, '_> {
             Some(receiver) => (format!("{receiver}{member}"), true),
             None => (member.trim_start_matches('.').to_string(), false),
         }
-    }
-
-    /// O-158 and O-162: whether the spread expression `expression` is of a
-    /// class's `this` type (`Some(false)`, row `this-spread`), or of a
-    /// mapped type over the `this` of a class around it that keeps a member
-    /// that is not spreadable ([`Self::keeps_unspreadable`]; `Some(true)`,
-    /// row `this-mapped-spread`): itself, a union's member or an
-    /// intersection's part (at any depth, each type once; the first found
-    /// names the row).
-    fn holds_this(&mut self, expression: Node) -> Option<bool> {
-        let Some(ty) = self
-            .checker
-            .typed_facts()
-            .expression(expression)
-            .map(|facts| facts.ty)
-        else {
-            return None;
-        };
-        self.checker.begin_query();
-        let mut this_types: Option<Vec<TypeId>> = None;
-        let mut pending = vec![ty];
-        let mut seen = FxHashSet::default();
-        while let Some(ty) = pending.pop() {
-            if !seen.insert(ty) {
-                continue;
-            }
-            if self.checker.is_this_type_parameter(ty) {
-                return Some(false);
-            }
-            let data = self.checker.ty(ty);
-            if data.flags.intersects(TypeFlags::UNION_OR_INTERSECTION) {
-                pending.extend(data.types().iter().copied());
-            } else if data.object_flags.intersects(ObjectFlags::MAPPED) {
-                // The `this` types of the classes around the spread, once.
-                let this_types =
-                    this_types.get_or_insert_with(|| self.enclosing_this_types(expression));
-                if self.keeps_unspreadable(ty, this_types) {
-                    return Some(true);
-                }
-            }
-        }
-        None
-    }
-
-    /// The `this` types of the classes around `node`, the nearest first
-    /// (a value of a mapped type over an outer class's `this` may reach a
-    /// spread in an inner class's member).
-    fn enclosing_this_types(&mut self, node: Node) -> Vec<TypeId> {
-        let ast = self.ast;
-        let mut found = Vec::new();
-        let mut current = node.parent(ast);
-        while current.is_some() {
-            if crate::ast::is_class_like(ast, current) {
-                let symbol = self.checker.get_symbol_of_declaration(current);
-                if symbol.is_some() {
-                    let declared = self.checker.get_declared_type_of_symbol(symbol);
-                    if let Some(interface) = self.checker.ty(declared).data.as_interface_type() {
-                        let this = interface.this_type();
-                        if this.is_some() {
-                            found.push(this);
-                        }
-                    }
-                }
-            }
-            current = current.parent(ast);
-        }
-        found
-    }
-
-    /// O-162: whether the mapped type `ty` gives a property, not optional
-    /// nor of a type that admits `undefined`, that takes a member of the
-    /// instance of a class of the `this` types `this_types` that is not
-    /// spreadable: TypeScript's own criterion, `isSpreadableProperty` (a
-    /// method or an accessor a class declares), of the instance's member of
-    /// the property's name ([`Self::takes_member`]: `Readonly<this>`,
-    /// `Pick<this, "m">`, `{ [K in "m"]: this[K] }`, `DeepReadonly<this>`).
-    /// The copy JavaScript makes holds the instance's own fields only. Each
-    /// type is judged once per class, the smaller of its properties and
-    /// the class's members looked up in the other by name, so a spread
-    /// costs a record's lookup per class around it.
-    fn keeps_unspreadable(&mut self, ty: TypeId, this_types: &[TypeId]) -> bool {
-        this_types
-            .iter()
-            .any(|&this| self.keeps_unspreadable_of(ty, this))
-    }
-
-    /// [`Self::keeps_unspreadable`] of the class of one `this` type:
-    /// the smaller of the type's properties and the class's members
-    /// looked up in the other by name. Recorded per type and `this`.
-    fn keeps_unspreadable_of(&mut self, ty: TypeId, this: TypeId) -> bool {
-        if let Some(&known) = self.unspreadable.get(&(ty, this)) {
-            return known;
-        }
-        let properties = self.spread_properties(ty);
-        let members = self.unspreadable_members(this);
-        let pairs: Vec<(TypeId, SymbolId)> = if properties.order.len() <= members.order.len() {
-            properties
-                .order
-                .iter()
-                .filter_map(|&(name, property)| {
-                    members.by_name.get(&name).map(|&member| (property, member))
-                })
-                .collect()
-        } else {
-            members
-                .order
-                .iter()
-                .filter_map(|&(name, member)| {
-                    properties
-                        .by_name
-                        .get(&name)
-                        .map(|&property| (property, member))
-                })
-                .collect()
-        };
-        let answer = pairs
-            .into_iter()
-            .any(|(property, member)| self.takes_member(property, this, member));
-        self.unspreadable.insert((ty, this), answer);
-        answer
-    }
-
-    /// The properties of the type `ty` a spread's copy must hold: not
-    /// optional, and of a type that admits no `undefined` (one that admits
-    /// it holds JavaScript's absent member too: `{ [K in keyof this]:
-    /// this[K] | undefined }`). Recorded per type.
-    fn spread_properties(&mut self, ty: TypeId) -> Rc<Named<TypeId>> {
-        if let Some(known) = self.spread_properties.get(&ty) {
-            return Rc::clone(known);
-        }
-        let mut found = Named::default();
-        for property in self.checker.get_properties_of_type(ty).iter().copied() {
-            let data = self.checker.sym(property);
-            if data.flags.intersects(SymbolFlags::OPTIONAL) {
-                continue;
-            }
-            let name = data.name;
-            let property_type = self.checker.get_type_of_symbol(property);
-            if !self
-                .checker
-                .maybe_type_of_kind(property_type, TypeFlags::UNDEFINED)
-            {
-                found.push(name, property_type);
-            }
-        }
-        let found = Rc::new(found);
-        self.spread_properties.insert(ty, Rc::clone(&found));
-        found
-    }
-
-    /// The members of the instance of the class of the `this` type `this`
-    /// that are not spreadable, with their names. Recorded per class.
-    fn unspreadable_members(&mut self, this: TypeId) -> Rc<Named<SymbolId>> {
-        if let Some(known) = self.unspreadable_members.get(&this) {
-            return Rc::clone(known);
-        }
-        let instance = self.checker.get_constraint_of_type_parameter(this);
-        let mut found = Named::default();
-        if instance.is_some() {
-            for member in self
-                .checker
-                .get_properties_of_type(instance)
-                .iter()
-                .copied()
-            {
-                if !self.checker.is_spreadable_property(member) {
-                    found.push(self.checker.sym(member).name, member);
-                }
-            }
-        }
-        let found = Rc::new(found);
-        self.unspreadable_members.insert(this, Rc::clone(&found));
-        found
-    }
-
-    /// Whether a property of the type `property` takes the instance's
-    /// member `member` (of the class of the `this` type `this`): the type
-    /// is over `this` (its instantiation at the instance is another type),
-    /// holds there the member's own type ([`Self::holds_type`]: `this[K]`,
-    /// a mapping of it, `this[K] | null`; not a copy the checker makes of a
-    /// type of another class declared in a body, which it instantiates
-    /// though it names no `this`), and the member's type is assignable to
-    /// it (or, generic, `(this & T)["m"]`, to its base constraint, which the
-    /// checker relates the instance to): the instance, whose member is its
-    /// prototype's, may be the value. Of `{ [K in "m"]: this }`, `() =>
-    /// this`, the instance cannot be, so the value holds the property as
-    /// its own. Recorded per type, `this` and member.
-    fn takes_member(&mut self, property: TypeId, this: TypeId, member: SymbolId) -> bool {
-        if let Some(&known) = self.takes_member.get(&(property, this, member)) {
-            return known;
-        }
-        let instance = self.checker.get_constraint_of_type_parameter(this);
-        let answer = instance.is_some() && {
-            let mapper = self.checker.new_type_mapper(&[this], &[instance]);
-            let at_instance = self.checker.instantiate_type(property, mapper);
-            let member_type = self.checker.get_type_of_symbol(member);
-            at_instance != property
-                && self.holds_type(at_instance, member_type)
-                && (self.checker.is_type_assignable_to(member_type, at_instance) || {
-                    let constraint = self.checker.get_base_constraint_or_type(at_instance);
-                    constraint != at_instance
-                        && self.checker.is_type_assignable_to(member_type, constraint)
-                })
-        };
-        self.takes_member.insert((property, this, member), answer);
-        answer
-    }
-
-    /// Whether the type `ty` holds the type `target`: is it, or holds it
-    /// as a union's member, an intersection's part, an alias's or a
-    /// reference's type argument, or in its base constraint (of a generic
-    /// type), each type once. Past [`MAX_HELD_STEPS`] types, held (the
-    /// fail-safe: the rule's other tests still decide).
-    fn holds_type(&mut self, ty: TypeId, target: TypeId) -> bool {
-        let mut pending = vec![ty];
-        let mut seen = FxHashSet::default();
-        while let Some(current) = pending.pop() {
-            if current == target {
-                return true;
-            }
-            if !seen.insert(current) {
-                continue;
-            }
-            if seen.len() > MAX_HELD_STEPS {
-                return true;
-            }
-            let data = self.checker.ty(current);
-            if let Some(alias) = &data.alias {
-                pending.extend(alias.type_arguments.iter().copied());
-            }
-            let flags = data.flags;
-            if flags.intersects(TypeFlags::UNION_OR_INTERSECTION) {
-                pending.extend(data.types().iter().copied());
-            } else if data.object_flags.intersects(ObjectFlags::REFERENCE) {
-                pending.extend(self.checker.get_type_arguments(current).iter().copied());
-            } else if flags.intersects(TypeFlags::INSTANTIABLE) {
-                let constraint = self.checker.get_base_constraint_of_type(current);
-                if constraint.is_some() {
-                    pending.push(constraint);
-                }
-            }
-        }
-        false
     }
 
     /// O-167: whether the class `class`'s base instance has a member of the

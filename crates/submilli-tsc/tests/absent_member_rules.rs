@@ -875,16 +875,18 @@ fn a_rest_target_writes_and_a_spread_reads() {
     accepted(
         "class W { set w(o: { b: number }) {} static set s(o: { b: number }) {} m(): void { let a = 0; ({ a, ...this.w } = { a: 1, b: 2 }); ({ a, ...W.s } = { a: 1, b: 2 }); console.log(a); } }\n",
     );
-    for body in [
-        "const x = [...o.w];",
-        "const x = { ...o.w };",
-        "for (const n of [...o.w]) { }",
-    ] {
+    for body in ["const x = [...o.w];", "for (const n of [...o.w]) { }"] {
         write_only(
             &format!("{WRITE_ONLY_LIST}function f(o: W): void {{ {body} }}\n"),
             &["o.w"],
         );
     }
+    write_only(
+        &format!(
+            "{WRITE_ONLY}function f(o: {{ w: W }}, i: W): void {{ const x = {{ ...{{ w: i.w }} }}; }}\n"
+        ),
+        &["i.w"],
+    );
 }
 
 #[test]

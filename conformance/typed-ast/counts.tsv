@@ -90,7 +90,7 @@ refused-construct	the overloads of the constructor of the class `…`	EXT-001	54
 refused-construct	the private name `…` beside a member named by its text, of the class `…`	EXT-001	1
 refused-construct	the read of `…` in a pattern, of a value of the type `…`	INT-098	3
 refused-construct	the reference to `…`	INT-098	4
-refused-construct	the spread of a value of type `…`	PRF-061	1
+refused-construct	the spread of a value of type `…`	INT-098	1
 refused-construct	the static member `…` that no class declares, written as `…`	INT-098	2
 refused-construct	the static member that no class declares, written as `…`	INT-098	2
 refused-construct	the type `…`	INT-098	291

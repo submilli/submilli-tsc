@@ -1037,7 +1037,7 @@ fn a_functions_tree_is_the_same_wherever_the_functions_are_declared() {
         // by callers before and after.
         &[
             "function copy(v: { a: number } | { b: string }) {\n  return { ...v, w: 1 };\n}\n",
-            "interface P {\n  p: number;\n}\nfunction lift<T extends object>(t: T, q: P) {\n  return { ...t, ...q, z: copy({ a: 1 }).w };\n}\n",
+            "interface P {\n  p: number;\n}\nfunction lift<T extends { y: number }>(t: T, q: P) {\n  return { ...t, ...q, z: copy({ a: 1 }).w };\n}\n",
             "function main(): number {\n  return copy({ b: \"s\" }).w + lift({ y: 2 }, { p: 3 }).p;\n}\n",
         ],
         // Keys and elements (INT-033): return types inferred from a key

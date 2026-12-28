@@ -323,9 +323,6 @@ pub(super) struct Lowerer<'l, 'a> {
     /// How each type parameter met is a variadic element beside fixed
     /// ones (`variadic_uses`, INT-091).
     pub(super) variadic_uses: super::variadic_uses::VariadicUses,
-    /// The names of each source file asked that stand for a value, by its
-    /// symbol (`object_assign`).
-    pub(super) names_of_files: FxHashMap<Node, FxHashMap<SymbolId, Rc<[Node]>>>,
     /// The checker types of one call signature with type parameters met
     /// so far (`structures`): generic function types, wherever they are
     /// (INT-038, INT-049).
@@ -1184,7 +1181,6 @@ impl<'l, 'a> Lowerer<'l, 'a> {
             class_expressions_walked: FxHashSet::default(),
             lowered_types: FxHashMap::default(),
             variadic_uses: super::variadic_uses::VariadicUses::default(),
-            names_of_files: FxHashMap::default(),
             generic_function_types: FxHashSet::default(),
             callee_instances: FxHashMap::default(),
             packed_argument_slots: FxHashMap::default(),

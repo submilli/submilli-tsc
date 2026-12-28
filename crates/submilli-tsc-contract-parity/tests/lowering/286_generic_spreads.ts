@@ -3,10 +3,11 @@
 // (`Partial<T>`, `Pick<T, K>`), beside other members (INT-032): the
 // literal, of TypeScript's generic type (`T & { x: number }`), is built by
 // name at run time and viewed as that type; the members run and copy in
-// order.
+// order. (Of a bound of named fields: any other is row `generic-spread`'s
+// error, O-133, PRF-061.)
 interface Named { name: string }
-function withX<T extends object>(t: T) { return { ...t, x: 1 }; }
-function under<T extends object>(t: T) { return { x: 1, ...t }; }
+function withX<T extends { a: number }>(t: T) { return { ...t, x: 1 }; }
+function under<T extends { x: number } | { y: number }>(t: T) { return { x: 1, ...t }; }
 function tagged<T extends Named>(t: T) { return { ...t, tag: t.name.length }; }
 function partial<T>(p: Partial<T>) { const o = { ...p, x: 1 }; return o.x; }
 function picked<T, K extends keyof T>(p: Pick<T, K>) { const o = { x: 2, ...p }; return Object.keys(o).length; }
