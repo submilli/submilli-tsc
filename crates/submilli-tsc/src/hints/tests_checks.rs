@@ -1,6 +1,9 @@
 //! Tests of the tuple-bounds, index, definite-assignment and cast hints
 //! (DIA-007).
 
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
 use super::tests::{checked_alone, checked_hints, structured};
 use crate::diagnostic::{Diagnostic, Help};
 
@@ -1025,5 +1028,291 @@ fn a_read_past_a_tuples_end_at_a_place_the_profile_rejects_gets_the_at_in_words(
         [[
             "[note] a read with `.at(5)` is of type `number | undefined` (it gives `undefined` past the tuple's end), which the use here must take"
         ]]
+    );
+}
+
+// --- Arrays made and filled (row `filled-array-element`) ----------------
+
+/// What the rewrite of a `new Array(n)` of no type argument says.
+const NO_ELEMENT_TYPE: &str =
+    "`new Array(n)` with no type argument is an `unknown[]`; write the type of its elements";
+
+#[test]
+fn an_array_filled_with_no_type_argument_is_given_it() {
+    for (source, code, argument) in [
+        (
+            "const xs: number[] = new Array(3).fill(0);\n",
+            "TS2322",
+            "number",
+        ),
+        // The place's element type, where the value is of it.
+        (
+            "const xs: (number | null)[] = new Array(3).fill(null);\n",
+            "TS2322",
+            "number | null",
+        ),
+        (
+            "const xs: readonly (string | number)[] | null = new Array(3).fill(0);\n",
+            "TS2322",
+            "string | number",
+        ),
+        (
+            "let xs: number[] = [];\nxs = new Array(3).fill(0);\n",
+            "TS2322",
+            "number",
+        ),
+        (
+            "const o: { a: boolean[] } = { a: new Array(3).fill(false) };\n",
+            "TS2322",
+            "boolean",
+        ),
+        (
+            "function f(): string[] {\n  return new Array(3).fill(\"\");\n}\n",
+            "TS2322",
+            "string",
+        ),
+        (
+            "function f(xs: number[]): void {}\nf(new (Array)(3)[\"fill\"](0));\n",
+            "TS2345",
+            "number",
+        ),
+        // A variable that holds it, and an element of it.
+        (
+            "const dp = new Array(3).fill(0);\nconst xs: number[] = dp;\n",
+            "TS2322",
+            "number",
+        ),
+        (
+            "let dp = new Array(3).fill(0);\ndp[1] = dp[0] + 1;\n",
+            "TS2571",
+            "number",
+        ),
+        (
+            "const dp = new Array(3).fill(false);\nconst x = dp[0]!;\nconst n: boolean = x;\n",
+            "TS2322",
+            "boolean",
+        ),
+        (
+            "const dp = new Array(3).fill(0);\nconst x = dp[0];\nconst n = x + 1;\n",
+            "TS18046",
+            "number",
+        ),
+        (
+            "const dp = new Array(3).fill(0);\nconst n = Math.max(...dp);\n",
+            "TS2345",
+            "number",
+        ),
+        (
+            "const x0 = new Array(3).fill(0);\nconst x1 = x0;\nconst x2 = x1;\nconst xs: number[] = x2;\n",
+            "TS2322",
+            "number",
+        ),
+        // A literal, held in the array alone.
+        (
+            "type V = { v: string | null };\nconst vs: V[] = new Array(3).fill({ v: \"a\" });\n",
+            "TS2322",
+            "V",
+        ),
+        // (A read's own type, not the place's.)
+        (
+            "const dp = new Array(3).fill(0);\nconst n: number | null = dp[0];\n",
+            "TS2322",
+            "number",
+        ),
+        (
+            "interface P { x: number }\nconst p: P = { x: 1 };\nconst ps: P[] = new Array(3).fill(p);\n",
+            "TS2322",
+            "P",
+        ),
+        (
+            "enum E { A, B }\nconst es = new Array(3).fill(E.A);\nconst e: E = es[0];\n",
+            "TS2322",
+            "E",
+        ),
+        (
+            "const ms: Map<string, { v: number }[]>[] = new Array(3).fill(new Map<string, { v: number }[]>());\n",
+            "TS2322",
+            "Map<string, { v: number; }[]>",
+        ),
+        // An array filled with another gets both.
+        (
+            "const g: number[][] = new Array(3).fill(new Array(2).fill(0));\n",
+            "TS2322",
+            "number[]>(3).fill(new Array<number",
+        ),
+        (
+            "const g = new Array(3).fill((new Array(2).fill(0)));\nconst n: number = g[0][0];\n",
+            "TS2571",
+            "number[]>(3).fill((new Array<number",
+        ),
+        (
+            "const g: (number | null)[][] = new Array(3).fill(new Array(2).fill(null));\n",
+            "TS2322",
+            "(number | null)[]>(3).fill(new Array<number | null",
+        ),
+        // The rows of a grid.
+        (
+            "const g: number[][] = Array.from({ length: 2 }, () => new Array(2).fill(0));\n",
+            "TS2322",
+            "number",
+        ),
+        (
+            "const g = Array.from({ length: 2 }, () => new Array(2).fill(0));\ng[0]![1] = g[0]![0] + 1;\n",
+            "TS2571",
+            "number",
+        ),
+    ] {
+        let expected = format!("[rewrite] {NO_ELEMENT_TYPE}: `<{argument}>`");
+        assert!(
+            one(source, code).contains(&expected),
+            "{source}: {:?}",
+            one(source, code)
+        );
+        let rewritten = applied(source, code);
+        assert_eq!(rewritten.len(), 1, "{source}");
+        assert!(codes(&rewritten[0]).is_empty(), "{}", rewritten[0]);
+    }
+}
+
+#[test]
+fn an_array_filled_with_a_value_that_tells_no_type_is_given_its_repair_in_words() {
+    for source in [
+        "const dp = new Array(3).fill(null);\nconst n: number = dp[0];\n",
+        "const dp = new Array(3).fill([]);\nconst n: number[] = dp[0];\n",
+        "function f(v: unknown): void {\n  const xs: number[] = new Array(3).fill(v);\n}\n",
+        // A literal, whose type is the place's.
+        "const dp: [number, string][] = new Array(3).fill([0, \"a\"]);\n",
+        // A type whose name is not in scope there, or is another's.
+        "function mk() {\n  class Q { x = 1; }\n  return new Q();\n}\nconst q: { x: number } = new Array(3).fill(mk())[0];\n",
+        "type A = { v: string };\nconst a: A = { v: \"\" };\nlet xs: A[] = [];\nfunction h(): void {\n  type A = { w: number };\n  xs = new Array(3).fill(a);\n}\n",
+        // A type that has no name, or is no type to write.
+        "const s: { readonly prototype: object } = new Array(3).fill(class { x = 1; })[0];\n",
+        "const v = [Symbol.iterator] as const;\nconst s: readonly symbol[] = new Array(3).fill(v)[0];\n",
+        // One longer than the repair writes.
+        "const big = { aaaaaaaaaaaaaaaaaaaaaaaaaaa: 1, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: 2, cccccccccccccccccccccc: 3 };\nconst o: { aaaaaaaaaaaaaaaaaaaaaaaaaaa: number } = new Array(3).fill(big)[0];\n",
+        // One nothing writes, in an array filled with another.
+        "const g = new Array(3).fill(new Array(2).fill(null));\nconst n: number[] = g[0];\n",
+    ] {
+        assert!(
+            one(source, "TS2322").contains(&format!(
+                "[note] {NO_ELEMENT_TYPE}, with each type that is stored there later: `new Array<T>(n).fill(v)`"
+            )),
+            "{source}: {:?}",
+            one(source, "TS2322")
+        );
+    }
+}
+
+#[test]
+fn an_error_of_another_array_or_value_gets_no_type_argument() {
+    for (source, code) in [
+        // One that has its type, by an argument or a cast.
+        (
+            "const xs: string[] = new Array<number>(3).fill(0);\n",
+            "TS2322",
+        ),
+        (
+            "const xs: string[] = new (Array<number>)(3).fill(0);\n",
+            "TS2322",
+        ),
+        (
+            "const xs: string[] = (new Array(3) as number[]).fill(0);\n",
+            "TS2322",
+        ),
+        (
+            "const dp: unknown[] = new Array(3).fill(0);\nconst xs: number[] = dp;\n",
+            "TS2322",
+        ),
+        // An enum takes no number here (row `nominal-enums`).
+        (
+            "enum E { A, B }\nconst xs: E[] = new Array(3).fill(0);\n",
+            "TS2322",
+        ),
+        // A value another place holds at a narrower type (O-21).
+        (
+            "type V = { v: string | null };\nconst o = { v: \"a\" };\nconst vs: V[] = new Array(3).fill(o);\n",
+            "TS2322",
+        ),
+        // One more names away than the repair follows.
+        (
+            "const x0 = new Array(3).fill(0);\nconst x1 = x0;\nconst x2 = x1;\nconst x3 = x2;\nconst x4 = x3;\nconst x5 = x4;\nconst x6 = x5;\nconst x7 = x6;\nconst xs: number[] = x7;\n",
+            "TS2322",
+        ),
+        // A place that takes no such value: its error stays.
+        (
+            "const dp = new Array(3).fill(0);\nconst s: string = dp[\"length\"];\n",
+            "TS2322",
+        ),
+        (
+            "function f(s: string): void {}\nconst dp = new Array(3).fill(0);\nf(dp);\n",
+            "TS2345",
+        ),
+        ("const xs: string[] = new Array(3).fill(0);\n", "TS2322"),
+        (
+            "const t: [number, number] = new Array(2).fill(0);\n",
+            "TS2322",
+        ),
+        (
+            "const dp = new Array(3).fill(0);\nconst s: string = dp[0];\n",
+            "TS2322",
+        ),
+        // The element form, and a call whose value is no such array.
+        (
+            "const xs: number[] = new Array(\"a\").fill(\"b\");\n",
+            "TS2322",
+        ),
+        (
+            "function n(f: () => unknown): number { return 1; }\nconst s: string = n(() => new Array(3).fill(0));\n",
+            "TS2322",
+        ),
+        (
+            "function f(x: unknown): number {\n  return x;\n}\n",
+            "TS2322",
+        ),
+        (
+            "function f(x: unknown): number {\n  return x + 1;\n}\n",
+            "TS18046",
+        ),
+    ] {
+        assert!(
+            one(source, code)
+                .iter()
+                .all(|help| !help.contains("new Array(n)")),
+            "{source}: {:?}",
+            one(source, code)
+        );
+    }
+}
+
+/// A type of four levels, each of 30 members of the one before, is not read
+/// at each path; nor is a chain of arrays one in another.
+#[test]
+fn the_type_of_a_filled_value_is_read_in_bounded_time() {
+    let mut source = "const l0 = { v: 1 };\n".to_owned();
+    for level in 1..4 {
+        let members: Vec<String> = (0..30)
+            .map(|member| format!("m{member}: l{}", level - 1))
+            .collect();
+        writeln!(source, "const l{level} = {{ {} }};", members.join(", ")).unwrap();
+    }
+    source.push_str("const xs: { readonly m0: object }[] = new Array(3).fill(l3);\n");
+    let start = Instant::now();
+    assert_eq!(
+        one(&source, "TS2322")
+            .iter()
+            .filter(|help| help.contains(NO_ELEMENT_TYPE))
+            .count(),
+        1
+    );
+    let chain = format!(
+        "const g = {}0{};\nconst n: number[] = g[0];\n",
+        "new Array(2).fill(".repeat(200),
+        ")".repeat(200)
+    );
+    assert!(one(&chain, "TS2322").len() <= 1);
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
     );
 }

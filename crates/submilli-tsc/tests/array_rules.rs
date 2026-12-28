@@ -221,6 +221,74 @@ fn a_length_form_that_fill_fills_at_once_is_accepted() {
     );
 }
 
+/// I-1136: the constructor at type arguments of its own is the constructor:
+/// its length form is the rule's, but where `.fill(v)` fills it at once.
+#[test]
+fn an_instantiation_expression_of_the_constructor_is_the_constructor() {
+    let n = "const n: number = 3;\n";
+    for filled in [
+        "new (Array<string>)(n).fill(\"a\")",
+        "(new (Array<string>)(n)).fill(\"a\")",
+        "new ((Array)<string>)(n).fill(\"a\")",
+        "(new (Array<number>)(n) as number[])[\"fill\"](0)",
+        // The element form.
+        "new (Array<string>)(\"a\")",
+        "new (Array<number>)(n, n)",
+        "new (Array<number>)()",
+    ] {
+        let source = format!("{n}const a = {filled};\n");
+        assert_eq!(found(&source), [], "{filled}");
+    }
+    for (source, at) in [
+        (
+            "const a = new (Array<string>)(n);\n",
+            "new (Array<string>)(n)",
+        ),
+        (
+            "const a = new (Array<string>)(n).length;\n",
+            "new (Array<string>)(n)",
+        ),
+        (
+            "const a = new (Array<string>)(n).fill(\"a\", 1);\n",
+            "new (Array<string>)(n)",
+        ),
+        (
+            "function f(x: number | string) {\n  return new (Array<number | string>)(x).fill(0);\n}\n",
+            "new (Array<number | string>)(x)",
+        ),
+    ] {
+        rejected(&format!("{n}{source}"), &[at]);
+    }
+    // Held by another name or type, which the lowering does not take yet
+    // (STC0025): the rule's error beside that.
+    for (source, at) in [
+        (
+            "const A = Array<string>;\nconst a = new A(n);\n",
+            "new A(n)",
+        ),
+        (
+            "const A = Array<string>;\nconst a = new A(n).fill(\"a\");\n",
+            "new A(n)",
+        ),
+        (
+            "function f(C: typeof Array<string>) {\n  return new C(3);\n}\n",
+            "new C(3)",
+        ),
+    ] {
+        let (rule, _) = split(&format!("{n}{source}"));
+        assert_eq!(rule, [at], "{source}");
+    }
+    // Another class's: a generic one, the prelude's, and one below `Array`,
+    // whose signatures are the constructor's own.
+    for source in [
+        "class G<T> {\n  constructor(n: number, t?: T) {}\n}\nconst a = new (G<string>)(n);\n",
+        "const a = new (Set<string>)();\n",
+        "class K<T> extends Array<T> {}\nconst a = new (K<string>)(n);\n",
+    ] {
+        accepted(&format!("{n}{source}"));
+    }
+}
+
 /// The call form has the pin's TS2348 alone, until the prelude declares it
 /// (I-908).
 #[test]

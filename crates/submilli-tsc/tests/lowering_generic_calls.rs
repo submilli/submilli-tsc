@@ -160,7 +160,7 @@ fn a_generic_method_of_the_global_scope_boxes_what_its_declaration_types_by_a_ty
 #[test]
 fn a_length_form_that_fill_fills_is_the_preludes_with_length() {
     let typed_ast = lowered(
-        "function f<T, N extends number>(n: number, m: N, v: T): number {\n  const a = new Array(n).fill(0);\n  const b = new Array<T>(m).fill(v);\n  const c = (new Array(n) as string[]).fill(\"x\");\n  const d = new Array(1, 2).fill(0);\n  return a.length + b.length + c.length + d.length;\n}\n",
+        "function f<T, N extends number>(n: number, m: N, v: T): number {\n  const a = new Array(n).fill(0);\n  const b = new Array<T>(m).fill(v);\n  const c = (new Array(n) as string[]).fill(\"x\");\n  const d = new Array(1, 2).fill(0);\n  const e = new (Array<string>)(2).fill(\"a\");\n  return a.length + b.length + c.length + d.length + e.length;\n}\n",
     );
     assert_eq!(
         described_calls(&typed_ast),
@@ -173,6 +173,8 @@ fn a_length_form_that_fill_fills_is_the_preludes_with_length() {
             "submilli:prelude#Array.fill<>(boxed, plain, plain): string[]",
             "submilli:prelude#ArrayConstructor.(new)(1): number[]",
             "submilli:prelude#Array.fill<>(boxed, plain, plain): number[]",
+            "submilli:prelude#ArrayConstructor#withLength(1): string[]",
+            "submilli:prelude#Array.fill<>(boxed, plain, plain): string[]",
         ]
     );
     assert!(

@@ -307,7 +307,8 @@ is the row's own proposal.
 | `void-object-test` | `typeof v === "object"` takes `void` away | build: O-254's rule |
 | `spread-normalized-member` | `(o \|\| { ...x }).b` where the spread holds a `b` | build, rare |
 | `tuple-rest-moved-elements` | `p.unshift(0)` moves a tuple's other elements | build with the lowering of such a tuple; no program runs so yet |
-| `filled-array-element` | `new Array(3).fill(0)` is `unknown[]` here and `any[]` in TypeScript | build (PRF-065): it accepts what TypeScript accepts |
+| `filled-array-element` | `new Array(3).fill(0)` is `unknown[]` here and `any[]` in TypeScript | build (PRF-065): it accepts what TypeScript accepts, but rejects a later store of another type (`new Array(3).fill(null)`, then `a[0] = 1`); until then the errors name the repair `new Array<number>(3)` (D-1390) |
+| `implicit-index-hidden-member` | `{ v: string }` that holds a `w: 5`, at `{ [k: string]: string }` | ask: sound, but it rejects a common way to pass a record (found by PRF-065, I-2005) |
 | `routed-primitive-view` | a primitive that reaches an index signature's type through `{}` | build its first part: `{}` is not assignable to such a type; O-190's facts are then needless |
 | `empty-object-at-generic-partial` | `{}` as a `Partial<T>` | build, or keep with `T` unbounded: rare |
 | `guard-constraint-variance` | none: O-21 refuses `its.filter((i): i is { v: number } => i.v !== null)` | build (PRF-110): a relaxation, of a form programs often write |

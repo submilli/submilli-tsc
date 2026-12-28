@@ -8,7 +8,8 @@
 //! before the program reads one. That holds where:
 //!
 //! - the callee is the global `Array` by its name, whose value no other
-//!   name stands for;
+//!   name stands for, or that at type arguments of its own (`new
+//!   (Array<string>)(n)`, an instantiation expression, PRF-065);
 //! - its one argument is a number by its type: of a type assignable to
 //!   `number` that is neither `any` nor `never`. (A `number | string` may
 //!   be the array's one element, and no `n` copies.);
@@ -170,11 +171,16 @@ fn is_fill_of_one_value(ast: &Ast, receiver: Node) -> bool {
 }
 
 /// Whether `callee` is the global `Array` by its name, in parentheses or
-/// not: a read with no effect.
+/// an instantiation expression or not: a read with no effect. Down the
+/// source: bounded by its size.
 fn names_the_array_constructor(checker: &mut Checker<'_>, ast: &Ast, callee: Node) -> bool {
+    let mut callee = skip_parentheses(ast, callee);
+    while callee.kind(ast) == SyntaxKind::ExpressionWithTypeArguments {
+        callee = skip_parentheses(ast, callee.expression(ast));
+    }
     let named = checker
         .typed_facts()
-        .expression(skip_parentheses(ast, callee))
+        .expression(callee)
         .and_then(|facts| facts.symbol);
     named.is_some() && named == crate::namespace_rules::global_value(checker, "Array")
 }

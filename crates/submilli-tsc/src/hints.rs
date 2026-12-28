@@ -49,6 +49,9 @@
 //! - **Values of `Object.assign`** (`assigned_values`, PRF-061): why a
 //!   member of a source is none of the call's value.
 //!
+//! - **Arrays made and filled** (`filled_arrays`, PRF-065): the type argument
+//!   of a `new Array(n).fill(v)`, at an error of its `unknown` elements.
+//!
 //! All the hints of one program share one budget of work ([`WORK`],
 //! `rank::Work`, D-830): a program that spends it gets no more hints.
 
@@ -77,6 +80,7 @@ mod calls;
 mod casts;
 mod definite;
 mod exports;
+mod filled_arrays;
 mod flow;
 mod lift;
 mod members;
@@ -367,6 +371,7 @@ pub(crate) fn attach(
         if (Family::of(diagnostic.code).is_some()
             || diagnostic.submilli_rule.is_some()
             || void_values::may_be_of_void(diagnostic.code)
+            || filled_arrays::may_be_of_unknown(diagnostic.code)
             || renders
             || refused.holds(diagnostic.file))
             && files.is_source(diagnostic.file)
@@ -493,6 +498,7 @@ pub(crate) fn attach(
                 helps.extend(hinter.refused_narrowings(&refused, node, &mut related)?);
                 helps.extend(hinter.void_note(diagnostic, node));
                 helps.extend(hinter.assigned_note(diagnostic, node));
+                helps.extend(hinter.filled_array_repair(diagnostic, node)?);
             }
             let mut named = None;
             if let Some(row) = diagnostic.submilli_rule

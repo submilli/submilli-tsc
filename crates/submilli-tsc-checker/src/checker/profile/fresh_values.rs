@@ -15,9 +15,10 @@
 //! each part that is made there marked ([`ObjectFlags::HELD_HERE`]), and
 //! the relation is asked of that type: an object or array literal, down its
 //! own members and elements; each way out of a conditional, a logical or a
-//! comma operator; and the result of a call that runs a function the callee
-//! surely is (a function's declaration, a `const`'s function), by what that
-//! function returns, or a method of the library's that makes an array
+//! comma operator; the array a `new` of the library's `Array` makes, of the
+//! elements it is given; and the result of a call that runs a function the
+//! callee surely is (a function's declaration, a `const`'s function), by what
+//! that function returns, or a method of the library's that makes an array
 //! ([`MAKES_ARRAYS`]), with what its callback returns as the elements, or an
 //! iterator of entries ([`MAKES_ENTRIES`]), whose tuples are made there; the
 //! variable that one expression alone reads ([`super::read_once`]); and a
@@ -56,7 +57,8 @@
 use super::member_variance::ARRAY;
 use super::relations::{SignatureHooks, Undecided};
 use super::written_values::{
-    has_plain_name, holds_itself, is_value, made_elsewhere, past_transparent, reads_literals_alone,
+    constructed_array, has_plain_name, holds_itself, is_value, made_elsewhere, past_transparent,
+    reads_literals_alone,
 };
 use crate::prelude::*;
 
@@ -69,7 +71,7 @@ pub(super) const DEPTH: usize = 48;
 
 /// The default library's methods that return an array they make, by the
 /// names of their owner's type and their own, with how each fills it.
-const MAKES_ARRAYS: [(&str, &str, Filled); 25] = [
+const MAKES_ARRAYS: [(&str, &str, Filled); 27] = [
     ("Array", "map", Filled::ByCallback(0)),
     ("Array", "flatMap", Filled::ByCallbacksArrays(0)),
     ("Array", "filter", Filled::FromReceiver),
@@ -95,6 +97,8 @@ const MAKES_ARRAYS: [(&str, &str, Filled); 25] = [
     ("String", "split", Filled::Otherwise),
     ("Array", "sort", Filled::Receiver),
     ("Array", "reverse", Filled::Receiver),
+    ("Array", "copyWithin", Filled::Receiver),
+    ("Array", "fill", Filled::ReceiverGiven(0)),
 ];
 
 /// The default library's methods that return an iterator of entries, each a
@@ -122,8 +126,18 @@ enum Filled {
     FromReceiver,
     /// It is the receiver itself.
     Receiver,
+    /// It is the receiver itself, with this argument at some positions, or
+    /// at each where it is the only one.
+    ReceiverGiven(usize),
     /// Other values.
     Otherwise,
+}
+
+impl Filled {
+    /// Whether the array is the receiver, which the method does not make.
+    fn is_receiver(self) -> bool {
+        matches!(self, Filled::Receiver | Filled::ReceiverGiven(_))
+    }
 }
 
 /// The functions of the default library's that an array's method may call
@@ -303,7 +317,7 @@ impl Checker<'_> {
             if self.get_return_type_of_signature(member) != source {
                 continue;
             }
-            if matches!(filled, Filled::Receiver) && !self.is_made_receiver(call, source) {
+            if filled.is_receiver() && !self.is_made_receiver(call, source) {
                 return None;
             }
             found = true;
@@ -708,6 +722,7 @@ impl Checker<'_> {
                 self.fresh_array(value, ty, walk)
             }
             SyntaxKind::CallExpression => self.fresh_call(value, walk),
+            SyntaxKind::NewExpression => self.fresh_construction(value, walk),
             SyntaxKind::Identifier => self.fresh_name(value, walk),
             SyntaxKind::NonNullExpression => {
                 let built = self.fresh_type(value.expression(ast), None, walk);
@@ -1209,6 +1224,15 @@ impl Checker<'_> {
         })
     }
 
+    /// Whether each value of the type `ty` is one that this module marked.
+    fn is_wholly_held(&mut self, ty: TypeId) -> bool {
+        self.union_members(ty).into_iter().all(|member| {
+            self.ty(member)
+                .object_flags
+                .intersects(ObjectFlags::HELD_HERE)
+        })
+    }
+
     /// What a member of the object literal `literal` that a computed name
     /// writes may be: one of its values; none where another member's kind is
     /// written there.
@@ -1262,9 +1286,24 @@ impl Checker<'_> {
             return self.held_reference(ty, &[part]);
         }
         // (The type of an only element is the elements'.)
-        let only = stated.first().copied().filter(|_| elements.len() == 1);
+        let all = stated.first().copied()?;
+        let only = (elements.len() == 1).then_some(all);
+        let element = self.fresh_elements(&elements, all, only, walk);
+        self.held_reference(ty, &[element])
+    }
+
+    /// The elements that an array given `elements`, each a value or a spread,
+    /// is made of, of the pin's type `all`; `only`: that of an only one.
+    fn fresh_elements(
+        &mut self,
+        elements: &[Node],
+        all: TypeId,
+        only: Option<TypeId>,
+        walk: &mut Walk,
+    ) -> Built {
+        let ast = self.ast;
         let mut parts = Vec::with_capacity(elements.len());
-        for element in elements {
+        for &element in elements {
             parts.push(match element.kind(ast) {
                 SyntaxKind::OmittedExpression => {
                     let undefined = self.undefined_type;
@@ -1276,17 +1315,62 @@ impl Checker<'_> {
                         Some(part) => part,
                         // (Another iterable's elements: the pin's type of
                         // the literal's.)
-                        None => {
-                            let all = stated.first().copied()?;
-                            self.elsewhere(all, &walk.mappers)
-                        }
+                        None => self.elsewhere(all, &walk.mappers),
                     }
                 }
                 _ => self.fresh_type(element, only, walk),
             });
         }
-        let element = self.united(&parts);
-        self.held_reference(ty, &[element])
+        self.united(&parts)
+    }
+
+    /// The array that `construction` makes, a `new` of the default library's
+    /// `Array` by its name (a subclass's constructor may keep it): of the
+    /// elements it is given, or of none, by a length or no argument (O-180
+    /// leaves no other use of a length than a `fill` at once).
+    fn fresh_construction(&mut self, construction: Node, walk: &mut Walk) -> Option<Built> {
+        let ast = self.ast;
+        let name = constructed_array(ast, construction)?;
+        let mut names = self.written_names();
+        let array = self.sure_value(name, &mut names)?;
+        if !self.is_librarys(array, &mut names) {
+            return None;
+        }
+        let stated = self.type_of_value(construction);
+        if !self.is_array_type(stated) {
+            return None;
+        }
+        let signature = self.resolved_call(construction)?;
+        let declaration = self.declared_as(signature);
+        if declaration.is_nil() {
+            return None;
+        }
+        let takes_elements = declaration
+            .parameters(ast)
+            .iter()
+            .any(|parameter| parameter.dot_dot_dot_token(ast).is_some());
+        let elements: Vec<Node> = construction.arguments(ast).iter().collect();
+        let element = if takes_elements && !elements.is_empty() {
+            let all = self.get_type_arguments(stated).first().copied()?;
+            let seen = walk.see(Seen {
+                listed: true,
+                ..walk.seen
+            });
+            let element = self.fresh_elements(&elements, all, None, walk);
+            walk.seen = seen;
+            element
+        } else {
+            Built {
+                ty: self.never_type,
+                held: false,
+                called: false,
+                whole: true,
+            }
+        };
+        self.held_reference(stated, &[element]).map(|built| Built {
+            called: true,
+            ..built
+        })
     }
 
     /// The elements of the arrays `array` is, where each of its members is
@@ -1490,6 +1574,9 @@ impl Checker<'_> {
         if !self.is_a_librarys(receiver, declaration.parent(ast)) {
             return None;
         }
+        if let Filled::ReceiverGiven(position) = filled {
+            return self.receiver_given(call, receiver, position, walk);
+        }
         let made = match filled {
             Filled::ByCallback(position) => arguments
                 .get(position)
@@ -1515,7 +1602,7 @@ impl Checker<'_> {
                     None
                 }
             }
-            Filled::Otherwise => None,
+            Filled::ReceiverGiven(_) | Filled::Otherwise => None,
         };
         if matches!(filled, Filled::Receiver) {
             return None;
@@ -1534,6 +1621,48 @@ impl Checker<'_> {
             }
         };
         self.held_reference(stated, &[part]).map(|built| Built {
+            called: true,
+            ..built
+        })
+    }
+
+    /// The array `receiver`, made there, that `call` of a method gives back
+    /// with its argument at `position` among the elements: in place of each
+    /// where the method is given no other (`fill(v)`, not `fill(v, 1)`).
+    fn receiver_given(
+        &mut self,
+        call: Node,
+        receiver: Node,
+        position: usize,
+        walk: &mut Walk,
+    ) -> Option<Built> {
+        let ast = self.ast;
+        let stated = self.type_of_value(call);
+        let arguments: Vec<Node> = call.arguments(ast).iter().collect();
+        if !self.is_array_type(stated)
+            || arguments
+                .iter()
+                .any(|&argument| is_spread_element(ast, argument))
+        {
+            return None;
+        }
+        let &value = arguments.get(position)?;
+        let array = self.fresh_type(receiver, None, walk);
+        // (On each way out of it.)
+        if !self.is_wholly_held(array.ty) {
+            return None;
+        }
+        let seen = walk.see(Seen {
+            listed: true,
+            ..walk.seen
+        });
+        let mut element = self.fresh_type(value, None, walk);
+        walk.seen = seen;
+        if arguments.len() > 1 {
+            let kept = self.elements_of(array)?;
+            element = self.united(&[kept, element]);
+        }
+        self.held_reference(stated, &[element]).map(|built| Built {
             called: true,
             ..built
         })

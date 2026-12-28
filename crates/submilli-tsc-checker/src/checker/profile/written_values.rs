@@ -133,17 +133,35 @@ fn read_ways(ast: &Ast, node: Node) -> Vec<Node> {
 /// Whether `node`, one way out of a value, is written as one made there, or
 /// as a part of one.
 pub(super) fn is_made(ast: &Ast, node: Node) -> bool {
+    let read = read_of(ast, node);
     matches!(
-        read_of(ast, node).kind(ast),
+        read.kind(ast),
         SyntaxKind::ObjectLiteralExpression
             | SyntaxKind::ArrayLiteralExpression
             | SyntaxKind::CallExpression
-    )
+    ) || constructed_array(ast, read).is_some()
 }
 
-/// The calls and the names whose values are parts of `value`, or that it
-/// reads a part of, and the literals written there that it reads a part of or
-/// spreads.
+/// The name `Array` that `node` is a `new` of, where it is one, in
+/// parentheses or with type arguments of its own (`new (Array<string>)(2)`).
+/// Whose name it is, the name alone does not tell.
+pub(super) fn constructed_array(ast: &Ast, node: Node) -> Option<Node> {
+    if node.kind(ast) != SyntaxKind::NewExpression {
+        return None;
+    }
+    let mut callee = node.expression(ast);
+    while matches!(
+        callee.kind(ast),
+        SyntaxKind::ParenthesizedExpression | SyntaxKind::ExpressionWithTypeArguments
+    ) {
+        callee = callee.expression(ast);
+    }
+    (callee.kind(ast) == SyntaxKind::Identifier && callee.text(ast) == "Array").then_some(callee)
+}
+
+/// The calls, the names and the constructed arrays whose values are parts of
+/// `value`, or that it reads a part of, and the literals written there that
+/// it reads a part of or spreads.
 pub(super) fn made_elsewhere(ast: &Ast, value: Node) -> Vec<Node> {
     let mut found = Vec::new();
     let mut pending = vec![value];
@@ -154,6 +172,9 @@ pub(super) fn made_elsewhere(ast: &Ast, value: Node) -> Vec<Node> {
             let read = read_of(ast, way);
             match read.kind(ast) {
                 SyntaxKind::CallExpression | SyntaxKind::Identifier => found.push(read),
+                SyntaxKind::NewExpression if constructed_array(ast, read).is_some() => {
+                    found.push(read);
+                }
                 _ if read != way => found.push(read),
                 SyntaxKind::ArrayLiteralExpression => {
                     pending.extend(way.elements(ast).iter().map(|element| {

@@ -18,10 +18,11 @@
 //! - whose callee the checker types as the prelude's `Array` value's own
 //!   type, its `ArrayConstructor` (the global by its name, through
 //!   parentheses, `!`, an import's alias or a `const A = Array`, and a
-//!   parameter of `typeof Array`), as written, through a union's or an
-//!   intersection's member or a type variable's base constraint: what the
-//!   checker sees as the constructor (a program's own `Array` in a scope
-//!   of its own has a type of its own);
+//!   parameter of `typeof Array`), or that type at the type arguments of an
+//!   instantiation expression (`new (Array<string>)(n)`, PRF-065), as
+//!   written, through a union's or an intersection's member or a type
+//!   variable's base constraint: what the checker sees as the constructor (a
+//!   program's own `Array` in a scope of its own has a type of its own);
 //! - whose arguments may be one at run time (one written argument, or
 //!   spreads that may give one element beside it or alone: a tuple's
 //!   elements, an iterable's), where that one may be a number: of `any`,
@@ -78,7 +79,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use crate::ast::Ast;
-use crate::prelude::{Checker, ElementFlags, Node, SyntaxKind, TypeFlags, TypeId};
+use crate::prelude::{
+    Checker, ElementFlags, Node, ObjectFlags, SignatureKind, SyntaxKind, TypeFlags, TypeId,
+};
 use crate::program::{CheckerPool, Program};
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::Files;
@@ -128,10 +131,17 @@ fn length_forms(
         return Ok(Vec::new());
     };
     let constructor = checker.get_type_of_symbol(array);
+    let constructing = checker
+        .get_signatures_of_type(constructor, SignatureKind::CONSTRUCT)
+        .to_vec()
+        .into_iter()
+        .map(|signature| checker.sig(signature).declaration)
+        .collect();
     let mut rules = Rules {
         checker,
         ast,
         constructor,
+        constructing,
         constructors: FxHashMap::default(),
         numbers: FxHashMap::default(),
         spreads: FxHashMap::default(),
@@ -173,6 +183,8 @@ struct Rules<'r, 'c, 'a> {
     ast: &'a Ast,
     /// The type of the prelude's `Array` value, its `ArrayConstructor`.
     constructor: TypeId,
+    /// The declarations of that type's construct signatures.
+    constructing: FxHashSet<Node>,
     /// Whether a callee of each type may be the constructor
     /// ([`Self::is_constructor_type`]), each asked once.
     constructors: FxHashMap<TypeId, bool>,
@@ -226,7 +238,8 @@ impl Rules<'_, '_, '_> {
     /// the type the checker recorded for it: the value's own type, the
     /// prelude's `ArrayConstructor`, which every name of it has (the
     /// global itself, through parentheses, `!`, an import's alias or a
-    /// `const`), and a program's own `Array` has not.
+    /// `const`), and a program's own `Array` has not; or an instantiation
+    /// expression's of it.
     fn is_array_constructor(&mut self, callee: Node) -> bool {
         // The checker records no callee in a file it does not check
         // (`// @ts-nocheck`) nor in a decorator (R-12), each of which the
@@ -234,10 +247,38 @@ impl Rules<'_, '_, '_> {
         recorded_type(self.checker, callee).is_some_and(|ty| self.is_constructor_type(ty))
     }
 
+    /// Whether `ty` is the type of an instantiation expression of the
+    /// prelude's `Array` (`Array<string>`): of a construct signature of its
+    /// `ArrayConstructor`, that makes an array (a subclass has the signature,
+    /// and makes its own instance).
+    fn is_instantiated_constructor(&mut self, ty: TypeId) -> bool {
+        if !self
+            .checker
+            .ty(ty)
+            .object_flags
+            .intersects(ObjectFlags::INSTANTIATION_EXPRESSION_TYPE)
+        {
+            return false;
+        }
+        self.checker.begin_query();
+        let signatures = self
+            .checker
+            .get_signatures_of_type(ty, SignatureKind::CONSTRUCT)
+            .to_vec();
+        signatures.into_iter().any(|signature| {
+            let declaration = self.checker.sig(signature).declaration;
+            self.constructing.contains(&declaration) && {
+                let made = self.checker.get_return_type_of_signature(signature);
+                self.checker.is_array_type(made)
+            }
+        })
+    }
+
     /// Whether a callee of `ty` may be the prelude's `Array`: the type of
-    /// its `ArrayConstructor`, a union or an intersection with a member
-    /// that is, or a type variable whose base constraint is. A walk over
-    /// the type's members and constraints, each visited once.
+    /// its `ArrayConstructor`, that type at written type arguments, a union
+    /// or an intersection with a member that is, or a type variable whose
+    /// base constraint is. A walk over the type's members and constraints,
+    /// each visited once.
     fn is_constructor_type(&mut self, ty: TypeId) -> bool {
         if let Some(&known) = self.constructors.get(&ty) {
             return known;
@@ -249,7 +290,7 @@ impl Rules<'_, '_, '_> {
             if !seen.insert(at) {
                 continue;
             }
-            if at == self.constructor {
+            if at == self.constructor || self.is_instantiated_constructor(at) {
                 found = true;
                 break;
             }

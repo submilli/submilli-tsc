@@ -1880,6 +1880,189 @@ function main(): string { h; return "0"; }
     }
 }
 
+/// I-1135: an array that a `new Array` makes, and one made there that `fill`
+/// or `copyWithin` gives back, is held at the site alone, with the elements
+/// made there; its elements, or what `fill` is given, that another place
+/// holds, and an array that one holds, are not.
+#[test]
+fn an_array_made_or_filled_there_is_held_at_the_site_alone() {
+    for program in [
+        r#"function main(): string { const a: (number | string)[] = [1, 2].fill(0); a[0] = "x"; return a.join(); }
+"#,
+        r#"function main(): string { const a: (number | string)[] = new Array(1, 2); a[0] = "x"; return a.join(); }
+"#,
+        r#"function main(): string { const a: (number | string)[] = new Array<number>(2).fill(0); a[0] = "x"; return a.join(); }
+"#,
+        r"function f(): (number | null)[] { return new Array<number>(2).fill(0); }
+function main(): string { const a = f(); a[0] = null; return JSON.stringify(a); }
+",
+        r"function f() { return new Array<number>(2).fill(0); }
+function main(): string { const a: (number | null)[] = f(); a[0] = null; return JSON.stringify(a); }
+",
+        r"function f() { return new Array(1, 2); }
+function main(): string { const a: (number | null)[] = f(); a[0] = null; return JSON.stringify(a); }
+",
+        r"function f(a: (number | null)[]): string { a[0] = null; return JSON.stringify(a); }
+function main(): string { const r = new Array(1, 2); return f(new (Array<number>)(2).fill(0)) + f(r); }
+",
+        r"function main(): string { const a: (number | null)[][] = Array.from({ length: 2 }, () => new Array<number>(2).fill(0)); a[0]![0] = null; return JSON.stringify(a); }
+",
+        r#"function main(): string { const s = ["a"]; const a: (string | null)[] = new Array(...s, "b"); a[0] = null; return JSON.stringify(a) + s.join(); }
+"#,
+        r#"function main(): string { const a: (number | string)[] = [3, 1, 2].fill(0, 1).copyWithin(0, 1).sort(); a[0] = "x"; return a.join(); }
+"#,
+        r#"type V = { v: string | null };
+function main(): string { const a: V[] = new Array({ v: "a" }, { v: "b" }); a[0]!.v = null; return JSON.stringify(a); }
+"#,
+        r#"type V = { v: string | null };
+function main(): string { const a: V[] = new Array<{ v: string }>(2).fill({ v: "a" }); a[0]!.v = null; return JSON.stringify(a); }
+"#,
+        r#"type V = { v: string | null };
+function main(): string { const o = { v: "a" }; const a: V[] = [o, o].fill({ v: "b" }); a[0]!.v = null; return JSON.stringify(a) + o.v; }
+"#,
+    ] {
+        accepted(program);
+    }
+    for (program, at) in [
+        (
+            r#"type V = { v: string | null };
+function main(): string { const o = { v: "a" }; const a: V[] = [{ v: "1" }].fill(o); a[0]!.v = null; return JSON.stringify(o); }
+"#,
+            "a",
+        ),
+        (
+            r#"type V = { v: string | null };
+function main(): string { const o = { v: "a" }; const a: V[] = new Array<{ v: string }>(2).fill(o); a[0]!.v = null; return JSON.stringify(o); }
+"#,
+            "a",
+        ),
+        (
+            r#"type V = { v: string | null };
+function main(): string { const o = { v: "a" }; const a: V[] = new Array(o, { v: "b" }); a[0]!.v = null; return JSON.stringify(o); }
+"#,
+            "a",
+        ),
+        (
+            r#"type V = { v: string | null };
+function main(): string { let o = { v: "a" }; const a: V[] = [{ v: "1" }].fill(o = { v: "b" }); a[0]!.v = null; return JSON.stringify(o); }
+"#,
+            "a",
+        ),
+        (
+            r#"type V = { v: string | null };
+function main(): string { const o = { v: "a" }; const a: V[] = [o, o].fill({ v: "b" }, 1); a[0]!.v = null; return JSON.stringify(o); }
+"#,
+            "a",
+        ),
+        (
+            r#"type V = { v: string | null };
+function main(): string { const os = [{ v: "a" }]; const a: V[] = new Array(...os); a[0]!.v = null; return JSON.stringify(os); }
+"#,
+            "a",
+        ),
+        (
+            r#"type V = { v: string | null };
+function main(): string { const xs = [{ v: "a" }]; const a: V[] = xs.fill({ v: "b" }); a[0]!.v = null; return JSON.stringify(xs); }
+"#,
+            "a",
+        ),
+        (
+            r#"type V = { v: string | null };
+function f(b: boolean): string { const xs = [{ v: "a" }]; const a: V[] = (b ? [{ v: "1" }] : xs).fill({ v: "b" }); a[0]!.v = null; return JSON.stringify(xs); }
+function main(): string { return f(false); }
+"#,
+            "a",
+        ),
+        (
+            r#"type V = { v: string | null };
+function main(): string { let xs = [{ v: "a" }]; const a: V[] = (xs = new Array({ v: "b" }, { v: "c" })); a[0]!.v = null; return JSON.stringify(xs); }
+"#,
+            "a",
+        ),
+        (
+            r#"type V = { v: string | null };
+function main(): string { let x: V = { v: "q" }; let y = { v: "q" }; [x, y] = new Array<{ v: string }>(2).fill({ v: "a" }); x.v = null; return JSON.stringify(y); }
+"#,
+            "x",
+        ),
+    ] {
+        refused(program, &[("TS2322", at, WRITABLE_MEMBER_INVARIANCE)]);
+    }
+    // A name `Array` that is a parameter's; and a `fill` of a spread, which
+    // tells no position.
+    for (program, at) in [
+        (
+            r"function f(Array: ArrayConstructor): string { const a: (number | null)[] = new Array(1, 2); a[0] = null; return a.join(); }
+",
+            "a",
+        ),
+        (
+            r"function f(Array: ArrayConstructor): string { const a: (number | null)[] = new Array<number>(1, 2).fill(0); a[0] = null; return a.join(); }
+",
+            "a",
+        ),
+        (
+            r"function f(xs: [number]): string { const a: (number | null)[] = [1, 2].fill(...xs); a[0] = null; return a.join(); }
+",
+            "a",
+        ),
+        (
+            r"function f(): string { const a: (number | null)[] = [1].fill(0, ...[1]); a[0] = null; return a.join(); }
+",
+            "a",
+        ),
+    ] {
+        refused(program, &[("TS2322", at, ARRAY_INVARIANCE)]);
+    }
+    // Another name of the constructor, which may be another value's.
+    refused(
+        r"function f(A: ArrayConstructor): string { const a: (number | null)[] = new A(1, 2); a[0] = null; return a.join(); }
+function main(): string { return f(Array); }
+",
+        &[("TS2322", "a", ARRAY_INVARIANCE)],
+    );
+}
+
+/// A `new Array` of many elements, and a chain of `fill`s, are told in time
+/// linear in the source.
+#[test]
+fn a_large_array_made_or_filled_there_is_told_in_linear_time() {
+    let given = |count: usize| {
+        let elements = each(count, |index| format!("{{ v: \"{index}\" }}, "));
+        (
+            format!("type V = {{ v: string | null }};\nconst a: V[] = new Array({elements});\n"),
+            0,
+        )
+    };
+    let filled = |count: usize| {
+        let fills = each(count, |index| {
+            format!(
+                "const a{index}: (number | null)[] = new Array<number>(2).fill({index}).fill(1, 1);\n"
+            )
+        });
+        (format!("function f(): void {{\n{fills}}}\n"), 0)
+    };
+    let chained = |count: usize| {
+        let fills = each(count, |index| format!(".fill({index}, 1)"));
+        (format!("const a: (number | string)[] = [1]{fills};\n"), 0)
+    };
+    let forms: [(&str, usize, Form); 3] = [
+        ("given", 400, &given),
+        ("filled", 400, &filled),
+        ("chained", 10, &chained),
+    ];
+    for (form, count, program) in forms {
+        let check = |count: usize| {
+            let (source, errors) = program(count);
+            timed(&source, errors)
+        };
+        let small = check(count).max(Duration::from_millis(5));
+        let large = check(count * 4);
+        // (Four times the program: at a square's growth, sixteen times.)
+        assert!(large < small * 10, "{form}: {small:?} then {large:?}");
+    }
+}
+
 /// The time the product's check of `source` takes, which finds `errors`.
 fn timed(source: &str, errors: usize) -> Duration {
     let started = Instant::now();
