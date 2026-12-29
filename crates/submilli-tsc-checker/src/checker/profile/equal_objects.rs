@@ -35,8 +35,10 @@
 //! where it is not told. An answer of what is not told is kept for walks within
 //! the same resolution alone: a later one may be told.
 //!
-//! What it does not own: the `case` of a `switch`, which TypeScript narrows
-//! by its own comparison.
+//! The `case` of a `switch` compares by `===` too, and TypeScript narrows by
+//! it with a comparison of its own (`narrowTypeBySwitchOnDiscriminant`): its
+//! clauses keep the same members (PRF-159, D-1515; row
+//! `switch-equality-overlap`, O-585).
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
 //! profile hooks' module, with no counterpart in the pin; Go: none.
@@ -245,8 +247,133 @@ impl<'a> Checker<'a> {
                 c.are_types_comparable(member, value)
             });
         }
+        self.with_objects_shared_by(t, value, narrowed)
+    }
+
+    /// `narrowTypeBySwitchOnDiscriminant` of the reference of the walk `f`
+    /// itself, a `t` before the clauses `clauses`, with what
+    /// `hook_equal_case_objects` keeps: an end of the walk, as an equality's.
+    #[inline(never)]
+    pub(crate) fn narrow_type_by_switch_in(
+        &mut self,
+        f: &mut FlowState<'a>,
+        t: TypeId,
+        clauses: &FlowSwitchClauseData,
+    ) -> TypeId {
+        let narrowed = self.narrow_type_by_switch_on_discriminant(t, clauses);
+        if f.is_the_pins() {
+            return narrowed;
+        }
+        let kept = self.hook_equal_case_objects(t, clauses, narrowed);
+        if kept != narrowed {
+            let at = self.case_of_an_object(clauses);
+            f.meet_end_at(at, EndKind::EqualObjects, kept);
+        }
+        kept
+    }
+
+    /// The same of a `t` by the property that `access` reads, the value of the
+    /// `switch`: `narrowTypeByDiscriminant` with that narrowing of the
+    /// property's type; TypeScript's where no walk asks.
+    #[inline(never)]
+    pub(crate) fn narrow_type_by_property_switch_in(
+        &mut self,
+        f: Option<&mut FlowState<'a>>,
+        t: TypeId,
+        access: Node,
+        clauses: &FlowSwitchClauseData,
+    ) -> TypeId {
+        let walk = f.filter(|f| !f.is_the_pins());
+        let mut keeps = false;
+        let narrowed = self.narrow_type_by_discriminant(t, access, &mut |c, property| {
+            let narrowed = c.narrow_type_by_switch_on_discriminant(property, clauses);
+            if walk.is_none() {
+                return narrowed;
+            }
+            let kept = c.hook_equal_case_objects(property, clauses, narrowed);
+            keeps |= kept != narrowed;
+            kept
+        });
+        if keeps && let Some(f) = walk {
+            let at = self.case_of_an_object(clauses);
+            f.meet_end_at(at, EndKind::EqualObjects, narrowed);
+        }
+        narrowed
+    }
+
+    /// Row `switch-equality-overlap` (O-585): the type of the value of a
+    /// `switch`, a `t` before its clauses `clauses` and `narrowed` by them as
+    /// TypeScript narrows it, with the members that the one object of the
+    /// value and of a `case` may be of. (A `default` leaves every object in.)
+    fn hook_equal_case_objects(
+        &mut self,
+        t: TypeId,
+        clauses: &FlowSwitchClauseData,
+        narrowed: TypeId,
+    ) -> TypeId {
+        if self.compiler_options.submilli_scope().is_none() || narrowed == t {
+            return narrowed;
+        }
+        let values = self.values_of_clauses(clauses);
+        if values.is_empty() || values.contains(&self.never_type) {
+            return narrowed;
+        }
+        if self.ty(t).flags.intersects(TypeFlags::UNKNOWN) {
+            // (An object of a type that a primitive is assignable to:
+            // TypeScript makes it an `object`.)
+            for value in values {
+                if self.ty(value).flags.intersects(TypeFlags::OBJECT)
+                    && self.is_told_throughout(value)
+                    && self.primitive_fit(value).assignable != 0
+                {
+                    return t;
+                }
+            }
+            return narrowed;
+        }
+        let value = self.get_union_type(&values);
+        if self.ty(value).flags.intersects(TypeFlags::PRIMITIVE) {
+            return narrowed;
+        }
+        self.with_objects_shared_by(t, value, narrowed)
+    }
+
+    /// The types of the tests of `clauses`, `never` for a `default`.
+    fn values_of_clauses(&mut self, clauses: &FlowSwitchClauseData) -> Vec<TypeId> {
+        let types = self.get_switch_clause_types(clauses.switch_statement);
+        let start = usize::try_from(clauses.clause_start).unwrap_or(0);
+        let end = usize::try_from(clauses.clause_end).unwrap_or(0);
+        types.get(start..end).unwrap_or_default().to_vec()
+    }
+
+    /// The first test of `clauses` whose value may be an object, for a note.
+    fn case_of_an_object(&mut self, clauses: &FlowSwitchClauseData) -> Node {
+        let values = self.values_of_clauses(clauses);
+        let ast = self.ast;
+        let start = usize::try_from(clauses.clause_start).unwrap_or(0);
+        clauses
+            .switch_statement
+            .case_block(ast)
+            .clauses(ast)
+            .nodes(ast)
+            .iter()
+            .skip(start)
+            .zip(values)
+            .find(|&(_, value)| {
+                self.members_of(value)
+                    .iter()
+                    .any(|&member| !self.ty(member).flags.intersects(TypeFlags::PRIMITIVE))
+            })
+            .map_or(Node::NIL, |(clause, _)| clause.expression(ast))
+    }
+
+    /// `narrowed`, what TypeScript leaves of `t` where it equals a `value`,
+    /// with the members that the object of both may be of, kept by the two
+    /// types ([`Self::with_shared_objects`]). (`===` and a `case` leave of the
+    /// same two types what differs.)
+    fn with_objects_shared_by(&mut self, t: TypeId, value: TypeId, narrowed: TypeId) -> TypeId {
         let resolving = self.type_resolutions.len();
-        if let Some(known) = self.equal_objects.get(&(t, value))
+        if let Some(known) = self.equal_objects.get(&(t, value, narrowed))
             && known.untold_within.is_none_or(|within| within == resolving)
         {
             return known.kept;
@@ -257,7 +384,7 @@ impl<'a> Checker<'a> {
             kept,
             untold_within: (!told).then_some(resolving),
         };
-        self.equal_objects.insert((t, value), answer);
+        self.equal_objects.insert((t, value, narrowed), answer);
         kept
     }
 

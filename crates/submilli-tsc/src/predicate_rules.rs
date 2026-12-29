@@ -142,6 +142,7 @@ pub(crate) fn check(
             writers: &mut writers,
             callbacks: FxHashMap::default(),
             nested: 0,
+            taken_by_name: FxHashMap::default(),
             allowance: &mut allowance,
         };
         // The functions whose predicate, if any, TypeScript infers.
@@ -315,6 +316,9 @@ struct Rules<'c, 'a, 's> {
     /// one within another.
     callbacks: FxHashMap<(Node, TypeId, TypeId, bool, SymbolId), Told>,
     nested: usize,
+    /// Whether each function met has its arguments by its parameters' names
+    /// alone (`members::pairs`).
+    taken_by_name: FxHashMap<Node, bool>,
     /// The work left of the program's, in the units of [`WORK`].
     allowance: &'s mut usize,
 }

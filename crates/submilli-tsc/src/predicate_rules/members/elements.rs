@@ -48,7 +48,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::assigned::{Flag, Tally, counted, filter_of, is_method};
 use super::indexed::{Indexed, Turning};
-use super::pairs::{is_pair_read_alone, leaves_what_it_is_given};
 use super::{Asked, Members, past_negations};
 use crate::ast::{
     Ast, get_containing_function, get_function_flags, is_function_like, is_node_descendant_of,
@@ -320,7 +319,7 @@ impl Rules<'_, '_, '_> {
         if self.checker.is_symbol_assigned(symbol) {
             return None;
         }
-        if by == By::Entry && !is_pair_read_alone(ast, name, statement.statement(ast)) {
+        if by == By::Entry && !self.is_pair_read_alone(name, statement.statement(ast)) {
             return None;
         }
         let (mut element, mut read_as) = (name, FxHashSet::default());
@@ -786,7 +785,8 @@ impl Rules<'_, '_, '_> {
             }
             let parameter = callback.parameters(ast).iter().next()?;
             (_, over.by) = self.value_named(parameter, over.by)?;
-        } else if over.by != By::Value {
+        } else if over.by != By::Value && !(over.by == By::Entry && self.leaves_each_pair(callback))
+        {
             // (A guard given by its name: of an array, TypeScript narrows it.)
             return None;
         }
@@ -820,7 +820,7 @@ impl Rules<'_, '_, '_> {
         if self.nested >= NESTED || !self.pay_walk(callback) {
             return Told::default();
         }
-        if !leaves_what_it_is_given(self.ast, callback, test.over.by) {
+        if !self.leaves_what_it_is_given(callback, test.over.by) {
             self.callbacks.insert(key, Told::default());
             return Told::default();
         }

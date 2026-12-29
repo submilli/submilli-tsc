@@ -625,6 +625,9 @@ pub struct StrictCheck {
     /// assignment (`note_assignment_target`), for a site whose value is
     /// the assignment's.
     pub(super) assignment_targets: FxHashMap<Node, TypeId>,
+    /// Whether each function and class asked about makes what it gives back
+    /// ([`Checker::makes_what_it_gives`]).
+    pub(super) given_back: super::given_values::GivenBack,
     /// Whether each generic type met as a container is a mutable one of
     /// the prelude, invariant (O-20, `is_invariant_container`).
     pub(super) containers: FxHashMap<TypeId, bool>,
@@ -1072,6 +1075,7 @@ impl StrictCheck {
 impl Default for StrictCheck {
     fn default() -> Self {
         Self {
+            given_back: super::given_values::GivenBack::default(),
             assignable: Rc::new(RefCell::new(Relation::default())),
             comparable: Rc::new(RefCell::new(Relation::default())),
             cast_proof: Rc::new(RefCell::new(Relation::default())),
@@ -2188,19 +2192,31 @@ impl Checker<'_> {
         values: &[Node],
     ) -> Outcome {
         let (error_node, expr, head_message) = place;
-        let outcome =
-            self.strict_check_held_at(pair, kind, cast, place, output.as_deref_mut(), values);
-        if outcome != Outcome::Held || kind != RelationKind::Assignable {
-            return outcome;
-        }
         // (The pin relates a pattern's target as its own value, and a loop's
         // variable by the value looped over. A target's default is an
         // assignment, whose site's value is no part of the pattern's.)
         let parent = error_node.parent(self.ast);
-        let takes_a_part = expr == error_node
-            || parent.is_some() && parent.kind(self.ast) == SyntaxKind::ForOfStatement;
+        let takes_a_part = kind == RelationKind::Assignable
+            && (expr == error_node
+                || parent.is_some() && parent.kind(self.ast) == SyntaxKind::ForOfStatement);
         if !takes_a_part {
-            return outcome;
+            return self.strict_check_held_at(pair, kind, cast, place, output, values);
+        }
+        let mut errors = Vec::new();
+        match self.strict_check_held_at(pair, kind, cast, place, Some(&mut errors), values) {
+            Outcome::Held => {}
+            Outcome::Undecided => return Outcome::Undecided,
+            Outcome::Reported => match self.takes_each_value(pair.1, error_node) {
+                Err(Undecided) => return Outcome::Undecided,
+                Ok(true) => {}
+                Ok(false) => {
+                    match output {
+                        Some(output) => output.append(&mut errors),
+                        None => self.report_value_errors(errors, error_node),
+                    }
+                    return Outcome::Reported;
+                }
+            },
         }
         self.strict_check_parts_taken(pair.1, (error_node, head_message), output)
     }
@@ -3082,12 +3098,13 @@ impl Checker<'_> {
         let mut at = signature;
         if generic.is_some() && mapper.is_some() {
             if !type_arguments.is_empty() {
-                let outcome = self.strict_check_type_arguments(generic, mapper, type_arguments);
+                let outcome =
+                    self.strict_check_type_arguments((node, generic), mapper, type_arguments);
                 if outcome != Outcome::Held {
                     return outcome;
                 }
             } else {
-                match self.strict_inferred_instance(generic, mapper) {
+                match self.strict_inferred_instance((node, generic), mapper) {
                     Err(Undecided) => return Outcome::Undecided,
                     Ok(Some(instance)) => at = instance,
                     Ok(None) => {}
@@ -3665,13 +3682,13 @@ impl Checker<'_> {
     }
 
     /// The written type arguments `type_arguments` of an instance (by
-    /// `mapper`) of the generic signature `generic`, each related to its
-    /// constraint by the strict check, reported at it as the pin's
+    /// `mapper`) of the generic signature `generic` that `call` calls, each
+    /// related to its constraint by the strict check, reported at it as the pin's
     /// `checkTypeArguments` reports (TS2344), up to the first that
     /// reports or is undecided.
     fn strict_check_type_arguments(
         &mut self,
-        generic: SignatureId,
+        (call, generic): (Node, SignatureId),
         mapper: MapperId,
         type_arguments: &[Node],
     ) -> Outcome {
@@ -3685,7 +3702,8 @@ impl Checker<'_> {
             let instantiated = self.instantiate_type(constraint, mapper);
             let target = self.get_type_with_this_argument(instantiated, type_argument, false);
             if self.strict_assignable(type_argument, target, RunOf::Plain) == Some(false) {
-                match self.is_given_within(generic, type_parameter, (type_argument, target)) {
+                let given = (type_argument, target);
+                match self.is_given_within((call, generic), type_parameter, given) {
                     Err(Undecided) => return Outcome::Undecided,
                     Ok(true) => continue,
                     Ok(false) => {}
@@ -3785,10 +3803,10 @@ impl Checker<'_> {
     /// constraints are their constraints, as the pin's inference takes an
     /// inferred type argument that fails its constraint
     /// (`getInferredType`); `None` where each relates; `Undecided` where
-    /// a hook is.
+    /// a hook is. `call` is what calls it; nil of none.
     pub(super) fn strict_inferred_instance(
         &mut self,
-        generic: SignatureId,
+        (call, generic): (Node, SignatureId),
         mapper: MapperId,
     ) -> Result<Option<SignatureId>, Undecided> {
         let type_parameters = self.sig(generic).type_parameters.clone();
@@ -3807,7 +3825,7 @@ impl Checker<'_> {
                         .ok_or(Undecided)?;
                     if !holds
                         && !self.is_given_within(
-                            generic,
+                            (call, generic),
                             type_parameter,
                             (type_argument, target),
                         )?

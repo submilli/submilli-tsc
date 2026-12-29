@@ -87,6 +87,8 @@ pub(super) struct SureFunctions {
     /// ([`given_members`]).
     given: FxHashMap<Node, FxHashMap<Name, Node>>,
     places: Option<Rc<Places>>,
+    /// The names that the keys of [`Places::keys`] have, once asked for.
+    key_names: Option<Rc<FxHashSet<Name>>>,
     /// Whether a member's write by a key that is no literal may store a
     /// function, once asked.
     keys_a_function: Option<bool>,
@@ -212,6 +214,11 @@ struct Places {
     /// The calls of a method of an array's name that writes elements it is
     /// given ([`writes_elements`]).
     grown: Vec<Node>,
+    /// The texts of the string literals, each of which may be a member's name in
+    /// brackets.
+    quoted: FxHashSet<Name>,
+    /// The keys in brackets that are no literal, whose types may be of one.
+    keys: Vec<Node>,
     /// Whether it may call one of those by another name.
     any_element: bool,
     /// Whether it may write a member of any name: `Object.assign` of an
@@ -292,6 +299,9 @@ impl Places {
                         is_string_or_numeric_literal_like(ast, key).then(|| key.text_name(ast));
                     places.any |= name.is_some() && writes_members(key.text(ast));
                     places.any_element |= name.is_some() && writes_elements(key.text(ast));
+                    if name.is_none() {
+                        places.keys.push(key);
+                    }
                     if is_written(ast, node) {
                         if key.kind(ast) == SyntaxKind::NumericLiteral {
                             places.numbered.push(node);
@@ -304,6 +314,10 @@ impl Places {
                         }
                     }
                 }
+                SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral => {
+                    places.quoted.insert(node.text_name(ast));
+                }
+                SyntaxKind::ComputedPropertyName => places.keys.push(node.expression(ast)),
                 SyntaxKind::CallExpression => places.assigns(ast, node),
                 SyntaxKind::BindingElement => {
                     let property = if node.property_name(ast).is_some() {
@@ -1739,6 +1753,56 @@ impl Checker<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Whether the value of the expression `callee` is surely the class that
+    /// `class` declares, named by its own name or another's.
+    pub(super) fn is_surely_the_class(&mut self, callee: Node, class: Node) -> bool {
+        let callee = past_transparent(self.ast, callee);
+        let mut names = self.written_names();
+        names.follow_aliases();
+        callee.kind(self.ast) == SyntaxKind::Identifier
+            && self.bound_value(callee, &mut names) == Some(class)
+    }
+
+    /// Whether the program may read the member `name` in brackets: it writes the
+    /// text as a string, or a key whose type is of the name (``c[`ke${part}` as
+    /// const]``).
+    pub(super) fn is_quoted(&mut self, name: &Name) -> bool {
+        self.places().quoted.contains(name) || self.names_of_keys().contains(name)
+    }
+
+    /// The names that the types of the program's keys in brackets are of, but
+    /// those of literals.
+    fn names_of_keys(&mut self) -> Rc<FxHashSet<Name>> {
+        if let Some(names) = &self.strict_check.functions.key_names {
+            return Rc::clone(names);
+        }
+        let mut names = FxHashSet::default();
+        let mut met = FxHashSet::default();
+        for &key in &self.places().keys {
+            let mut pending = vec![self.type_of_value(key)];
+            while let Some(t) = pending.pop() {
+                if !met.insert(t) {
+                    continue;
+                }
+                if self.is_type_usable_as_property_name(t) {
+                    names.insert(self.get_property_name_from_type_as_name(t));
+                } else if self.ty(t).flags.intersects(TypeFlags::INSTANTIABLE) {
+                    let constraint = self.get_base_constraint_of_type(t);
+                    pending.extend(constraint.is_some().then_some(constraint));
+                } else if self
+                    .ty(t)
+                    .flags
+                    .intersects(TypeFlags::UNION_OR_INTERSECTION)
+                {
+                    pending.extend(self.ty(t).types().iter().copied());
+                }
+            }
+        }
+        let names = Rc::new(names);
+        self.strict_check.functions.key_names = Some(Rc::clone(&names));
+        names
     }
 
     /// Whether `receiver` surely is an instance of a class the program

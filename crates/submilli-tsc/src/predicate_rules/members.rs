@@ -626,7 +626,27 @@ impl Rules<'_, '_, '_> {
                 }
                 continue;
             }
-            if name.kind(ast) != SyntaxKind::ObjectBindingPattern || path.len() >= DEPTH {
+            if path.len() >= DEPTH {
+                continue;
+            }
+            // (An array's pattern takes what an array has at each place; another
+            // iterable's own members are none of what it gives.)
+            if name.kind(ast) == SyntaxKind::ArrayBindingPattern {
+                if declaration.initializer(ast) == value && self.is_all_array(value) {
+                    for (place, element) in name.elements(ast).iter().enumerate() {
+                        if element.kind(ast) == SyntaxKind::BindingElement
+                            && element.name(ast).is_some()
+                            && element.dot_dot_dot_token(ast).is_nil()
+                            && element.initializer(ast).is_nil()
+                        {
+                            let part = ast.names.intern(&place.to_string());
+                            stack.push((element, path.iter().copied().chain([part]).collect()));
+                        }
+                    }
+                }
+                continue;
+            }
+            if name.kind(ast) != SyntaxKind::ObjectBindingPattern {
                 continue;
             }
             for element in name.elements(ast).iter() {
@@ -639,6 +659,12 @@ impl Rules<'_, '_, '_> {
                 }
             }
         }
+    }
+
+    /// Whether the type of the expression `value` is an array's or a tuple's.
+    fn is_all_array(&mut self, value: Node) -> bool {
+        self.type_of(value)
+            .is_some_and(|ty| self.checker.is_array_or_tuple_type(ty))
     }
 
     /// Whether the type of the path `value` is what a cast says, of it, of

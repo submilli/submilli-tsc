@@ -234,7 +234,7 @@ impl Checker<'_> {
             return Ok(instance);
         }
         Ok(self
-            .strict_inferred_instance(generic, mapper)?
+            .strict_inferred_instance((Node::NIL, generic), mapper)?
             .unwrap_or(instance))
     }
 

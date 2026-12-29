@@ -169,6 +169,24 @@
 //!   `empty_object_route`): `{}`, which may hold a primitive, is not of a type
 //!   of index signatures.
 //!
+//! The narrowing rows of PRF-159:
+//!
+//! - `hook_boolean_comparison` (row `boolean-comparison-truthiness`, O-587;
+//!   `case_truth`): a value that is not `true` may be another truthy one, and
+//!   one that is not `false` another falsy one;
+//! - `left_side_is_silent` (row `later-operand-write`, O-588;
+//!   `later_writes`): an operand of a condition tells nothing of what a later
+//!   one writes;
+//! - `narrow_type_by_switch_in` and `narrow_type_by_property_switch_in` (row
+//!   `switch-equality-overlap`, O-585; `equal_objects`): a `case` keeps the
+//!   object members that `===` does;
+//! - `hook_void_of_type_name` and `hook_beside_void` (row `void-object-test`,
+//!   O-586; `void_members`): a test that an object may pass leaves `void`.
+//!
+//! (Row `negated-chain-condition-narrowing`, O-589, is the binder's.) And of
+//! PRF-112's rows: what a function or a class gives back is read from its body
+//! where its type does not tell (`given_values`, O-434).
+//!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
 //! pin's.
@@ -208,11 +226,13 @@ mod equal_objects;
 mod filled_arrays;
 mod finished_loops;
 mod fresh_values;
+mod given_values;
 mod guard_constraints;
 mod guard_members;
 mod held_arrays;
 mod iterable_members;
 mod json_slots;
+mod later_writes;
 mod left_out_tests;
 mod left_ways;
 mod literal_members;

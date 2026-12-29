@@ -4316,7 +4316,7 @@ fn int089_shape(form: &str, k: usize) -> String {
             };
             (
                 format!(
-                    "type OrId<T> = typeof id | T;\ntype OrNumber<T> = ((x: number) => number) | null | undefined | T;\nfunction id<T>(x: T): T {{\n  return x;\n}}\nfunction g(f: OrNumber<void>): number {{\n  return typeof f === \"function\" ? f(7) : 0;\n}}\nfunction run<F extends typeof id>({parameter}): number {{\n  return {{VALUE}};\n}}\n"
+                    "type OrId<T> = typeof id | T;\ntype OrNumber<T> = ((x: number) => number) | null | undefined | T;\nfunction id<T>(x: T): T {{\n  return x;\n}}\nfunction g(f: OrNumber<void>): number {{\n  return typeof f === \"function\" ? 7 : 0;\n}}\nfunction run<F extends typeof id>({parameter}): number {{\n  return {{VALUE}};\n}}\n"
                 ),
                 "g(h<number>)",
             )

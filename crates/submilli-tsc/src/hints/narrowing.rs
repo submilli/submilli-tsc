@@ -18,9 +18,10 @@
 //! (`reached_reads`), as its error is there.
 //! So are those whose condition's value may be another than TypeScript
 //! narrows by: a left operand's (O-205, O-206, O-210), one of the variable
-//! before the condition assigned it (O-211), and a truthy one of a `case`
-//! that is not `true` (O-212). And so is one that an `===` compares with a
-//! value whose object may be of a type TypeScript leaves out (O-253,
+//! before the condition assigned it (O-211) or a later operand wrote it
+//! (O-588), and a truthy one of a `case`, or of a comparison with a boolean,
+//! that is not `true` (O-212, O-587). And so is one that an `===`, or a `case`,
+//! compares with a value whose object may be of a type TypeScript leaves out (O-253, O-585,
 //! PRF-052).
 //!
 //! Two rows of PRF-027 give a read another type than TypeScript's and are
@@ -676,6 +677,20 @@ impl Hinter<'_, '_, '_, '_> {
                     ),
                     Some((at, format!("this condition does not narrow `{name}`"))),
                 ),
+                // (The value is the negation's own `false`.)
+                RefusedNarrowing::LeftOperandValue { at }
+                    if skip_parentheses(ast, at).kind(ast) == SyntaxKind::PrefixUnaryExpression
+                        && left_value(ast, at).of == skip_parentheses(ast, at) =>
+                {
+                    let file = crate::ast::get_source_file_of_node(ast, at);
+                    let value = crate::quoting::quoted_source(ast, file, at);
+                    (
+                        format!(
+                            "`{name}` holds no narrowing by `{value}` before a `?.`: where it is `false` the member is read of that (row `negated-chain-condition-narrowing`); test `{name}` in a condition of its own"
+                        ),
+                        Some((at, "this may be `false`, which has members".to_owned())),
+                    )
+                }
                 RefusedNarrowing::LeftOperandValue { at } => {
                     let LeftValue { of, left, row } = left_value(ast, at);
                     let file = crate::ast::get_source_file_of_node(ast, at);
@@ -723,9 +738,57 @@ impl Hinter<'_, '_, '_, '_> {
                     ),
                     Some((at, "this may be truthy and not `true`".to_owned())),
                 ),
+                RefusedNarrowing::BooleanComparison { at } => {
+                    let compared = |side: Node| {
+                        matches!(
+                            side.kind(ast),
+                            SyntaxKind::TrueKeyword | SyntaxKind::FalseKeyword
+                        )
+                    };
+                    let (left, right) = (at.left(ast), at.right(ast));
+                    let left_is_boolean = compared(skip_parentheses(ast, left));
+                    let (boolean, value) = if left_is_boolean {
+                        (skip_parentheses(ast, left), right)
+                    } else {
+                        (skip_parentheses(ast, right), left)
+                    };
+                    let value = skip_parentheses(ast, value);
+                    let file = crate::ast::get_source_file_of_node(ast, at);
+                    let text = crate::quoting::quoted_source(ast, file, value);
+                    let negated = if value.kind(ast) == SyntaxKind::BinaryExpression {
+                        format!("!({text})")
+                    } else {
+                        format!("!{text}")
+                    };
+                    let (other, boolean) = if boolean.kind(ast) == SyntaxKind::TrueKeyword {
+                        ("truthy", "true")
+                    } else {
+                        ("falsy", "false")
+                    };
+                    (
+                        format!(
+                            "`{name}` holds no narrowing where `{text}` is not `{boolean}`: it may be another {other} value (row `boolean-comparison-truthiness`); test the value by its truth (`if ({text})`, `if ({negated})`), or test `{name}` itself"
+                        ),
+                        Some((at, format!("this may be {other} and not `{boolean}`"))),
+                    )
+                }
+                RefusedNarrowing::LaterWrite { at } => (
+                    format!(
+                        "`{name}` holds no narrowing by an operand that tested it before a later one wrote it (row `later-operand-write`); write `{name}` in a statement of its own, and test it after that"
+                    ),
+                    Some((
+                        at.right(ast),
+                        format!("this writes `{name}` past the test of it"),
+                    )),
+                ),
                 RefusedNarrowing::EqualObjects { at } => (
                     format!(
-                        "`{name}` keeps each type it may have where both sides of the comparison hold one object, though TypeScript leaves out those that are not comparable to the other side's type (row `narrowing-equality-overlap`); test `{name}` itself (`typeof {name} === \"string\"`, `{name} === null`), or the value of a member that tells its types apart"
+                        "`{name}` keeps each type it may have where both sides of the comparison hold one object, though TypeScript leaves out those that are not comparable to the other side's type (row `{row}`); test `{name}` itself (`typeof {name} === \"string\"`, `{name} === null`), or the value of a member that tells its types apart",
+                        row = if at.parent(ast).kind(ast) == SyntaxKind::CaseClause {
+                            "switch-equality-overlap"
+                        } else {
+                            "narrowing-equality-overlap"
+                        }
                     ),
                     Some((
                         at,

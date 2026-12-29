@@ -123,7 +123,7 @@ const GIVES_ELEMENTS: [(&str, &str); 2] = [("Array", "values"), ("ReadonlyArray"
 
 /// What the elements of an array the default library makes are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Filled {
+pub(super) enum Filled {
     /// What the callback at this argument returns.
     ByCallback(usize),
     /// What the callback at the second argument returns; with none, what the
@@ -198,9 +198,22 @@ struct Seen {
     /// `const c = { ...b }; return c;`). A literal at the site, or that a
     /// function of no written type returns, is TypeScript's (I-797).
     listed: bool,
-    /// Whether a reference that a test narrowed has the type it had before it
-    /// ([`super::before_tests`]), and not the pin's.
-    before_tests: bool,
+    /// Which type a reference has that a test narrowed.
+    tests: Tests,
+}
+
+/// Which type a walk gives a reference that a test narrowed
+/// ([`super::before_tests`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+enum Tests {
+    /// The pin's, after the test.
+    #[default]
+    After,
+    /// The one it had before its tests.
+    Before,
+    /// Both at once, where neither is a union: one name may be written at a
+    /// place of each (`{ given: row, full: row }`, I-1831).
+    Both,
 }
 
 /// What may give an object literal members that its type does not list.
@@ -280,8 +293,8 @@ impl Checker<'_> {
     /// types name no node (an array's, I-822); none in an aliased run (an
     /// assignment holds the value too). After it, where that is another, the
     /// type with each reference in it at the type it had before its tests
-    /// (row `narrowed-reference-own-type`): the value is of both, and a
-    /// target takes it that takes either.
+    /// (row `narrowed-reference-own-type`), and with each at both: the value is
+    /// of all, and a target takes it that takes one.
     pub(super) fn fresh_site_sources(&mut self, source: TypeId) -> Result<Vec<TypeId>, Undecided> {
         let ast = self.ast;
         let check = &self.strict_check;
@@ -306,9 +319,14 @@ impl Checker<'_> {
         if !self.is_the_sites_type(own, source) {
             return Ok(self.array_of_a_member(value, source).into_iter().collect());
         }
-        let mut sources = Vec::with_capacity(2);
-        for before_tests in [false, true] {
-            let built = self.site_built(value, own, before_tests);
+        let mut sources = Vec::with_capacity(3);
+        let mut narrowed = false;
+        for tests in [Tests::After, Tests::Before, Tests::Both] {
+            if tests == Tests::Both && !narrowed {
+                break;
+            }
+            let built = self.site_built(value, own, tests);
+            narrowed |= built.narrowed;
             if (built.narrowed || built.held && (built.called || below))
                 && !sources.contains(&built.ty)
             {
@@ -330,16 +348,16 @@ impl Checker<'_> {
     /// The type of the running site's `value`, of its own type `own`, as
     /// [`Checker::fresh_type`] builds it.
     pub(super) fn value_as_made(&mut self, value: Node, own: TypeId) -> TypeId {
-        self.site_built(value, own, false).ty
+        self.site_built(value, own, Tests::After).ty
     }
 
     /// The type of the running site's `value`, of its own type `own`, each
-    /// reference in it at its type `before_tests` or after them.
-    fn site_built(&mut self, value: Node, own: TypeId, before_tests: bool) -> Built {
+    /// reference in it at the type that `tests` says.
+    fn site_built(&mut self, value: Node, own: TypeId, tests: Tests) -> Built {
         let below = self.strict_check.below;
         self.followed(|c, walk| {
             walk.seen.below = below;
-            walk.seen.before_tests = before_tests;
+            walk.seen.tests = tests;
             let built = c.fresh_type(value, Some(own), walk);
             walk.seen = Seen::default();
             built
@@ -472,19 +490,19 @@ impl Checker<'_> {
         if !self.returns_a_made_value(declaration) || !self.returns_its_own(declaration, true) {
             return None;
         }
-        self.return_built(declaration, source, false)
+        self.return_built(declaration, source, Tests::After)
     }
 
     /// [`Checker::fresh_return`] of the function `declaration`, each reference
-    /// in what it returns at its type `before_tests` or after them.
+    /// in what it returns at the type that `tests` says.
     fn return_built(
         &mut self,
         declaration: Node,
         source: SignatureId,
-        before_tests: bool,
+        tests: Tests,
     ) -> Option<TypeId> {
         self.followed(|c, walk| {
-            walk.seen.before_tests = before_tests;
+            walk.seen.tests = tests;
             let built = c.fresh_result(declaration, source, walk);
             walk.seen = Seen::default();
             built
@@ -540,9 +558,16 @@ impl Checker<'_> {
             return FreshReturn::Held(related);
         }
         // (Row `narrowed-reference-own-type`, as `fresh_site_sources`.)
-        let before = self.return_built(self.declared_as(source), source, true);
-        if let Some(before) = before.filter(|&before| before != fresh) {
-            let returns = (before, target_return);
+        let mut asked = fresh;
+        for tests in [Tests::Before, Tests::Both] {
+            let built = self.return_built(self.declared_as(source), source, tests);
+            // (Where no name is of another type before its tests, none is of
+            // two.)
+            let Some(built) = built.filter(|&built| built != asked && built != fresh) else {
+                break;
+            };
+            asked = built;
+            let returns = (built, target_return);
             let (related, _) = self.relate_return(hooks, source, returns, compare);
             if related != Ternary::FALSE {
                 return FreshReturn::Held(related);
@@ -850,16 +875,22 @@ impl Checker<'_> {
         };
         let built = match built {
             Some(built) => built,
-            None => match walk
-                .seen
-                .before_tests
+            None => match (walk.seen.tests != Tests::After)
                 .then(|| self.type_before_tests_of_part(value))
                 .flatten()
             {
-                Some(before) => Built {
-                    narrowed: true,
-                    ..self.elsewhere(before, &walk.mappers)
-                },
+                Some(before) => {
+                    let ty = if walk.seen.tests == Tests::Both {
+                        let stated = self.type_of_value(value);
+                        self.type_of_both(stated, before)
+                    } else {
+                        before
+                    };
+                    Built {
+                        narrowed: true,
+                        ..self.elsewhere(ty, &walk.mappers)
+                    }
+                }
                 None => {
                     let ty = known.unwrap_or_else(|| self.type_of_value(value));
                     self.elsewhere(ty, &walk.mappers)
@@ -875,6 +906,17 @@ impl Checker<'_> {
         }
         walk.cut |= around;
         built
+    }
+
+    /// The type of a value that is of both the object types `stated` and
+    /// `before`; `before` where either is another type.
+    fn type_of_both(&mut self, stated: TypeId, before: TypeId) -> TypeId {
+        let one = |c: &Self, ty| c.ty(ty).flags.intersects(TypeFlags::OBJECT);
+        if one(self, stated) && one(self, before) {
+            self.get_intersection_type(&[stated, before])
+        } else {
+            before
+        }
     }
 
     /// The value of the name `name`, where it alone reads a variable
@@ -1171,19 +1213,23 @@ impl Checker<'_> {
         for property in properties {
             let stated = self.get_type_of_symbol(property);
             let declaration = self.sym(property).value_declaration;
-            let written = declaration.is_some()
+            let named = declaration.is_some()
                 && declaration.parent(ast) == literal
-                && !by_a_key.contains(&declaration)
-                && replaced.is_none_or(|replaced| declaration.pos(ast) > replaced);
-            let value = written.then(|| match declaration.kind(ast) {
+                && !by_a_key.contains(&declaration);
+            let beside = named && replaced.is_some_and(|replaced| declaration.pos(ast) <= replaced);
+            let value = named.then(|| match declaration.kind(ast) {
                 SyntaxKind::PropertyAssignment => Some(declaration.initializer(ast)),
                 SyntaxKind::ShorthandPropertyAssignment => Some(declaration.name(ast)),
                 _ => None,
             });
+            // (What a later spread gives beyond its type may stand for the
+            // member, so nothing of it is told but which type a name had
+            // before its tests, I-1831.)
+            let value = value.filter(|_| !beside || walk.seen.tests != Tests::After);
             let name = self.sym(property).name.clone();
-            let built = value.flatten().map(|value| {
+            let built = value.flatten().and_then(|value| {
                 let part = self.fresh_type(value, Some(stated), walk);
-                (value, part)
+                (!beside || part.narrowed && !part.held).then_some((value, part))
             });
             let part = match built {
                 Some((value, part)) => self
@@ -1424,8 +1470,13 @@ impl Checker<'_> {
                 return None;
             }
             let ty = self.get_type_of_symbol(property);
-            // (One that is not of this literal's member, a discriminant's.)
-            if several && !self.is_type_assignable_to(ty, stated) {
+            // (One that is not of this literal's member, a discriminant's. A
+            // narrowed name's type before its tests is wider than the
+            // member's.)
+            if several
+                && !self.is_type_assignable_to(ty, stated)
+                && !(spread.narrowed && self.is_type_assignable_to(stated, ty))
+            {
                 return None;
             }
             types.push(ty);
@@ -1854,6 +1905,29 @@ impl Checker<'_> {
             .iter()
             .find(|&&(of, name, _)| of == owner && name == method)
             .map(|&(_, _, filled)| filled)
+    }
+
+    /// How `call`, of a method of the default library's that makes an array or
+    /// gives its receiver back, fills it, and the receiver; none of another.
+    pub(super) fn array_of_a_method(&mut self, call: Node) -> Option<(Filled, Node)> {
+        let declaration = self.method_of_the_library(call)?;
+        Some((self.fills_an_array(declaration)?, self.receiver_of(call)?))
+    }
+
+    /// Whether `call` calls a method of the default library's on a value of its
+    /// type.
+    pub(super) fn calls_the_library(&mut self, call: Node) -> bool {
+        self.method_of_the_library(call).is_some()
+    }
+
+    fn method_of_the_library(&mut self, call: Node) -> Option<Node> {
+        let signature = self.resolved_call(call)?;
+        let declaration = self.declared_as(signature);
+        let receiver = self.receiver_of(call)?;
+        (declaration.is_some()
+            && self.is_prelude_declaration(declaration)
+            && self.is_a_librarys(receiver, declaration.parent(self.ast)))
+        .then_some(declaration)
     }
 
     /// Whether the default library's method `declaration` returns an iterator

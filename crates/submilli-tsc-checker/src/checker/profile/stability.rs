@@ -180,9 +180,16 @@ pub enum RefusedNarrowing {
     /// The value of `at`, the test of a `case` of a `switch (true)`, may be
     /// truthy and not `true` (row `switch-true-truthy-case`, O-212).
     CaseValue { at: Node },
-    /// The value the test `at`, an `===`, compares the variable with may be
-    /// an object of a type that TypeScript leaves out (row
-    /// `narrowing-equality-overlap`, O-253).
+    /// The value that `at` compares with `true` or `false` may be another of
+    /// the same truth (row `boolean-comparison-truthiness`, O-587).
+    BooleanComparison { at: Node },
+    /// The left side of `at`, an `&&` or an `||`, tested the variable before
+    /// the right side wrote it (row `later-operand-write`, O-588).
+    LaterWrite { at: Node },
+    /// The value that `at`, an `===` or a `case`'s test, compares the variable
+    /// with may be an object of a type that TypeScript leaves out (rows
+    /// `narrowing-equality-overlap`, O-253, and `switch-equality-overlap`,
+    /// O-585).
     EqualObjects { at: Node },
     /// A later turn of the loop `at` gives the variable a type that
     /// TypeScript's analysis leaves out (row `loop-incomplete-narrowing`,
@@ -209,6 +216,8 @@ impl RefusedNarrowing {
                 | Self::LeftOperandValue { .. }
                 | Self::OldValue { .. }
                 | Self::CaseValue { .. }
+                | Self::BooleanComparison { .. }
+                | Self::LaterWrite { .. }
                 | Self::EqualObjects { .. }
                 | Self::LaterTurn { .. }
         )

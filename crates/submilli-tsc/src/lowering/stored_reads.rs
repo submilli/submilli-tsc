@@ -2359,9 +2359,12 @@ impl<'a> Lowerer<'_, 'a> {
             }
             let access = self.checker.get_discriminant_property_access(flow, expr, t);
             if access.is_some() {
-                t = self
-                    .checker
-                    .narrow_type_by_switch_on_discriminant_property(t, access, &data);
+                t = self.checker.narrow_type_by_switch_on_discriminant_property(
+                    Some(flow),
+                    t,
+                    access,
+                    &data,
+                );
             }
         }
         !self.is_never_type(t)

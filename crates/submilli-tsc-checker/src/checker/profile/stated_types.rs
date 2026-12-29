@@ -85,6 +85,8 @@ pub(super) enum Truth {
     PresentFalsy,
     /// Whether one is truthy and not `true`.
     Other,
+    /// Whether one is falsy and not `false`.
+    OtherFalsy,
 }
 
 /// The type stated for what an expression reads, before any narrowing.
@@ -113,8 +115,9 @@ enum Step {
 impl Checker<'_> {
     /// The type of the variable or the property that `expression` reads, or
     /// of the result of its call, before any narrowing, so that no flow walk
-    /// is asked within another; of an assignment, whose value its target
-    /// holds, that of the target; none of any other expression.
+    /// is asked within another; `undefined` too of a chain that may read
+    /// nothing; of an assignment, whose value its target holds, that of the
+    /// target; none of any other expression.
     pub(super) fn type_stated_of(&mut self, expression: Node) -> Stated {
         self.type_stated_within(expression, FIRST_VALUES)
     }
@@ -154,7 +157,7 @@ impl Checker<'_> {
                 if steps.len() >= STEPS {
                     return Stated::None;
                 }
-                steps.push(step);
+                steps.push((step, at.question_dot_token(ast).is_some()));
             }
             at = at.expression(ast);
         }
@@ -166,7 +169,8 @@ impl Checker<'_> {
             SyntaxKind::ThisKeyword => self.class_of_this(at),
             _ => return Stated::None,
         };
-        for step in steps.into_iter().rev() {
+        let mut may_end = false;
+        for (step, is_optional) in steps.into_iter().rev() {
             let Stated::Type(of) = stated else {
                 return stated;
             };
@@ -175,8 +179,18 @@ impl Checker<'_> {
                 Step::Keyed(key) => self.element_stated_by(of, key, left),
                 Step::Call => self.result_stated_by(of),
             };
+            may_end |= is_optional
+                && matches!(stated, Stated::Type(_))
+                && self.get_non_nullable_type(of) != of;
         }
-        stated
+        match stated {
+            // (A chain that ends at a `?.` is `undefined`.)
+            Stated::Type(read) if may_end => {
+                let absent = self.undefined_type;
+                Stated::Type(self.get_union_type(&[read, absent]))
+            }
+            _ => stated,
+        }
     }
 
     /// The type stated for the property `name` of a value of the type `of`,
@@ -299,6 +313,7 @@ impl Checker<'_> {
     fn may_be_of(&mut self, t: TypeId, truth: Truth) -> bool {
         let rest = match truth {
             Truth::Other => return self.has_other_truth(t),
+            Truth::OtherFalsy => return self.has_other_falsity(t),
             Truth::Falsy => self.get_type_with_facts(t, TypeFacts::FALSY),
             Truth::PresentFalsy => {
                 let falsy = self.get_type_with_facts(t, TypeFacts::FALSY);
@@ -315,8 +330,7 @@ impl Checker<'_> {
     /// getter's), or narrows it by a comparison whose other operand writes it
     /// (`m === (m = w, false)`), and what the condition tells of another
     /// variable would rest on it. (Nor is one that may hold an object asked:
-    /// a test may tell it to be of one member of a union where it is of two,
-    /// row `switch-equality-overlap`.)
+    /// an object may be of two members of a union where a test tells one.)
     fn is_narrowed_by_name(&mut self, operand: Node) -> bool {
         let read = skip_parentheses(self.ast, operand);
         if read.kind(self.ast) != SyntaxKind::Identifier {

@@ -860,6 +860,104 @@ export function g(v: unknown): v is Record<string, string[]> { return typeof v =
     );
 }
 
+/// A pair, and the list of what a call goes over, are read by each use that cannot
+/// write them (I-1832).
+#[test]
+fn a_pair_that_is_only_read_tells_of_the_object() {
+    check(
+        r#"
+//// ok: the names a pattern takes of a pair
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { const [k, e] = p; if (typeof e !== "string") return false; } return true; }
+
+//// ok: in a callback, past a hole
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.entries(o).every((p) => { const [, e] = p; return typeof e === "string"; }); }
+
+//// ok: by its place
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { const { 1: e } = p; if (typeof e !== "string") return false; } return true; }
+
+//// ok: by its length too
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.entries(o).every((p) => p.length === 2 && typeof p[1] === "string"); }
+
+//// ok: a third parameter that nothing reads
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.values(o).every((e, _i, _all) => typeof e === "string"); }
+
+//// ok: and of the pairs
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.entries(o).every((p, _i, _all) => typeof p[1] === "string"); }
+
+//// ok: a guard's argument
+function isPair(p: [string, unknown]): p is [string, string] { return typeof p[1] === "string"; }
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.entries(o).every((p) => isPair(p)); }
+
+//// ok: a guard's argument in a loop
+function isPair(p: [string, unknown]): p is [string, string] { return typeof p[1] === "string"; }
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { if (!isPair(p)) return false; } return true; }
+
+//// ok: a guard by its name
+function isPair(p: [string, unknown]): p is [string, string] { return typeof p[1] === "string"; }
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.entries(o).every(isPair); }
+
+//// ok: the argument of a guard that gives it to another
+function isPair(p: [string, unknown]): p is [string, string] { return typeof p[1] === "string"; }
+function both(q: [string, unknown]): q is [string, string] { return isPair(q); }
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.entries(o).every((p) => both(p)); }
+
+//// ok: a function within of a parameter of the name
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { const fs = [(p: number[]): void => { p[1] = 2; }]; fs.pop(); if (typeof p[1] !== "string") return false; } return true; }
+
+//// ok: a record of records
+export function g(v: unknown): v is Record<string, Record<string, string>> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { const [, r] = p; if (typeof r !== "object" || r === null) return false; for (const e of Object.values(r)) { if (typeof e !== "string") return false; } } return true; }
+
+//// ok: the names a pattern takes of the value
+export function g(v: [unknown, unknown]): v is [string, string] { const [a, b] = v; return typeof a === "string" && typeof b === "string"; }
+
+//// STC0082: the key and no value
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { const [e] = p; if (typeof e !== "string") return false; } return true; }
+
+//// STC0082: the key by its place
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { const { 0: e } = p; if (typeof e !== "string") return false; } return true; }
+
+//// STC0082: a default stands for a value
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { const [, e = "s"] = p; if (typeof e !== "string") return false; } return true; }
+
+//// STC0082: the pair is written before it is named
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { p[1] = "s"; const [, e] = p; if (typeof e !== "string") return false; } return true; }
+
+//// STC0082: a name that is written
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { let [, e] = p; e = "s"; if (typeof e !== "string") return false; } return true; }
+
+//// STC0082: the list is written
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.values(o).every((e, i, all) => { if (i + 1 < all.length) { all[i + 1] = "s"; } return typeof e === "string"; }); }
+
+//// STC0082: the argument of a function that writes it
+function set(p: [string, unknown]): boolean { p[1] = "s"; return true; }
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.entries(o).every((p) => set(p) && typeof p[1] === "string"); }
+
+//// STC0082: the argument of one that gives it to that
+function set(p: [string, unknown]): boolean { p[1] = "s"; return true; }
+function pass(q: [string, unknown]): boolean { return set(q); }
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.entries(o).every((p) => pass(p) && typeof p[1] === "string"); }
+
+//// STC0082: the argument of one that keeps it
+const kept: [string, unknown][] = [];
+function keep(p: [string, unknown]): void { kept.push(p); }
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.entries(o).every((p) => { keep(p); for (const q of kept) { q[1] = "s"; } return typeof p[1] === "string"; }); }
+
+//// STC0082: the argument of one that writes `arguments` by its rest
+function set(...all: [string, unknown][]): boolean { for (const p of all) { p[1] = "s"; } return true; }
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.entries(o).every((p) => set(p) && typeof p[1] === "string"); }
+
+//// STC0082: the argument of a function that is not known
+export function g(v: unknown, f: (p: [string, unknown]) => boolean): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.entries(o).every((p) => f(p) && typeof p[1] === "string"); }
+
+//// STC0082: what a set gives is no member of it
+export function g(v: { s: Set<unknown> }): v is { s: Set<string> } { const [a] = v.s; return typeof a === "string"; }
+
+//// STC0082: a member is written past its name
+export function g(v: [unknown, unknown]): v is [string, string] { const [a, b] = v; v[1] = 5; return typeof a === "string" && typeof b === "string"; }
+"#,
+    );
+}
+
 /// The pairs of `Object.entries`, and the array a call goes over, are made for the
 /// test: what is written to one is no member of the object (D-1336).
 #[test]
@@ -921,6 +1019,12 @@ export function g(v: unknown): asserts v is Record<string, string> { if (!(typeo
 //// STC0082: by a function it is given to, in a guard that throws
 function fill(q: unknown[]): void { q[1] = "s"; }
 export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { fill(p); if (typeof p[1] !== "string") ok = false; }); if (ok) return true; throw new Error("x"); }
+
+//// STC0082: by the computed name of a method that has a parameter of the name
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { const m = { [(p[1] = "s") as string](p: number): number { return p; } }; if (typeof p[1] !== "string") return false; } return true; }
+
+//// ok: a method that has a parameter of the name
+export function g(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { const m = { read(p: number): number { p = 2; return p; } }; if (typeof p[1] !== "string") return false; } return true; }
 
 //// STC0084: by the loop, in an assertion
 export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { for (p[1] of ["s"]) {} if (typeof p[1] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
@@ -1803,6 +1907,32 @@ fn the_outcomes_of_large_guards_are_followed_in_bounded_time() {
                 "export function f(v: unknown[], errors: string[]): v is string[] {{\n  let ok = true;\n  for (const e of v) {{\n    if (typeof e !== \"string\") ok = false;\n{}  }}\n  return ok;\n}}\n",
                 lines(300, &|at| format!(
                     "    if (e === {at}) errors.push(\"{at}\");"
+                ))
+            ),
+        ),
+        (
+            "ok: a pair read many times",
+            format!(
+                "export function f(v: unknown): v is Record<string, string> {{\n{OBJECT}  for (const p of Object.entries(o)) {{\n{}    if (typeof p[1] !== \"string\") return false;\n  }}\n  return true;\n}}\n",
+                lines(200, &|at| format!(
+                    "    const [k{at}, e{at}] = p; if (typeof e{at} !== \"string\") return false;"
+                ))
+            ),
+        ),
+        (
+            "ok: a pair given to a guard many times",
+            format!(
+                "function isPair(p: [string, unknown]): p is [string, string] {{ return typeof p[1] === \"string\"; }}\nexport function f(v: unknown): v is Record<string, string> {{\n{OBJECT}  for (const p of Object.entries(o)) {{\n{}  }}\n  return true;\n}}\n",
+                lines(200, &|_| "    if (!isPair(p)) return false;".to_string())
+            ),
+        ),
+        (
+            "STC0082: a pair given on past the functions that are followed",
+            format!(
+                "function g0(p: [string, unknown]): p is [string, string] {{ return typeof p[1] === \"string\"; }}\n{}export function f(v: unknown): v is Record<string, string> {{\n{OBJECT}  return Object.entries(o).every((p) => g400(p));\n}}\n",
+                lines(400, &|at| format!(
+                    "function g{}(p: [string, unknown]): p is [string, string] {{ return g{at}(p); }}",
+                    at + 1
                 ))
             ),
         ),

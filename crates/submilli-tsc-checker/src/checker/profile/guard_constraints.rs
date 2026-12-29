@@ -13,9 +13,11 @@
 //! what the signature gives back takes no `S` (a function of an `S`, an object
 //! with such a method), as a caller could pass one that no guard saw. A place
 //! that the caller may write one to (`S[]`) takes one too, where a function of
-//! what is given back may read it afterwards. (An `S[]` alone is the row's own
-//! form. A function that also keeps it in a variable of its own may read it too:
-//! the signature does not tell, and the row lets that through.)
+//! what is given back may read it afterwards; but not where the body of the
+//! function or the class called makes the place at each call and keeps it nowhere
+//! ([`super::given_values`]). (An `S[]` alone is the row's own form. A function
+//! that also keeps it in a variable of its own may read it too: the signature does
+//! not tell, and the row lets that through.)
 //!
 //! What it does not own: the relation of the constraint of any other type
 //! parameter, which [`super::relations`] checks.
@@ -45,20 +47,35 @@ use super::iterable_members::ITERABLE;
 use super::relations::{RunOf, Undecided};
 use crate::prelude::*;
 
-/// How many types within a signature's result are read ([`Checker::gives_alone`]).
+/// How many types within a signature's result are read ([`Checker::read_given`]).
 const TYPES_READ: usize = 64;
 
 /// The prelude's containers that are only read, by name. (A mutable one is
 /// [`Checker::is_invariant_container`]'s.)
 const READ: [&str; 2] = ["ReadonlyMap", "ReadonlySet"];
 
-/// What is met within a signature's result ([`Checker::gives_alone`]).
+/// What is met within a signature's result ([`Checker::read_given`]).
 #[derive(Clone, Copy, Debug, Default)]
-struct Given {
+pub(super) struct Given {
     /// A function of the program's.
     function: bool,
     /// A place of the type parameter that a caller may write.
     written: bool,
+}
+
+impl Given {
+    pub(super) const fn is_written(self) -> bool {
+        self.written
+    }
+}
+
+/// The type parameter that a question is of.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GivenBy {
+    pub(super) parameter: TypeId,
+    /// Maps it to another type, so that a type that names it is told.
+    pub(super) elsewhere: MapperId,
+    pub(super) constraint: TypeId,
 }
 
 impl Checker<'_> {
@@ -68,10 +85,11 @@ impl Checker<'_> {
     /// `guard-constraint-variance` (O-434): guards alone give `parameter`, and
     /// the strict assignability holds but for O-20 and O-21. Undecided until the
     /// deferred sites are checked, as what the signature returns may be what is
-    /// being inferred (`again() { return first; }`, D-907).
+    /// being inferred (`again() { return first; }`, D-907). `call` is the call
+    /// or the `new` of it; nil of none.
     pub(super) fn is_given_within(
         &mut self,
-        generic: SignatureId,
+        (call, generic): (Node, SignatureId),
         parameter: TypeId,
         (argument, constraint): (TypeId, TypeId),
     ) -> Result<bool, Undecided> {
@@ -84,7 +102,7 @@ impl Checker<'_> {
         if !self.strict_check.deciding {
             return Err(Undecided);
         }
-        Ok(self.is_given_by_guards_alone(generic, parameter))
+        Ok(self.is_given_by_guards_alone((call, generic), parameter))
     }
 
     /// Whether the generic signature `generic` is given its type parameter
@@ -92,7 +110,11 @@ impl Checker<'_> {
     /// `parameter` is a function of one signature, a guard `x is S` of an `x` of
     /// the constraint, and no other type parameter's constraint names it. Its
     /// result may, where it takes none ([`Checker::gives_alone`]).
-    fn is_given_by_guards_alone(&mut self, generic: SignatureId, parameter: TypeId) -> bool {
+    fn is_given_by_guards_alone(
+        &mut self,
+        (call, generic): (Node, SignatureId),
+        parameter: TypeId,
+    ) -> bool {
         let marker = self.marker_super_type;
         let elsewhere = self.new_simple_type_mapper(parameter, marker);
         for other in self.sig(generic).type_parameters.clone().iter().copied() {
@@ -115,7 +137,12 @@ impl Checker<'_> {
             guarded = true;
         }
         let constraint = self.get_constraint_of_type_parameter(parameter);
-        guarded && self.gives_alone(generic, constraint, elsewhere)
+        let by = GivenBy {
+            parameter,
+            elsewhere,
+            constraint,
+        };
+        guarded && self.gives_alone((call, generic), by)
     }
 
     /// Whether `callback`, the type of a parameter, is a guard `x is S` to the
@@ -155,45 +182,48 @@ impl Checker<'_> {
     }
 
     /// Whether what the signature `generic` gives back, its result and what it
-    /// says of an argument, takes no value of the type parameter that `elsewhere`
-    /// maps, whose constraint is `constraint`: each type in it that names the
+    /// says of an argument, takes no value of the type parameter that `by`
+    /// tells: each type in it that names the
     /// parameter is the parameter, a container of the prelude's (`S[]`,
     /// `Iterable<S>`), an object of such members, or a function that gives one
     /// back and takes none; and it has no function of the program's beside a
-    /// place that a caller may write such a value to.
-    fn gives_alone(
-        &mut self,
-        generic: SignatureId,
-        constraint: TypeId,
-        elsewhere: MapperId,
-    ) -> bool {
-        let mut pending = self.types_given_by(generic);
+    /// place that a caller may write such a value to, but where `call` makes the
+    /// place ([`Checker::makes_what_it_gives`]).
+    fn gives_alone(&mut self, (call, generic): (Node, SignatureId), by: GivenBy) -> bool {
+        let pending = self.types_given_by(generic);
         // (Nothing of the parameter's type is given.)
         if !pending
             .iter()
-            .any(|&given| self.names_the_parameter(given, elsewhere))
+            .any(|&given| self.names_the_parameter(given, by.elsewhere))
         {
             return true;
         }
+        self.read_given(pending, by).is_some_and(|given| {
+            !(given.function && given.written) || self.makes_what_it_gives(call, generic, by)
+        })
+    }
+
+    /// What is met within the types `pending`, of the type parameter that `by`
+    /// tells; none where one takes a value of it, or is not read.
+    pub(super) fn read_given(&mut self, mut pending: Vec<TypeId>, by: GivenBy) -> Option<Given> {
         let mut given = Given::default();
         let mut met: FxHashSet<TypeId> = FxHashSet::default();
         while let Some(t) = pending.pop() {
             // (A value of the constraint is one that the guard is asked of.)
-            let is_asked = t == constraint && !self.names_the_parameter(t, elsewhere);
+            let is_asked = t == by.constraint && !self.names_the_parameter(t, by.elsewhere);
             if is_asked || !met.insert(t) {
                 continue;
             }
             if met.len() > TYPES_READ
-                || !self.reads_given(t, elsewhere, &mut given, &mut pending)
-                || given.function && given.written
+                || !self.reads_given(t, by.elsewhere, &mut given, &mut pending)
             {
-                return false;
+                return None;
             }
         }
-        true
+        Some(given)
     }
 
-    /// Reads the type `t` within a result for [`Checker::gives_alone`]: notes in
+    /// Reads the type `t` within a result for [`Checker::read_given`]: notes in
     /// `given` what it is and adds the types within it to `pending`. False where
     /// it takes a value of the parameter, or is a type that is not read.
     fn reads_given(
@@ -337,7 +367,7 @@ impl Checker<'_> {
 
     /// Whether the type `t` names the type parameter that `elsewhere` maps
     /// to another: its instance is then another type.
-    fn names_the_parameter(&mut self, t: TypeId, elsewhere: MapperId) -> bool {
+    pub(super) fn names_the_parameter(&mut self, t: TypeId, elsewhere: MapperId) -> bool {
         self.instantiate_type(t, elsewhere) != t
     }
 }

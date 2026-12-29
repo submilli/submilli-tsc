@@ -896,6 +896,7 @@ impl Lowerer<'_, '_> {
                 ..
             }) => {
                 let values = self.checker.narrow_type_by_switch_on_discriminant_property(
+                    None,
                     receiver,
                     discriminant,
                     &data,

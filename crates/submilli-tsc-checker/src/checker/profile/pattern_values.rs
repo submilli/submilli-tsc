@@ -13,6 +13,11 @@
 //! of it is. The literals around it are the target's alone, and a primitive is
 //! a copy.
 //!
+//! Where the pin's type of the part fails by a hook, each value that the target
+//! may take is related to it as an assignment of that value is, whoever holds
+//! it: a name that a test narrowed is then of the type it had before too (row
+//! `narrowed-reference-own-type`, I-1831).
+//!
 //! What it does not own: how a held value is related (`relations`,
 //! `member_variance`); and a rest's target, whose value is a new array or
 //! object that its own type tells of.
@@ -39,7 +44,7 @@
 )]
 
 use super::member_variance::ValueHold;
-use super::relations::Outcome;
+use super::relations::{Outcome, Undecided};
 use super::written_values::{object_ways, past_transparent};
 use crate::diagnostics::Message;
 use crate::prelude::*;
@@ -165,6 +170,15 @@ enum Own {
     ElementsOf(Node),
 }
 
+/// Which values a target's are asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Wanted {
+    /// Those that something else holds by an assignment written in the value.
+    Assigned,
+    /// Every one.
+    All,
+}
+
 /// The members an object literal gives, each by its place in the literal.
 #[derive(Default)]
 struct Members {
@@ -177,8 +191,9 @@ struct Members {
 #[derive(Default)]
 pub(super) struct PatternValues {
     /// By pattern, and whether the files are checked (a spread's type is asked
-    /// for then alone): the values that it takes apart.
-    taken: FxHashMap<(Node, bool), Rc<[Taken]>>,
+    /// for then alone), and by which are asked for: the values that it takes
+    /// apart.
+    taken: FxHashMap<(Node, bool, Wanted), Rc<[Taken]>>,
     /// By value of a spread, and the same: how many elements it gives.
     lengths: FxHashMap<(Node, bool), Length>,
     /// By element of an array pattern: its position.
@@ -202,7 +217,7 @@ impl Checker<'_> {
         mut output: Option<&mut Vec<Diagnostic>>,
     ) -> Outcome {
         let (error_node, _) = place;
-        let Some(parts) = self.parts_taken(error_node) else {
+        let Some(parts) = self.parts_taken(error_node, Wanted::Assigned) else {
             return Outcome::Held;
         };
         let mut pending = Vec::new();
@@ -246,6 +261,78 @@ impl Checker<'_> {
             }
         }
         Outcome::Held
+    }
+
+    /// Where a hook made the relation of a part's type to `target`, that of the
+    /// target `error_node`, fail: whether each value that it may take is
+    /// assignable to `target`, as the value of an assignment of its own is; not
+    /// known until the files are checked.
+    pub(super) fn takes_each_value(
+        &mut self,
+        target: TypeId,
+        error_node: Node,
+    ) -> Result<bool, Undecided> {
+        if !self.strict_check.deciding {
+            return Err(Undecided);
+        }
+        let Some(parts) = self.parts_taken(error_node, Wanted::All) else {
+            return Ok(false);
+        };
+        // (Another part's type is the pin's, as the one that failed.)
+        if parts.is_empty() || parts.iter().any(|part| !part.unwritten.is_empty()) {
+            return Ok(false);
+        }
+        let has_default = has_default(self.ast, error_node);
+        let mut steps: usize = 0;
+        for part in parts.iter() {
+            if part.skipped > 0 {
+                return Ok(false);
+            }
+            let mut pending = vec![part.value];
+            while let Some(value) = pending.pop() {
+                steps = steps.saturating_add(1);
+                // (Each way out of it alone, as the target takes its default,
+                // whose own site relates it, for an `undefined`.)
+                if has_default && steps <= STEPS {
+                    let value = past_transparent(self.ast, value);
+                    if value.is_some() && object_ways(self.ast, value, &mut pending) {
+                        continue;
+                    }
+                }
+                let mut ty = self.type_of_value(value);
+                if ty.is_nil() {
+                    return Ok(false);
+                }
+                if has_default {
+                    ty = self.get_type_with_facts(ty, TypeFacts::NE_UNDEFINED);
+                    if self.ty(ty).flags.intersects(TypeFlags::NEVER) {
+                        continue;
+                    }
+                }
+                if !self.is_type_assignable_to(ty, target) {
+                    return Ok(false);
+                }
+                let hold = self.value_hold(&[value]);
+                let mut errors = Vec::new();
+                let outcome = self.strict_check_held_as(
+                    (ty, target),
+                    (error_node, None),
+                    Some(&mut errors),
+                    (&[value], hold),
+                );
+                match outcome {
+                    Outcome::Held => {}
+                    Outcome::Reported => return Ok(false),
+                    Outcome::Undecided => return Err(Undecided),
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether `value` is none of those that `wanted` asks for.
+    fn is_unwanted(&mut self, value: Node, wanted: Wanted) -> bool {
+        wanted == Wanted::Assigned && self.value_hold(&[value]) == ValueHold::Here
     }
 
     /// Adds what the value of `at` is made of, each with its slot, to
@@ -478,9 +565,9 @@ impl Checker<'_> {
     }
 
     /// The values that `target` may take, where it is one of an assignment's
-    /// pattern, or a `for…of`'s variable; none where it is neither, or takes
-    /// what no other place holds, a rest.
-    fn parts_taken(&mut self, target: Node) -> Option<Rc<[Taken]>> {
+    /// pattern, or a `for…of`'s variable, of those that `wanted` asks for; none
+    /// where it is neither, or takes what no other place holds, a rest.
+    fn parts_taken(&mut self, target: Node, wanted: Wanted) -> Option<Rc<[Taken]>> {
         let ast = self.ast;
         let deciding = self.strict_check.deciding;
         let mut levels = Vec::new();
@@ -496,7 +583,7 @@ impl Checker<'_> {
                 .strict_check
                 .pattern_values
                 .taken
-                .get(&(node, deciding))
+                .get(&(node, deciding, wanted))
             {
                 taken = Rc::clone(found);
                 known = true;
@@ -523,14 +610,14 @@ impl Checker<'_> {
             let mut values = match level.part {
                 Some(part) => {
                     let step = self.step_to(part);
-                    self.follow(&step, &taken)
+                    self.follow(&step, &taken, wanted)
                 }
                 None => Vec::new(),
             };
             match level.own {
                 Some(Own::Value(value)) => values.push(Taken::whole(value)),
                 Some(Own::ElementsOf(value)) => {
-                    values.extend(self.follow(&Step::Each, &[Taken::whole(value)]));
+                    values.extend(self.follow(&Step::Each, &[Taken::whole(value)], wanted));
                 }
                 None => {}
             }
@@ -539,7 +626,7 @@ impl Checker<'_> {
                 self.strict_check
                     .pattern_values
                     .taken
-                    .insert((level.node, deciding), Rc::clone(&taken));
+                    .insert((level.node, deciding, wanted), Rc::clone(&taken));
             }
         }
         Some(taken)
@@ -577,12 +664,16 @@ impl Checker<'_> {
         found
     }
 
-    /// The values that `step` takes of each of `taken`, of those that something
-    /// else may hold; where they are more than [`WAYS`], or asked of more than
+    /// The values that `step` takes of each of `taken`, of those that `wanted`
+    /// asks for; where they are more than [`WAYS`], or asked of more than
     /// [`STEPS`], the parts of `taken` themselves, not followed.
-    fn follow(&mut self, step: &Step, taken: &[Taken]) -> Vec<Taken> {
+    fn follow(&mut self, step: &Step, taken: &[Taken], wanted: Wanted) -> Vec<Taken> {
         let ast = self.ast;
-        let mut found = Found::default();
+        let mut found = Found {
+            values: Vec::new(),
+            steps: 0,
+            wanted,
+        };
         let mut pending: Vec<(Taken, Step)> = taken
             .iter()
             .map(|from| (from.clone(), step.clone()))
@@ -593,7 +684,7 @@ impl Checker<'_> {
                 break;
             }
             let value = past_transparent(ast, from.value);
-            if value.is_nil() || self.value_hold(&[value]) == ValueHold::Here {
+            if value.is_nil() || self.is_unwanted(value, wanted) {
                 continue;
             }
             if !from.unwritten.is_empty() {
@@ -697,7 +788,7 @@ impl Checker<'_> {
             }
             match spread {
                 Some(value) => pending.push((Taken::whole(value), Step::Each)),
-                None if self.value_hold(&[element]) == ValueHold::Here => {}
+                None if self.is_unwanted(element, found.wanted) => {}
                 None => found.values.push(Taken::whole(element)),
             }
         }
@@ -862,10 +953,15 @@ impl Checker<'_> {
                 pending.push((Taken::whole(value), step.clone()));
                 continue;
             }
-            if let Some(value) = value_written(ast, property)
-                && self.value_hold(&[value]) != ValueHold::Here
-            {
-                found.values.push(Taken::whole(value));
+            match value_written(ast, property) {
+                Some(value) if !self.is_unwanted(value, found.wanted) => {
+                    found.values.push(Taken::whole(value));
+                }
+                // (What a method or an accessor gives is not written.)
+                None if found.wanted == Wanted::All => {
+                    found.values.push(Taken::whole(literal).part(step));
+                }
+                Some(_) | None => {}
             }
         }
     }
@@ -893,11 +989,12 @@ impl Checker<'_> {
     }
 }
 
-/// What a walk of [`Checker::follow`] found, and the values it asked of.
-#[derive(Default)]
+/// What a walk of [`Checker::follow`] found, how many values it asked of, and
+/// which it is to find.
 struct Found {
     values: Vec<Taken>,
     steps: usize,
+    wanted: Wanted,
 }
 
 impl Found {
@@ -913,6 +1010,24 @@ fn value_written(ast: &Ast, property: Node) -> Option<Node> {
         SyntaxKind::PropertyAssignment => Some(property.initializer(ast)),
         SyntaxKind::ShorthandPropertyAssignment => Some(property.name(ast)),
         _ => None,
+    }
+}
+
+/// Whether `target`, one that a pattern gives a part, has a default beside it.
+fn has_default(ast: &Ast, target: Node) -> bool {
+    let parent = target.parent(ast);
+    if parent.is_nil() {
+        return false;
+    }
+    match parent.kind(ast) {
+        SyntaxKind::BinaryExpression => {
+            parent.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
+                && parent.left(ast) == target
+        }
+        SyntaxKind::ShorthandPropertyAssignment => {
+            parent.object_assignment_initializer(ast).is_some()
+        }
+        _ => false,
     }
 }
 

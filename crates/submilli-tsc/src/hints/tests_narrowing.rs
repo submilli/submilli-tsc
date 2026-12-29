@@ -1379,6 +1379,32 @@ fn a_value_that_keeps_void_names_the_row_and_the_result_to_declare() {
         assert_eq!(notes.len(), 1, "{source}: {:?}", structured(&source));
         assert_eq!(notes[0].0, code);
     }
+    // Past a test that an object may pass (row `void-object-test`).
+    for (body, code) in [
+        ("if (typeof o === \"object\") { const x = o.x; }", "TS2339"),
+        (
+            "if (typeof o === \"object\") { const p: { x: number } = o; }",
+            "TS2322",
+        ),
+        ("if (typeof o === \"object\" && \"x\" in o) { }", "TS2322"),
+    ] {
+        let source = format!(
+            "function f(g: () => {{ x: number }} | void): void {{\n  const o = g();\n  {body}\n}}\n"
+        );
+        let notes = notes_of_row(&source, "void-object-test");
+        assert_eq!(notes.len(), 1, "{source}: {:?}", structured(&source));
+        assert_eq!(notes[0].0, code);
+        let repaired = source.replace("| void): ", "| undefined): ");
+        assert_eq!(structured(&repaired), [], "{repaired}");
+    }
+    // (A function's type is in parentheses beside `undefined`.)
+    let source = "function f(g: () => (() => number) | void): void {\n  const o = g();\n  if (typeof o === \"function\") { o(); }\n}\n";
+    let notes = notes_of_row(source, "void-object-test");
+    assert_eq!(notes.len(), 1, "{:?}", structured(source));
+    assert!(
+        notes[0].1.contains("as `(() => number) | undefined`"),
+        "{notes:?}"
+    );
     // The rule of a unary operator says it by its own repair.
     let source = "function f(h: () => number | void): number {\n  const n = h();\n  return n === undefined ? 0 : -n;\n}\n";
     assert_eq!(notes_of_row(source, "void-member-narrowing").len(), 1);
@@ -1446,4 +1472,98 @@ fn a_member_a_source_of_an_object_assign_has_and_its_value_lacks_names_the_row()
         assert!(notes_of_row(&source, nullish).is_empty(), "{source}");
         assert!(notes_of_row(&source, instance).is_empty(), "{source}");
     }
+}
+
+/// The note of row `row` in each program of `cases`, the pieces of its text
+/// and of its related location's.
+fn notes_name(row: &str, cases: &[(&str, &str, &str, &str)]) {
+    for (source, text, at, message) in cases {
+        let found = row_notes(source, "TS2322", row);
+        let [(note, spanned, related)] = found.as_slice() else {
+            panic!("one note: {source}\n{found:#?}");
+        };
+        assert!(note.starts_with(text), "{source}\n{note}");
+        assert_eq!((spanned.as_str(), related.as_str()), (*at, *message));
+    }
+}
+
+#[test]
+fn a_read_past_a_comparison_with_a_boolean_names_the_value() {
+    // Row `boolean-comparison-truthiness` (O-587).
+    notes_name(
+        "boolean-comparison-truthiness",
+        &[
+            (
+                "export function f(b: boolean, q: \"x\" | undefined): void { const c = b || q; if (c === true) { return; } const v: undefined = q; }\n",
+                "`q` holds no narrowing where `c` is not `true`: it may be another truthy value (row `boolean-comparison-truthiness`); test the value by its truth (`if (c)`, `if (!c)`), or test `q` itself",
+                "c === true",
+                "this may be truthy and not `true`",
+            ),
+            (
+                "export function f(b: boolean | null, x: string | number): void { const c = false !== (b && typeof x === \"string\"); if (c) { const v: string = x; } }\n",
+                "`x` holds no narrowing where `b && typeof x === \"string\"` is not `false`: it may be another falsy value (row `boolean-comparison-truthiness`); test the value by its truth (`if (b && typeof x === \"string\")`, `if (!(b && typeof x === \"string\"))`), or test `x` itself",
+                "false !== (b && typeof x === \"string\")",
+                "this may be falsy and not `false`",
+            ),
+        ],
+    );
+    // Both repairs check.
+    for test in ["if (c) { return; }", "if (q !== undefined) { return; }"] {
+        let source = format!(
+            "export function f(b: boolean, q: \"x\" | undefined): void {{ const c = b || q; {test} const v: undefined = q; }}\n"
+        );
+        assert_eq!(structured(&source), [], "{source}");
+    }
+}
+
+#[test]
+fn a_read_past_an_operand_that_a_later_one_writes_names_the_write() {
+    // Row `later-operand-write` (O-588).
+    notes_name(
+        "later-operand-write",
+        &[(
+            "export function f(s0: string | null, d: string | null): void { let s = s0; let k = false; if (k = (s !== null && (s = d) !== \"\")) { const v: string = s; } }\n",
+            "`s` holds no narrowing by an operand that tested it before a later one wrote it (row `later-operand-write`); write `s` in a statement of its own, and test it after that",
+            "(s = d) !== \"\"",
+            "this writes `s` past the test of it",
+        )],
+    );
+    assert_eq!(
+        structured(
+            "export function f(d: string | null): void { let s: string | null = null; let k = false; s = d; if (k = (s !== null && s !== \"\")) { const v: string = s; } }\n"
+        ),
+        []
+    );
+}
+
+#[test]
+fn a_read_in_a_chain_of_a_negation_names_the_negation() {
+    // Row `negated-chain-condition-narrowing` (O-589).
+    notes_name(
+        "negated-chain-condition-narrowing",
+        &[(
+            "export function f(q: \"x\" | \"\", z: string): void { if ((!(q || z))?.toString()) { const v: \"\" = q; } }\n",
+            "`q` holds no narrowing by `!(q || z)` before a `?.`: where it is `false` the member is read of that (row `negated-chain-condition-narrowing`); test `q` in a condition of its own",
+            "!(q || z)",
+            "this may be `false`, which has members",
+        )],
+    );
+    assert_eq!(
+        structured(
+            "export function f(q: \"x\" | \"\", z: string): void { if (!(q || z)) { const v: \"\" = q; } }\n"
+        ),
+        []
+    );
+}
+
+#[test]
+fn a_read_in_a_case_of_an_object_names_the_row_of_the_case() {
+    // Row `switch-equality-overlap` (O-585).
+    let source = "type P = { a: number };\ntype Q = { b: number };\nexport function f(x: P | null, y: Q | null): void { switch (x) { case y: { const v: null = x; } } }\n";
+    let found = row_notes(source, "TS2322", "switch-equality-overlap");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        row_notes(source, "TS2322", "narrowing-equality-overlap"),
+        []
+    );
 }

@@ -250,7 +250,15 @@ impl<'a> Checker<'a> {
         }
         if node.kind(self.ast) == SyntaxKind::BinaryExpression {
             if node.operator_token(self.ast).kind(self.ast) == SyntaxKind::AmpersandAmpersandToken {
-                let left = self.narrow_type_by_assertion(f, t, node.left(self.ast));
+                // SUBMILLI INTERVENTION (O-588): the left side tells nothing
+                // of what the right one writes after it
+                // (`left_side_is_silent`, row `later-operand-write`); Go:
+                // checker/flow.go:narrowTypeByAssertion
+                let left = if self.left_side_is_silent(f, t, node, true) {
+                    t
+                } else {
+                    self.narrow_type_by_assertion(f, t, node.left(self.ast))
+                };
                 return self.narrow_type_by_assertion(f, left, node.right(self.ast));
             }
             if node.operator_token(self.ast).kind(self.ast) == SyntaxKind::BarBarToken {
@@ -656,24 +664,12 @@ impl<'a> Checker<'a> {
                     return self.narrow_type_by_constructor(t, operator, left, assume_true);
                 }
                 if is_boolean_literal(self.ast, right) && !is_access_expression(self.ast, left) {
-                    return self.narrow_type_by_boolean_comparison(
-                        f,
-                        t,
-                        left,
-                        right,
-                        operator,
-                        assume_true,
-                    );
+                    let sides = (left, right);
+                    return self.narrow_type_by_boolean_comparison(f, t, expr, sides, assume_true);
                 }
                 if is_boolean_literal(self.ast, left) && !is_access_expression(self.ast, right) {
-                    return self.narrow_type_by_boolean_comparison(
-                        f,
-                        t,
-                        right,
-                        left,
-                        operator,
-                        assume_true,
-                    );
+                    let sides = (right, left);
+                    return self.narrow_type_by_boolean_comparison(f, t, expr, sides, assume_true);
                 }
             }
             SyntaxKind::InstanceOfKeyword => {
@@ -726,8 +722,16 @@ impl<'a> Checker<'a> {
                 // expressions down to individual conditional control flows. However, we may encounter them when analyzing
                 // aliased conditional expressions.
                 if assume_true {
-                    let left =
-                        self.narrow_type(f, t, expr.left(self.ast), true /*assumeTrue*/);
+                    // SUBMILLI INTERVENTION (O-588): where both sides ran, the
+                    // left one tells nothing of what the right one writes
+                    // (`left_side_is_silent`, row `later-operand-write`),
+                    // here and of the `||` below; Go:
+                    // checker/flow.go:narrowTypeByBinaryExpression
+                    let left = if self.left_side_is_silent(f, t, expr, true) {
+                        t
+                    } else {
+                        self.narrow_type(f, t, expr.left(self.ast), true /*assumeTrue*/)
+                    };
                     return self.narrow_type(
                         f,
                         left,
@@ -747,7 +751,11 @@ impl<'a> Checker<'a> {
                         self.narrow_type(f, t, expr.right(self.ast), true /*assumeTrue*/);
                     return self.get_union_type(&[left, right]);
                 }
-                let left = self.narrow_type(f, t, expr.left(self.ast), false /*assumeTrue*/);
+                let left = if self.left_side_is_silent(f, t, expr, false) {
+                    t
+                } else {
+                    self.narrow_type(f, t, expr.left(self.ast), false /*assumeTrue*/)
+                };
                 return self.narrow_type(f, left, expr.right(self.ast), false /*assumeTrue*/);
             }
             _ => {}
@@ -922,6 +930,12 @@ impl<'a> Checker<'a> {
 
     // Go: checker/flow.go:657 narrowTypeByTypeName
     pub fn narrow_type_by_type_name(&mut self, t: TypeId, type_name: &str) -> TypeId {
+        // SUBMILLI INTERVENTION (O-586): in `submilli` mode `void`, whose
+        // value may be of any type, stays (`hook_void_of_type_name`, row
+        // `void-object-test`); Go: checker/flow.go:narrowTypeByTypeName
+        if let Some(kept) = self.hook_void_of_type_name(t, type_name) {
+            return kept;
+        }
         match type_name {
             "string" => {
                 let implied = self.string_type;
@@ -1195,19 +1209,26 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/flow.go:806 narrowTypeByBooleanComparison
+    // PORT: takes the comparison and its sides, the value and the boolean, for
+    // Go's expression, boolean and operator.
     pub fn narrow_type_by_boolean_comparison(
         &mut self,
         f: &mut FlowState<'a>,
         t: TypeId,
-        expr: Node,
-        bool_value: Node,
-        operator: SyntaxKind,
+        comparison: Node,
+        (expr, bool_value): (Node, Node),
         assume_true: bool,
     ) -> TypeId {
-        let assume_true = (assume_true != (bool_value.kind(self.ast) == SyntaxKind::TrueKeyword))
-            != (operator != SyntaxKind::ExclamationEqualsEqualsToken
+        let operator = comparison.operator_token(self.ast).kind(self.ast);
+        let are_equal = assume_true
+            == (operator != SyntaxKind::ExclamationEqualsEqualsToken
                 && operator != SyntaxKind::ExclamationEqualsToken);
-        self.narrow_type(f, t, expr, assume_true)
+        // SUBMILLI INTERVENTION (O-587): in `submilli` mode a value that is
+        // not `true` may be truthy, and one that is not `false` falsy
+        // (`hook_boolean_comparison`, row `boolean-comparison-truthiness`);
+        // Go: checker/flow.go:narrowTypeByBooleanComparison
+        let with_true = bool_value.kind(self.ast) == SyntaxKind::TrueKeyword;
+        self.hook_boolean_comparison(f, t, (comparison, expr), with_true, are_equal)
     }
 
     // Go: checker/flow.go:811 narrowTypeByInstanceof
@@ -1478,6 +1499,14 @@ impl<'a> Checker<'a> {
         // mode; Go: checker/flow.go:narrowTypeByInKeyword
         if self.left_out_tests.has_members() {
             return t;
+        }
+        // SUBMILLI INTERVENTION (O-586): in `submilli` mode `void`, whose
+        // value may have any member, stays beside what the test leaves of the
+        // others (`hook_beside_void`, row `void-object-test`); Go:
+        // checker/flow.go:narrowTypeByInKeyword
+        if let Some(rest) = self.hook_beside_void(t) {
+            let narrowed = self.narrow_type_by_in_keyword(f, rest, name_type, assume_true);
+            return self.get_union_type(&[narrowed, self.void_type]);
         }
         // PERF: namekeys1. The interned name, so the lookup in each
         // constituent (`is_type_presence_possible`) goes by id.
@@ -1814,8 +1843,10 @@ impl<'a> Checker<'a> {
     }
 
     // Go: checker/flow.go:1231 narrowTypeBySwitchOnDiscriminantProperty
+    // PORT: takes the walk, none where the lowering asks of a type.
     pub fn narrow_type_by_switch_on_discriminant_property(
         &mut self,
+        f: Option<&mut FlowState<'a>>,
         t: TypeId,
         access: Node,
         data: &FlowSwitchClauseData,
@@ -1847,10 +1878,12 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let data = *data;
-        self.narrow_type_by_discriminant(t, access, &mut |c: &mut Checker, t: TypeId| {
-            c.narrow_type_by_switch_on_discriminant(t, &data)
-        })
+        // SUBMILLI INTERVENTION (O-585): a property's type too keeps, in
+        // `submilli` mode, the members that the one object of it and of a
+        // `case` may be of (`narrow_type_by_property_switch_in`, row
+        // `switch-equality-overlap`); Go:
+        // checker/flow.go:narrowTypeBySwitchOnDiscriminantProperty
+        self.narrow_type_by_property_switch_in(f, t, access, data)
     }
 
     // Go: checker/flow.go:1436 getDiscriminantPropertyAccess

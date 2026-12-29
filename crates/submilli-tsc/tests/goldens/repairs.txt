@@ -2865,7 +2865,7 @@ type P = { x: number };
 function f(g: () => P | void): number { const r = g(); if (r) { const o = { ...r }; return o.x; } return 0; }
 --- TS2339 Property 'x' does not exist on type '{}'.
 (at) x
-[note] a value typed `void` may be any value, as a function that returns one may stand for a function of the result `void`: no test for `undefined` or by truth takes `void` out of a type (row `void-member-narrowing`); declare the function's result as `P | undefined`, not with `void`
+[note] a value typed `void` may be any value, as a function that returns one may stand for a function of the result `void`: no test for `undefined`, by truth or for an object takes `void` out of a type (rows `void-member-narrowing` and `void-object-test`); declare the function's result as `P | undefined`, not with `void`
 === I-784a
 enum E { A, B }
 let n = 1;

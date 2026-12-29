@@ -51,6 +51,23 @@ pub(super) struct ReadOnce {
 
 type NamePositions = FxHashMap<Name, Vec<i32>>;
 
+/// Whether the identifier `node` is the name of a member, read or declared,
+/// which names no variable.
+pub(super) fn names_a_member(ast: &Ast, node: Node) -> bool {
+    let parent = node.parent(ast);
+    matches!(
+        parent.kind(ast),
+        SyntaxKind::PropertyAccessExpression
+            | SyntaxKind::PropertyAssignment
+            | SyntaxKind::MethodDeclaration
+            | SyntaxKind::PropertyDeclaration
+            | SyntaxKind::PropertySignature
+            | SyntaxKind::MethodSignature
+            | SyntaxKind::GetAccessor
+            | SyntaxKind::SetAccessor
+    ) && parent.name(ast) == node
+}
+
 /// The positions of `file`'s identifiers by their text, but of the names of
 /// members, which name no variable.
 fn name_positions(ast: &Ast, file: Node) -> NamePositions {
@@ -58,19 +75,7 @@ fn name_positions(ast: &Ast, file: Node) -> NamePositions {
     let mut pending = vec![file];
     while let Some(node) = pending.pop() {
         if node.kind(ast) == SyntaxKind::Identifier {
-            let parent = node.parent(ast);
-            let member = matches!(
-                parent.kind(ast),
-                SyntaxKind::PropertyAccessExpression
-                    | SyntaxKind::PropertyAssignment
-                    | SyntaxKind::MethodDeclaration
-                    | SyntaxKind::PropertyDeclaration
-                    | SyntaxKind::PropertySignature
-                    | SyntaxKind::MethodSignature
-                    | SyntaxKind::GetAccessor
-                    | SyntaxKind::SetAccessor
-            ) && parent.name(ast) == node;
-            if !member {
+            if !names_a_member(ast, node) {
                 names
                     .entry(node.text_name(ast))
                     .or_default()

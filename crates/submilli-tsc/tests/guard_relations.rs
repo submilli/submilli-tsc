@@ -148,11 +148,11 @@ fn a_guard_given_type_parameter_is_held_where_a_value_no_guard_saw_reaches_it() 
         // In a private one, by the class's own static method.
         "class F<S extends Item> { private readonly kept: S[] = []; constructor(private readonly p: (x: Item) => x is S) {} static run(f: Full): void { const c = new F(isFull); c.kept.push(f); c.go(); } go(): void { for (const s of this.kept) { const i: Item = s; i.v = null; } } }\nF.run(full);",
         "class F<S extends Item> { #last: S | null = null; constructor(private readonly p: (x: Item) => x is S) {} static set(c: F<Full>, f: Full): void { c.#last = f; } go(): void { const i: Item | null = this.#last; if (i !== null) { i.v = null; } } }\nF.set(new F(isFull), full);",
-        "function mk<S extends Item>(p: (x: Item) => x is S): { out: S[]; go(): void } { return { out: [], go() {} }; }\nmk(isFull).out.push(full);",
-        "function mk<S extends Item>(p: (x: Item) => x is S): { cur: S | null; inner: { go(): void } } { return { cur: null, inner: { go() {} } }; }\nmk(isFull).cur = full;",
-        "function mk<S extends Item>(p: (x: Item) => x is S): { m: Map<string, S>; go: () => void } { return { m: new Map(), go: () => {} }; }\nmk(isFull).m.set(\"a\", full);",
+        "function mk<S extends Item>(p: (x: Item) => x is S): { out: S[]; go(): void } { const out: S[] = []; return { out, go() { for (const s of out) { const i: Item = s; i.v = null; } } }; }\nmk(isFull).out.push(full);",
+        "function mk<S extends Item>(p: (x: Item) => x is S): { cur: S | null; inner: { go(): void } } { const r: { cur: S | null; inner: { go(): void } } = { cur: null, inner: { go() { const i: Item | null = r.cur; if (i !== null) { i.v = null; } } } }; return r; }\nmk(isFull).cur = full;",
+        "function mk<S extends Item>(p: (x: Item) => x is S): { m: Map<string, S>; go: () => void } { const m = new Map<string, S>(); return { m, go: () => { m.forEach((s) => { const i: Item = s; i.v = null; }); } }; }\nmk(isFull).m.set(\"a\", full);",
         "class F<S extends Item> { #kept: S | null = null; constructor(private readonly p: (x: Item) => x is S) {} get last(): Item | null { return this.#kept; } set last(s: S | null) { this.#kept = s; } first(): S | null { return this.#kept; } }\nnew F(isFull).last = full;",
-        "function mk<S extends Item>(p: (x: Item) => x is S): { [k: string]: S | (() => void) } { return {}; }\nmk(isFull).a = full;",
+        "function mk<S extends Item>(p: (x: Item) => x is S): { [k: string]: S | (() => void) } { const r: { [k: string]: S | (() => void) } = {}; r.go = () => { const s = r.a; if (typeof s === \"object\") { const i: Item = s; i.v = null; } }; return r; }\nmk(isFull).a = full;",
         "function mk<S extends Item>(p: (x: Item) => x is S): () => S[] { const kept: S[] = []; return () => { for (const s of kept) { const i: Item = s; i.v = null; } return kept; }; }\nmk(isFull)().push(full);",
     ] {
         held_to(&format!("{ITEMS}{body}\n"), "writable-member-invariance");
@@ -192,6 +192,149 @@ fn a_guard_given_type_parameter_is_held_to_every_other_row() {
         ),
     ] {
         held_to(source, row);
+    }
+}
+
+/// What the caller may write is no place of the function's own code where the body
+/// makes it at each call and keeps it nowhere (I-1829).
+#[test]
+fn a_place_that_a_function_makes_at_each_call_takes_a_guard_given_type_parameter() {
+    for body in [
+        // A new array of the prelude's, on each way out, and one by a loop.
+        "function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => xs.filter(p); }\nexport const a: Full[] = only2(isFull)(items);\nexport const b: Full[] = only2<Full>(isFull)(items);",
+        "function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { if (xs.length === 0) { return []; } return xs.length > 9 ? [...xs.filter(p)] : xs.filter(p).slice(1).reverse(); }; }\nexport const a = only2(isFull)(items);",
+        "function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const out: S[] = []; for (const x of xs) { if (p(x)) { out.push(x); } } return out; }; }\nexport const a = only2(isFull)(items);",
+        "function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const out: S[] = []; xs.forEach((x) => { if (p(x)) { out.push(x); } }); out.sort((a, b) => a.tag < b.tag ? 1 : -1); return out; }; }\nexport const a = only2(isFull)(items);",
+        // In a literal, by a method, and by a function of a name.
+        "function part<S extends Item>(p: (x: Item) => x is S): { run(xs: Item[]): { yes: S[]; no: Item[] } } { return { run(xs) { const yes: S[] = []; const no: Item[] = []; for (const x of xs) { if (p(x)) { yes.push(x); } else { no.push(x); } } return { yes, no }; } }; }\nexport const a: Full[] = part(isFull).run(items).yes;",
+        "function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { function run(xs: Item[]): S[] { return xs.filter(p); } return run; }\nexport const a = only2(isFull)(items);",
+        "function by<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => Map<string, S> { return (xs) => { const out = new Map<string, S>(); for (const x of xs) { if (p(x)) { out.set(x.tag, x); } } return out; }; }\nexport const a = by(isFull)(items).size;",
+        "function rows<S extends Item>(p: (x: Item) => x is S): (xs: Item[][]) => S[][] { return (xs) => xs.map((ys) => ys.filter(p)); }\nexport const a = rows(isFull)([items]);",
+        // Beside a function that does not have the place.
+        "function mk<S extends Item>(p: (x: Item) => x is S): { out: S[]; go(): void } { return { out: [], go() {} }; }\nmk(isFull).out.push(full);",
+        "function mk<S extends Item>(p: (x: Item) => x is S): { cur: S | null; inner: { go(): void } } { return { cur: null, inner: { go() {} } }; }\nmk(isFull).cur = full;",
+        "function mk<S extends Item>(p: (x: Item) => x is S): { m: Map<string, S>; go: () => void } { return { m: new Map(), go: () => {} }; }\nmk(isFull).m.set(\"a\", full);",
+        "function mk<S extends Item>(p: (x: Item) => x is S): { [k: string]: S | (() => void) } { return {}; }\nmk(isFull).a = full;",
+        // A member that is a function and no method.
+        "function first<S extends Item>(xs: Item[], p: (x: Item) => x is S): { first: () => S | null } { return { first: () => xs.find(p) ?? null }; }\nexport const a: Full | null = first(items, isFull).first();",
+        // By a second name, and within another value.
+        "function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const o = xs.filter(p); const q = o; return q; }; }\nexport const a: Full[] = only2(isFull)(items);",
+        "function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const o: S[] = []; const q = o; for (const x of xs) { if (p(x)) { q.push(x); } } return xs.length > 1 ? o : q; }; }\nexport const a: Full[] = only2(isFull)(items);",
+        "function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const o = xs.filter(p); let q = o; if (q.length > 1) { return q; } return [...o]; }; }\nexport const a: Full[] = only2(isFull)(items);",
+        "function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => { all: S[] } { return (xs) => { const kept: S[] = []; for (const x of xs) { if (p(x)) { kept.push(x); } } const res = { all: kept }; return res; }; }\nexport const a: Full[] = only2(isFull)(items).all;",
+        "class F<S extends Item> { constructor(private readonly p: (x: Item) => x is S) {} all(xs: Item[]): S[] { const o = xs.filter(this.p); const q = o; return q; } }\nexport const a: Full[] = new F(isFull).all(items);",
+        // A class's method, and a private field that it reads of `this`.
+        "class F<S extends Item> { constructor(private readonly p: (x: Item) => x is S) {} all(xs: Item[]): S[] { return xs.filter(this.p); } }\nexport const a: Full[] = new F(isFull).all(items);",
+        "class F<S extends Item> { private readonly kept: S[] = []; constructor(xs: Item[], p: (x: Item) => x is S) { for (const x of xs) { if (p(x)) { this.kept.push(x); } } } count(): number { return this.kept.length; } first(): S | null { return this.kept[0] ?? null; } copy(): S[] { return [...this.kept]; } all(): readonly S[] { return this.kept; } }\nexport const a: Full | null = new F(items, isFull).first();",
+        "class F<S extends Item> { #kept: S[]; constructor(xs: Item[], p: (x: Item) => x is S) { this.#kept = xs.filter(p); } get size(): number { return this.#kept.length; } copy(): S[] { return this.#kept.slice(); } }\nexport const a: Full[] = new F(items, isFull).copy();",
+    ] {
+        accepted(&format!("{ITEMS}{body}\n"));
+    }
+}
+
+#[test]
+fn a_place_that_other_code_keeps_takes_no_guard_given_type_parameter() {
+    let kept = "class F<S extends Item> { private readonly kept: S[]; constructor(xs: Item[], p: (x: Item) => x is S) { this.kept = xs.filter(p); } go(): void { for (const s of this.kept) { const i: Item = s; i.v = null; } }";
+    for body in [
+        // An array of the function around, one that a closure reads, and one
+        // that a variable of the module's holds.
+        "function mk<S extends Item>(xs: Item[], p: (x: Item) => x is S): () => S[] { const kept = xs.filter(p); return () => kept; }\nmk(items, isFull)().push(full);",
+        "function mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => { all: S[]; go: () => void } { return (xs) => { const all = xs.filter(p); return { all, go: () => { for (const s of all) { const i: Item = s; i.v = null; } } }; }; }\nmk(isFull)(items).all.push(full);",
+        "let kept: readonly Item[] = [];\nfunction mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const out = xs.filter(p); kept = out; return out; }; }\nmk(isFull)(items).push(full);\nfor (const i of kept) { i.v = null; }",
+        "const kept: (readonly Item[])[] = [];\nfunction mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const out = xs.filter(p); kept.push(out); return out; }; }\nmk(isFull)(items).push(full);",
+        // By a second name, within another value, and by the elements of an array
+        // seen as another.
+        "function mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => { all: S[]; go: () => void } { return (xs) => { const all = xs.filter(p); const q = all; return { all, go: () => { for (const s of q) { const i: Item = s; i.v = null; } } }; }; }\nmk(isFull)(items).all.push(full);",
+        "let kept: readonly Item[] = [];\nfunction mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const out = xs.filter(p); const q: readonly S[] = out; kept = q; return out; }; }\nmk(isFull)(items).push(full);",
+        "const kept: { readonly all: readonly Item[] }[] = [];\nfunction mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const out = xs.filter(p); const r = { all: out }; kept.push(r); return out; }; }\nmk(isFull)(items).push(full);",
+        "let kept: unknown = null;\nfunction mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[][] { return (xs) => { const out: unknown[] = [xs.filter(p)]; kept = out[0]; return out as S[][]; }; }\nmk(isFull)(items)[0]?.push(full);",
+        "const kept: unknown = [];\nfunction mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[][] { return (xs) => { const out: unknown[] = []; out.push(kept); return out as S[][]; }; }\nmk(isFull)(items)[0]?.push(full);",
+        // By a callback's third parameter, and by one that runs later.
+        "function mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const out = xs.filter(p); let all: readonly Item[] = []; out.forEach((_x, _i, own) => { all = own; }); return all.length > 0 ? out : out; }; }\nmk(isFull)(items).push(full);",
+        "function mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const out = xs.filter(p); const go = (): void => { for (const s of out) { const i: Item = s; i.v = null; } }; go(); return out; }; }\nmk(isFull)(items).push(full);",
+        // A cast tells nothing of what it is of.
+        "function mk<S extends Item>(xs: Item[], p: (x: Item) => x is S): () => S[] { return () => xs as S[]; }\nmk(items, isFull)().push(full);",
+        "function mk<S extends Item>(xs: Item[], p: (x: Item) => x is S): () => { all: S[] } { return () => ({ all: xs } as { all: S[] }); }\nmk(items, isFull)().all.push(full);",
+        // Another function may stand where the type is this one's.
+        "function mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => xs.filter(p); }\nexport const f = (g: typeof mk): void => { g(isFull)(items).push(full); };",
+        "declare function mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[];\nmk(isFull)(items).push(full);",
+        // A literal whose method holds it by its `this`.
+        "function mk<S extends Item>(p: (x: Item) => x is S): { all: S[]; go(): void } { const all: S[] = []; return { all, go() { for (const s of all) { const i: Item = s; i.v = null; } } }; }\nmk(isFull).all.push(full);",
+    ] {
+        held_to(&format!("{ITEMS}{body}\n"), "writable-member-invariance");
+    }
+    for rest in [
+        // A field that the class gives, that it writes of another instance, and
+        // that the program reads by its name in brackets.
+        " all(): S[] { return this.kept; } }\nnew F(items, isFull).all().push(full);",
+        " static add(c: F<Item>, s: Item): void { c.kept.push(s); } }\nnew F(items, isFull).go();",
+        " static add(c: F<Item>, s: Item): void { const { kept } = c; kept.push(s); } }\nnew F(items, isFull).go();",
+        " }\nconst c = new F(items, isFull);\nc[\"kept\"].push(full);\nc.go();",
+        // A class over another, whose text this is not.
+        " }\nclass G<S extends Item> extends F<S> { n = 1; }\nnew G(items, isFull).go();",
+    ] {
+        held_to(
+            &format!("{ITEMS}{kept}{rest}\n"),
+            "writable-member-invariance",
+        );
+    }
+}
+
+/// An iterator reads the array or the map as it is asked: one that is used up
+/// where it is made keeps nothing. (The oracle's `pin` library iterates none.)
+#[test]
+fn an_iterator_that_is_kept_reads_what_the_caller_adds() {
+    let ours = |body: &str| both(&format!("{ITEMS}{body}\n")).0;
+    for body in [
+        "function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const m = new Map<string, S>(); for (const x of xs) { if (p(x)) { m.set(x.tag, x); } } const out: S[] = []; for (const s of m.values()) { out.push(s); } for (const [k, s] of (m.entries())) { if (k !== \"\") { out.push(s); } } return out; }; }\nexport const a: Full[] = only2(isFull)(items);",
+        "function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] { return (xs) => { const o = xs.filter(p); return [...o.values()]; }; }\nexport const a: Full[] = only2(isFull)(items);",
+    ] {
+        assert_eq!(ours(body), [], "{body}");
+    }
+    for body in [
+        "function mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => { all: Map<string, S>; go: () => void } { return (xs) => { const out = new Map<string, S>(); const it = out.values(); return { all: out, go: () => { for (const s of it) { const i: Item = s; i.v = null; } } }; }; }\nconst m = mk(isFull)(items);\nm.all.set(\"b\", full);\nm.go();",
+        "const its: IterableIterator<Item>[] = [];\nfunction mk<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => Map<string, S> { return (xs) => { const m = new Map<string, S>(); its.push(m.values()); return m; }; }\nmk(isFull)(items).set(\"b\", full);\nfor (const it of its) { for (const i of it) { i.v = null; } }",
+    ] {
+        let found = ours(body);
+        assert!(
+            found
+                .iter()
+                .any(|d| d.code.to_string() == "TS2345"
+                    && d.rule == Some("writable-member-invariance")),
+            "{body}\n{found:#?}"
+        );
+    }
+}
+
+/// A private field that a number or a string names is read in brackets.
+#[test]
+fn a_private_field_that_is_named_by_no_identifier_is_other_code_s() {
+    for (field, read) in [
+        ("private readonly 1: S[]", "[1]"),
+        ("private readonly \"1\": S[]", "[1]"),
+        ("private readonly \"a b\": S[]", "[\"a b\"]"),
+    ] {
+        let source = format!(
+            "{ITEMS}class F<S extends Item> {{ {field}; constructor(xs: Item[], p: (x: Item) => x is S) {{ this{read} = xs.filter(p); }} go(): void {{ for (const s of this{read}) {{ const i: Item = s; i.v = null; }} }} }}\nconst c = new F(items, isFull);\nc{read}.push(full);\nc.go();\n"
+        );
+        held_to(&source, "writable-member-invariance");
+    }
+    // One of an identifier too, by a key whose type is its name.
+    for (key, is_read) in [
+        ("`ke${part}` as const", true),
+        ("which", true),
+        ("Names.Kept", true),
+        ("`go${\"\"}` as const", false),
+    ] {
+        let read = if is_read { ".push(full)" } else { "()" };
+        let source = format!(
+            "{ITEMS}const part = \"pt\";\nenum Names {{ Kept = `ke${{\"pt\"}}` }}\nfunction key<K extends string>(k: K): K {{ return k; }}\nconst which = key(`ke${{part}}`);\nclass F<S extends Item> {{ private readonly kept: S[]; constructor(xs: Item[], p: (x: Item) => x is S) {{ this.kept = xs.filter(p); }} go(): void {{ for (const s of this.kept) {{ const i: Item = s; i.v = null; }} }} }}\nconst c = new F(items, isFull);\nc[{key}]{read};\nc.go();\n"
+        );
+        if is_read {
+            held_to(&source, "writable-member-invariance");
+        } else {
+            accepted(&source);
+        }
     }
 }
 
@@ -292,6 +435,29 @@ fn a_narrowed_name_beside_a_value_made_there_is_of_both_its_types() {
     }
 }
 
+/// Where a pattern's target takes it, beside a later spread, and at a place of
+/// each of its two types (I-1831).
+#[test]
+fn a_narrowed_name_in_a_pattern_or_beside_a_spread_has_its_first_type_too() {
+    for body in [
+        "export function f(row: Cell[]): void { let x: Cell[] = []; if (isFull(row)) { [x] = [row]; x.push(null); } }",
+        "export function f(row: Cell[]): void { let x: Cell[] = []; if (isFull(row)) { [[x]] = [[row]]; x.push(null); } }",
+        "export function f(row: Cell[]): void { let x: Cell[] = []; if (isFull(row)) { ({ cells: x } = { cells: row }); x.push(null); } }",
+        "export function f(row: Cell[]): void { let x: Cell[] = []; if (isFull(row)) { for (x of [row, [\"b\"]]) { x.push(null); } } }",
+        "export function f(row: Cell[], q: boolean): void { let x: Cell[] = []; if (isFull(row)) { [x = []] = [q ? row : undefined]; x.push(null); } }",
+        "export function f(row: Cell[], b: { tag?: string }): { cells: Cell[]; tag?: string } | null { return isFull(row) ? { cells: row, ...b } : null; }",
+        "export function f(row: Cell[], q: boolean): { cells: Cell[] } | null { return isFull(row) ? { ...(q ? { cells: row } : { cells: [\"z\"] }) } : null; }",
+        // Of both.
+        "export function f(row: Cell[]): { a: Cell[]; b: string[]; l: Cell[] } | null { return isFull(row) ? { a: row, b: row, l: mk() } : null; }",
+        "export function f(row: Cell[]): [Cell[], string[]] | null { if (isFull(row)) { const p: [Cell[], string[]] = [row, row]; return p; } return null; }",
+        "function run(get: () => { a: Cell[]; b: string[] }): void { get().a.push(null); }\nexport function f(row: Cell[]): void { if (isFull(row)) { const all: string[] = row; run(() => ({ a: row, b: row })); } }",
+    ] {
+        accepted(&format!(
+            "{ROWS}function mk(): string[] {{ return [\"a\"]; }}\n{body}\n"
+        ));
+    }
+}
+
 #[test]
 fn a_value_of_the_narrowed_type_alone_is_not_of_the_wider() {
     for (body, code, at) in [
@@ -305,6 +471,32 @@ fn a_value_of_the_narrowed_type_alone_is_not_of_the_wider() {
             "export function f(row: string[]): string { return show(row); }",
             "TS2345",
             "row",
+        ),
+        // In a pattern, a loop, beside a spread; one beside a narrowed name.
+        (
+            "export function f(row: string[]): void { let x: Cell[] = []; [x] = [row]; x.push(null); }",
+            "TS2322",
+            "x",
+        ),
+        (
+            "export function f(row: string[]): void { let x: Cell[] = []; for (x of [row]) { x.push(null); } }",
+            "TS2322",
+            "x",
+        ),
+        (
+            "export function f(row: Cell[], s: string[]): void { let x: Cell[] = []; if (isFull(row)) { for (x of [row, s]) { x.push(null); } } }",
+            "TS2322",
+            "x",
+        ),
+        (
+            "export function f(row: string[], b: { tag?: string }): { cells: Cell[]; tag?: string } { return { cells: row, ...b }; }",
+            "TS2322",
+            "cells",
+        ),
+        (
+            "export function f(row: Cell[], s: string[]): { b: string[]; l: Cell[] } | null { return isFull(row) ? { b: row, l: s } : null; }",
+            "TS2322",
+            "l",
         ),
         // Another type than the one before the test.
         (
@@ -353,6 +545,21 @@ function hasY(v: { y: number | null }): v is { y: number } { return v.y !== null
     accepted(
         "type P = { readonly a: number | null; k: 1 };\ntype Q = { readonly a: number; k: 2 };\nfunction num(v: { readonly a: number | null }): v is { readonly a: number } { return v.a !== null; }\nexport function f(v: P | Q): number { if (num(v)) { const k: 1 | 2 = v.k; return k + v.a; } const k: 1 = v.k; return k; }\n",
     );
+}
+
+/// A member that is not comparable to the guard's type is left out as TypeScript
+/// leaves it (O-437 names the comparable ones; `Proposed` row
+/// `guard-drops-incomparable-member`, O-663; I-1828).
+#[test]
+fn a_guard_s_true_leaves_out_a_member_that_is_not_comparable_to_its_type() {
+    for source in [
+        "interface An { readonly n: string }\ninterface Dg extends An { readonly w: number }\ntype Af = { k: \"a\"; readonly y: Dg };\ntype U = { k: \"b\"; readonly y: An };\nfunction hasY(v: { readonly y: An }): v is { readonly y: Dg } { return \"w\" in v.y && typeof v.y.w === \"number\"; }\nexport function f(v: Af | U): \"a\" | \"none\" { if (hasY(v)) { const k = v.k; return k; } return \"none\"; }\n",
+        "type Ok = { value: number; ms: number };\ntype Err = { error: string };\nfunction hasValue(r: object): r is { value: number } { return \"value\" in r && typeof r.value === \"number\"; }\nexport function f(r: Ok | Err): number { return hasValue(r) ? r.value + r.ms : r.error.length; }\n",
+        // Of a guard's type whose type argument a loop has not told yet.
+        "interface None { readonly none: string }\ninterface Some<A> { readonly some: A }\ntype Optional<A> = Some<A> | None;\nconst none: None = { none: \"\" };\nfunction isSome<A>(v: Optional<A>): v is Some<A> { return \"some\" in v; }\nfunction someFrom<A>(some: A): { some: A } { return { some }; }\nexport function f<R>(more: () => boolean, make: () => R): Optional<R> { let r: Optional<R> = none; while (more()) { r = someFrom(isSome(r) ? r.some : make()); } return r; }\n",
+    ] {
+        accepted(source);
+    }
 }
 
 #[test]
@@ -493,6 +700,50 @@ fn a_test_of_a_record_s_truth_is_typescripts() {
 // ---------------------------------------------------------------------
 // The work of the hooks
 // ---------------------------------------------------------------------
+
+/// Loops of one place, a long body, and a class of many fields and methods.
+#[test]
+fn what_a_function_gives_is_read_in_bounded_time() {
+    let mut looped = format!(
+        "{ITEMS}function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] {{ return (xs) => {{ const out: S[] = [];\n"
+    );
+    for _ in 0..1000 {
+        looped.push_str("  for (const x of xs) { if (p(x)) { out.push(x); } }\n");
+    }
+    looped.push_str("  return out; }; }\n");
+    for _ in 0..200 {
+        looped.push_str("only2(isFull)(items);\n");
+    }
+    let mut class = format!(
+        "{ITEMS}class F<S extends Item> {{ constructor(private readonly p: (x: Item) => x is S) {{}}\n"
+    );
+    // (A type of more members is not read.)
+    for index in 0..20 {
+        let _ = writeln!(
+            class,
+            "  private readonly k{index}: S[] = [];\n  m{index}(xs: Item[]): S[] {{ let n = 0; {} this.k{index}.push(...xs.filter(this.p)); return [...this.k{index}]; }}",
+            "n = n + 1; ".repeat(500)
+        );
+    }
+    class.push_str("}\n");
+    for _ in 0..1000 {
+        class.push_str("new F(isFull).m0(items);\n");
+    }
+    let nested = format!(
+        "{ITEMS}function only2<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => S[] {{ return (xs) => {}xs.filter(p){}; }}\nonly2(isFull)(items);\n",
+        "(xs.length > 1 ? [] : ".repeat(150),
+        ")".repeat(150)
+    );
+    for source in [looped, class, nested] {
+        let started = Instant::now();
+        let (ours, _) = both(&source);
+        let time = started.elapsed();
+        eprintln!("{time:?} {}", ours.len());
+        // (Each is read, not given up on.)
+        assert!(ours.is_empty(), "{ours:#?}");
+        assert!(time < Duration::from_secs(10), "{time:?}");
+    }
+}
 
 #[test]
 fn the_hooks_cost_what_the_program_does() {

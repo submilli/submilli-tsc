@@ -8,8 +8,9 @@
 //! write through one is none of the other's. But `row` is the `Cell[]` it was
 //! at the line before: a test tells more of a value and makes no new one. So
 //! where the strict assignability of a value fails by a hook, a reference in it
-//! is related by the type it had before its tests ([`super::fresh_values`],
-//! which builds the value's type of its parts).
+//! is related by the type it had before its tests, or by both types where its
+//! place asks for each (`{ all: row, full: row }`): [`super::fresh_values`]
+//! builds the value's type of its parts.
 //!
 //! That type is what a flow walk of its own gives
 //! ([`WalkKind::BeforeTests`]): one in which a test picks the members of a

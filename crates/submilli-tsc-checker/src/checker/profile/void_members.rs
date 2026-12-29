@@ -17,10 +17,17 @@
 //!   pin: a spread (`{ ...f() }`) and an object's rest, a `for…in`'s object,
 //!   a contextual type, a callback's, an optional property's.
 //!
-//! What it does not own: a test for a `typeof` name, which `void` fails as
-//! at the pin (`typeof v === "string"` holds of a string alone); and the
-//! ways a union with `void` comes to a variable's written type (row
-//! `void-position`, a rule of the layer).
+//! And a test that an object may pass, row `void-object-test` (O-586;
+//! PRF-159, D-1516):
+//!
+//! - `hook_void_of_type_name`: `typeof v === "object"` and `"function"` leave
+//!   `void` too, and so does a primitive's name where no other member of the
+//!   type passes it (TypeScript leaves `never`). Where one does (`string |
+//!   void` at `"string"`) the test is TypeScript's: the value is a string.
+//! - `hook_beside_void`: `"a" in v` leaves it.
+//!
+//! What it does not own: the ways a union with `void` comes to a variable's
+//! written type (row `void-position`, a rule of the layer).
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
 //! profile hooks' module, with no counterpart in the pin; Go: none.
@@ -99,5 +106,33 @@ impl Checker<'_> {
             return Some(t);
         }
         Some(self.get_union_type(&[narrowed, void]))
+    }
+    /// What `typeof v === type_name` leaves of a `t` that is `void` or a union
+    /// with it: what it leaves of the others, and `void` unless the value is
+    /// one of theirs; `None` for any other type, for the name `undefined`,
+    /// whose test TypeScript has right, and in `pin` mode.
+    pub(crate) fn hook_void_of_type_name(&mut self, t: TypeId, type_name: &str) -> Option<TypeId> {
+        if type_name == "undefined" {
+            return None;
+        }
+        let rest = self.hook_beside_void(t)?;
+        let void = self.void_type;
+        let narrowed = self.narrow_type_by_type_name(rest, type_name);
+        let may_be_an_object = matches!(type_name, "object" | "function");
+        if !may_be_an_object && !self.ty(narrowed).flags.intersects(TypeFlags::NEVER) {
+            return Some(narrowed);
+        }
+        Some(self.get_union_type(&[narrowed, void]))
+    }
+
+    /// The rest of a `t` that is `void` or a union with it, which a test by
+    /// `in` narrows alone, as it leaves `void` in either branch; `None` for
+    /// any other type, and in `pin` mode.
+    pub(crate) fn hook_beside_void(&mut self, t: TypeId) -> Option<TypeId> {
+        if self.compiler_options.submilli_scope().is_none() {
+            return None;
+        }
+        let rest = self.remove_type(t, self.void_type);
+        (rest != t).then_some(rest)
     }
 }

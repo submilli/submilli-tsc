@@ -902,11 +902,12 @@ pub struct Checker<'a> {
     /// runs, its structural step and the type-resolution stack's height),
     /// empty in `pin` mode; Go: checker.go:Checker.
     pub(crate) primitive_object_types: FxHashMap<TypeId, super::profile::PrimitiveFit>,
-    /// SUBMILLI INTERVENTION (O-253): by the type of a reference and that of
-    /// the value it is equal to, the type the equal branch gives it
-    /// (`hook_equal_objects`, row `narrowing-equality-overlap`), empty in
-    /// `pin` mode; Go: checker/checker.go:Checker
-    pub(crate) equal_objects: FxHashMap<(TypeId, TypeId), super::profile::EqualObjects>,
+    /// SUBMILLI INTERVENTION (O-253): by the type of a reference, that of the
+    /// value it is equal to and what TypeScript leaves of the first, the type
+    /// the equal branch gives it (`hook_equal_objects`, row
+    /// `narrowing-equality-overlap`), empty in `pin` mode; Go:
+    /// checker/checker.go:Checker
+    pub(crate) equal_objects: FxHashMap<(TypeId, TypeId, TypeId), super::profile::EqualObjects>,
     /// SUBMILLI INTERVENTION (O-131): the types whose member resolution
     /// (`resolve_structured_type_members`) is in progress in `submilli`
     /// mode, with the type-resolution stack's height when it began: their

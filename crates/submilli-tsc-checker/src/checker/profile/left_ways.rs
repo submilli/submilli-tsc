@@ -29,7 +29,8 @@
 //! (O-205, O-210: a `const` that holds it, a `case` of a `switch (true)`, a
 //! comma's right, a returned expression, an assertion's argument); and
 //! nothing, anywhere, of what the assignment itself writes, as it ran
-//! before (row `assigned-condition-old-value`, O-211: `if (b = !b)`).
+//! before (row `assigned-condition-old-value`, O-211: `if (b = !b)`). What a
+//! later operand of the condition writes is [`super::later_writes`]'s.
 //!
 //! What it does not own: the types that an operand's declaration states
 //! ([`super::stated_types`]), a `case` that did not run
@@ -69,8 +70,10 @@ const VALUE_STEPS: usize = 256;
 pub(crate) struct LeftWays {
     /// The answers of [`Checker::may_be_falsy_and_present`], by operand.
     operands: FxHashMap<Node, bool>,
-    /// Those of [`super::case_truth`], by operand.
-    pub(super) other_truths: FxHashMap<Node, bool>,
+    /// Those of [`super::case_truth`], by operand and what was asked of it.
+    pub(super) other_truths: FxHashMap<(Node, Truth), bool>,
+    /// What each operand of a condition writes ([`super::later_writes`]).
+    pub(super) writes: FxHashMap<Node, Rc<[Node]>>,
     pub(super) stated: StatedTypes,
 }
 
@@ -79,9 +82,10 @@ pub(crate) struct LeftWays {
 pub(crate) enum Outcome {
     Truthy,
     Falsy,
-    /// A `case` of a `switch (true)` that did not run: falsy, or truthy and
-    /// not `true` ([`super::case_truth`]).
+    /// Not `true`: falsy, or truthy and another value ([`super::case_truth`]).
     NotTrue,
+    /// Not `false`: truthy, or falsy and another value.
+    NotFalse,
 }
 
 impl Outcome {
@@ -327,8 +331,8 @@ impl<'a> Checker<'a> {
 
     /// Whether the right side of `node`, an assignment by `operator`, tells
     /// nothing of the reference of `f`, a `t`, where the value of `node` came
-    /// out as `outcome`: an end of the walk, but for a `case`'s, which
-    /// meets its own.
+    /// out as `outcome`: an end of the walk, but for a comparison's with a
+    /// boolean, which meets its own.
     #[inline(never)]
     pub(crate) fn right_side_is_silent(
         &mut self,
@@ -349,7 +353,7 @@ impl<'a> Checker<'a> {
         } else {
             return false;
         };
-        if outcome != Outcome::NotTrue {
+        if !matches!(outcome, Outcome::NotTrue | Outcome::NotFalse) {
             let test = (node, node.right(self.ast));
             self.meet_test_end(f, t, test, outcome == Outcome::Truthy, end);
         }
@@ -364,7 +368,7 @@ impl<'a> Checker<'a> {
         match (operator, outcome) {
             (
                 SyntaxKind::BarBarEqualsToken | SyntaxKind::QuestionQuestionEqualsToken,
-                Outcome::Truthy,
+                Outcome::Truthy | Outcome::NotFalse,
             ) => true,
             (SyntaxKind::BarBarEqualsToken, Outcome::NotTrue) => {
                 self.may_be_truthy_and_not_true(left)
@@ -378,6 +382,9 @@ impl<'a> Checker<'a> {
             (SyntaxKind::AmpersandAmpersandEqualsToken, Outcome::Falsy | Outcome::NotTrue) => {
                 self.may_be_falsy(left)
             }
+            (SyntaxKind::AmpersandAmpersandEqualsToken, Outcome::NotFalse) => {
+                self.may_be_falsy_and_not_false(left)
+            }
             _ => false,
         }
     }
@@ -385,7 +392,7 @@ impl<'a> Checker<'a> {
     /// Whether an assignment to `target` writes the reference of `f`, or what
     /// it is a member of (O-211), as the binder's assignment nodes would:
     /// a pattern's targets, each.
-    fn writes_reference(&mut self, f: &mut FlowState<'a>, target: Node) -> bool {
+    pub(super) fn writes_reference(&mut self, f: &mut FlowState<'a>, target: Node) -> bool {
         let ast = self.ast;
         let mut targets = vec![target];
         while let Some(target) = targets.pop() {

@@ -1094,7 +1094,11 @@ impl<'a> Checker<'a> {
         let mut t = flow_type.t;
         let reference = f.reference;
         if self.is_matching_flow_reference(f, expr) {
-            t = self.narrow_type_by_switch_on_discriminant(t, &data);
+            // SUBMILLI INTERVENTION (O-585): in `submilli` mode with the
+            // members that the one object of the value and of a `case` may be
+            // of (`narrow_type_by_switch_in`, row `switch-equality-overlap`);
+            // Go: checker/flow.go:getTypeAtSwitchClause
+            t = self.narrow_type_by_switch_in(f, t, &data);
         } else if expr.kind(self.ast) == SyntaxKind::TypeOfExpression
             && self.is_matching_flow_reference(f, expr.expression(self.ast))
         {
@@ -1129,7 +1133,7 @@ impl<'a> Checker<'a> {
             }
             let access = self.get_discriminant_property_access(f, expr, t);
             if access.is_some() {
-                t = self.narrow_type_by_switch_on_discriminant_property(t, access, &data);
+                t = self.narrow_type_by_switch_on_discriminant_property(Some(f), t, access, &data);
             }
         }
         // SUBMILLI INTERVENTION (O-435): in the walk of the reference before

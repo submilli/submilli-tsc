@@ -1763,6 +1763,28 @@ impl<'a> Binder<'a> {
         }
     }
 
+    // SUBMILLI INTERVENTION (O-589): where the falsy flow of the value before
+    // the `?.` of `chain` goes, `falsy` in the pin: of a `!` of a logical
+    // expression, whose operands the pin binds to the branches of the whole
+    // condition, into the member read at `target` too, as its `false` is there
+    // (`enter_operand`, `leave_operand_way`; row
+    // `negated-chain-condition-narrowing`); Go:
+    // binder/binder.go:bindOptionalChain
+    fn enter_negated_operand(
+        &mut self,
+        chain: Node,
+        target: FlowNodeId,
+        falsy: FlowNodeId,
+    ) -> OperandWay {
+        let operand = skip_parentheses(self.ast, chain.expression(self.ast));
+        let present =
+            (self.call_sites && is_negated_logical(self.ast, operand)).then_some(PresentTarget {
+                target,
+                has_last: true,
+            });
+        self.enter_operand(operand, present, falsy)
+    }
+
     /// Whether the value of `operand`, no parenthesis, is that of one of its
     /// own operands, each of which is bound with targets of its own: those
     /// that may be falsy have their ways within it. A `??` in a condition is
@@ -2100,23 +2122,27 @@ impl<'a> Binder<'a> {
         // of the node as part of the "true" branch, and continue to do so as we ascend back up to the outermost
         // chain node. We then treat the entire node as the right side of the expression.
         let mut pre_chain_label = FlowNodeId::NIL;
+        // SUBMILLI INTERVENTION (O-589): none where nothing is negated
+        // (`enter_negated_operand`); Go: binder/binder.go:bindOptionalChain
+        let mut way = OperandWay {
+            falsy: false_target,
+            ..OperandWay::default()
+        };
         if is_optional_chain_root(self.ast, node) {
             pre_chain_label = self.create_branch_label();
             // SUBMILLI INTERVENTION (O-206): the logical expression before a
             // `?.` in a condition is there at the label
             // (`note_present_operand`); Go: binder/binder.go:bindOptionalChain
             self.note_present_operand(node, pre_chain_label);
+            way = self.enter_negated_operand(node, pre_chain_label, false_target);
         }
         let optional_true_target = if pre_chain_label.is_some() {
             pre_chain_label
         } else {
             true_target
         };
-        self.bind_optional_expression(
-            node.expression(self.ast),
-            optional_true_target,
-            false_target,
-        );
+        self.bind_optional_expression(node.expression(self.ast), optional_true_target, way.falsy);
+        self.leave_operand_way(way, false_target);
         if pre_chain_label.is_some() {
             self.current_flow = self.finish_flow_label(pre_chain_label);
         }

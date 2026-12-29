@@ -16904,9 +16904,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 - Upstream note (SUB-2880; row `misjudged-local-narrowing`). TypeScript narrows a local wrongly at
   `let c = v; if (c === (c = w, "a")) return typeof c;` (row `compared-operand-write`, dropped by
-  O-257: TypeScript's behavior kept) and in the clause of `switch (x) { case y: … }` of an object
-  that is of both types (row `switch-equality-overlap`, `Proposed`). An `x === y` narrows as the
-  value is since PRF-052 (O-253).
+  O-257: TypeScript's behavior kept). An `x === y` narrows as the value is since PRF-052 (O-253), and
+  the clause of `switch (x) { case y: … }` since PRF-159 (O-585, parity `1288`).
 - JavaScript: the value as it is (`"number"`); a use that needs the type throws a `TypeError`.
 - The pinned back end: the trap `cast failure`, which the program cannot catch, at any read of the
   narrowed local (`typeof c`, `String(c)`, a call). It follows such a value where the read is of a
@@ -16917,8 +16916,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - A tested cast in our lowering, which this note asked for before, was built by PRF-111 and taken back
   (D-1302): it throws where the use needs no type, so it broke each program that a widened local
   runs right today, and it was a rewrite for the back end's sake (D-190).
-- Parity: `1287_a_local_narrowed_to_a_type_it_is_not_of.ts` and
-  `1288_an_object_a_case_leaves_out_of_its_switch.ts`, with their ledger entries.
+- Parity: `1287_a_local_narrowed_to_a_type_it_is_not_of.ts`, with its ledger entry.
 - Owner: upstream (SUB-2880).
 
 ## I-984 — A value TypeScript rules out, where the back end needs the type of its place
@@ -17216,29 +17214,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1194 — A comparison with `true` narrows by the truth of what a name holds
 
-- Found by PRF-035 (2026-12-27), at the base too, while building row
-  `switch-true-truthy-case`:
-  `function f(b: boolean, q: "x" | undefined): string { const c = b || q; if
-  (c === true) { return "t"; } const v: undefined = q; return typeof v; }`.
-- TypeScript: no error (`narrowTypeByBooleanComparison` narrows by `c` being
-  falsy); `f(false, "x")` is `"string"` in JavaScript.
-- Ours: TypeScript's, until the operator decides row
-  `boolean-comparison-truthiness` (`Proposed`).
-- Owner: PRF-159 (approved, D-1448).
+- Closed by PRF-159 (2026-12-29, D-1513): row `boolean-comparison-truthiness`. Tests: `src/narrowed_row_hook_tests.rs`;
+  parity `1317`.
 
 ## I-1195 — An assigned condition is narrowed by an operand that tested a value a later one replaced
 
-- Found by PRF-035 (2026-12-27), at the base too, beside I-905:
-  `function g(s0: string | null, d: string): string { let s = s0; let k =
-  false; if (k = (s === null && (s = d) !== "")) { const n: number = s; return
-  typeof n; } return "o"; }`.
-  The same of an assertion's argument (`sure(s === null && (s = d) !== "")`)
-  and of the right side of a `k &&= …` (the behavior review, round 1).
-- TypeScript: no error, with `s` a `never`; `g(null, "a")` is `"string"` in
-  JavaScript.
-- Ours: TypeScript's, until the operator decides row `later-operand-write`
-  (`Proposed`).
-- Owner: PRF-159 (approved, D-1448).
+- Closed by PRF-159 (2026-12-29, D-1514): row `later-operand-write`. Tests: the same; parity `1317`. A guard's argument that a
+  later one writes is I-2369.
 
 ## I-1196 — What an operand may be is asked of its stated type alone
 
@@ -17249,13 +17231,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1197 — The `false` of a negated logical expression has no way into a member read
 
-- Found by PRF-035's behavior review (2026-12-27, round 1), at the base too:
-  `function f(q: "x" | "", z: string): string { if ((!(q || z))?.toString()) {
-  const e: "" = q; return "[" + e + "]"; } return "none"; }`.
-- TypeScript: no error; `f("x", "z")` is `"[x]"` in JavaScript.
-- Ours: TypeScript's, until the operator decides row
-  `negated-chain-condition-narrowing` (`Proposed`).
-- Owner: PRF-159 (approved, D-1448).
+- Closed by PRF-159 (2026-12-29): row `negated-chain-condition-narrowing`. Tests: the same; parity `1317`.
 
 ## I-1198 — A write of a `case`'s test by a key whose type is being inferred is passed over
 
@@ -17367,23 +17343,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1254 — A `case` leaves out an object type that its value's object may be of
 
-- Found by PRF-052 (2026-12-27), row `switch-equality-overlap` (`Proposed`),
-  with its program: `switch (x) { case y: … }` of an `x: P | null` and a
-  `y: Q | null` types `x` as `null`.
-- TypeScript: no error; JavaScript, and the lowered program, hold the object.
-- Fix: `hook_equal_objects` at `narrowTypeBySwitchOnDiscriminant`, once the
-  operator approves the row.
-- Owner: PRF-159 (approved, D-1448).
+- Closed by PRF-159 (2026-12-29, D-1515): row `switch-equality-overlap`. Tests: the same; parity `1317`.
 
 ## I-1255 — A test for an object takes `void` out of a type
 
-- Found by PRF-052 (2026-12-27), row `void-object-test` (`Proposed`), with its
-  programs: `typeof o === "object"`, `typeof o === "function"` and `"a" in o` of
-  an `o: P | void`.
-- TypeScript: no error; JavaScript, and the lowered program, read a member of
-  another object than a `P`.
-- Fix: the facts of `void` for those tests, once the operator approves the row.
-- Owner: PRF-159 (approved, D-1448).
+- Closed by PRF-159 (2026-12-29, D-1516): row `void-object-test`. Tests: the same; parity `1317`. A test for a primitive
+  beside its literal type is I-2368.
 
 ## I-1256 — An accepted `push` or `unshift` moves an element of a tuple with a rest element
 
@@ -19982,28 +19947,18 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted. JavaScript: `"b"`, at the type `"a" | "none"`. Ours the same, before PRF-112 too: row
   `guard-drops-member` (O-437) keeps the members that are comparable to the guard's type, as the operator
   decided, and `U` is not: `An` has no `w`.
-- Owner: PRF-159. (Row `guard-drops-type-parameter`, O-483, is dropped, D-1512.)
+- **PRF-159 (2026-12-29, D-1517):** a rejection that the approved text does not name, so it is `Proposed` as row
+  `guard-drops-incomparable-member` (O-663), and TypeScript's behavior stays until the operator decides. A build of it
+  kept such a member where one object may be of both types; it refused `hasValue(r) ? r.value + r.ms : 0` of an
+  `Ok | Err`, whose guard names one member of `Ok`. It also asked relations while types were being resolved, which gave
+  false TS7022, TS7023 and TS2502, so a build of the row asks them once nothing is.
+- Owner: PRF-229. (Row `guard-drops-type-parameter`, O-483, is dropped, D-1512.)
 
 ## I-1829 — A guard is held to O-21 where what its signature gives back may be written and has a function
 
-- Program (PRF-112, behavior review): `type Item = { v: number | string }; type Full = { v: number };
-  const isFull = (i: Item): i is Full => typeof i.v === "number"; function only<S extends Item>(p: (x: Item)
-  => x is S): (xs: Item[]) => S[] { return (xs) => xs.filter(p); } only(isFull)([{ v: 1 }]);`, a class with
-  `all(xs: Item[]): S[]`, `{ first: () => S | null }`, whose member is no method, and a class that keeps a
-  `private readonly kept: S[]` beside a method, which its own static method may write.
-- TypeScript: accepted, and right. Ours: TS2345, row `writable-member-invariance`, as before PRF-112.
-- Cause: `() => S[]` may give the array that it keeps, to which the caller adds a `Full` that no guard saw,
-  and which the function then writes through an `Item`: its type alone does not tell it from a new one
-  (D-1334); and a private member is written by the class alone, in whose text the write would be seen.
-  A result that is only read (`readonly S[]`, `S | null`, a method) and one with no function (`S[]`,
-  `{ yes: S[]; no: T[] }`, `Record<string, S>`) are accepted.
-- Let through, as the row's own form (`S[]` with no function): `let kept: readonly Item[] = []; function keep<S
-  extends Item>(p: (x: Item) => x is S): S[] { const out: S[] = []; kept = out; return out; }`, whose caller pushes
-  a `Full` that another function then writes through `kept`: JavaScript's result, at a wrong type.
-- To do: read the function's body for an array that it makes at each call and keeps nowhere, and the class's
-  for a write of the member.
-- Repair: `readonly S[]`, or the guard `i is Item & { v: number }`.
-- Owner: PRF-159.
+- Closed by PRF-159 (2026-12-29, D-1518): the bodies are read (`profile/given_values.rs`). Tests: `tests/guard_relations.rs`;
+  parity `1318`. Let through, as the row's own form: an `S[]` with no function beside it that the function also
+  keeps in a variable of its own.
 
 ## I-1830 — A guard of many members takes memory by their square
 
@@ -20015,32 +19970,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-1831 — A narrowed name that a pattern's target takes, or that a later spread is beside, is held at its narrowed type
 
-- Program (PRF-112's landing, behavior review): `type Cell = string | null; function isFull(row: Cell[]): row is
-  string[] { return row.every((c) => c !== null); } const row: Cell[] = ["a"]; let x: Cell[] = []; if (isFull(row))
-  { [x] = [row]; }`, and so `({ cells: x } = { cells: row })`, `for (x of [row]) {}`, `{ cells: row, ...b }` of a
-  `b: { tag?: string }`, and `{ ...(q ? { cells: row } : { cells: ["z"] }) }` at a `{ cells: Cell[] }`.
-- And a value that needs one narrowed name at each of its two types: `const p: { a: Cell[]; b: string[]; l: Cell[] } =
-  { a: row, b: row, l: mk() }`, where `mk` returns a new `string[]` (D-1337 relates the value with all at one, then
-  with all at the other).
-- TypeScript: accepted, and right. Ours: TS2322, row `array-invariance`, before PRF-112 and PRF-117 too.
-  `x = row`, `[row]` and `{ cells: row }` are accepted (row `narrowed-reference-own-type`, O-435).
-- Fix: the part that a pattern's target takes (`profile/pattern_values.rs`) and a member beside a later spread
-  (`profile/fresh_values.rs`) have the type that the name had before its test.
-- Owner: PRF-159.
+- Closed by PRF-159 (2026-12-29, D-1519). Tests: `tests/guard_relations.rs`; parity `1319`.
 
 ## I-1832 — Right guards by the pairs of `Object.entries`, or by a callback of three parameters, are refused
 
-- Program (PRF-112's landing, behavior review): `function g(v: unknown): v is Record<string, string> { if (typeof v !==
-  "object" || v === null) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) {
-  const [k, e] = p; if (typeof e !== "string") return false; } return true; }`, and the same in a callback. So
-  `Object.values(o).every((e, _i, _all) => typeof e === "string")`, `Object.entries(o).every((p) => isPair(p))`,
-  `p.length !== 2 || typeof p[1] !== "string"`, `const { 1: e } = p`, a function within with a parameter `p` of its own,
-  and `const r = p[1]` whose own members are then gone over (a record of records).
-- TypeScript: accepted, and right. Ours: STC0082, before PRF-112 too. `for (const [k, e] of …)`, `const e = p[1]` and
-  `typeof p[1]` are accepted (row `index-signature-by-values`, O-506; D-1336).
-- Fix: the names a pattern takes of a pair are its members (`predicate_rules/members/elements.rs`); a use that cannot
-  write (`p.length`, a parameter that is not used, a guard's argument) keeps the proof (`members/pairs.rs`).
-- Owner: PRF-159.
+- Closed by PRF-159 (2026-12-29, D-1520). Tests: `tests/predicate_outcomes.rs`; parity `1320`. A test of the values that is
+  negated or ends a branch (`if (!Object.values(v).every(…)) return false;`) is I-2367.
 
 ## I-1826 — Upstream note: the curated packages type a JSON body `{}`
 
@@ -20346,3 +20281,38 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: relate the distinct types once, by the suffix they are asked of; decide a length from the one before it.
 - Owner: HRD-002.
 - Status: open.
+
+## I-2366 — A guard of a type with an index signature leaves out an interface that may be of it
+
+- Program (PRF-159, at the base too): `type A = { k: "a"; readonly m: Record<string, number> }; interface N { n: number }
+  type B = { k: "b"; readonly m: N }; function isR(v: { readonly m: object }): v is { readonly m: Record<string, number> }
+  { return Object.values(v.m).every((e) => typeof e === "number"); } function read(v: A | B): "a" | "none" { if (isR(v))
+  { return v.k; } return "none"; }`, called with `{ k: "b", m: { n: 1 } }`.
+- TypeScript: accepted. JavaScript: `"b"`, at the type `"a" | "none"`. Ours the same.
+- Cause: an interface is not comparable to an index signature, so row `guard-drops-member` (O-437) leaves it to
+  TypeScript, as each member that is not comparable (I-1828).
+- Fix: as the operator answers row `guard-drops-incomparable-member` (O-663): there, a member whose stated properties may
+  each be of the signature's type stays, as both.
+- Owner: PRF-229.
+
+## I-2367 — A test of an object's values that ends a branch shows nothing of the object
+
+- Program (PRF-159, at the base too): `function g(v: object): v is Record<string, string> { if (!Object.values(v).every((e)
+  => typeof e === "string")) return false; return true; }`, and so by `some` and with an `else`.
+- TypeScript: accepted, and right. Ours: STC0082 with its repair. `return Object.values(v).every(…)` and a loop of the
+  values are accepted (row `index-signature-by-values`, O-506).
+- Cause: the binder makes a condition node only where TypeScript may narrow by the condition, and the receiver of this
+  call is no reference; so the rule's walk of the body does not meet the test.
+- Owner: PRF-213.
+
+## I-2368 — A test for a primitive leaves a literal type where a `void` may be another value
+
+- `Proposed` row `void-value-test` (O-661), with its program; found by PRF-159, at the base too.
+- TypeScript: no error. JavaScript: `k` is `"bad"` at the type `"ok"`.
+- Owner: PRF-229.
+
+## I-2369 — A guard's argument that a later argument writes is narrowed
+
+- `Proposed` row `guard-argument-write` (O-662), with its program; found by PRF-159, at the base too.
+- TypeScript: no error. JavaScript: `s.toUpperCase` is no function.
+- Owner: PRF-229.

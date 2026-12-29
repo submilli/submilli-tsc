@@ -109,6 +109,8 @@ mod modules;
 mod name_place;
 mod namespace_rules;
 #[cfg(test)]
+mod narrowed_row_hook_tests;
+#[cfg(test)]
 mod narrowing_hook_tests;
 mod narrowing_rules;
 mod operator_rules;

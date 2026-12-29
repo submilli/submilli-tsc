@@ -1,8 +1,8 @@
 //! The note of a value whose type keeps `void` past a test (PRF-052, row
 //! `void-member-narrowing`, O-254): a function that returns a value may
 //! stand for one of the result `void`, so a test for `undefined` or by
-//! truth takes no `void` out of a type, and a use that needs the other
-//! member is an error of the pin's code (an unknown member, an assignment,
+//! truth, or for an object (row `void-object-test`, O-586), takes no `void` out
+//! of a type, and a use that needs the other member is an error of the pin's code (an unknown member, an assignment,
 //! an operand). The note names the row and its repair, a declared result
 //! that states `undefined` for `void`.
 //!
@@ -74,11 +74,19 @@ impl Hinter<'_, '_, '_, '_> {
                 {
                     return None;
                 }
-                let checked = self.checked_against(node)?;
-                if self.may_hold_void(checked.target) {
-                    return None;
+                // (The object of an `in`, which is checked against `object`.)
+                if parent.kind(ast) == SyntaxKind::BinaryExpression
+                    && parent.operator_token(ast).kind(ast) == SyntaxKind::InKeyword
+                    && parent.right(ast) == node
+                {
+                    self.kept_void(node)
+                } else {
+                    let checked = self.checked_against(node)?;
+                    if self.may_hold_void(checked.target) {
+                        return None;
+                    }
+                    self.kept_void(checked.value)
                 }
-                self.kept_void(checked.value)
             }
             _ if node.kind(ast) == SyntaxKind::BinaryExpression => self
                 .kept_void(node.left(ast))
@@ -94,17 +102,19 @@ impl Hinter<'_, '_, '_, '_> {
         let named = if self.checker.ty(others).flags.intersects(TypeFlags::NEVER) {
             String::new()
         } else {
-            self.checker.type_to_string_exported(others)
+            // (Printed as one: a function's type is in parentheses there.)
+            let repaired = self.checker.get_union_type(&[others, undefined]);
+            self.checker.type_to_string_exported(repaired)
         };
         self.work.spend(count(named.len()));
         let repair = if named.is_empty() || named.len() > SHOWN {
             "with `undefined` in place of `void`".to_owned()
         } else {
-            format!("as `{named} | undefined`, not with `void`")
+            format!("as `{named}`, not with `void`")
         };
         Some(Help::Note {
             text: format!(
-                "a value typed `void` may be any value, as a function that returns one may stand for a function of the result `void`: no test for `undefined` or by truth takes `void` out of a type (row `void-member-narrowing`); declare the function's result {repair}"
+                "a value typed `void` may be any value, as a function that returns one may stand for a function of the result `void`: no test for `undefined`, by truth or for an object takes `void` out of a type (rows `void-member-narrowing` and `void-object-test`); declare the function's result {repair}"
             ),
         })
     }
