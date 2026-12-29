@@ -150,7 +150,10 @@ D-1012: STC0082 to STC0084 for rows `user-predicates`, `guard-false-branch` and
 `getTypePredicateFromBody` asks it, and the tests of the value's members,
 `predicate_rules/members`, where nothing the body calls may write them,
 `predicate_rules/writers`, the names of conditions followed back through the
-flow by what is supposed of them, `predicate_rules/members/supposed`, and the
+flow by what is supposed of them, `predicate_rules/members/supposed` (and
+`members/assigned`, which names keep an outcome: a flag, a count, a list of what is
+wrong; D-1438, D-1439), the loops over the elements, `members/elements` and
+`members/indexed` (D-1440), and the
 `catch` past what throws nothing left out, `predicate_rules/throws`, D-1358 to
 D-1361, with STC0088 for a guard TypeScript infers of a
 parameter with a default, which its body does not show, row

@@ -71,7 +71,7 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 
-use members::{Members, Tests, Told, Unshown};
+use members::{Flag, Members, Tests, Told, Unshown};
 use writers::Writers;
 use writes::{Around, Guards, Ways, Writes};
 
@@ -207,6 +207,9 @@ struct Subject {
     read_as: Rc<FxHashSet<Node>>,
     /// The value's type at the function's start.
     declared: TypeId,
+    /// Where the function's result says nothing: the name whose outcome does,
+    /// once the function has run (`v.forEach((e) => { if (…) ok = false; })`).
+    flag: Option<Flag>,
 }
 
 /// A place where a function returns.
@@ -289,7 +292,7 @@ struct Rules<'c, 'a, 's> {
     /// What the functions given to `every` and `some` are known to show of an
     /// element ([`Rules::callback_tells`]), and how many are asked about now,
     /// one within another.
-    callbacks: FxHashMap<(Node, TypeId, TypeId, bool), Told>,
+    callbacks: FxHashMap<(Node, TypeId, TypeId, bool, SymbolId), Told>,
     nested: usize,
     /// The work left of the program's, in the units of [`WORK`].
     allowance: &'s mut usize,
@@ -429,6 +432,7 @@ impl Rules<'_, '_, '_> {
             reference: Some(name),
             read_as: Rc::default(),
             declared: self.checker.get_type_of_symbol(symbol),
+            flag: None,
         })
     }
 
@@ -461,6 +465,7 @@ impl Rules<'_, '_, '_> {
             reference: this_within(ast, function),
             read_as: Rc::default(),
             declared,
+            flag: None,
         }
     }
 
@@ -477,13 +482,15 @@ impl Rules<'_, '_, '_> {
         reason: &str,
     ) {
         let ast = self.ast;
-        let returned = (!asserts).then(|| self.exits(function)).and_then(|exits| {
-            exits.into_iter().find(|exit| {
-                exit.value.is_some_and(|value| {
-                    skip_parentheses(ast, value).kind(ast) != SyntaxKind::FalseKeyword
+        let returned = (!asserts)
+            .then(|| self.exits(function, None))
+            .and_then(|exits| {
+                exits.into_iter().find(|exit| {
+                    exit.value.is_some_and(|value| {
+                        skip_parentheses(ast, value).kind(ast) != SyntaxKind::FalseKeyword
+                    })
                 })
-            })
-        });
+            });
         let (at, paths) = match returned {
             Some(exit) => (exit.at, self.written_at(node, text)),
             None => (self.range(node), Vec::new()),
@@ -568,6 +575,7 @@ impl Rules<'_, '_, '_> {
                     SymbolId::NIL
                 }
             }),
+            flag: subject.flag,
             ways: ways.map(Rc::new),
         };
         let tests = self.tests_in(function, around);
@@ -668,12 +676,19 @@ impl Rules<'_, '_, '_> {
 
     /// The places where `function` returns that the flow reaches: each
     /// `return`, an arrow function's expression, and the end of the body.
-    /// A `return` of an expression that never completes is none.
-    fn exits(&mut self, function: Node) -> Vec<Exit> {
+    /// A `return` of an expression that never completes is none. Where the
+    /// outcome of `flag` is asked about, each is past what is returned.
+    fn exits(&mut self, function: Node, flag: Option<Flag>) -> Vec<Exit> {
         let ast = self.ast;
         let body = function.body(ast);
         let mut exits = Vec::new();
-        if !is_block(ast, body) {
+        if !is_block(ast, body) && flag.is_some() {
+            exits.push(Exit {
+                value: None,
+                flow: function.end_flow_node(ast),
+                at: self.range(body),
+            });
+        } else if !is_block(ast, body) {
             exits.push(Exit {
                 value: Some(body),
                 flow: get_flow_node_of_node(ast, body),
@@ -777,6 +792,9 @@ impl Rules<'_, '_, '_> {
             return None;
         }
         let mut flow = self.flow_or_start(flow);
+        // (The outcome of a name that the function assigns narrows nothing.)
+        let condition =
+            condition.filter(|&(tested, _)| subject.flag.is_none_or(|flag| flag.name != tested));
         if let Some((expression, outcome)) = condition {
             let flags = if outcome {
                 FlowFlags::TRUE_CONDITION
@@ -1080,12 +1098,15 @@ impl Rules<'_, '_, '_> {
         let mut returns = Returns::default();
         let mut proof = self.proof_of(function, subject, ty, None);
         let is_overridden = self.is_overridden_by(function, subject, ty);
-        for exit in self.exits(function) {
+        for exit in self.exits(function, subject.flag) {
             self.checker.begin_query();
             proof.asked_at = exit.at.1;
             // (The end of the body, or a `return` of no value: the pin's
             // error of a guard, and `undefined` of any other function.)
-            let value = exit.value.map(|value| skip_parentheses(ast, value));
+            let value = match subject.flag {
+                Some(flag) => Some(flag.name),
+                None => exit.value.map(|value| skip_parentheses(ast, value)),
+            };
             let constant = match value.map(|value| value.kind(ast)) {
                 Some(SyntaxKind::TrueKeyword) => Some(true),
                 Some(SyntaxKind::FalseKeyword) | None => Some(false),
@@ -1128,7 +1149,11 @@ impl Rules<'_, '_, '_> {
                             subject.name
                         ),
                     ));
-                    continue;
+                    // (Of a guard it is said alone; what a function says of an
+                    // element by the other outcome is asked too.)
+                    if self.nested == 0 {
+                        continue;
+                    }
                 }
             }
             if constant != Some(kept) && !is_overridden {
@@ -1146,6 +1171,13 @@ impl Rules<'_, '_, '_> {
                 if let Some(left) = left {
                     if self.limit(&proof) != Limit::Flow {
                         return Err(self.limit(&proof));
+                    }
+                    // (What the names tell was not followed to its end. A callback
+                    // still tells what its `true` does.)
+                    if self.nested == 0
+                        && proof.members.as_ref().is_some_and(Members::is_spent_aside)
+                    {
+                        return Err(Limit::Members);
                     }
                     let left = self.checker.type_to_string(left);
                     returns.missed.push((
@@ -1616,7 +1648,7 @@ impl Rules<'_, '_, '_> {
         // nothing more.
         let nullish = TypeFacts::EQ_UNDEFINED_OR_NULL;
         let mut is_non_null = ty.is_nil() && self.checker.has_type_facts(falsy, nullish);
-        for exit in self.exits(function) {
+        for exit in self.exits(function, subject.flag) {
             self.checker.begin_query();
             proof.asked_at = exit.at.1;
             if ty.is_nil() {

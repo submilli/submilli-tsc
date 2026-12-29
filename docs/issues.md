@@ -16413,8 +16413,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-900 — A guard whose body calls something the member proof cannot follow is rejected
 
-- What is left of it since PRF-133 (D-1358 to D-1363), each STC0082 with its repair unless it
-  says otherwise. `crates/submilli-tsc/tests/predicate_proofs.rs` states most.
+- What is left of it since PRF-169 (D-1438 to D-1446), each STC0082 with its repair unless it
+  says otherwise. `crates/submilli-tsc/tests/predicate_proofs.rs` and `predicate_outcomes.rs`
+  state most.
 - TypeScript: accepted, as it holds a guard to nothing.
 - **A call past the tests that may write anything:** a function a package exports, a
   method of a `Map`, a `Set` or an `Iterator` that a parameter or a field holds, a
@@ -16422,28 +16423,26 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   extend its class). The same call before the tests is accepted.
 - **A guard that a parameter holds:** `function arrayOf<T>(v: unknown, is: (x: unknown) => x
   is T): v is T[] { return Array.isArray(v) && v.every(is); }`. Models write it often.
-  `is` may write the elements it was given before. **For the operator:** row
-  `guard-by-unknown-function` (O-436).
+  `is` may write the elements it was given before. Approved to be accepted, PRF-112's to build: row
+  `guard-by-unknown-function` (O-436, D-1448).
 - **An index signature by its values:** `v is Record<string, string>` by
-  `Object.values(v).every((e) => typeof e === "string")`. **For the operator:** row
-  `index-signature-by-values` (O-506).
+  `Object.values(v).every((e) => typeof e === "string")`. Approved to be accepted, PRF-112's to
+  build: row `index-signature-by-values` (O-506, D-1448).
 - **The prelude's `assert(typeof v === "string")`**, which returns `void` and is no assertion:
   CD-147, `Approved` (D-1449; SUB-2884; PRF-134).
-- **Loops of other forms:** a `while` over an index; a `for` that goes down, or whose condition
-  is not `i < v.length` alone (`ok && i < v.length`, `i !== v.length`); `v.entries()`;
-  `v.forEach((e) => { if (…) ok = false; })`, whose function assigns the flag; a count (`n++`,
-  then `n === 0`); `v.filter(…).length === 0`; `errors.length === 0`; `if (ok) ok =
-  isText(e)` (`ok = ok && isText(e)` is accepted); `if (v.length === 0) return true;` before the
-  tests of the elements.
-- **More steps than one check follows** (`STEPS`; its error says so): a flag of more than some 60
-  tests, some 50 loops, a union of more than some 15 types tested by an `if` each.
+- **A `forEach` that assigns a flag in a branch, a loop or a `try`** (D-1439): its call's node is
+  joined with the other ways'. And a `for` over a member's elements in a loop that may not run; and
+  a flag that the row's own flag decides within a `forEach` (`v.forEach((r) => { let bad = false;
+  r.forEach((e) => { if (…) bad = true; }); if (bad) ok = false; })`).
+- **A loop whose condition steps the index:** `let i = v.length; while (i--) { … }`.
+- **More steps than one check follows** (`STEPS`; its error says so): some 75 tests by one flag,
+  some 90 loops (some 50 of a flag that each asks too), a union of more than some 25 types tested by an `if` each.
+  Of some 240 tests in the callback of an `every` that is returned, or whose `false` returns `false`, the
+  error is STC0083, as before PRF-169, not the limit's.
 - **A write that never undoes the test:** one that never runs (`if (ctx.n > 0) {
-  [1].forEach(() => { w.a = 2; }); }`), one in a `finally`, one by `for (w.a of [1, "z"])` whose
-  last value is right, and a value of the elements' type pushed to another list of them where a
-  flag is `false` (`ok = false; errors.push("bad")`, of `v is string[]`; STC0083): by its type
-  the list may be the value.
-- **A member given by a name of what holds it:** `const u = v.u; u.a = "x"; return true;` (`v.u.a =
-  "x"` is accepted): the value may hold another object by then (D-1361).
+  [1].forEach(() => { w.a = 2; }); }`); one in a `finally`, whose ways the flow graph joins with
+  those of the `try` (`try { … } finally { w.a = 1; }` of a `w` that is not the value; a list
+  emptied there; a flag returned past it); one by `for (w.a of [1, "z"])` whose last value is right.
 - **`true` past a write, of a guard of a union's member:** `if (!hasY(v)) return false; if (o.k
   === "c") { o.y = null; } return isB(v);`, right only as what is written is no `B`.
 - **Two guards whose own types are unions, of a wide union:** a write between them leaves what each
@@ -16452,9 +16451,24 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - **A `catch` past what may throw:** a member read (a getter), a function that calls itself or
   is called through more than 8 others, a call of the library but `Boolean`, `Array.isArray`,
   `Number.isInteger` and its like, `every` and `some` (STC0083, D-1360).
+- **A name read of a name of a member past a write by which another object of the type may have
+  lost that member** (D-1443): rightly, where the caller passes one object twice; but so too past
+  `w.u = v.u`, which gives that one object its own member again (`const u = v.u; w.u = v.u; const t =
+  u.t;` and a test of `t.a`; accepted before PRF-169), and past a call of a function that a parameter
+  holds, which may do that, or a method of a `Set` or a `Map` that is given a function, or an iterator's
+  `next()`. Another method of a `Set` or a `Map` counts for none for a test (D-1443). For a member
+  written by a name (`const t = u.t; t.a = "x";`) every write of a member of the name counts, and every
+  such call, as the types do not tell what an `unknown` or a cast is.
+- **A flag that a pattern gives its value:** `[ok] = [true]`, whose value is not followed.
+- **A flag given the value it has:** `if (!ok) ok = false`, `if (ok) ok = true`, the first of which is
+  no test asked where it holds; by `(ok) = …` they were accepted before PRF-169, as the assignment was
+  not seen.
+- **An assignment to a name with a mark:** `ok! = false`, `n!++`, `i!++` of a right guard is seen but
+  not followed: STC0082, or STC0083, which says wrongly that `false` hides a value of the type.
+- An element's member that no test shows is named for a loop, not for `every` and `forEach`.
 - STC0083, rightly: `function has<K extends string>(o: unknown, k: K): o is Record<K,
   unknown>`: `K` may be a union, of which `k` is one name.
-- Owner: PRF-169.
+- Owner: PRF-201.
 
 ## I-901 — The predicate rules take a flow walk for each question of a long or nested guard
 
@@ -16473,6 +16487,15 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   - 1,600 `for (const e of v)` loops one after another in one guard of a `string[]`: 2.3 s
     (0.3 s before PRF-110, which refused it), as the body's reads are read for each loop's
     element; paid for, so past some 3,000 the limit's error.
+  - 1,000 loops by an index one after another in one guard of a `string[]`: 0.8 s, 4,000 5 s (0.1 s
+    and 0.3 s before PRF-169, which refused them), by each exit's walk past each loop, as above.
+  - PRF-169 doubled the steps of one function (D-1445), so that a guard that ends refused takes up to
+    that much longer, and more where a new form is followed first: 400 loops down one after another
+    with a write each 4.9 s for 0.2 s, 800 `forEach`s with a write 6.7 s for 1.3 s, 400 members written
+    by their paths 4.1 s for 1.5 s, 400 nested pushes 2.5 s for 0.2 s. Past that the allowance ends it.
+    And 800 names of members with an `s.add(…)` between each 7.6 s for 3.2 s, as each name is asked twice.
+  - 800 names, 800 `return`s and 200 tests between (67 KB): 60 s, before PRF-169 and with it, as
+    a walk by a name's supposed outcome (`supposing_name`) pays for none of its nodes.
   (N guards that name a value of a union of M inferred guards kept N × M
   entries until PRF-035 removed the question, D-1119.)
 - Ours: the time and memory above; no hang.
@@ -19118,8 +19141,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   declaration of `t` alone (`Writes::is_stale`), which is past the write. So with `delete (v as {
   u?: unknown }).u;` in the place of `v.u = w;`. (A write by a name of a member shows nothing of the
   value, D-1361.)
-- Owner: PRF-169. An unsound guard, under the approved row `user-predicates` (O-43).
-- Status: open.
+- Fixed (D-1443): a name of a member is asked over the whole chain of names it was read by, so both
+  are STC0082; under the approved row `user-predicates` (O-43).
+- Status: closed by PRF-169.
 
 ## I-1944 — A `private` static of a class that a package does not export is unknown to a consumer
 
@@ -19526,6 +19550,54 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: count an operand or a part of a template that is an object, a `for … of`, a spread, and a
   read of a getter; or read the bodies of the predicates.
 - Owner: DIA-005.
+
+## I-2154 — A member written on an object that the value's own right side replaced counts as the value's
+
+- Found by PRF-169's behavior review (2026-12-29); its review base accepts it too: `function f(v: { u: { a:
+  string | number } }): v is { u: { a: string } } { v.u.a = (v.u = { a: 1 }, "x"); return true; }`, and the
+  same by a call (`function r(w: { u: { a: string | number } }): string { w.u = { a: 1 }; return "x"; }`,
+  `v.u.a = r(v); return true;`).
+- TypeScript: accepted. JavaScript evaluates `v.u` first, so that `"x"` goes to the old object: `true`, and
+  `v.u.a` is `1`. By a name (`const u = v.u; u.a = r(v);`) it is refused, rightly.
+- Fix: in `members_given`, a member is given by a write whose right side writes nothing on its path.
+- Owner: PRF-201. An unsound guard, under the approved row `user-predicates` (O-43).
+- Status: open.
+
+## I-2155 — A guard of a thousand tests of a count meets the pin's flow limit
+
+- Found by PRF-169's rust review (2026-12-29): a written guard with 1,100 lines of `if (n < 0) { }`,
+  `if (n < 1) { }`, … before `return typeof v === "string"` is TS2563 "The containing function or module body
+  is too large for control flow analysis.", accepted before PRF-169; 900 lines are accepted, and the same
+  body in a function that is no guard. TypeScript: accepted. (As many tests by `n === 0` are TS2563 before PRF-169 too.)
+- Cause: the binder keeps a flow node for a test by an order or a `length` in a function that writes a
+  predicate (the intervention of O-43 in `create_flow_condition`), and the pin's walk counts each
+  (2,000 a walk).
+- Fix: count no such node in the checker's walks, as they narrow by none.
+- Owner: HRD-002.
+- Status: open.
+
+## I-2156 — A test by a name of a member counts past a write that the types hide
+
+- Found by PRF-169's fix check (2026-12-29); its review base accepts it too: `type V = { u: { t: { a: unknown }
+  } }; function put(o: unknown): void { if (typeof o === "object" && o !== null && "u" in o) { o.u = 1; } }
+  function f(v: V): v is { u: { t: { a: string } } } { const u = v.u; put(v); const t = u.t; return typeof t.a
+  === "string"; }`.
+- TypeScript: accepted. JavaScript: `f({ u: { t: { a: "x" } } })` is `true`, and `v.u` is `1`.
+- The same past `(v as unknown as { u: number })` given to a function that writes `o.u = 1`; past `c.u = { q: 1 }`
+  of a `c: { u: { q: number } }`, where the caller passes one object as both (the two types are not
+  comparable, but an object may be of both); and past `s.has("x")` of a `Set` whose class the program declares and
+  whose `has` writes `v.u`. The flag, count, list and loop forms of the test are the same.
+- Cause: such a test counts past a write of a type that is not comparable with the member's
+  (`Rules::may_be_of`, D-1443). To count every write refuses right guards that are accepted now: a read of a
+  `Set`, a `c.u = 1` of a `c` that is not the value.
+- Fix: count a write whose target the value may have come to as an `unknown` or by a cast, and ask of two
+  object types whether an object may be of both. (A member written by a name counts past no write of its
+  name, D-1443; but where its declared type is a union, `t.a = "x"` of an `a: string | number`, the
+  pin's own narrowing of `t.a` shows it, as a test by the name does: accepted past `put(v)`, wrongly, by
+  the review base too.)
+- Owner: PRF-201. An unsound guard, under the approved row `user-predicates` (O-43).
+- Status: open.
+
 ## I-2184 — A destructuring assignment of nested patterns with defaults doubles its time and memory at each level
 
 - Program (from a probe of PRF-061's rust review that the kernel stopped at 29 GB,

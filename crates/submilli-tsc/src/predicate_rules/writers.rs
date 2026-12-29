@@ -68,6 +68,17 @@ const WRITERS: [&str; 11] = [
     "splice",
     "unshift",
 ];
+
+/// The methods of a `Map` or a `Set` that run no function they are given.
+const COLLECTION: [&str; 9] = [
+    "add", "clear", "delete", "entries", "get", "has", "keys", "set", "values",
+];
+
+/// Whether `method` is one of [`WRITERS`].
+pub(super) fn is_writer(method: &str) -> bool {
+    WRITERS.contains(&method)
+}
+
 /// The writes that are told apart of one function and all it runs: past
 /// them it may write anything.
 const EFFECTS: usize = 64;
@@ -129,6 +140,8 @@ pub(super) struct Effect {
     /// What the array whose `length` it writes is declared to hold, if it
     /// writes one's.
     pub(super) cut: Option<TypeId>,
+    /// Whether it adds an element at the end of an array, and leaves the others.
+    pub(super) adds: bool,
 }
 
 impl Effect {
@@ -144,9 +157,17 @@ pub(super) struct Effects {
     pub(super) writes: Vec<Effect>,
     /// Whether it may write anything else.
     pub(super) unknown: bool,
+    /// Whether it calls a method of a `Map` or a `Set`
+    /// ([`Rules::is_of_collection`]), which may too.
+    collections: bool,
 }
 
 impl Effects {
+    /// Whether what it writes is more than `writes`, whatever it calls.
+    pub(super) fn is_open(&self) -> bool {
+        self.unknown || self.collections
+    }
+
     fn add(&mut self, effect: Effect) {
         if self.unknown || self.writes.contains(&effect) {
             return;
@@ -161,6 +182,7 @@ impl Effects {
 
     fn join(&mut self, other: &Self) {
         self.unknown |= other.unknown;
+        self.collections |= other.collections;
         for &effect in &other.writes {
             self.add(effect);
         }
@@ -323,6 +345,9 @@ impl Rules<'_, '_, '_> {
             for act in self.acts_of(at).iter() {
                 match act.doing {
                     Doing::Writes(effect) => effects.add(effect),
+                    Doing::Unknown if self.is_of_collection(act.node) => {
+                        effects.collections = true;
+                    }
                     Doing::Unknown => effects.unknown = true,
                     Doing::Runs(function) => {
                         if met.insert(function) {
@@ -334,7 +359,7 @@ impl Rules<'_, '_, '_> {
         }
         if effects.unknown {
             effects.writes.clear();
-        } else if effects.writes.is_empty() {
+        } else if effects.writes.is_empty() && !effects.collections {
             // (Each function met reaches only functions met.)
             let none = Rc::new(Effects::default());
             for function in met {
@@ -603,6 +628,7 @@ impl Rules<'_, '_, '_> {
                         through_cast: is_through_cast(ast, target),
                         cast_from: self.cast_from(target),
                         cut: None,
+                        adds: false,
                     });
                 }
                 SyntaxKind::BinaryExpression
@@ -630,6 +656,7 @@ impl Rules<'_, '_, '_> {
                 .filter(|_| matches!(key, Key::Named(name) if ast.names.text(&name) == "length"))
                 .and_then(|array| self.elements_of(array))
                 .map(|(_, of_all)| of_all),
+            adds: false,
         })
     }
 
@@ -795,7 +822,7 @@ impl Rules<'_, '_, '_> {
     /// Whether `node`, a name spelled as one of an object is, gives that object
     /// to nothing: a member's name, or what a member is read or called of, or
     /// the elements are taken of.
-    fn is_only_read_of(&mut self, node: Node) -> bool {
+    pub(super) fn is_only_read_of(&mut self, node: Node) -> bool {
         let ast = self.ast;
         let parent = node.parent(ast);
         match parent.kind(ast) {
@@ -1021,6 +1048,7 @@ impl Rules<'_, '_, '_> {
                         through_cast: false,
                         cast_from: None,
                         cut: None,
+                        adds: false,
                     }]
                 })
             });
@@ -1055,6 +1083,7 @@ impl Rules<'_, '_, '_> {
             through_cast,
             cast_from,
             cut: None,
+            adds: method == "push",
         }];
         for (index, argument) in call.arguments(ast).iter().enumerate() {
             let is_spread = argument.kind(ast) == SyntaxKind::SpreadElement;
@@ -1069,6 +1098,7 @@ impl Rules<'_, '_, '_> {
                     through_cast,
                     cast_from,
                     cut: None,
+                    adds: method == "push",
                 });
             }
         }
@@ -1117,6 +1147,7 @@ impl Rules<'_, '_, '_> {
                     through_cast,
                     cast_from,
                     cut: None,
+                    adds: false,
                 });
             }
         }
@@ -1300,6 +1331,29 @@ impl Rules<'_, '_, '_> {
         self.is_global(of)
             || self.is_builtin_value(callee.expression(ast)) && self.is_builtin_member(callee)
             || self.is_made(of)
+    }
+
+    /// Whether `node` calls a method of a `Map` or a `Set` with no function: it
+    /// may run a class of the program that extends one, but gives no member of
+    /// another object a value itself.
+    pub(super) fn is_of_collection(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        if node.kind(ast) != SyntaxKind::CallExpression {
+            return false;
+        }
+        let callee = skip_parentheses(ast, node.expression(ast));
+        if callee.kind(ast) != SyntaxKind::PropertyAccessExpression
+            || !COLLECTION.contains(&callee.name(ast).text(ast))
+            || !self.is_builtin_member(callee)
+        {
+            return false;
+        }
+        node.arguments(ast).iter().all(|argument| {
+            self.type_of(argument).is_some_and(|ty| {
+                let calls = self.checker.get_signatures_of_type(ty, SignatureKind::CALL);
+                calls.is_empty()
+            })
+        })
     }
 
     /// Whether the prelude alone declares the member that `callee` names: not

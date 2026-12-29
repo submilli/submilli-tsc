@@ -12,39 +12,7 @@ mod common;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use submilli_front_end::{FileId, PackageDeclaration, ScriptRequest};
-
-/// Asserts the verdict of each of `cases`: `ok`, a program that compiles to
-/// the `TypedAst`, or the one code of its errors.
-fn check(cases: &str) {
-    let [prelude, host, stdlib] = common::runtime_groups();
-    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
-    let host: Vec<&PackageDeclaration> = host.iter().collect();
-    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
-    let request = ScriptRequest {
-        stdlib: &stdlib,
-        ..ScriptRequest::new(&prelude, &host)
-    };
-    let mut wrong = Vec::new();
-    for case in cases.split("//// ").skip(1) {
-        let (head, source) = case.split_once('\n').expect("a program");
-        let (wanted, _) = head.split_once(": ").expect("a verdict");
-        let pin = submilli_tsc::oracle::check_pin_structured(source, &request).unwrap();
-        assert!(pin.is_empty(), "{head}\n{source}\n{pin:#?}");
-        let found = submilli_tsc::oracle::check_submilli(source, &request)
-            .unwrap()
-            .expect("no syntax error");
-        let mut codes: Vec<String> = found.iter().map(|one| one.code.to_string()).collect();
-        codes.dedup();
-        if wanted == "ok" && codes.is_empty() {
-            let (_, lowered) = common::typecheck_to_typed_ast(source, FileId(4));
-            assert!(lowered.is_empty(), "{head}\n{source}\n{lowered:#?}");
-        } else if codes != [wanted] {
-            wrong.push(format!("{head}\n{source}{found:#?}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
+use common::check_verdicts as check;
 
 /// What a call of a guard or of `every` shows of a value is undone by a write
 /// past it of a member the type names, at another type (I-914), and kept past
@@ -2130,7 +2098,7 @@ export function g(v: { a: string } | { a: number }): v is { a: string } { if (ty
 export function f(v: { u: { a: unknown } }, w: { u: { a: unknown } }): v is { u: { a: string } } {
   const u = v.u; v.u = w.u; u.a = "x"; if (v.u.a === null) return false; return true; }
 
-//// STC0082: a member written by a name of what holds it, as at the base
+//// ok: a member written by a name of what holds it
 export function f(v: { u: { a: unknown; b: unknown } }): v is { u: { a: string; b: number } } {
   const u = v.u; u.a = "x"; u.b = 1; return true; }
 
@@ -2179,13 +2147,13 @@ export function f(v: { u: { t: { a: unknown } } }, w: { t: { a: unknown } }, q: 
 export function f(v: { u: { t: { s: { a: unknown } } } }, w: { t: { s: { a: unknown } } }): v is { u: { t: { s: { a: string } } } } {
   const u = v.u; v.u = w; const t = u.t; const s = t.s; s.a = "x"; if (v.u.t.s.a === null) return false; return true; }
 
-//// STC0082: a name of a name, never replaced, as at the base
+//// ok: a name of a name, never replaced
 export function f(v: { u: { t: { a: unknown } } }): v is { u: { t: { a: string } } } { const u = v.u; const t = u.t; t.a = "x"; return true; }
 
-//// STC0082: destructured, never replaced, as at the base
+//// ok: destructured, never replaced
 export function f(v: { u: { t: { a: unknown } } }): v is { u: { t: { a: string } } } { const { u } = v; const { t } = u; t.a = "x"; return true; }
 
-//// STC0082: replaced before the names, as at the base
+//// ok: replaced before the names
 export function f(v: { u: { t: { a: unknown } } }, w: { t: { a: unknown } }): v is { u: { t: { a: string } } } { v.u = w; const u = v.u; const t = u.t; t.a = "x"; return true; }
 
 //// ok: a tuple's guard that empties a list

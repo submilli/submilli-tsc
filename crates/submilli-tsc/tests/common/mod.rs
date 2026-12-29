@@ -38,6 +38,52 @@ pub fn runtime_groups() -> [Vec<PackageDeclaration>; 3] {
     [declarations, host, stdlib]
 }
 
+/// Asserts the verdict of each of `cases`, a line `//// <verdict>: <what it tries>`
+/// and its program: `ok`, a program that compiles to the `TypedAst`, or the one
+/// code of its errors. `pin` mode has no error in any.
+pub fn check_verdicts(cases: &str) {
+    verdicts(cases, true);
+}
+
+/// [`check_verdicts`] of programs that loop over an `Iterator`, which has no
+/// `[Symbol.iterator]` in the runtime's library: `pin` mode, whose own library
+/// has it, is not asked.
+pub fn check_verdicts_of_iterators(cases: &str) {
+    verdicts(cases, false);
+}
+
+fn verdicts(cases: &str, is_pin_asked: bool) {
+    let [prelude, host, stdlib] = runtime_groups();
+    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let request = ScriptRequest {
+        stdlib: &stdlib,
+        ..ScriptRequest::new(&prelude, &host)
+    };
+    let mut wrong = Vec::new();
+    for case in cases.split("//// ").skip(1) {
+        let (head, source) = case.split_once('\n').expect("a program");
+        let (wanted, _) = head.split_once(": ").expect("a verdict");
+        if is_pin_asked {
+            let pin = submilli_tsc::oracle::check_pin_structured(source, &request).unwrap();
+            assert!(pin.is_empty(), "{head}\n{source}\n{pin:#?}");
+        }
+        let found = submilli_tsc::oracle::check_submilli(source, &request)
+            .unwrap()
+            .expect("no syntax error");
+        let mut codes: Vec<String> = found.iter().map(|one| one.code.to_string()).collect();
+        codes.dedup();
+        if wanted == "ok" && codes.is_empty() {
+            let (_, lowered) = typecheck_to_typed_ast(source, FileId(4));
+            assert!(lowered.is_empty(), "{head}\n{source}\n{lowered:#?}");
+        } else if codes != [wanted] {
+            wrong.push(format!("{head}\n{source}{found:#?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// `source` through `TscFrontEnd` as the engine runs a front end, against
 /// the runtime's declarations, with every feature on (the lowering's tests
 /// read the forms the gate rejects while a feature is off, D-857): the

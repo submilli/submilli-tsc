@@ -54,7 +54,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::members::Tests;
+use super::members::{Flag, Tests};
 use super::writers::{Act, Doing, Effect, Key, Value};
 use super::{Rules, Subject};
 use crate::ast::{Ast, is_access_expression, is_class_like, is_function_like, skip_parentheses};
@@ -96,6 +96,9 @@ struct Levels {
     /// Whether a write that is of the value may make it one of the predicate's
     /// type, where a test before found that it is none.
     fills: bool,
+    /// Whether an element of an array may be moved or replaced, or be another's
+    /// than it was: one that is added at the end moves none.
+    moves: bool,
 }
 
 impl Levels {
@@ -104,6 +107,7 @@ impl Levels {
             value: level,
             members: level,
             fills: matches!(level, Level::Breaks),
+            moves: !matches!(level, Level::None),
         }
     }
 
@@ -112,6 +116,7 @@ impl Levels {
             value: self.value.max(other.value),
             members: self.members.max(other.members),
             fills: self.fills || other.fills,
+            moves: self.moves || other.moves,
         }
     }
 
@@ -167,11 +172,32 @@ struct Slots {
     unpaid: usize,
 }
 
+impl Slots {
+    /// Whether no value that is none of the type is one with more elements in
+    /// an array of it: a member that is missing is none's reason, nor how many
+    /// there are.
+    fn only_grows(&self, ast: &Ast) -> bool {
+        !self.open
+            && !self.over
+            && self.held.iter().all(|slot| match slot.place {
+                Place::Counted(_) => false,
+                Place::Element => !slot.is_counted,
+                Place::AnyName => true,
+                Place::Named(name) => {
+                    let name = ast.names.text(&name);
+                    name != "length" && !is_index(name)
+                }
+            })
+    }
+}
+
 /// What the writes of a body are asked about.
 #[derive(Clone, Default)]
 pub(super) struct Around {
     /// The name of the value, `NIL` for `this`; none where the body has none.
     pub(super) value: Option<SymbolId>,
+    /// The name whose outcome is asked about where the body ends.
+    pub(super) flag: Option<Flag>,
     /// The one exit that is asked about, where it is not every one.
     pub(super) ways: Option<Rc<Ways>>,
 }
@@ -213,6 +239,7 @@ struct Write {
     /// Whether it may make the value one of the type, for all that is known of
     /// the object that it writes.
     may_fill: bool,
+    doing: Doing,
 }
 
 /// What the writes of a body undo, for the predicate of one type.
@@ -270,6 +297,24 @@ impl Writes {
             .map(|levels| levels.members)
             .max(made)
             .is_some_and(|level| self.counts(level, floor))
+    }
+
+    /// Whether an element may be moved at `flow`, whose own writes are asked.
+    pub(super) fn moves(&self, flow: FlowNodeId) -> bool {
+        let is_made = self
+            .made
+            .get(&flow)
+            .is_some_and(|&(_, level)| self.counts(level, Level::Touches));
+        !self.ignored && self.cuts.get(&flow).is_some_and(|levels| levels.moves) || is_made
+    }
+
+    /// Notes that the name `declaration` declares has a value that is from before
+    /// a write of `level`.
+    pub(super) fn note_stale(&mut self, declaration: Node, level: Level) {
+        if level != Level::None {
+            let known = self.names.entry(declaration).or_default();
+            known.members = known.members.max(level);
+        }
     }
 
     /// Whether what is tested anywhere in the body is undone by `floor` and
@@ -426,17 +471,23 @@ impl Rules<'_, '_, '_> {
             } else {
                 self.level_of(act, &compared, true)
             };
+            // (An array that is none of the type is none with more elements.)
+            let adds = self.only_adds(act);
+            let never_fills = adds && named.only_grows(self.ast);
             let levels = Levels {
                 value,
                 members,
-                fills,
+                fills: fills && !never_fills,
+                moves: members != Level::None && !(adds && members == Level::Touches),
             };
             if levels.is_none() {
                 continue;
             }
-            let may_fill = fills
-                || matches!(value, Level::Touches | Level::May)
-                || (act.of.is_none() || act.of != tests.around.value) && self.may_fill(act, &named);
+            let may_fill = !never_fills
+                && (fills
+                    || matches!(value, Level::Touches | Level::May)
+                    || (act.of.is_none() || act.of != tests.around.value)
+                        && self.may_fill(act, &named));
             match act.doing {
                 Doing::Writes(effect) => undone.note_removed(effect),
                 Doing::Runs(function) => {
@@ -462,6 +513,7 @@ impl Rules<'_, '_, '_> {
                             && !self.is_unproved_guard(act),
                         from,
                         may_fill,
+                        doing: act.doing,
                     });
                 }
                 _ => {
@@ -473,6 +525,7 @@ impl Rules<'_, '_, '_> {
                         before_result: false,
                         from: None,
                         may_fill,
+                        doing: act.doing,
                     });
                 }
             }
@@ -482,7 +535,7 @@ impl Rules<'_, '_, '_> {
             }
         }
         if !undone.writes.is_empty() {
-            self.place(&mut undone, function, tests.around.ways.as_deref());
+            self.place(&mut undone, function, &tests.around);
         }
         undone
     }
@@ -561,7 +614,7 @@ impl Rules<'_, '_, '_> {
             Doing::Writes(effect) => self.level_of_write(effect, compared, of_value),
             Doing::Runs(function) => {
                 let effects = self.effects_of(function);
-                let mut level = if effects.unknown {
+                let mut level = if effects.is_open() {
                     Level::May
                 } else {
                     Level::None
@@ -577,10 +630,22 @@ impl Rules<'_, '_, '_> {
         };
         // (What a function given to `every` moves in the array may never be
         // given to it.)
-        if act.given && compared.named.arrays && level == Level::Touches {
+        if act.given && compared.named.arrays && level == Level::Touches && !self.only_adds(act) {
             return (Level::May, fills);
         }
         (level, fills)
+    }
+
+    /// Whether all that `act` writes are elements at the end of an array.
+    fn only_adds(&mut self, act: &Act) -> bool {
+        match act.doing {
+            Doing::Unknown => false,
+            Doing::Writes(effect) => effect.adds,
+            Doing::Runs(function) => {
+                let effects = self.effects_of(function);
+                !effects.is_open() && effects.writes.iter().all(|effect| effect.adds)
+            }
+        }
     }
 
     /// Whether `act` may give a value a member that is of the type of its own of
@@ -592,7 +657,7 @@ impl Rules<'_, '_, '_> {
             Doing::Writes(effect) => vec![effect],
             Doing::Runs(function) => {
                 let effects = self.effects_of(function);
-                if effects.unknown {
+                if effects.is_open() {
                     return true;
                 }
                 effects.writes.clone()
@@ -1061,7 +1126,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The flow node of the name that the access `target` starts from.
-    fn flow_of_root(&self, target: Node) -> Option<FlowNodeId> {
+    pub(super) fn flow_of_root(&self, target: Node) -> Option<FlowNodeId> {
         let ast = self.ast;
         let mut root = target;
         loop {
@@ -1082,14 +1147,15 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Finds the flow nodes of the writes of `undone` on the ways to the
-    /// `return`s of `function`, or on `ways` alone, and the names given a value
+    /// `return`s of `function`, or on those of `around` alone, and the names given a value
     /// before one.
-    fn place(&mut self, undone: &mut Writes, function: Node, ways: Option<&Ways>) {
+    fn place(&mut self, undone: &mut Writes, function: Node, around: &Around) {
         let ast = self.ast;
+        let ways = around.ways.as_deref();
         let exits: Vec<(FlowNodeId, Option<Node>)> = match ways {
             Some(ways) => vec![(ways.flow, ways.value)],
             None => {
-                let exits = self.exits(function);
+                let exits = self.exits(function, around.flag);
                 exits.iter().map(|exit| (exit.flow, exit.value)).collect()
             }
         };
@@ -1304,6 +1370,95 @@ impl Rules<'_, '_, '_> {
                     && write.at.kind(ast) != SyntaxKind::CallExpression
                     && self.holds(write.at, data.node)
         }))
+    }
+
+    /// The level, at each flow node where it has one, of the writes of `undone`
+    /// that may be of a member named in `path`, whichever object holds it; none
+    /// where they are too many to ask. With `held`, the members' own types where
+    /// those are told, only what may be of a member of that type counts, and no
+    /// method of a collection ([`Rules::is_of_collection`]).
+    pub(super) fn levels_of(
+        &mut self,
+        undone: &Writes,
+        path: &[Name],
+        held: Option<&[Option<TypeId>]>,
+    ) -> Option<FxHashMap<FlowNodeId, Level>> {
+        let mut writes = Vec::new();
+        for write in &undone.writes {
+            let is_one = match write.doing {
+                Doing::Unknown => held.is_none() || !self.is_of_collection(write.node),
+                Doing::Writes(effect) => self.may_be_of(effect, path, held),
+                Doing::Runs(function) => {
+                    let effects = self.effects_of(function);
+                    let mut writes = effects.writes.iter();
+                    effects.unknown
+                        || held.is_none() && effects.is_open()
+                        || writes.any(|&effect| self.may_be_of(effect, path, held))
+                }
+            };
+            if is_one {
+                writes.push(*write);
+            }
+        }
+        let some = Writes {
+            writes,
+            ..Writes::default()
+        };
+        let asked = undone.cuts.len().saturating_mul(some.writes.len());
+        if !self.pay(asked / 256) {
+            return None;
+        }
+        let mut switches = FxHashMap::default();
+        let mut levels = FxHashMap::default();
+        for &at in undone.cuts.keys() {
+            let level = self.levels_at(&some, at, &mut switches).members;
+            if level != Level::None {
+                levels.insert(at, level);
+            }
+        }
+        Some(levels)
+    }
+
+    /// Whether `effect` may write a member named in `path`, of the type that
+    /// `held`, if given, has for it: where the types of the program tell the
+    /// members of an object, it is given no value that the member's type has not.
+    /// They do not past an `unknown` or a cast, nor of an object of two types that
+    /// are not comparable (I-2156), so that only a test by a name is asked so.
+    fn may_be_of(
+        &mut self,
+        effect: Effect,
+        path: &[Name],
+        held: Option<&[Option<TypeId>]>,
+    ) -> bool {
+        let ast = self.ast;
+        let is_told = !effect.through_cast && effect.cast_from.is_none();
+        let value = match effect.value {
+            Value::Told(value) => Some(value),
+            Value::Moved | Value::Removed | Value::Unknown => None,
+        };
+        path.iter().enumerate().any(|(at, &name)| {
+            let held = held.and_then(|held| held.get(at).copied().flatten());
+            let is_named = match effect.key {
+                Key::Named(written) => written == name,
+                Key::Element => is_index(ast.names.text(&name)),
+                Key::Any => true,
+            };
+            is_named
+                && held.filter(|_| is_told).is_none_or(|held| {
+                    [effect.target, value]
+                        .into_iter()
+                        .flatten()
+                        .all(|written| self.may_be_one(written, held))
+                })
+        })
+    }
+
+    /// Whether a value may be of both types, whatever their type parameters
+    /// stand for.
+    fn may_be_one(&mut self, first: TypeId, second: TypeId) -> bool {
+        let first = self.checker.get_permissive_instantiation(first);
+        let second = self.checker.get_permissive_instantiation(second);
+        self.checker.are_types_comparable(first, second)
     }
 
     /// The levels of the writes within the expression `tested`, by which what

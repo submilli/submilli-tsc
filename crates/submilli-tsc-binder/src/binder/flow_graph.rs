@@ -104,15 +104,16 @@ impl<'a> Binder<'a> {
         }
         // SUBMILLI INTERVENTION (O-43): in `submilli` mode (`call_sites`) a
         // test of what a cast in place holds (`typeof (v as { id?: unknown
-        // }).id === "string"`), and a `for`'s condition by an order (`i <
-        // v.length`), is a flow node too, for the layer's rule of a
-        // written type predicate (row `user-predicates`), in a function that
-        // writes one; no other walk narrows by it, and `pin` mode has none;
+        // }).id === "string"`), and one by an order or a length (`i <
+        // v.length`, `errors.length > 0`), is a flow node too, for the
+        // layer's rule of a written type predicate (row `user-predicates`), in
+        // a function that writes one; no other walk narrows by it, and `pin`
+        // mode has none;
         // Go: binder/binder.go:createFlowCondition
         if !is_narrowing_expression(self.ast, expression)
             && !(self.call_sites
                 && (tests_through_cast(self.ast, expression)
-                    || is_condition_by_order(self.ast, expression))
+                    || is_condition_by_count(self.ast, expression))
                 && is_in_written_guard(self.ast, expression))
         {
             return antecedent;
@@ -2839,20 +2840,38 @@ fn tests_through_cast(ast: &Ast, test: Node) -> bool {
     }
 }
 
-// SUBMILLI INTERVENTION (O-43): whether `test` is the whole condition of a
-// `for`, a comparison by `<` or `>` (`create_flow_condition`): where it is
-// false the loop has ended, where it is true a turn starts; Go:
+// SUBMILLI INTERVENTION (O-43): whether `test` compares by an order, or
+// compares or asks a `length` (`create_flow_condition`): what a loop by an
+// index ends by, and a guard that counts what is wrong; Go:
 // binder/binder.go:isNarrowingExpression
-fn is_condition_by_order(ast: &Ast, test: Node) -> bool {
-    test.kind(ast) == SyntaxKind::BinaryExpression
-        && matches!(
-            test.operator_token(ast).kind(ast),
-            SyntaxKind::LessThanToken | SyntaxKind::GreaterThanToken
-        )
-        && {
-            let parent = test.parent(ast);
-            parent.kind(ast) == SyntaxKind::ForStatement && parent.condition(ast) == test
+fn is_condition_by_count(ast: &Ast, test: Node) -> bool {
+    let is_length = |node: Node| {
+        let node = skip_parentheses(ast, node);
+        node.kind(ast) == SyntaxKind::PropertyAccessExpression
+            && node.name(ast).text(ast) == "length"
+    };
+    let mut test = skip_parentheses(ast, test);
+    while test.kind(ast) == SyntaxKind::PrefixUnaryExpression
+        && test.operator(ast) == SyntaxKind::ExclamationToken
+    {
+        test = skip_parentheses(ast, test.operand(ast));
+    }
+    if test.kind(ast) != SyntaxKind::BinaryExpression {
+        return is_length(test);
+    }
+    match test.operator_token(ast).kind(ast) {
+        SyntaxKind::LessThanToken
+        | SyntaxKind::LessThanEqualsToken
+        | SyntaxKind::GreaterThanToken
+        | SyntaxKind::GreaterThanEqualsToken => true,
+        SyntaxKind::EqualsEqualsEqualsToken
+        | SyntaxKind::ExclamationEqualsEqualsToken
+        | SyntaxKind::EqualsEqualsToken
+        | SyntaxKind::ExclamationEqualsToken => {
+            is_length(test.left(ast)) || is_length(test.right(ast))
         }
+        _ => false,
+    }
 }
 
 // SUBMILLI INTERVENTION (O-43): whether a function around `node` writes a

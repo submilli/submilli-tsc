@@ -42,11 +42,14 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::assigned::{Tally, Turned, added_to, assigned_by, constant, counted, write_of};
 use super::{Members, WAYS, operands_of, past_negations};
-use crate::ast::{get_containing_function, is_assignment_target, skip_parentheses};
+use crate::ast::{get_containing_function, skip_parentheses};
 use crate::predicate_rules::Rules;
 use crate::predicate_rules::writes::Level;
-use crate::prelude::{FlowFlags, FlowNodeId, Name, Node, SymbolId, SyntaxKind, TypeId};
+use crate::prelude::{
+    FlowFlags, FlowNodeId, Name, Node, SymbolId, SyntaxKind, TypeId, call_node_antecedent,
+};
 
 /// The names one way back is asked about.
 const NAMES: usize = 16;
@@ -71,6 +74,7 @@ pub(super) struct Supposition {
     id: usize,
     /// The name that has an outcome there; none of a member's value.
     name: Option<SymbolId>,
+    outcome: bool,
     ends: FxHashMap<FlowNodeId, End>,
 }
 
@@ -103,29 +107,6 @@ pub(super) type TypeKey = (
     Option<Level>,
     Vec<usize>,
 );
-
-/// The names that the code of a body assigns past their declarations.
-#[derive(Default)]
-pub(super) struct Assigned {
-    /// Those that a function within it does.
-    within: FxHashSet<SymbolId>,
-    /// Where each is, by the place in the text.
-    at: FxHashMap<SymbolId, Vec<i32>>,
-    /// How they are written.
-    spelled: FxHashSet<Name>,
-}
-
-impl Assigned {
-    /// Whether the name of `symbol` is assigned past the place `from`, up to
-    /// `to` where that is given.
-    fn is_between(&self, symbol: SymbolId, from: i32, to: Option<i32>) -> bool {
-        self.at.get(&symbol).is_some_and(|places| {
-            places
-                .iter()
-                .any(|&at| at >= from && to.is_none_or(|to| at < to))
-        })
-    }
-}
 
 /// `held` without what it supposes of the name of `gone`.
 fn without_name(held: &[Rc<Supposition>], gone: &Supposition) -> Vec<Rc<Supposition>> {
@@ -201,13 +182,14 @@ impl Region {
 impl Members {
     fn supposition(
         &mut self,
-        name: Option<SymbolId>,
+        name: Option<(SymbolId, bool)>,
         ends: FxHashMap<FlowNodeId, End>,
     ) -> Supposition {
         self.suppositions = self.suppositions.saturating_add(1);
         Supposition {
             id: self.suppositions,
-            name,
+            name: name.map(|(symbol, _)| symbol),
+            outcome: name.is_some_and(|(_, outcome)| outcome),
             ends,
         }
     }
@@ -245,61 +227,82 @@ impl Rules<'_, '_, '_> {
     /// given is followed ([`Self::is_followed`]).
     fn name_tested(&mut self, members: &mut Members, at: FlowNodeId) -> Option<(SymbolId, bool)> {
         let (tested, outcome) = self.test_at(members, at)?;
-        let (named, outcome) = past_negations(self.ast, tested, outcome);
-        if named.kind(self.ast) != SyntaxKind::Identifier || members.paths.contains_key(&named) {
+        self.name_of(members, tested, outcome)
+    }
+
+    /// Whether it is supposed now of the name that `tested` asks about that this
+    /// is true.
+    pub(super) fn is_supposed(&mut self, members: &mut Members, tested: Node) -> bool {
+        self.name_of(members, tested, Some(true))
+            .is_some_and(|(symbol, outcome)| {
+                let mut held = members.supposed.iter();
+                held.any(|one| one.name == Some(symbol) && one.outcome == outcome)
+            })
+    }
+
+    /// The name that the test `tested` asks about, with the outcome it has where
+    /// the test has `outcome`.
+    fn name_of(
+        &mut self,
+        members: &mut Members,
+        tested: Node,
+        outcome: Option<bool>,
+    ) -> Option<(SymbolId, bool)> {
+        let ast = self.ast;
+        let (named, outcome) = past_negations(ast, tested, outcome);
+        let outcome = outcome?;
+        // (By the name of its declaration, only the proof asks.)
+        if let Some(flag) = members.subject.flag.filter(|flag| flag.name == named) {
+            return Some((flag.symbol, outcome));
+        }
+        if named.kind(ast) == SyntaxKind::Identifier {
+            if members.paths.contains_key(&named) {
+                return None;
+            }
+            let symbol = self.checker.get_resolved_symbol(named);
+            // (An array is there whatever it holds.)
+            let is_told = self.is_followed(members, symbol) && {
+                let assigned = self.assigned(members);
+                assigned.tally(symbol) != Some(Tally::List) || assigned.turned_by(named).is_some()
+            };
+            return is_told.then_some((symbol, outcome));
+        }
+        let (of, is_any) = counted(ast, named, outcome)?;
+        let (name, tally) = if of.kind(ast) == SyntaxKind::PropertyAccessExpression {
+            (skip_parentheses(ast, of.expression(ast)), Tally::List)
+        } else {
+            (of, Tally::Count)
+        };
+        if name.kind(ast) != SyntaxKind::Identifier || members.paths.contains_key(&name) {
             return None;
         }
-        let symbol = self.checker.get_resolved_symbol(named);
-        Some((symbol, outcome?)).filter(|_| self.is_followed(members, symbol))
+        let symbol = self.checker.get_resolved_symbol(name);
+        (self.is_followed(members, symbol) && self.assigned(members).tally(symbol) == Some(tally))
+            .then_some((symbol, is_any))
     }
 
     /// Whether every value of the name of `symbol` is given to it by the code
-    /// of the function itself: a variable that it declares, and that no
-    /// function within it assigns.
+    /// of the function itself, or of a `forEach` that it calls: a variable that
+    /// it declares, and that no other function within it assigns.
     fn is_followed(&mut self, members: &mut Members, symbol: SymbolId) -> bool {
         let ast = self.ast;
         if symbol == SymbolId::NIL {
             return false;
         }
+        let is_flag = members
+            .subject
+            .flag
+            .is_some_and(|flag| flag.symbol == symbol);
         let declaration = self.checker.sym(symbol).value_declaration;
-        if declaration.is_nil()
-            || declaration.kind(ast) != SyntaxKind::VariableDeclaration
-            || declaration.name(ast).kind(ast) != SyntaxKind::Identifier
-            || get_containing_function(ast, declaration) != members.function
+        if !is_flag
+            && (declaration.is_nil()
+                || declaration.kind(ast) != SyntaxKind::VariableDeclaration
+                || declaration.name(ast).kind(ast) != SyntaxKind::Identifier
+                || get_containing_function(ast, declaration) != members.function)
         {
             return false;
         }
-        if !self.checker.is_symbol_assigned(symbol) {
-            return true;
-        }
-        !self.assigned(members).within.contains(&symbol)
-    }
-
-    /// The names that the body assigns, read once.
-    fn assigned(&mut self, members: &mut Members) -> Rc<Assigned> {
-        if let Some(known) = &members.assigned {
-            return Rc::clone(known);
-        }
-        let ast = self.ast;
-        let mut assigned = Assigned::default();
-        let mut stack = vec![members.function.body(ast)];
-        while let Some(node) = stack.pop() {
-            if node.kind(ast) == SyntaxKind::Identifier && is_assignment_target(ast, node) {
-                let symbol = self.checker.get_resolved_symbol(node);
-                if get_containing_function(ast, node) != members.function {
-                    assigned.within.insert(symbol);
-                }
-                assigned.spelled.insert(node.text_name(ast));
-                assigned.at.entry(symbol).or_default().push(node.pos(ast));
-            }
-            node.for_each_child(ast, |child| {
-                stack.push(child);
-                false
-            });
-        }
-        let assigned = Rc::new(assigned);
-        members.assigned = Some(Rc::clone(&assigned));
-        assigned
+        !self.assigned(members).is_assigned_within(symbol)
     }
 
     /// Whether the value of the `const` `declaration` reads a name that the
@@ -316,8 +319,7 @@ impl Rules<'_, '_, '_> {
         while let Some(node) = stack.pop() {
             // (What runs between the `const` and a use of it is past it in the
             // text: the next turn of a loop around both declares it again.)
-            if node.kind(ast) == SyntaxKind::Identifier
-                && assigned.spelled.contains(&node.text_name(ast))
+            if node.kind(ast) == SyntaxKind::Identifier && assigned.is_spelled(node.text_name(ast))
             {
                 let symbol = self.checker.get_resolved_symbol(node);
                 if assigned.is_between(symbol, declaration.pos(ast), None) {
@@ -341,18 +343,32 @@ impl Rules<'_, '_, '_> {
         let Some(&(_, tested, _)) = members.conditions.get(&at) else {
             return false;
         };
+        // (A name alone, by which the proof asks of it, gives it nothing.)
+        if tested.kind(self.ast) == SyntaxKind::Identifier {
+            return false;
+        }
         let assigned = self.assigned(members);
         assigned.is_between(symbol, tested.pos(self.ast), Some(tested.end(self.ast)))
     }
 
-    /// The place where the flow node `at` gives the name of `symbol` a value.
-    fn assigned_at(&mut self, at: FlowNodeId, symbol: SymbolId) -> Option<Node> {
+    /// The place where the flow node `at` gives the name of `symbol` a value, or
+    /// adds to the tally it is.
+    pub(super) fn assigned_at(
+        &mut self,
+        members: &mut Members,
+        at: FlowNodeId,
+        symbol: SymbolId,
+    ) -> Option<Node> {
         let ast = self.ast;
         let data = at.get_flow(ast);
-        if !data.flags.intersects(FlowFlags::ASSIGNMENT) {
-            return None;
+        if data.flags.intersects(FlowFlags::ARRAY_MUTATION) {
+            let array = added_to(ast, data.node)?;
+            return (array.kind(ast) == SyntaxKind::Identifier
+                && self.checker.get_resolved_symbol(array) == symbol
+                && self.assigned(members).tally(symbol) == Some(Tally::List))
+            .then_some(array);
         }
-        let target = data.node;
+        let target = assigned_by(ast, data)?;
         let is_named = match target.kind(ast) {
             SyntaxKind::Identifier => self.checker.get_resolved_symbol(target) == symbol,
             SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement => {
@@ -361,6 +377,19 @@ impl Rules<'_, '_, '_> {
             _ => false,
         };
         is_named.then_some(target)
+    }
+
+    /// The call of `forEach` that the flow node `at` is past, where its function
+    /// may give the name of `symbol` an outcome.
+    fn turned_at(
+        &mut self,
+        members: &mut Members,
+        at: FlowNodeId,
+        symbol: SymbolId,
+    ) -> Option<Turned> {
+        let data = at.get_flow(self.ast);
+        call_node_antecedent(data)?;
+        self.assigned(members).turned_at(data.node, symbol)
     }
 
     /// What is known of the names of conditions at `from`, a place on a way
@@ -394,56 +423,59 @@ impl Rules<'_, '_, '_> {
             if !self.pay(met.len() / 16) {
                 break;
             }
-            if self.is_known(members, from, symbol, outcome) {
+            if self.outcome_known(members, from, symbol) == Some(outcome) {
                 known.push(Rc::new(self.supposing_name(members, from, symbol, outcome)));
             }
         }
         known
     }
 
-    /// Whether the name of `symbol` has the outcome `outcome` at `from`.
-    fn is_known(
+    /// The outcome that the name of `symbol` has at `from`, where a test on every
+    /// way there tells it, past which nothing assigns it.
+    fn outcome_known(
         &mut self,
         members: &mut Members,
         from: FlowNodeId,
         symbol: SymbolId,
-        outcome: bool,
-    ) -> bool {
-        let mut is_tested = false;
+    ) -> Option<bool> {
+        let mut told_by = None;
         let mut met: FxHashSet<FlowNodeId> = FxHashSet::default();
         let mut stack = vec![from];
         while let Some(at) = stack.pop() {
             if at.is_nil() {
-                return false;
+                return None;
             }
             if !met.insert(at) {
                 continue;
             }
+            // (Paid for as it is asked, whatever is told.)
+            if met.len() % 16 == 1 && !self.pay(1) {
+                return None;
+            }
             match self.name_tested(members, at) {
                 Some((name, told)) if name == symbol => {
-                    if told != outcome {
-                        return false;
+                    if told_by.is_some_and(|other| other != told) {
+                        return None;
                     }
-                    is_tested = true;
+                    told_by = Some(told);
                     continue;
                 }
                 _ => {}
             }
-            if members.conditions.contains_key(&at) {
-                if self.is_assigned_in(members, at, symbol) {
-                    return false;
-                }
-                stack.extend(self.before(members, at));
-                continue;
-            }
-            if self.assigned_at(at, symbol).is_some()
-                || at.get_flow(self.ast).flags.intersects(FlowFlags::START)
-            {
-                return false;
+            let is_made = members.conditions.contains_key(&at);
+            let is_unknown = if is_made {
+                self.is_assigned_in(members, at, symbol)
+            } else {
+                self.assigned_at(members, at, symbol).is_some()
+                    || self.turned_at(members, at, symbol).is_some()
+                    || at.get_flow(self.ast).flags.intersects(FlowFlags::START)
+            };
+            if is_unknown {
+                return None;
             }
             stack.extend(self.before(members, at));
         }
-        is_tested
+        told_by
     }
 
     /// The ways back from `from` where the name of `symbol` has the outcome
@@ -474,10 +506,37 @@ impl Rules<'_, '_, '_> {
                 region.ends.insert(at, End::Given(self.before(members, at)));
                 continue;
             }
-            if !members.conditions.contains_key(&at)
-                && let Some(target) = self.assigned_at(at, symbol)
+            let is_made = members.conditions.contains_key(&at);
+            // (The turn of a `forEach` that gives the name its outcome is one
+            // where it had the other.)
+            if !is_made
+                && at.get_flow(self.ast).flags.intersects(FlowFlags::START)
+                && members
+                    .subject
+                    .flag
+                    .is_some_and(|flag| flag.symbol == symbol && flag.gives == outcome)
             {
-                let end = self.end_at(members, (at, target), symbol, outcome);
+                region.ends.insert(at, End::RuledOut);
+                continue;
+            }
+            let turned = if is_made {
+                None
+            } else {
+                self.turned_at(members, at, symbol)
+            };
+            let target = if is_made {
+                None
+            } else {
+                self.assigned_at(members, at, symbol)
+            };
+            let end = if let Some(turned) = turned {
+                Some(self.end_at_turned(members, at, turned, outcome))
+            } else if let Some(target) = target {
+                Some(self.end_at(members, (at, target), symbol, outcome))
+            } else {
+                None
+            };
+            if let Some(end) = end {
                 match &end {
                     End::RuledOut | End::Passes(_) => {}
                     End::Given(_) | End::Either(_) => region.sources.push(at),
@@ -490,7 +549,7 @@ impl Rules<'_, '_, '_> {
             }
             self.go_back(members, &mut region, at, &mut stack);
         }
-        members.supposition(Some(symbol), region.closed(from))
+        members.supposition(Some((symbol, outcome)), region.closed(from))
     }
 
     /// Adds the nodes before `at` to `stack`, and notes in `region` that they
@@ -514,6 +573,30 @@ impl Rules<'_, '_, '_> {
         }
     }
 
+    /// What a walk back does at `at`, past the call `turned`, where the name
+    /// that it may give an outcome has the outcome `outcome`: each turn left it
+    /// as it was, or one gave it.
+    fn end_at_turned(
+        &mut self,
+        members: &mut Members,
+        at: FlowNodeId,
+        turned: Turned,
+        outcome: bool,
+    ) -> End {
+        let mut tests = Vec::new();
+        for before in self.flows_before(at) {
+            let made = self.condition(members, before, turned.target, outcome);
+            // (What the call writes undoes what it tells.)
+            self.cut_at_test(&mut members.undone, (made, before), turned.call);
+            tests.push(made);
+        }
+        if outcome == turned.flag.gives {
+            End::Either(tests)
+        } else {
+            End::Passes(tests)
+        }
+    }
+
     /// What a walk back does at `at`, which gives the name of `symbol` a value
     /// at `target`, where the name has the outcome `outcome` past it.
     fn end_at(
@@ -525,16 +608,25 @@ impl Rules<'_, '_, '_> {
     ) -> End {
         let ast = self.ast;
         let before = at.get_flow(ast).antecedent;
-        let mut write = target.parent(ast);
-        while write.kind(ast) == SyntaxKind::ParenthesizedExpression {
-            write = write.parent(ast);
+        let assigned = self.assigned(members);
+        if let Some(is_any) = self.tally_given(&assigned, target, symbol) {
+            return if is_any == outcome {
+                End::Given(vec![before])
+            } else {
+                End::RuledOut
+            };
         }
+        // (What a `filter` left: its declaration stands for its test.)
+        if assigned.tally(symbol).is_some() && target.kind(ast) == SyntaxKind::VariableDeclaration {
+            return End::Given(vec![self.condition(members, before, target, outcome)]);
+        }
+        let write = write_of(ast, target);
         // The value given, or what one operator joins to the one before.
         let (value, joined) = match target.kind(ast) {
             SyntaxKind::VariableDeclaration => (target.initializer(ast), None),
             SyntaxKind::Identifier
-                if write.kind(ast) == SyntaxKind::BinaryExpression
-                    && skip_parentheses(ast, write.left(ast)) == target =>
+                if let Some(write) =
+                    write.filter(|write| write.kind(ast) == SyntaxKind::BinaryExpression) =>
             {
                 match write.operator_token(ast).kind(ast) {
                     SyntaxKind::EqualsToken => (write.right(ast), None),
@@ -571,8 +663,25 @@ impl Rules<'_, '_, '_> {
         if value.is_nil() {
             return End::Given(vec![before]);
         }
+        // (`if (ok) ok = t` is `ok = ok && t`, `if (bad) … else bad = t` is `bad
+        // = bad || t`.)
+        if every.is_none()
+            && constant(ast, value).is_none()
+            && target.kind(ast) == SyntaxKind::Identifier
+        {
+            every = self.outcome_known(members, before, symbol);
+        }
         let joined = members.joined;
         let end = match every {
+            // (`ok = ok && false` leaves none `true`.)
+            Some(all)
+                if all == outcome
+                    && others
+                        .iter()
+                        .any(|&other| constant(ast, other) == Some(!outcome)) =>
+            {
+                End::RuledOut
+            }
             Some(all) if all == outcome => {
                 let mut tests = Vec::new();
                 let mut at = before;
@@ -745,7 +854,7 @@ impl Rules<'_, '_, '_> {
                 End::RuledOut | End::Passes(_) => None,
                 End::Given(past) => Some((index, past.clone())),
                 // (No less than what it is where nothing is known.)
-                End::Either(_) => Some((index, vec![at.get_flow(self.ast).antecedent])),
+                End::Either(_) => Some((index, self.flows_before(at))),
             });
             if past.is_some() {
                 ends.push((at, past));

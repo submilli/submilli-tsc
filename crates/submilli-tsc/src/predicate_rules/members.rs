@@ -47,14 +47,18 @@
     clippy::cast_precision_loss
 )]
 
+mod assigned;
 mod elements;
 mod every;
+mod indexed;
 mod supposed;
 
+pub(super) use assigned::Flag;
+use assigned::{Assigned, Tally};
 use elements::Loop;
 pub(super) use elements::Told;
 pub(super) use every::Tests;
-use supposed::{Assigned, Met, Supposition, TypeKey, met, passes_tests};
+use supposed::{Met, Supposition, TypeKey, met, passes_tests};
 
 use std::rc::Rc;
 
@@ -80,10 +84,24 @@ const DEPTH: usize = 16;
 const WAYS: usize = 64;
 /// The flow nodes and types one function's questions ask of at most: past
 /// them nothing is shown.
-const STEPS: usize = 1 << 14;
+const STEPS: usize = 1 << 15;
 
 /// The names of the members from the value to a read.
 type Path = Rc<[Name]>;
+
+/// Which writes and calls count as one that may have given the value another
+/// member than the one a name was read of.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Replacers {
+    /// Those that may be of a member of that name and of its type.
+    OfItsType,
+    /// Every one of a member of that name, and every call that is not followed.
+    Any,
+}
+
+/// The level at each flow node of the writes that may replace what holds the
+/// member at a path, of those that count; none where that is not told.
+type Replacing = FxHashMap<(Path, Replacers), Option<FxHashMap<FlowNodeId, Level>>>;
 
 /// The names of the value and of its parts in a body.
 #[derive(Default)]
@@ -95,6 +113,9 @@ struct Names {
     /// key's) is looked up, which costs the names of the whole scope where
     /// there is none.
     spelled: FxHashSet<Name>,
+    /// Of each name of a member that is read of another such name (`const t =
+    /// u.t`, with `const u = v.u`), the declarations of both.
+    read_of: Vec<(Node, Node)>,
 }
 
 /// What a body reads of the value its predicate names.
@@ -203,6 +224,12 @@ impl Members {
         self.steps == 0
     }
 
+    /// Whether the steps of what supposes something of the ways back
+    /// ([`Rules::aside`]) are.
+    pub(super) fn is_spent_aside(&self) -> bool {
+        self.aside == 0
+    }
+
     /// The steps left, or as many again.
     pub(super) fn renew(&mut self, steps: Option<usize>) -> usize {
         std::mem::replace(&mut self.steps, steps.unwrap_or(STEPS))
@@ -280,7 +307,7 @@ impl Rules<'_, '_, '_> {
             given_at: None,
             turn: None,
             given: Vec::new(),
-            has_names: false,
+            has_names: subject.flag.is_some(),
             assigned: None,
             changing: FxHashMap::default(),
             supposed: Vec::new(),
@@ -315,7 +342,7 @@ impl Rules<'_, '_, '_> {
             }
             if matches!(
                 node.kind(ast),
-                SyntaxKind::ForOfStatement | SyntaxKind::ForStatement
+                SyntaxKind::ForOfStatement | SyntaxKind::ForStatement | SyntaxKind::WhileStatement
             ) {
                 loops.push(node);
             }
@@ -342,16 +369,133 @@ impl Rules<'_, '_, '_> {
             }
         }
         members.names = names;
-        members.given = self.members_given(&members);
+        let mut replacing = Replacing::default();
+        let stale = self.note_read_of_stale(&mut members, &mut replacing);
+        members.given = self.members_given(&members, &stale, &mut replacing);
         members.loops = self.loops_over(&members, &loops);
         self.note_unfounded(&mut members);
         members
     }
 
+    /// The names of members that were given their value of another name's (`const
+    /// t = u.t`), each with the level of the writes past which the value may hold
+    /// another object than that one by then: they are as those given it before
+    /// such a write (I-1916). What is returned counts every write
+    /// ([`Replacers::Any`]), as what is written by a name asks.
+    fn note_read_of_stale(
+        &mut self,
+        members: &mut Members,
+        replacing: &mut Replacing,
+    ) -> FxHashMap<Node, Level> {
+        let ast = self.ast;
+        let mut stale: FxHashMap<Node, Level> = FxHashMap::default();
+        let mut stale_by_any: FxHashMap<Node, Level> = FxHashMap::default();
+        if members.names.read_of.is_empty() || members.undone.undoes_nothing() {
+            return stale_by_any;
+        }
+        let mut declared: FxHashMap<Node, FlowNodeId> = FxHashMap::default();
+        let mut met: FxHashSet<FlowNodeId> = FxHashSet::default();
+        let exits = self.exits(members.function, members.subject.flag);
+        let mut stack: Vec<FlowNodeId> = exits.iter().map(|exit| exit.flow).collect();
+        while let Some(at) = stack.pop() {
+            if at.is_nil() || !met.insert(at) {
+                continue;
+            }
+            let data = at.get_flow(ast);
+            if data.flags.intersects(FlowFlags::ASSIGNMENT) {
+                declared.insert(data.node, at);
+            }
+            stack.extend(self.flows_before(at));
+        }
+        // (In the order of the text: what a name is read of is before it.)
+        for (name, of) in std::mem::take(&mut members.names.read_of) {
+            let Some(&at) = declared.get(&name) else {
+                continue;
+            };
+            for (stale, by) in [
+                (&mut stale, Replacers::OfItsType),
+                (&mut stale_by_any, Replacers::Any),
+            ] {
+                let level = self
+                    .replaced_since(members, replacing, (of, at), by)
+                    .max(stale.get(&of).copied().unwrap_or_default());
+                stale.insert(name, level);
+            }
+            let level = stale.get(&name).copied().unwrap_or_default();
+            members.undone.note_stale(name, level);
+        }
+        stale_by_any
+    }
+
+    /// The type of each member on the way `path` from a value declared with the
+    /// type `declared`, where that tells one.
+    fn held_on(&mut self, declared: TypeId, path: &[Name]) -> Vec<Option<TypeId>> {
+        let mut holder = Some(declared);
+        path.iter()
+            .map(|name| {
+                holder = holder.and_then(|holder| self.member_of(holder, *name));
+                holder
+            })
+            .collect()
+    }
+
+    /// The level of the writes between the declaration `of`, of a name of a
+    /// member, and the flow node `at`, by which the value may hold another
+    /// object there than that name does: those of a member on the way to it, of
+    /// which `by` says what counts.
+    fn replaced_since(
+        &mut self,
+        members: &Members,
+        replacing: &mut Replacing,
+        (of, at): (Node, FlowNodeId),
+        by: Replacers,
+    ) -> Level {
+        let ast = self.ast;
+        let Some(path) = members.names.paths.get(&of.symbol(ast)) else {
+            return Level::Breaks;
+        };
+        let key = (Rc::clone(path), by);
+        if !replacing.contains_key(&key) {
+            let held = match by {
+                Replacers::OfItsType => Some(self.held_on(members.subject.declared, path)),
+                Replacers::Any => None,
+            };
+            let levels = self.levels_of(&members.undone, path, held.as_deref());
+            replacing.insert(key.clone(), levels);
+        }
+        let Some(Some(levels)) = replacing.get(&key) else {
+            return Level::Breaks;
+        };
+        let mut level = Level::None;
+        let mut met: FxHashSet<FlowNodeId> = FxHashSet::default();
+        let mut stack = self.flows_before(at);
+        while let Some(at) = stack.pop() {
+            if at.is_nil() || !met.insert(at) {
+                continue;
+            }
+            level = level.max(levels.get(&at).copied().unwrap_or_default());
+            let data = at.get_flow(ast);
+            if !data.flags.intersects(FlowFlags::ASSIGNMENT) || data.node != of {
+                stack.extend(self.flows_before(at));
+            }
+        }
+        if self.pay(met.len() / 16) {
+            level
+        } else {
+            Level::Breaks
+        }
+    }
+
     /// The members of the value that the body assigns by a path of it, where
     /// the write undoes no test of the type ([`Level::Touches`]) and the type of
-    /// what is written is known.
-    fn members_given(&mut self, members: &Members) -> Vec<(FlowNodeId, Path, TypeId)> {
+    /// what is written is known; `stale` are the names of members whose own value
+    /// was replaced ([`Self::note_read_of_stale`]).
+    fn members_given(
+        &mut self,
+        members: &Members,
+        stale: &FxHashMap<Node, Level>,
+        replacing: &mut Replacing,
+    ) -> Vec<(FlowNodeId, Path, TypeId)> {
         let ast = self.ast;
         let mut given = Vec::new();
         for at in members.undone.places() {
@@ -361,14 +505,19 @@ impl Rules<'_, '_, '_> {
             }
             let write = data.node.parent(ast);
             if let Some(path) = members.paths.get(&data.node)
-                // (The value may hold another object by then than the one that
-                // a name was given of it.)
-                && !members.copies.contains_key(&data.node)
                 && write.kind(ast) == SyntaxKind::BinaryExpression
                 && write.left(ast) == data.node
                 && write.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
                 && let Some(ty) = self.type_of(write.right(ast))
                 && !self.checker.ty(ty).flags.intersects(TypeFlags::ANY)
+                // (The value may hold another object by then than the one that
+                // a name was given of it, by a write of another type too: one of
+                // an `unknown`, or past a cast.)
+                && members.copies.get(&data.node).is_none_or(|copy| {
+                    stale.get(copy).is_none_or(|&level| level == Level::None)
+                        && self.replaced_since(members, replacing, (*copy, at), Replacers::Any)
+                            == Level::None
+                })
             {
                 given.push((at, Rc::clone(path), ty));
             }
@@ -446,10 +595,14 @@ impl Rules<'_, '_, '_> {
             return;
         };
         let is_cast = self.is_cast(value, cast);
+        let of = self.root_of(value, names);
+        let of = (of != SymbolId::NIL && names.paths.get(&of).is_some_and(|of| !of.is_empty()))
+            .then(|| self.checker.sym(of).value_declaration);
         let mut stack = vec![(declaration, path)];
         while let Some((declaration, path)) = stack.pop() {
             let name = declaration.name(ast);
             if name.kind(ast) == SyntaxKind::Identifier {
+                names.read_of.extend(of.map(|of| (declaration, of)));
                 self.name(names, declaration.symbol(ast), path);
                 if is_cast {
                     cast.insert(declaration.symbol(ast));
@@ -629,16 +782,24 @@ impl Rules<'_, '_, '_> {
             let Err(unshown) = self.is_shown(members, asked, ty, false) else {
                 continue;
             };
-            // (What the body tests again may rule out what is left.)
-            let is_shown = self.aside(members, |rules, members| {
+            // (What the body tests again may rule out what is left, and what is
+            // left then is what no test shows.)
+            let element = members.unshown_element.take();
+            let by_names = self.aside(members, |rules, members| {
                 let known = rules.names_known(members, flow);
-                !known.is_empty()
-                    && rules.supposing(members, known, |rules, members| {
-                        rules.is_shown(members, asked, ty, false).is_ok()
-                    })
+                if known.is_empty() {
+                    return Err(None);
+                }
+                let shown = rules.supposing(members, known, |rules, members| {
+                    rules.is_shown(members, asked, ty, false)
+                });
+                shown.map_err(|left| left.filter(|_| !members.is_spent()))
             });
-            if !is_shown && !self.is_ruled_out(members, flow) {
-                return Err(members.unshown_element.take().or(unshown));
+            if let Err(left) = by_names
+                && !self.is_ruled_out(members, flow)
+            {
+                let by_names = members.unshown_element.take().filter(|_| left.is_some());
+                return Err(by_names.or(left).or(element).or(unshown));
             }
         }
         Ok(())
@@ -742,8 +903,16 @@ impl Rules<'_, '_, '_> {
 
     /// Whether the expression `tested` reads the member `path` of the value,
     /// or a member of it, or asks whether it is there (`"id" in v`).
-    fn reads(&self, members: &mut Members, tested: Node, path: &[Name]) -> bool {
+    fn reads(&mut self, members: &mut Members, tested: Node, path: &[Name]) -> bool {
         let ast = self.ast;
+        let mut tested = tested;
+        // (What a `forEach` gave the name `tested`.)
+        if tested.kind(ast) == SyntaxKind::Identifier
+            && members.has_names
+            && let Some(turned) = self.assigned(members).turned_by(tested)
+        {
+            tested = turned.call;
+        }
         let mut stack = vec![tested];
         while let Some(node) = stack.pop() {
             if is_function_like(ast, node) || !members.take() {
@@ -1615,7 +1784,8 @@ impl Rules<'_, '_, '_> {
                 tested.is_some() && tells(self, members, at, tested, outcome)
             });
             if !told {
-                let within = members.loops.iter().any(|over| over.given_at == at);
+                // (Of a pair, another name may be given its value between.)
+                let within = within || members.loops.iter().any(|over| over.given_at == at);
                 stack.push((data.antecedent, within, index));
             }
         }
@@ -1747,6 +1917,10 @@ impl Rules<'_, '_, '_> {
         }
         let symbol = self.checker.get_resolved_symbol(name);
         let declaration = self.checker.sym(symbol).value_declaration;
+        // (A tally's outcome is no test's of what it was given.)
+        if self.assigned(members).tally(symbol).is_some() {
+            return None;
+        }
         (declaration.is_some()
             && !members.undone.is_stale(declaration, members.floor)
             && declaration.kind(ast) == SyntaxKind::VariableDeclaration
@@ -1894,10 +2068,19 @@ impl Rules<'_, '_, '_> {
     ) -> Option<TypeId> {
         let cuts = self.cuts_before(&members.undone, flow, members.floor);
         let supposed = self.ends_supposed(members, read, types, flow)?;
-        let given = members.paths.get(&read).map_or_else(Vec::new, |path| {
-            let given = members.given.iter().filter(|(_, of, _)| of == path);
-            given.map(|&(at, _, ty)| (at, ty)).collect()
-        });
+        let mut given: Vec<(FlowNodeId, TypeId)> =
+            members.paths.get(&read).map_or_else(Vec::new, |path| {
+                let given = members.given.iter().filter(|(_, of, _)| of == path);
+                given.map(|&(at, _, ty)| (at, ty)).collect()
+            });
+        // (Of what a value of the predicate's type may be there, `types`, a write
+        // leaves what is of both.)
+        if members.floor == Level::Touches {
+            for (_, ty) in &mut given {
+                let of_both = self.checker.get_narrowed_type(*ty, types.1, true, false);
+                *ty = self.checker.get_reduced_type(of_both);
+            }
+        }
         if cuts.is_empty()
             && supposed.is_empty()
             && given.is_empty()
@@ -2089,6 +2272,11 @@ fn ways_joined(ast: &Ast, flow: FlowNodeId, members: &Members) -> Vec<FlowNodeId
             return vec![flow];
         }
         if !met.insert(at) {
+            continue;
+        }
+        // (One that the proof made joins none.)
+        if members.conditions.contains_key(&at) {
+            ways.push(at);
             continue;
         }
         let data = at.get_flow(ast);
