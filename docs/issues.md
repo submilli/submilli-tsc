@@ -19958,7 +19958,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   kept such a member where one object may be of both types; it refused `hasValue(r) ? r.value + r.ms : 0` of an
   `Ok | Err`, whose guard names one member of `Ok`. It also asked relations while types were being resolved, which gave
   false TS7022, TS7023 and TS2502, so a build of the row asks them once nothing is.
-- Owner: PRF-229. (Row `guard-drops-type-parameter`, O-483, is dropped, D-1512.)
+- Fix: none. The operator dropped row `guard-drops-incomparable-member` on 2026-12-29 (O-663, D-1595): TypeScript's
+  behavior is kept.
+- Owner: none (decided). (Row `guard-drops-type-parameter`, O-483, is dropped, D-1512.)
 
 ## I-1829 — A guard is held to O-21 where what its signature gives back may be written and has a function
 
@@ -20153,8 +20155,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   by a key that is no literal the type is right (O-596).
 - Fix: O-581's rule at what the program's calls give `T`, as O-582 has it of a source (D-1484), if the operator
   agrees: `Object.assign` within a generic is O-174's too, which does not ask it either.
-- Row `object-assign-parameter-target` (O-669), `Proposed` by PRF-217 (D-1531).
-- Owner: PRF-233, once the operator decides it.
+- The operator dropped row `object-assign-parameter-target` on 2026-12-29 (O-669, D-1595): TypeScript's
+  behavior is kept.
+- Owner: none (decided).
 
 ## I-2280 — A spread of an `Object.assign`'s value is read by a key as TypeScript reads it
 
@@ -20244,8 +20247,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `SyntaxError: Identifier 'e' has already been declared`. Here: the `const` runs as TypeScript reads it; the
   class is a planned refusal (STC0053).
 - Never reported to microsoft/TypeScript (AGENTS.md).
-- Fix: `Proposed` row `catch-block-declaration` (O-653): STC0371 there too.
-- Owner: PRF-225, once the operator decides it.
+- Fix: row `catch-block-declaration` (O-653), approved by the operator (D-1595): STC0371 there too.
+- Owner: PRF-225.
 - Status: open.
 
 ## I-2339 — A spread writes over a member written before it, unlisted
@@ -20254,9 +20257,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   number }): number { return { b: 1, ...x }.b; } function main(): string { const held = { a: 1, b: "s" }; return
   String(f(held)); }`.
 - TypeScript: accepted, `b` a `number`. JavaScript, and here: `s`.
-- `Proposed` row `spread-over-written-member` (O-654), with the recommendation to keep TypeScript's behavior.
-- Owner: PRF-225, once the operator decides it.
-- Status: open.
+- Fix: none. The operator dropped row `spread-over-written-member` on 2026-12-29 (O-654, D-1595): TypeScript's
+  behavior is kept.
+- Owner: none (decided).
+- Status: closed.
 
 ## I-2340 — The rules of a tuple's calls and spreads relate each type of a wide one to each value's
 
@@ -20285,21 +20289,21 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted. JavaScript: `"b"`, at the type `"a" | "none"`. Ours the same.
 - Cause: an interface is not comparable to an index signature, so row `guard-drops-member` (O-437) leaves it to
   TypeScript, as each member that is not comparable (I-1828).
-- Fix: as the operator answers row `guard-drops-incomparable-member` (O-663): there, a member whose stated properties may
+- Fix: none. The operator dropped row `guard-drops-incomparable-member` on 2026-12-29 (O-663, D-1595). Its rule: a member whose stated properties may
   each be of the signature's type stays, as both.
-- Owner: PRF-229.
+- Owner: none (decided).
 
 ## I-2368 — A test for a primitive leaves a literal type where a `void` may be another value
 
-- `Proposed` row `void-value-test` (O-661), with its program; found by PRF-159, at the base too.
+- Fix: row `void-value-test` (O-661), approved by the operator (D-1595), with its program; found by PRF-159, at the base too.
 - TypeScript: no error. JavaScript: `k` is `"bad"` at the type `"ok"`.
 - Owner: PRF-229.
 
 ## I-2369 — A guard's argument that a later argument writes is narrowed
 
-- `Proposed` row `guard-argument-write` (O-662), with its program; found by PRF-159, at the base too.
+- Row `guard-argument-write` (O-662), dropped by the operator on 2026-12-29 (D-1595: TypeScript's behavior is kept), with its program; found by PRF-159, at the base too.
 - TypeScript: no error. JavaScript: `s.toUpperCase` is no function.
-- Owner: PRF-229.
+- Owner: none (decided).
 
 ## I-2396 — `Object.assign` of an interface over a built-in, and of a function or a primitive given to a type parameter
 
@@ -20310,8 +20314,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   2. `function g<T>(t: T) { return Object.assign({}, t); }`, `g(() => 1)()` and `g("ab").length`.
 - TypeScript: accepts them. JavaScript: `undefined` for (1) and for the `length`, a `TypeError` for the call. The spread and
   the rest of (1) are errors (O-638); a value of the built-in's own type, given to `T`, is one too (O-637).
-- Fix: row `object-assign-of-built-in-interface` (O-670), `Proposed` (D-1531).
-- Owner: PRF-233, once the operator decides it.
+- Fix: row `object-assign-of-built-in-interface` (O-670), approved by the operator (D-1595).
+- Owner: PRF-233.
 - Status: open.
 
 ## I-2397 — A value held at an interface that declares a method, given to a type parameter that `Object.assign` copies
@@ -20321,9 +20325,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   program has an `m`.
 - TypeScript: accepts it. JavaScript: 5 of `f({ id: "a", m: () => 5 })`, and a `TypeError` of a package's instance.
   `Object.assign({}, i)` in `f` is an error by the declaration (O-169).
-- Fix: row `object-assign-given-interface` (O-671), `Proposed` (D-1531), which recommends TypeScript's behavior.
-- Owner: PRF-233, once the operator decides it.
-- Status: open.
+- Fix: none. The operator dropped row `object-assign-given-interface` on 2026-12-29 (O-671, D-1595): TypeScript's
+  behavior is kept.
+- Owner: none (decided).
+- Status: closed.
 
 ## I-2398 — A guard before the copy is not read by the rules of a type parameter's `Object.assign`
 
@@ -20334,8 +20339,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `object-assign-parameter-built-in` (O-637) and `object-assign-held-instance` (O-582) has it: a call of the program gives
   the parameter such a value.
 - Fix: leave out of what the calls give a type that a test of the parameter, which leaves the function, takes away
-  before the copy. A relaxation of two approved rows, so the operator's.
-- Owner: PRF-233, once the operator decides it.
+  before the copy. A relaxation of two approved rows, approved by the
+  operator (D-1595).
+- Owner: PRF-233.
 - Status: open.
 
 ## I-2399 — Writes onto an `Object.assign`'s value with an array that TypeScript rejects in other forms
