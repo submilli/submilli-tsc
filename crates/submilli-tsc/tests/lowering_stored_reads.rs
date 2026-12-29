@@ -40,7 +40,7 @@ fn rule_errors(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String,
             (
                 source[start..end].to_string(),
                 diagnostic.message.clone(),
-                diagnostic.help.clone(),
+                common::rule_help(diagnostic),
             )
         })
         .collect()

@@ -380,7 +380,8 @@ pub(crate) fn lower(
 
 /// `diagnostic`, a refusal of the lowering's, with each name it quotes in
 /// upstream's literal encoding (D-786) written readably: a lone surrogate
-/// as its escape (I-712).
+/// as its escape (I-712). Quoted source and printed types are in the same
+/// encoding (`quoting::as_literal`), so they stay as written (I-737).
 fn readable(mut diagnostic: Diagnostic) -> Diagnostic {
     use submilli_tsc_core::literal_text::readable_text;
     diagnostic.message = readable_text(&diagnostic.message);

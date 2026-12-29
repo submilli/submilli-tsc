@@ -64,7 +64,8 @@ impl Hinter<'_, '_, '_, '_> {
                 ) {
                     return None;
                 }
-                self.kept_void(access.expression(ast))
+                let object = access.expression(ast);
+                self.kept_void(object).or_else(|| self.spread_void(object))
             }
             // (An argument's type; the other calls' errors are of a count.)
             Some(Family::Call | Family::Assign) => {
@@ -126,6 +127,40 @@ impl Hinter<'_, '_, '_, '_> {
         }
         let value = declaration.initializer(ast);
         value.is_some().then_some(value)
+    }
+
+    /// That of the first value an object literal spreads that keeps `void`
+    /// (I-1260), where `node` is the literal or names the `const` that holds
+    /// it: the literal's type lists none of the value's members.
+    fn spread_void(&mut self, node: Node) -> Option<TypeId> {
+        let ast = self.ast;
+        let mut literal = skip_parentheses(ast, node);
+        if literal.kind(ast) == SyntaxKind::Identifier {
+            let symbol = self.checker.get_resolved_symbol(literal);
+            if symbol.is_nil() {
+                return None;
+            }
+            let declaration = self.checker.sym(symbol).value_declaration;
+            if declaration.is_nil()
+                || declaration.kind(ast) != SyntaxKind::VariableDeclaration
+                || !self.checker.is_var_const_like(declaration)
+                || declaration.initializer(ast).is_nil()
+            {
+                return None;
+            }
+            literal = skip_parentheses(ast, declaration.initializer(ast));
+        }
+        if literal.kind(ast) != SyntaxKind::ObjectLiteralExpression {
+            return None;
+        }
+        let properties = literal.properties(ast);
+        if !self.work.charge_each(properties.len(), 1) {
+            return None;
+        }
+        properties
+            .iter()
+            .filter(|property| property.kind(ast) == SyntaxKind::SpreadAssignment)
+            .find_map(|spread| self.kept_void(spread.expression(ast)))
     }
 
     /// The type the check recorded of the value of `node`, where it is a

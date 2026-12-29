@@ -197,7 +197,8 @@ fn each_row_says_what_it_rejects_and_how_to_repair_it() {
     assert_eq!(
         help,
         [
-            "read it once into a `const` before the test (`const value = c.g;`), then test and use `value`"
+            "read it once into a `const` before the test (`const value = c.g;`), then test and use `value`",
+            "read it once: `const value = c.g;\n  if (value !== null) { return value.length; }`"
         ]
     );
 
@@ -211,7 +212,8 @@ fn each_row_says_what_it_rejects_and_how_to_repair_it() {
     assert_eq!(
         help,
         [
-            "read it once into a `const` before the test (`const value = xs[0];`), then test and use `value`"
+            "read it once into a `const` before the test (`const value = xs[0];`), then test and use `value`",
+            "read it once: `const value = xs[0];\n  if (value !== null) { return value.length; }`"
         ]
     );
 
@@ -225,7 +227,8 @@ fn each_row_says_what_it_rejects_and_how_to_repair_it() {
     assert_eq!(
         help,
         [
-            "read it once into a `const` before the test (`const value = o.v;`), then test and use `value`"
+            "read it once into a `const` before the test (`const value = o.v;`), then test and use `value`",
+            "read it once: `const value = o.v;\n  if (isNum(value)) { return value + 1; }`"
         ]
     );
 
@@ -267,7 +270,8 @@ fn each_row_says_what_it_rejects_and_how_to_repair_it() {
     assert_eq!(
         help,
         [
-            "declare the function in a statement of its own (`function visit() { … }`) and call it: TypeScript then reads its body as code that runs at each call"
+            "declare the function in a statement of its own (`function visit() { … }`) and call it: TypeScript then reads its body as code that runs at each call",
+            "declare the function, then call it: `function r(k: number): void {\n    const y: string = x;\n    x = undefined;\n    if (k > 0) { r(k - 1); }\n  }\n  r(1);`"
         ]
     );
 

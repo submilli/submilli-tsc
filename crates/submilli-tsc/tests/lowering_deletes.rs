@@ -415,7 +415,7 @@ fn a_refusals_note_says_why_and_the_repairs() {
     let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert_eq!(
-        diagnostics[0].help,
+        common::rule_help(&diagnostics[0]),
         [
             "`delete` removes only an optional property (`p?: T`), and `o.a` is a required property, an index signature's key or an element",
             "declare the property optional, or keep the keys in a `Map` and call `map.delete(key)`"

@@ -30,6 +30,25 @@ pub(crate) fn quoted_source(ast: &crate::ast::Ast, root: Node, node: Node) -> St
     quoted_range(ast, root, start, node.end(ast))
 }
 
+/// `text`, a quote of the source or a printed type, in the literal encoding
+/// of the names a lowering's refusal writes beside it (D-786): each marker
+/// of the encoding that the text itself holds is doubled, so the refusal's
+/// one decoding (`lowering::readable`) gives the text back as written.
+pub(crate) fn as_literal(text: String) -> String {
+    use submilli_tsc_core::literal_text::LITERAL_MARKER;
+    if !text.contains(LITERAL_MARKER) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        out.push(c);
+        if c == LITERAL_MARKER {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// The text of `root` from `start` to `end`, shortened for a message.
 pub(crate) fn quoted_range(ast: &crate::ast::Ast, root: Node, start: i32, end: i32) -> String {
     let text = crate::frontend::diagnosticwriter::FileLike::Source(root).text(ast);

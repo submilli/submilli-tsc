@@ -376,6 +376,8 @@ impl CheckedCompile<'_> {
                 gate.recover(&mut lowered);
                 retyping.name_errors(&mut projected);
                 projected.extend(lowered);
+                crate::hints::drop_repeats(program, pool, &files, &mut projected)?;
+                crate::hints::repair(program, pool, &files, &mut projected)?;
                 Ok(Round::Done((typed_ast, declaration, projected), tried))
             }
             Ok(Lowering::CheckAgain(reads)) => Ok(Round::CheckAgain(reads)),

@@ -28,7 +28,7 @@ fn found(source: &str) -> Vec<(String, String, Vec<String>)> {
             (
                 source[start..end].to_string(),
                 diagnostic.message.clone(),
-                diagnostic.help.clone(),
+                common::rule_help(diagnostic),
             )
         })
         .collect()
@@ -146,7 +146,13 @@ fn a_default_export_of_what_the_module_exports_by_name_is_removed() {
             "const a = 1;\nconst b = 2;\nexport { b as a };\nexport default a;\n",
             "export default",
             DEFAULT,
-            "export it by its name: `export { a };`".to_string(),
+            "the module exports another value as `a`: export this one by a name of its own, `export { a as <name> };`".to_string(),
+        ),
+        (
+            "const a = 1;\nconst b = 2;\nexport { b as a };\nexport { a as default };\n",
+            "a as default",
+            AS_DEFAULT,
+            "the module exports another value as `a`: export this one by a name of its own, `export { a as <name> };`".to_string(),
         ),
     ] {
         assert_eq!(

@@ -40,7 +40,7 @@ fn located(source: &str, diagnostics: &[Diagnostic]) -> Vec<Found> {
             (
                 text_at(source, diagnostic.span.start, diagnostic.span.end),
                 diagnostic.message.clone(),
-                diagnostic.help.clone(),
+                common::rule_help(diagnostic),
                 diagnostic
                     .notes
                     .iter()

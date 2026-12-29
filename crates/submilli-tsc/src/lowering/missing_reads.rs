@@ -95,6 +95,9 @@ pub(super) struct MissingFacts {
     /// of the `JSON.stringify` calls that may give no text
     /// (`text_may_miss`).
     pub(super) unresolved: FxHashSet<Span>,
+    /// Those of [`Self::unresolved`] that are `JSON.stringify` calls: the
+    /// error of a use of one a local holds says why it has no text (I-1018).
+    pub(super) texts: FxHashSet<Span>,
     /// The values that go straight into a place whose type names
     /// `undefined` that the tree does not type (an argument's parameter, a
     /// written result, an object literal's property, an array literal's
@@ -2430,7 +2433,10 @@ impl Pass<'_, '_> {
         Ok(())
     }
 
-    fn hold_at(&mut self, index: usize, read: Span, message: String) {
+    fn hold_at(&mut self, index: usize, read: Span, mut message: String) {
+        if self.facts.texts.contains(&read) {
+            message.push_str(NO_JSON_TEXT);
+        }
         let Some(local) = self.bindings.get_mut(index) else {
             return;
         };
@@ -2536,6 +2542,10 @@ struct HoldsFrame {
     /// The locals its values name, not walked yet.
     next: Vec<Node>,
 }
+
+/// Why a held `JSON.stringify` found no value, and its repair, in the words
+/// of the back end's error at the call itself.
+const NO_JSON_TEXT: &str = ": `undefined` and a function have no JSON text; check the value first, or use `JSON.stringify(value) ?? …`";
 
 /// A caller's text with where each of its lines starts, built once per
 /// file: a message's line is a search, not a count from the start.
@@ -3156,6 +3166,7 @@ impl Lowerer<'_, '_> {
         if self.text_may_miss(read) {
             let span = self.span(read)?;
             self.missing_facts.unresolved.insert(span);
+            self.missing_facts.texts.insert(span);
         }
         // The right operand of a name's logical assignment, whose store the
         // operator is (`absorb_store`).

@@ -3009,10 +3009,36 @@ fn an_import_of_an_anonymous_default_has_the_default_exports_error_alone() {
         // Read off the module's namespace.
         "import * as ns from \"./a\";\nexport function f(): number { return ns.default(); }\n",
         "import * as ns from \"./a\";\nexport const n: number = ns[\"default\"]();\n",
+        // Through parentheses, and by a pattern (I-1046).
+        "import * as ns from \"./a\";\nexport function f(): number { return (ns).default(); }\n",
+        "import * as ns from \"./a\";\nexport const n: number = ((ns))[\"default\"]();\n",
+        "import * as ns from \"./a\";\nexport function f(): number { const { default: h } = ns; return h(); }\n",
+        "import * as ns from \"./a\";\nexport function f(): number { const { \"default\": h } = (ns); return h(); }\n",
     ] {
         let messages = messages_of("@acme/p", &[("lib", lib), ("a", a)]);
         assert_eq!(messages, [common::DEFAULT_EXPORT], "{lib}");
     }
+    // A pattern of another name too reads the namespace as a value.
+    let messages = messages_of(
+        "@acme/p",
+        &[
+            (
+                "lib",
+                "import * as ns from \"./a\";\nexport function f(): number { const { default: h, k } = ns; return h() + k; }\n",
+            ),
+            (
+                "a",
+                "const o = { b(): number { return 1; } };\nexport const k = 1;\nexport default o.b;\n",
+            ),
+        ],
+    );
+    assert!(
+        messages.len() == 2
+            && messages
+                .iter()
+                .any(|message| message.contains("namespace `ns`")),
+        "{messages:#?}"
+    );
 }
 
 #[test]

@@ -77,7 +77,7 @@ fn found(source: &str) -> Vec<(String, String, Vec<String>)> {
         .map(|diagnostic| {
             let start = usize::try_from(diagnostic.span.start).unwrap();
             let end = usize::try_from(diagnostic.span.end).unwrap();
-            let mut texts = diagnostic.help.clone();
+            let mut texts = common::rule_help(diagnostic);
             texts.extend(diagnostic.notes.iter().map(|(_, note)| note.clone()));
             (
                 source[start..end].to_string(),

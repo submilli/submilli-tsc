@@ -1,0 +1,241 @@
+=== override
+// FILE lib
+import { B } from "./b";
+export class D extends B { override m(a: number): void { console.log(a); } override get v(): Secret { return super.v; } }
+// FILE b
+export interface Secret { s: number }
+export class B { m(a: number, b: Secret): void { console.log(a, b); } get v(): Secret { return { s: 1 }; } set v(x: Secret) { console.log(x); } }
+--- TS2415 Class 'D' incorrectly extends base class 'B'.
+(at) lib: D
+[note] the member is only read here and may be written through the type this one extends or implements: make it writable here (a setter beside its getter, or no `readonly`), or make it `readonly` there
+--- TS2304 Cannot find name 'Secret'.
+(at) lib: Secret
+[candidates] names: Set, Error, Record, never, Array, BigInt, Extract, Number, Object, Omit, Pick, RegExp, Required, String, bigint, number, object, string, B, Boolean (75)
+--- STC0074 The method 'D.m' declares 1 parameter where 'B.m', which it overrides, declares 2 parameters; this language profile requires an override to declare every parameter of the member it overrides.
+(at) lib: m
+[note] declare in the override every parameter of the method it overrides, the ones it does not read too (`m(x: number, _y: number)`)
+=== half
+// FILE lib
+import { B } from "./b";
+export class D extends B { override get v() { return super.v; } }
+// FILE b
+export interface Secret { s: number }
+export class B { get v(): Secret { return { s: 1 }; } set v(x: Secret) { console.log(x); } }
+--- TS2415 Class 'D' incorrectly extends base class 'B'.
+(at) lib: D
+[note] the member is only read here and may be written through the type this one extends or implements: make it writable here (a setter beside its getter, or no `readonly`), or make it `readonly` there
+=== wrap
+// FILE lib
+import { C } from "./b";
+export function run(make: unknown): void { console.log(make === undefined); }
+export function go(): void { run(C); run(C.st); }
+// FILE b
+export interface Secret { s: number }
+export class C { static n = 1; constructor(public a: Secret) {} static st(q: Secret): number { return this.n + q.s; } }
+--- STC0037 the static method `C.st` reads `this`, which is `undefined` where it is called as a value
+(at) lib: C.st
+[note] call it through its class, `() => C.st()`, or name the class instead of `this` in it
+--- STC0058 Classes read as values are deferred in this language profile.
+(at) lib: C
+[note] this build of the compiler has the Cargo feature `class-values` off (`docs/divergences.md` §3)
+[note] pass a factory function (`() => new C()`), or use the class by its name (`new C()`, `C.member`)
+=== rows
+// FILE lib
+import { use } from "./b";
+const made: { v: string } = { v: "a" };
+use(made);
+function mk() { return { v: "a" }; }
+export const k = (): void => { useIt(() => ({ v: "a" })); };
+import { useIt } from "./b";
+const f = () => ({ v: "b" });
+useIt(f);
+// FILE b
+interface Hidden { v: string | null }
+export function use(h: Hidden): void { h.v = null; }
+export function useIt(h: () => Hidden): void { h().v = null; }
+--- TS2345 Argument of type '{ v: string; }' is not assignable to parameter of type 'Hidden'.
+(at) lib: made
+[signature] use(h: Hidden): void
+[note] this argument is passed to parameter `h` of `use`
+[note] a member may be written through each type its object is held at, so its two types must be the same: declare the value with the wider type where it is made, pass a copy (`{ ...value }`), or make the member `readonly` in the type that only reads it
+[rewrite] pass a copy, which is held here alone: `{ ...made }`
+  applied: no error
+=== enum
+// FILE lib
+import { take } from "./b";
+let n = 1;
+take(n);
+// FILE b
+export enum E { A, B }
+export function take(e: E): void { console.log(e); }
+--- TS2345 Argument of type 'number' is not assignable to parameter of type 'E'.
+(at) lib: n
+[signature] take(e: E): void
+[note] this argument is passed to parameter `e` of `take`
+[note] an enum's type takes the enum's members alone, no number: write the member by its name, or cast a number that is one of its values (`n as E`)
+=== ns-export
+// FILE lib
+import { namespace } from "./b";
+console.log(namespace);
+export const z = namespace;
+// FILE b
+export const namespace = 1;
+--- STC0046 'namespace' is reserved and cannot name a binding in this language profile.
+(at) lib: namespace
+[note] rename it (`ns`)
+[rewrite] rename it: `import { namespace as ns } from "./b";
+console.log(ns);
+export const z = ns;`
+  applied: STC0046
+--- STC0046 'namespace' is reserved and cannot name a binding in this language profile.
+(at) b: namespace
+[note] rename it (`ns`)
+=== slot
+// FILE lib
+import { A } from "./b";
+export function f(a: A): void { a.m = () => 3; }
+// FILE b
+export class A { m(): number { return 1; } }
+--- STC0078 'a.m' writes the method 'm'; a write to a method is excluded from this language profile.
+(at) lib: a.m
+[note] declare it as a field of a function type where it must be replaceable (`m: () => number`, with an initializer in a class), and write the field; a method is not replaced
+[rewrite] declare it as a field of a function type: ` = (): number => { return 1; };`
+  applied: no error
+=== setter
+// FILE lib
+import { A } from "./b";
+export function f(a: A): number { return a.v; }
+// FILE b
+export class A { private x = 1; set v(n: number) { this.x = n; } g(): number { return this.x; } }
+--- STC0118 property `v` is write-only (no getter)
+(at) lib: a.v
+[note] declare a getter of the name beside the setter, or read the value from where the setter stores it
+[rewrite] declare a getter beside the setter: `get v(): number { return this.x; }`
+  applied: no error
+=== default
+// FILE lib
+import f from "./b";
+import g from "./c";
+export const z = f() + g;
+// FILE b
+export default function f(): number { return 1; }
+// FILE c
+const value = 2;
+export default value + 1;
+--- STC0115 `export default` is not supported
+(at) b: export default
+[note] export the declaration by its name, `export function f`, and import it by that name
+[rewrite] the keyword `default`, to export it by its name: remove it
+  applied: TS2613, STC0115
+--- STC0115 `export default` is not supported
+(at) c: export default
+[note] declare a `const` that holds the value and export it by its name: `export const <name> = …;`
+[rewrite] export it by a name (replace `value2` with it): `export const value2 = value + 1;`
+  applied: TS1192, STC0115
+=== merged
+// FILE lib
+import { C } from "./b";
+export function f(c: C): number { return c.b; }
+// FILE b
+export class C { a = 1; }
+export interface C { b: number }
+--- STC0114 the class `C` cannot merge with an interface of its name
+(at) b: C
+[note] TypeScript gives the interface's members to every instance of the class, and nothing defines them: declare them in the class `C`, or give the interface another name and have the class implement it
+[rewrite] give the interface a name of its own: `CShape`
+  applied: TS2339
+=== exp
+// FILE lib
+const a = 1; const c = 2;
+export { a as default };
+export { c as a };
+export const b = a;
+--- STC0115 an export of the name `default` is a default export, which is not supported
+(at) lib: a as default
+[note] the module exports another value as `a`: export this one by a name of its own, `export { a as <name> };`
+[rewrite] export it by a name of its own: `a as aValue`
+  applied: no error
+=== two
+// FILE lib
+import { x } from "./b";
+export function f(): number { var q = 1; return q + x; }
+// FILE b
+export const x = 1;
+export function g(): number { var é = 2; return é; }
+/* é */ export function h(xs: number[]): void { delete xs[0]; }
+--- STC0007 'var' declarations are excluded from this language profile.
+(at) lib: var
+[note] use `let` or `const`
+[rewrite] declare it in its block, which holds every use: `let`
+  applied: STC0007, STC0008
+--- STC0007 'var' declarations are excluded from this language profile.
+(at) b: var
+[note] use `let` or `const`
+[rewrite] declare it in its block, which holds every use: `let`
+  applied: STC0007, STC0008
+--- STC0008 'delete' of anything but an optional property is excluded from this language profile.
+(at) b: delete xs[0]
+[note] `delete` removes only an optional property (`p?: T`), and `xs[0]` is a required property, an index signature's key or an element
+[note] declare the property optional, or keep the keys in a `Map` and call `map.delete(key)`
+[rewrite] take the element out of the array, which moves the ones after it: `xs.splice(0, 1)`
+  applied: STC0007, STC0007
+=== nominal
+// FILE lib
+import { make, K } from "./b";
+export const v: K = make(true);
+// FILE b
+export class K { x = 1; }
+interface P { x: number }
+const p: P = { x: 2 };
+export function make(c: boolean) { if (c) { return new K(); } return p; }
+--- TS2322 Type 'P' is not assignable to type 'K'.
+(at) b: p
+[note] a class's type takes only instances of the class and of the classes that extend it, whatever their members: construct one, extend the class, or declare the place with an interface of the members it reads
+=== hidden-row
+// FILE lib
+import { use } from "./b";
+const made: { v: string } = { v: "a" };
+use(made);
+// FILE b
+interface Hidden { v: string | null }
+export function use(h: Hidden): void { h.v = null; }
+--- TS2345 Argument of type '{ v: string; }' is not assignable to parameter of type 'Hidden'.
+(at) lib: made
+[signature] use(h: Hidden): void
+[note] this argument is passed to parameter `h` of `use`
+[note] a member may be written through each type its object is held at, so its two types must be the same: declare the value with the wider type where it is made, pass a copy (`{ ...value }`), or make the member `readonly` in the type that only reads it
+[rewrite] pass a copy, which is held here alone: `{ ...made }`
+  applied: no error
+=== other-module-late
+// FILE b
+export function g(x: any): number { return 1; }
+// FILE lib
+import { g } from "./b";
+export const z = g(1);
+--- STC0065 The type 'any' is excluded from this language profile.
+(at) b: any
+[note] write the type the value holds: a concrete type, an interface, or `unknown`, which is narrowed before it is used
+[rewrite] where the type is not known, write: `unknown`
+  applied: no error
+=== override-in-scope
+// FILE lib
+import { B, Secret } from "./b";
+export class D extends B { override m(a: number): void { console.log(a); } own(s: Secret): number { return s.s; } }
+// FILE b
+export interface Secret { s: number }
+export class B { m(a: number, b: Secret): void { console.log(a, b); } }
+--- STC0074 The method 'D.m' declares 1 parameter where 'B.m', which it overrides, declares 2 parameters; this language profile requires an override to declare every parameter of the member it overrides.
+(at) lib: m
+[note] declare in the override every parameter of the method it overrides, the ones it does not read too (`m(x: number, _y: number)`)
+[rewrite] declare the parameters it does not read too: `, _b: Secret`
+  applied: no error
+=== override-hidden
+// FILE lib
+import { B } from "./b";
+export class D extends B { override m(a: number): void { console.log(a); } }
+// FILE b
+interface Secret { s: number }
+export class B { m(a: number, b: Secret): void { console.log(a, b); } }
+--- STC0074 The method 'D.m' declares 1 parameter where 'B.m', which it overrides, declares 2 parameters; this language profile requires an override to declare every parameter of the member it overrides.
+(at) lib: m
+[note] declare in the override every parameter of the method it overrides, the ones it does not read too (`m(x: number, _y: number)`)

@@ -35,7 +35,7 @@ fn located(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String, Vec
             (
                 source[start..end].to_string(),
                 diagnostic.message.clone(),
-                diagnostic.help.clone(),
+                common::rule_help(diagnostic),
             )
         })
         .collect()
@@ -495,15 +495,19 @@ fn an_accessor_of_both_halves_or_over_no_getter_lowers() {
     // A getter alone over a pair: a readonly member at the base's
     // writable one, row `readonly-member-view` (O-22, PRF-020, D-933;
     // its write throws in JavaScript, D-428).
-    rejected(
-        &format!(
-            "{base_pair}class S extends A {{\n  override get g(): number {{\n    return this.v + 1;\n  }}\n}}\nfunction main(): number {{ return new S().g; }}"
-        ),
-        &[(
-            "S",
-            "Class 'S' incorrectly extends base class 'A'.",
-            "Cannot assign to 'g' because it is a read-only property.",
-        )],
+    let source = format!(
+        "{base_pair}class S extends A {{\n  override get g(): number {{\n    return this.v + 1;\n  }}\n}}\nfunction main(): number {{ return new S().g; }}"
+    );
+    assert_eq!(
+        found(&source),
+        [(
+            "S".to_string(),
+            "Class 'S' incorrectly extends base class 'A'.".to_string(),
+            vec![
+                "Cannot assign to 'g' because it is a read-only property.".to_string(),
+                "the member is only read here and may be written through the type this one extends or implements: make it writable here (a setter beside its getter, or no `readonly`), or make it `readonly` there".to_string(),
+            ],
+        )]
     );
     // A setter alone with no base, of an instance and of a static, and
     // over a base that declares no member of its name.

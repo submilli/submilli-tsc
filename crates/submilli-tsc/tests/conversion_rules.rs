@@ -21,7 +21,7 @@ fn warned(source: &str) -> Vec<(String, String)> {
         .iter()
         .map(|diagnostic| {
             assert_eq!(diagnostic.severity, Severity::Warning, "{diagnostic:?}");
-            assert_eq!(diagnostic.help, [REPAIR]);
+            assert_eq!(common::rule_help(diagnostic), [REPAIR]);
             let start = usize::try_from(diagnostic.span.start).unwrap();
             let end = usize::try_from(diagnostic.span.end).unwrap();
             (source[start..end].to_string(), diagnostic.message.clone())

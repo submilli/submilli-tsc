@@ -944,6 +944,13 @@ fn check_reports_an_export_of_a_forgiven_prelude_import() {
         "{stdout}"
     );
     assert_eq!(output.status.code(), Some(1));
+    // Its repair is an edit (DIA-004): the export removed.
+    let json = run(&dir, &["check", "--json", "a.ts"]);
+    let json = text(&json.stdout);
+    assert!(
+        json.contains("\"kind\":\"rewrite\"") && json.contains("\"rule\":\"prelude-import-noop\""),
+        "{json}"
+    );
     // An import named as a prelude namespace or value is the import, as in
     // TypeScript (D-171): `Math.v4()` and `console.v7()` are the module's.
     std::fs::write(

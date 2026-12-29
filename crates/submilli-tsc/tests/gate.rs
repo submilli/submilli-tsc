@@ -114,7 +114,13 @@ fn a_decorator_is_rejected_at_itself() {
     // Its repair is the row's, and nothing of the lowering's is beside it.
     let all = diagnostics(Features::ALL, source);
     let error = all.iter().find(|d| d.message == DECORATORS).unwrap();
-    assert_eq!(error.help, ["express it with ordinary functions"]);
+    assert_eq!(
+        error.help,
+        [
+            "express it with ordinary functions",
+            "the decorator: remove it"
+        ]
+    );
     assert!(
         all.iter().all(|d| !d.message.starts_with(REFUSAL)),
         "{all:?}"
@@ -135,7 +141,13 @@ fn a_var_is_rejected_at_its_keyword() {
     assert_eq!(all.len(), 2, "{all:?}");
     // The row's repair, and no rewrite to `let`, which would not compile
     // where the name is read after its block or declared twice.
-    assert_eq!(all[0].help, ["use `let` or `const`"]);
+    assert_eq!(
+        all[0].help,
+        [
+            "use `let` or `const`",
+            "declare it in its block, which holds every use: `let`"
+        ]
+    );
     for source in [
         "export function f(): number { for (var i = 0; i < 3; i++) {} return i; }\n",
         "var a = 1;\nvar a = 2;\nconsole.log(a);\n",

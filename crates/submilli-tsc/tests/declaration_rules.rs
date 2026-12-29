@@ -52,7 +52,7 @@ fn found(source: &str) -> Vec<Found> {
             (
                 source[start..end].to_string(),
                 diagnostic.message.clone(),
-                diagnostic.help.clone(),
+                common::rule_help(diagnostic),
             )
         })
         .collect()
@@ -711,7 +711,7 @@ fn package_rules(modules: &[(&str, &str)], dependencies: &[&PackageDeclaration])
             (
                 text[start..end].to_string(),
                 diagnostic.message.clone(),
-                diagnostic.help.clone(),
+                common::rule_help(diagnostic),
             )
         })
         .collect()

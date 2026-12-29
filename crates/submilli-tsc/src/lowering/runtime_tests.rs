@@ -169,7 +169,7 @@ impl<'l> Lowerer<'l, '_> {
         self.record_held_tests(key, active, below)?;
         self.record_class_fields(key, active, below)?;
         let test = if let Some(members) = self.enum_members(key)? {
-            FieldNarrowingTest::Shape(members)
+            FieldNarrowingTest::Shape(super::casts::named_values(key, members))
         } else if let Some(interface) = self.limited(|lowerer| lowerer.interface_test(key))? {
             self.record_interface_members(key, &interface, active, below)?;
             FieldNarrowingTest::Interface(interface)

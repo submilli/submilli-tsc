@@ -27,7 +27,7 @@ fn found(source: &str) -> Vec<(String, String, Vec<String>)> {
             (
                 source[start..end].to_string(),
                 diagnostic.message.clone(),
-                diagnostic.help.clone(),
+                common::rule_help(diagnostic),
             )
         })
         .collect()
@@ -443,4 +443,30 @@ fn a_parameter_property_the_pin_rejects_is_the_pin_s_error() {
         "class C { m(public x: number, k: string): void { class D { [k]: number = 1; } console.log(x, D); } }\n",
     );
     assert_eq!(found.len(), 2, "{found:?}");
+}
+
+#[test]
+fn a_this_parameter_of_a_constructors_type_has_typescripts_error_alone() {
+    for source in [
+        "class B { v = 1; }\ntype A = new (this: B) => B;\n",
+        "class B { v = 1; }\ninterface A { new (this: B): B }\n",
+        "class B { v = 1; }\ntype A = { new (this: B): B };\n",
+    ] {
+        let messages: Vec<String> = found(source)
+            .into_iter()
+            .filter(|(at, _, _)| at.starts_with("this"))
+            .map(|(_, message, _)| message)
+            .collect();
+        assert_eq!(
+            messages,
+            ["A constructor cannot have a 'this' parameter."],
+            "{source}"
+        );
+    }
+    // A function type's is the row's.
+    let messages: Vec<String> = found("class B { v = 1; }\ntype F = (this: B) => B;\n")
+        .into_iter()
+        .map(|(_, message, _)| message)
+        .collect();
+    assert_eq!(messages, [PARAMETER]);
 }

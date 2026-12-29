@@ -2659,12 +2659,28 @@ impl Lowerer<'_, '_> {
     /// with no error of its own (`build_type_in_order`).
     fn refuse_merged_with_class(&mut self, script_type: &ScriptType) -> Stop {
         let declaration = script_type.declaration;
-        match self.is_reported_at_node(declaration.name(self.ast)) {
-            // (Its members are to move into the class or to another name:
-            // nothing in it is searched.)
-            Ok(true) => return self.refused_elsewhere(),
-            Ok(false) => {}
-            Err(failure) => return Stop::Failed(failure),
+        // (The row's error is at the first declaration of the interface the
+        // module's own name has, exported or not, I-1046.)
+        let own = declaration.local_symbol(self.ast);
+        let mut names = vec![declaration.name(self.ast)];
+        if own.is_some() {
+            names.extend(
+                self.checker
+                    .sym(own)
+                    .declarations
+                    .iter()
+                    .filter(|other| other.kind(self.ast) == SyntaxKind::InterfaceDeclaration)
+                    .map(|other| other.name(self.ast)),
+            );
+        }
+        for name in names {
+            match self.is_reported_at_node(name) {
+                // (Its members are to move into the class or to another
+                // name: nothing in it is searched.)
+                Ok(true) => return self.refused_elsewhere(),
+                Ok(false) => {}
+                Err(failure) => return Stop::Failed(failure),
+            }
         }
         let construct = format!(
             "an interface merged with the class `{}`",

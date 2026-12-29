@@ -49,7 +49,7 @@ use crate::diagnostic::{Diagnostic, Stc};
 use crate::pattern_rules::tuple_element_flags;
 use crate::prelude::{
     Checker, ElementFlags, InferenceContextId, Node, ObjectFlags, SignatureId, SignatureKind,
-    SyntaxKind, TypeFlags, TypeId,
+    SyntaxKind, TypeData, TypeFlags, TypeId,
 };
 use crate::quoting::shortened;
 use crate::type_parts::{recorded_type, union_members};
@@ -59,6 +59,11 @@ const REPAIR: &str = "build each element from its index, with no type on the cal
 
 /// The repair of a union of sources of other elements.
 const UNION_REPAIR: &str = "write an element type that holds the elements of every member of the source's union (`Array.from<string | number>(…)` for `string[] | number[]`)";
+
+/// The repair of a source of other elements, that is no union, where the
+/// call writes the element type, or its callback's parameter does.
+const ARGUMENT_REPAIR: &str = "write the type of the source's elements as the type argument";
+const PARAMETER_REPAIR: &str = "declare the callback's first parameter with the type of the source's elements, or leave its type out";
 
 /// The STC0128 error of the call `call` of `Array.from`, at `span`.
 pub(super) fn error(
@@ -70,24 +75,42 @@ pub(super) fn error(
     let signature = checker.typed_facts().expression(call.call)?.signature?;
     checker.begin_query();
     let (sources, mappers) = arguments(checker, ast, call)?;
+    let of_union = sources.len() > 1
+        || sources
+            .iter()
+            .any(|&source| union_members(checker, source).len() > 1);
     let misread = misread(checker, signature, sources, &mappers)?;
     let ty = shortened(&checker.type_to_string(misread.seen_at));
     let (message, repair) = match misread.given {
         Some(given) => {
             let part = shortened(&checker.type_to_string(misread.source));
             let given = shortened(&checker.type_to_string(given));
-            (
-                format!(
-                    "`Array.from` gives the elements of `{part}`, a member of the source's union, as `{given}`, and the element type `{ty}` does not hold them"
-                ),
-                UNION_REPAIR,
-            )
+            if of_union {
+                (
+                    format!(
+                        "`Array.from` gives the elements of `{part}`, a member of the source's union, as `{given}`, and the element type `{ty}` does not hold them"
+                    ),
+                    UNION_REPAIR.to_string(),
+                )
+            } else {
+                let repair = if call.call.type_arguments(ast).is_empty() {
+                    format!("{PARAMETER_REPAIR}: `{given}`")
+                } else {
+                    format!("{ARGUMENT_REPAIR}: `Array.from<{given}>(…)`")
+                };
+                (
+                    format!(
+                        "`Array.from` gives the elements of `{part}` as `{given}`, and the element type `{ty}` does not hold them"
+                    ),
+                    repair,
+                )
+            }
         }
         None => (
             format!(
                 "`Array.from` gives `undefined` for each element of a value that has only a `length`, and the element type `{ty}` does not hold `undefined`"
             ),
-            REPAIR,
+            REPAIR.to_string(),
         ),
     };
     Some(Diagnostic::stc(Stc::ArrayFromArrayLike, span, message).with_note(repair))
@@ -197,9 +220,14 @@ fn arguments(
             continue;
         }
         let spread = recorded_type(checker, argument.expression(ast))?;
+        let tuples = union_members(checker, spread);
+        // (A tuple of no element gives no argument, I-1108.)
+        if !tuples.is_empty() && tuples.iter().all(|&tuple| is_empty_tuple(checker, tuple)) {
+            continue;
+        }
         let holds_source = sources.is_empty();
         may_end = false;
-        for tuple in union_members(checker, spread) {
+        for tuple in tuples {
             let flags = tuple_element_flags(checker, tuple)?;
             if flags
                 .iter()
@@ -227,6 +255,13 @@ fn arguments(
         mappers.push(checker.undefined_type);
     }
     Some((sources, mappers))
+}
+
+/// Whether `ty` is the tuple of no element, which the checker holds as the
+/// tuple's own target, no reference to one.
+fn is_empty_tuple(checker: &Checker<'_>, ty: TypeId) -> bool {
+    matches!(&checker.ty(ty).data, TypeData::Tuple(tuple) if tuple.element_infos.is_empty())
+        || tuple_element_flags(checker, ty).is_some_and(|flags| flags.is_empty())
 }
 
 /// The members of the union `source` (or it alone) that are a source of

@@ -207,6 +207,7 @@ pub(crate) fn check_with_budget<R>(
                 diagnostics,
                 &mut reported,
             )?;
+            crate::hints::drop_repeats(program, pool, &sources, &mut reported)?;
             // (A file's id is its index.)
             let name = |file: FileId| {
                 usize::try_from(file.0)
@@ -237,6 +238,7 @@ pub(crate) fn check_with_budget<R>(
                     .cmp(&(name(other.span.file), other.span.start))
             });
             reported.extend(exports);
+            crate::hints::repair(program, pool, &sources, &mut reported)?;
         }
         let checked = Checked {
             diagnostics: reported,

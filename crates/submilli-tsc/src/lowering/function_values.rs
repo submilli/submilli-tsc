@@ -711,8 +711,9 @@ impl<'l> Lowerer<'l, '_> {
             ));
         }
         if !matches!(ret.peel(), Type::Unknown) && self.untested_part(ret).is_some() {
-            return Err(self.refuse(
+            return Err(self.refuse_untested_tool(
                 node,
+                (dispatch, tool),
                 "a function of a virtual package whose result the back end cannot test, read as a value",
             ));
         }

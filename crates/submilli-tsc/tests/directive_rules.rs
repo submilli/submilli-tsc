@@ -113,9 +113,22 @@ fn a_directive_hides_nothing_and_is_a_warning() {
     assert_eq!(warning_of.message, warning("@ts-ignore"));
     assert_eq!(
         warning_of.help,
-        [submilli_tsc::diagnostic::Help::Note {
-            text: REPAIR.to_string()
-        }]
+        [
+            submilli_tsc::diagnostic::Help::Note {
+                text: REPAIR.to_string()
+            },
+            submilli_tsc::diagnostic::Help::Rewrite {
+                // The whole line.
+                span: submilli_front_end::Span::new(
+                    warning_of.span.file,
+                    warning_of.span.start - 2,
+                    warning_of.span.end + 1,
+                )
+                .unwrap(),
+                replacement: String::new(),
+                label: "the comment, which has no effect".to_string()
+            }
+        ]
     );
     let hidden = ours.iter().find(|d| d.code == Code::Ts(2322)).unwrap();
     assert_eq!(hidden.related[0].message, NOT_HIDDEN);

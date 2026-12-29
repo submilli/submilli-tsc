@@ -4162,9 +4162,36 @@ impl Lowerer<'_, '_> {
         let construct = format!("the type `{}`", self.type_text(t));
         match self.covers_type_refusal(node, t) {
             Ok(true) => Stop::Covered,
+            Ok(false) if self.is_callable_with_members(t) => {
+                match self.is_reported_at_construct(node) {
+                    Ok(true) => Stop::Covered,
+                    Ok(false) => self.report_noted(
+                        node,
+                        &construct,
+                        None,
+                        (
+                            None,
+                            crate::function_rules::CALLABLE_INTERFACE_REPAIR.to_string(),
+                        ),
+                    ),
+                    Err(failure) => Stop::Failed(failure),
+                }
+            }
             Ok(false) => self.refuse_syntax(node, &construct),
             Err(failure) => Stop::Failed(failure),
         }
+    }
+
+    /// Whether `t` is an object type of a call signature and other members
+    /// (`{ (step: number): number; total: number }`), which STC0054 rejects
+    /// written as an interface.
+    fn is_callable_with_members(&mut self, t: TypeId) -> bool {
+        self.checker.ty(t).flags.intersects(TypeFlags::OBJECT)
+            && !self
+                .checker
+                .get_signatures_of_type(t, crate::prelude::SignatureKind::CALL)
+                .is_empty()
+            && !self.checker.get_properties_of_type(t).is_empty()
     }
 
     /// The refusal at `node` of the type `t` written `written`, which
@@ -4794,8 +4821,10 @@ impl Lowerer<'_, '_> {
     }
 
     /// The checker's text of the type `t`, which it shortens, for a
-    /// refusal or a run-time check's message; printed once per type (a declaration's type costs its size
-    /// to print, and a script names it at each refused use).
+    /// refusal's message, in the literal encoding as the names beside it
+    /// are ([`crate::quoting::as_literal`], I-737); printed once per type (a
+    /// declaration's type costs its size to print, and a script names it at
+    /// each refused use).
     pub(super) fn type_text(&mut self, t: TypeId) -> String {
         if let Some(text) = self.type_texts.get(&t) {
             return text.to_string();
@@ -4813,13 +4842,13 @@ impl Lowerer<'_, '_> {
             can_increase_verbosity: Rc::default(),
             truncated: Rc::default(),
         };
-        let text = self.checker.type_to_string_ex(
+        let text = crate::quoting::as_literal(self.checker.type_to_string_ex(
             t,
             Node::NIL,
             crate::flags::TypeFormatFlags::ALLOW_UNIQUE_ES_SYMBOL_TYPE
                 | crate::flags::TypeFormatFlags::USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE,
             Some(&truncated),
-        );
+        ));
         self.printed_types = self.printed_types.saturating_add(1);
         self.type_texts.insert(t, Rc::from(text.as_str()));
         text

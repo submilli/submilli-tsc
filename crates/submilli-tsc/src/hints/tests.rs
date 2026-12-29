@@ -14,20 +14,24 @@ pub(crate) fn structured(source: &str) -> Vec<Diagnostic> {
 
 /// [`structured`] with the caller's packages `extra` loaded too.
 fn structured_with(source: &str, extra: &[PackageDeclaration]) -> Vec<Diagnostic> {
+    structured_in(source, extra, &[], crate::features::Features::ALL)
+}
+
+/// [`structured_with`] with the packages `transitive` that only the
+/// caller's packages depend on, and `features` on.
+fn structured_in(
+    source: &str,
+    extra: &[PackageDeclaration],
+    transitive: &[&PackageDeclaration],
+    features: crate::features::Features,
+) -> Vec<Diagnostic> {
     let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
     let mut packages = runtime.packages();
     packages.extend(extra);
     let (tree, _) = crate::SyntaxTree::parse(source, FILE).unwrap();
     crate::compile_thread::run("dia002-test", || {
         crate::typechecker::infer::infer_script_structured(
-            None,
-            source,
-            "main",
-            &tree,
-            &packages,
-            &[],
-            None,
-            crate::features::Features::ALL,
+            None, source, "main", &tree, &packages, transitive, None, features,
         )
     })
     .unwrap()
@@ -940,6 +944,12 @@ fn carries(diagnostics: &[Diagnostic], code: &str, needles: &[&str]) -> bool {
                 if kind == "message" {
                     return diagnostic.message.contains(text);
                 }
+                if kind == "related" {
+                    return diagnostic
+                        .related
+                        .iter()
+                        .any(|related| related.message.contains(text));
+                }
                 if kind == "chain" {
                     return diagnostic
                         .chain
@@ -995,7 +1005,7 @@ fn fixture_modules(dir: &std::path::Path) -> Vec<(String, String)> {
 /// package `@acme/p` of a directory's modules (`package:<dir>`, its root
 /// `lib`), or a package test (`test:<dir>`: the owner's modules below
 /// `src/`, the one test file below `tests/`).
-fn fixture_diagnostics(fixture: &str) -> Vec<Diagnostic> {
+fn fixture_diagnostics(fixture: &str, owner: &str) -> Vec<Diagnostic> {
     if let Some(dir) = fixture.strip_prefix("package:") {
         let modules = fixture_modules(&std::path::Path::new(FIXTURES).join(dir));
         let modules: Vec<(&str, &str)> = modules
@@ -1017,15 +1027,58 @@ fn fixture_diagnostics(fixture: &str) -> Vec<Diagnostic> {
         return super::tests_modules::package_test(&owner, importer, source);
     }
     let path = format!("{FIXTURES}/{fixture}");
-    structured(&std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{path}")))
+    let source = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{path}"));
+    if owner == "DIA-004" {
+        return built(&source);
+    }
+    structured(&source)
+}
+
+/// The diagnostics of the script `source` with the built features, beside
+/// a virtual package `@mcp/acme`, whose tool `make` gives a function, and
+/// a dependency of a dependency, `@acme/inner`.
+fn built(source: &str) -> Vec<Diagnostic> {
+    use submilli_front_end::{
+        GenericParameters, Param, Type, ValueKind, ValueSymbol, VirtualDispatch, mangle,
+    };
+    let package = "@mcp/acme";
+    let mut tools = PackageDeclaration::with_package(package);
+    tools.virtual_dispatch = Some(VirtualDispatch::Mcp {
+        server: "acme".to_string(),
+    });
+    let result = Type::Function {
+        generics: GenericParameters::default(),
+        params: Vec::new(),
+        optional: 0,
+        ret: Box::new(Type::Number),
+        predicate: None,
+        has_rest: false,
+    };
+    let make = ValueSymbol {
+        name: "make".to_string(),
+        mangled_name: mangle::package_symbol(package, "make"),
+        declaration_span: submilli_front_end::Span::at(submilli_front_end::FileId::MCP),
+        kind: ValueKind::Function {
+            overloads: Vec::new(),
+            generics: GenericParameters::default(),
+            params: vec![Param::new("title", Type::String)],
+            ret: result,
+            type_predicate: None,
+            doc: None,
+        },
+    };
+    tools.values.insert(make.name.clone(), make);
+    let inner = PackageDeclaration::with_package("@acme/inner");
+    structured_in(source, &[tools], &[&inner], super::repairs::tests::DEFAULT)
 }
 
 /// Principle 8 (D-089): each row of the table the hints' codes own
-/// (`DIA-002`, `DIA-003`, `DIA-006`, `DIA-007`) names a check, and the runtime's fixture it
+/// (`DIA-002`, `DIA-003`, `DIA-006`, `DIA-007`) or the Submilli rules'
+/// codes do (`DIA-004`) names a check, and the runtime's fixture it
 /// names compiles here to a diagnostic of the row's code that carries the
 /// facts and repairs, on the structured help. A check is
 /// `fixture@@code@@kind:text…` (`message:` and `chain:` the pin's
-/// message and chain), several joined by ` ;; `; a check of the
+/// message and chain, `related:` a note of the lowering), several joined by ` ;; `; a check of the
 /// code `-` holds where the fixture has no TypeScript diagnostic (a
 /// program TypeScript accepts).
 #[test]
@@ -1034,12 +1087,16 @@ fn the_parity_rows_of_the_hints_are_carried() {
     let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
     let column = |name: &str| header.iter().position(|column| *column == name).unwrap();
     let (id, owner, check) = (column("id"), column("owner"), column("check"));
-    let mut compiled: std::collections::BTreeMap<String, Vec<Diagnostic>> = Default::default();
+    let mut compiled: std::collections::BTreeMap<(String, String), Vec<Diagnostic>> =
+        Default::default();
     let mut failures = Vec::new();
     let mut checked = 0;
     for line in lines.filter(|line| !line.is_empty()) {
         let row: Vec<&str> = line.split('\t').collect();
-        if !matches!(row[owner], "DIA-002" | "DIA-003" | "DIA-006" | "DIA-007") {
+        if !matches!(
+            row[owner],
+            "DIA-002" | "DIA-003" | "DIA-004" | "DIA-006" | "DIA-007"
+        ) {
             continue;
         }
         if row[check] == "-" {
@@ -1052,8 +1109,8 @@ fn the_parity_rows_of_the_hints_are_carried() {
             let code = parts.next().unwrap();
             let needles: Vec<&str> = parts.collect();
             let diagnostics = compiled
-                .entry(fixture.to_string())
-                .or_insert_with(|| fixture_diagnostics(fixture));
+                .entry((fixture.to_string(), row[owner].to_string()))
+                .or_insert_with(|| fixture_diagnostics(fixture, row[owner]));
             checked += 1;
             let holds = if code == "-" {
                 !diagnostics
@@ -1072,10 +1129,11 @@ fn the_parity_rows_of_the_hints_are_carried() {
                             .map(|help| format!("[{}] {}", help.kind(), help.text()))
                             .collect();
                         format!(
-                            "{} {}\n    {}",
+                            "{} {}\n    {}\n    {:?}",
                             diagnostic.code,
                             diagnostic.message,
-                            helps.join("\n    ")
+                            helps.join("\n    "),
+                            diagnostic.related
                         )
                     })
                     .collect();
@@ -1083,7 +1141,7 @@ fn the_parity_rows_of_the_hints_are_carried() {
             }
         }
     }
-    assert!(checked >= 75, "{checked} checks");
+    assert!(checked >= 170, "{checked} checks");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

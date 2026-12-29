@@ -77,6 +77,7 @@ mod calls;
 mod casts;
 mod definite;
 mod exports;
+mod flow;
 mod lift;
 mod members;
 mod names;
@@ -85,6 +86,9 @@ mod nullable;
 mod packages;
 mod rank;
 mod rendered;
+mod repairs;
+mod repeats;
+mod rows;
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -252,6 +256,9 @@ const THIS_CODES: [i32; 2] = [2683, 7041];
 /// The code of a cast of no overlap (DIA-007).
 const CAST_CODE: i32 = 2352;
 
+pub(crate) use repairs::repair;
+pub(crate) use repeats::drop_repeats;
+
 /// Which family of hints a code takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Family {
@@ -268,6 +275,7 @@ enum Family {
     Definite,
     Cast,
     This,
+    Flow,
 }
 
 impl Family {
@@ -298,6 +306,8 @@ impl Family {
             Some(Self::Cast)
         } else if THIS_CODES.contains(&code) {
             Some(Self::This)
+        } else if flow::CODES.contains(&code) {
+            Some(Self::Flow)
         } else {
             None
         }
@@ -355,6 +365,7 @@ pub(crate) fn attach(
             .get(index)
             .is_some_and(|diagnostic| names_rendered(diagnostic, &[]));
         if (Family::of(diagnostic.code).is_some()
+            || diagnostic.submilli_rule.is_some()
             || void_values::may_be_of_void(diagnostic.code)
             || renders
             || refused.holds(diagnostic.file))
@@ -471,12 +482,25 @@ pub(crate) fn attach(
                 }
                 (Some(Family::Cast), Some(_)) if diagnostic.submilli_rule.is_some() => Vec::new(),
                 (Some(Family::Cast), Some(&node)) => hinter.cast(root, node)?,
+                // (A clause's span is its `case x:`, a `return`'s its keyword.)
+                (Some(Family::Flow), at) => match at.or_else(|| enclosing.get(&index)) {
+                    Some(&node) => hinter.flow(diagnostic.code, root, node)?,
+                    None => Vec::new(),
+                },
                 _ => Vec::new(),
             };
             if let Some(&node) = nodes.get(&index).or_else(|| enclosing.get(&index)) {
                 helps.extend(hinter.refused_narrowings(&refused, node, &mut related)?);
                 helps.extend(hinter.void_note(diagnostic, node));
                 helps.extend(hinter.assigned_note(diagnostic, node));
+            }
+            let mut named = None;
+            if let Some(row) = diagnostic.submilli_rule
+                && let Some(&node) = nodes.get(&index).or_else(|| enclosing.get(&index))
+            {
+                let (repairs, row) = hinter.row_repairs(diagnostic, row, node)?;
+                helps.extend(repairs);
+                named = row;
             }
             if let Some(target) = projected.get(index)
                 && names_rendered(target, &helps)
@@ -492,6 +516,7 @@ pub(crate) fn attach(
             if let Some(target) = projected.get_mut(index) {
                 target.help.extend(helps);
                 target.related.extend(related);
+                target.rule = named.or(target.rule);
             }
         }
     }
@@ -528,6 +553,52 @@ fn names_rendered(diagnostic: &Diagnostic, helps: &[Help]) -> bool {
 fn is_dynamic_access(ast: &Ast, node: Node) -> bool {
     node.kind(ast) == SyntaxKind::ElementAccessExpression
         && !members::is_literal_key(ast, node.argument_expression(ast))
+}
+
+/// Whether the statement of the file `root` that ends at `end` ends in its
+/// own `;` or `}`: another may follow it on its line.
+fn is_ended(ast: &Ast, root: Node, end: i32) -> bool {
+    let text = crate::frontend::diagnosticwriter::FileLike::Source(root).text(ast);
+    usize::try_from(end)
+        .ok()
+        .and_then(|end| text.get(..end))
+        .is_some_and(|before| before.ends_with([';', '}']))
+}
+
+/// The offset of the `)` that closes the parameters of `function` in the
+/// file `root`; `None` of an arrow function that writes none.
+fn parameters_close(ast: &Ast, root: Node, function: Node) -> Option<usize> {
+    let text = crate::frontend::diagnosticwriter::FileLike::Source(root).text(ast);
+    let mut at = match function.parameters(ast).last() {
+        Some(last) => last.end(ast),
+        None => {
+            // After the `(`, the first past the name and the type parameters.
+            let name = Some(function.name(ast)).filter(|name| name.is_some());
+            let before = function.type_parameters(ast).last().or(name);
+            let from = before.map_or_else(
+                || crate::scanner_util::get_token_pos_of_node(ast, function, root, false),
+                |node| node.end(ast),
+            );
+            let from = usize::try_from(from).ok()?;
+            let until = usize::try_from(function.end(ast)).ok()?;
+            let open = text.get(from..until)?.find('(')?;
+            i32::try_from(from.checked_add(open)?.checked_add(1)?).ok()?
+        }
+    };
+    let mut after = |at: i32| {
+        let at = crate::scanner_util::skip_trivia(&text, at);
+        let rest = text.get(usize::try_from(at).ok()?..)?;
+        Some((at, rest.chars().next()?))
+    };
+    let (mut close, mut found) = after(at)?;
+    if found == ',' {
+        at = close.checked_add(1)?;
+        (close, found) = after(at)?;
+    }
+    if found != ')' {
+        return None;
+    }
+    usize::try_from(close).ok()
 }
 
 /// Whether `node` is a string literal, as a module specifier is.
@@ -608,7 +679,7 @@ fn locate(
             let diagnostic = reported.get(index)?;
             matches!(
                 Family::of(diagnostic.code),
-                Some(Family::Call | Family::Assign)
+                Some(Family::Call | Family::Assign | Family::Flow)
             )
             .then_some((diagnostic.pos, diagnostic.end, index))
         })

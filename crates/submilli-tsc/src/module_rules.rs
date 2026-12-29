@@ -140,27 +140,49 @@ fn keywords_end(ast: &Ast, statement: Node) -> i32 {
     }
 }
 
-/// Whether the module `root` exports what it names `name` by that name.
-fn exports_by_name(ast: &Ast, checker: &mut Checker<'_>, root: Node, name: Node) -> bool {
+/// What a module exports by a name one of its own values has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Exported {
+    /// The value itself.
+    Itself,
+    /// Another (`export { m as n }`).
+    Another,
+    /// Nothing.
+    Nothing,
+}
+
+/// What the module `root` exports by the name `name` of its own.
+pub(crate) fn exported_by_name(
+    ast: &Ast,
+    checker: &mut Checker<'_>,
+    root: Node,
+    name: Node,
+) -> Exported {
     let module = checker.get_symbol_of_declaration_exported(root);
     if module.is_nil() {
-        return false;
+        return Exported::Nothing;
     }
     let exports = checker.sym(module).exports;
     let Some(name) = ast.names.find(name.text(ast)) else {
-        return false;
+        return Exported::Nothing;
     };
     let exported = checker.symbols.get(exports, &name);
-    exported.is_some()
-        && !checker
-            .sym(exported)
-            .declarations
-            .iter()
-            .any(|declaration| {
-                // (`export { m as n }`: another's.)
-                declaration.kind(ast) == SyntaxKind::ExportSpecifier
-                    && declaration.property_name(ast).is_some()
-            })
+    if exported.is_nil() {
+        return Exported::Nothing;
+    }
+    let renamed = checker
+        .sym(exported)
+        .declarations
+        .iter()
+        .any(|declaration| {
+            declaration.kind(ast) == SyntaxKind::ExportSpecifier
+                && declaration.property_name(ast).is_some()
+        });
+    if renamed {
+        Exported::Another
+    } else {
+        Exported::Itself
+    }
 }
 
 /// The repair of the default export `export`, of the statement `statement`
@@ -176,17 +198,24 @@ fn repair(
         format!("remove it, as the module exports `{name}` by its name, and import it by that name")
     };
     let name = |node: Node| quoted_source(ast, root, node);
+    // (A name the module exports another value by is taken.)
+    let renamed = |name: &str| {
+        format!(
+            "the module exports another value as `{name}`: export this one by a name of its own, `export {{ {name} as <name> }};`"
+        )
+    };
     match export.kind(ast) {
         SyntaxKind::ExportAssignment => {
             let value = crate::prelude::skip_parentheses(ast, export.expression(ast));
-            if value.kind(ast) == SyntaxKind::Identifier
-                && exports_by_name(ast, checker, root, value)
-            {
-                remove(&name(value))
-            } else if value.kind(ast) == SyntaxKind::Identifier {
-                format!("export it by its name: `export {{ {} }};`", name(value))
-            } else {
-                "declare a `const` that holds the value and export it by its name: `export const <name> = …;`".to_string()
+            if value.kind(ast) != SyntaxKind::Identifier {
+                return "declare a `const` that holds the value and export it by its name: `export const <name> = …;`".to_string();
+            }
+            match exported_by_name(ast, checker, root, value) {
+                Exported::Itself => remove(&name(value)),
+                Exported::Another => renamed(&name(value)),
+                Exported::Nothing => {
+                    format!("export it by its name: `export {{ {} }};`", name(value))
+                }
             }
         }
         SyntaxKind::NamespaceExport => {
@@ -196,20 +225,19 @@ fn repair(
             let exported = export.property_name(ast);
             if exported.is_nil() || is_default(ast, exported) {
                 "no module has a default export: export the names it exports, `export { <name> } from …`".to_string()
-            } else if statement.module_specifier(ast).is_nil()
-                && exports_by_name(ast, checker, root, exported)
-            {
-                remove(&name(exported))
-            } else {
-                let from = if statement.module_specifier(ast).is_some() {
-                    " from …"
-                } else {
-                    ""
-                };
+            } else if statement.module_specifier(ast).is_some() {
                 format!(
-                    "export it by its name: `export {{ {} }}{from}`",
+                    "export it by its name: `export {{ {} }} from …`",
                     name(exported)
                 )
+            } else {
+                match exported_by_name(ast, checker, root, exported) {
+                    Exported::Itself => remove(&name(exported)),
+                    Exported::Another => renamed(&name(exported)),
+                    Exported::Nothing => {
+                        format!("export it by its name: `export {{ {} }}`", name(exported))
+                    }
+                }
             }
         }
         _ => {

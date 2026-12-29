@@ -5,6 +5,7 @@ use submilli_front_end::{FileId, ModulePath, PackageDeclaration, PackageSurface}
 
 use super::tests::structured;
 use crate::diagnostic::{Diagnostic, Help};
+use crate::features::Features;
 
 /// The diagnostics of the script `source` with the caller's packages
 /// `extra` loaded too, structured.
@@ -55,8 +56,21 @@ pub(super) fn package_named(
     modules: &[(&str, &str)],
     extra: &[PackageDeclaration],
 ) -> (Vec<Diagnostic>, Option<PackageDeclaration>) {
-    let checked = package_checked(name, modules, extra, PackageSurface::Public);
+    let checked = package_checked(name, modules, extra, PackageSurface::Public, Features::ALL);
     (checked.2, checked.1)
+}
+
+/// [`package_with`] of the features on by default, without a caller's
+/// package.
+pub(super) fn package_default(modules: &[(&str, &str)]) -> Vec<Diagnostic> {
+    package_checked(
+        "@acme/p",
+        modules,
+        &[],
+        PackageSurface::Public,
+        super::repairs::tests::DEFAULT,
+    )
+    .2
 }
 
 /// The package `name` of `modules` checked for `surface`.
@@ -65,6 +79,7 @@ fn package_checked(
     modules: &[(&str, &str)],
     extra: &[PackageDeclaration],
     surface: PackageSurface,
+    features: Features,
 ) -> crate::front_end::Checked {
     let runtime = crate::global_scope::RuntimeDeclarations::read().unwrap();
     let mut packages = runtime.packages();
@@ -95,7 +110,7 @@ fn package_checked(
             &scope,
             crate::modules::Modules::Package(table),
             surface,
-            crate::features::Features::ALL,
+            features,
         )
     })
     .unwrap()
@@ -152,8 +167,13 @@ pub(super) fn package_test(
     source: &str,
 ) -> Vec<Diagnostic> {
     let owner = "@acme/p";
-    let (typed_ast, declaration, diagnostics) =
-        package_checked(owner, modules, &[], PackageSurface::WithTestModules);
+    let (typed_ast, declaration, diagnostics) = package_checked(
+        owner,
+        modules,
+        &[],
+        PackageSurface::WithTestModules,
+        Features::ALL,
+    );
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let declaration = declaration.unwrap();
     let test_modules: std::collections::BTreeMap<

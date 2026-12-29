@@ -1510,8 +1510,9 @@ impl<'l> Lowerer<'l, '_> {
         // (The program writes no cast: the check is of the declaration's
         // result, which the back end tests in part only, row `cast-targets`.)
         if self.untested_part(&ty).is_some() {
-            return Err(self.refuse(
+            return Err(self.refuse_untested_tool(
                 node,
+                (dispatch, tool),
                 "the call of a function of a virtual package whose result the back end cannot test",
             ));
         }
@@ -1523,6 +1524,23 @@ impl<'l> Lowerer<'l, '_> {
             check: Some(Box::new(ty.clone())),
         };
         Ok((cast, ty))
+    }
+
+    /// The STC0025 error at `node` of the use `construct` of the function
+    /// `tool` of a virtual package, whose declared result no run-time test
+    /// tells, with the repair, which is in the tool's declaration
+    /// (upstream's error of the same call, P-0404).
+    pub(super) fn refuse_untested_tool(
+        &mut self,
+        node: Node,
+        (dispatch, tool): (&submilli_front_end::VirtualDispatch, &str),
+        construct: &str,
+    ) -> super::script::Stop {
+        let name = literal_text(&format!("{}.{tool}", dispatch.package_name()));
+        let note = format!(
+            "the host hands back what `{name}` returned, and no test at run time shows that it is of the declared result: declare the tool's result as `unknown`, or as a type that a cast (`value as T`) tests"
+        );
+        self.refuse_with_note(node, construct, note)
     }
 
     /// The position of the declaration among a package function's (its

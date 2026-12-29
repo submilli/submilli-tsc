@@ -795,21 +795,45 @@ fn an_enum_is_tested_by_its_members_values() {
     let level = typed_ast.globals[0].ty.clone();
     let kind = typed_ast.globals[1].ty.clone();
     let number = |value: f64| Type::NumberLiteral(LiteralF64(value));
-    // The enum: one of its members' values.
+    // The enum: one of its members' values, under its name, which a failed
+    // test says (I-1015).
+    let named = |of: &Type, values: Vec<Type>| {
+        let (Type::NumberEnum {
+            mangled,
+            package,
+            name,
+            ..
+        }
+        | Type::StringEnum {
+            mangled,
+            package,
+            name,
+            ..
+        }) = of
+        else {
+            panic!("{of:?}");
+        };
+        FieldNarrowingTest::Shape(Type::Alias {
+            mangled: mangled.clone(),
+            package: package.clone(),
+            name: name.clone(),
+            args: Vec::new(),
+            ty: Box::new(Type::Union(values)),
+        })
+    };
     assert_eq!(
         typed_ast.runtime_type_tests.get(&level),
-        Some(&FieldNarrowingTest::Shape(Type::Union(vec![
-            number(0.0),
-            number(1.0),
-            number(5.0),
-        ])))
+        Some(&named(&level, vec![number(0.0), number(1.0), number(5.0)]))
     );
     assert_eq!(
         typed_ast.runtime_type_tests.get(&kind),
-        Some(&FieldNarrowingTest::Shape(Type::Union(vec![
-            Type::StringLiteral("a".to_string()),
-            Type::StringLiteral("b".to_string()),
-        ])))
+        Some(&named(
+            &kind,
+            vec![
+                Type::StringLiteral("a".to_string()),
+                Type::StringLiteral("b".to_string()),
+            ]
+        ))
     );
     // A member: its own value.
     let [f] = typed_ast.functions.as_slice() else {

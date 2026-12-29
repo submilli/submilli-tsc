@@ -208,7 +208,13 @@ fn a_read_of_the_arguments_object_beside_errors_is_refused_under_a_placeholder_t
     assert_eq!(found.len(), 2, "{found:#?}");
     assert_eq!(found[0].at, "arguments[0]");
     assert_eq!(found[1], arguments_at("arguments"));
-    assert_eq!(helps(source)[1], vec![ARGUMENTS_REPAIR.to_string()]);
+    assert_eq!(
+        helps(source)[1],
+        [
+            ARGUMENTS_REPAIR,
+            "declare a rest parameter and read it: `function f(...args: unknown[]): unknown {\n  return args[0];`"
+        ]
+    );
     // Beside an unrelated error.
     let beside = "function f(): unknown {\n  return arguments ?? nope;\n}\nfunction main(): number {\n  f();\n  return 0;\n}\n";
     assert_eq!(

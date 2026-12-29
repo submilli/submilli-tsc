@@ -403,7 +403,8 @@ fn a_refused_type_declaration_is_the_one_error_of_the_types_that_name_it() {
         [Diagnostic {
             message: "The type 'any' is excluded from this language profile.".to_string(),
             help: vec![
-                "write the type the value holds: a concrete type, an interface, or `unknown`, which is narrowed before it is used".to_string()
+                "write the type the value holds: a concrete type, an interface, or `unknown`, which is narrowed before it is used".to_string(),
+                "where the type is not known, write: `unknown`".to_string()
             ],
             ..not_lowered(&source, "any", "the type `any`")
         }]
@@ -714,7 +715,14 @@ fn a_function_type_with_more_than_one_call_signature_is_refused() {
     ] {
         let annotation = format!("{{ {members} }}");
         let source = format!("function f(g: {annotation}): number {{\n  return 1;\n}}\n");
-        let expected = not_lowered(&source, &annotation, &format!("the type `{text}`"));
+        let mut expected = not_lowered(&source, &annotation, &format!("the type `{text}`"));
+        // Fields beside the signature: STC0054's repair of the interface.
+        if members.contains("p:") {
+            expected.notes.push((
+                expected.span,
+                "declare an interface of the fields with the function as a method beside them, or a function type of the call signature alone".to_string(),
+            ));
+        }
         // A construct signature the feature lets through notes the runtime.
         let expected = if members.contains("new") {
             common::with_runtime_note(

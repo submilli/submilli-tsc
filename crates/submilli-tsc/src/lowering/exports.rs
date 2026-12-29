@@ -115,30 +115,51 @@ impl Lowerer<'_, '_> {
     }
 
     /// Whether the name `name` is a namespace import of a module of the
-    /// caller's whose default export it is read for (`ns.default`,
-    /// `ns["default"]`): the read's error is [`Self::is_default_import`]'s.
+    /// caller's whose default export alone it is read for (`ns.default`,
+    /// `(ns)["default"]`, `const { default: f } = ns`): the read's error is
+    /// [`Self::is_default_import`]'s.
     pub(super) fn is_default_receiver(&mut self, name: Node) -> bool {
         if !self.has_errors() || name.kind(self.ast) != SyntaxKind::Identifier {
             return false;
         }
         let ast = self.ast;
-        let access = name.parent(ast);
-        let member = match access.kind(ast) {
-            SyntaxKind::PropertyAccessExpression => access.name(ast),
-            SyntaxKind::ElementAccessExpression => access.argument_expression(ast),
-            _ => return false,
+        let mut read = name;
+        let mut access = name.parent(ast);
+        while access.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            (read, access) = (access, access.parent(ast));
+        }
+        let of_default = match access.kind(ast) {
+            SyntaxKind::PropertyAccessExpression => {
+                access.expression(ast) == read
+                    && crate::module_rules::is_default(ast, access.name(ast))
+            }
+            SyntaxKind::ElementAccessExpression => {
+                let member = access.argument_expression(ast);
+                access.expression(ast) == read
+                    && matches!(
+                        member.kind(ast),
+                        SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral
+                    )
+                    && crate::module_rules::is_default(ast, member)
+            }
+            SyntaxKind::VariableDeclaration => {
+                let pattern = access.name(ast);
+                access.initializer(ast) == read
+                    && pattern.kind(ast) == SyntaxKind::ObjectBindingPattern
+                    && pattern.elements(ast).iter().next().is_some()
+                    && pattern.elements(ast).iter().all(|element| {
+                        let property = element.property_name(ast);
+                        property.is_some()
+                            && matches!(
+                                property.kind(ast),
+                                SyntaxKind::Identifier | SyntaxKind::StringLiteral
+                            )
+                            && crate::module_rules::is_default(ast, property)
+                    })
+            }
+            _ => false,
         };
-        if access.expression(ast) != name
-            || !matches!(
-                member.kind(ast),
-                SyntaxKind::Identifier
-                    | SyntaxKind::StringLiteral
-                    | SyntaxKind::NoSubstitutionTemplateLiteral
-            )
-            || access.kind(ast) == SyntaxKind::ElementAccessExpression
-                && member.kind(ast) == SyntaxKind::Identifier
-            || !crate::module_rules::is_default(ast, member)
-        {
+        if !of_default {
             return false;
         }
         let symbol = self.checker.get_resolved_symbol(name);

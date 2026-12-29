@@ -1243,8 +1243,8 @@ fn a_row_shared_type_parameter_assignment_error_in_a_literal_is_the_values() {
     // The value is a literal whose element or member the call is: O-185's
     // error is the literal's, at its site (not elaborated into the part,
     // whose type the target's own type parameters reach), and the program
-    // publishes its errors. The rule's error at the call stays beside it
-    // (I-821).
+    // publishes its errors. The rule's error at the call says no more, and is
+    // dropped (I-821).
     for (body, at) in [
         ("export const gs: (typeof id)[] = [pipe(id)];\n", "gs"),
         ("export const o: { f: typeof id } = { f: pipe(id) };\n", "o"),
@@ -1260,7 +1260,7 @@ fn a_row_shared_type_parameter_assignment_error_in_a_literal_is_the_values() {
         let source = format!("{ID_PIPE}{body}");
         let found = messages(&source);
         let places: Vec<&str> = found.iter().map(|(place, _)| place.as_str()).collect();
-        assert_eq!(places, [at, "pipe(id)"], "{source}\n{found:#?}");
+        assert_eq!(places, [at], "{source}\n{found:#?}");
         assert!(
             found
                 .iter()

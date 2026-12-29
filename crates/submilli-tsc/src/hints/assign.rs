@@ -71,6 +71,16 @@ impl Hinter<'_, '_, '_, '_> {
         if let Some(note) = self.match_array_note(&checked) {
             return Ok(vec![note]);
         }
+        // (A row's error of an assignment's value is of the assignment's
+        // target, whose members these are not: `rows` says so, I-800.)
+        if diagnostic.submilli_rule.is_some()
+            && super::rows::is_assignment(
+                self.ast,
+                crate::ast::skip_parentheses(self.ast, checked.value),
+            )
+        {
+            return Ok(Vec::new());
+        }
         let Some(diff) = self.diff(checked.source, checked.target) else {
             return Ok(Vec::new());
         };

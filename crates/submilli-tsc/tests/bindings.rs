@@ -112,7 +112,7 @@ fn found<'a>(
                 module.to_string(),
                 diagnostic.message.clone(),
                 covered,
-                diagnostic.help.clone(),
+                common::rule_help(diagnostic),
             )
         })
         .collect()

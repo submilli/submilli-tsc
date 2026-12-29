@@ -37,7 +37,7 @@ use crate::prelude::{
     Node, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeData, TypeFlags, TypeId,
     is_entity_name_expression,
 };
-use crate::quoting::{quoted_range, shortened};
+use crate::quoting::{as_literal, quoted_range, shortened};
 use crate::sources::{literal_text, text_of};
 
 /// Why a member read from a receiver is not one interface's own member
@@ -1171,14 +1171,15 @@ impl<'l> Lowerer<'l, '_> {
     }
 
     /// The source text of `node`, from its first token, shortened
-    /// ([`shortened`]) for a message.
+    /// ([`shortened`]) for a refusal's message, in the literal encoding as
+    /// the names beside it are ([`as_literal`], I-737).
     pub(super) fn source_text(&self, node: Node) -> String {
-        quoted_range(
+        as_literal(quoted_range(
             self.ast,
             self.root_of(node),
             self.token_start(node),
             node.end(self.ast),
-        )
+        ))
     }
 }
 

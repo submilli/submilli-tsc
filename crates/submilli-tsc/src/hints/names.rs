@@ -522,7 +522,7 @@ fn reading(ast: &crate::ast::Ast, node: Node, code: i32) -> Reading {
 
 /// Where an import goes in the file `root`: its start, or after its
 /// `#!` line.
-fn file_start(ast: &crate::ast::Ast, root: Node) -> i32 {
+pub(super) fn file_start(ast: &crate::ast::Ast, root: Node) -> i32 {
     let text = FileLike::Source(root).text(ast);
     if !text.starts_with("#!") {
         return 0;

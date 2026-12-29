@@ -853,7 +853,12 @@ fn a_cast_a_relation_hook_rejects_gets_its_rows_repair_not_unknown() {
     deep.push_str("export function f(x: A149): B149 {\n  return x as B149;\n}\n");
     let found = diagnostic(&deep, "TS2352");
     assert_eq!(found.rule.as_deref(), Some("relation-depth"));
-    assert!(shown(&found).is_empty(), "{:?}", shown(&found));
+    assert_eq!(
+        shown(&found),
+        [
+            "[note] the types nest deeper than 100 levels, past which TypeScript does not compare them: name a level with an interface, or nest less"
+        ]
+    );
 }
 
 // --- Bounds ---------------------------------------------------------------

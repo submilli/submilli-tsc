@@ -1853,6 +1853,23 @@ impl Rule<'_, '_, '_> {
         }
     }
 
+    /// The member of `plain` that has no type parameters, where it is a
+    /// union that a value of the generic function type `generic` fits more
+    /// than one member of (I-259); else `plain`.
+    fn plain_member(&mut self, generic: TypeId, plain: TypeId) -> TypeId {
+        if !self.checker.ty(plain).flags.intersects(TypeFlags::UNION) {
+            return plain;
+        }
+        fitting_members(self.checker, generic, plain)
+            .into_iter()
+            .find(|(_, signatures)| {
+                signatures
+                    .iter()
+                    .all(|signature| self.checker.sig(*signature).type_parameters.is_empty())
+            })
+            .map_or(plain, |(member, _)| member)
+    }
+
     /// The message and help of a flow of a value of `value` received as
     /// `slot` that the row rejects.
     fn flow_message(
@@ -1865,6 +1882,7 @@ impl Rule<'_, '_, '_> {
         let slot_text = self.checker.type_to_string(slot);
         match rejection {
             Rejection::Nested { generic, plain } => {
+                let plain = self.plain_member(generic, plain);
                 let generic = self.checker.type_to_string(generic);
                 let plain = self.checker.type_to_string(plain);
                 (
@@ -1900,9 +1918,15 @@ impl Rule<'_, '_, '_> {
                 declared,
             } => {
                 let declared = self.checker.type_to_string(declared);
-                let plain_text = self.checker.type_to_string(plain);
+                let member = self.plain_member(generic, plain);
+                let plain_text = self.checker.type_to_string(member);
                 let generic_text = self.checker.type_to_string(generic);
-                let message = if generic == value {
+                let message = if generic == value && member != plain {
+                    let bound = self.checker.type_to_string(plain);
+                    format!(
+                        "a value of the type `{value_text}` is used as `{declared}`, whose bound `{bound}` holds `{plain_text}`, which takes no type arguments"
+                    )
+                } else if generic == value {
                     format!(
                         "a value of the type `{value_text}` is used as `{declared}`, whose bound `{plain_text}` takes no type arguments"
                     )

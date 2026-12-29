@@ -1,0 +1,131 @@
+=== override
+// FILE lib
+import { B } from "./b";
+export class D extends B { override m(a: number): void { console.log(a); } override get v(): Secret { return super.v; } }
+// FILE b
+export interface Secret { s: number }
+export class B { m(a: number, b: Secret): void { console.log(a, b); } get v(): Secret { return { s: 1 }; } set v(x: Secret) { console.log(x); } }
+=== half
+// FILE lib
+import { B } from "./b";
+export class D extends B { override get v() { return super.v; } }
+// FILE b
+export interface Secret { s: number }
+export class B { get v(): Secret { return { s: 1 }; } set v(x: Secret) { console.log(x); } }
+=== wrap
+// FILE lib
+import { C } from "./b";
+export function run(make: unknown): void { console.log(make === undefined); }
+export function go(): void { run(C); run(C.st); }
+// FILE b
+export interface Secret { s: number }
+export class C { static n = 1; constructor(public a: Secret) {} static st(q: Secret): number { return this.n + q.s; } }
+=== rows
+// FILE lib
+import { use } from "./b";
+const made: { v: string } = { v: "a" };
+use(made);
+function mk() { return { v: "a" }; }
+export const k = (): void => { useIt(() => ({ v: "a" })); };
+import { useIt } from "./b";
+const f = () => ({ v: "b" });
+useIt(f);
+// FILE b
+interface Hidden { v: string | null }
+export function use(h: Hidden): void { h.v = null; }
+export function useIt(h: () => Hidden): void { h().v = null; }
+=== enum
+// FILE lib
+import { take } from "./b";
+let n = 1;
+take(n);
+// FILE b
+export enum E { A, B }
+export function take(e: E): void { console.log(e); }
+=== ns-export
+// FILE lib
+import { namespace } from "./b";
+console.log(namespace);
+export const z = namespace;
+// FILE b
+export const namespace = 1;
+=== slot
+// FILE lib
+import { A } from "./b";
+export function f(a: A): void { a.m = () => 3; }
+// FILE b
+export class A { m(): number { return 1; } }
+=== setter
+// FILE lib
+import { A } from "./b";
+export function f(a: A): number { return a.v; }
+// FILE b
+export class A { private x = 1; set v(n: number) { this.x = n; } g(): number { return this.x; } }
+=== default
+// FILE lib
+import f from "./b";
+import g from "./c";
+export const z = f() + g;
+// FILE b
+export default function f(): number { return 1; }
+// FILE c
+const value = 2;
+export default value + 1;
+=== merged
+// FILE lib
+import { C } from "./b";
+export function f(c: C): number { return c.b; }
+// FILE b
+export class C { a = 1; }
+export interface C { b: number }
+=== exp
+// FILE lib
+const a = 1; const c = 2;
+export { a as default };
+export { c as a };
+export const b = a;
+=== two
+// FILE lib
+import { x } from "./b";
+export function f(): number { var q = 1; return q + x; }
+// FILE b
+export const x = 1;
+export function g(): number { var é = 2; return é; }
+/* é */ export function h(xs: number[]): void { delete xs[0]; }
+=== nominal
+// FILE lib
+import { make, K } from "./b";
+export const v: K = make(true);
+// FILE b
+export class K { x = 1; }
+interface P { x: number }
+const p: P = { x: 2 };
+export function make(c: boolean) { if (c) { return new K(); } return p; }
+=== hidden-row
+// FILE lib
+import { use } from "./b";
+const made: { v: string } = { v: "a" };
+use(made);
+// FILE b
+interface Hidden { v: string | null }
+export function use(h: Hidden): void { h.v = null; }
+=== other-module-late
+// FILE b
+export function g(x: any): number { return 1; }
+// FILE lib
+import { g } from "./b";
+export const z = g(1);
+=== override-in-scope
+// FILE lib
+import { B, Secret } from "./b";
+export class D extends B { override m(a: number): void { console.log(a); } own(s: Secret): number { return s.s; } }
+// FILE b
+export interface Secret { s: number }
+export class B { m(a: number, b: Secret): void { console.log(a, b); } }
+=== override-hidden
+// FILE lib
+import { B } from "./b";
+export class D extends B { override m(a: number): void { console.log(a); } }
+// FILE b
+interface Secret { s: number }
+export class B { m(a: number, b: Secret): void { console.log(a, b); } }

@@ -315,8 +315,14 @@ fn eq_null(ast: &Ast, checker: &Checker<'_>, node: Node, operator: SyntaxKind) -
     let left_nullish = Nullish::of(checker, typed(ast, checker, left)?);
     let right_nullish = Nullish::of(checker, typed(ast, checker, right)?);
     // The nullish operand, and the other, which a repair tests (the left
-    // one where both are nullish).
+    // one where both are nullish, but the one a program did not write as
+    // `null` or `undefined`).
     let (nullish, other) = match (left_nullish, right_nullish) {
+        (Some(nullish), Some(_))
+            if is_written_nullish(ast, left) && !is_written_nullish(ast, right) =>
+        {
+            (nullish, right)
+        }
         (_, Some(nullish)) => (nullish, left),
         (Some(nullish), None) => (nullish, right),
         (None, None) => return None,
@@ -368,6 +374,17 @@ fn eq_null(ast: &Ast, checker: &Checker<'_>, node: Node, operator: SyntaxKind) -
         message,
         repair,
     })
+}
+
+/// Whether `node` (through its parentheses) writes `null`, `undefined` or a
+/// `void`.
+fn is_written_nullish(ast: &Ast, node: Node) -> bool {
+    let node = crate::ast::skip_parentheses(ast, node);
+    match node.kind(ast) {
+        SyntaxKind::NullKeyword | SyntaxKind::VoidExpression => true,
+        SyntaxKind::Identifier => node.text(ast) == "undefined",
+        _ => false,
+    }
 }
 
 /// Whether `node` (through its parentheses) reads again without running

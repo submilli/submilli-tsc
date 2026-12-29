@@ -50,7 +50,7 @@ fn located(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String, Vec
             (
                 source[start..end].to_string(),
                 diagnostic.message.clone(),
-                diagnostic.help.clone(),
+                common::rule_help(diagnostic),
             )
         })
         .collect()
@@ -66,7 +66,7 @@ fn spanned(source: &str) -> Vec<(usize, usize, String, Vec<String>)> {
                 usize::try_from(diagnostic.span.start).unwrap(),
                 usize::try_from(diagnostic.span.end).unwrap(),
                 diagnostic.message.clone(),
-                diagnostic.help.clone(),
+                common::rule_help(diagnostic),
             )
         })
         .collect()

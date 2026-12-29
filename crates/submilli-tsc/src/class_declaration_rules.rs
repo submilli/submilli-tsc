@@ -204,8 +204,9 @@ pub(crate) fn check(
                     let start = get_token_pos_of_node(ast, node, root, false);
                     pin_errors.any_within(files.span(root, start, node.end(ast))?)
                 }
-                // (TypeScript has none of an arrow function, a constructor
-                // or an accessor: its error asks for the same repair.)
+                // (TypeScript has none of an arrow function, a constructor,
+                // a constructor's type or an accessor: its error asks for
+                // the same repair.)
                 Finding::ThisParameter => {
                     matches!(
                         node.parent(ast).kind(ast),
@@ -213,6 +214,8 @@ pub(crate) fn check(
                             | SyntaxKind::Constructor
                             | SyntaxKind::GetAccessor
                             | SyntaxKind::SetAccessor
+                            | SyntaxKind::ConstructorType
+                            | SyntaxKind::ConstructSignature
                     ) && pin_errors.contains(span)
                 }
                 Finding::MergedInterface { .. } => false,
@@ -329,6 +332,8 @@ pub(crate) fn is_of_a_this_parameter(ast: &Ast, node: Node) -> bool {
 /// the first of the caller's declarations of the interface: of the symbol
 /// they share, or of the module's own name where one of the two alone is
 /// exported (TS2395, which the author mends by exporting both or none).
+/// The module's own name is asked first, as it holds every declaration of
+/// the name: one alone is reported, whichever of them are exported.
 fn merged_class(
     ast: &Ast,
     checker: &mut Checker<'_>,
@@ -336,23 +341,23 @@ fn merged_class(
     node: Node,
 ) -> Option<Node> {
     let shared = checker.get_symbol_of_declaration_exported(node);
-    [shared, node.local_symbol(ast)]
-        .into_iter()
-        .find_map(|symbol| {
-            if symbol.is_nil() {
-                return None;
-            }
-            let declarations = &checker.sym(symbol).declarations;
-            let first = declarations.iter().copied().find(|declaration| {
-                declaration.kind(ast) == SyntaxKind::InterfaceDeclaration
-                    && files.is_source(crate::ast::get_source_file_of_node(ast, *declaration))
-            });
-            if first != Some(node) {
-                return None;
-            }
-            declarations
-                .iter()
-                .copied()
-                .find(|declaration| declaration.kind(ast) == SyntaxKind::ClassDeclaration)
-        })
+    for symbol in [node.local_symbol(ast), shared] {
+        if symbol.is_nil() {
+            continue;
+        }
+        let declarations = &checker.sym(symbol).declarations;
+        let class = declarations
+            .iter()
+            .copied()
+            .find(|declaration| declaration.kind(ast) == SyntaxKind::ClassDeclaration);
+        if class.is_none() {
+            continue;
+        }
+        let first = declarations.iter().copied().find(|declaration| {
+            declaration.kind(ast) == SyntaxKind::InterfaceDeclaration
+                && files.is_source(crate::ast::get_source_file_of_node(ast, *declaration))
+        });
+        return class.filter(|_| first == Some(node));
+    }
+    None
 }

@@ -771,7 +771,7 @@ fn a_function_with_properties_is_refused_with_its_repair() {
         );
         let (_, diagnostics) = typecheck_to_typed_ast(source, FILE);
         assert_eq!(
-            diagnostics[0].help,
+            common::rule_help(&diagnostics[0]),
             [
                 "keep the value in a binding of its own, or make an object that holds the function as a method beside the value"
             ]

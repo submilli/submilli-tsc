@@ -109,6 +109,9 @@ pub enum WalkKind {
 /// (`Checker::settle_walk_notes`).
 #[derive(Clone, Debug)]
 pub(crate) struct WalkNote {
+    /// What the walk narrowed: the read, or the pattern whose variable it
+    /// reads (`Checker::note_pattern_walk`).
+    reference: Node,
     declared_type: TypeId,
     initial_type: TypeId,
     flow_container: Node,
@@ -552,6 +555,7 @@ impl<'a> Checker<'a> {
         evolved: TypeId,
     ) {
         let note = WalkNote {
+            reference: f.reference,
             declared_type: f.declared_type,
             initial_type: f.initial_type,
             flow_container: f.flow_container,
@@ -561,26 +565,30 @@ impl<'a> Checker<'a> {
             call_ends: f.call_ends.clone(),
         };
         if f.ends.own_call {
-            self.walk_again(f.reference, &note, WalkKind::Unended);
+            self.walk_again(&note, WalkKind::Unended);
         }
         if self.flow_loop_stack.is_empty() && !self.within_charged_analysis() {
             self.walk_notes.insert(f.reference, note);
         }
     }
 
-    /// The type of the read `reference` of `note` by the walk `walk`, one
+    /// The walk of the pattern `pattern` typed the read `read` of a variable
+    /// it binds: the ends it met are the read's to note (I-1258). None in
+    /// `pin` mode, which keeps no note.
+    pub(crate) fn note_pattern_walk(&mut self, pattern: Node, read: Node) {
+        if let Some(note) = self.walk_notes.remove(&pattern) {
+            self.walk_notes.insert(read, note);
+        }
+    }
+
+    /// The type of what `note` keeps by the walk `walk`, one
     /// of those after the first, and the ends it kept.
-    fn walk_again(
-        &mut self,
-        reference: Node,
-        note: &WalkNote,
-        walk: WalkKind,
-    ) -> (TypeId, Vec<WalkEnd>) {
+    fn walk_again(&mut self, note: &WalkNote, walk: WalkKind) -> (TypeId, Vec<WalkEnd>) {
         // (The shared flows are back at the first walk's start.)
         let start = self.shared_flows.len();
         let mut f = FlowState {
-            reference,
-            reference_kind: reference.kind(self.ast),
+            reference: note.reference,
+            reference_kind: note.reference.kind(self.ast),
             declared_type: note.declared_type,
             initial_type: note.initial_type,
             flow_container: note.flow_container,
@@ -594,7 +602,7 @@ impl<'a> Checker<'a> {
         let around = self.walk_as_the_pin(f.is_for_a_note());
         let pinned = self.take_pinned_loops(walk == WalkKind::Kept);
         // (Its steps weigh as the first walk's: `charge_loop_step`.)
-        let outer = self.enter_walk(reference, note.declared_type);
+        let outer = self.enter_walk(note.reference, note.declared_type);
         let t = self.get_type_at_flow_node(&mut f, note.flow_node).t;
         self.leave_walk(outer);
         self.take_pinned_loops(pinned);
@@ -790,9 +798,9 @@ impl<'a> Checker<'a> {
     fn end_of_note(&mut self, read: Node, note: &WalkNote) -> Option<WalkEnd> {
         // (TypeScript's type of a loop is what the first question of it found:
         // in the walk's own order, or else in the check's.)
-        let (mut pinned, _) = self.walk_again(read, note, WalkKind::Pinned);
+        let (mut pinned, _) = self.walk_again(note, WalkKind::Pinned);
         if pinned == note.evolved && note.grown {
-            (pinned, _) = self.walk_again(read, note, WalkKind::Kept);
+            (pinned, _) = self.walk_again(note, WalkKind::Kept);
         }
         // (The error type is no type: the walk met its limit.)
         if pinned == note.evolved || pinned == self.error_type {
@@ -802,7 +810,7 @@ impl<'a> Checker<'a> {
         let evolved = self.get_regular_type_of_literal_type(note.evolved);
         let pinned = self.get_regular_type_of_literal_type(pinned);
         self.members_beyond(evolved, pinned)?;
-        let (_, ends) = self.walk_again(read, note, WalkKind::Noted);
+        let (_, ends) = self.walk_again(note, WalkKind::Noted);
         if let Some(end) = self.end_beyond(&ends, note.evolved, pinned) {
             return Some(end);
         }

@@ -2011,6 +2011,43 @@ fn is_class_test(part: &Type) -> bool {
     }
 }
 
+/// The values `values` of the enum type `key` as a test of a declaration's
+/// member writes them: of a whole enum, under its name, as a cast's check
+/// does ([`check_of`]), so that a failed test of an interface's member, a
+/// class's field or a map's value names the enum too (I-1015). `values` as
+/// they are for one member of an enum, and past the type limits.
+pub(super) fn named_values(key: &Type, values: Type) -> Type {
+    let (Type::NumberEnum {
+        mangled,
+        package,
+        name,
+        member: None,
+    }
+    | Type::StringEnum {
+        mangled,
+        package,
+        name,
+        member: None,
+    }) = key
+    else {
+        return values;
+    };
+    let named = Type::Alias {
+        mangled: mangled.clone(),
+        package: package.clone(),
+        name: name.clone(),
+        args: Vec::new(),
+        ty: Box::new(values),
+    };
+    if submilli_front_end::type_size::check(&named).is_ok() {
+        return named;
+    }
+    match named {
+        Type::Alias { ty, .. } => *ty,
+        other => other,
+    }
+}
+
 /// The type a checked cast to `target` tests its value against: `target`
 /// with each whole enum an alias of its name for the union of its members'
 /// values, which `values` gives, so that a failed test names the enum and

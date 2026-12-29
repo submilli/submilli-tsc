@@ -27,7 +27,7 @@ use crate::byte_text::{decode_js_string_rune_with_byte_len, push_js_string_rune}
 
 /// Upstream's escape of a lone surrogate in literal text (its
 /// `literal_units`): the marker, then the code point naming the surrogate.
-const LITERAL_MARKER: char = '\u{10FFFE}';
+pub const LITERAL_MARKER: char = '\u{10FFFE}';
 /// The code point after [`LITERAL_MARKER`] that names U+D800.
 const LITERAL_SURROGATE_BASE: u32 = 0x10_0000;
 const SURROGATES: std::ops::RangeInclusive<u32> = 0xD800..=0xDFFF;

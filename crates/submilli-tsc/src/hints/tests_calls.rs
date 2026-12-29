@@ -1426,7 +1426,12 @@ fn a_new_that_is_a_plain_argument_keeps_its_own_arity() {
 fn a_rest_parameter_gets_no_placeholder_and_a_tuple_rest_no_parameter_note() {
     let source = "declare function h(...args: [number, ...string[], boolean]): void;\nh();\n";
     let all = structured(source);
-    let helps: Vec<String> = all.iter().flat_map(shown).collect();
+    // (`declare` has its own repair, DIA-004.)
+    let helps: Vec<String> = all
+        .iter()
+        .filter(|d| matches!(d.code, crate::diagnostic::Code::Ts(_)))
+        .flat_map(shown)
+        .collect();
     assert!(has(&helps, "signature", "h("), "{all:#?}");
     assert!(!kinds(&helps).contains(&"rewrite"), "{helps:?}");
     let source = "declare function g(...a: [number, number]): void;\ng(\"x\", \"y\");\n";

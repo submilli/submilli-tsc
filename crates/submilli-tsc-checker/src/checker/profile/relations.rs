@@ -2756,6 +2756,14 @@ impl Checker<'_> {
         }
         for mut diagnostic in reported {
             diagnostic.submilli_rule = Some(row);
+            // (The pin's advice to bound the type parameter repairs nothing
+            // of a function that has none of its own, I-812.)
+            if row == SHARED_TYPE_PARAMETER_ASSIGNMENT {
+                let advice = diag::This_type_parameter_might_need_an_extends_0_constraint.code();
+                diagnostic
+                    .related_information
+                    .retain(|related| i64::from(related.code) != i64::from(advice));
+            }
             self.report_diagnostic(diagnostic, output.as_deref_mut());
         }
     }

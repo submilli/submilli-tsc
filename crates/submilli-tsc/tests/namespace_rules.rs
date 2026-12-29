@@ -52,7 +52,7 @@ fn located(source: &str, diagnostics: &[Diagnostic]) -> Vec<(String, String, Vec
             (
                 source[start..end].to_string(),
                 diagnostic.message.clone(),
-                diagnostic.help.clone(),
+                common::rule_help(diagnostic),
             )
         })
         .collect()

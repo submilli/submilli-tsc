@@ -532,3 +532,20 @@ pub fn marked_static(class: &MangledName, marked: &str) -> MangledName {
         mangle::extend(&name, &format!("<{mark}"))
     })
 }
+
+/// The helps a rule gave `diagnostic`, without the repair's rewrites after
+/// them (DIA-004), which their own goldens state
+/// (`tests/goldens/repairs.txt`). A rewrite reads as its label, a colon, and
+/// the text in backquotes or `remove it`.
+pub fn rule_help(diagnostic: &Diagnostic) -> Vec<String> {
+    let mut helps = diagnostic.help.clone();
+    while helps.len() > 1 && helps.last().is_some_and(|last| is_rewrite(last)) {
+        helps.pop();
+    }
+    helps
+}
+
+/// Whether `help` reads as a rewrite.
+fn is_rewrite(help: &str) -> bool {
+    help.ends_with(": remove it") || (help.contains(": `") && help.ends_with('`'))
+}

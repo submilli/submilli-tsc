@@ -4014,17 +4014,6 @@ INT-030.
   meets `vcMixed(!!(g1))(a)` of an `a: T`, its one refused script, in a
   program with no `?.` (INT-146 changes only `?.`).
 
-## I-259 — STC0036's bound text names a union bound whose generic member takes type arguments
-
-- Program (found by INT-050's review, round 13, 2026-11-21): `function
-  call<F extends L | P>(f: F)` called `call<typeof load | typeof
-  plain>(load)`, `L` a generic and `P` a plain function type.
-- Ours: "… is used as `F`, whose bound `L | P` takes no type arguments",
-  though `L` does: the rejection prints the declared bound, where the
-  member that receives the value is `P`.
-- Owner: DIA-004 (the repairs of the STC diagnostics): name the plain
-  member, as the nested rejections do.
-
 ## I-260 — A call at a contextual generic type an outer inference instantiates gives an extra STC0025
 
 - Program (found by INT-051's review, round 2, 2026-11-22; the base has
@@ -6671,27 +6660,6 @@ INT-030.
   `generic-value-conversions`): the conversion of a generic value at the
   base's generic type.
 
-
-## I-427 — A `unique symbol` brand is refused without a repair
-
-- Programs (the operator's question, 2026-11-26, D-496): `declare const
-  brand: unique symbol; type Cents = number & { readonly [brand]:
-  "Cents" }` and `type Cents = number & { readonly __brand: unique
-  symbol }`, with `const c = 5 as Cents`.
-- TypeScript: accepts them. A string-literal brand (`number & {
-  readonly __brand: "Cents" }`) is accepted here too and runs end to end
-  (CD-004 peels an intersection with a primitive to the primitive).
-- Ours: refused with a message that names no repair ("this compiler
-  cannot lower the type `Cents` to the runtime's typed AST yet", or
-  STC0019's "use string keys" for the symbol-keyed form). Symbols stay
-  behind the `symbols` flag (D-021); the operator wants no symbol
-  support for brands, only a better error.
-- Proposed: where a `unique symbol` (or a symbol key) sits in an object
-  type that is a member of an intersection with a primitive, the
-  diagnostic adds the repair "for a brand, use a string literal: `number
-  & { __brand: "Cents" }`" (the primitive and the alias's name from the
-  program), with a golden of each form.
-- Owner: DIA-004 (profile repair hints).
 
 ## I-428 — `new this(…)` run on a generic subclass whose `extends` does not decide its type arguments
 
@@ -11868,6 +11836,9 @@ said:
   INT-010 reaches it in one more form, where a `??` now keeps its right
   operand on a read that may miss (`u8[9] ?? t[2]` after the loop), whose
   right operand the base dropped unlowered.
+- And (DIA-004's Rust review; its review base gives the same) by an index that is an
+  error: `function f(xs: (number | string)[]): void { let i = x; if (typeof xs[i] ===
+  "number") { xs[i] += 1; } }`, where TypeScript reports TS2304 for `x` alone.
 - Owner: INT-098 (the audit that closes the full lowering): the narrowed
   read of an element TypeScript rejects is lowered as its own read, or
   covered by the error's root.
@@ -13264,24 +13235,6 @@ said:
   rule decides by the flow graph, and the program above type checks in
   `submilli` mode (`String(…)` is on the other branch).
 
-## I-737 — A lowering refusal that quotes source text holding the literal encoding's marker reads it as an encoded name
-
-- Program (found by DIA-001's behavior review, round 2): `const o: {
-  [k: string]: number } = {};\ndelete o["<U+10FFFE><U+100000>"];\nfunction
-  main(): number { return 0; }`, the two characters written raw.
-- TypeScript: accepted; nothing to report there (the refusal is the
-  lowering's).
-- Ours: the refusal reads "…the `delete` of `o["\uD800"]`…": D-826's
-  `lowering::readable` decodes the whole message, note and related texts,
-  so the source text the message quotes (`o["…"]`, not in the literal
-  encoding, whose real markers are doubled) is read as an encoded lone
-  surrogate. The base printed the characters as written. Only a source
-  that writes the private-use noncharacter U+10FFFE before a
-  supplementary-plane character meets it.
-- Owner: DIA-004 (every STC diagnostic's text and repair): decode each
-  name where a refusal writes it (D-786's literal-form names), not the
-  whole message, so quoted source text stays as written.
-
 ## I-738 — The pin's check of a defaulted parameter pattern is quadratic in its names
 
 - Found by DIA-002's rust review, round 3 (2026-12-11): `function f({a0,
@@ -13426,20 +13379,6 @@ said:
   only by that.
 - Owner: DIA-005 (its evaluation set counts the turns a mistake costs;
   take it up when a case there meets a dropped root).
-
-## I-748 — A `var` gets no rewrite to `let`
-
-- Found by PRF-001's behavior review, round 1 (2026-12-14): a rewrite of
-  the keyword to `let` does not compile where the name is read after its
-  block (`for (var i = 0; …) {} return i;`, `if (c) { var x = 1; } else {
-  x = 2; }`) or declared twice (`var a = 1; var a = 2;`): TS2304, TS2451.
-  PRF-001 gives the row's repair ("use `let` or `const`") as a note and no
-  `Rewrite`.
-- The fix: offer the `Rewrite` where the `let` binds every use as the
-  `var` did (every reference inside the declaring block and after the
-  declaration, one declaration of the name in its function), else the
-  note; a golden per case.
-- Owner: DIA-004 (a concrete `Rewrite` per STC code).
 
 ## I-749 — Many references to an undeclared global name take quadratic time in the name hints
 
@@ -14191,49 +14130,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   Where the reported run's path met no hook (forms 2 and 3), the error is
   its head and the hook's reason ("Type 'number' is not assignable to type
   'E'"). Tests: `strict_check_sites.rs`.
-## I-784 — Rows `nominal-enums` and `empty-object-type` give their TS2322 no repair
-
-- Program (PRF-004's round-1 behavior review, 2026-12-16): `enum E { A, B
-  } let n = 1; const e: E = n;` and `declare const v: {}; const o: object
-  = v;` in `submilli` mode.
-- TypeScript: no error.
-- Ours: TS2322 naming the row, with the row's text and no `Help` (a cast
-  `n as E` for O-31; a narrowing or `object` for O-26). A cast's TS2352
-  under row `cast-call-missing-argument` has its note (D-907 (17)).
-- Fix: a hint per row, from its repair column, in `hints.rs`.
-- Owner: DIA-004 (diagnostic repairs). Pick up with DIA-004.
-- So too PRF-018's three rows (its behavior review, round 1): their
-  TS2322, TS2345, TS2416, TS2411 and TS2413 carry no `Help`: a method's
-  narrower parameter (widen it to the target's, or take a callback),
-  a callback's result (return the target's type), a function of fixed
-  parameters at a rest type (declare the rest parameter, `(...args:
-  number[]) => …`). The O-35(b) error of `wrap(add)` reads `Argument of
-  type '(x: number, y: number) => number' is not assignable to parameter
-  of type '(x: number, y: number) => number'` (the target printed at the
-  instance) with only the pin's "Source provides no match for variadic
-  element at position 0": the hint should say the row's reason. Same
-  owner.
-- So too PRF-019's two rows: their TS2322, TS2345 and TS2720 carry no
-  `Help`: construct the class, or extend it (`nominal-classes`, O-30);
-  implement the interface with a class, or write the object literal at
-  the interface's type (`nominal-method-interfaces`, O-32). Same owner.
-  At a value a union absorbed (D-924) the error names the union's other
-  member (`Type '{ x: number; }' is not assignable to type 'K'` at the
-  literal of `[new K(), { x: 3 }]`) with no note of why the literal is
-  held at `K`: the hint should say the array's (or the conditional's, the
-  return's) type is the other value's class, and offer a written element
-  type (`const a: (K | { x: number })[]`) or a cast (PRF-019's round-1
-  behavior review). Same owner.
-- So too the place of that error where a function's return type is a
-  union that absorbs a returned literal (PRF-019's round-2 behavior
-  review): `export const v = g(); function g() { if (c) { return new
-  K(); } return { x: 1 }; }` reports the literal at `v`, where `g`'s
-  return type is first resolved, and a method's `this.make()` before
-  `make()` at the call; the hint should name the `return { x: 1 }` that
-  gave the value. So too where it is first resolved inside an evolving
-  array's final type (a class's method compared there): the read of the
-  array (PRF-019's round-3 fix check). Same owner.
-
 ## I-785 — The pin resolves a call in a flow loop again at each walk, exponential in its nesting
 
 - Program (PRF-004's round-1 performance review, 2026-12-16): `function
@@ -14592,28 +14488,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   too (`MemberHooks::HeldFunction`); `field({ m: (x) => x * 2 })` is
   accepted, `field({ m: fn })` of a bound `fn` still rejected. Tests:
   `strict_check_sites.rs`.
-## I-800 — An assigned value's pair names the assignment's target type as the source
-
-- Program (PRF-020's guard audit, 2026-12-18): `let a: unknown[] = [];
-  function f(xs: number[]): void {} f((a = []));` in `submilli` mode.
-- Ours: `Argument of type 'number[]' is not assignable to parameter of
-  type 'unknown[]'` (row `array-invariance`): `decided_hold` relates the
-  pair the pin relates (the parameter's type at the assigned type), and
-  the message names that pair, which reads backwards at the argument.
-- A second form (PRF-020's review round 6, 2026-12-19): `function f(s:
-  { p: number | string }): void { let v: unknown; v = (s = { p: 1 });
-  const w: { p: number } = (s = { p: 1 }); }`. Each error is placed at
-  `v` and at `w` (right: the value's own type is held at the assignment's
-  target, D-933 (13)) but reads `Type '{ p: number; }' is not assignable
-  to type '{ p: string | number; }'`, `s`'s type and not the site's, and
-  the first carries the hint `help: extra: \`p\``, which is wrong (`p`
-  is no extra member).
-- Fix: a head message of the assigned place (`Type of the assigned value
-  ...`) or a note naming the assignment's target; the member hints
-  computed for the pair the message names.
-- Owner: DIA-004 (profile repair hints: the strict check's rows say what
-  to write instead); pick up there.
-
 ## I-801 — Upstream note: the runtime's declarations type read-only inputs as mutable arrays
 
 - Program (PRF-020, 2026-12-18, upstream's own fixture
@@ -14730,43 +14604,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `Iterable<[K, V]>`. Left, recorded as I-818: an `entries()` iterator,
   an aliased run's views, an `Array` subclass at `ReadonlyArray`. Tests:
   `strict_check_sites.rs`.
-## I-806 — A binding default in a contextually typed function is reported twice
-
-- Program (PRF-020's behavior review, round 2, 2026-12-19): `const nums:
-  number[] = [1]; const f: (o: { xs?: (number | string)[] }) => void =
-  ({ xs = nums }) => { xs.push("s"); };` in `submilli` mode (and the
-  function expression form `function ({ xs = nums }) { ... }`).
-- TypeScript: accepts it. Ours: two TS2322 errors naming `array-invariance`.
-  The right one is at `xs`, the binding element's site. The second, `Type
-  'number[]' is not assignable to type '(string | number)[]'`, is at the
-  arrow (or at `f`). It is PRF-019's absorbed-member report (D-929): the
-  union of the element's declared type and its initializer's type absorbs
-  `number[]`, and the declaration's site reports that member's strict
-  relation. One cause gives two diagnostics, the second at a place that
-  names neither declared type.
-- The program is rightly rejected; only the second report is wrong.
-- Fix: an absorbed member whose value is a binding element's initializer is
-  that element's site's, not reported again where the union is related.
-- Owner: DIA-004 (profile diagnostics: one cause, one diagnostic at its
-  place); pick it up there.
-
-## I-807 — A call held at the constraint's instance names neither the type argument nor the constraint
-
-- Program (PRF-020's behavior review, round 2, 2026-12-19): the corpus case
-  `typePredicateFreshLiteralWidening`, `satisfies<Item>()({ value: "1" })`,
-  in `submilli` mode.
-- Ours: TS2345 `Argument of type '{ value: "1"; }' is not assignable to
-  parameter of type '{ value: Narrow<string | null>; }'` (row
-  `writable-member-invariance`), with a reversed chain. This is D-933 (9):
-  the inferred `TNarrow` fails its constraint strictly, so the argument is
-  related at the constraint's instance. The parameter type shown is that
-  instance's, which the program never wrote. Nothing names `TNarrow`, its
-  inferred type or the constraint `Item` whose writable `value` fails.
-- Fix: a note naming the type argument, its inferred type and its
-  constraint, and a repair (`TNarrow extends Readonly<TWide>`, or a
-  `readonly` member in the constraint).
-- Owner: DIA-004 (profile repair hints); pick it up there.
-
 ## I-808 — Literals at two parameters of a type argument that fails its constraint alias each other
 
 - Program (PRF-020's review round 2, 2026-12-19): `function pair<T extends
@@ -14836,38 +14673,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: charge the lowering's walk of nested values to the type nesting
   budget before the work, so a nest past the limit stops in linear time.
 - Owner: HRD-002 (budgets and adversarial closure; the lowering's work).
-
-## I-811 — An assigned literal a union absorbs is reported twice
-
-- Program (PRF-020's review round 6, 2026-12-19): `type S = { p: number;
-  e?: number }; function g(s: S, n: S | undefined): void { n ?? (s = {
-  p: 1 }); }` (`||` of the same operands too), in `submilli` mode.
-- TypeScript: accepts it. Ours: two TS2322 errors of row
-  `optional-member-width` (O-33), one at `s` (the assignment's site,
-  whose value is used on, D-933 (13)) and one at the literal (the operand
-  the union `S | { p: number }` absorbs, D-924). Both rejections are the
-  row's: the literal is held at `S` by `s` and by the expression's value.
-  They are one fault said twice.
-- Fix: where an absorbed operand is the value of an assignment whose
-  site reported the same row, keep the assignment's report alone.
-- Owner: DIA-004 (profile repair hints); pick up there.
-
-## I-812 — Row `shared-type-parameter-assignment`'s error keeps the pin's `extends` advice
-
-- Program (PRF-021, 2026-12-19): `export function id<T>(x: T): T { const
-  f = (y: T): T => x; const b: typeof id = f; b(1); return x; }`.
-- TypeScript: accepts it (the row's O-185 rejects it).
-- Ours: TS2322 at `b`, of the row, whose chain is the pin's elaboration of
-  the fresh instance's failed relation: "Type 'T' is not assignable to
-  type 'T'. Two different types with this name exist, but they are
-  unrelated.", with the pin's related note "This type parameter might
-  need an `extends T` constraint." (TS2208), which no repair of this row
-  takes: the function holds the enclosing function's `T`, and the repair
-  is to give it a type parameter of its own (`<U>(y: U): U`) or hold it
-  at a type of no type parameters (`(y: T) => T`).
-- Fix: in the row's report (`note_shared_type_parameters`), drop the
-  related note TS2208 and add the row's repair.
-- Owner: DIA-004 (profile repair hints); pick up there.
 
 ## I-813 — Row `generic-limits` misses a tuple read by a computed key of an object pattern
 
@@ -14988,20 +14793,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `a_readonly_view_in_an_aliased_run_is_covariant`); parity `1270`. Left:
   I-1704.
 
-## I-819 — One inference inside a generic target's own body gets two rows' errors
-
-- Program (PRF-023, I-814's residue, 2026-12-19): `export function
-  id2<T>(x: T): T { const p = pipe((y: T): T => y); const b: typeof id2 =
-  p; return x; }` with `pipe` of I-814.
-- TypeScript: accepts it.
-- Ours (`submilli`): O-185's TS2322 at `b` and STC0036 at the call, at
-  different values: the layer's drop reads O-185's error at the call's own
-  value only.
-- Fix: relate STC0036's finding to the O-185 error whose source the call's
-  inference made (by the inferred type), or report one with the other as
-  a note.
-- Owner: DIA-004 (diagnostic repairs and duplicates); pick up there.
-
 ## I-820 — The pin's elaboration of an error recorded its re-checks as the program's facts (fixed by PRF-023)
 
 - Program (PRF-023 round 1, 2026-12-19): `export const x: { c: string }[]
@@ -15016,25 +14807,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix (PRF-023, D-944): an error's elaboration records nothing
   (`elaborating_quietly`, intervention I-820); tests
   `an_elaborated_spread_of_an_array_literal_publishes_its_errors`.
-
-## I-821 — Row `shared-type-parameter-assignment`'s error at a literal keeps the rule's STC0036 beside it
-
-- Program (PRF-023, I-814's residue, 2026-12-19): `export const gs:
-  (typeof id)[] = [pipe(id)];` and `export const o: { f: typeof id } = {
-  f: pipe(id) };` with `pipe` and `id` of I-814.
-- TypeScript: accepts each.
-- Ours (`submilli`): O-185's TS2322 at the whole value (the strict check
-  does not elaborate O-185's error, D-937) and STC0036 at the call: the
-  layer's drop (`is_shared_type_parameter_site`) reads a value that is
-  the call, through parentheses and branches, not a literal's part, as
-  the lowering covers a site's value whole only where the call is that
-  value (extending the drop through a literal made a `not-lowered`
-  refusal).
-- Fix: elaborate O-185's error into the literal's part where the
-  lowering covers that part, then drop STC0036 there; or report one with
-  the other as a note.
-- Owner: DIA-004 (diagnostic repairs and duplicates); pick up there.
-  Tests: `a_row_shared_type_parameter_assignment_error_in_a_literal_is_the_values`.
 
 ## I-822 — A fresh array beside an assignment in a held literal is over-refused
 
@@ -15173,22 +14945,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`thislessFunctionsNotContextSensitive1`, lines 230 and 234).
 - Fix: hold a fresh literal an arrow returns at each call at its site
   alone in an aliased run too, as D-933 does in a held one.
-
-## I-826 — An overload's TS2394 of the strict check names no parameter or member
-
-- Program (PRF-023 round 2, 2026-12-19): `function f2(x: { b: number }):
-  void; function f2(x: { b?: number }) {}`.
-- TypeScript: accepts it.
-- Ours (`submilli`): TS2394 naming `writable-member-invariance`, its
-  chain only the hook's reason ("Type 'number | undefined' is not
-  assignable to type 'number'."): no "Types of parameters 'x' and 'x'
-  are incompatible", no property `b`; the same for `this` and methods.
-  The relation is unreported (`strict_signature_assignable`), so only the
-  fired reason is kept.
-- Fix: run the overload's relation reported where it fails, and keep its
-  chain (the parameter's and the member's), as the pin's reported
-  relations do.
-- Owner: DIA-004 (diagnostic repairs); pick up there.
 
 ## I-827 — The strict elaboration of nested assignments in literals is superlinear
 
@@ -16557,19 +16313,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   upstream note and its Linear issue.
 - Owner: INT-157.
 
-## I-892 — An error of rows O-20 and O-21 at a function's result names no cause and no repair
-
-- Program (PRF-031's behavior review, 2026-12-24; the rows' errors at the
-  base too): `type V = { v: string | null }; function use(h: () => V): void {
-  h().v = null; } function run(mk = () => ({ v: "a" })): void { use(mk); }`.
-- Ours: TS2345 with the pin's chain of types (`Type 'string | null' is not
-  assignable to type 'string'`, the related types swapped), which does not say
-  that the function may be another one whose result is held elsewhere, nor
-  what to write (`(): V => ({ v: "a" })`, or `const mk: () => V`).
-- Fix: a note that names the row and the part held elsewhere, with a rewrite
-  that writes the wider type where the value is made.
-- Owner: DIA-004 (a rewrite for each profile rule).
-
 ## I-893 — A literal's member that a computed key of the same literal may write again is taken as made there
 
 - Closed by PRF-109 (2026-12-28, D-1230): the later value is related to the member's
@@ -16887,13 +16630,13 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   S): S[]`.
 - TypeScript: accepted, a `{ v: number }[]` of one element.
 - Ours (`submilli`): TS2345 "Type predicate 'i is { v: number; }' is not
-  assignable to 'arg0 is Item'", naming row `guard-false-branch`. `S extends T` relates
+  assignable to 'arg0 is Item'", naming row `writable-member-invariance`. `S extends T` relates
   `{ v: number }` to `Item`, which row `writable-member-invariance` (O-21) rejects, so
   TypeScript's inference falls back to `Item` and the guard is compared with that.
 - Repair that works: `i is Item & { v: number }`; a `readonly v` in both.
 - **For the operator:** row `guard-constraint-variance` (O-434, `Proposed`), a relaxation of
   O-21 that PRF-110 recommends; PRF-112 builds it if it is approved.
-- The diagnostic, which should name O-21's row and the repair: owner DIA-004.
+- The diagnostic names O-21's row and writes the repair since DIA-004.
 
 ## I-912 — An array narrowed by a guard of its elements is not of its own type
 
@@ -16915,7 +16658,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`!row.some((c) => c === null)`).
 - **For the operator:** row `narrowed-reference-own-type` (O-435, `Proposed`), a relaxation
   of O-20 and O-21 that PRF-110 recommends; PRF-112 builds it if it is approved.
-- The diagnostic's repair: DIA-004.
+- The diagnostic writes the copy since DIA-004.
 
 ## I-915 — A read narrowed to a class takes an instance of another class of the same layout
 
@@ -17365,25 +17108,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the call, or the read. Tests: `crates/submilli-tsc/tests/absent_member_rules.rs`,
   `rules_in_both_modes.rs`; parity `1284`. The rest is I-1734.
 
-## I-1046 — Second errors and a repair of the class and module rows in rare forms
-
-- Found by PRF-008's reviews (the first fix check, 2026-12-27). Each program has an
-  error at its root in any case.
-- `(ns).default` and `const { default: h } = ns` of a module of the package's that has a
-  default export: STC0025 at `ns` ("the namespace `ns` read as a value") beside the
-  export's STC0115; `ns.default` has the export's alone.
-- `interface C { … } export interface C { … } export class C { … }`: STC0114 twice, beside
-  TypeScript's TS2395; with the class the one not exported, a STC0025 of the merged
-  interface beside STC0114.
-- `export { m as n }; export default n;` of a `const n`: the repair says `export { n };`,
-  a name the module exports already.
-- `type A = new (this: B) => B;`: TS2681 and STC0113 both.
-- Pin's behavior: its own errors alone (TS2395, TS2681).
-- Fix: `is_default_receiver` past parentheses and at a pattern; `merged_class` once for a
-  name; the repair asks whether the name is taken; a construct signature among the places
-  where TypeScript has no `this` parameter.
-- Owner: DIA-004.
-
 ## I-1074 — A write of a package's static through a consumer's class below one that lists it unmarked is refused
 
 - Program (INT-138's generated programs, 2026-12-27): a package's `class Base {
@@ -17509,20 +17233,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   itself leaves unsound of it.
 - Records: row `array-like-elements` (§12); parity
   `tests/lowering/1153_the_elements_of_an_array_like.ts`, in the ledger of upstream defects.
-
-## I-1108 — STC0128 speaks of a union where the source is none, and misses a source after an empty spread
-
-- Programs (PRF-009's behavior review, 2026-12-27), of `const s: string[] = ["a"]`:
-  `Array.from(s, (v: number) => typeof v)`, `Array.from<number>(s)`, `Array.from("ab", (v:
-  number) => v)`; and `const a: [] = []; const xs: number[] = Array.from(...a, { length: 2 })`.
-- TypeScript: an error at each of the first three (the elements are strings); the fourth is
-  `number[]` that holds `undefined`, which O-124 rejects.
-- Ours: the first three are refused, rightly, but STC0128 calls `string[]` "a member of the
-  source's union" and has the union's repair; the repair they need is the callback's
-  parameter type, or the type argument, set to the source's element type. The fourth is
-  accepted, as before the rule: `arguments` (`array_rules/from.rs`) stops at a tuple of no
-  element.
-- Owner: DIA-004 (the words and the repair; the spread with them).
 
 ## I-1134 — `new Array(n).fill(v)` with no type argument is `unknown[]`
 
@@ -17799,35 +17509,11 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: STC0093 there too, once the operator approves the row.
 - Owner: PRF-112 (the operator's decision first).
 
-## I-1258 — A pattern's variables, told apart by one of them, get no note of a refused narrowing
-
-- Found by PRF-052 (2026-12-27): `type U = { p: { a: number }; other: string }
-  | { p: null; other: number }; function f(u: U, q: { b: number } | null):
-  number { const { p, other } = u; if (p === q) { return other; } return 0; }`.
-- TypeScript: no error. Here TS2322 on `other`, as row
-  `narrowing-equality-overlap` says, with no note that names the row, where
-  `u.p === q` with `return u.other` has one. The variables' types come from a
-  walk of the pattern (`getNarrowedTypeOfSymbol`), of which no read is noted
-  for any row of a narrowing (`Checker::note_walk_ends`).
-- Fix: note the read of the variable at the end that walk met.
-- Owner: DIA-004.
-
 ## I-1259 — An equality in a function whose result is inferred may leave out a type its object is of
 
 - Closed by PRF-111 (2026-12-28, D-1301): a mapped and an instantiated type are told by the members
   they are made of. A type that names the function's own result is told once it is inferred, and may
   be of one object with the other till then. Tests: `src/overlap_hook_tests.rs`; parity `1286`.
-
-## I-1260 — A spread of a value that keeps `void` past a test gives an error with no note
-
-- Found by PRF-052's review (2026-12-27), row `void-member-narrowing`:
-  `function f(g: () => P | void): number { const r = g(); if (r) { const o =
-  { ...r }; return o.x; } return 0; }` of a `P` of `x`.
-- TypeScript: no error. Here TS2339 on the type `{}`, as the row says (`r` may
-  be another value than a `P`), with no note that names the row and the
-  result to declare: the read is of the literal's type, not of `r`'s.
-- Fix: follow a `const`'s object literal to its spreads in `void_note`.
-- Owner: DIA-004.
 
 ## I-1261 — Many spreads of one value in the literal of a keyed pattern are read for each name again
 
@@ -19761,3 +19447,79 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   | P)` that reads `p.v` (D-1408 (3)).
 - `Proposed` row `setter-only-in-test`.
 - Owner: PRF-112 (the operator's decision first).
+
+## I-2094 — A method that returns the call of one with two results: an internal failure
+
+- Program (DIA-004's Rust review, 2026-12-29; its review base `74c0e5e0` gives the same):
+
+  ```ts
+  class K { x = 1; }
+  class M {
+    run(): K { return this.make(); }
+    make() { if ("a".length > 0) { return new K(); } return { x: 2 }; }
+  }
+  return 1;
+  ```
+
+- TypeScript accepts it; the runtime's rule `nominal-classes` refuses `{ x: 2 }` as a `K`.
+- Ours: "internal compiler failure during Infer: nil node dereference", so the program
+  publishes nothing, that error neither. I-985 gives the same message for another program.
+- The same of `enum E { A, B } let n = 1; const e: E = n; return 1; n + 1;`, which the rule
+  `nominal-enums` refuses at `n`; without the `return 1;` it is published (fix check 1).
+- Owner: HRD-002, with the program as a test.
+
+## I-2095 — A generic function made from another and held at a generic type names a type parameter outside its scope
+
+- Program (DIA-004's Rust review, 2026-12-29; its review base `74c0e5e0` gives the same):
+
+  ```ts
+  function pipe<A extends unknown[], B>(f: (a: A) => B): (...a: A) => B { return f; }
+  export function id<T>(x: T): T { return x; }
+  export const gs: (typeof id)[] = [pipe(id)];
+  export const o: { f: typeof id } = { f: pipe(id) };
+  ```
+
+- TypeScript: TS2322 at `return f`, whose parameter is no rest one, and at `pipe(id)` in `gs`
+  and in `o`, whose type is `(x: T) => [x: T]`.
+- Ours: the three errors from the check alone (`submilli-tsc check`), but the compile ends
+  with "the typed AST is invalid: a type names a type parameter outside its scope" and
+  publishes nothing, those errors neither. (I-1948 has the message for a
+  declaration written by hand.)
+- Owner: INT-098 (the audit that closes the full lowering).
+
+## I-2096 — Nested conditionals that each test an element take time that grows faster than the source
+
+- Found by DIA-004's Rust review, 2026-12-29; its review base `74c0e5e0` takes as long. Of 300
+  nested `xs[i] ? xs[i] ? … 1 : 2 : 2` the compile takes 20 s, of which the check alone
+  (`submilli-tsc check`) is 12 s; of 900 it takes more than 100 s.
+- Not known: whether the pin's own check takes as long on it. No repair or hint is asked for
+  there, as the program has no error.
+- Owner: HRD-002.
+
+## I-2097 — Edits of the repairs that leave an error of another kind
+
+- Programs (DIA-004's behavior review, fix check 1, 2026-12-29). Each edit parses, and the
+  program with it has an error that says what is left; a better edit, or the note alone, would
+  take one step less:
+  - STC0006: `namespace S { export const on = !0; }` gives `!0 as const` (TS1355); a member that
+    reads `S.g` in its own value gives TS7022 and TS2448; a namespace used above it, TS2448.
+  - STC0074 and `nominal-enums`: the type a written name stands for in its own module, where the
+    place has another type of that name (`Secret`, `E` declared in both): TS2416, TS2345. The
+    edit asks whether the name resolves (D-1426), not to what.
+  - STC0078: a method that a class of another module overrides becomes a field: TS2425, and
+    TS2855 where the override calls `super.m()`.
+  - STC0079: a read written otherwise (`xs[i /* it */]` beside `xs[i]`) stays: TS2531.
+  - STC0065: `...r: any` gives `...r: unknown` (TS2370), for `unknown[]`.
+  - STC0126: a comment between the property before and `__proto__` goes with it.
+- Owner: DIA-005 (the evaluation set of common mistakes, whose repairs are applied).
+
+## I-2098 — STC0079's edit does not count a call that no call expression writes
+
+- Programs (DIA-004's behavior review, fix check 1, 2026-12-29): between the test and a later
+  read of `xs[i]`, a `toString` that `` `${t}` `` or `"" + t` runs, an iterator's `next`, another
+  getter, or a type predicate, whose body removes the element. The edit `const value = xs[i];`
+  gives the later read the element before that; JavaScript reads the one after.
+- An assignment and a call are counted (D-1426).
+- Fix: count an operand or a part of a template that is an object, a `for … of`, a spread, and a
+  read of a getter; or read the bodies of the predicates.
+- Owner: DIA-005.

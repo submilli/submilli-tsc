@@ -41,7 +41,7 @@ fn found(source: &str) -> Vec<Found> {
             (
                 source[start..end].to_string(),
                 diagnostic.message.clone(),
-                diagnostic.help.clone(),
+                common::rule_help(diagnostic),
             )
         })
         .collect()

@@ -516,6 +516,11 @@ impl<'a> Checker<'a> {
                                     Node::NIL, /*flowContainer*/
                                     get_flow_node_of_node(self.ast, location),
                                 );
+                                // SUBMILLI INTERVENTION (O-253): the ends that
+                                // the walk of the pattern met are noted at the
+                                // read (`note_pattern_walk`, I-1258); Go:
+                                // checker/checker.go:getNarrowedTypeOfSymbol
+                                self.note_pattern_walk(pattern, location);
                                 if self.ty(narrowed_type).flags.intersects(TypeFlags::NEVER) {
                                     t = self.never_type;
                                 } else {
