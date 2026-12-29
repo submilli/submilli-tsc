@@ -301,17 +301,17 @@ export function f(v: Record<string, unknown>): v is Record<string, string> {
   const ks = Object.keys(v); for (let i = 0; i < ks.length; i++) {
     if (typeof v[ks[i]] !== "string") return false; } return true; }
 
-//// STC0082: an index over the entries (I-900)
+//// ok: an index over the entries
 export function f(v: object): v is Record<string, string> {
   const es = Object.entries(v); for (let i = 0; i < es.length; i++) {
     if (typeof es[i][1] !== "string") return false; } return true; }
 
-//// STC0082: a pair by a name declared before (I-900)
+//// ok: a pair by a name declared before
 export function f(v: object): v is Record<string, string> {
   let p: [string, unknown]; for (p of Object.entries(v)) {
     if (typeof p[1] !== "string") return false; } return true; }
 
-//// STC0082: names of a pattern declared before (I-900)
+//// ok: names of a pattern declared before
 export function f(v: object): v is Record<string, string> {
   let k: string; let e: unknown; for ([k, e] of Object.entries(v)) {
     if (typeof e !== "string") return false; } return true; }
@@ -854,7 +854,7 @@ export function f(v: string | number, xs: string[][]): v is string {
   const row = xs[3] ?? xs[4]; try { if (row.length === 0) { } return typeof v === "string"; }
     catch { return false; } }
 
-//// STC0083: member by a pattern (I-900)
+//// ok: member by a pattern
 export function f(v: string | number, o: { rows: string[] }): v is string {
   const { rows } = o; try { if (rows.length === 0) { } return typeof v === "string"; } catch {
     return false; } }
@@ -864,7 +864,7 @@ export function f(v: string | number, xs: string[][]): v is string {
   const [row] = xs; try { if (row.length === 0) { } return typeof v === "string"; } catch {
     return false; } }
 
-//// STC0083: element of a tuple by a pattern (I-900)
+//// ok: element of a tuple by a pattern
 export function f(v: string | number, xs: [string[]]): v is string {
   const [row] = xs; try { if (row.length === 0) { } return typeof v === "string"; } catch {
     return false; } }
@@ -997,17 +997,17 @@ export function f(v: string | number, xs: string[][]): v is string {
 export function f(v: string | number, xs: number[]): v is string {
   try { const n = xs[9]; return typeof v === "string"; } catch { return false; } }
 
-//// STC0083: the first element past a push (I-2486)
+//// ok: the first element past a push
 export function f(v: string | number, xs: string[][]): v is string {
   xs.push(["a"]); const row = xs[0]; try { if (row.length === 0) { } return typeof v === "string";
     } catch { return false; } }
 
-//// STC0083: the first of three, one of them taken (I-2486)
+//// ok: the first of three, one of them taken
 export function f(v: string | number, xs: string[][]): v is string {
   if (xs.length < 3) throw new Error("x"); xs.pop(); const row = xs[0]; try {
     if (row.length === 0) { } return typeof v === "string"; } catch { return false; } }
 
-//// STC0083: the indices written out (I-2486)
+//// ok: the indices written out
 export function f(v: string | number, xs: string[][]): v is string {
   if (xs.length < 2) throw new Error("x"); for (const i of [0, 1]) { const row = xs[i]; try {
     if (row.length === 0) { } } catch { return false; } } return typeof v === "string"; }
@@ -1045,7 +1045,7 @@ export function f(v: unknown, rows: string[][]): v is string {
   let i = rows.length - 1; rows.pop(); while (i >= 0) { try { rows[i].length; } catch {
     return false; } i--; } return typeof v === "string"; }
 
-//// STC0083: down, pop before start (I-900)
+//// ok: down, pop before start
 export function f(v: unknown, rows: string[][]): v is string {
   rows.pop(); for (let i = rows.length - 1; i >= 0; i--) { try { rows[i].length; } catch {
     return false; } } return typeof v === "string"; }
@@ -1163,7 +1163,7 @@ function cut(r: string[][]) { r.length = 0; }
 export function f(v: unknown, rows: string[][], n: number): v is string { cut(rows); try {
   rows[0].length; } catch { return false; } return typeof v === "string"; }
 
-//// STC0083: sorted since (I-900)
+//// ok: sorted since
 export function f(v: unknown, rows: string[][]): v is string {
   if (rows.length < 1) return typeof v === "string"; rows.sort(); rows.reverse(); try {
     rows[0].length; } catch { return false; } return typeof v === "string"; }
@@ -1498,7 +1498,7 @@ export function f(v: string | number, m: Record<string, string[]>, o: Record<str
   for (const k of Object.keys(o)) { const p = m[k]; try { if (p.length === 0) { } } catch {
     return false; } } return typeof v === "string"; }
 
-//// STC0083: a way down past none of its own (I-2486)
+//// ok: a way down past none of its own
 export function f(v: string | number, xs: string[][]): v is string {
   let i = xs.length; while (i > 0) { i--; const p = xs[i]; try { if (p.length === 0) { } } catch {
     return false; } } return typeof v === "string"; }
@@ -1523,13 +1523,13 @@ export function f(v: string | number, xs: string[][]): v is string {
   if (xs.length < 1) return typeof v === "string"; xs.sort(); const p = xs[0]; try {
     if (p.length === 0) { } } catch { return false; } return typeof v === "string"; }
 
-//// STC0083: a row of a row within it (I-2486)
+//// ok: a row of a row within it
 export function f(v: string | number, xs: string[][][]): v is string {
   for (let i = 0; i < xs.length; i++) { for (let j = 0; j < xs[i].length; j++) {
     const p = xs[i][j]; try { if (p.length === 0) { } } catch { return false; } } }
     return typeof v === "string"; }
 
-//// STC0083: a member that an in tells of (I-2486)
+//// ok: a member that an in tells of
 export function f(v: string | number, m: Record<string, string[]>): v is string {
   if (!("a" in m)) return typeof v === "string"; const p = m["a"]; try { if (p.length === 0) { } }
     catch { return false; } return typeof v === "string"; }
@@ -1615,37 +1615,37 @@ export function f(v: string | number, xs: string[][]): v is string {
   const ys = [...xs, ["b"]]; const p = ys[1]; try { if (p.length === 0) { } } catch { return false;
     } return typeof v === "string"; }
 
-//// STC0083: an index that is not the length (I-2486)
+//// ok: an index that is not the length
 export function f(v: string | number, xs: string[][]): v is string {
   for (let i = 0; i !== xs.length; i++) { const p = xs[i]; try { if (p.length === 0) { } } catch {
     return false; } } return typeof v === "string"; }
 
-//// STC0083: down to an index that is not minus one (I-2486)
+//// ok: down to an index that is not minus one
 export function f(v: string | number, xs: string[][]): v is string {
   for (let i = xs.length - 1; i !== -1; i--) { const p = xs[i]; try { if (p.length === 0) { } }
     catch { return false; } } return typeof v === "string"; }
 
-//// STC0083: up to another index that is within it (I-2486)
+//// ok: up to another index that is within it
 export function f(v: string | number, xs: string[][]): v is string {
   for (let i = 0; i < xs.length; i++) { for (let j = 0; j <= i; j++) { const p = xs[j]; try {
     if (p.length === 0) { } } catch { return false; } } } return typeof v === "string"; }
 
-//// STC0083: a member of a record that is written there (I-2486)
+//// ok: a member of a record that is written there
 export function f(v: string | number, xs: string[][]): v is string {
   const m: Record<string, string[]> = { a: [] }; const p = m["a"]; try { if (p.length === 0) { } }
     catch { return false; } return typeof v === "string"; }
 
-//// STC0083: an element of a list written there that is shortened since (I-2486)
+//// ok: an element of a list written there that is shortened since
 export function f(v: string | number, xs: string[][]): v is string {
   const ys = [["a"]]; const p = ys[0]; ys.pop(); try { if (p.length === 0) { } } catch {
     return false; } return typeof v === "string"; }
 
-//// STC0083: what a parameter gets by default of its own function (I-2486)
+//// ok: what a parameter gets by default of its own function (I-2486)
 export function f(v: string | number, xs: string[][]): v is string {
   const g = (r: string[] = g()): string[] => r; const p = g(["a"]); try { if (p.length === 0) { } }
     catch { return false; } return typeof v === "string"; }
 
-//// STC0083: down from a name of less than the length (I-2486)
+//// ok: down from a name of less than the length
 export function f(v: string | number, xs: string[][]): v is string {
   const n = xs.length - 1; for (let i = n; i >= 0; i--) { const p = xs[i]; try {
     if (p.length === 0) { } } catch { return false; } } return typeof v === "string"; }

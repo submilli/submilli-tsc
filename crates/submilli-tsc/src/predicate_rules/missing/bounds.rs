@@ -1,15 +1,12 @@
-//! Whether what an index reads of an array, a string or a record is there (D-1561):
-//! where a test on each way to the read tells that the index is within it, and
-//! nothing that is run since may take an element away. `v[i]` past `i < v.length`
-//! of an `i` that starts at a whole number and only goes up, or past `i >= 0` of
-//! one that starts at the last element and only goes down, each as far before or
-//! past `i` as the test allows (`v[i - 1]`, `i < v.length - 1`); `v[0]` past
-//! `v.length > 0`, and `v[v.length - 1]`; an index or a key that a loop takes of
-//! the value itself (`v.keys()`, `Object.keys(m)`, a `for`-`in`); and what is
-//! written with that many elements (`["a", "b"]`, `text.split(",")`).
+//! Whether what an index reads of an array, a string or a record is there (D-1561,
+//! PRF-245): where the flow to the read tells that the index is within it (`least`), or
+//! that the key is one of the record's: an index or a key that a loop takes of the
+//! value itself (`v.keys()`, `Object.keys(m)`, a `for`-`in`), one that is tested
+//! (`"a" in m`), or one that it is written with (`{ a: 1 }`); and nothing that is run
+//! since may take it away.
 //!
 //! What it does not own: a name that is given such an element (`missing`), and what
-//! an element that is there holds: one that was given a missing value is not told.
+//! an element that is there holds (`stored`).
 
 #![deny(
     clippy::unwrap_used,
@@ -31,126 +28,172 @@
 
 use std::rc::Rc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{NAMES, Passed, equality, sides, whole};
+use super::least::loop_of;
+use super::{Passed, function_around, whole};
 use crate::ast::{
-    Ast, get_containing_function, get_source_file_of_node, is_access_expression,
-    is_assignment_target, is_node_descendant_of, is_optional_chain, skip_parentheses,
+    Ast, get_containing_function, get_function_flags, get_source_file_of_node,
+    is_access_expression, is_assignment_expression, is_assignment_target, is_optional_chain,
+    is_var_const, skip_parentheses,
 };
+use crate::binder::{is_narrowable_operand, is_narrowable_reference};
 use crate::predicate_rules::Rules;
-use crate::predicate_rules::members::{past_casts, past_marks, past_negations, uses_of, write_of};
+use crate::predicate_rules::members::{
+    as_it_is_used, past_casts, past_marks, past_negations, uses_of,
+};
 use crate::predicate_rules::throws::Within;
-use crate::predicate_rules::writers::{Doing, Effect, Key, Value, is_writer};
-use crate::prelude::{Node, SymbolId, SyntaxKind};
+use crate::predicate_rules::writers::{Act, Doing, Effect, Key, Value, is_writer};
+use crate::prelude::{FunctionFlags, Name, Node, SymbolId, SyntaxKind, TypeId};
 
 /// The calls of a function that may take an element from an array, where it is
 /// told of each when it is run.
-pub(in crate::predicate_rules) type Shorteners = Rc<[Node]>;
+pub(in crate::predicate_rules) type Shorteners = Rc<[Shortener]>;
+
+/// A call that may shorten an array.
+#[derive(Clone, Copy)]
+pub(in crate::predicate_rules) struct Shortener {
+    pub(super) at: Node,
+    pub(super) taken: Taken,
+}
+
+/// How many elements a call may take from one array.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Taken {
+    One,
+    /// As many as it says, by a method of the array itself.
+    Some,
+    /// As many as it likes, or it gives another in the array's place.
+    Any,
+}
+
+/// By what an array is held, which tells what may give another in its place.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::predicate_rules) enum Held {
+    /// A name that is given nothing else.
+    Name,
+    /// A member of an object.
+    Member,
+    /// An element of another array, or a member of a record.
+    Element,
+}
+
+/// A step from a name to what is read.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Part {
+    Member(Name),
+    /// By the value of this name.
+    By(SymbolId),
+    Place(usize),
+}
+
+/// What is read by an index in a function: the name it starts from (`NIL` for
+/// `this`), and the steps from there.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(in crate::predicate_rules) struct Array {
+    function: Node,
+    root: SymbolId,
+    path: Rc<[Part]>,
+}
 
 /// A read by an index.
-struct Row {
+pub(super) struct Row {
     /// The read.
-    node: Node,
-    /// What is read, past marks: a name or a member of one.
-    array: Node,
+    pub(super) node: Node,
+    /// What is read.
+    pub(super) array: Array,
+    /// The name that it starts from, if it is no `this`.
+    pub(super) root: Option<SymbolId>,
+    /// The names that it is read by (`v[i]` of `v[i][j]`).
+    pub(super) keys: Vec<SymbolId>,
     /// The function that reads it.
-    function: Node,
-    /// Whether it is a member, which a write may give another value.
-    is_member: bool,
+    pub(super) function: Node,
+    held: Held,
+    /// Whether it is not the name itself.
+    pub(super) is_member: bool,
     /// The calls of the function that may shorten it.
-    shorteners: Shorteners,
+    pub(super) shorteners: Shorteners,
 }
 
-/// How the variable of an index goes over an array.
-#[derive(Clone, Copy)]
-enum Way {
-    /// From this whole number, only up.
-    Up(usize),
-    /// From so many before the length, only down.
-    Down(usize),
-}
-
-/// An index as it is written: a variable, and how far past or before it.
-#[derive(Clone, Copy)]
-struct Index {
-    name: Node,
-    past: usize,
-    before: usize,
-}
-
-/// Whether `effect` may take an element from an array, or give the member that
-/// holds one another.
-fn may_shorten(ast: &Ast, effect: &Effect, is_member: bool) -> bool {
+/// Whether `effect` may take an element from an array that is `held` so, or give
+/// another in its place.
+fn may_shorten(ast: &Ast, effect: &Effect, held: Held) -> bool {
     if effect.adds {
         return false;
     }
     let is_told = !matches!(effect.value, Value::Moved | Value::Removed);
     match effect.key {
-        Key::Named(name) => is_member || !is_told || ast.names.text(&name) == "length",
-        Key::Element => !is_told,
-        _ => true,
+        Key::Named(name) => held != Held::Name || !is_told || ast.names.text(&name) == "length",
+        Key::Element => held == Held::Element || !is_told,
+        Key::Any => true,
     }
+}
+
+/// The method that `node` calls.
+fn method_of(ast: &Ast, node: Node) -> Option<&str> {
+    let callee = (node.kind(ast) == SyntaxKind::CallExpression)
+        .then(|| skip_parentheses(ast, node.expression(ast)))?;
+    (callee.kind(ast) == SyntaxKind::PropertyAccessExpression).then(|| callee.name(ast).text(ast))
 }
 
 /// Whether `node` calls a method that leaves an array as long as it is, or longer.
 fn only_orders(ast: &Ast, node: Node) -> bool {
-    node.kind(ast) == SyntaxKind::CallExpression && {
-        let callee = skip_parentheses(ast, node.expression(ast));
-        callee.kind(ast) == SyntaxKind::PropertyAccessExpression
-            && matches!(
-                callee.name(ast).text(ast),
-                "sort" | "reverse" | "fill" | "copyWithin"
-            )
+    matches!(
+        method_of(ast, node),
+        Some("sort" | "reverse" | "fill" | "copyWithin" | "unshift")
+    )
+}
+
+/// Whether `name` is one of an element.
+pub(super) fn is_place(ast: &Ast, name: Name) -> bool {
+    let text = ast.names.text(&name);
+    text.starts_with(|first: char| first.is_ascii_digit())
+}
+
+/// Whether `node` gives an element a value, `v[0] = e`, where the flow has a node of its
+/// own of it ([`Passed::Grown`]).
+fn is_element_set(ast: &Ast, node: Node) -> bool {
+    if node.kind(ast) != SyntaxKind::BinaryExpression
+        || node.operator_token(ast).kind(ast) != SyntaxKind::EqualsToken
+    {
+        return false;
+    }
+    let target = node.left(ast);
+    target.kind(ast) == SyntaxKind::ElementAccessExpression
+        && is_narrowable_operand(ast, target.expression(ast))
+}
+
+/// Whether `node` calls a method that never makes an array longer, or gives an element
+/// that is there another value (`v[0] &&= e`).
+fn leaves_as_long(ast: &Ast, node: Node) -> bool {
+    node.kind(ast) == SyntaxKind::BinaryExpression
+        && node.operator_token(ast).kind(ast) == SyntaxKind::AmpersandAmpersandEqualsToken
+        || matches!(
+            method_of(ast, node),
+            Some("sort" | "reverse" | "fill" | "copyWithin" | "pop" | "shift")
+        )
+}
+
+/// How many elements the call `node`, which writes an array itself, takes.
+fn taken_by(ast: &Ast, node: Node) -> Taken {
+    match method_of(ast, node) {
+        Some("pop" | "shift") => Taken::One,
+        Some("splice") => Taken::Some,
+        _ => Taken::Any,
     }
 }
 
-/// The name, and the whole number that is added to it or (`before`) taken from it,
-/// that `node` is written as.
-fn index_of(ast: &Ast, node: Node) -> Option<Index> {
-    let node = skip_parentheses(ast, node);
-    if node.kind(ast) == SyntaxKind::Identifier {
-        return Some(Index {
-            name: node,
-            past: 0,
-            before: 0,
-        });
-    }
-    if node.kind(ast) != SyntaxKind::BinaryExpression {
-        return None;
-    }
-    let name = skip_parentheses(ast, node.left(ast));
-    let by = whole(ast, node.right(ast))?;
-    let (past, before) = match node.operator_token(ast).kind(ast) {
-        SyntaxKind::PlusToken => (by, 0),
-        SyntaxKind::MinusToken => (0, by),
-        _ => return None,
-    };
-    (name.kind(ast) == SyntaxKind::Identifier).then_some(Index { name, past, before })
-}
-
-/// The comparison by order that holds where one by `operator` has the outcome
-/// `outcome`.
-fn order(operator: SyntaxKind, outcome: bool) -> SyntaxKind {
-    match (operator, outcome) {
-        (SyntaxKind::LessThanToken, false) => SyntaxKind::GreaterThanEqualsToken,
-        (SyntaxKind::LessThanEqualsToken, false) => SyntaxKind::GreaterThanToken,
-        (SyntaxKind::GreaterThanToken, false) => SyntaxKind::LessThanEqualsToken,
-        (SyntaxKind::GreaterThanEqualsToken, false) => SyntaxKind::LessThanToken,
-        (operator, _) => operator,
-    }
-}
-
-/// Whether `node` is written `-1`.
-fn is_minus_one(ast: &Ast, node: Node) -> bool {
-    let node = skip_parentheses(ast, node);
-    node.kind(ast) == SyntaxKind::PrefixUnaryExpression
-        && node.operator(ast) == SyntaxKind::MinusToken
-        && whole(ast, node.operand(ast)) == Some(1)
+/// Whether `declaration`, of a pattern, is the first of a pair, with no default.
+pub(super) fn is_first_of_pair(ast: &Ast, declaration: Node) -> bool {
+    let pattern = declaration.parent(ast);
+    pattern.kind(ast) == SyntaxKind::ArrayBindingPattern
+        && pattern.elements(ast).iter().next() == Some(declaration)
+        && declaration.initializer(ast).is_nil()
+        && declaration.dot_dot_dot_token(ast).is_nil()
 }
 
 /// The outermost function around `node`, if one is.
-fn outermost_of(ast: &Ast, node: Node) -> Option<Node> {
+pub(super) fn outermost_of(ast: &Ast, node: Node) -> Option<Node> {
     let mut outermost = None;
     let mut at = get_containing_function(ast, node);
     while at.is_some() {
@@ -160,35 +203,94 @@ fn outermost_of(ast: &Ast, node: Node) -> Option<Node> {
     outermost
 }
 
-/// The name that `node`, a name or a member of one, starts from.
-fn root_of(ast: &Ast, node: Node) -> Node {
-    let mut root = node;
-    while root.kind(ast) == SyntaxKind::PropertyAccessExpression {
+/// What the path `node` starts from: a name, `this`, or another expression.
+pub(super) fn root_of(ast: &Ast, node: Node) -> Node {
+    let mut root = past_casts(ast, node);
+    while is_access_expression(ast, root) {
         root = past_casts(ast, root.expression(ast));
     }
     root
 }
 
+/// The members that every object has of its prototype.
+const INHERITED: &[&str] = &[
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "__proto__",
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+];
+
+/// The methods of the prelude that run the function they are given before they return,
+/// and keep it nowhere.
+const RUNS: &[&str] = &[
+    "every",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "flatMap",
+    "forEach",
+    "from",
+    "map",
+    "reduce",
+    "reduceRight",
+    "replace",
+    "replaceAll",
+    "some",
+    "sort",
+    "toSorted",
+];
+
+/// The string or the number that `key` is written as.
+fn key_written(ast: &Ast, key: Node) -> Option<&str> {
+    let key = skip_parentheses(ast, key);
+    matches!(
+        key.kind(ast),
+        SyntaxKind::StringLiteral
+            | SyntaxKind::NoSubstitutionTemplateLiteral
+            | SyntaxKind::NumericLiteral
+    )
+    .then(|| key.text(ast))
+}
+
 impl Rules<'_, '_, '_> {
-    /// Whether the read `node` by an index meets an element that is there: of a
-    /// parameter that is given what its type says, in a guard that writes nothing,
-    /// so that no element was given what is missing.
+    /// Whether the read `node` by an index meets an element that is there, and that was
+    /// not given what is missing: it throws nothing then.
     pub(in crate::predicate_rules) fn is_element_there(
         &mut self,
         node: Node,
         within: &Within,
     ) -> bool {
-        let ast = self.ast;
-        if node.kind(ast) != SyntaxKind::ElementAccessExpression {
+        if node.kind(self.ast) != SyntaxKind::ElementAccessExpression {
             return false;
         }
-        let root = root_of(ast, past_casts(ast, node.expression(ast)));
+        let of = node.expression(self.ast);
+        self.is_within_bounds(node)
+            && !self.may_hold_missing(node, within)
+            && !self.may_lack_in_place(node, within)
+            // (No getter gives an element of an array.)
+            && (self.is_array_value(of) || self.is_string_value(of) || !self.may_run_getter(node))
+    }
+
+    /// Whether `root` is a parameter that the caller of the guard gives what its type
+    /// says.
+    pub(super) fn is_given_by_caller(&mut self, root: Node, within: &Within) -> bool {
+        let ast = self.ast;
         if root.kind(ast) != SyntaxKind::Identifier {
             return false;
         }
         let symbol = self.checker.get_resolved_symbol(root);
         let declaration = self.checker.sym(symbol).value_declaration;
-        let is_given = declaration.is_some()
+        declaration.is_some()
             && declaration.kind(ast) == SyntaxKind::Parameter
             && declaration.initializer(ast).is_nil()
             && declaration.name(ast).kind(ast) == SyntaxKind::Identifier
@@ -196,28 +298,21 @@ impl Rules<'_, '_, '_> {
             && within
                 .iter()
                 .skip(1)
-                .all(|&(function, _)| function != declaration.parent(ast));
-        let Some(outermost) = outermost_of(ast, node).filter(|_| is_given) else {
-            return false;
-        };
-        let effects = self.effects_of(outermost);
-        !effects.unknown && effects.writes.is_empty() && self.is_within_bounds(node)
+                .all(|&(function, _)| function != declaration.parent(ast))
     }
 
-    /// Whether the read `node` by an index is within what it reads: by a test on
-    /// each way to it.
+    /// Whether the read `node` by an index, or of a member by its name, is of what is
+    /// there: by what each way to it tells.
     pub(super) fn is_within_bounds(&mut self, node: Node) -> bool {
         let ast = self.ast;
-        if node.kind(ast) != SyntaxKind::ElementAccessExpression {
-            return false;
-        }
         let array = past_casts(ast, node.expression(ast));
-        let key = skip_parentheses(ast, node.argument_expression(ast));
-        let function = get_containing_function(ast, node);
-        if function.is_nil() {
+        let function = function_around(ast, node);
+        if function.is_nil() || is_optional_chain(ast, node) {
             return false;
         }
-        if let Some(place) = whole(ast, key)
+        let key = (node.kind(ast) == SyntaxKind::ElementAccessExpression)
+            .then(|| skip_parentheses(ast, node.argument_expression(ast)));
+        if let Some(place) = key.and_then(|key| whole(ast, key))
             && self.is_made_with(array, place, function)
         {
             return true;
@@ -225,63 +320,139 @@ impl Rules<'_, '_, '_> {
         let Some(row) = self.row_of(node, array, function) else {
             return false;
         };
-        if self.is_key_of_loop(&row, key) {
+        if self.is_key_there(&row) {
             return true;
         }
-        if !self.is_array_value(array) && !self.is_string_value(array) {
+        let Some(key) = key else {
             return false;
+        };
+        self.is_key_of_loop(&row, key)
+            || (self.is_array_value(array) || self.is_string_value(array))
+                && self.is_index_within(&row, key)
+    }
+
+    /// The path that `node` reads from a name or `this` (`NIL`).
+    pub(super) fn path_read(&mut self, node: Node) -> Option<(SymbolId, Vec<Part>)> {
+        let ast = self.ast;
+        let mut path = Vec::new();
+        let mut at = past_casts(ast, node);
+        while is_access_expression(ast, at) {
+            path.push(self.part_read(at)?);
+            at = past_casts(ast, at.expression(ast));
         }
-        let place = whole(ast, key).or_else(|| {
-            let by = self.less_than_length(key, &row)?;
-            by.checked_sub(1)
-        });
-        if let Some(place) = place {
-            // (`v[v.length - 1]` asks for as many as it takes off.)
-            return self.has_place(&row, place);
+        path.reverse();
+        let root = match at.kind(ast) {
+            SyntaxKind::ThisKeyword => SymbolId::NIL,
+            SyntaxKind::Identifier => {
+                let symbol = self.checker.get_resolved_symbol(at);
+                Some(symbol).filter(|&symbol| symbol != SymbolId::NIL)?
+            }
+            _ => return None,
+        };
+        Some((root, path))
+    }
+
+    /// The step that the access `node` is.
+    pub(super) fn part_read(&mut self, node: Node) -> Option<Part> {
+        let ast = self.ast;
+        if node.kind(ast) == SyntaxKind::PropertyAccessExpression {
+            return Some(Part::Member(node.name(ast).text_name(ast)));
         }
-        index_of(ast, key).is_some_and(|index| self.is_index_within(&row, index))
+        let mut key = skip_parentheses(ast, node.argument_expression(ast));
+        if key.kind(ast) == SyntaxKind::Identifier {
+            let symbol = self.checker.get_resolved_symbol(key);
+            match self.value_of_const(symbol) {
+                Some(value) if key_written(ast, value).is_some() => key = value,
+                _ => {
+                    return Some(symbol)
+                        .filter(|&symbol| symbol != SymbolId::NIL)
+                        .map(Part::By);
+                }
+            }
+        }
+        if let Some(place) = whole(ast, key) {
+            return Some(Part::Place(place));
+        }
+        (key.kind(ast) != SyntaxKind::NumericLiteral)
+            .then(|| key_written(ast, key))
+            .flatten()
+            .map(|text| Part::Member(ast.names.intern(text)))
+    }
+
+    /// Whether `node` reads what `row` does.
+    pub(super) fn is_read_of(&mut self, node: Node, row: &Row) -> bool {
+        self.path_read(node)
+            .is_some_and(|(root, path)| root == row.array.root && *path == *row.array.path)
     }
 
     /// The read `node` of `array` in `function`, where the name it starts from is
     /// given nothing else and the flow tells what may shorten it.
-    fn row_of(&mut self, node: Node, array: Node, function: Node) -> Option<Row> {
+    pub(super) fn row_of(&mut self, node: Node, array: Node, function: Node) -> Option<Row> {
+        let mut row = self.row_unasked(node, array, function)?;
+        if !row.is_member && self.is_string_value(array) {
+            return Some(row);
+        }
+        let of_all = self.shorteners_of(function, row.held)?;
+        let own = match row.root {
+            Some(root) => self.own_shorteners(root, function, row.held)?,
+            None => Rc::from([]),
+        };
+        row.shorteners = if own.is_empty() {
+            of_all
+        } else {
+            of_all.iter().chain(own.iter()).copied().collect()
+        };
+        Some(row)
+    }
+
+    /// [`Self::row_of`], where what may shorten it is not asked.
+    pub(super) fn row_unasked(&mut self, node: Node, array: Node, function: Node) -> Option<Row> {
         let ast = self.ast;
-        let root = root_of(ast, array);
-        let is_member = root != array;
-        let is_name = root.kind(ast) == SyntaxKind::Identifier;
-        let symbol = is_name.then(|| self.checker.get_resolved_symbol(root));
-        if symbol.map_or(root.kind(ast) != SyntaxKind::ThisKeyword, |symbol| {
-            self.checker.is_symbol_assigned(symbol)
-        }) {
+        let (start, path) = self.path_read(array)?;
+        let root = Some(start).filter(|&root| root != SymbolId::NIL);
+        if root.is_some_and(|root| self.checker.is_symbol_assigned(root)) {
             return None;
         }
-        let shorteners = if !is_member && self.is_string_value(array) {
-            Rc::from([])
-        } else {
-            let of_all = self.shorteners_of(function, is_member)?;
-            match symbol {
-                Some(symbol) => {
-                    let own = self.own_shorteners(symbol, function)?;
-                    if own.is_empty() {
-                        of_all
-                    } else {
-                        of_all.iter().chain(own.iter()).copied().collect()
-                    }
+        let mut keys = Vec::new();
+        let mut held = Held::Name;
+        for part in &path {
+            match *part {
+                // (`m["1"]` is what `m[n]` may write too.)
+                Part::Member(name) if is_place(ast, name) => {
+                    held = Held::Element;
                 }
-                None => of_all,
+                Part::Member(_) if held == Held::Name => held = Held::Member,
+                Part::Member(_) => {}
+                Part::Place(_) => held = Held::Element,
+                Part::By(key) => {
+                    held = Held::Element;
+                    // (One that another function gives a value is told nowhere.)
+                    if self.checker.is_symbol_assigned(key) && !self.is_whole_in(key, function) {
+                        return None;
+                    }
+                    keys.push(key);
+                }
             }
-        };
+        }
+        let is_member = !path.is_empty();
         Some(Row {
             node,
-            array,
+            array: Array {
+                function,
+                root: start,
+                path: Rc::from(path),
+            },
+            root,
+            keys,
             function,
+            held,
             is_member,
-            shorteners,
+            shorteners: Rc::from([]),
         })
     }
 
     /// Whether `array` is written with an element at `place`, or is a `const` of
-    /// what is, which nothing shortens: a literal, or a text split by another.
+    /// what is, which nothing shortens.
     fn is_made_with(&mut self, array: Node, place: usize, function: Node) -> bool {
         let ast = self.ast;
         let mut made = array;
@@ -295,19 +466,27 @@ impl Rules<'_, '_, '_> {
                 self.is_held_here(array, function)
             } else {
                 let declaration = self.checker.sym(symbol).value_declaration;
-                get_containing_function(ast, declaration) == function
+                function_around(ast, declaration) == function
                     && self
-                        .shorteners_of(function, false)
+                        .shorteners_of(function, Held::Name)
                         .is_some_and(|calls| calls.is_empty())
             };
             if !is_kept
                 || self
-                    .own_shorteners(symbol, function)
+                    .own_shorteners(symbol, function, Held::Name)
                     .is_none_or(|calls| !calls.is_empty())
             {
                 return false;
             }
         }
+        self.count_made(made).is_some_and(|count| count > place)
+    }
+
+    /// How many elements an array that is written as `made` has at least: a literal,
+    /// or a text split by another.
+    pub(super) fn count_made(&mut self, made: Node) -> Option<usize> {
+        let ast = self.ast;
+        let made = past_casts(ast, made);
         match made.kind(ast) {
             SyntaxKind::ArrayLiteralExpression => {
                 // (As many as are no spread of another's, which may have none.)
@@ -315,26 +494,137 @@ impl Rules<'_, '_, '_> {
                 let count = elements()
                     .filter(|one| one.kind(ast) != SyntaxKind::SpreadElement)
                     .count();
-                count > place
-                    && elements().all(|one| one.kind(ast) != SyntaxKind::OmittedExpression)
+                elements()
+                    .all(|one| one.kind(ast) != SyntaxKind::OmittedExpression)
+                    .then_some(count)
             }
             SyntaxKind::CallExpression => {
                 let callee = skip_parentheses(ast, made.expression(ast));
                 let arguments: Vec<Node> = made.arguments(ast).iter().collect();
-                place == 0
-                    && callee.kind(ast) == SyntaxKind::PropertyAccessExpression
+                let is_split = callee.kind(ast) == SyntaxKind::PropertyAccessExpression
                     && callee.name(ast).text(ast) == "split"
                     && !is_optional_chain(ast, made)
                     && matches!(arguments.as_slice(), [by] if by.kind(ast) == SyntaxKind::StringLiteral
                         && !by.text(ast).is_empty())
-                    && self.is_string_value(callee.expression(ast))
+                    && self.is_string_value(callee.expression(ast));
+                is_split.then_some(1)
             }
-            _ => false,
+            _ => None,
         }
     }
 
-    /// Whether `key` is an index or a key that a loop takes of what `row` reads, and
-    /// nothing took an element away since.
+    /// Whether the key that `row` is read by (none of `v.a`) is one of what it reads, by
+    /// a test of it (`"a" in m`, `Object.hasOwn(m, k)`) or by the literal it is written
+    /// as, on each way there past which nothing takes it away.
+    fn is_key_there(&mut self, row: &Row) -> bool {
+        let ast = self.ast;
+        let Some(part) = self.part_read(row.node) else {
+            return false;
+        };
+        if let Part::By(name) = part
+            && self.checker.is_symbol_assigned(name)
+        {
+            return false;
+        }
+        let is_kept = self.is_kept_around(row);
+        self.is_told_before(row.node, is_kept, &mut |rules, passed| match passed {
+            Passed::Called(call) => rules.holds_any(call, &row.shorteners).then_some(false),
+            Passed::Test(test, outcome) if !rules.holds_any(test, &row.shorteners) => rules
+                .is_test_of_key(test, outcome, (row, part))
+                .then_some(true),
+            Passed::Given(target) => {
+                let is_declared = target.kind(ast) == SyntaxKind::VariableDeclaration
+                    && Some(target.symbol(ast)) == row.root;
+                if is_declared {
+                    return Some(!row.is_member && rules.is_written_with(target, part));
+                }
+                row.keys
+                    .iter()
+                    .any(|&key| rules.is_given_to(target, key))
+                    .then_some(false)
+            }
+            Passed::Test(..) | Passed::Grown(_) => None,
+        })
+    }
+
+    /// Whether `declaration` gives its name an object literal with the member `part`.
+    fn is_written_with(&mut self, declaration: Node, part: Part) -> bool {
+        let ast = self.ast;
+        let Part::Member(name) = part else {
+            return false;
+        };
+        let made = declaration.initializer(ast);
+        if made.is_nil() {
+            return false;
+        }
+        let made = past_casts(ast, made);
+        if made.kind(ast) != SyntaxKind::ObjectLiteralExpression {
+            return false;
+        }
+        let mut is_written = false;
+        for member in made.properties(ast).iter() {
+            // (What is spread past it may give another value in its place.)
+            is_written = member.kind(ast) != SyntaxKind::SpreadAssignment
+                && (is_written
+                    || matches!(
+                        member.kind(ast),
+                        SyntaxKind::PropertyAssignment | SyntaxKind::ShorthandPropertyAssignment
+                    ) && matches!(
+                        member.name(ast).kind(ast),
+                        SyntaxKind::Identifier | SyntaxKind::StringLiteral
+                    ) && member.name(ast).text_name(ast) == name);
+        }
+        is_written
+    }
+
+    /// Whether `test`, of the outcome `outcome`, asks whether what `row` reads has the
+    /// member `part`, and it has.
+    fn is_test_of_key(&mut self, test: Node, outcome: bool, (row, part): (&Row, Part)) -> bool {
+        let ast = self.ast;
+        let (test, Some(true)) = past_negations(ast, test, Some(outcome)) else {
+            return false;
+        };
+        let (key, of) = match test.kind(ast) {
+            SyntaxKind::BinaryExpression
+                if test.operator_token(ast).kind(ast) == SyntaxKind::InKeyword =>
+            {
+                (test.left(ast), test.right(ast))
+            }
+            SyntaxKind::CallExpression if method_of(ast, test) == Some("hasOwn") => {
+                let callee = skip_parentheses(ast, test.expression(ast));
+                let holder = skip_parentheses(ast, callee.expression(ast));
+                let mut arguments = test.arguments(ast).iter();
+                let (Some(of), Some(key)) = (arguments.next(), arguments.next()) else {
+                    return false;
+                };
+                if !self.is_global(holder) || holder.text(ast) != "Object" {
+                    return false;
+                }
+                (key, of)
+            }
+            _ => return false,
+        };
+        let key = skip_parentheses(ast, key);
+        // (`in` is true of what every object inherits, `toString`.)
+        let is_own = test.kind(ast) == SyntaxKind::CallExpression;
+        let is_key = match part {
+            Part::Member(name) if !is_own && INHERITED.contains(&ast.names.text(&name)) => false,
+            Part::By(_) if !is_own => false,
+            Part::Member(name) => {
+                let value = (key.kind(ast) == SyntaxKind::Identifier)
+                    .then(|| self.checker.get_resolved_symbol(key))
+                    .and_then(|symbol| self.value_of_const(symbol));
+                key_written(ast, value.unwrap_or(key))
+                    .is_some_and(|text| text == ast.names.text(&name))
+            }
+            Part::By(name) => self.is_name_of(key, name),
+            Part::Place(_) => false,
+        };
+        is_key && self.is_read_of(of, row)
+    }
+
+    /// Whether `key` is a key that a loop takes of what `row` reads, or an index that
+    /// one takes of a text, and nothing took an element away since.
     fn is_key_of_loop(&mut self, row: &Row, key: Node) -> bool {
         let ast = self.ast;
         if key.kind(ast) != SyntaxKind::Identifier {
@@ -347,45 +637,44 @@ impl Rules<'_, '_, '_> {
         }
         // (`for (const [i, e] of v.entries())`.)
         let is_part = declaration.kind(ast) == SyntaxKind::BindingElement;
-        let whole = if is_part {
-            let pattern = declaration.parent(ast);
-            let is_first = pattern.kind(ast) == SyntaxKind::ArrayBindingPattern
-                && pattern.elements(ast).iter().next() == Some(declaration)
-                && declaration.initializer(ast).is_nil()
-                && declaration.dot_dot_dot_token(ast).is_nil();
-            if !is_first {
-                return false;
-            }
-            pattern.parent(ast)
-        } else {
-            declaration
-        };
-        if whole.kind(ast) != SyntaxKind::VariableDeclaration || whole.initializer(ast).is_some() {
+        if is_part && !is_first_of_pair(ast, declaration) {
             return false;
         }
-        let statement = whole.parent(ast).parent(ast);
-        let of = match statement.kind(ast) {
-            SyntaxKind::ForInStatement => Some(statement.expression(ast)),
-            SyntaxKind::ForOfStatement => {
-                let method = if is_part { "entries" } else { "keys" };
-                self.asked_for_keys(statement.expression(ast), method)
-            }
-            _ => None,
+        let Some(statement) = loop_of(ast, declaration) else {
+            return false;
         };
-        if !of.is_some_and(|of| self.is_same_read(of, row.array)) {
+        let of = if statement.kind(ast) == SyntaxKind::ForInStatement {
+            Some(statement.expression(ast))
+        } else {
+            let method = if is_part { "entries" } else { "keys" };
+            self.asked_for_keys(statement.expression(ast), method)
+        };
+        let Some(of) = of.filter(|&of| self.is_read_of(of, row)) else {
+            return false;
+        };
+        // (The keys that `Object.keys(v)` lists stay when one is taken away.)
+        let is_list = of.parent(ast).kind(ast) == SyntaxKind::CallExpression;
+        if is_list && self.holds_any(statement, &row.shorteners)
+            || row.is_member && !self.is_same_within(row, statement)
+        {
             return false;
         }
         let is_kept = self.is_kept_around(row);
         self.is_told_before(row.node, is_kept, &mut |rules, passed| match passed {
-            Passed::Given(target) => (target == declaration).then_some(true),
-            Passed::Called(call) => rules.holds_one(call, &row.shorteners).then_some(false),
-            Passed::Test(..) => None,
+            Passed::Given(target) if target == declaration => Some(true),
+            Passed::Given(target) => row
+                .keys
+                .iter()
+                .any(|&key| rules.is_given_to(target, key))
+                .then_some(false),
+            Passed::Called(call) => rules.holds_any(call, &row.shorteners).then_some(false),
+            Passed::Test(..) | Passed::Grown(_) => None,
         })
     }
 
     /// What the call `node` takes the keys of by `method`: `v` of `v.keys()` and of
     /// `Object.keys(v)`.
-    fn asked_for_keys(&mut self, node: Node, method: &str) -> Option<Node> {
+    pub(super) fn asked_for_keys(&mut self, node: Node, method: &str) -> Option<Node> {
         let ast = self.ast;
         let node = skip_parentheses(ast, node);
         if node.kind(ast) != SyntaxKind::CallExpression || is_optional_chain(ast, node) {
@@ -407,225 +696,52 @@ impl Rules<'_, '_, '_> {
         self.is_array_value(of).then_some(of)
     }
 
-    /// Whether `index` is within what `row` reads.
-    fn is_index_within(&mut self, row: &Row, index: Index) -> bool {
-        let ast = self.ast;
-        let symbol = self.checker.get_resolved_symbol(index.name);
-        let Some(way) = self.way_of_index(symbol, row) else {
-            return false;
-        };
-        if let Way::Down(by) = way {
-            return self.is_index_down_within(row, index, (symbol, by));
-        }
-        if let Way::Up(first) = way
-            && index.before > first
-            && !self.is_at_least(row, symbol, index.before)
-        {
-            return false;
-        }
-        // (Below a number written there, which the length is to be as great as.)
-        let mut below = 0;
-        let is_tested = self.is_told_before(row.node, false, &mut |rules, passed| match passed {
-            Passed::Given(target) => rules.is_given_to(target, symbol).then_some(false),
-            Passed::Called(call) => rules.holds_one(call, &row.shorteners).then_some(false),
-            Passed::Test(test, outcome) => {
-                if rules.is_test_of_index(test, outcome, (symbol, index), row) {
-                    return Some(true);
-                }
-                let end = rules.end_told(test, outcome, symbol)?;
-                below = below.max(end.checked_add(index.past)?);
-                Some(true)
-            }
+    /// Whether `row` reads the same array at each turn of the loop `statement`, which goes
+    /// over the one that it met first.
+    pub(super) fn is_same_within(&mut self, row: &Row, statement: Node) -> bool {
+        // (A method of an array puts no other in the place of one that a member holds.)
+        let is_put = row.shorteners.iter().any(|one| {
+            let is_kept = row.held == Held::Member && one.taken != Taken::Any;
+            !is_kept && self.holds(statement, one.at)
         });
-        is_tested
-            && below
-                .checked_sub(1)
-                .is_none_or(|last| self.has_place(row, last))
-    }
-
-    /// [`Self::is_index_within`] of an index by the variable of `symbol`, which starts
-    /// `by` before the length and only goes down.
-    fn is_index_down_within(
-        &mut self,
-        row: &Row,
-        index: Index,
-        (symbol, by): (SymbolId, usize),
-    ) -> bool {
-        let ast = self.ast;
-        // (How far before the length what is read is, where the variable starts.)
-        let Some(short) = by
-            .checked_add(index.before)
-            .and_then(|short| short.checked_sub(index.past))
-            .filter(|&short| short > 0)
-        else {
-            return false;
-        };
-        // (`const last = v.length - 1`.)
-        if row.shorteners.is_empty() && !self.checker.is_symbol_assigned(symbol) {
-            let place = short.saturating_sub(1);
-            return self.has_place(row, place) || self.is_at_least(row, symbol, index.before);
-        }
-        // (The element that it starts at is one of the array since.)
-        self.is_at_least(row, symbol, index.before)
-            && (row.shorteners.is_empty()
-                || self.is_told_before(row.node, false, &mut |rules, passed| match passed {
-                    Passed::Given(target) => (target.kind(ast) == SyntaxKind::VariableDeclaration
-                        && target.symbol(ast) == symbol)
-                        .then_some(true),
-                    Passed::Called(call) => rules.holds_one(call, &row.shorteners).then_some(false),
-                    Passed::Test(..) => None,
-                }))
-    }
-
-    /// Whether the variable of `symbol` is no less than `least` where `row` is read, by
-    /// a test on each way there since it was given a value.
-    fn is_at_least(&mut self, row: &Row, symbol: SymbolId, least: usize) -> bool {
-        self.is_told_before(row.node, false, &mut |rules, passed| match passed {
-            Passed::Given(target) => rules.is_given_to(target, symbol).then_some(false),
-            Passed::Called(_) => None,
-            Passed::Test(test, outcome) => rules
-                .least_told(test, outcome, symbol)
-                .is_some_and(|told| told >= least)
-                .then_some(true),
-        })
-    }
-
-    /// The whole number that the variable of `symbol` is no less than where `test` has
-    /// the outcome `outcome`, if it tells one.
-    fn least_told(&mut self, test: Node, outcome: bool, symbol: SymbolId) -> Option<usize> {
-        let ast = self.ast;
-        let (test, outcome) = past_negations(ast, test, Some(outcome));
-        let outcome = outcome?;
-        if test.kind(ast) != SyntaxKind::BinaryExpression {
-            return None;
-        }
-        sides(ast, test)
-            .into_iter()
-            .find_map(|(one, operator, end)| {
-                let tested = index_of(ast, one).filter(|tested| tested.before == 0)?;
-                let least = match order(operator, outcome) {
-                    SyntaxKind::GreaterThanEqualsToken => whole(ast, end)?,
-                    SyntaxKind::GreaterThanToken if is_minus_one(ast, end) => 0,
-                    SyntaxKind::GreaterThanToken => whole(ast, end)?.checked_add(1)?,
-                    _ => return None,
-                };
-                let least = least.checked_sub(tested.past)?;
-                self.is_name_of(tested.name, symbol).then_some(least)
-            })
-    }
-
-    /// Whether `target`, which is given a value, is the variable of `symbol`.
-    fn is_given_to(&mut self, target: Node, symbol: SymbolId) -> bool {
-        let is_declared = target.kind(self.ast) == SyntaxKind::VariableDeclaration
-            && target.symbol(self.ast) == symbol;
-        is_declared || self.is_name_of(target, symbol)
-    }
-
-    /// Whether what `row` reads has an element at `place`, by a test on each way there
-    /// since the last call that may shorten it.
-    fn has_place(&mut self, row: &Row, place: usize) -> bool {
-        let is_kept = self.is_kept_around(row);
-        self.is_told_before(row.node, is_kept, &mut |rules, passed| match passed {
-            Passed::Called(call) => rules.holds_one(call, &row.shorteners).then_some(false),
-            // (One that shortens it may do so past its read of it.)
-            Passed::Test(test, outcome) if !rules.holds_one(test, &row.shorteners) => {
-                let least = rules.least_length(test, outcome, row)?;
-                (least > place).then_some(true)
-            }
-            _ => None,
-        })
+        !is_put
+            && !row
+                .keys
+                .iter()
+                .any(|&key| self.checker.is_symbol_assigned(key))
     }
 
     /// Whether `node` is or holds one of `calls`.
-    fn holds_one(&self, node: Node, calls: &[Node]) -> bool {
-        calls.iter().any(|&call| self.holds(node, call))
+    pub(super) fn holds_any(&self, node: Node, calls: &[Shortener]) -> bool {
+        calls.iter().any(|call| self.holds(node, call.at))
     }
 
-    /// The whole number that the variable of `index` is below where `test` has the
-    /// outcome `outcome`, if it tells one.
-    fn end_told(&mut self, test: Node, outcome: bool, index: SymbolId) -> Option<usize> {
-        let ast = self.ast;
-        let (test, outcome) = past_negations(ast, test, Some(outcome));
-        let outcome = outcome?;
-        if test.kind(ast) != SyntaxKind::BinaryExpression {
-            return None;
-        }
-        sides(ast, test)
-            .into_iter()
-            .find_map(|(one, operator, end)| {
-                let end = match order(operator, outcome) {
-                    SyntaxKind::LessThanToken => whole(ast, end)?,
-                    SyntaxKind::LessThanEqualsToken => whole(ast, end)?.checked_add(1)?,
-                    _ => return None,
-                };
-                self.is_name_of(one, index).then_some(end)
-            })
-    }
-
-    /// Whether `test`, of the outcome `outcome`, tells that `index`, by the variable of
-    /// `symbol`, is less than the length of what `row` reads.
-    fn is_test_of_index(
-        &mut self,
-        test: Node,
-        outcome: bool,
-        (symbol, index): (SymbolId, Index),
-        row: &Row,
-    ) -> bool {
-        let ast = self.ast;
-        let (test, Some(outcome)) = past_negations(ast, test, Some(outcome)) else {
-            return false;
-        };
-        test.kind(ast) == SyntaxKind::BinaryExpression
-            && sides(ast, test).into_iter().any(|(one, operator, end)| {
-                let tested = index_of(ast, one).filter(|tested| tested.before == 0);
-                let Some(tested) = tested.filter(|tested| self.is_name_of(tested.name, symbol))
-                else {
-                    return false;
-                };
-                // (How far past it the length is at least, and what is read.)
-                let past = match order(operator, outcome) {
-                    SyntaxKind::LessThanToken => Some(index.past),
-                    SyntaxKind::LessThanEqualsToken => index.past.checked_add(1),
-                    _ => None,
-                };
-                let short = self
-                    .less_than_length(end, row)
-                    .and_then(|by| by.checked_add(tested.past)?.checked_add(index.before));
-                past.zip(short).is_some_and(|(past, short)| past <= short)
-            })
-    }
-
-    /// The calls of `function` that may take an element from an array, or
-    /// (`is_member`) give the member that holds one another; none where the flow
-    /// does not tell when one is run, or another write may.
-    fn shorteners_of(&mut self, function: Node, is_member: bool) -> Option<Shorteners> {
-        if let Some(known) = self.writers.shorteners.get(&(function, is_member)) {
+    /// The calls of `function` that may take an element from an array that is `held` so,
+    /// or give another in its place; none where the flow does not tell when one is
+    /// run, or another write may.
+    pub(super) fn shorteners_of(&mut self, function: Node, held: Held) -> Option<Shorteners> {
+        if let Some(known) = self.writers.shorteners.get(&(function, held)) {
             return known.clone();
         }
-        let ast = self.ast;
         let mut found = Some(Vec::new());
         let mut leaves = FxHashMap::default();
         for act in self.acts_of(function).iter() {
-            if matches!(act.doing, Doing::Writes(_)) && only_orders(ast, act.node) {
+            if !self.may_act_shorten(act, held) {
                 continue;
             }
-            let is_one = !self.pay(1)
-                || self
-                    .writes_of(act.doing, act.through_cast)
-                    .is_none_or(|effects| {
-                        effects
-                            .iter()
-                            .any(|effect| may_shorten(ast, effect, is_member))
-                    });
-            if !is_one {
-                continue;
-            }
+            let ast = self.ast;
             let at = act.at.filter(|&at| {
                 at.kind(ast) == SyntaxKind::CallExpression
                     && !self.is_past_a_jump(at, function, &mut leaves)
             });
+            let taken = match act.doing {
+                Doing::Writes(_) if held != Held::Element && act.at == Some(act.node) => {
+                    taken_by(ast, act.node)
+                }
+                _ => Taken::Any,
+            };
             found = found.zip(at).map(|(mut calls, at)| {
-                calls.push(at);
+                calls.push(Shortener { at, taken });
                 calls
             });
             if found.is_none() {
@@ -635,15 +751,36 @@ impl Rules<'_, '_, '_> {
         let found: Option<Shorteners> = found.map(Rc::from);
         self.writers
             .shorteners
-            .insert((function, is_member), found.clone());
+            .insert((function, held), found.clone());
         found
+    }
+
+    /// Whether `act` may shorten an array that is `held` so, or give another in its
+    /// place.
+    fn may_act_shorten(&mut self, act: &Act, held: Held) -> bool {
+        let ast = self.ast;
+        if matches!(act.doing, Doing::Writes(_))
+            && held != Held::Element
+            && only_orders(ast, act.node)
+        {
+            return false;
+        }
+        !self.pay(1)
+            || self
+                .writes_of(act.doing, act.through_cast)
+                .is_none_or(|effects| effects.iter().any(|effect| may_shorten(ast, effect, held)))
     }
 
     /// The calls of `function` that may shorten the array that the `const` of `symbol`
     /// is given where it is written, or a member of it: what is written into an
     /// object that one name alone holds is no act of a function
     /// (`Rules::acts_of`). None where another function, or no call, may.
-    fn own_shorteners(&mut self, symbol: SymbolId, function: Node) -> Option<Shorteners> {
+    fn own_shorteners(
+        &mut self,
+        symbol: SymbolId,
+        function: Node,
+        held: Held,
+    ) -> Option<Shorteners> {
         let ast = self.ast;
         let is_made = self.value_of_const(symbol).is_some_and(|value| {
             matches!(
@@ -656,7 +793,9 @@ impl Rules<'_, '_, '_> {
         if !is_made {
             return Some(Rc::from([]));
         }
-        if let Some(known) = self.writers.own_shorteners.get(&(symbol, function)) {
+        let is_of_element = held == Held::Element;
+        let asked = (symbol, function, is_of_element);
+        if let Some(known) = self.writers.own_shorteners.get(&asked) {
             return known.clone();
         }
         let declaration = self.checker.sym(symbol).value_declaration;
@@ -672,267 +811,316 @@ impl Rules<'_, '_, '_> {
                 continue;
             }
             match written_by(ast, used) {
+                // (Another element in the place of one is another array to read of.)
+                Written::Not if is_of_element && !leaves_each(ast, used) => found = None,
                 Written::Not => {}
+                Written::Call(_) if is_of_element => found = None,
                 Written::Call(call)
-                    if get_containing_function(ast, used) == function
+                    if function_around(ast, used) == function
                         && !self.is_past_a_jump(call, function, &mut leaves) =>
                 {
-                    calls.push(call);
+                    let taken = taken_by(ast, call);
+                    calls.push(Shortener { at: call, taken });
                 }
                 Written::Call(_) | Written::Else => found = None,
             }
         }
         let found: Option<Shorteners> = found.map(Rc::from);
-        self.writers
-            .own_shorteners
-            .insert((symbol, function), found.clone());
+        self.writers.own_shorteners.insert(asked, found.clone());
         found
     }
 
     /// Whether nothing that the functions around that of `row` run may take an element
     /// from an array: what one of them tells of its length is so where the
     /// function, a value, is called.
-    fn is_kept_around(&mut self, row: &Row) -> bool {
+    pub(super) fn is_kept_around(&mut self, row: &Row) -> bool {
         // (What a module tells, any function may undo.)
         let outermost = outermost_of(self.ast, row.node).filter(|&one| one != row.function);
         row.shorteners.is_empty()
+            && row
+                .keys
+                .iter()
+                .all(|&key| !self.checker.is_symbol_assigned(key))
             && outermost.is_some_and(|outermost| {
-                self.shorteners_of(outermost, row.is_member)
+                self.shorteners_of(outermost, row.held)
                     .is_some_and(|calls| calls.is_empty())
             })
+            && (self.is_run_within(row.function)
+                // (None but the function itself has an array that a name alone holds.)
+                || row.held == Held::Name && row.root.is_some_and(|root| self.is_kept_alone(root)))
     }
 
-    /// The way that the variable of `index`, which the function of `row` itself
-    /// declares, goes within what `row` reads, if it goes one.
-    fn way_of_index(&mut self, index: SymbolId, row: &Row) -> Option<Way> {
-        let ast = self.ast;
-        let declaration = self.checker.sym(index).value_declaration;
-        if declaration.is_nil() || get_containing_function(ast, declaration) != row.function {
-            return None;
-        }
-        if let Some(first) = self.least_of(index, NAMES) {
-            return Some(Way::Up(first));
-        }
-        let start = (declaration.kind(ast) == SyntaxKind::VariableDeclaration
-            && declaration.initializer(ast).is_some())
-        .then(|| declaration.initializer(ast))?;
-        let by = self.less_than_length(start, row)?;
-        self.is_only_stepped(index, false).then_some(Way::Down(by))
-    }
-
-    /// The whole number that the variable of `index` starts at, or one that is no
-    /// more, where it only goes up: through at most `names` others.
-    fn least_of(&mut self, index: SymbolId, names: usize) -> Option<usize> {
-        let ast = self.ast;
-        let declaration = self.checker.sym(index).value_declaration;
-        if declaration.is_nil()
-            || declaration.kind(ast) != SyntaxKind::VariableDeclaration
-            || declaration.initializer(ast).is_nil()
-        {
-            return None;
-        }
-        let start = skip_parentheses(ast, declaration.initializer(ast));
-        let least = match whole(ast, start) {
-            Some(least) => least,
-            // (`let j = i + 1`.)
-            None => {
-                let from = index_of(ast, start).filter(|from| from.before == 0)?;
-                let symbol = self.checker.get_resolved_symbol(from.name);
-                let names = names.checked_sub(1)?;
-                self.least_of(symbol, names)?.checked_add(from.past)?
-            }
-        };
-        self.is_only_stepped(index, true).then_some(least)
-    }
-
-    /// Whether each assignment to the variable of `index` is of the function that
-    /// declares it, and is a step up by a whole number, or (not `is_up`) down.
-    fn is_only_stepped(&mut self, index: SymbolId, is_up: bool) -> bool {
-        let ast = self.ast;
-        let declaration = self.checker.sym(index).value_declaration;
-        if let Some(&known) = self.writers.stepped.get(&(index, is_up)) {
+    /// Whether each function from `function` to the outermost around it is run by the one
+    /// it is written in alone, before that ends: called by its name or in place, or by a
+    /// method that is given it ([`RUNS`]). Another may run it past any write.
+    fn is_run_within(&mut self, function: Node) -> bool {
+        if let Some(&known) = self.writers.run_within.get(&function) {
             return known;
         }
-        let function = get_containing_function(ast, declaration);
-        if function.is_nil() || !self.pay_walk(function) {
-            return false;
+        let mut at = function;
+        let mut is_within = true;
+        while is_within {
+            let around = function_around(self.ast, at);
+            if around.is_nil() {
+                break;
+            }
+            is_within = self.is_run_by(at, around);
+            at = around;
         }
-        let name = declaration.name(ast).text(ast);
-        let is_so = uses_of(ast, function.body(ast), name)
-            .into_iter()
-            .filter(|&found| is_assignment_target(ast, found))
-            .all(|found| {
-                !self.is_name_of(found, index)
-                    || get_containing_function(ast, found) == function
-                        && self.is_step_of(found, index, is_up)
-            });
-        self.writers.stepped.insert((index, is_up), is_so);
-        is_so
+        self.writers.run_within.insert(function, is_within);
+        is_within
     }
 
-    /// Whether the assignment to `target`, the name of `index`, adds a whole number
-    /// to it, or (not `is_up`) takes one from it.
-    fn is_step_of(&mut self, target: Node, index: SymbolId, is_up: bool) -> bool {
+    /// Whether `function` is run by the call that it is written in, and by nothing else.
+    pub(super) fn is_run_in_place(&mut self, function: Node) -> bool {
         let ast = self.ast;
-        let Some(write) = write_of(ast, target) else {
+        get_function_flags(ast, function) == FunctionFlags::NORMAL
+            && as_it_is_used(ast, function).is_some_and(|used| self.is_use_run(used))
+    }
+
+    /// [`Self::is_run_within`], of `function` alone, written in `around`.
+    fn is_run_by(&mut self, function: Node, around: Node) -> bool {
+        let ast = self.ast;
+        if self.is_run_in_place(function) {
+            return true;
+        }
+        let Some(used) = as_it_is_used(ast, function)
+            .filter(|_| get_function_flags(ast, function) == FunctionFlags::NORMAL)
+        else {
             return false;
         };
-        let (by_one, assigned, operator) = if is_up {
-            (
-                SyntaxKind::PlusPlusToken,
-                SyntaxKind::PlusEqualsToken,
-                SyntaxKind::PlusToken,
-            )
-        } else {
-            (
-                SyntaxKind::MinusMinusToken,
-                SyntaxKind::MinusEqualsToken,
-                SyntaxKind::MinusToken,
-            )
-        };
-        if write.kind(ast) != SyntaxKind::BinaryExpression {
-            return write.operator(ast) == by_one;
+        let declaration = used.parent(ast);
+        let is_named = declaration.kind(ast) == SyntaxKind::VariableDeclaration
+            && is_var_const(ast, declaration)
+            && declaration.name(ast).kind(ast) == SyntaxKind::Identifier;
+        if !is_named || !self.pay_walk(around) {
+            return false;
         }
-        let given = skip_parentheses(ast, write.right(ast));
-        match write.operator_token(ast).kind(ast) {
-            of if of == assigned => whole(ast, given).is_some(),
-            SyntaxKind::EqualsToken => {
-                given.kind(ast) == SyntaxKind::BinaryExpression
-                    && given.operator_token(ast).kind(ast) == operator
-                    && self.is_name_of(given.left(ast), index)
-                    && whole(ast, given.right(ast)).is_some()
-            }
-            _ => false,
-        }
-    }
-
-    /// How much less than the length of what `row` reads `node` is: the length, or a
-    /// name that is only given it where nothing may shorten it since, less a
-    /// whole number.
-    fn less_than_length(&mut self, node: Node, row: &Row) -> Option<usize> {
-        let ast = self.ast;
-        let node = skip_parentheses(ast, node);
-        if node.kind(ast) == SyntaxKind::BinaryExpression
-            && node.operator_token(ast).kind(ast) == SyntaxKind::MinusToken
-        {
-            let by = whole(ast, node.right(ast))?;
-            return self.is_length_of(node.left(ast), row).then_some(by);
-        }
-        self.is_length_of(node, row).then_some(0)
-    }
-
-    /// Whether `node` is the length of what `row` reads, or such a name.
-    fn is_length_of(&mut self, node: Node, row: &Row) -> bool {
-        let ast = self.ast;
-        let mut node = skip_parentheses(ast, node);
-        if node.kind(ast) == SyntaxKind::Identifier {
-            let symbol = self.checker.get_resolved_symbol(node);
-            let declaration = self.checker.sym(symbol).value_declaration;
-            if declaration.is_nil()
-                || declaration.kind(ast) != SyntaxKind::VariableDeclaration
-                || declaration.initializer(ast).is_nil()
-                || self.checker.is_symbol_assigned(symbol)
-            {
-                return false;
-            }
-            // (Told by another function, it is so where that shortens nothing.)
-            let is_own = get_containing_function(ast, declaration) == row.function;
-            if !row.shorteners.is_empty() || !is_own && !self.is_kept_around(row) {
-                return false;
-            }
-            node = skip_parentheses(ast, declaration.initializer(ast));
-        }
-        node.kind(ast) == SyntaxKind::PropertyAccessExpression
-            && node.name(ast).text(ast) == "length"
-            && !is_optional_chain(ast, node)
-            && self.is_same_read(node.expression(ast), row.array)
-    }
-
-    /// Whether `one` and `other` read one member of one name.
-    fn is_same_read(&mut self, one: Node, other: Node) -> bool {
-        let ast = self.ast;
-        let (mut one, mut other) = (past_casts(ast, one), past_casts(ast, other));
-        while one.kind(ast) == SyntaxKind::PropertyAccessExpression
-            && other.kind(ast) == SyntaxKind::PropertyAccessExpression
-        {
-            if one.name(ast).text(ast) != other.name(ast).text(ast) {
-                return false;
-            }
-            one = past_casts(ast, one.expression(ast));
-            other = past_casts(ast, other.expression(ast));
-        }
-        match (one.kind(ast), other.kind(ast)) {
-            (SyntaxKind::ThisKeyword, SyntaxKind::ThisKeyword) => true,
-            (SyntaxKind::Identifier, SyntaxKind::Identifier) => {
-                let symbol = self.checker.get_resolved_symbol(one);
-                self.is_name_of(other, symbol)
-            }
-            _ => false,
-        }
-    }
-
-    /// The least length that what `row` reads has where `test` has the outcome
-    /// `outcome`, if it tells one: by its length, by an index that is within it, or
-    /// by an element that the test reads a member of.
-    fn least_length(&mut self, test: Node, outcome: bool, row: &Row) -> Option<usize> {
-        let ast = self.ast;
-        let (test, outcome) = past_negations(ast, test, Some(outcome));
-        let outcome = outcome?;
-        if test.kind(ast) != SyntaxKind::BinaryExpression {
-            return (outcome && self.is_length_of(test, row)).then_some(1);
-        }
-        sides(ast, test)
+        let symbol = declaration.symbol(ast);
+        uses_of(ast, around, declaration.name(ast).text(ast))
             .into_iter()
-            .find_map(|(one, operator, other)| {
-                if let Some(place) = self.place_read_through(one, row.array) {
-                    return place.checked_add(1);
-                }
-                let by_index = self.least_by_index(one, (test, outcome), row);
-                if by_index.is_some() {
-                    return by_index;
-                }
-                let number = whole(ast, other)?;
-                let least = match order(operator, outcome) {
-                    SyntaxKind::GreaterThanToken => number.checked_add(1)?,
-                    SyntaxKind::GreaterThanEqualsToken => number,
-                    _ => match equality(operator, outcome)? {
-                        (true, _) => number,
-                        (false, _) if number == 0 => 1,
-                        _ => return None,
-                    },
-                };
-                self.is_length_of(one, row).then_some(least)
+            .filter(|&used| used.parent(ast) != declaration)
+            .all(|used| {
+                !self.is_name_of(used, symbol)
+                    || self.is_use_run(used) && self.is_run_there(used, function, around)
             })
     }
 
-    /// [`Self::least_length`] by `one`, a side of the test, that is an index of the
-    /// array.
-    fn least_by_index(
-        &mut self,
-        one: Node,
-        (test, outcome): (Node, bool),
-        row: &Row,
-    ) -> Option<usize> {
-        let index = index_of(self.ast, one).filter(|index| index.past == 0 && index.before == 0)?;
-        let symbol = self.checker.get_resolved_symbol(index.name);
-        match self.way_of_index(symbol, row)? {
-            Way::Up(first) => self
-                .is_test_of_index(test, outcome, (symbol, index), row)
-                .then(|| first.checked_add(1))
-                .flatten(),
-            Way::Down(by) => {
-                let least = self.least_told(test, outcome, symbol)?;
-                row.shorteners
-                    .is_empty()
-                    .then(|| least.checked_add(by))
-                    .flatten()
+    /// Whether each function around `used` within `around` is run in place: up to
+    /// `function` itself, where it calls itself.
+    fn is_run_there(&mut self, used: Node, function: Node, around: Node) -> bool {
+        let mut at = function_around(self.ast, used);
+        while at != around && at != function {
+            if at.is_nil() || !self.is_run_in_place(at) {
+                return false;
             }
+            at = function_around(self.ast, at);
         }
+        true
     }
 
-    /// The place of the element of `array` that `node`, which is evaluated, reads a
-    /// member of: it throws where there is none.
-    fn place_read_through(&mut self, node: Node, array: Node) -> Option<usize> {
+    /// Whether the function that `used` gives is run there: called, or given to a method
+    /// that runs it.
+    fn is_use_run(&mut self, used: Node) -> bool {
+        let ast = self.ast;
+        let call = used.parent(ast);
+        if call.kind(ast) != SyntaxKind::CallExpression {
+            return false;
+        }
+        if call.expression(ast) == used {
+            return true;
+        }
+        let callee = skip_parentheses(ast, call.expression(ast));
+        let Some(method) = method_of(ast, call).filter(|method| RUNS.contains(method)) else {
+            return false;
+        };
+        let place = usize::from(matches!(method, "from" | "replace" | "replaceAll"));
+        call.arguments(ast).iter().nth(place) == Some(used) && self.is_builtin_member(callee)
+    }
+
+    /// Whether `function` is run where it is written ([`Self::is_run_in_place`]), before a
+    /// name is given a value again: what is given past it may do so.
+    pub(super) fn is_run_at_once(&mut self, function: Node) -> bool {
+        let ast = self.ast;
+        let Some(used) = as_it_is_used(ast, function).filter(|_| self.is_run_in_place(function))
+        else {
+            return false;
+        };
+        let call = used.parent(ast);
+        let mut arguments = call.arguments(ast).iter();
+        call.expression(ast) == used
+            || arguments.any(|argument| argument == used)
+                && arguments.all(|argument| self.is_still(argument))
+    }
+
+    /// Whether `node`, and what it runs, holds no write, and no call that is not followed.
+    fn is_still(&mut self, node: Node) -> bool {
+        let ast = self.ast;
+        let mut met = FxHashSet::default();
+        let mut stack = vec![node];
+        while let Some(node) = stack.pop() {
+            if matches!(
+                node.kind(ast),
+                SyntaxKind::CallExpression | SyntaxKind::NewExpression
+            ) {
+                for doing in self.doings_of_call(node) {
+                    let Doing::Runs(function) = doing else {
+                        return false;
+                    };
+                    if met.insert(function) {
+                        stack.push(function);
+                    }
+                }
+            }
+            let may_write = matches!(
+                node.kind(ast),
+                SyntaxKind::DeleteExpression
+                    | SyntaxKind::PostfixUnaryExpression
+                    | SyntaxKind::TaggedTemplateExpression
+            ) || node.kind(ast) == SyntaxKind::PrefixUnaryExpression
+                && is_assignment_target(ast, node.operand(ast))
+                || is_assignment_expression(ast, node, false);
+            if may_write || !self.pay(1) {
+                return false;
+            }
+            node.for_each_child(ast, |child| {
+                stack.push(child);
+                false
+            });
+        }
+        true
+    }
+
+    /// The calls of the function of `row` past which the array may be longer than it was,
+    /// or another; none where another function, or no call, may make it so.
+    pub(super) fn growers_of(&mut self, row: &Row) -> Option<Shorteners> {
+        let element = self.type_of(row.node);
+        let asked = (row.function, row.held, row.root, element);
+        if let Some(known) = self.writers.growers.get(&asked) {
+            return known.clone();
+        }
+        let found = self.growers_now(row, element);
+        self.writers.growers.insert(asked, found.clone());
+        found
+    }
+
+    fn growers_now(&mut self, row: &Row, element: Option<TypeId>) -> Option<Shorteners> {
+        let ast = self.ast;
+        let mut found = Vec::new();
+        for act in self.acts_of(row.function).iter() {
+            let is_own = matches!(act.doing, Doing::Writes(_)) && act.at == Some(act.node);
+            if is_own && row.held != Held::Element && leaves_as_long(ast, act.node) {
+                continue;
+            }
+            let own = Some(act).filter(|_| matches!(act.doing, Doing::Writes(_)));
+            let own = own.and_then(|act| self.elements_written(act));
+            let effects = self
+                .pay(1)
+                .then(|| self.writes_of(act.doing, act.through_cast));
+            let may_grow = effects.flatten().is_none_or(|effects| {
+                effects.iter().any(|effect| {
+                    let is_element = match effect.key {
+                        Key::Element => true,
+                        Key::Named(name) => is_place(ast, name),
+                        Key::Any => false,
+                    };
+                    // (An array of another type is another.)
+                    let written = own.or(effect.target).or(match effect.value {
+                        Value::Told(ty) if effect.adds => Some(ty),
+                        _ => None,
+                    });
+                    let is_another = !effect.through_cast
+                        && effect.cast_from.is_none()
+                        && element.zip(written).is_some_and(|(element, written)| {
+                            !self.is_of(element, written) && !self.is_of(written, element)
+                        });
+                    !is_another && (effect.adds || is_element || may_shorten(ast, effect, row.held))
+                })
+            });
+            if may_grow {
+                // (The flow has a node of its own of each target.)
+                let target = act.target.filter(|&target| {
+                    !act.given
+                        && !is_element_set(ast, act.node)
+                        && is_narrowable_reference(ast, target)
+                });
+                found.push(target.or(act.at)?);
+            }
+        }
+        // (What is written into an object that one name holds is no act.)
+        if let Some(root) = row.root
+            && self.value_of_const(root).is_some()
+        {
+            found.extend(self.own_growers(root, row)?);
+        }
+        let mut leaves = FxHashMap::default();
+        let is_told = found.iter().all(|&at| {
+            (at.kind(ast) == SyntaxKind::CallExpression
+                || is_element_set(ast, at)
+                || is_access_expression(ast, at) && is_narrowable_reference(ast, at))
+                && !self.is_past_a_jump(at, row.function, &mut leaves)
+        });
+        let taken = Taken::Any;
+        is_told.then(|| {
+            found
+                .into_iter()
+                .map(|at| Shortener { at, taken })
+                .collect()
+        })
+    }
+
+    /// The type of the elements of the array that `act` itself writes.
+    fn elements_written(&mut self, act: &Act) -> Option<TypeId> {
+        let ast = self.ast;
+        let of = match act.target {
+            Some(target) => target.expression(ast),
+            None if method_of(ast, act.node).is_some() => {
+                skip_parentheses(ast, act.node.expression(ast)).expression(ast)
+            }
+            None => return None,
+        };
+        let ty = self.type_of(of)?;
+        self.elements_of(ty).map(|(_, of_all)| of_all)
+    }
+
+    /// The calls by the `const` `root` that may make what it holds longer, or a member
+    /// of it, each in the function of `row`.
+    fn own_growers(&mut self, root: SymbolId, row: &Row) -> Option<Vec<Node>> {
+        let ast = self.ast;
+        let declaration = self.checker.sym(root).value_declaration;
+        let scope = outermost_of(ast, declaration)
+            .unwrap_or_else(|| get_source_file_of_node(ast, declaration));
+        if !self.pay_walk(scope) {
+            return None;
+        }
+        let mut found = Vec::new();
+        for used in uses_of(ast, scope, declaration.name(ast).text(ast)) {
+            let at = path_from(ast, used);
+            let around = at.parent(ast);
+            let is_called =
+                around.kind(ast) == SyntaxKind::CallExpression && around.expression(ast) == at;
+            let is_write = if is_called {
+                method_of(ast, around).is_some_and(is_writer)
+                    && (row.held == Held::Element || !leaves_as_long(ast, around))
+            } else {
+                at != used
+                    && (is_assignment_target(ast, at)
+                        || around.kind(ast) == SyntaxKind::DeleteExpression)
+            };
+            if !is_write || !self.is_name_of(used, root) {
+                continue;
+            }
+            if function_around(ast, used) != row.function {
+                return None;
+            }
+            found.push(around);
+        }
+        Some(found)
+    }
+
+    /// The place of the element of what `row` reads that `node`, which is evaluated,
+    /// reads a member of: it throws where there is none.
+    pub(super) fn place_read_through(&mut self, node: Node, row: &Row) -> Option<usize> {
         let ast = self.ast;
         let node = past_casts(ast, node);
         if node.kind(ast) != SyntaxKind::PropertyAccessExpression || is_optional_chain(ast, node) {
@@ -941,7 +1129,7 @@ impl Rules<'_, '_, '_> {
         let element = past_casts(ast, node.expression(ast));
         if element.kind(ast) != SyntaxKind::ElementAccessExpression
             || is_optional_chain(ast, element)
-            || !self.is_same_read(element.expression(ast), array)
+            || !self.is_read_of(element.expression(ast), row)
         {
             return None;
         }
@@ -959,25 +1147,42 @@ enum Written {
     Else,
 }
 
-/// What the use `used` of a name does to the object it holds, or to a member of it.
-fn written_by(ast: &Ast, used: Node) -> Written {
+/// The longest path that is read from the use `used` of a name.
+fn path_from(ast: &Ast, used: Node) -> Node {
     let mut at = used;
     loop {
         let around = at.parent(ast);
         let is_read = is_access_expression(ast, around) && around.expression(ast) == at;
         if !is_read && past_marks(ast, around) == around {
-            break;
+            return at;
         }
         at = around;
     }
+}
+
+/// Whether the use `used` of a name, which takes nothing away ([`written_by`]), leaves
+/// each element that is there where it is.
+fn leaves_each(ast: &Ast, used: Node) -> bool {
+    let at = path_from(ast, used);
+    let around = at.parent(ast);
+    let is_called = around.kind(ast) == SyntaxKind::CallExpression && around.expression(ast) == at;
+    if is_called {
+        !only_orders(ast, around)
+    } else {
+        at == used || !is_assignment_target(ast, at)
+    }
+}
+
+/// What the use `used` of a name does to the object it holds, or to a member of it.
+fn written_by(ast: &Ast, used: Node) -> Written {
+    let at = path_from(ast, used);
     let around = at.parent(ast);
     if around.kind(ast) == SyntaxKind::CallExpression
         && around.expression(ast) == at
         && at.kind(ast) == SyntaxKind::PropertyAccessExpression
     {
         let method = at.name(ast).text(ast);
-        let is_kept =
-            !is_writer(method) || matches!(method, "push" | "unshift") || only_orders(ast, around);
+        let is_kept = !is_writer(method) || method == "push" || only_orders(ast, around);
         return if is_kept {
             Written::Not
         } else {

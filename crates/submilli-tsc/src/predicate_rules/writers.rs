@@ -43,7 +43,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Rules;
 use super::members::past_marks;
-use super::missing::Shorteners;
+use super::missing::{Answers, Held, Shorteners, Stores};
 use super::throws::Within;
 use crate::ast::{
     Ast, get_class_extends_heritage_element, get_combined_modifier_flags, get_containing_function,
@@ -245,21 +245,41 @@ pub(super) struct Writers {
     /// Whether nothing but its name holds the object that the `const` of each
     /// symbol asked about is given.
     alone: FxHashMap<SymbolId, bool>,
+    /// [`Rules::held_alone_by`], by the name.
+    pub(super) kept: FxHashMap<SymbolId, bool>,
     /// The functions that throw nothing, of those asked about (`throws`), each
     /// with whether that is of what is given surely.
     pub(super) quiet: FxHashSet<(Node, bool)>,
-    /// The calls of each function asked about that may shorten an array, or
-    /// (`true`) give the member that holds one another (`missing`).
-    pub(super) shorteners: FxHashMap<(Node, bool), Option<Shorteners>>,
-    /// Those of each function that shorten what one name alone holds.
-    pub(super) own_shorteners: FxHashMap<(SymbolId, Node), Option<Shorteners>>,
-    /// Whether the variable of each index asked about is only stepped up (`true`), or
-    /// only down (`missing`).
-    pub(super) stepped: FxHashMap<(SymbolId, bool), bool>,
+    /// The calls of each function asked about that may shorten an array that is held so,
+    /// or give another in its place (`missing`).
+    pub(super) shorteners: FxHashMap<(Node, Held), Option<Shorteners>>,
+    /// Those of each function that shorten what one name alone holds, and whether
+    /// an element of it is read.
+    pub(super) own_shorteners: FxHashMap<(SymbolId, Node, bool), Option<Shorteners>>,
+    /// The calls of each function past which an array may be longer.
+    pub(super) growers:
+        FxHashMap<(Node, Held, Option<SymbolId>, Option<TypeId>), Option<Shorteners>>,
+    /// Whether the program has a setter, or what makes an object a primitive.
+    pub(super) has_conversions: Option<bool>,
+    /// Whether each function asked about is run by the one around it alone.
+    pub(super) run_within: FxHashMap<Node, bool>,
+    /// Whether each variable asked about holds whole numbers alone, and what is told of
+    /// the indices and the lengths asked about (`missing`).
+    pub(super) whole: FxHashMap<SymbolId, bool>,
+    pub(super) least: Answers,
     /// Whether the value of each name, or what each function gives back, may be
     /// missing, of those asked about: through so many names more, in the functions
     /// that are being run (`missing`).
     pub(super) missing: FxHashMap<(Node, usize, Within), bool>,
+    /// The functions whose values are being asked about, each with whether it is given what
+    /// is there, and how many around it are not; and whether one was taken to give
+    /// what is there as it was asked again.
+    pub(super) asked_returns: Vec<(Node, bool, usize)>,
+    pub(super) is_assumed: bool,
+    /// Whether the ways to each read asked about tell that what it reads is there.
+    pub(super) told: FxHashMap<(Node, usize, Within), bool>,
+    /// Where each guard asked about stores what may be missing (`missing`).
+    pub(super) stores: FxHashMap<Node, Stores>,
     /// Whether the block of each `try` asked about throws nothing.
     pub(super) quiet_tries: FxHashMap<Node, bool>,
 }
@@ -783,7 +803,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The type that the member `target` is declared with.
-    fn declared_at(&mut self, target: Node) -> Option<TypeId> {
+    pub(super) fn declared_at(&mut self, target: Node) -> Option<TypeId> {
         let ast = self.ast;
         let symbol = self
             .checker
@@ -869,7 +889,12 @@ impl Rules<'_, '_, '_> {
     /// and read): a literal, or an object of the prelude's, that is not
     /// exported, and of which the program only reads members, calls methods
     /// that give it to nothing, and takes the elements.
-    fn is_held_alone(&mut self, symbol: SymbolId, declaration: Node, value: Node) -> bool {
+    pub(super) fn is_held_alone(
+        &mut self,
+        symbol: SymbolId,
+        declaration: Node,
+        value: Node,
+    ) -> bool {
         if let Some(&known) = self.writers.alone.get(&symbol) {
             return known;
         }
@@ -1033,10 +1058,15 @@ impl Rules<'_, '_, '_> {
             && node.await_modifier(ast).is_nil()
     }
 
-    /// What the call (or `new`) `call` does, each with whether a function
-    /// given to it does it: it runs functions and classes of the program (the
+    /// What the call (or `new`) `call` does: it runs functions and classes of the program (the
     /// one it calls, those it is given by name), writes, as a method of an
     /// array, or may write anything.
+    pub(super) fn doings_of_call(&mut self, call: Node) -> Vec<Doing> {
+        let acts = self.acts_of_call(call).into_iter();
+        acts.map(|(doing, _)| doing).collect()
+    }
+
+    /// [`Self::doings_of_call`], each with whether a function given to it does it.
     fn acts_of_call(&mut self, call: Node) -> Vec<(Doing, bool)> {
         let ast = self.ast;
         let callee = skip_parentheses(ast, call.expression(ast));
@@ -1377,6 +1407,24 @@ impl Rules<'_, '_, '_> {
         Some(methods)
     }
 
+    /// The members of the kind `kind` that the program's classes name `name`, those that
+    /// have a body.
+    pub(super) fn members_named(&mut self, name: Name, kind: SyntaxKind) -> Vec<Node> {
+        let ast = self.ast;
+        let named = self.methods().get(&name).cloned().unwrap_or_default();
+        named
+            .into_iter()
+            .filter(|member| member.kind(ast) == kind && member.body(ast).is_some())
+            .collect()
+    }
+
+    /// Whether a class of the program has a member that is named as the one `callee`
+    /// reads.
+    pub(super) fn is_method_of_program(&mut self, callee: Node) -> bool {
+        let name = callee.name(self.ast).text_name(self.ast);
+        self.methods().contains_key(&name)
+    }
+
     /// The members of the program's classes by name, but their constructors.
     fn methods(&mut self) -> Rc<FxHashMap<Name, Vec<Node>>> {
         if let Some(known) = &self.writers.methods {
@@ -1411,18 +1459,17 @@ impl Rules<'_, '_, '_> {
     /// program's, whatever type it is read at; one of a package's may be run
     /// wherever there is one, and one of another program's in a package.
     pub(super) fn may_run_getter(&mut self, node: Node) -> bool {
+        let (name, is_known) = self.checker.get_accessed_property_name(node);
+        self.may_have_getter(Some(name).filter(|_| is_known))
+    }
+
+    /// [`Self::may_run_getter`], of a member of the name `name`, or of any.
+    pub(super) fn may_have_getter(&mut self, name: Option<Name>) -> bool {
         if !self.is_script || self.has_packages {
             return true;
         }
-        let Some(getters) = self.getters() else {
-            return true;
-        };
-        let (name, known) = self.checker.get_accessed_property_name(node);
-        if known {
-            getters.contains(&name)
-        } else {
-            !getters.is_empty()
-        }
+        self.getters()
+            .is_none_or(|getters| name.map_or(!getters.is_empty(), |name| getters.contains(&name)))
     }
 
     fn getters(&mut self) -> Option<Rc<FxHashSet<Name>>> {
@@ -1653,7 +1700,7 @@ impl Rules<'_, '_, '_> {
         self.is_prelude_symbol(symbol)
     }
 
-    fn is_prelude_symbol(&mut self, symbol: SymbolId) -> bool {
+    pub(super) fn is_prelude_symbol(&mut self, symbol: SymbolId) -> bool {
         let declarations = self.checker.sym(symbol).declarations.clone();
         !declarations.is_empty()
             && declarations
@@ -1729,7 +1776,7 @@ impl Rules<'_, '_, '_> {
 
     /// The symbol the name `name` holds: an imported one's own (its
     /// module's, which no other writes).
-    fn held_symbol(&mut self, name: Node) -> SymbolId {
+    pub(super) fn held_symbol(&mut self, name: Node) -> SymbolId {
         let symbol = self.checker.get_resolved_symbol(name);
         if self
             .checker
@@ -1763,7 +1810,7 @@ impl Rules<'_, '_, '_> {
         clippy::option_option,
         reason = "no class to follow is not a name that may hold any"
     )]
-    fn class_named(&mut self, callee: Node) -> Option<Option<Node>> {
+    pub(super) fn class_named(&mut self, callee: Node) -> Option<Option<Node>> {
         let ast = self.ast;
         let callee = skip_parentheses(ast, callee);
         if callee.kind(ast) != SyntaxKind::Identifier {
@@ -1783,7 +1830,7 @@ impl Rules<'_, '_, '_> {
     /// The function of the program that the name of `symbol` always holds: a
     /// function declaration's, the one a `const` is given, or that of the
     /// name it is given.
-    fn function_held(&mut self, symbol: SymbolId) -> Option<Node> {
+    pub(super) fn function_held(&mut self, symbol: SymbolId) -> Option<Node> {
         let ast = self.ast;
         let mut symbol = symbol;
         for _ in 0..FOLLOWED {

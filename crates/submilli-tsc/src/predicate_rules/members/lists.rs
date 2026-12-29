@@ -95,6 +95,39 @@ pub(in crate::predicate_rules) fn past_casts(ast: &Ast, node: Node) -> Node {
     at
 }
 
+/// The name that the pattern `pattern` of a pair gives the second of the two, where it
+/// gives names alone, with no default.
+pub(super) fn second_assigned(ast: &Ast, pattern: Node) -> Option<Node> {
+    let parts: Vec<Node> = pattern.elements(ast).iter().collect();
+    let is_plain = parts.iter().all(|part| {
+        matches!(
+            part.kind(ast),
+            SyntaxKind::Identifier | SyntaxKind::OmittedExpression
+        )
+    });
+    let second = parts
+        .get(1)
+        .copied()
+        .filter(|_| is_plain && parts.len() == 2)?;
+    (second.kind(ast) == SyntaxKind::Identifier).then_some(second)
+}
+
+/// The `const` that is given what `read` reads, by a name or a pattern.
+pub(super) fn const_given(ast: &Ast, read: Node) -> Option<Node> {
+    let used = as_it_is_used(ast, read)?;
+    let declaration = used.parent(ast);
+    (declaration.kind(ast) == SyntaxKind::VariableDeclaration
+        && declaration.initializer(ast) == used
+        && is_var_const(ast, declaration))
+    .then_some(declaration)
+}
+
+/// The `const` that names the pair that `read` reads.
+fn pair_named(ast: &Ast, read: Node) -> Option<Node> {
+    const_given(ast, read)
+        .filter(|declaration| declaration.name(ast).kind(ast) == SyntaxKind::Identifier)
+}
+
 /// Whether `declaration` is of a name that may hold a list.
 pub(super) fn may_be_a_list(ast: &Ast, declaration: Node) -> bool {
     let value = declaration.initializer(ast);
@@ -200,11 +233,11 @@ impl Rules<'_, '_, '_> {
         self.pay_walk(function)
             && uses_of(ast, body, name.text(ast))
                 .into_iter()
-                .all(|found| found == name || self.is_list_read_by(found, by))
+                .all(|found| found == name || self.is_list_read_by(found, by, function))
     }
 
-    /// Whether the use `list` of a list's name leaves it and what is in it.
-    fn is_list_read_by(&mut self, list: Node, by: By) -> bool {
+    /// Whether the use `list` of a list's name in `function` leaves it and what is in it.
+    fn is_list_read_by(&mut self, list: Node, by: By, function: Node) -> bool {
         let ast = self.ast;
         let Some(used) = as_it_is_used(ast, list) else {
             return false;
@@ -239,8 +272,20 @@ impl Rules<'_, '_, '_> {
                     && self.leaves_each(skip_parentheses(ast, callback), by)
             }
             SyntaxKind::PropertyAccessExpression => is_read_of_one(ast, list),
+            SyntaxKind::ElementAccessExpression if is_of_pairs => {
+                around.expression(ast) == used && self.is_pair_at_read_alone(around, function)
+            }
             _ => !is_of_pairs && is_read_of_one(ast, list),
         }
+    }
+
+    /// Whether `function` leaves the pair that `read` takes of a list by an index as it
+    /// is made: it reads one of the two (`pairs[i][1]`), or names them or the pair.
+    fn is_pair_at_read_alone(&mut self, read: Node, function: Node) -> bool {
+        let ast = self.ast;
+        is_read_of_one(ast, read)
+            || pair_named(ast, read)
+                .is_some_and(|declaration| self.is_pair_read_alone(declaration.name(ast), function))
     }
 
     /// Whether the loop `statement` over the pairs of `Object.entries` leaves
@@ -248,6 +293,10 @@ impl Rules<'_, '_, '_> {
     fn is_each_pair_read_alone(&mut self, statement: Node) -> bool {
         let ast = self.ast;
         let declared = statement.initializer(ast);
+        if declared.kind(ast) == SyntaxKind::ArrayLiteralExpression {
+            // (It names what is in the pair.)
+            return second_assigned(ast, declared).is_some();
+        }
         declared.kind(ast) == SyntaxKind::VariableDeclarationList
             && declared
                 .declarations(ast)

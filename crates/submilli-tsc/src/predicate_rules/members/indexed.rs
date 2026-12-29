@@ -38,7 +38,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::assigned::{assigned_by, turned_over, write_of};
 use super::elements::Loop;
-use super::lists::{By, Over};
+use super::lists::{By, Over, const_given};
+use super::pairs::{as_it_is_used, uses_of};
 use super::{Members, operands_of};
 use crate::ast::{
     Ast, get_containing_function, is_assignment_target, is_node_descendant_of, skip_parentheses,
@@ -110,6 +111,9 @@ pub(super) struct Uses {
 /// by it.
 struct Steps {
     steps: FxHashSet<Node>,
+    /// The reads of the list by the index.
+    asked: FxHashSet<Node>,
+    /// What reads the element by them: the same, but of a list of keys or pairs.
     read_as: FxHashSet<Node>,
 }
 
@@ -168,6 +172,16 @@ fn is_before_first(ast: &Ast, node: Node) -> bool {
     node.kind(ast) == SyntaxKind::PrefixUnaryExpression
         && node.operator(ast) == SyntaxKind::MinusToken
         && is_number(ast, node.operand(ast), "1")
+}
+
+/// The read of the value of the pair that `pair` reads (`pair[1]`).
+fn value_of_pair(ast: &Ast, pair: Node) -> Option<Node> {
+    let used = as_it_is_used(ast, pair)?;
+    let around = used.parent(ast);
+    (around.kind(ast) == SyntaxKind::ElementAccessExpression
+        && around.expression(ast) == used
+        && is_number(ast, around.argument_expression(ast), "1"))
+    .then_some(around)
 }
 
 /// The condition of the loop `statement`.
@@ -376,10 +390,14 @@ impl Rules<'_, '_, '_> {
     /// gone over.
     fn array_read(&mut self, members: &Members, node: Node) -> Option<Over> {
         let over = self.gone_over(members, node);
+        // (A list that is made anew at each step is the same one while nothing is
+        // written.)
         let is_list = match over.by {
             By::Element => true,
-            By::Value => over.named.is_some(),
-            By::Entry | By::EntryValue | By::Key => false,
+            By::Value | By::Entry | By::Key => {
+                over.named.is_some() || members.undone.undoes_nothing()
+            }
+            By::EntryValue => false,
         };
         (is_list && members.paths.contains_key(&over.read)).then_some(over)
     }
@@ -420,15 +438,19 @@ impl Rules<'_, '_, '_> {
         let antecedents = label.get_flow(ast).antecedents.clone();
         let (&start, back) = antecedents.split_first()?;
         let over = self.array_from(members, &by, start)?;
-        let Steps { steps, read_as } = self.steps_of(members, uses, &by, over)?;
+        let Steps {
+            steps,
+            asked,
+            read_as,
+        } = self.steps_of(members, uses, &by, over)?;
         let element = read_as.iter().copied().max()?;
         let is_read_right = if by.bound.way == Way::DownPast {
-            read_as.iter().all(|&read| {
+            asked.iter().all(|&read| {
                 self.flow_of_read(read)
                     .is_some_and(|at| self.steps_by(at, given_at, (&steps, true), &|_| false))
             })
         } else {
-            self.are_read_first(&read_as, given_at, &steps)
+            self.are_read_first(&asked, given_at, &steps)
         };
         if !is_read_right {
             return None;
@@ -445,6 +467,13 @@ impl Rules<'_, '_, '_> {
             let is_step = assigned_by(ast, data).is_some_and(|target| steps.contains(&target));
             turns.push(if is_step { data.antecedent } else { end });
         }
+        let over = Over {
+            by: match over.by {
+                By::Entry => By::EntryValue,
+                by => by,
+            },
+            ..over
+        };
         Some(Loop {
             statement: by.statement,
             over,
@@ -583,6 +612,7 @@ impl Rules<'_, '_, '_> {
         }
         let mut found = Steps {
             steps: FxHashSet::default(),
+            asked: FxHashSet::default(),
             read_as: FxHashSet::default(),
         };
         for &node in read_by.into_iter().flatten() {
@@ -590,7 +620,10 @@ impl Rules<'_, '_, '_> {
                 && let Some(array) = self.array_read(members, node.expression(ast))
                 && is_same(members, array, over)
             {
-                found.read_as.insert(node);
+                found.asked.insert(node);
+                found
+                    .read_as
+                    .extend(self.values_read_by(members, over, node, body));
             }
         }
         for &node in assigned.into_iter().flatten() {
@@ -613,6 +646,71 @@ impl Rules<'_, '_, '_> {
             found.steps.insert(node);
         }
         Some(found)
+    }
+
+    /// The reads within `body` of the value that `read` tells of, an element of the list
+    /// `over`: `read` itself, `v[keys[i]]` by a key, `pairs[i][1]` of a pair; each by a
+    /// `const` that is given it too.
+    fn values_read_by(
+        &mut self,
+        members: &Members,
+        over: Over,
+        read: Node,
+        body: Node,
+    ) -> Vec<Node> {
+        let ast = self.ast;
+        if matches!(over.by, By::Element | By::Value | By::EntryValue) {
+            return vec![read];
+        }
+        if let Some(declaration) = const_given(ast, read) {
+            let name = declaration.name(ast);
+            let is_named = name.kind(ast) == SyntaxKind::Identifier;
+            if over.by == By::Key {
+                if !is_named {
+                    return Vec::new();
+                }
+                let key = declaration.symbol(ast);
+                return self
+                    .reads_by(members, over.read, key, body)
+                    .into_iter()
+                    .collect();
+            }
+            if is_named {
+                let pairs = self.uses_of_name(name, declaration.symbol(ast), body);
+                return pairs
+                    .into_iter()
+                    .filter_map(|pair| value_of_pair(ast, pair))
+                    .collect();
+            }
+            let Some((value, _)) = self.value_named(declaration, By::Entry) else {
+                return Vec::new();
+            };
+            return self.uses_of_name(value.name(ast), value.symbol(ast), body);
+        }
+        if over.by == By::Entry {
+            return value_of_pair(ast, read).into_iter().collect();
+        }
+        let used = as_it_is_used(ast, read);
+        let around = used.map(|used| used.parent(ast)).filter(|around| {
+            around.kind(ast) == SyntaxKind::ElementAccessExpression
+                && Some(around.argument_expression(ast)) == used
+                && self.is_same_path(members, around.expression(ast), over.read)
+        });
+        around.into_iter().collect()
+    }
+
+    /// The uses of `name`, the variable of `symbol`, within `body`, but where it is
+    /// declared and in the functions within.
+    fn uses_of_name(&mut self, name: Node, symbol: SymbolId, body: Node) -> Vec<Node> {
+        let ast = self.ast;
+        let function = get_containing_function(ast, body);
+        let mut uses = uses_of(ast, body, name.text(ast));
+        uses.retain(|&found| {
+            found != name
+                && get_containing_function(ast, found) == function
+                && self.is_name_of(found, symbol)
+        });
+        uses
     }
 
     /// Whether the assignment to `target`, the name of `index`, takes it one

@@ -65,7 +65,7 @@ pub(super) use every::Tests;
 use finally::{Past, Ways};
 pub(super) use lists::past_casts;
 use lists::{Lists, may_be_a_list};
-pub(super) use pairs::uses_of;
+pub(super) use pairs::{as_it_is_used, uses_of};
 use supposed::{Met, Supposition, TypeKey, met_by, passes_tests};
 
 use std::rc::Rc;

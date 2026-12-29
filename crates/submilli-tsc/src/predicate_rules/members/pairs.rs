@@ -238,7 +238,7 @@ pub(super) fn is_read_of_one(ast: &Ast, pair: Node) -> bool {
 
 /// The expression `node` with the parentheses and the assertions around it,
 /// which give the same value; none where one of them is written.
-pub(super) fn as_it_is_used(ast: &Ast, node: Node) -> Option<Node> {
+pub(in crate::predicate_rules) fn as_it_is_used(ast: &Ast, node: Node) -> Option<Node> {
     let mut used = node;
     loop {
         if is_assignment_target(ast, used) {

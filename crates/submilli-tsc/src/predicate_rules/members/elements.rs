@@ -49,7 +49,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::assigned::{Flag, Tally, counted, filter_of, is_method, past_marks};
 use super::indexed::{Indexed, Turning};
-use super::lists::{By, Over, past_casts};
+use super::lists::{By, Over, past_casts, second_assigned};
 use super::pairs::uses_of;
 use super::{Asked, Members, Unshown, past_negations};
 use crate::ast::{
@@ -270,9 +270,9 @@ impl Rules<'_, '_, '_> {
     }
 
     /// How the loop `statement` over `over` names each element by a variable that
-    /// is declared before it (`for (x of v)`), which nothing else in the loop
-    /// assigns, and no function within the body; with the node that its flow
-    /// assigns. (What the name is before a turn and past the last is no matter:
+    /// is declared before it (`for (x of v)`, `for ([k, x] of Object.entries(v))`),
+    /// which nothing else in the loop assigns, and no function within the body; with
+    /// the node that its flow assigns. (What the name is before a turn and past the last is no matter:
     /// it is asked about within one.)
     fn given_name(
         &mut self,
@@ -283,8 +283,22 @@ impl Rules<'_, '_, '_> {
         let ast = self.ast;
         let target = statement.initializer(ast);
         let name = past_marks(ast, target);
+        let is_pair = name.kind(ast) == SyntaxKind::ArrayLiteralExpression;
+        let (target, name, by) = if is_pair {
+            let value = second_assigned(ast, name)?;
+            let by = if over.by == By::Entry {
+                By::EntryValue
+            } else {
+                let pairs = self.gone_over(members, statement.expression(ast));
+                self.array_of_entries(pairs).map(|_| By::Element)?
+            };
+            (value, value, by)
+        } else {
+            (target, name, over.by)
+        };
+        let over = Over { by, ..over };
         if name.kind(ast) != SyntaxKind::Identifier
-            || over.by == By::Entry
+            || over.by == By::Entry && !self.is_pair_read_alone(name, statement.statement(ast))
             || !self.pay_walk(members.function)
         {
             return None;
@@ -330,7 +344,7 @@ impl Rules<'_, '_, '_> {
     /// The declaration, `declaration` or the second of the pattern `[key,
     /// value]` that it is of an entry, that names what is asked about of each of
     /// what is gone over by `by`, and by what then.
-    fn value_named(&self, declaration: Node, by: By) -> Option<(Node, By)> {
+    pub(super) fn value_named(&self, declaration: Node, by: By) -> Option<(Node, By)> {
         let ast = self.ast;
         let name = declaration.name(ast);
         match name.kind(ast) {
@@ -362,27 +376,24 @@ impl Rules<'_, '_, '_> {
                 named: None,
             };
         }
-        let array = over.read;
         let initializer = statement.initializer(ast);
-        if statement.await_modifier(ast).is_some()
-            || initializer.kind(ast) != SyntaxKind::VariableDeclarationList
-        {
+        if statement.await_modifier(ast).is_some() {
             return (over, Vec::new());
         }
-        let declared: Vec<Node> = initializer.declarations(ast).nodes(ast).to_vec();
-        if over.by != By::Element || array.kind(ast) != SyntaxKind::CallExpression {
+        let is_list = initializer.kind(ast) == SyntaxKind::VariableDeclarationList;
+        let declared: Vec<Node> = if is_list {
+            initializer.declarations(ast).nodes(ast).to_vec()
+        } else {
+            Vec::new()
+        };
+        // (A name of a pair as a whole is no element's.)
+        let is_named =
+            is_list || past_marks(ast, initializer).kind(ast) == SyntaxKind::ArrayLiteralExpression;
+        let Some(array) = self.array_of_entries(over).filter(|_| is_named) else {
             return (over, declared);
-        }
-        let callee = skip_parentheses(ast, array.expression(ast));
-        if callee.kind(ast) != SyntaxKind::PropertyAccessExpression
-            || callee.name(ast).text(ast) != "entries"
-            || is_optional_chain(ast, array)
-            || !self.is_builtin_member(callee)
-        {
-            return (over, Vec::new());
-        }
+        };
         let over = Over {
-            read: past_casts(ast, callee.expression(ast)),
+            read: array,
             ..over
         };
         let mut second = Vec::new();
@@ -408,6 +419,22 @@ impl Rules<'_, '_, '_> {
             );
         }
         (over, second)
+    }
+
+    /// The array whose elements the loop over `over` has beside their indices
+    /// (`v.entries()`).
+    fn array_of_entries(&mut self, over: Over) -> Option<Node> {
+        let ast = self.ast;
+        let call = over.read;
+        if over.by != By::Element || call.kind(ast) != SyntaxKind::CallExpression {
+            return None;
+        }
+        let callee = skip_parentheses(ast, call.expression(ast));
+        (callee.kind(ast) == SyntaxKind::PropertyAccessExpression
+            && callee.name(ast).text(ast) == "entries"
+            && !is_optional_chain(ast, call)
+            && self.is_builtin_member(callee))
+        .then(|| past_casts(ast, callee.expression(ast)))
     }
 
     /// The label of the loop `statement`, where the flow node `at`, which gives
@@ -938,7 +965,7 @@ impl Rules<'_, '_, '_> {
 
     /// The reads within `within`, no function of its own, of what `read`, a path
     /// of the value, has by the name `key` (`v[key]`).
-    fn reads_by(
+    pub(super) fn reads_by(
         &mut self,
         members: &Members,
         read: Node,
@@ -947,10 +974,9 @@ impl Rules<'_, '_, '_> {
     ) -> FxHashSet<Node> {
         let ast = self.ast;
         let mut reads = FxHashSet::default();
-        let Some(path) = members.paths.get(&read) else {
+        if !members.paths.contains_key(&read) {
             return reads;
-        };
-        let root = self.root_of(read, &members.names);
+        }
         let mut stack = vec![within];
         while let Some(node) = stack.pop() {
             if is_function_like(ast, node) {
@@ -959,13 +985,7 @@ impl Rules<'_, '_, '_> {
             if node.kind(ast) == SyntaxKind::ElementAccessExpression
                 && self.is_name_of(node.argument_expression(ast), key)
             {
-                let of = skip_parentheses(ast, node.expression(ast));
-                if root != SymbolId::NIL
-                    && self
-                        .path_of(of, false, &members.names, true)
-                        .is_some_and(|of| of == *path)
-                    && self.root_of(of, &members.names) == root
-                {
+                if self.is_same_path(members, node.expression(ast), read) {
                     reads.insert(node);
                 }
             }
@@ -975,6 +995,20 @@ impl Rules<'_, '_, '_> {
             });
         }
         reads
+    }
+
+    /// Whether `of` reads the path of the value that `read` does.
+    pub(super) fn is_same_path(&mut self, members: &Members, of: Node, read: Node) -> bool {
+        let Some(path) = members.paths.get(&read) else {
+            return false;
+        };
+        let of = skip_parentheses(self.ast, of);
+        let root = self.root_of(read, &members.names);
+        root != SymbolId::NIL
+            && self
+                .path_of(of, false, &members.names, true)
+                .is_some_and(|of| of == *path)
+            && self.root_of(of, &members.names) == root
     }
 
     /// Whether the loop `index` of `members`, once it has ended, has shown each

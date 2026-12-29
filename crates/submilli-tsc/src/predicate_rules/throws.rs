@@ -208,6 +208,13 @@ impl Rules<'_, '_, '_> {
                 left.push(node.expression(ast));
                 true
             }
+            // (A mark of an element that is there anyway.)
+            SyntaxKind::NonNullExpression => {
+                let marked = node.expression(ast);
+                left.push(marked);
+                self.is_surely_there(marked)
+                    && self.is_element_there(skip_parentheses(ast, marked), within)
+            }
             SyntaxKind::TemplateExpression => {
                 let spans = node.template_spans(ast).nodes(ast).iter();
                 let mut texts = spans.map(|span| span.expression(ast));
@@ -291,7 +298,10 @@ impl Rules<'_, '_, '_> {
                 // (What an index reads may be missing, wherever it goes then, but
                 // an element that is there.)
                 (self.is_element_there(node, within)
-                    || self.is_of_declared_member(node) && !self.may_run_getter(node))
+                    || self.is_of_declared_member(node)
+                        && !self.may_run_getter(node)
+                        && !(self.is_member_past_a_write(of)
+                            && self.may_lack_in_place(node, within)))
                     && (node.question_dot_token(ast).is_some()
                         || !is_optional_chain(ast, node)
                             && self.is_surely_there(of)
@@ -302,9 +312,21 @@ impl Rules<'_, '_, '_> {
         }
     }
 
+    /// Whether `of`, whose member is read, is a member or an element itself, in a function
+    /// that writes.
+    fn is_member_past_a_write(&mut self, of: Node) -> bool {
+        let ast = self.ast;
+        if !is_access_expression(ast, skip_parentheses(ast, of)) {
+            return false;
+        }
+        let function = get_containing_function(ast, of);
+        function.is_nil() || !self.acts_of(function).is_empty()
+    }
+
     /// Whether the value of `node` is neither `null` nor `undefined` where it is
-    /// read, by its type: one that a test gave it holds for a name that nothing
-    /// assigns; of a member, where nothing in the function writes one.
+    /// read, by its type: that of a member's declaration, or one that a test gave it, which
+    /// holds for a name that nothing assigns, and of a member where nothing in the function
+    /// writes one.
     fn is_surely_there(&mut self, node: Node) -> bool {
         const NOT_TOLD: TypeFlags = TypeFlags::NULLABLE
             .union(TypeFlags::VOID)
@@ -321,6 +343,13 @@ impl Rules<'_, '_, '_> {
         }
         let mut root = skip_parentheses(ast, node);
         let is_member = is_access_expression(ast, root);
+        // (No write gives a member what it is not declared to hold.)
+        if is_member && let Some(declared) = self.declared_at(root) {
+            let mut parts = self.parts_of(declared, TypeFlags::UNION).into_iter();
+            if parts.all(|part| !self.checker.ty(part).flags.intersects(NOT_TOLD)) {
+                return true;
+            }
+        }
         while is_access_expression(ast, root) {
             root = skip_parentheses(ast, root.expression(ast));
         }
@@ -352,6 +381,13 @@ impl Rules<'_, '_, '_> {
         match declaration.kind(ast) {
             SyntaxKind::Parameter => !is_node_descendant_of(ast, node, declaration),
             SyntaxKind::VariableDeclaration => self.is_past_declaration(node, declaration),
+            // (`const { rows } = o`, one level deep.)
+            SyntaxKind::BindingElement
+                if declaration.parent(ast).parent(ast).kind(ast)
+                    == SyntaxKind::VariableDeclaration =>
+            {
+                self.is_past_declaration(node, declaration.parent(ast).parent(ast))
+            }
             _ => false,
         }
     }
@@ -452,9 +488,10 @@ impl Rules<'_, '_, '_> {
         let [callback] = arguments.as_slice() else {
             return false;
         };
-        QUIET_METHODS.contains(&method)
-            && self.is_array_value(of)
-            && self.is_quiet_function(skip_parentheses(ast, *callback), true, within)
+        QUIET_METHODS.contains(&method) && self.is_array_value(of) && {
+            let is_given = !self.may_an_element_be_missing(of, within);
+            self.is_quiet_function(skip_parentheses(ast, *callback), is_given, within)
+        }
     }
 
     /// Whether the function that `callee`, a name or a function written there,
