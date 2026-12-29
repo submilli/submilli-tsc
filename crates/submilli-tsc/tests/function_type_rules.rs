@@ -63,7 +63,10 @@ fn not_a_number() -> Found {
     (
         "n".to_string(),
         "Type 'Function' is not assignable to type 'number'.".to_string(),
-        vec![],
+        vec![
+            "give a value of the type `number`, or declare the place to take `Function` too"
+                .to_string(),
+        ],
     )
 }
 

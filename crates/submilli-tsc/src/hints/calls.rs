@@ -156,7 +156,12 @@ impl Hinter<'_, '_, '_, '_> {
                     if !combined && members.is_none() && !spread {
                         helps.extend(self.parameter_note(signature, index, name.as_deref()));
                     }
-                    helps.extend(self.argument_diff(call.node, index, related)?);
+                    helps.extend(self.argument_diff(
+                        call.node,
+                        index,
+                        diagnostic.submilli_rule.is_some(),
+                        related,
+                    )?);
                 }
             }
             code if ARITY_CODES.contains(&code) => {
@@ -589,24 +594,29 @@ impl Hinter<'_, '_, '_, '_> {
         &mut self,
         call: Node,
         index: usize,
+        of_row: bool,
         related: &mut Vec<Related>,
-    ) -> Result<Option<Help>, CompilerFailure> {
+    ) -> Result<Vec<Help>, CompilerFailure> {
         let arguments = call.arguments(self.ast);
         if index >= arguments.len() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let argument = arguments.get(index);
         let Some(checked) = self.checked_against(argument) else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         if let Some(note) = self.match_array_note(&checked) {
-            return Ok(Some(note));
+            return Ok(vec![note]);
         }
-        let diff = self.field_diff(checked.source, checked.target);
-        if diff.is_some() {
-            related.extend(self.expected_declaration(checked.target)?);
-        }
-        Ok(diff)
+        let Some(diff) = self.field_diff(checked.source, checked.target) else {
+            if of_row {
+                return Ok(Vec::new());
+            }
+            let root = crate::ast::get_source_file_of_node(self.ast, argument);
+            return self.conversions(root, &checked);
+        };
+        related.extend(self.expected_declaration(checked.target)?);
+        Ok(vec![diff])
     }
 
     /// For too few arguments, a rewrite adding a placeholder for each

@@ -3,7 +3,7 @@
 
 use submilli_front_end::{FileId, ModulePath, PackageDeclaration, PackageSurface};
 
-use super::tests::structured;
+use super::tests::{is_advice, structured};
 use crate::diagnostic::{Diagnostic, Help};
 use crate::features::Features;
 
@@ -1031,7 +1031,7 @@ fn a_message_naming_a_modules_program_path_names_the_module() {
 #[test]
 fn a_message_naming_no_renderers_name_gets_no_note() {
     let helps = one("const n: number = \"a\";\n", "TS2322");
-    assert!(helps.is_empty(), "{helps:?}");
+    assert!(is_advice(&helps, 2322), "{helps:?}");
 }
 
 #[test]
@@ -1191,7 +1191,7 @@ fn a_value_a_package_exports_as_a_type_only_names_the_package() {
         ],
         &[],
     );
-    assert!(one_of(&found, "TS1362").is_empty(), "{found:?}");
+    assert!(is_advice(&one_of(&found, "TS1362"), 1362), "{found:?}");
 }
 
 #[test]
@@ -1400,7 +1400,7 @@ fn a_pattern_under_a_default_lists_the_members_of_the_type_its_message_names() {
         [
             (
                 "Property 'zz' does not exist on type 'undefined'.".to_string(),
-                Vec::new()
+                vec!["[note] read a member the type declares, or narrow the value to a type that has `zz` first".to_string()]
             ),
             (
                 "Property 'zz' does not exist on type '{ alpha: number; }'.".to_string(),
@@ -1489,7 +1489,7 @@ fn a_destructuring_assignment_nested_past_the_bound_gets_no_members() {
         " }".repeat(depth)
     );
     let source = format!("let y = 0;\n({pattern} = {value});\n");
-    assert!(one(&source, "TS2339").is_empty(), "{source}");
+    assert!(is_advice(&one(&source, "TS2339"), 2339), "{source}");
     // At the bound it lists them.
     let depth = 32;
     let pattern = format!("{}{{ zz: y }}{}", "{ a: ".repeat(depth), " }".repeat(depth));
@@ -2149,7 +2149,13 @@ fn a_namespaces_listed_exports_follow_the_lookups_meaning() {
         "namespace N { export const alpha = 1; export namespace Inner { export type Q = 1; } }\ntype T = N.alpha.Q;\n",
         "TS2694",
     );
-    assert_eq!(helps, ["[candidates] exports: Inner"]);
+    assert_eq!(
+        helps,
+        [
+            "[note] `alpha` is exported as a value, not as a namespace: write `typeof` before the name for the type of a member of the value",
+            "[candidates] exports: Inner"
+        ]
+    );
     // An alias export is listed by its target's meaning: the types, not
     // the value.
     let found = package_with(
@@ -2330,7 +2336,7 @@ fn a_type_only_value_of_a_tests_module_names_no_package() {
         "tests/geo.test",
         "import { C } from \"../src/geo\";\nnew C();\n",
     );
-    assert!(one_of(&found, "TS1362").is_empty(), "{found:?}");
+    assert!(is_advice(&one_of(&found, "TS1362"), 1362), "{found:?}");
 }
 
 #[test]
@@ -2531,7 +2537,7 @@ fn a_computed_key_of_no_literal_reads_no_pattern() {
         let found = structured(source);
         let all = helps_of(&found, "TS2339");
         assert_eq!(all.len(), 1, "{source}: {found:?}");
-        assert!(all[0].is_empty(), "{source}: {all:?}");
+        assert!(is_advice(&all[0], 2339), "{source}: {all:?}");
     }
 }
 
@@ -2575,7 +2581,11 @@ fn a_renderer_form_the_scope_did_not_make_gets_no_note() {
         "__submilli_unresolved_0",
     ]) {
         assert!(diagnostic.message.contains(name), "{diagnostic:?}");
-        assert!(diagnostic.help.is_empty(), "{diagnostic:?}");
+        // (The general note leaves the name out.)
+        assert!(
+            matches!(diagnostic.help.as_slice(), [help] if !help.text().contains(name)),
+            "{diagnostic:?}"
+        );
     }
     // A package's module path of no module.
     let found = package_with(
@@ -2593,5 +2603,8 @@ fn a_renderer_form_the_scope_did_not_make_gets_no_note() {
         diagnostic.message.contains("/__submilli_modules/9"),
         "{diagnostic:?}"
     );
-    assert!(diagnostic.help.is_empty(), "{diagnostic:?}");
+    assert!(
+        matches!(diagnostic.help.as_slice(), [help] if !help.text().contains("__submilli")),
+        "{diagnostic:?}"
+    );
 }

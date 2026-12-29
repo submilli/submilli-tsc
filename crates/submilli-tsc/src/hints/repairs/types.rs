@@ -255,11 +255,15 @@ impl<'p> Repairs<'_, '_, 'p> {
                 "catch every error, `unknown` until it is tested (`e: RangeError`, an error class, catches its errors alone)",
             );
         }
+        // (A rest parameter's type is an array's.)
+        let is_rest = variable.kind(ast) == SyntaxKind::Parameter
+            && variable.type_(ast) == site.node
+            && variable.dot_dot_dot_token(ast).is_some();
         self.rewrite(
             site,
             site.start,
             site.end,
-            "unknown",
+            if is_rest { "unknown[]" } else { "unknown" },
             "where the type is not known, write",
         )
     }

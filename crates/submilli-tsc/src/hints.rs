@@ -43,6 +43,14 @@
 //!   expression named, with the runtime-checked `!`, a `??` fallback and a
 //!   guard.
 //!
+//! - **Conversions** (`conversions`, DIA-005): of an assignment's and an
+//!   argument's value that is no object, the conversion, the fallback or the
+//!   test that gives it the expected type.
+//! - **Advice** (`advice`, DIA-005): of every other code, a note of what to
+//!   do, and the edit where one is certain.
+//! - **Syntax errors** (`syntax`, DIA-005): how the construct is written,
+//!   and the token or the word to write, as the parser confirms.
+//!
 //! - **Values typed `void`** (`void_values`, PRF-052): why a test leaves
 //!   `void` in a type, with the declared result that repairs it.
 //!
@@ -74,12 +82,23 @@
     clippy::cast_precision_loss
 )]
 
+mod advice;
 mod assign;
 mod assigned_values;
 mod bounds;
 mod calls;
 mod casts;
+mod conversions;
 mod definite;
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::arithmetic_side_effects
+)]
+mod evaluation;
 mod exports;
 mod filled_arrays;
 mod flow;
@@ -94,6 +113,7 @@ mod rendered;
 mod repairs;
 mod repeats;
 mod rows;
+mod syntax;
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -258,11 +278,16 @@ const DEFINITE_CODES: [i32; 2] = [2454, 2564];
 /// and TS7041 (an arrow function's of the module).
 const THIS_CODES: [i32; 2] = [2683, 7041];
 
+/// The code of a count of type arguments, whose span is their list
+/// (DIA-005).
+const TYPE_ARGUMENTS_CODE: i32 = 2558;
+
 /// The code of a cast of no overlap (DIA-007).
 const CAST_CODE: i32 = 2352;
 
 pub(crate) use repairs::repair;
 pub(crate) use repeats::drop_repeats;
+pub(crate) use syntax::attach_syntax;
 
 /// Which family of hints a code takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +306,8 @@ enum Family {
     Cast,
     This,
     Flow,
+    /// A code of no family of its own (`advice`).
+    Advice,
 }
 
 impl Family {
@@ -313,6 +340,8 @@ impl Family {
             Some(Self::This)
         } else if flow::CODES.contains(&code) {
             Some(Self::Flow)
+        } else if advice::advises(code) {
+            Some(Self::Advice)
         } else {
             None
         }
@@ -492,19 +521,44 @@ pub(crate) fn attach(
                     Some(&node) => hinter.flow(diagnostic.code, root, node)?,
                     None => Vec::new(),
                 },
+                (Some(Family::Advice), at) => {
+                    let at = at.or_else(|| enclosing.get(&index)).copied();
+                    hinter.advice(diagnostic, root, at)?
+                }
                 _ => Vec::new(),
             };
-            if let Some(&node) = nodes.get(&index).or_else(|| enclosing.get(&index)) {
-                helps.extend(hinter.refused_narrowings(&refused, node, &mut related)?);
-                helps.extend(hinter.void_note(diagnostic, node));
-                helps.extend(hinter.assigned_note(diagnostic, node));
-                helps.extend(hinter.filled_array_repair(diagnostic, node)?);
+            if let Some(&node) = nodes.get(&index).or_else(|| enclosing.get(&index))
+                && !is_of_form(diagnostic.code)
+            {
+                let mut causes = hinter.refused_narrowings(&refused, node, &mut related)?;
+                causes.extend(hinter.void_note(diagnostic, node));
+                causes.extend(hinter.assigned_note(diagnostic, node));
+                causes.extend(hinter.filled_array_repair(diagnostic, node)?);
+                // Why the value has its type is the repair, and not what the
+                // notes alone say to do of the error, nor a conversion.
+                if !causes.is_empty()
+                    && (are_notes(&helps)
+                        || Family::of(diagnostic.code) == Some(Family::Assign)
+                            && !helps
+                                .iter()
+                                .any(|help| matches!(help, Help::FieldDiff { .. })))
+                {
+                    helps.clear();
+                }
+                helps.extend(causes);
             }
             let mut named = None;
             if let Some(row) = diagnostic.submilli_rule
                 && let Some(&node) = nodes.get(&index).or_else(|| enclosing.get(&index))
             {
                 let (repairs, row) = hinter.row_repairs(diagnostic, row, node)?;
+                // (The row's repair, in place of the code's note.)
+                if !repairs.is_empty()
+                    && Family::of(diagnostic.code) == Some(Family::Advice)
+                    && are_notes(&helps)
+                {
+                    helps.clear();
+                }
                 helps.extend(repairs);
                 named = row;
             }
@@ -514,6 +568,15 @@ pub(crate) fn attach(
                 let texts = shown_texts(target, &helps);
                 let notes = hinter.rendered_names(texts);
                 helps.extend(notes);
+            }
+            // What the diagnostic's own family found nothing to say of.
+            if helps.is_empty()
+                && projected
+                    .get(index)
+                    .is_some_and(|target| target.help.is_empty())
+            {
+                let text = advice::note(diagnostic.code, &diagnostic.message_args);
+                helps.extend(text.map(|text| Help::Note { text }));
             }
             // A diagnostic whose hints the budget cut off gets none.
             if hinter.work.spent() {
@@ -527,6 +590,18 @@ pub(crate) fn attach(
         }
     }
     Ok(())
+}
+
+/// Whether the errors of `code` are of how the program is written, which no
+/// type of a value causes: the grammar's (TS1xxx), and `??` beside `||`.
+const fn is_of_form(code: i32) -> bool {
+    matches!(code, 1000..=1999 | 5076)
+}
+
+/// Whether `helps` are notes alone: they say what to do, or why, and give no
+/// edit and no declaration, so they give way to the cause of the error.
+pub(crate) fn are_notes(helps: &[Help]) -> bool {
+    helps.iter().all(|help| matches!(help, Help::Note { .. }))
 }
 
 /// The texts of `diagnostic` that may name a declaration by a name the
@@ -683,11 +758,11 @@ fn locate(
         .filter(|index| !nodes.contains_key(index))
         .filter_map(|&index| {
             let diagnostic = reported.get(index)?;
-            matches!(
+            (matches!(
                 Family::of(diagnostic.code),
                 Some(Family::Call | Family::Assign | Family::Flow)
-            )
-            .then_some((diagnostic.pos, diagnostic.end, index))
+            ) || diagnostic.code == TYPE_ARGUMENTS_CODE)
+                .then_some((diagnostic.pos, diagnostic.end, index))
         })
         .collect();
     let mut enclosing = FxHashMap::default();

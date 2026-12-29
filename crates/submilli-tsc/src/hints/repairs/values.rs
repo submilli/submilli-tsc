@@ -356,7 +356,13 @@ impl<'p> Repairs<'_, '_, 'p> {
     ) -> Option<Help> {
         let value = element.and_then(|element| self.value_of(element));
         let (value, label) = match value {
-            Some(value) => (value, format!("give each element a value, here `{value}`")),
+            Some(value) => (
+                value,
+                format!(
+                    "give each element a value, here {value_code}",
+                    value_code = crate::quoting::code(&value)
+                ),
+            ),
             None => (
                 "value",
                 "give each element a value (replace `value` with the one at `i`)".to_string(),
@@ -708,7 +714,7 @@ impl<'p> Repairs<'_, '_, 'p> {
             } else {
                 format!("{{ {tested} }}")
             },
-            format!("write it where the value is known, here of the {name} `{literal}`, and once for each other"),
+            format!("write it where the value is known, here of the {name} {literal_code}, and once for each other", literal_code = crate::quoting::code(&literal)),
         )
     }
 
@@ -824,11 +830,22 @@ impl<'p> Repairs<'_, '_, 'p> {
         if !self.is_plain_path(value)? {
             return None;
         }
+        // The property goes with the comma before it; where a comment is
+        // between them, that stays, and the comma after goes.
+        let (from, to) = (self.end(before), self.start(property));
+        let removed = if self.part(site, from, to)?.trim() == "," {
+            Edit::remove(from, self.end(property))
+        } else {
+            let end = self.end(property);
+            let next = self.token_after(site, end);
+            let is_comma = site.text.get(next..)?.starts_with(',');
+            Edit::remove(to, if is_comma { next.checked_add(1)? } else { end })
+        };
         self.composite(
             site,
             vec![
                 Edit::insert(self.start(first), format!("{written}, ")),
-                Edit::remove(self.end(before), self.end(property)),
+                removed,
             ],
             label,
         )

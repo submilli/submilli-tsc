@@ -1180,3 +1180,66 @@ function fail(): never {
 }
 // @ts-ignore
 fail();
+=== STC0079 default
+const xs: (string | null)[] = ["a"];
+function spaced(i: number): number { if (xs[i] !== null) { return xs[ i /* it */ ].length; } return 0; }
+=== STC0079 default
+const xs: (string | null)[] = ["a"];
+const shown = { toString(): string { xs.pop(); return "x"; } };
+function converted(i: number): number { if (xs[i] !== null) { const s = `${shown}`; return xs[i].length + s.length; } return 0; }
+function joined(i: number): number { if (xs[i] !== null) { const s = "" + shown; return xs[i].length + s.length; } return 0; }
+=== STC0079 default
+const xs: (string | null)[] = ["a"];
+function converted(i: number): number { if (xs[i] !== null) { const s = `${i}` + "a" + i; return xs[i].length + s.length; } return 0; }
+=== STC0079 default
+const xs: (string | null)[] = ["a"];
+class Other { get size(): number { xs.pop(); return 1; } }
+function f(o: Other, i: number): number { if (xs[i] !== null) { const n = o.size; return xs[i].length + n; } return 0; }
+=== STC0079 default
+const xs: (string | null)[] = ["a"];
+function isText(v: unknown): v is string { return typeof v === "string"; }
+function changes(v: unknown): v is string { xs.pop(); return typeof v === "string"; }
+function f(v: unknown, i: number): number { if (xs[i] !== null && isText(v)) { return xs[i].length; } return 0; }
+function g(v: unknown, i: number): number { if (xs[i] !== null && changes(v)) { return xs[i].length; } return 0; }
+=== STC0079 default
+const xs: (string | null)[] = ["a"];
+function array(ns: number[], i: number): number { if (xs[i] !== null) { for (const x of ns) { } return xs[i].length; } return 0; }
+function other(ns: Iterable<number>, i: number): number { if (xs[i] !== null) { for (const x of ns) { } return xs[i].length; } return 0; }
+=== STC0079 default
+const xs: (string | null)[] = ["a", "bcd"];
+class Sized { get size(): number { xs.shift(); return 1; } other = 1; }
+const shown = { toString(): string { xs.pop(); return "x"; } };
+function taken(o: Sized, i: number): number { if (xs[i] !== null) { const { size } = o; return xs[i].length + size; } return 0; }
+function indexed(o: Sized, i: number): number { if (xs[i] !== null) { const n = o["size"]; return xs[i].length + n; } return 0; }
+function spread(o: Sized, i: number): number { if (xs[i] !== null) { const n = { ...o }; return xs[i].length + n.other; } return 0; }
+function converted(i: number): number { if (xs[i] !== null) { const s = String(shown); return xs[i].length + s.length; } return 0; }
+function iterated(it: Iterable<number>, i: number): number { if (xs[i] !== null) { const [n] = it; return xs[i].length + n; } return 0; }
+function negated(i: number): number { if (xs[i] !== null) { const n = +shown; return xs[i].length + n; } return 0; }
+=== STC0079 default
+const xs: (string | null)[] = ["a", "bcd"];
+function taken(o: { size: number }, i: number): number { if (xs[i] !== null) { const { size } = o; return xs[i].length + size; } return 0; }
+function spread(o: { size: number }, ns: number[], i: number): number { if (xs[i] !== null) { const n = { ...o }; const [m] = ns; const k = ns[0] - -i; return xs[i].length + n.size + m + k; } return 0; }
+function converted(n: number, i: number): number { if (xs[i] !== null) { const s = String(n); console.log({ n }); return xs[i].length + s.length; } return 0; }
+=== STC0006 default
+namespace S { export const v = ((): number => S.w)(); export const w = 2; }
+=== STC0006 default
+namespace S { export const v = [1].map((n) => S.w + n); export const w = 2; }
+=== STC0006 default
+namespace S { export const v = (): number => S.w; export const w = 2; }
+=== STC0079 default
+type B = { v: string | number };
+function isText(x: unknown): asserts x is string { if (typeof x !== "string") { throw new Error("no"); } }
+function isKept(x: unknown): asserts x is string { try { if (typeof x !== "string") { throw new Error("no"); } } catch (e) { throw e; } }
+function g(b: B): number { isText(b.v); return b.v.length; }
+function h(b: B): number { isKept(b.v); return b.v.length; }
+=== STC0079 default
+class Box { private s: string | null = "a"; get v(): string | null { return this.s; } }
+function items(b: Box, items: { k: string }[]): void { if (b.v !== null) { for (const { k } of items) { console.log(k); } console.log(b.v.length); } }
+function pairs(b: Box, items: [string, number][]): void { if (b.v !== null) { for (const [k, n] of items) { console.log(k, n); } console.log(b.v.length); } }
+function nested(b: Box, o: { p: { q: number[] } }): void { if (b.v !== null) { const { p: { q: [n] } } = o; console.log(b.v.length, n); } }
+=== STC0079 default
+const xs: (string | null)[] = ["a", "bcd"];
+class Sized { get size(): number { xs.shift(); return 1; } }
+function items(os: Sized[], i: number): void { if (xs[i] !== null) { for (const { size } of os) { console.log(size); } console.log(xs[i].length); } }
+function pairs(os: Iterable<number>[], i: number): void { if (xs[i] !== null) { for (const [n] of os) { console.log(n); } console.log(xs[i].length); } }
+function nested(o: { p: Sized }, i: number): void { if (xs[i] !== null) { const { p: { size } } = o; console.log(xs[i].length, size); } }

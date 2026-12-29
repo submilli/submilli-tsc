@@ -27,6 +27,18 @@ impl<'p> Repairs<'_, '_, 'p> {
         if self.is_merged(namespace) {
             return None;
         }
+        // (Read by its name in one of its own values, or before it, it would
+        // be a `const` read before it has its value.)
+        let end = self.end(body);
+        for node in self.named(site, name.text(ast))? {
+            if node != name
+                && self.start(node) < end
+                && !self.is_member_name(node)
+                && !self.is_later(node)?
+            {
+                return None;
+            }
+        }
         // The text of the block stays, comments with it: each statement loses
         // its keywords and takes a comma.
         let mut edits = Vec::new();
@@ -88,6 +100,37 @@ impl<'p> Repairs<'_, '_, 'p> {
         edits.push(Edit::insert(self.end(name), " ="));
         edits.push(Edit::insert(self.end(namespace), ";"));
         self.composite(site, edits, "declare an object")
+    }
+
+    /// Whether what holds `node` runs later than where it is written: the
+    /// body of a function that is neither called where it is written nor given
+    /// to a call, which may run it at once.
+    fn is_later(&mut self, node: Node) -> Option<bool> {
+        let ast = self.ast;
+        let mut at = node;
+        loop {
+            let function = self.around(at, |kind| {
+                is_function(kind) || kind == SyntaxKind::SourceFile
+            })?;
+            if !is_function(function.kind(ast)) {
+                return Some(false);
+            }
+            at = function.parent(ast);
+            while at.is_some() && at.kind(ast) == SyntaxKind::ParenthesizedExpression {
+                if !self.work.charge(1) {
+                    return None;
+                }
+                at = at.parent(ast);
+            }
+            if at.is_nil()
+                || !matches!(
+                    at.kind(ast),
+                    SyntaxKind::CallExpression | SyntaxKind::NewExpression
+                )
+            {
+                return Some(true);
+            }
+        }
     }
 
     /// The text of `name`, where nothing else in `within` is an identifier
@@ -399,7 +442,9 @@ fn is_literal(ast: &Ast, value: Node) -> bool {
                 | SyntaxKind::FalseKeyword
         )
     };
+    // (`!0` is no literal, and `!0 as const` no constant: TS1355.)
     is_plain(value.kind(ast))
         || value.kind(ast) == SyntaxKind::PrefixUnaryExpression
+            && value.operator(ast) != SyntaxKind::ExclamationToken
             && is_plain(value.operand(ast).kind(ast))
 }

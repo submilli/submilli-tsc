@@ -46,6 +46,8 @@ pub use catalog::Stc;
 pub use submilli_front_end::Severity;
 use submilli_front_end::{FileId, Span};
 
+use crate::quoting::code;
+
 /// A diagnostic's code: the pin's (`TS2339`) or Submilli's (`STC0025`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Code {
@@ -195,7 +197,7 @@ impl Help {
     #[must_use]
     pub fn text(&self) -> String {
         match self {
-            Help::DidYouMean { name } => format!("did you mean `{name}`?"),
+            Help::DidYouMean { name } => format!("did you mean {}?", code(name)),
             // The total when the items are fewer (the list is capped).
             Help::Candidates { kind, items, total } if *total > items.len() => {
                 format!("{}: {} ({total})", kind.name(), items.join(", "))
@@ -213,13 +215,8 @@ impl Help {
                 extra,
                 mismatched,
             } => {
-                let quoted = |names: &[String]| {
-                    names
-                        .iter()
-                        .map(|name| format!("`{name}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
+                let quoted =
+                    |names: &[String]| names.iter().map(code).collect::<Vec<_>>().join(", ");
                 let mut lines = Vec::new();
                 if !missing.is_empty() {
                     lines.push(format!("missing: {}", quoted(missing)));
@@ -233,7 +230,12 @@ impl Help {
                     actual,
                 } in mismatched
                 {
-                    lines.push(format!("`{name}`: expected `{expected}`, got `{actual}`"));
+                    lines.push(format!(
+                        "{}: expected {}, got {}",
+                        code(name),
+                        code(expected),
+                        code(actual)
+                    ));
                 }
                 lines.join("\n")
             }
@@ -245,7 +247,7 @@ impl Help {
                 if replacement.is_empty() {
                     format!("{label}: remove it")
                 } else {
-                    format!("{label}: `{}`", replacement.trim_end())
+                    format!("{label}: {}", code(replacement.trim_end()))
                 }
             }
             Help::Note { text } => text.clone(),

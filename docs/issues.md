@@ -355,10 +355,7 @@ fixes an entry removes it in the same change. IDs are never reused.
   `tests/gate.rs`, `an_unlocated_global_type_error_points_at_the_construct`).
   The pin's diagnostic stays (D-852's inclusion invariant). Left: the
   types a feature that is on needs (`async`, `using`, `generators`), which
-  its extension declares with its runtime support (owner EXT-001), and
-  the TS2318 that error elaboration gives beside an accepted construct's
-  own error, which no construct of the gate's causes (owner DIA-005, whose
-  check that every error has a location finds it).
+  its extension declares with its runtime support (owner EXT-001).
 
 - PRF-023 (2026-12-19, D-937): the strict check now elaborates its errors
   as the pin does (I-783), which met the probe too; in that elaboration
@@ -366,8 +363,12 @@ fixes an entry removes it in the same change. IDs are never reused.
   declares it (an I-030 intervention in `relations/elaboration.rs`), so a
   strict error adds no unlocated TS2318 the pin did not give. The pin's
   own elaboration keeps its probe and its TS2318 (D-852's inclusion
-  invariant: the 26 corpus cases whose pin result has it keep it), which
-  stays DIA-005's as above.
+  invariant: the 26 corpus cases whose pin result has it keep it).
+- DIA-005 (2026-12-29): no TS2318 is left without a construct it is related
+  to. The loop of TS1103 (a `for await` outside an `async` function), which
+  the gate leaves to the pin, is named too, and
+  `every_error_has_a_place_an_excerpt_and_a_help` holds every error of the
+  evaluation set to a place of its own or a related one.
 
 ## I-034 — Upstream note: inference does not register `runtime_types`
 
@@ -13255,69 +13256,6 @@ said:
   shape must end within the program's work and memory budgets).
 
 
-## I-740 — A destructuring assignment's pattern inside an array or a `for…of` head lists no members
-
-- Found by DIA-006's rust review, round 4 (2026-12-13):
-  `let zz = 0; [{ zz }] = [{ alpha: 1 }]; for ({ zz } of [{ alpha: 1 }]) {}
-  ({ a: [{ zz }] } = { a: [{ alpha: 1 }] });`. The pin reports
-  TS2339 "Property 'zz' does not exist on type '{ alpha: number; }'" at
-  each `zz`, as it does for `({ zz } = { alpha: 1 })`. DIA-006's member
-  hint (I-739) lists `alpha` only there, because its walk
-  (`members::assigned_types`) reads `=` assignments and the properties
-  of outer object patterns, not an array literal's elements or a
-  `for…of` head.
-- TypeScript at the pin gives no help; the gap is only a missing hint.
-- The fix: read an array pattern's element as the check does
-  (`checkArrayLiteralDestructuringElementAssignment`: a tuple's element
-  by index, else the iterated type) and a `for…of` head's iterated type.
-- Owner: DIA-005 (its check that every error carries an actionable
-  help).
-
-## I-741 — The specifiers `.` and `..` get the package list, not a relative import's hint
-
-- Found by DIA-006's rust review, round 6 (2026-12-13): `import { a6 }
-  from "."; import { a7 } from "..";`. The pin reports TS2307. The hint
-  lists the loaded packages and the catalog note, because it uses
-  upstream's `is_relative_specifier`, which accepts only `./` and `../`,
-  where TypeScript's `pathIsRelative` also reads `.` and `..` as relative.
-- TypeScript at the pin gives no help; the gap is only a hint that names
-  packages instead of the relative import's reason (no sibling modules
-  in a script, a package's modules, `..` past the root).
-- The fix: give `.` and `..` the relative branch of
-  `hints::packages`, by TypeScript's criterion.
-- Owner: DIA-005 (its check that every error carries an actionable
-  help).
-
-## I-742 — An import type's qualifier through a class names no namespace and gets no help
-
-- Found by DIA-006's rust review, round 6 (2026-12-13): `m3.ts` holds
-  `export class C { ix = 1; }`, and `export type T8 =
-  import("./m3").C.zz;` gives TS2694 "Namespace … has no exported
-  member 'C'". `C` is exported, but as a class, not a namespace, which
-  is the meaning the check looks an earlier name up with. The
-  namespace-meaning list of `./m3` is empty, so the diagnostic has no
-  help.
-- The fix: where the missing name is an export of another meaning, a
-  note that it is exported but is no namespace (for a class's member
-  type, `InstanceType<typeof import("./m3").C>["ix"]` or
-  `import("./m3").C["ix"]`).
-- Owner: DIA-005.
-
-## I-743 — A lifted declaration leaves out its symbol-keyed members
-
-- Found by DIA-003's round-1 fixes (2026-12-13): `declare const k:
-  unique symbol; interface I { [k]: number; a: string } const x: I = {
-  a: "s" };`. The pin reports TS2741 "Property '[k]' is missing". The
-  field difference names `[k]: number`, but the lifted declaration of `I`
-  is `interface I { a: string; }`, as `hints::lift` skips every member of
-  an internal name, including a symbol key the program declares.
-- TypeScript at the pin gives no help; the gap is a lift that omits the
-  very member the diagnostic names.
-- The fix: in the lift's member lines, write a symbol key as the pin
-  names it (`symbol_to_string`, `[k]`) and skip only the checker's own
-  names.
-- Owner: DIA-005 (its check that every help is actionable).
-
 ## I-744 — The hints' enclosing walk is linear in the depth for each diagnostic of no node
 
 - Found by DIA-003's rust review, round 3 (2026-12-13): a file of 4,000
@@ -13353,21 +13291,6 @@ said:
   `contextual` covers only nodes the check recorded it for).
 - Owner: HRD-002.
 
-## I-746 — A help's code span breaks on a type that contains a backtick
-
-- Found by DIA-007's guard audit (2026-12-14): every hint family quotes a
-  printed type as `` `{type}` ``, so a template literal type renders as
-  ``` ``data-${string}`` ``` (`declare const a: { [k: `data-${string}`]:
-  string }; declare const n: string; a[n]` gives "its index signatures
-  take keys of type ``data-${string}``"). As Markdown the double backticks
-  open a code span that swallows the type's own backticks. The text is
-  exact; only a Markdown reader shows it wrong. DIA-002's and DIA-003's
-  notes quote types the same way.
-- The fix: one quoting helper for every help's code span, which picks a
-  fence longer than the longest backtick run in the text and pads it
-  with spaces (`` `` `data-${string}` `` ``), then the goldens again.
-- Owner: DIA-005 (its LLM evaluation set renders the helps).
-
 ## I-747 — The syntax gate's recovery drops by position, not by cause
 
 - Found by PRF-001's behavior review, round 1 (2026-12-14). D-859 drops
@@ -13383,8 +13306,9 @@ said:
   lowering refused, against the construct the gate keeps), as DIA-001's
   nested-span cause relation does for the pin's errors, and keep or note
   only by that.
-- Owner: DIA-005 (its evaluation set counts the turns a mistake costs;
-  take it up when a case there meets a dropped root).
+- DIA-005 (2026-12-29): no program of its evaluation set (104) meets a dropped
+  root: with the gate's errors repaired by their edits, none has a refusal.
+- Owner: HRD-001 (its fuzzer; take it up with a program that shows one).
 
 ## I-749 — Many references to an undeclared global name take quadratic time in the name hints
 
@@ -13869,27 +13793,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   from this repository); the shape is one HRD-002 closes by budgets.
 - Owner: HRD-002 (budgets and adversarial closure). Pick up with HRD-002's
   adversarial shapes; run the repro only under a memory cap.
-
-## I-772 — The rows' errors (TS2698 on a spread of `n && { … }`, TS2322 of an `&&`) say nothing of why the type is wider
-
-- Program (found by PRF-016's round-1 behavior review, 2026-12-15):
-  `function f(n: number) { return { ...n && { x: n } }; }`.
-- TypeScript at the pin: no error (the `&&` is `0 | { x: number }`, and a
-  spread of `0` copies nothing). Ours in `submilli` mode (row
-  `and-falsy-operand`, O-129, D-888): the `&&` is `number | { x: number }`,
-  as upstream types it, and the spread is TS2698 "Spread types may only be
-  created from object types.", which does not say why a `number` is there
-  (`NaN` is falsy too) nor give the repair `...(n ? { x: n } : {})`, which
-  checks clean.
-- The same holds for the rows' other consequences (PRF-016's round-2
-  behavior review): `function g(n: Number, y: string): string { return n
-  && y; }` is TS2322 "Type 'string | Number' is not assignable to type
-  'string'." with no note that `n` may hold a falsy primitive (row
-  `object-type-truthiness`, O-131) nor the repair (`n ? y : …`, or `n:
-  number`); TypeScript accepts it.
-- Owner: DIA-005 (its evaluation set holds the mistakes an LLM makes and
-  the turns each costs; a hint for these is a checker hint of the
-  DIA-007 kind). Pick up when DIA-005 builds its set.
 
 ## I-773 — A `NaN` enum member is typed as always truthy
 
@@ -19588,34 +19491,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   there, as the program has no error.
 - Owner: HRD-002.
 
-## I-2097 — Edits of the repairs that leave an error of another kind
-
-- Programs (DIA-004's behavior review, fix check 1, 2026-12-29). Each edit parses, and the
-  program with it has an error that says what is left; a better edit, or the note alone, would
-  take one step less:
-  - STC0006: `namespace S { export const on = !0; }` gives `!0 as const` (TS1355); a member that
-    reads `S.g` in its own value gives TS7022 and TS2448; a namespace used above it, TS2448.
-  - STC0074 and `nominal-enums`: the type a written name stands for in its own module, where the
-    place has another type of that name (`Secret`, `E` declared in both): TS2416, TS2345. The
-    edit asks whether the name resolves (D-1426), not to what.
-  - STC0078: a method that a class of another module overrides becomes a field: TS2425, and
-    TS2855 where the override calls `super.m()`.
-  - STC0079: a read written otherwise (`xs[i /* it */]` beside `xs[i]`) stays: TS2531.
-  - STC0065: `...r: any` gives `...r: unknown` (TS2370), for `unknown[]`.
-  - STC0126: a comment between the property before and `__proto__` goes with it.
-- Owner: DIA-005 (the evaluation set of common mistakes, whose repairs are applied).
-
-## I-2098 — STC0079's edit does not count a call that no call expression writes
-
-- Programs (DIA-004's behavior review, fix check 1, 2026-12-29): between the test and a later
-  read of `xs[i]`, a `toString` that `` `${t}` `` or `"" + t` runs, an iterator's `next`, another
-  getter, or a type predicate, whose body removes the element. The edit `const value = xs[i];`
-  gives the later read the element before that; JavaScript reads the one after.
-- An assignment and a call are counted (D-1426).
-- Fix: count an operand or a part of a template that is an object, a `for … of`, a spread, and a
-  read of a getter; or read the bodies of the predicates.
-- Owner: DIA-005.
-
 ## I-2154 — A member written on an object that the value's own right side replaced counts as the value's
 
 - Found by PRF-169's behavior review (2026-12-29); its review base accepts it too: `function f(v: { u: { a:
@@ -19689,3 +19564,76 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - To do: find what each call holds of the union (probably the method's type with
   `T` written out, as D-204's types written out at each use), and share or bound it.
 - Owner: HRD-002, with I-775.
+
+## I-2186 — The parse that checks a repair of a syntax error is priced by its bytes
+
+- Program (DIA-005's Rust review, 2026-12-29): `g(1 2;`, then `const y = [a < b, a < b, … 1];` of
+  2,000 items (14 KB), by `submilli-tsc check`: 6.1 s, of which the program's own parse is
+  about 2.1 s, as of the same file whose first line gets no edit (`let x = 1 y;`).
+- The parse of such a list takes time quadratic in it (each `<` is tried as type arguments:
+  I-017), in the review base too. The hints parse the file again, with the edit made, at most
+  twice a file, each within the budget of a parse, but charge only the bytes of the text
+  (`hints/repairs/checked.rs`, `errors`).
+- Fix: charge what the first parse took, or bound the parser's own lookahead.
+- Owner: HRD-002.
+
+## I-2187 — The check of an array pattern of many object patterns is quadratic
+
+- Program (DIA-005's Rust review, 2026-12-29): `let zz = 0; [{zz}, {zz}, …] = [{a: 1}, {a: 1}, …];` of
+  1,000, 2,000 and 4,000 elements takes 4.5 s, 17.7 s and 69 s, in the review base `41df005ca` too.
+- Not known: whether the pin's own check takes as long (each `{zz}` has TS2339 of an element of
+  the array's union). I-555 is the declaration's pattern, I-554 its depth.
+- Owner: HRD-002.
+
+## I-2188 — Repairs that do not see that code runs at once, or that a caller catches
+
+- Programs (DIA-005's behavior review, fix check 1, 2026-12-29), each of an edit that leaves no
+  error and changes the result; the review base `41df005ca` offers both too (read from its source):
+  - STC0079, "read it once": a type predicate that changes the value in its `throw`, called in a
+    `try` of the caller's: `if (v === "a") { throw new Error(String(xs.shift())); }`, then
+    `if (xs[i] !== null) { try { console.log(isS(xs[i])); } catch (e) { } return xs[i].length; }`. For
+    `xs` of `["a", "bcd", "ef"]` and `i` 0 JavaScript gives 3, the program with the edit 1.
+    (`hints/repairs/reads.rs`, `is_test`: a predicate's `throw` is not read, as no later read follows it.)
+  - STC0006, "declare an object": `namespace S { export const v = (((): number => S.w) as () => number)();
+    export const w = 2; }`, whose object reads `S` before it has its value (`hints/repairs/constructs.rs`,
+    `is_later`: a cast around a function called at once is not looked through).
+  - STC0079 again (fix check 2): the type written on a declaration hides a getter from a pattern in its pattern,
+    `const { p: { size } }: { readonly p: { readonly size: number } } = o;`, where `o.p` is of a class whose
+    getter `size` runs `xs.shift()` (`taken_apart`: the outermost pattern alone asks the value's own type).
+- Fix: read the `throw` where the call is in a `try`; look through `as`, `satisfies` and `!`; follow the
+  value's own type into the pattern.
+- Owner: PRF-205.
+
+## I-2189 — An `->` before the type of a getter gets the note of a member
+
+- Program (DIA-005's behavior review, fix check 1, 2026-12-29): `class A { n = 1; get size() -> number {
+  return this.n; } }`. TypeScript: TS1005 (`'{' expected.`), as ours; the note says how a member is read
+  and there is no edit, where `get size(): number` is meant. The review base has no hint there.
+- Fix: `GetAccessor` and `SetAccessor` in the list of `SyntaxError::arrow` (`hints/syntax.rs`).
+- Owner: PRF-205.
+
+## I-2190 — The questions of the STC0079 repair about deep patterns and many reads
+
+- Found by DIA-005's Rust review, fix check 2, 2026-12-29:
+  - `for (const [[[…q…]]] of [[[[…n…]]]])` in the function of an STC0079: at depth 300 11.7 s, at 400 33.3 s,
+    where the same pattern in another function takes 9.1 s and 25.0 s: the check itself grows about as the
+    cube of the depth (beside I-554), and the repair asks the type of the pattern at each level
+    (`hints/repairs/reads.rs`, `taken_apart`).
+  - 300 functions, each of one getter test and 100 reads `console.log(o["m1"])` of a type of 1,000 members:
+    180 of the 300 errors get the edit, all of them in the review base `41df005ca`; the others keep their
+    note. Each property read is charged 512 of the program's budget (`QUESTION`).
+- Fix: ask the outermost pattern alone and follow its type inwards; charge a read what its question costs.
+- Owner: HRD-002.
+
+## I-2191 — The repair of a filled array takes the place of a better help on the value stored in it
+
+- Programs (DIA-005's landing on PRF-065, behavior review, 2026-12-29), of `const a = new Array(3).fill(0);`:
+  - `a[0] = mk;` of a `mk(): number`: the note "write the type of its elements" alone, where a `number[]`
+    gets the edit `mk()`;
+  - `a[0] = g();` of a `g(): void`: the edit `new Array<void | number>(3)`, which leaves STC0064, where a
+    `number[]` gets the note that the call returns nothing;
+  - `a[0] = m.get("x");`: the edit `<number | undefined>`, which works, without the `!` and the `?? 0`.
+- TypeScript accepts each: its `fill` gives `any[]`. PRF-065 alone (`5847934a0`) gives the same helps.
+- Fix: in `attach` (`hints.rs`), keep the conversions beside the repair, as TS2345 does, or let it take
+  their place only as an edit whose type the profile takes.
+- Owner: PRF-205.

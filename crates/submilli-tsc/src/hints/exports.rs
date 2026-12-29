@@ -199,6 +199,11 @@ impl Hinter<'_, '_, '_, '_> {
                 });
             }
         }
+        if let Holder::Namespace { symbol, meaning } = &holder
+            && let Some(text) = self.of_another_meaning(*symbol, *meaning, &missing, node)
+        {
+            helps.push(Help::Note { text });
+        }
         // The exports, then the near miss's declaration.
         let total = exports.len();
         let ranked = super::rank::ranked(&missing, exports, |(name, _)| name, &mut self.work);
@@ -217,6 +222,65 @@ impl Hinter<'_, '_, '_, '_> {
             helps.push(help);
         }
         Ok(helps)
+    }
+
+    /// Why the name `node`, which `symbol` exports with another meaning than
+    /// the `meaning` the check looked it up with, is no such name (I-742):
+    /// a class before a `.` in a type, a value where a type is.
+    fn of_another_meaning(
+        &mut self,
+        symbol: SymbolId,
+        meaning: SymbolFlags,
+        missing: &str,
+        node: Node,
+    ) -> Option<String> {
+        let ast = self.ast;
+        self.work.spend(1);
+        let name = ast.names.find(missing)?;
+        let data = self.checker.sym(symbol);
+        let table = if data.flags.intersects(SymbolFlags::MODULE)
+            && !data.flags.intersects(SymbolFlags::ENUM)
+        {
+            self.checker.get_exports_of_module(symbol)
+        } else {
+            self.checker.get_exports_of_symbol(symbol)
+        };
+        let any = SymbolFlags::TYPE
+            .union(SymbolFlags::VALUE)
+            .union(SymbolFlags::NAMESPACE);
+        let found = self.checker.get_symbol(table, &name, any);
+        if found.is_nil() {
+            return None;
+        }
+        let flags = self.checker.get_symbol_flags(found);
+        if flags.intersects(meaning) {
+            return None;
+        }
+        // (An enum is both a type and a namespace.)
+        if meaning.intersects(SymbolFlags::CLASS) {
+            return flags.intersects(SymbolFlags::VALUE).then(|| {
+                format!("`{missing}` is exported as a value, not as a type: write `typeof` before the name for the type of the value")
+            });
+        }
+        if !flags.intersects(SymbolFlags::TYPE) {
+            return Some(format!(
+                "`{missing}` is exported as a value, not as a namespace: write `typeof` before the name for the type of a member of the value"
+            ));
+        }
+        // The member the program reads through it.
+        let parent = node.parent(ast);
+        let outer = if parent.kind(ast) == SyntaxKind::QualifiedName && parent.right(ast) == node {
+            parent.parent(ast)
+        } else {
+            parent
+        };
+        let member = (outer.kind(ast) == SyntaxKind::QualifiedName)
+            .then(|| text_of(outer.right(ast).text(ast)))
+            .filter(|member| member.len() <= COMPARED_BYTES)
+            .unwrap_or_else(|| "member".to_string());
+        Some(format!(
+            "`{missing}` is exported as a type, not as a namespace, so no `.` reads a member of it in a type: write `{missing}[{member:?}]` for the type of its member `{member}`"
+        ))
     }
 
     /// The module or namespace the name `node` is missing from.

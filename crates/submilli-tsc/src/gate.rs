@@ -144,9 +144,14 @@ impl Gate {
     /// construct that makes the checker look the type up (I-030): a
     /// related location at that error and a note; the runtime's
     /// declarations have none of these types, which only those constructs
-    /// need.
+    /// need. A `for await` loop the gate leaves to the pin's own TS1103 (in a
+    /// function that is not `async`) is that error's (DIA-005).
     pub(crate) fn relate_global_types(&self, reported: &mut [Diagnostic]) {
-        if self.first.is_empty() {
+        let awaited = reported
+            .iter()
+            .find(|diagnostic| diagnostic.code == Code::Ts(1103))
+            .map(|diagnostic| diagnostic.span);
+        if self.first.is_empty() && awaited.is_none() {
             return;
         }
         for diagnostic in reported.iter_mut() {
@@ -162,6 +167,19 @@ impl Gate {
                     .find(|name| diagnostic.message == format!("Cannot find global type '{name}'."))
                     .map(|name| (rule, at, *name))
             }) else {
+                if let Some(at) = awaited
+                    && global_types(Rule::Async).iter().any(|name| {
+                        diagnostic.message == format!("Cannot find global type '{name}'.")
+                    })
+                {
+                    diagnostic.help.push(Help::Note {
+                        text: "this error follows from the `for await` loop (TS1103): write `for (const item of items)`".to_string(),
+                    });
+                    diagnostic.related.push(crate::diagnostic::Related {
+                        span: at,
+                        message: "the `for await` loop is here".to_string(),
+                    });
+                }
                 continue;
             };
             diagnostic.help.push(Help::Note {
@@ -746,7 +764,11 @@ fn diagnostic(
         diagnostic = diagnostic.with_note(feature_off_note(feature));
     }
     if let Some((construct, text)) = &regex {
-        diagnostic = diagnostic.with_note(format!("`{text}` {}", construct.phrase()));
+        diagnostic = diagnostic.with_note(format!(
+            "{} {}",
+            crate::quoting::code(text),
+            construct.phrase()
+        ));
     }
     let repair = regex.map_or(rule.repair(), |(construct, _)| construct.repair());
     diagnostic.with_note(repair)

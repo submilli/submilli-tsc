@@ -343,7 +343,10 @@ impl<'p> Repairs<'_, '_, 'p> {
                 self.composite(
                     site,
                     edits,
-                    format!("give it its value without `declare` (replace `{value}` with it)"),
+                    format!(
+                        "give it its value without `declare` (replace {value_code} with it)",
+                        value_code = crate::quoting::code(&value)
+                    ),
                 )
             }
             SyntaxKind::FunctionDeclaration => {

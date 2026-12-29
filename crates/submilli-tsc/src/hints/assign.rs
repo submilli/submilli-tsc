@@ -82,7 +82,12 @@ impl Hinter<'_, '_, '_, '_> {
             return Ok(Vec::new());
         }
         let Some(diff) = self.diff(checked.source, checked.target) else {
-            return Ok(Vec::new());
+            // (A row's error has the row's repair, `rows`.)
+            if diagnostic.submilli_rule.is_some() {
+                return Ok(Vec::new());
+            }
+            let root = crate::ast::get_source_file_of_node(self.ast, checked.value);
+            return self.conversions(root, &checked);
         };
         let note = self.spread_note(checked.value, &diff);
         let mut helps = vec![diff.help()];
@@ -526,7 +531,10 @@ impl Hinter<'_, '_, '_, '_> {
         let shown = text_of(self.ast.names.text(&self.checker.sym(symbol).name));
         Ok(Some(Related {
             span,
-            message: format!("the expected type `{shown}` is declared here"),
+            message: format!(
+                "the expected type {shown_code} is declared here",
+                shown_code = crate::quoting::code(&shown)
+            ),
         }))
     }
 

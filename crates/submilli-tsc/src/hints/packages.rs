@@ -85,7 +85,8 @@ impl Hinter<'_, '_, '_, '_> {
             vec![Help::Note {
                 text: "Submilli has no `@types` packages: TypeScript reads a specifier of the `@types` scope as its declaration package, so no program imports one (row `types-scope`)".to_string(),
             }]
-        } else if is_relative_specifier(&specifier) {
+        } else if is_relative_specifier(&specifier) || matches!(specifier.as_str(), "." | "..") {
+            // (TypeScript's `pathIsRelative` reads `.` and `..` so too, I-741.)
             self.relative(root, node, &specifier)?
         } else {
             self.unknown_package(node, &specifier)

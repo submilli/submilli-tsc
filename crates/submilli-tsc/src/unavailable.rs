@@ -161,6 +161,11 @@ pub(crate) fn relate(reported: &mut Vec<Diagnostic>, found: Vec<(Diagnostic, Use
             slot.get_or_insert(index);
         }
         if let (Some(effect), Some((stc, _))) = (reported.get_mut(index), found.get(cause)) {
+            // (What notes alone say to do of the error itself is no repair of
+            // the name that is missing.)
+            if crate::hints::are_notes(&effect.help) {
+                effect.help.clear();
+            }
             effect.help.push(crate::diagnostic::Help::Note {
                 text: format!(
                     "this error follows from {}, reported before it (STC0027)",

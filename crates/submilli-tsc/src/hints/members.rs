@@ -31,6 +31,22 @@ use crate::sources::text_of;
 /// looks in.
 const CONSTRUCTS: usize = 20;
 
+/// The methods of an array that change it.
+const ARRAY_CHANGES: [&str; 9] = [
+    "copyWithin",
+    "fill",
+    "pop",
+    "push",
+    "reverse",
+    "shift",
+    "sort",
+    "splice",
+    "unshift",
+];
+
+/// The methods of a `Map` or a `Set` that change it.
+const COLLECTION_CHANGES: [&str; 4] = ["add", "clear", "delete", "set"];
+
 /// The most patterns a destructuring assignment's member hint looks out
 /// through (`({ a: { b: { zz } } } = v)`): deeper ones get none.
 const ASSIGNED_DEPTH: usize = 32;
@@ -147,9 +163,11 @@ impl Hinter<'_, '_, '_, '_> {
             .filter(|_| self.is_fs_namespace(receiver))
             .filter(|name| members.iter().any(|member| member.name == *name))
             .map(str::to_string);
+        let readonly = self.of_readonly(receiver, &missing);
         let near = match equivalent.or(pins) {
             Some(name) => Some(name),
-            None if private => None,
+            // (`set` of a `ReadonlyMap` is no misspelled `get`.)
+            None if private || readonly.is_some() => None,
             None => self.near_miss(&missing, &members),
         };
         // Quoted where it is no identifier, as the list shows it; a
@@ -171,10 +189,11 @@ impl Hinter<'_, '_, '_, '_> {
         if advises_lib(diagnostic.code) {
             helps.push(Help::Note {
                 text: format!(
-                    "Submilli has no `lib` option: no library adds `{missing}` to `{receiver_text}`, whose members are those its declarations give it"
+                    "Submilli has no `lib` option: no library adds `{missing}` to {receiver_text_code}, whose members are those its declarations give it", receiver_text_code = crate::quoting::code(&receiver_text)
                 ),
             });
         }
+        helps.extend(readonly.map(|text| Help::Note { text }));
         // A constructor named by a name (`Box`, `ns.Box`), not an
         // abstract class's: `new` it. Not a union's or an intersection's:
         // their combined signatures (parameters intersected, instances
@@ -245,7 +264,10 @@ impl Hinter<'_, '_, '_, '_> {
                     .unwrap_or_else(|| receiver_text.clone());
                 format!("read `{name}` into a `const` and narrow that to one member first")
             } else {
-                format!("narrow `{receiver_text}` to one member first")
+                format!(
+                    "narrow {receiver_text_code} to one member first",
+                    receiver_text_code = crate::quoting::code(&receiver_text)
+                )
             };
             // `"x" in value` narrows a union of object types only.
             let text = if objects {
@@ -322,7 +344,7 @@ impl Hinter<'_, '_, '_, '_> {
                 let Some(written) = self.written_type(key_type) else {
                     return Vec::new();
                 };
-                keys.push(format!("`{written}`"));
+                keys.push(crate::quoting::code(&written));
             }
             return vec![Help::Note {
                 text: format!("its index signatures take keys of type {}", keys.join(", ")),
@@ -594,6 +616,43 @@ impl Hinter<'_, '_, '_, '_> {
         })
     }
 
+    /// Why a `readonly` collection has no member `missing`, where it is one
+    /// that changes the collection and the changeable type has it
+    /// (DIA-005).
+    fn of_readonly(&mut self, receiver: TypeId, missing: &str) -> Option<String> {
+        let (changed, copy) = if self.checker.is_readonly_array_type(receiver)
+            || (self.checker.is_tuple_type(receiver)
+                && self.checker.is_array_or_tuple_type(receiver))
+        {
+            (
+                ARRAY_CHANGES.contains(&missing),
+                "`[...value]`, or `value.concat(item)` for one more item",
+            )
+        } else {
+            let symbol = self.checker.ty(receiver).symbol;
+            if symbol.is_nil() {
+                return None;
+            }
+            let name = self.checker.sym(symbol).name;
+            match self.ast.names.text(&name) {
+                "ReadonlyMap" => (
+                    COLLECTION_CHANGES.contains(&missing) && missing != "add",
+                    "`new Map(value)`",
+                ),
+                "ReadonlySet" => (
+                    COLLECTION_CHANGES.contains(&missing) && missing != "set",
+                    "`new Set(value)`",
+                ),
+                _ => return None,
+            }
+        };
+        changed.then(|| {
+            format!(
+                "`{missing}` changes the collection, and its type is `readonly`: change a copy ({copy}), or declare it without `readonly`"
+            )
+        })
+    }
+
     /// The types of the value the object literal `pattern` destructures
     /// as an assignment's target (see [`Self::assigned`]), at most
     /// [`ASSIGNED_TYPES`]: the check reads a pattern under a default
@@ -622,14 +681,7 @@ impl Hinter<'_, '_, '_, '_> {
                 // `strictNullChecks` (`checkDestructuringAssignment`), and,
                 // checking the assignment `<pattern> = d` itself, from
                 // `d`'s.
-                let holder = parent.parent(ast);
-                let mut types = if holder.kind(ast) == SyntaxKind::PropertyAssignment
-                    && holder.initializer(ast) == parent
-                {
-                    self.outer_property_types(holder, depth)
-                } else {
-                    Vec::new()
-                };
+                let mut types = self.outer_types(parent, depth);
                 if self.checker.strict_null_checks {
                     for ty in &mut types {
                         *ty = self
@@ -645,12 +697,60 @@ impl Hinter<'_, '_, '_, '_> {
                 }
                 types
             }
-            // `{ a: <pattern> }` of an outer pattern: the type of its `a`.
-            SyntaxKind::PropertyAssignment if parent.initializer(ast) == pattern => {
+            _ => self.outer_types(pattern, depth),
+        }
+    }
+
+    /// The types the target `target` (a pattern, or one with its default)
+    /// reads from what is around it: of `{ a: <target> }`, those of the
+    /// outer pattern's `a`; of `[<target>]`, those of the outer pattern's
+    /// element; of `for (<target> of values)`, the iterated one (I-740).
+    fn outer_types(&mut self, target: Node, depth: usize) -> Vec<TypeId> {
+        let ast = self.ast;
+        let parent = target.parent(ast);
+        match parent.kind(ast) {
+            SyntaxKind::PropertyAssignment if parent.initializer(ast) == target => {
                 self.outer_property_types(parent, depth)
             }
+            SyntaxKind::ArrayLiteralExpression => self.outer_element_types(parent, target, depth),
+            SyntaxKind::ForOfStatement if parent.initializer(ast) == target => self
+                .recorded_type(skip_parentheses(ast, parent.expression(ast)))
+                .and_then(|values| crate::array_rules::iterated_type(self.checker, values))
+                .into_iter()
+                .collect(),
             _ => Vec::new(),
         }
+    }
+
+    /// The types of the element `element` of the outer array pattern
+    /// `outer`: a tuple's at its index, else the iterated type
+    /// (`checkArrayLiteralDestructuringElementAssignment`).
+    fn outer_element_types(&mut self, outer: Node, element: Node, depth: usize) -> Vec<TypeId> {
+        let ast = self.ast;
+        let elements = outer.elements(ast);
+        self.work.spend(count(elements.len()));
+        let Some(index) = elements.iter().position(|own| own == element) else {
+            return Vec::new();
+        };
+        let name = ast.names.find(&index.to_string());
+        let mut types = Vec::new();
+        for outer_type in self.assigned_types(outer, depth.saturating_add(1)) {
+            self.work.spend(1);
+            let outer_type = self.checker.get_non_nullable_type(outer_type);
+            let at_index = name
+                .filter(|_| self.checker.is_tuple_type(outer_type))
+                .map(|name| self.checker.get_type_of_property_of_type(outer_type, &name));
+            let ty = match at_index {
+                Some(ty) if !ty.is_nil() => Some(ty),
+                _ => crate::array_rules::iterated_type(self.checker, outer_type),
+            };
+            if let Some(ty) = ty
+                && !types.contains(&ty)
+            {
+                types.push(ty);
+            }
+        }
+        types
     }
 
     /// The types of the property `property` (`a: …`, `["a"]: …`) of an
@@ -758,7 +858,7 @@ impl Hinter<'_, '_, '_, '_> {
     }
 
     /// The type the check recorded for the expression `node`.
-    fn recorded_type(&self, node: Node) -> Option<TypeId> {
+    pub(super) fn recorded_type(&self, node: Node) -> Option<TypeId> {
         self.checker
             .typed_facts()
             .expression(node)

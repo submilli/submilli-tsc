@@ -138,7 +138,10 @@ impl Hinter<'_, '_, '_, '_> {
                         annotation.root,
                         annotation.at,
                         format!(": {expected}"),
-                        format!("declare `{named}` with the type where it is made"),
+                        format!(
+                            "declare {named_code} with the type where it is made",
+                            named_code = crate::quoting::code(&named)
+                        ),
                     );
                 }
                 if row == NOMINAL_METHOD_INTERFACES

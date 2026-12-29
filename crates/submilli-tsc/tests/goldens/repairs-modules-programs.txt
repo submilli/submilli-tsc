@@ -129,3 +129,10 @@ export class D extends B { override m(a: number): void { console.log(a); } }
 // FILE b
 interface Secret { s: number }
 export class B { m(a: number, b: Secret): void { console.log(a, b); } }
+=== method-overridden-elsewhere
+// FILE lib
+export class B { m(): number { return 1; } n(): number { return 2; } }
+export function change(b: B): void { b.m = () => 3; b.n = () => 4; }
+// FILE b
+import { B } from "./lib";
+export class D extends B { override m(): number { return 3; } }

@@ -66,6 +66,7 @@ pub(super) mod tests;
 mod types;
 mod values;
 
+pub(super) use checked::Checked;
 pub(super) use types::is_compound;
 
 use rustc_hash::FxHashMap;
@@ -163,6 +164,12 @@ struct Repairs<'h, 'c, 'p> {
     /// Whether each `var` name of a function may be a `let`, by the
     /// function and the name (`declarations`).
     lets: FxHashMap<(Node, &'p str), bool>,
+    /// What may change a value in each function, and whether each type
+    /// predicate changes nothing, by its declaration (`reads`).
+    changes: FxHashMap<Node, std::rc::Rc<[(usize, usize)]>>,
+    predicates: FxHashMap<Node, bool>,
+    /// Whether a value of each type has a getter (`reads`).
+    getters: FxHashMap<TypeId, bool>,
     checked: checked::Checked,
     /// The bytes of the comments and spaces before the nodes that
     /// [`Self::start`] was asked of, which the work takes after each
@@ -199,6 +206,9 @@ pub(crate) fn repair(
         work: Work::new(WORK),
         names: FxHashMap::default(),
         lets: FxHashMap::default(),
+        changes: FxHashMap::default(),
+        predicates: FxHashMap::default(),
+        getters: FxHashMap::default(),
         checked: checked::Checked::new()?,
         skipped: std::cell::Cell::new(0),
     };
@@ -271,11 +281,34 @@ pub(super) fn sites_of<'p>(
         })
         .collect();
     spans.sort_unstable();
-    let mut deepest: FxHashMap<usize, Site<'p>> = FxHashMap::default();
-    for &(start, end, index) in &spans {
-        deepest.insert(index, Site { start, end, ..site });
-    }
-    let root = site.root;
+    let nodes = nodes_holding(ast, site.root, &spans, work)?;
+    let mut sites: Vec<_> = spans
+        .into_iter()
+        .map(|(start, end, index)| {
+            let node = nodes.get(&index).copied().unwrap_or(site.root);
+            let site = Site {
+                node,
+                start,
+                end,
+                ..site
+            };
+            (index, site)
+        })
+        .collect();
+    sites.sort_unstable_by_key(|(index, _)| *index);
+    Some(sites)
+}
+
+/// The deepest node of the file `root` that holds each of `spans` (its start,
+/// its end and its index, sorted), by the index; none for a span that only the
+/// file holds. `None` once the budget is spent.
+pub(super) fn nodes_holding(
+    ast: &Ast,
+    root: Node,
+    spans: &[(usize, usize, usize)],
+    work: &mut Work,
+) -> Option<FxHashMap<usize, Node>> {
+    let mut deepest: FxHashMap<usize, Node> = FxHashMap::default();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if node != root {
@@ -299,10 +332,8 @@ pub(super) fn sites_of<'p>(
             // The nodes that hold a span are a chain met from the
             // outermost: the last is the deepest.
             for (_, stop, index) in held {
-                if *stop <= end
-                    && let Some(site) = deepest.get_mut(index)
-                {
-                    site.node = node;
+                if *stop <= end {
+                    deepest.insert(*index, node);
                 }
             }
         }
@@ -311,9 +342,7 @@ pub(super) fn sites_of<'p>(
             false
         });
     }
-    let mut sites: Vec<_> = deepest.into_iter().collect();
-    sites.sort_unstable_by_key(|(index, _)| *index);
-    Some(sites)
+    Some(deepest)
 }
 
 impl<'p> Repairs<'_, '_, 'p> {
@@ -721,7 +750,13 @@ impl<'p> Repairs<'_, '_, 'p> {
     fn initial(&mut self, written: Node) -> (&'static str, String) {
         let ty = self.checker.get_type_from_type_node(written);
         match self.value_of(ty) {
-            Some(text) => (text, format!("give it the initial value `{text}`")),
+            Some(text) => (
+                text,
+                format!(
+                    "give it the initial value {text_code}",
+                    text_code = crate::quoting::code(&text)
+                ),
+            ),
             None => (
                 "value",
                 "give it an initial value (replace `value` with it)".to_string(),

@@ -131,11 +131,24 @@ pub(crate) fn read_parsed<T>(
     let read = boundary::read_program(&program, CompilerStage::Parse, |program| {
         let files = Files::of(program, &modules, CompilerStage::Parse)?;
         let root = files.only()?;
-        let diagnostics = files.project_all(&program::get_syntactic_diagnostics(program, root))?;
+        let diagnostics = syntax_errors(program, root, &files)?;
         read(program.ast(), root, &files).map(|read| (read, diagnostics))
     })
     .map_err(|failure| located(failure, &modules))?;
     read.map_err(CompileError::from)
+}
+
+/// The syntactic diagnostics of the file `root` of a parse, structured,
+/// with their hints (DIA-005).
+fn syntax_errors(
+    program: &Program,
+    root: Node,
+    files: &Files<'_>,
+) -> Result<Vec<crate::diagnostic::Diagnostic>, CompilerFailure> {
+    let reported = program::get_syntactic_diagnostics(program, root);
+    let mut projected = files.project_all(&reported)?;
+    crate::hints::attach_syntax(program.ast(), files, &reported, &mut projected)?;
+    Ok(projected)
 }
 
 /// The import specifiers and the projected syntactic diagnostics of the
@@ -146,7 +159,7 @@ fn parsed_facts(
 ) -> Result<(Vec<String>, Vec<Diagnostic>), CompilerFailure> {
     let files = Files::of(program, modules, CompilerStage::Parse)?;
     let root = files.only()?;
-    let diagnostics = files.project_all(&program::get_syntactic_diagnostics(program, root))?;
+    let diagnostics = syntax_errors(program, root, &files)?;
     let ast = program.ast();
     Ok((
         import_specifiers(ast, root),

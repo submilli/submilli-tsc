@@ -411,7 +411,7 @@ fn each_code_has_a_rewrite_or_the_reason_for_none() {
 
 /// The time the check of `count` copies of `part` takes, each with its
 /// number for `#`, and how many of its diagnostics have a rewrite.
-fn timed(part: &str, count: usize, tail: &str) -> (std::time::Duration, usize) {
+pub(crate) fn timed(part: &str, count: usize, tail: &str) -> (std::time::Duration, usize) {
     let mut source: String = (0..count)
         .map(|at| part.replace('#', &at.to_string()))
         .collect();
@@ -559,6 +559,27 @@ fn the_edits_of_many_reads_of_a_block_end_with_their_budget() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// The body of a predicate, and the changes of a function, are read once,
+/// however many tests ask: each error gets its edit.
+#[test]
+fn the_tests_of_a_large_predicate_cost_one_walk_of_it() {
+    let predicate = format!(
+        "function isText(v: unknown): v is string {{ const k = 0; {} return typeof v === \"string\"; }}\nclass Box {{ get v(): string | null {{ return \"a\"; }} }}\n",
+        "k + 1; ".repeat(6_000)
+    );
+    let tests = "if (isText(b.v)) { console.log(b.v.length); } ".repeat(5);
+    let functions: String = (0..200)
+        .map(|at| format!("function f{at}(b: Box): void {{ {tests}}}\n"))
+        .collect();
+    let found = checked(DEFAULT, &(predicate + &functions)).unwrap();
+    let reads: Vec<&Diagnostic> = found
+        .iter()
+        .filter(|one| one.code == Code::Stc(Stc::UnstableNarrowing))
+        .collect();
+    assert_eq!(reads.len(), 1_000);
+    assert!(reads.into_iter().all(has_rewrite));
 }
 
 /// The repeated error of a value and of the assignment in it is dropped;

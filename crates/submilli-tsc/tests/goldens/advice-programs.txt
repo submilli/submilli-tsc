@@ -1,0 +1,222 @@
+=== conversion: a text where a number is
+const text = "4".trim();
+const n: number = text;
+=== conversion: a text literal of digits is written as a number
+const n: number = "42";
+const m: number = "-1.5";
+=== conversion: a text literal that is no number gets none
+const n: number = "four";
+const m: number = "007";
+=== conversion: a number where a text is
+function f(n: number): string { return n; }
+const s: string = 5;
+=== conversion: a bigint beside a number
+function f(n: number, b: bigint): number { const c: bigint = n; return b; }
+=== conversion: an argument
+function f(n: number): void {}
+const text = "4".trim();
+f(text);
+=== conversion: a field by its name alone
+interface Item { id: number }
+const id = "4".trim();
+const item: Item = { id };
+=== conversion: not of the target of a compound assignment
+let n = 1;
+n += "a";
+=== conversion: not of a value that fits
+const h: () => number = async () => 1;
+=== conversion: each element of an array
+const texts = ["1", "2"];
+const ns: number[] = texts;
+=== conversion: a value that may be undefined
+const ages = new Map([["a", 1]]);
+const age: number = ages.get("a");
+=== conversion: a value that may be undefined of a type with no plain fallback
+declare function f(): "a" | "b" | undefined;
+const side: "a" | "b" = f();
+=== conversion: a value that may be undefined and does not fit without
+const ages = new Map([["a", "b"]]);
+const age: boolean = ages.get("a");
+=== conversion: null for a declared type
+let name: string = null;
+class C { n: number = undefined; }
+=== conversion: null for a type parameter is not widened
+function f<T>(): T { const t: T = null; return t; }
+=== conversion: a member of an enum by its value
+enum Mode { On = "on", Off = "off" }
+const mode: Mode = "on";
+const other: Mode = "none";
+=== conversion: a function that was not called
+const s: string = "a".trim;
+const f = (x: number): number => x;
+const n: number = f;
+=== conversion: the value of a call that gives none
+function f(): void {}
+const n: number = f();
+=== conversion: an unknown value
+const u: unknown = 1;
+const n: number = u;
+=== conversion: a text where one of a few is
+type Side = "left" | "right";
+const text = "left".trim();
+const side: Side = text;
+=== conversion: a type parameter
+function f<T>(): T { return 1; }
+=== conversion: a test and a value (I-772)
+function f(n: number, s: string, t: "a" | "b", o: { a: 1 }): void {
+  const a: string = n && s;
+  const b: "a" | "b" = n && t;
+  const c: { a: 1 } | undefined = n && o;
+  const d: object = { ...(n && { n }) };
+}
+=== conversion: a test and a value that does not fit either
+function f(n: number, s: string): void { const a: boolean = n && s; }
+=== assignment to a constant
+const n = 1;
+n = 2;
+=== assignment to a constant of a loop
+for (const x of [1]) { x = 2; }
+=== assignment to a readonly field
+class C { readonly n = 1; }
+const c = new C();
+c.n = 2;
+=== assignment to a getter gets no edit
+class C { get n(): number { return 1; } }
+const c = new C();
+c.n = 2;
+=== assignment to the runtime's readonly member gets no edit
+const s = "a";
+s.length = 2;
+=== type arguments of a type that takes none
+interface P { a: number }
+const p: P<string> = { a: 1 };
+=== type arguments of a function that takes none
+function f(a: number): void {}
+f<number>(1);
+f<number, string,>(1);
+=== type arguments of JSON.parse
+interface P { a: number }
+const p = JSON.parse<P>("{}");
+const a = JSON.parse<P>("{}").a;
+=== type arguments of another parse
+class J { parse(s: string): string { return s; } }
+const p = new J().parse<string>("{}");
+=== a call of a value that is no function
+const xs = [1];
+xs.length();
+=== a call with arguments of a value that is no function gets no edit
+const n = 1;
+n(2);
+=== a class called without new
+class C {}
+const c = C();
+=== a function tested and not called
+function ready(): boolean { return true; }
+if (ready) { console.log(1); }
+=== a class that extends an interface
+interface A { a: number }
+class C extends A { a = 1; }
+=== a comparison with NaN
+const n = 1;
+if (n === NaN) { console.log(1); }
+if (n !== NaN) { console.log(1); }
+=== arithmetic on a text
+const s = "4".trim();
+const n = s * 2;
+const m = 2 - s;
+=== arithmetic on an object gets no edit
+const o = { a: 1 };
+const n = o * 2;
+=== iteration of an object
+const o = { a: 1 };
+for (const x of o) { console.log(x); }
+const xs = [...o];
+=== iteration of a number
+for (const i of 3) { console.log(i); }
+=== a text near one of a type's
+type Side = "left" | "right";
+const side: Side = "lefft";
+=== a class that lacks a member of its interface
+interface Shape { area(): number; name: string }
+class C implements Shape { name = "c"; }
+=== a typeof text that is none
+function f(v: unknown): boolean { return typeof v === "array"; }
+=== an unknown value by its use
+function f(v: unknown): void {
+  console.log(v.length, v + 1, v[0], v(), -v);
+  for (const x of v) { console.log(x); }
+}
+=== a pattern of an unknown value
+const v: unknown = [1];
+const [a] = v;
+=== a method that changes a readonly collection
+function f(xs: readonly number[], m: ReadonlyMap<string, number>, s: ReadonlySet<string>): void {
+  xs.push(1);
+  xs.sort();
+  m.set("a", 1);
+  m.add("a");
+  s.add("a");
+}
+=== a member a readonly array never has
+function f(xs: readonly number[]): void { xs.nope(); }
+=== ?? beside || names the parentheses alone
+function f(a: number | undefined, b: number): number { return a ?? b || 1; }
+=== modifiers
+class C { static constructor() {} readonly m(): void {} constructor(): void {} }
+=== a duplicate name
+let a = 1;
+let a = 2;
+=== the members of a pattern in an array and a for…of head (I-740)
+let zz = 0;
+[{ zz }] = [{ alpha: 1 }];
+for ({ zz } of [{ beta: 1 }]) {}
+({ a: [, { zz }] } = { a: [1, { gamma: 1 }] as [number, { gamma: number }] });
+=== an import of . and .. (I-741)
+import { a } from ".";
+import { b } from "..";
+=== a member of a class in a type (I-742)
+namespace N { export class C { x = 1; } export const v = 1; }
+type A = N.C.x;
+type B = N.v;
+=== a symbol key of a lifted declaration (I-743)
+const k: unique symbol = Symbol();
+interface I { [k]: number; a: string }
+const x: I = { a: "s" };
+=== a type that holds a backtick (I-746)
+function f(o: { [k: `data-${string}`]: string }, n: string): void { console.log(o[n]); }
+=== 2558-nested
+function f(): number { return 1; }
+f<Array<string>>();
+class P { a = 1; }
+new P<Map<string, Array<number>>>();
+type Q = P<Array<string>>;
+=== 2558-parse-called
+type F = { a: number };
+JSON.parse<F>("1").a;
+console.log(JSON.parse<F>("1"));
+JSON.parse<F>("1")();
+=== 18046-uses
+function f(x: unknown): void {
+  x();
+  console.log("a" in x);
+  console.log(x["name"]);
+  console.log(x[0]);
+  console.log(x * 2);
+}
+=== 2488-pairs
+function f(o: { a: number }): void {
+  for (const [k, v] of o) { console.log(k, v); }
+  for (const [k] of o) { console.log(k); }
+  for (const v of o) { console.log(v); }
+}
+=== 2540-by-type
+const o = { a: 1 } as const;
+o.a = 2;
+interface A { a: number; readonly b: number }
+function f(v: Readonly<A>): void { v.a = 2; v.b = 3; }
+=== 2540-comment
+interface R { readonly /* kept */ x: number }
+function f(r: R): void { r.x = 1; }
+=== 2540-module
+import * as session from "submilli:session";
+session.get = session.get;

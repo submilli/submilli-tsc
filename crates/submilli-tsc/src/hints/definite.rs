@@ -151,7 +151,7 @@ impl Hinter<'_, '_, '_, '_> {
                 constructed
             }
         };
-        let target = target.map_or_else(|| "it".to_string(), |target| format!("`{target}`"));
+        let target = target.map_or_else(|| "it".to_string(), |target| crate::quoting::code(target));
         let text = if constructed {
             format!("or assign {target} on every path through the constructor")
         } else {
@@ -196,7 +196,10 @@ impl Hinter<'_, '_, '_, '_> {
             Some(text) => Help::Rewrite {
                 span: at,
                 replacement: format!(" = {text}"),
-                label: format!("give it the initial value `{text}`"),
+                label: format!(
+                    "give it the initial value {text_code}",
+                    text_code = crate::quoting::code(&text)
+                ),
             },
             None => Help::Rewrite {
                 span: at,

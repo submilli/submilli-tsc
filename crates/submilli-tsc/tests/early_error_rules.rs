@@ -59,15 +59,19 @@ fn an_object_rest_whose_target_is_a_pattern_is_rejected_at_the_target() {
     // Where the pin reports an error at the target (TS2701 of an array
     // pattern in parentheses, TS2501 where it asks the right operand's
     // contextual type), that error alone: the rule leaves it.
-    let pin = |at: &str, message: &str| (at.to_string(), message.to_string(), Vec::new());
     assert_eq!(
         found(source),
         [
-            pin(
+            error(
                 "([x])",
-                "The target of an object rest assignment must be a variable or a property access."
+                "The target of an object rest assignment must be a variable or a property access.",
+                "assign to a variable or a field"
             ),
-            pin("{ g }", "A rest element cannot contain a binding pattern."),
+            error(
+                "{ g }",
+                "A rest element cannot contain a binding pattern.",
+                "name the rest, and read its parts in the next statement"
+            ),
             error("{ g }", REST, REST_REPAIR),
             error("{ b }", REST, REST_REPAIR),
             error("{ g }", REST, REST_REPAIR),
@@ -89,7 +93,6 @@ fn a_target_the_pin_reports_an_error_at_under_a_directive_is_the_pins_error() {
     // and TS2364): a directive hides none of the pin's errors (row
     // `suppression-directives`), so each is reported at the target, beside
     // the directive's warning, and the rule leaves it.
-    let pin = |at: &str, message: &str| (at.to_string(), message.to_string(), Vec::new());
     let warning = error(
         "// @ts-ignore",
         "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors",
@@ -106,9 +109,10 @@ fn a_target_the_pin_reports_an_error_at_under_a_directive_is_the_pins_error() {
         (
             "let o: any = {}; let x: unknown;\n// @ts-ignore\n({ ...[x] } = o);\nconsole.log(x);\n",
             vec![
-                pin(
+                error(
                     "[x]",
                     "Type '{}' must have a '[Symbol.iterator]()' method that returns an iterator.",
+                    "use an array, a string, a `Map`, a `Set` or another iterable here: for the values of an object, write `Object.values(value)`; for one value, `[value]`",
                 ),
                 any,
                 warning.clone(),
@@ -117,18 +121,27 @@ fn a_target_the_pin_reports_an_error_at_under_a_directive_is_the_pins_error() {
         (
             "let o = { g: 1 }; let g: number = 0;\n// @ts-ignore\n[...[{ ...{ g } }]] = [o];\nconsole.log(g);\n",
             vec![
-                pin("{ g }", "A rest element cannot contain a binding pattern."),
+                error(
+                    "{ g }",
+                    "A rest element cannot contain a binding pattern.",
+                    "name the rest, and read its parts in the next statement",
+                ),
                 warning.clone(),
             ],
         ),
         (
             "let o = { g: 1 }; let g: number = 0;\n// @ts-ignore\n[...[{ ...{ g } }!]] = [o];\nconsole.log(g);\n",
             vec![
-                pin(
+                error(
                     "{ ...{ g } }!",
                     "The left-hand side of an assignment expression must be a variable or a property access.",
+                    "assign to a variable, a field (`object.field = value`) or an element (`items[index] = value`)",
                 ),
-                pin("{ g }", "A rest element cannot contain a binding pattern."),
+                error(
+                    "{ g }",
+                    "A rest element cannot contain a binding pattern.",
+                    "name the rest, and read its parts in the next statement",
+                ),
                 warning,
             ],
         ),

@@ -93,7 +93,12 @@ impl Hinter<'_, '_, '_, '_> {
         if !crate::ast::is_expression_node(ast, node)
             || crate::ast::is_part_of_type_query(ast, node)
         {
-            return Ok(Vec::new());
+            return Ok(vec![Help::Note {
+                text: format!(
+                    "in a type, name the member of the type without {}: `NonNullable<(typeof value)[\"field\"]>[\"member\"]`",
+                    nullish.word()
+                ),
+            }]);
         }
         self.checker.begin_query();
         let read = skip_parentheses(ast, node);
@@ -166,7 +171,10 @@ impl Hinter<'_, '_, '_, '_> {
             let label = if placeholder {
                 format!("use a fallback where it is {word} (replace `fallback` with the value)")
             } else {
-                format!("use `{fallback}` where it is {word}")
+                format!(
+                    "use {fallback_code} where it is {word}",
+                    fallback_code = crate::quoting::code(&fallback)
+                )
             };
             helps.push(Help::Rewrite {
                 span,
@@ -181,7 +189,10 @@ impl Hinter<'_, '_, '_, '_> {
             && (brand_member || !refused.is_some_and(RefusedNarrowing::refuses_every_test));
         let guard = if narrowable {
             let test = nullish.test(&text);
-            format!("or check it first: inside `if ({test}) {{ … }}` the check narrows `{text}`")
+            format!(
+                "or check it first: inside `if ({test}) {{ … }}` the check narrows {text_code}",
+                text_code = crate::quoting::code(&text)
+            )
         } else {
             let test = nullish.test("value");
             format!(
@@ -235,7 +246,7 @@ impl Hinter<'_, '_, '_, '_> {
     /// The fallback a `??` repair writes for `node`, by the type the
     /// check recorded without `null` and `undefined` (the runtime's `0`
     /// for a number), and whether it is a placeholder to replace.
-    fn fallback(&mut self, node: Node) -> (&'static str, bool) {
+    pub(super) fn fallback(&mut self, node: Node) -> (&'static str, bool) {
         let Some(ty) = self
             .checker
             .typed_facts()
@@ -245,6 +256,12 @@ impl Hinter<'_, '_, '_, '_> {
         else {
             return ("fallback", true);
         };
+        self.fallback_of(ty)
+    }
+
+    /// The value that stands for none of the type `ty`, `null` and
+    /// `undefined` apart, and whether it is a placeholder to replace.
+    pub(super) fn fallback_of(&mut self, ty: TypeId) -> (&'static str, bool) {
         let ty = self.checker.get_non_nullable_type(ty);
         let flags = self.checker.ty(ty).flags;
         if flags.intersects(TypeFlags::NUMBER_LIKE) {

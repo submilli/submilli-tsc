@@ -225,6 +225,9 @@ that knows no kind still reads it.
 | Refused narrowing (PRF-005, D-956, PRF-025, D-962, `src/hints/narrowing.rs`) | any code at a node in the statement of a read row `narrowing-across-own-calls` (O-132) gave the declared type (rows `narrowing-across-calls` and `path-narrowing-across-calls` refuse no narrowing since PRF-034, D-1021) | a `Note` per variable or property path (a path named by its source text, one line of at most 60 bytes, else by its steps after the nearest object that has such a text (a private name after a dot, a key of no literal by its text), each name cut at 60 characters, D-966, D-968): why its narrowing does not hold (a call that may run the reading function again) and the row's repair, to read it into a `const` and narrow that before the call, then read the `const` after it, with the call as a related location; and, since PRF-027 (D-986, D-987), a read row `evolving-variable-fallback` (O-186) gave `unknown`, with the repair of a type at the declaration (its related location) or a `const` to narrow, and a read of a required brand's member (row `brand-member`, O-135), which no value has, with the repair of an optional brand (`__brand?: …`) or of reading the brand from the type only; at such a read the `members` and `nullable` hints' repairs narrow a `const` too; and, since PRF-029 (D-991, I-843), a read past a `case`'s test that assigns the variable (O-187; repair: assign it before the `switch`), past a `??` condition (O-128; repair: a test of the variable itself) and in or after a loop whose later turn widens it (O-130), each with the write, the `??` or the loop as a related location. The end named is the one whose type reaches the read. An error at a read of a `const` that holds a refused read's value has that read's note, which says to narrow the `const`. Since PRF-031 (D-1008), a read whose narrower type TypeScript takes from the order of its check has the loop's note too (I-862); an error at a read past a write through an assertion (row `asserted-write-narrowing`, O-203) is the pin's own, as past the bare write; since PRF-033 (D-1017), a read that TypeScript narrows by the right side of a `??=`, a `||=` (O-205) or an `a && b` whose member a chain reads (O-206), whose value may be the left operand's, has a note that names the condition and its left operand (repair: test the read in a condition of its own) |
 | Control flow (DIA-004, `src/hints/flow.rs`) | TS7029, TS2355, TS2366, TS7030, TS2378, TS1108, TS2729 | The runtime's rules of its own that TypeScript has too. TS7029 (a `switch` clause that falls through): `break;` or `return …;` in a `Note`, and a `Rewrite` that adds the `break` at the clause's end. TS2355, TS2366, TS7030, TS2378 (a body that ends with no value) and TS1108 (a `return` outside a function): what to write, in a `Note`. TS2729 (a property read before its initializer ran): that field initializers run in their order, before the constructor's body, and where to read it instead |
 | Relation rows (DIA-004, D-1419, `src/hints/rows.rs`) | TS2322, TS2345 and the other codes of the pin's relations, where a row of `docs/divergences.md` rejects what TypeScript accepts (`rule` names it) | See "Relation rows" |
+| Values of another type (DIA-005, D-1453, `src/hints/conversions.rs`) | TS2322, TS2345, where the types are no two object types | A `Rewrite` of the value: `Number(x)`, `String(x)`, `BigInt(x)`, `.map(Number)` of an array's elements; a literal as the other type; of one that may be `undefined` or `null` and fits without, `x!` and `x ?? fallback` (labeled as run time does it); the call of a function whose result fits; the enum's member of that value; `a ? b : …` for `a && b` where `b` fits; ` \| null` after a declared type given `null`. A `Note` for `unknown` (narrow or cast), `void` (the call returns nothing), a type parameter (the caller chooses it), any text where one of a few is expected. None where the value fits, so that the error is of another place, nor of a compound assignment's target |
+| Advice of a code (DIA-005, D-1451, `src/hints/advice.rs`, `src/hints/advice/notes.rs`) | every other code the compiler reports (some 830), and one of a family above that found nothing | A `Note` of what to write, with the message's names in it; and by the program, a `Rewrite`: `let` for an assigned `const`, `readonly` removed from the caller's own declaration, type arguments removed, `JSON.parse<T>(x)` as `JSON.parse(x) as T`, `()` after a function a test names and off a member that is no function, `new`, `implements`, `Number.isNaN(x)`, `Number(x)` of an operand of text, `Object.values(o)`, a union's near text, a modifier or a `?` removed; a `Note` of the use of an `unknown` value (`typeof`, `Array.isArray`, `in`), of a getter without its setter, and of a call the tests before it leave no function |
+| Syntax errors (DIA-005, D-1452, `src/hints/syntax.rs`, `syntax/{forms,words}.rs`) | the parser's (TS1xxx and TS17xxx) of a program that does not parse | A `Note`: another language's word or token and what TypeScript writes (`elif`, `and`, `def`, `->`, `:=`, printed quotes), else how the construct is written (``a `for…of` loop is written …``), else the code's note; of the file's first error a `Rewrite` the parser takes: the missing token, the word replaced, the string ended. An error after another on its line says that it may follow from it |
 | Implicit or explicit `any` | TS7006, TS7005, STC | `Rewrite` adding the inferred annotation when inference has one |
 | Submilli rules (DIA-004, D-1418, `src/hints/repairs/`) | STC | See "Repairs" |
 | Cargo features off | STC0006, STC0015, ... | the feature's name and that this build has it off, with, where the runtime lacks the construct, that the runtime does not run it yet (PRF-001, D-859), then the rewrite without the feature |
@@ -475,9 +478,18 @@ Every line also gets the excerpt and caret of the text renderer (DIA-001, done:
 
 - Tests assert the code, span, chain and structured help before the rendered
   text; renderer goldens are separate.
-- DIA-005 keeps an evaluation set of at least 60 model-typical mistakes with
-  goldens and checks that each error has a location, an excerpt and at least
-  one actionable help.
+- The evaluation set (DIA-005, `src/hints/evaluation.rs`): 104 mistakes a model
+  makes, from the probe, the runtime's snapshots and `expect-error` fixtures and
+  the words of other languages (`tests/goldens/evaluation-programs.txt`), each
+  rendered as the command line does, with the codes each edit leaves
+  (`evaluation.txt`); the rules of the advice and the conversions, where each
+  holds and where it does not (`advice-programs.txt`, `advice.txt`).
+  `HINTS_GOLDEN_WRITE=1` writes both. `every_error_has_a_place_an_excerpt_and_a_help`
+  holds each error of these programs, of the repairs' and of the parity table's
+  own to a place in the program (its own, or a related one, of a type of the
+  global scope that a construct needs), an excerpt with a mark, and a help;
+  `each_error_the_checker_reports_has_a_help` holds each code to a note. Both are
+  in `check.sh`'s stage `test`.
 - The parity table (`docs/diagnostics-parity.tsv`, DIA-002) has a row per
   error site of the runtime at the contract pin (`scripts/diagnostics-parity.py
   write` makes the generated columns from `~/git/submilli-public`: the site,
@@ -486,26 +498,29 @@ Every line also gets the excerpt and caret of the text renderer (DIA-001, done:
   keep across a rewrite: `family` (F1 unknown member, F2 unknown name, F3
   unknown export, F4 unknown package, … F8 tuple or array index, F9
   record read, F10 definite assignment, F11 cast, F12 a Submilli rule, F13 code
-  flow, F14 an operator), `code` (ours), `facts` and
+  flow, F14 an operator, F15 the grammar, F16 a declaration, F17 a program
+  TypeScript accepts, F18 one of the engine's own, D-1454), `code` (ours), `facts` and
   `repairs` (the runtime's), `carried` (the message or the help kinds that
-  carry them), `owner` (the issue that carries the row; DIA-005 until a
-  family's issue fills it) and `check`: `fixture@@code@@kind:text@@…`, several
+  carry them), `owner` (the issue that carries the row; none for
+  a site a re-pin adds, until it fills it) and `check`: `fixture@@code@@kind:text@@…`, several
   joined by ` ;; `, each a diagnostic of `code` in the fixture
   (`crates/submilli-tsc/tests/parity/fixtures`: the runtime's own, copied at
   the pin, and `own/` for a site the runtime tests in no fixture) whose help
   of `kind` holds `text` (`message:text` for the message, `chain:text`
   for an entry of its chain, `related:text` for a note of the lowering). The test
-  `hints::tests::the_parity_rows_of_the_hints_are_carried`
-  checks every row DIA-002, DIA-003, DIA-004, DIA-006 and DIA-007 own (DIA-004's, of the
-  STC codes and the control-flow family, with the built features and beside a virtual
-  package `@mcp/acme` and a dependency's `@acme/inner`); DIA-005
-  extends it to every row. A check's fixture is a script file, `package:<dir>` (a package
+  `hints::tests::every_parity_row_is_carried`
+  checks every row (DIA-004's, of the STC codes and the control-flow family, with the
+  built features and beside a virtual package `@mcp/acme` and a dependency's
+  `@acme/inner`). A check's fixture is a script file, `own/rows.txt#<row>` (the
+  program under that row's line of the file), `package:<dir>` (a package
   `@acme/p` of the directory's modules, its root `lib`) or `test:<dir>` (a
   package test: the owner's modules below `src/`, the test below
   `tests/`); a check of the code `-` holds where the fixture has no
-  TypeScript diagnostic (a program TypeScript accepts, P-0391).
+  TypeScript diagnostic (a program TypeScript accepts, P-0391), one of the code
+  `none` where it has none at all; the checks `engine` and `helper` are of a site no
+  program reaches through a front end, whose `carried` says why.
 - The parity table is tested: for each row, the runtime's own fixture (an
   `expect-error` fixture or a diagnostic snapshot) compiles here and its
   diagnostic carries every fact and repair the row lists, checked on the
   structured help, not on rendered text. A row whose runtime diagnostic has
-  no counterpart here says why (a rule not ported yet, with its owner).
+  no counterpart here says why.

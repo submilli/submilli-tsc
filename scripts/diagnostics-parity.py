@@ -18,7 +18,8 @@ The table's own columns (family, code, facts, repairs, carried, owner,
 check) are written by hand and kept: a row is known again by its file,
 message and occurrence in the file, so a re-pin that moves a line keeps
 it; a site the pin no longer has drops out, and a new one gets the next
-id, owner `DIA-005` (to classify).
+id and no owner: the re-pin fills it in, and until then the test
+`hints::tests::every_parity_row_is_carried` fails.
 
     scripts/diagnostics-parity.py write     # regenerate the table in place
     scripts/diagnostics-parity.py check     # fail if the table is not the pin's
@@ -266,7 +267,6 @@ def generate(repo):
             next_id += 1
             for column in MANUAL:
                 row[column] = "-"
-            row["owner"] = "DIA-005"
         rows.append(row)
     text = "\t".join(COLUMNS) + "\n"
     for row in rows:

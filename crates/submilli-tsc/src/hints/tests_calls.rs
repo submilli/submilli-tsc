@@ -1,6 +1,6 @@
 //! Tests of the call, assignment and possibly-null hints (DIA-003).
 
-use super::tests::{checked_alone, checked_hints, structured};
+use super::tests::{checked_alone, checked_hints, is_advice, structured};
 use crate::diagnostic::{Diagnostic, Help};
 
 /// Each diagnostic of `source` of the code `code`, with its helps as
@@ -229,7 +229,14 @@ fn an_argument_names_its_parameter_and_its_field_difference() {
     let diagnostic = diagnostic(source, "TS2322");
     // The pin elaborates into the property: an assignment's error at the
     // literal's property name, its value against the property's type.
-    assert!(diagnostic.help.is_empty(), "{:?}", diagnostic.help);
+    assert!(
+        !diagnostic
+            .help
+            .iter()
+            .any(|help| matches!(help.kind(), "signature" | "field_diff")),
+        "{:?}",
+        diagnostic.help
+    );
     let source = "interface User { name: string; age: number }\nfunction save(force: boolean, user: User) {}\ndeclare const u: { name: string; age: string };\nsave(true, u);\n";
     let helps = one(source, "TS2345");
     assert_eq!(
@@ -303,7 +310,8 @@ fn no_matching_overload_shows_every_overload() {
         helps,
         [
             "[signature] pick(a: string): string",
-            "[signature] pick(a: number, b: number): number"
+            "[signature] pick(a: number, b: number): number",
+            "[rewrite] convert the value to a text: `String(true)`",
         ]
     );
     // A count no overload takes (TS2575).
@@ -1022,9 +1030,9 @@ fn an_argument_reported_over_a_span_of_no_node_is_held_by_its_call() {
     let helps = one(source, "TS2345");
     assert!(has(&helps, "note", "parameter `cb` of `f`"), "{helps:?}");
     // An assignment's span of no node other than a `return`'s keyword
-    // gets no hint.
+    // gets no hint of its own.
     let source = "const fs: Array<(a: number) => void> = [(a: string) => {\n}];\n";
-    assert!(one(source, "TS2322").is_empty());
+    assert!(is_advice(&one(source, "TS2322"), 2322));
 }
 
 #[test]
@@ -1048,8 +1056,9 @@ fn a_new_that_is_a_callee_belongs_to_the_call_whose_arity_fails() {
     let helps = one(&format!("{declare}new K()(1);\n"), "TS2554");
     assert!(has(&helps, "signature", "new K(a: number)"), "{helps:?}");
     // Both (the pin reports them once, at the `new`): neither is told
-    // apart, and it gets no hint.
-    assert!(one(&format!("{declare}new K()();\n"), "TS2554").is_empty());
+    // apart, and it gets no signature.
+    let helps = one(&format!("{declare}new K()();\n"), "TS2554");
+    assert!(is_advice(&helps, 2554), "{helps:?}");
 }
 
 #[test]
@@ -1080,7 +1089,7 @@ fn a_spread_tuple_counts_its_elements_and_ends_the_parameter_note() {
     // Past a spread, an argument's position is not its parameter's.
     let source = "function h(a: number, b: number, c: string) {}\nh(...[1, 2] as const, 3);\n";
     let helps = one(source, "TS2345");
-    assert_eq!(kinds(&helps), ["signature"], "{helps:?}");
+    assert_eq!(kinds(&helps), ["signature", "rewrite"], "{helps:?}");
 }
 
 #[test]
@@ -1110,7 +1119,8 @@ fn a_union_callee_shows_each_members_signature_and_no_parameter() {
         helps,
         [
             "[signature] u(a: string): void",
-            "[signature] u(b: string): number"
+            "[signature] u(b: string): number",
+            "[rewrite] write the value as the type expected: `\"1\"`",
         ]
     );
 }
@@ -1222,7 +1232,7 @@ fn a_symbol_key_is_written_as_the_pin_names_it() {
     );
     // An excess symbol key has no name a near miss or a removal names.
     let source = "declare const k: unique symbol;\nconst y: { a: string } = { a: \"\", [k]: 2 };\n";
-    assert!(one(source, "TS2353").is_empty());
+    assert!(is_advice(&one(source, "TS2353"), 2353));
 }
 
 #[test]
@@ -1355,10 +1365,11 @@ fn an_operand_other_than_a_left_hand_side_is_parenthesized() {
 #[test]
 fn a_type_query_gets_no_repair() {
     let source = "declare const a: { b?: { c: number } };\nlet t: typeof a.b.c;\n";
-    assert!(
-        hints(source, "TS2532").concat().is_empty() && hints(source, "TS18048").concat().is_empty()
-    );
-    assert!(!hints(source, "TS2532").is_empty() || !hints(source, "TS18048").is_empty());
+    let mut helps = hints(source, "TS2532").concat();
+    helps.extend(hints(source, "TS18048").concat());
+    // (What a type writes for it.)
+    assert_eq!(kinds(&helps), ["note"], "{helps:?}");
+    assert!(helps[0].contains("NonNullable<"), "{helps:?}");
 }
 
 // --- Round 2 -----------------------------------------------------------
@@ -1907,9 +1918,9 @@ fn a_spread_field_optional_in_both_or_required_in_the_value_gets_no_spread_note(
 
 #[test]
 fn a_compound_assignment_and_an_unaliased_intersection_target() {
-    // `+=` relates no object: no help.
+    // `+=` relates no object: no field.
     let source = "declare let n: number;\nn += \"s\";\n";
-    assert!(one(source, "TS2322").is_empty());
+    assert!(is_advice(&one(source, "TS2322"), 2322));
     // An intersection has no declaration to name.
     let source = "declare const v: { a: number };\nconst ab: { a: number } & { b: number } = v;\n";
     let reported = structured(source);

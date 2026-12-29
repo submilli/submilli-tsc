@@ -147,7 +147,7 @@ fn a_delete_the_pin_rejects_is_the_pins_error_alone() {
             (
                 "x as any".to_string(),
                 "The operand of a 'delete' operator must be a property reference.".to_string(),
-                Vec::new()
+                vec!["delete a field, `delete object.field`: to forget a variable, assign it `undefined`".to_string()]
             ),
             // The cast's written `any` is row `any-ban`'s.
             (

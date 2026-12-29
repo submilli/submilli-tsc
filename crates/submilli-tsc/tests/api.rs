@@ -159,7 +159,7 @@ fn a_script_with_a_type_error_reports_the_pins_diagnostic_in_the_callers_file() 
     let expected = vec![error(
         span_at(FILE, source, "n:", 1),
         "Type 'string' is not assignable to type 'number'.",
-        &[],
+        &["give a value of the type `number`, or declare the place to take `string` too"],
         Vec::new(),
     )];
     let checked = check_script(source, FILE).unwrap();
@@ -191,7 +191,7 @@ fn a_script_checks_through_infer_against_stub_declarations() {
         [error(
             span_at(FILE, source, "n:", 1),
             "Type 'string' is not assignable to type 'number'.",
-            &[],
+            &["give a value of the type `number`, or declare the place to take `string` too"],
             Vec::new()
         )]
     );
@@ -246,7 +246,7 @@ fn syntax_errors_are_the_parses_and_are_reported_once() {
     let expected = vec![error(
         span_of(FILE, source, "="),
         "Variable declaration expected.",
-        &[],
+        &["write the variable's name here: `const name = value;`"],
         Vec::new(),
     )];
     assert!(parsed.has_errors());
@@ -277,7 +277,8 @@ fn the_message_chain_becomes_help_and_related_information_becomes_notes() {
             "Type '(x: string) => void' is not assignable to type '(x: number) => void'.",
             &[
                 "Types of parameters 'x' and 'x' are incompatible.",
-                "Type 'number' is not assignable to type 'string'."
+                "Type 'number' is not assignable to type 'string'.",
+                "give a value of the type `(x: number) => void`, or declare the place to take `(x: string) => void` too"
             ],
             Vec::new()
         )]
@@ -289,7 +290,7 @@ fn the_message_chain_becomes_help_and_related_information_becomes_notes() {
         [error(
             span_at(FILE, source, "x", 1),
             "Block-scoped variable 'x' used before its declaration.",
-            &[],
+            &["move the declaration of `x` above this use"],
             vec![(Span::new(FILE, 11, 12).unwrap(), "'x' is declared here.")]
         )]
     );
@@ -527,7 +528,9 @@ fn a_two_module_package_checks_through_the_facade_against_stub_declarations() {
             error(
                 span_of(lib_file, lib, "return"),
                 "Type 'string' is not assignable to type 'number'.",
-                &[],
+                &[
+                    "convert the text to a number (`NaN` where it holds none, `0` where it is empty): `Number(helper(1))`"
+                ],
                 Vec::new()
             ),
         ]

@@ -723,7 +723,10 @@ fn the_flow_walks_check_of_a_calls_callee_replaces_no_record() {
     assert_eq!(diagnostics[0].message, "This expression is not callable.");
     assert_eq!(
         diagnostics[0].help,
-        ["Type 'never' has no call signatures."]
+        [
+            "Type 'never' has no call signatures.",
+            "the tests before the call leave the function no value (its type here is `never`), so the call never runs: remove it, or correct the test"
+        ]
     );
     assert_eq!(diagnostics[0].span, last_span(source, "fn()").with_len(2));
     // No copy made after the test that rules every value out is anything

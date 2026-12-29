@@ -273,7 +273,7 @@ fn check_prints_json_with_the_spans_chain_and_related_locations() {
     );
     // This TS2322 elaborates through its related location.
     assert!(
-        json.contains("\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"chain.ts\",\"start\":39,\"end\":40},\"start\":{\"line\":1,\"column\":40},\"end\":{\"line\":1,\"column\":41},\"message\":\"Type 'string' is not assignable to type 'number'.\",\"chain\":[],\"related\":[{\"span\":{\"file\":\"chain.ts\",\"start\":16,\"end\":17},\"start\":{\"line\":1,\"column\":17},\"end\":{\"line\":1,\"column\":18},\"message\":\"The expected type comes from property 'b' which is declared here on type '{ b: number; }'\"}],\"help\":[],\"rule\":null}"),
+        json.contains("\"code\":\"TS2322\",\"severity\":\"error\",\"span\":{\"file\":\"chain.ts\",\"start\":39,\"end\":40},\"start\":{\"line\":1,\"column\":40},\"end\":{\"line\":1,\"column\":41},\"message\":\"Type 'string' is not assignable to type 'number'.\",\"chain\":[],\"related\":[{\"span\":{\"file\":\"chain.ts\",\"start\":16,\"end\":17},\"start\":{\"line\":1,\"column\":17},\"end\":{\"line\":1,\"column\":18},\"message\":\"The expected type comes from property 'b' which is declared here on type '{ b: number; }'\"}],\"help\":[{\"kind\":\"note\",\"text\":\"give a value of the type `number`, or declare the place to take `string` too\"}],\"rule\":null}"),
         "{json}"
     );
     assert_eq!(json.matches("\"code\":").count(), 8, "{json}");
@@ -498,7 +498,7 @@ fn check_locates_diagnostics_by_the_bytes_of_a_file_that_is_not_utf8() {
     let output = run(&dir, &["check", "a.ts"]);
     assert_eq!(
         text(&output.stdout),
-        "error[TS2322]: Type 'string' is not assignable to type 'number'.\n --> a.ts:2:14\n  |\n1 | export const s: string = \"??\";\n2 | export const n: number = \"x\";\n  |              ^\n3 | \n"
+        "error[TS2322]: Type 'string' is not assignable to type 'number'.\n --> a.ts:2:14\n  |\n1 | export const s: string = \"??\";\n2 | export const n: number = \"x\";\n  |              ^\n3 | \n  |\nhelp: give a value of the type `number`, or declare the place to take `string` too\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -978,6 +978,27 @@ fn check_reports_an_export_of_a_forgiven_prelude_import() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// DIA-005: a syntax error has its note, and an edit the parser takes; the
+/// front end's parse gives the same.
+#[test]
+fn check_says_how_to_repair_a_syntax_error() {
+    let source = "const xs = [1, 2];\nfor (const x of xs {\n  console.log(x);\n}\n";
+    let dir = project(&[("a.ts", source)]);
+    let stdout = text(&run(&dir, &["check", "a.ts"]).stdout);
+    assert!(
+        stdout.contains("error[TS1005]: ')' expected.")
+            && stdout
+                .contains("help: a `for…of` loop is written `for (const item of items) { … }`\n")
+            && stdout.contains("help: write the missing `)`: `)`\n"),
+        "{stdout}"
+    );
+    // The pin's own output is not ours to add to.
+    let pin = text(&run(&dir, &["check", "--pin", "a.ts"]).stdout);
+    assert!(!pin.contains("is written"), "{pin}");
+    assert_api_agrees(&dir, "a.ts");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // INT-011: as the API, no STC0027 is reported when a file has a syntax
 // error; the pin's diagnostics are then the syntactic ones only.
 #[test]
@@ -1353,11 +1374,12 @@ fn check_says_why_a_relative_import_names_no_file() {
             && !stdout.contains("did you mean"),
         "{stdout}"
     );
-    // A file that is missing, each segment as written: no help.
+    // A file that is missing, each segment as written: the code's note alone.
     let stdout = text(&run(&dir, &["check", "d.ts"]).stdout);
     assert!(
         stdout.contains("error[TS2307]: Cannot find module './lib/nope'")
-            && !stdout.contains("help"),
+            && stdout.matches("help").count() == 1
+            && stdout.contains("help: import a module the program has"),
         "{stdout}"
     );
     // A symbolic link on the way.
@@ -1417,10 +1439,12 @@ fn check_says_why_at_the_edges_of_a_relative_miss() {
             && !stdout.contains("did you mean"),
         "{stdout}"
     );
-    // A declaration file's name names no module: no help.
+    // A declaration file's name names no module: the code's note alone.
     let stdout = text(&run(&dir, &["check", "b.ts"]).stdout);
     assert!(
-        stdout.contains("error[TS2307]: Cannot find module './x.d'") && !stdout.contains("help"),
+        stdout.contains("error[TS2307]: Cannot find module './x.d'")
+            && stdout.matches("help").count() == 1
+            && stdout.contains("help: import a module the program has"),
         "{stdout}"
     );
     // A name an ambient module declares unexported: the note, no rewrite.

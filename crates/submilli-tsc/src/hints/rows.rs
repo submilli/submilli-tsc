@@ -221,7 +221,8 @@ impl Hinter<'_, '_, '_, '_> {
         let target = self.short_source(root, value.left(ast))?;
         Some(Help::Note {
             text: format!(
-                "the value of the assignment is the value `{target}` holds from here on, so both types are asked of it: assign `{target}` in a statement of its own, and give this place a value of its own"
+                "the value of the assignment is the value {target_code} holds from here on, so both types are asked of it: assign {target_code} in a statement of its own, and give this place a value of its own",
+                target_code = crate::quoting::code(&target)
             ),
         })
     }
@@ -273,7 +274,9 @@ impl Hinter<'_, '_, '_, '_> {
         let own = self.type_shown(checked.source)?;
         Some(Help::Note {
             text: format!(
-                "`{name}` is inferred as `{own}`, the argument's type, and its constraint `{constraint}` does not take that: pass a value declared `{constraint}`, or bound `{name}` by a type whose members are `readonly`"
+                "`{name}` is inferred as {own_code}, the argument's type, and its constraint {constraint_code} does not take that: pass a value declared {constraint_code}, or bound `{name}` by a type whose members are `readonly`",
+                own_code = crate::quoting::code(&own),
+                constraint_code = crate::quoting::code(&constraint)
             ),
         })
     }
@@ -324,11 +327,16 @@ impl Hinter<'_, '_, '_, '_> {
             let taken_text = self.type_shown(taken)?;
             let member = self.member_apart(given, taken);
             let member = member.map_or_else(String::new, |member| {
-                format!(", which differ in `{member}`")
+                format!(
+                    ", which differ in {member_code}",
+                    member_code = crate::quoting::code(&member)
+                )
             });
             return Some(Help::Note {
                 text: format!(
-                    "the parameter `{name}` is `{given_text}` in the overload and `{taken_text}` in the implementation{member}: declare one type in both"
+                    "the parameter `{name}` is {given_text_code} in the overload and {taken_text_code} in the implementation{member}: declare one type in both",
+                    given_text_code = crate::quoting::code(&given_text),
+                    taken_text_code = crate::quoting::code(&taken_text)
                 ),
             });
         }
@@ -439,7 +447,8 @@ impl Hinter<'_, '_, '_, '_> {
         let ty = format!("{result} | {own}");
         let mut helps = vec![Help::Note {
             text: format!(
-                "{which}the function has no declared return type, so TypeScript gives it `{result}`, the class of what its other `return`s give: declare the type of both, `{ty}`"
+                "{which}the function has no declared return type, so TypeScript gives it {result_code}, the class of what its other `return`s give: declare the type of both, `{ty}`",
+                result_code = crate::quoting::code(&result)
             ),
         }];
         if scope::are_names_in_scope(self.checker, &mut self.work, function, &ty) {

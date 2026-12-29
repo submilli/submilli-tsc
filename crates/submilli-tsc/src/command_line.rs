@@ -239,6 +239,9 @@ pub(crate) fn check_with_budget<R>(
             });
             reported.extend(exports);
             crate::hints::repair(program, pool, &sources, &mut reported)?;
+        } else {
+            // The parser's errors alone, as `front_end::parse` reports them.
+            crate::hints::attach_syntax(ast, &sources, diagnostics, &mut reported)?;
         }
         let checked = Checked {
             diagnostics: reported,

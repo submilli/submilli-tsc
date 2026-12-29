@@ -242,3 +242,18 @@ export class B { m(a: number, b: Secret): void { console.log(a, b); } }
 --- STC0074 The method 'D.m' declares 1 parameter where 'B.m', which it overrides, declares 2 parameters; this language profile requires an override to declare every parameter of the member it overrides.
 (at) lib: m
 [note] declare in the override every parameter of the method it overrides, the ones it does not read too (`m(x: number, _y: number)`)
+=== method-overridden-elsewhere
+// FILE lib
+export class B { m(): number { return 1; } n(): number { return 2; } }
+export function change(b: B): void { b.m = () => 3; b.n = () => 4; }
+// FILE b
+import { B } from "./lib";
+export class D extends B { override m(): number { return 3; } }
+--- STC0078 'b.m' writes the method 'm'; a write to a method is excluded from this language profile.
+(at) lib: b.m
+[note] declare it as a field of a function type where it must be replaceable (`m: () => number`, with an initializer in a class), and write the field; a method is not replaced
+--- STC0078 'b.n' writes the method 'n'; a write to a method is excluded from this language profile.
+(at) lib: b.n
+[note] declare it as a field of a function type where it must be replaceable (`n: () => number`, with an initializer in a class), and write the field; a method is not replaced
+[rewrite] declare it as a field of a function type: ` = (): number => { return 2; };`
+  applied: STC0078

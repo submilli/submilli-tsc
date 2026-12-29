@@ -12,6 +12,11 @@ pub(crate) fn structured(source: &str) -> Vec<Diagnostic> {
     structured_with(source, &[])
 }
 
+/// [`structured`] with the features on by default.
+pub(super) fn structured_default(source: &str) -> Vec<Diagnostic> {
+    structured_in(source, &[], &[], super::repairs::tests::DEFAULT)
+}
+
 /// [`structured`] with the caller's packages `extra` loaded too.
 fn structured_with(source: &str, extra: &[PackageDeclaration]) -> Vec<Diagnostic> {
     structured_in(source, extra, &[], crate::features::Features::ALL)
@@ -118,6 +123,14 @@ fn has(helps: &[String], kind: &str, text: &str) -> bool {
     helps
         .iter()
         .any(|help| help.starts_with(&prefix) && help.contains(text))
+}
+
+/// Whether `helps` is the general note of `code` alone (`advice`): no help
+/// of the program's own.
+pub(super) fn is_advice(helps: &[String], code: i32) -> bool {
+    let note = super::advice::note(code, &[]).unwrap();
+    let start = note.split('…').next().unwrap();
+    matches!(helps, [only] if only.starts_with(&format!("[note] {start}")))
 }
 
 fn kinds(helps: &[String]) -> Vec<&str> {
@@ -801,10 +814,9 @@ fn an_import_goes_after_a_hashbang_line() {
 }
 
 #[test]
-fn other_codes_get_no_hints() {
-    let diagnostics = structured("const n: number = \"x\";\n");
-    assert_eq!(diagnostics.len(), 1);
-    assert!(diagnostics[0].help.is_empty(), "{:?}", diagnostics[0].help);
+fn other_codes_get_no_member_hints() {
+    let helps = one("const n: number = \"x\";\n", "TS2322");
+    assert!(is_advice(&helps, 2322), "{helps:?}");
     assert_eq!(
         kinds(&one(
             "declare const o: { a: number };\no.bbbbbb;\n",
@@ -928,6 +940,10 @@ fn each_code_has_its_golden() {
 /// The parity table, `docs/diagnostics-parity.tsv`.
 const PARITY: &str = include_str!("../../../../docs/diagnostics-parity.tsv");
 
+/// The programs of the rows that no fixture of the runtime's is of
+/// (`evaluation`).
+const ROWS: &str = include_str!("../../tests/parity/fixtures/own/rows.txt");
+
 /// The runtime's fixtures the table's checks name.
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/parity/fixtures");
 
@@ -1005,7 +1021,7 @@ fn fixture_modules(dir: &std::path::Path) -> Vec<(String, String)> {
 /// package `@acme/p` of a directory's modules (`package:<dir>`, its root
 /// `lib`), or a package test (`test:<dir>`: the owner's modules below
 /// `src/`, the one test file below `tests/`).
-fn fixture_diagnostics(fixture: &str, owner: &str) -> Vec<Diagnostic> {
+fn fixture_diagnostics(fixture: &str, is_built: bool) -> Vec<Diagnostic> {
     if let Some(dir) = fixture.strip_prefix("package:") {
         let modules = fixture_modules(&std::path::Path::new(FIXTURES).join(dir));
         let modules: Vec<(&str, &str)> = modules
@@ -1028,7 +1044,7 @@ fn fixture_diagnostics(fixture: &str, owner: &str) -> Vec<Diagnostic> {
     }
     let path = format!("{FIXTURES}/{fixture}");
     let source = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{path}"));
-    if owner == "DIA-004" {
+    if is_built {
         return built(&source);
     }
     structured(&source)
@@ -1072,31 +1088,57 @@ fn built(source: &str) -> Vec<Diagnostic> {
     structured_in(source, &[tools], &[&inner], super::repairs::tests::DEFAULT)
 }
 
-/// Principle 8 (D-089): each row of the table the hints' codes own
-/// (`DIA-002`, `DIA-003`, `DIA-006`, `DIA-007`) or the Submilli rules'
-/// codes do (`DIA-004`) names a check, and the runtime's fixture it
-/// names compiles here to a diagnostic of the row's code that carries the
-/// facts and repairs, on the structured help. A check is
+/// Whether the check `one` of a parity row holds of `diagnostics`.
+fn holds(one: &str, diagnostics: &[Diagnostic]) -> bool {
+    let mut parts = one.split("@@").skip(1);
+    let code = parts.next().unwrap();
+    let needles: Vec<&str> = parts.collect();
+    match code {
+        // No TypeScript diagnostic.
+        "-" => !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.to_string().starts_with("TS")),
+        "none" => diagnostics.is_empty(),
+        _ => carries(diagnostics, code, &needles),
+    }
+}
+
+/// Principle 8 (D-089): each row of the table, a diagnostic of the
+/// runtime's, names a check, and the program it names compiles here to a
+/// diagnostic of the row's code that carries the facts and repairs, on the
+/// structured help. A check is
 /// `fixture@@code@@kind:text…` (`message:` and `chain:` the pin's
-/// message and chain, `related:` a note of the lowering), several joined by ` ;; `; a check of the
-/// code `-` holds where the fixture has no TypeScript diagnostic (a
-/// program TypeScript accepts).
+/// message and chain, `related:` a note of the lowering), several joined by
+/// ` ;; `; one of the code `-` holds where the program has no TypeScript
+/// diagnostic, one of the code `none` where it has none at all (a program
+/// TypeScript accepts, and one that a rule of the engine's rejects after
+/// this compiler). The two other checks, `engine` and `helper`, are of a row
+/// no program of a front end gives: its `carried` says why.
 #[test]
-fn the_parity_rows_of_the_hints_are_carried() {
+fn every_parity_row_is_carried() {
     let mut lines = PARITY.lines();
     let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
     let column = |name: &str| header.iter().position(|column| *column == name).unwrap();
-    let (id, owner, check) = (column("id"), column("owner"), column("check"));
-    let mut compiled: std::collections::BTreeMap<(String, String), Vec<Diagnostic>> =
-        Default::default();
+    let (id, owner, check, carried) = (
+        column("id"),
+        column("owner"),
+        column("check"),
+        column("carried"),
+    );
+    let collected: std::collections::BTreeMap<&str, &str> =
+        super::evaluation::programs(ROWS).into_iter().collect();
     let mut failures = Vec::new();
-    let mut checked = 0;
+    // The checks by the program they are of, which is compiled once.
+    let mut by_program: std::collections::BTreeMap<(&str, bool), Vec<(&str, &str)>> =
+        Default::default();
+    let mut apart = 0;
     for line in lines.filter(|line| !line.is_empty()) {
         let row: Vec<&str> = line.split('\t').collect();
-        if !matches!(
-            row[owner],
-            "DIA-002" | "DIA-003" | "DIA-004" | "DIA-006" | "DIA-007"
-        ) {
+        if matches!(row[check], "engine" | "helper") {
+            apart += 1;
+            if row[carried].len() < 20 {
+                failures.push(format!("{}: no reason", row[id]));
+            }
             continue;
         }
         if row[check] == "-" {
@@ -1104,22 +1146,28 @@ fn the_parity_rows_of_the_hints_are_carried() {
             continue;
         }
         for one in row[check].split(" ;; ") {
-            let mut parts = one.split("@@");
-            let fixture = parts.next().unwrap();
-            let code = parts.next().unwrap();
-            let needles: Vec<&str> = parts.collect();
-            let diagnostics = compiled
-                .entry((fixture.to_string(), row[owner].to_string()))
-                .or_insert_with(|| fixture_diagnostics(fixture, row[owner]));
-            checked += 1;
-            let holds = if code == "-" {
-                !diagnostics
-                    .iter()
-                    .any(|diagnostic| diagnostic.code.to_string().starts_with("TS"))
-            } else {
-                carries(diagnostics, code, &needles)
-            };
-            if !holds {
+            let fixture = one.split("@@").next().unwrap();
+            by_program
+                .entry((fixture, row[owner] == "DIA-004"))
+                .or_default()
+                .push((row[id], one));
+        }
+    }
+    let by_program: Vec<_> = by_program.into_iter().collect();
+    let checked: usize = by_program.iter().map(|(_, checks)| checks.len()).sum();
+    let failed = super::evaluation::each(&by_program, |((fixture, is_built), checks)| {
+        let diagnostics = match fixture.strip_prefix("own/rows.txt#") {
+            Some(row) => super::evaluation::diagnostics(
+                collected
+                    .get(row)
+                    .unwrap_or_else(|| panic!("no program {row}")),
+            ),
+            None => fixture_diagnostics(fixture, *is_built),
+        };
+        checks
+            .iter()
+            .filter(|(_, one)| !holds(one, &diagnostics))
+            .map(|(id, one)| {
                 let shown: Vec<String> = diagnostics
                     .iter()
                     .map(|diagnostic| {
@@ -1137,11 +1185,13 @@ fn the_parity_rows_of_the_hints_are_carried() {
                         )
                     })
                     .collect();
-                failures.push(format!("{}: {one}\n  {}", row[id], shown.join("\n  ")));
-            }
-        }
-    }
-    assert!(checked >= 170, "{checked} checks");
+                format!("{id}: {one}\n  {}", shown.join("\n  "))
+            })
+            .collect::<Vec<String>>()
+    });
+    failures.extend(failed.into_iter().flatten());
+    assert!(checked >= 750, "{checked} checks");
+    assert!(apart <= 45, "{apart} rows of no program");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -1200,15 +1250,15 @@ fn a_static_is_rewritten_only_by_a_name_of_its_class_and_a_receiver_that_runs_no
 }
 
 #[test]
-fn a_static_read_of_no_rewrite_has_no_help() {
-    // Through `super`, a class of no name, and in a type: none.
+fn a_static_read_of_no_rewrite_has_a_note() {
+    // Through `super`, a class of no name, and in a type: no rewrite.
     for source in [
         "class A { static k = 1 }\nclass C extends A { m() { return super.k; } }\n",
         "const B = class { static k = 1; };\nnew B().k;\n",
         "class Box { static kind = 1 }\nconst b = new Box();\ntype T = typeof b.kind;\n",
     ] {
         let helps = one(source, "TS2576");
-        assert!(helps.is_empty(), "{source}: {helps:?}");
+        assert!(is_advice(&helps, 2576), "{source}: {helps:?}");
     }
 }
 
@@ -1323,7 +1373,7 @@ fn a_numeric_or_template_literal_key_names_a_member() {
     // A computed key that is no literal names no member by its text:
     // no hints (the pin's message names `alphx`, the key `k`).
     let source = "const o = { alpha: 1, kk: 2 };\nconst k = \"alphx\";\nconst { [k]: x } = o;\n";
-    assert!(one(source, "TS2339").is_empty(), "{source}");
+    assert!(is_advice(&one(source, "TS2339"), 2339), "{source}");
     // A destructuring assignment's key, plain or a computed literal, names
     // a member of the assigned value (I-739).
     for key in ["zz", "[\"zz\"]"] {
@@ -2596,7 +2646,7 @@ fn a_class_of_no_name_is_neither_lifted_nor_named() {
     let helps = one(source, "TS2339");
     assert!(!has(&helps, "declaration", "default"), "{helps:?}");
     assert!(has(&helps, "candidates", "members: m(), v"), "{helps:?}");
-    assert!(one(source, "TS2576").is_empty());
+    assert!(is_advice(&one(source, "TS2576"), 2576));
     // A named class: lifted.
     let helps = one(
         "export default class Named { v = 1; m() { return this.zz; } }\n",

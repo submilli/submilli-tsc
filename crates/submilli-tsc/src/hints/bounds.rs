@@ -102,12 +102,17 @@ impl Hinter<'_, '_, '_, '_> {
             return Ok(vec![Help::Rewrite {
                 span,
                 replacement: call,
-                label: format!("read it with `.at`: {what}, a value of type `{shown}`"),
+                label: format!(
+                    "read it with `.at`: {what}, a value of type {shown_code}",
+                    shown_code = crate::quoting::code(&shown)
+                ),
             }]);
         }
         Ok(vec![Help::Note {
             text: format!(
-                "a read with `{call}` is of type `{shown}` ({what}), which the use here must take"
+                "a read with {call_code} is of type {shown_code} ({what}), which the use here must take",
+                call_code = crate::quoting::code(&call),
+                shown_code = crate::quoting::code(&shown)
             ),
         }])
     }
@@ -209,7 +214,9 @@ impl Hinter<'_, '_, '_, '_> {
         };
         vec![Help::Note {
             text: format!(
-                "the index is of type `{key}`, and `{receiver}` is indexed by a `number`"
+                "the index is of type {key_code}, and {receiver_code} is indexed by a `number`",
+                key_code = crate::quoting::code(&key),
+                receiver_code = crate::quoting::code(&receiver)
             ),
         }]
     }

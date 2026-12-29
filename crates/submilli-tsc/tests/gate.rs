@@ -1362,6 +1362,37 @@ fn each_global_type_a_rejected_construct_needs_is_related() {
 }
 
 #[test]
+fn a_global_type_a_refused_for_await_needs_is_related_to_the_pins_error() {
+    // In a function of no `async` the loop is the pin's TS1103, which the
+    // gate leaves alone, and the check looks its types up all the same.
+    let source =
+        "function f(): void { for await (const x of [1]) { console.log(x); } }\nexport {};\n";
+    let all = diagnostics(NONE, source);
+    let loops: Vec<_> = all
+        .iter()
+        .filter(|d| d.message.starts_with("'for await' loops are only allowed"))
+        .collect();
+    assert_eq!(loops.len(), 1, "{all:#?}");
+    let missing: Vec<_> = all
+        .iter()
+        .filter(|d| d.message.starts_with("Cannot find global type"))
+        .collect();
+    assert!(!missing.is_empty(), "{all:#?}");
+    for error in missing {
+        assert_eq!(
+            error.help,
+            [
+                "this error follows from the `for await` loop (TS1103): write `for (const item of items)`"
+            ]
+        );
+        assert_eq!(
+            error.notes,
+            [(loops[0].span, "the `for await` loop is here".to_string())]
+        );
+    }
+}
+
+#[test]
 fn a_lowering_that_fails_keeps_the_gates_errors_and_drops_its_refusals() {
     // The lowering stops at a limit after the `var` statement's refusal:
     // the prior diagnostics are the gate's error and the limit's, the

@@ -161,6 +161,7 @@ import uuid = require("submilli:uuid");
 console.log(uuid.v4());
 --- TS1202 Import assignment cannot be used when targeting ECMAScript modules. Consider using 'import * as ns from "mod"', 'import {a} from "mod"', 'import d from "mod"', or another module format instead.
 (at) import uuid = require("submilli:uuid");
+[note] write `import * as name from "package";` or `import { name } from "package";`
 --- STC0009 'import =' declarations are excluded from this language profile.
 (at) import uuid = require("submilli:uuid");
 (rule) import-equals
@@ -171,6 +172,7 @@ console.log(uuid.v4());
 export import uuid = require("submilli:uuid");
 --- TS1202 Import assignment cannot be used when targeting ECMAScript modules. Consider using 'import * as ns from "mod"', 'import {a} from "mod"', 'import d from "mod"', or another module format instead.
 (at) export import uuid = require("submilli:uuid");
+[note] write `import * as name from "package";` or `import { name } from "package";`
 --- STC0009 'import =' declarations are excluded from this language profile.
 (at) export import uuid = require("submilli:uuid");
 (rule) import-equals
@@ -183,6 +185,7 @@ const limit = 3;
 export = limit;
 --- TS1203 Export assignment cannot be used when targeting ECMAScript modules. Consider using 'export default' or another module format instead.
 (at) export = limit;
+[note] write `export` before the declaration, or `export { name };`: a module gives its exports by their names
 --- STC0010 'export =' assignments are excluded from this language profile.
 (at) export = limit;
 (rule) export-equals
@@ -193,6 +196,7 @@ export = limit;
 export = 1 + 2;
 --- TS1203 Export assignment cannot be used when targeting ECMAScript modules. Consider using 'export default' or another module format instead.
 (at) export = 1 + 2;
+[note] write `export` before the declaration, or `export { name };`: a module gives its exports by their names
 --- STC0010 'export =' assignments are excluded from this language profile.
 (at) export = 1 + 2;
 (rule) export-equals
@@ -299,6 +303,7 @@ const uuid = import("submilli:uuid");
 [note] this error follows from the construct the syntax gate rejects: Dynamic imports are excluded from this language profile. (STC0014); the runtime's declarations have no `Promise`, which the checker looks up for it
 --- TS2711 A dynamic import call returns a 'Promise'. Make sure you have a declaration for 'Promise' or include 'ES2015' in your '--lib' option.
 (at) import("submilli:uuid")
+[note] import the module at the top: `import { name } from …`
 --- STC0014 Dynamic imports are excluded from this language profile.
 (at) import("submilli:uuid")
 (rule) dynamic-import
@@ -312,6 +317,7 @@ function f(): unknown { return import("submilli:uuid"); }
 [note] this error follows from the construct the syntax gate rejects: Dynamic imports are excluded from this language profile. (STC0014); the runtime's declarations have no `Promise`, which the checker looks up for it
 --- TS2711 A dynamic import call returns a 'Promise'. Make sure you have a declaration for 'Promise' or include 'ES2015' in your '--lib' option.
 (at) import("submilli:uuid")
+[note] import the module at the top: `import { name } from …`
 --- STC0014 Dynamic imports are excluded from this language profile.
 (at) import("submilli:uuid")
 (rule) dynamic-import
@@ -503,6 +509,7 @@ const n: number = "x";
 --- TS2322 Type 'string' is not assignable to type 'number'.
 (at) n
 (rule) suppression-directives
+[note] give a value of the type `number`, or declare the place to take `string` too
 --- STC0022 Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors
 (at) // @ts-ignore
 (rule) suppression-directives
@@ -542,6 +549,7 @@ function f(o: { "􏿾􀀀"(): number }) { const h = o["􏿾􀀀"]; return h; }
 class Q { ["􏿾􀀀"]() { return 1; } }; const w = new Q()["􏿾􀀀"];
 --- TS17013 Meta-property 'new.target' is only allowed in the body of a function declaration, function expression, or constructor.
 (at) new.target
+[note] read `new.target` in a function or a constructor alone
 --- TS2339 Property 'foo' does not exist on type 'number'.
 (at) foo
 [candidates] members: toJson(), toFixed(), valueOf(), toString(), toPrecision(), toExponential()
@@ -901,7 +909,7 @@ function fail(e: { code: number }): void { if (e.code > 1) { throw `code ${e.cod
 (at) `code ${e.code}`
 (rule) throw-error-only
 [note] throw `new Error("...")` or an instance of a class that `extends Error`
-[rewrite] throw an `Error`: `new Error(`code ${e.code}`)`
+[rewrite] throw an `Error`: `` new Error(`code ${e.code}`) ``
   applied: STC0043
 --- STC0043 expected `Error`, got `{ code: number; }`
 (at) e
@@ -924,7 +932,7 @@ const path = tag`C:\user\x`;
 (at) `C:\user\x`
 (rule) template-invalid-escape
 [note] escape the backslash (`\\`): a template part with an invalid escape has no cooked string
-[rewrite] escape the backslash: ``C:\\user\\x``
+[rewrite] escape the backslash: `` `C:\\user\\x` ``
   applied: no error
 === STC0045
 function tag(parts: unknown, ...values: number[]): string { return ""; }
@@ -933,13 +941,13 @@ const path = tag`\n\u{61}\x4\9${1}\u12`;
 (at) `\n\u{61}\x4\9${
 (rule) template-invalid-escape
 [note] escape the backslash (`\\`): a template part with an invalid escape has no cooked string
-[rewrite] escape the backslash: ``\n\u{61}\\x4\\9${`
+[rewrite] escape the backslash: `` `\n\u{61}\\x4\\9${ ``
   applied: STC0045
 --- STC0045 Invalid escape sequences in tagged templates are excluded from this language profile.
 (at) }\u12`
 (rule) template-invalid-escape
 [note] escape the backslash (`\\`): a template part with an invalid escape has no cooked string
-[rewrite] escape the backslash: `}\\u12``
+[rewrite] escape the backslash: `` }\\u12` ``
   applied: STC0045
 === STC0046
 const namespace = 1;
@@ -1063,6 +1071,7 @@ function total(): number { let t = 0; for (let i = 0; i < arguments.length; i++)
 total();
 --- TS2339 Property 'length' does not exist on type 'IArguments'.
 (at) length
+[note] read a member the type declares, or narrow the value to a type that has `length` first
 --- STC0055 The 'arguments' object is excluded from this language profile.
 (at) arguments
 (rule) arguments
@@ -1073,6 +1082,7 @@ total();
 function first(a: number): number { return arguments.length; }
 --- TS2339 Property 'length' does not exist on type 'IArguments'.
 (at) length
+[note] read a member the type declares, or narrow the value to a type that has `length` first
 --- STC0055 The 'arguments' object is excluded from this language profile.
 (at) arguments
 (rule) arguments
@@ -1758,6 +1768,7 @@ function f(x: string | null): string { if (x === null) { g(); } return x; }
 f("a");
 --- TS2322 Type 'void' is not assignable to type 'never'.
 (at) return
+[note] the call returns nothing: call a function that returns the value, or return it from this one (`return value;`) and declare its type
 === STC0081
 class C { m(): void { if ("z" in this) { this.z = 5; } } }
 class D extends C { z: string = ""; }
@@ -1933,6 +1944,7 @@ function f(a: number, this: number): void {}
 function g(this: void | { a: number }, b: number): number { return b; }
 --- TS2680 A 'this' parameter must be the first parameter.
 (at) this: number
+[note] write `this` as the first parameter
 --- STC0113 a `this` parameter is not supported: the function runs with any `this` once it is read off its object
 (at) this: number
 (rule) this-outside-class
@@ -1951,10 +1963,13 @@ function g(this: void | { a: number }, b: number): number { return b; }
 interface C { a: number } export interface C { b: number } export class C { }
 --- TS2395 Individual declarations in merged declaration 'C' must be all exported or all local.
 (at) C
+[note] write `export` before both declarations of `C`, or before none; if they are two things, rename one
 --- TS2395 Individual declarations in merged declaration 'C' must be all exported or all local.
 (at) C
+[note] write `export` before both declarations of `C`, or before none; if they are two things, rename one
 --- TS2395 Individual declarations in merged declaration 'C' must be all exported or all local.
 (at) C
+[note] write `export` before both declarations of `C`, or before none; if they are two things, rename one
 --- STC0114 the class `C` cannot merge with an interface of its name
 (at) C
 (rule) interface-merging
@@ -1963,10 +1978,13 @@ interface C { a: number } export interface C { b: number } export class C { }
 interface C { a: number } export interface C { b: number } class C { }
 --- TS2395 Individual declarations in merged declaration 'C' must be all exported or all local.
 (at) C
+[note] write `export` before both declarations of `C`, or before none; if they are two things, rename one
 --- TS2395 Individual declarations in merged declaration 'C' must be all exported or all local.
 (at) C
+[note] write `export` before both declarations of `C`, or before none; if they are two things, rename one
 --- TS2395 Individual declarations in merged declaration 'C' must be all exported or all local.
 (at) C
+[note] write `export` before both declarations of `C`, or before none; if they are two things, rename one
 --- STC0114 the class `C` cannot merge with an interface of its name
 (at) C
 (rule) interface-merging
@@ -1975,10 +1993,13 @@ interface C { a: number } export interface C { b: number } class C { }
 interface C { a: number } interface C { b: number } export class C { }
 --- TS2395 Individual declarations in merged declaration 'C' must be all exported or all local.
 (at) C
+[note] write `export` before both declarations of `C`, or before none; if they are two things, rename one
 --- TS2395 Individual declarations in merged declaration 'C' must be all exported or all local.
 (at) C
+[note] write `export` before both declarations of `C`, or before none; if they are two things, rename one
 --- TS2395 Individual declarations in merged declaration 'C' must be all exported or all local.
 (at) C
+[note] write `export` before both declarations of `C`, or before none; if they are two things, rename one
 --- STC0114 the class `C` cannot merge with an interface of its name
 (at) C
 (rule) interface-merging
@@ -3477,6 +3498,7 @@ function f(): number { return 1; }
 class C { get x(): typeof arguments; }
 --- TS1005 '{' expected.
 (at) ;
+[note] write the token the message names before this one, or remove what stands in its place
 --- STC0018 Overload signatures are deferred in this language profile.
 (at) function f(): typeof arguments;
 (rule) feature:overloads
@@ -3553,6 +3575,7 @@ function f(): void { const m = import("submilli:uuid"); console.log(uuid); }
 [note] this error follows from the construct the syntax gate rejects: Dynamic imports are excluded from this language profile. (STC0014); the runtime's declarations have no `Promise`, which the checker looks up for it
 --- TS2711 A dynamic import call returns a 'Promise'. Make sure you have a declaration for 'Promise' or include 'ES2015' in your '--lib' option.
 (at) import("submilli:uuid")
+[note] import the module at the top: `import { name } from …`
 --- STC0014 Dynamic imports are excluded from this language profile.
 (at) import("submilli:uuid")
 (rule) dynamic-import
@@ -3836,3 +3859,224 @@ fail();
 [note] remove the directive: Submilli reports every error TypeScript reports, and a suppression directive hides none of them
 [rewrite] the comment, which has no effect: remove it
   applied: STC0043
+=== STC0079
+const xs: (string | null)[] = ["a"];
+function spaced(i: number): number { if (xs[i] !== null) { return xs[ i /* it */ ].length; } return 0; }
+--- STC0079 'xs[ i /* it */ ]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[ i /* it */ ]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[ i /* it */ ];`), then test and use `value`
+[rewrite] read it once: `function spaced(i: number): number { const value = xs[ i /* it */ ];
+if (value !== null) { return value.length; } return 0; }`
+  applied: no error
+=== STC0079
+const xs: (string | null)[] = ["a"];
+const shown = { toString(): string { xs.pop(); return "x"; } };
+function converted(i: number): number { if (xs[i] !== null) { const s = `${shown}`; return xs[i].length + s.length; } return 0; }
+function joined(i: number): number { if (xs[i] !== null) { const s = "" + shown; return xs[i].length + s.length; } return 0; }
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+=== STC0079
+const xs: (string | null)[] = ["a"];
+function converted(i: number): number { if (xs[i] !== null) { const s = `${i}` + "a" + i; return xs[i].length + s.length; } return 0; }
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+[rewrite] read it once: `` function converted(i: number): number { const value = xs[i];
+if (value !== null) { const s = `${i}` + "a" + i; return value.length + s.length; } return 0; } ``
+  applied: no error
+=== STC0079
+const xs: (string | null)[] = ["a"];
+class Other { get size(): number { xs.pop(); return 1; } }
+function f(o: Other, i: number): number { if (xs[i] !== null) { const n = o.size; return xs[i].length + n; } return 0; }
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+=== STC0079
+const xs: (string | null)[] = ["a"];
+function isText(v: unknown): v is string { return typeof v === "string"; }
+function changes(v: unknown): v is string { xs.pop(); return typeof v === "string"; }
+function f(v: unknown, i: number): number { if (xs[i] !== null && isText(v)) { return xs[i].length; } return 0; }
+function g(v: unknown, i: number): number { if (xs[i] !== null && changes(v)) { return xs[i].length; } return 0; }
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+[rewrite] read it once: `function f(v: unknown, i: number): number { const value = xs[i];
+if (value !== null && isText(v)) { return value.length; } return 0; }`
+  applied: STC0079
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+=== STC0079
+const xs: (string | null)[] = ["a"];
+function array(ns: number[], i: number): number { if (xs[i] !== null) { for (const x of ns) { } return xs[i].length; } return 0; }
+function other(ns: Iterable<number>, i: number): number { if (xs[i] !== null) { for (const x of ns) { } return xs[i].length; } return 0; }
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+[rewrite] read it once: `function array(ns: number[], i: number): number { const value = xs[i];
+if (value !== null) { for (const x of ns) { } return value.length; } return 0; }`
+  applied: STC0079
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+=== STC0079
+const xs: (string | null)[] = ["a", "bcd"];
+class Sized { get size(): number { xs.shift(); return 1; } other = 1; }
+const shown = { toString(): string { xs.pop(); return "x"; } };
+function taken(o: Sized, i: number): number { if (xs[i] !== null) { const { size } = o; return xs[i].length + size; } return 0; }
+function indexed(o: Sized, i: number): number { if (xs[i] !== null) { const n = o["size"]; return xs[i].length + n; } return 0; }
+function spread(o: Sized, i: number): number { if (xs[i] !== null) { const n = { ...o }; return xs[i].length + n.other; } return 0; }
+function converted(i: number): number { if (xs[i] !== null) { const s = String(shown); return xs[i].length + s.length; } return 0; }
+function iterated(it: Iterable<number>, i: number): number { if (xs[i] !== null) { const [n] = it; return xs[i].length + n; } return 0; }
+function negated(i: number): number { if (xs[i] !== null) { const n = +shown; return xs[i].length + n; } return 0; }
+--- STC0068 Unary '+' takes a number or a string in this language profile, not '{ toString(): string; }'.
+(at) +shown
+(rule) unary-numeric
+[note] read the number the value holds (a field, a `length`), and apply `+` to that
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+=== STC0079
+const xs: (string | null)[] = ["a", "bcd"];
+function taken(o: { size: number }, i: number): number { if (xs[i] !== null) { const { size } = o; return xs[i].length + size; } return 0; }
+function spread(o: { size: number }, ns: number[], i: number): number { if (xs[i] !== null) { const n = { ...o }; const [m] = ns; const k = ns[0] - -i; return xs[i].length + n.size + m + k; } return 0; }
+function converted(n: number, i: number): number { if (xs[i] !== null) { const s = String(n); console.log({ n }); return xs[i].length + s.length; } return 0; }
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+[rewrite] read it once: `function taken(o: { size: number }, i: number): number { const value = xs[i];
+if (value !== null) { const { size } = o; return value.length + size; } return 0; }`
+  applied: STC0079, STC0079
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+[rewrite] read it once: `function spread(o: { size: number }, ns: number[], i: number): number { const value = xs[i];
+if (value !== null) { const n = { ...o }; const [m] = ns; const k = ns[0] - -i; return value.length + n.size + m + k; } return 0; }`
+  applied: STC0079, STC0079
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+[rewrite] read it once: `function converted(n: number, i: number): number { const value = xs[i];
+if (value !== null) { const s = String(n); console.log({ n }); return value.length + s.length; } return 0; }`
+  applied: STC0079, STC0079
+=== STC0006
+namespace S { export const v = ((): number => S.w)(); export const w = 2; }
+--- STC0006 Namespaces and global augmentations are excluded from this language profile.
+(at) namespace S
+(rule) feature:namespaces
+[note] this build of the compiler has the Cargo feature `namespaces` off: the runtime does not run namespaces yet (`docs/divergences.md` §3)
+[note] use modules
+=== STC0006
+namespace S { export const v = [1].map((n) => S.w + n); export const w = 2; }
+--- STC0006 Namespaces and global augmentations are excluded from this language profile.
+(at) namespace S
+(rule) feature:namespaces
+[note] this build of the compiler has the Cargo feature `namespaces` off: the runtime does not run namespaces yet (`docs/divergences.md` §3)
+[note] use modules
+=== STC0006
+namespace S { export const v = (): number => S.w; export const w = 2; }
+--- STC0006 Namespaces and global augmentations are excluded from this language profile.
+(at) namespace S
+(rule) feature:namespaces
+[note] this build of the compiler has the Cargo feature `namespaces` off: the runtime does not run namespaces yet (`docs/divergences.md` §3)
+[note] use modules
+[rewrite] declare an object: `const S = { v: (): number => S.w, w: 2 as const, };`
+  applied: no error
+=== STC0079
+type B = { v: string | number };
+function isText(x: unknown): asserts x is string { if (typeof x !== "string") { throw new Error("no"); } }
+function isKept(x: unknown): asserts x is string { try { if (typeof x !== "string") { throw new Error("no"); } } catch (e) { throw e; } }
+function g(b: B): number { isText(b.v); return b.v.length; }
+function h(b: B): number { isKept(b.v); return b.v.length; }
+--- STC0079 'b.v' reads a property that the call which tested it may have changed, so the test does not narrow it: TypeScript types it 'string' here, this language profile 'string | number'.
+(at) b.v
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = b.v;`), then test and use `value`
+[rewrite] read it once: `function g(b: B): number { const value = b.v;
+isText(value); return value.length; }`
+  applied: STC0079
+--- STC0079 'b.v' reads a property that the call which tested it may have changed, so the test does not narrow it: TypeScript types it 'string' here, this language profile 'string | number'.
+(at) b.v
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = b.v;`), then test and use `value`
+=== STC0079
+class Box { private s: string | null = "a"; get v(): string | null { return this.s; } }
+function items(b: Box, items: { k: string }[]): void { if (b.v !== null) { for (const { k } of items) { console.log(k); } console.log(b.v.length); } }
+function pairs(b: Box, items: [string, number][]): void { if (b.v !== null) { for (const [k, n] of items) { console.log(k, n); } console.log(b.v.length); } }
+function nested(b: Box, o: { p: { q: number[] } }): void { if (b.v !== null) { const { p: { q: [n] } } = o; console.log(b.v.length, n); } }
+--- STC0079 'b.v' reads the getter 'v', which may give another value at each read, so no test or write narrows it: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) b.v
+(rule) getter-narrowing
+[note] read it once into a `const` before the test (`const value = b.v;`), then test and use `value`
+[rewrite] read it once: `function items(b: Box, items: { k: string }[]): void { const value = b.v;
+if (value !== null) { for (const { k } of items) { console.log(k); } console.log(value.length); } }`
+  applied: STC0079, STC0079
+--- STC0079 'b.v' reads the getter 'v', which may give another value at each read, so no test or write narrows it: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) b.v
+(rule) getter-narrowing
+[note] read it once into a `const` before the test (`const value = b.v;`), then test and use `value`
+[rewrite] read it once: `function pairs(b: Box, items: [string, number][]): void { const value = b.v;
+if (value !== null) { for (const [k, n] of items) { console.log(k, n); } console.log(value.length); } }`
+  applied: STC0079, STC0079
+--- STC0079 'b.v' reads the getter 'v', which may give another value at each read, so no test or write narrows it: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) b.v
+(rule) getter-narrowing
+[note] read it once into a `const` before the test (`const value = b.v;`), then test and use `value`
+[rewrite] read it once: `function nested(b: Box, o: { p: { q: number[] } }): void { const value = b.v;
+if (value !== null) { const { p: { q: [n] } } = o; console.log(value.length, n); } }`
+  applied: STC0079, STC0079
+=== STC0079
+const xs: (string | null)[] = ["a", "bcd"];
+class Sized { get size(): number { xs.shift(); return 1; } }
+function items(os: Sized[], i: number): void { if (xs[i] !== null) { for (const { size } of os) { console.log(size); } console.log(xs[i].length); } }
+function pairs(os: Iterable<number>[], i: number): void { if (xs[i] !== null) { for (const [n] of os) { console.log(n); } console.log(xs[i].length); } }
+function nested(o: { p: Sized }, i: number): void { if (xs[i] !== null) { const { p: { size } } = o; console.log(xs[i].length, size); } }
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+--- STC0079 'xs[i]' reads an element, which no test or write narrows: TypeScript types it 'string' here, this language profile 'string | null'.
+(at) xs[i]
+(rule) stable-predicate-reference
+[note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`

@@ -1,0 +1,3816 @@
+=== P-0015
+// FILE lib
+a\/b
+=== P-0016
+// FILE lib
+const ﻿x = 1;
+=== P-0017
+// FILE lib
+/* unterminated
+=== P-0018
+  /** a comment
+=== P-0019
+// FILE lib
+3.14e+
+=== P-0020
+// FILE lib
+3.14n
+=== P-0021
+const n = 1e;
+=== P-0022
+// FILE lib
+1._x
+=== P-0023
+// @target: es2015
+// @strict: true
+0xffffffff.toString();
+0o01234.toString();
+0b01101101.toString();
+1234..toString();
+1e0.toString();
+000.toString();
+08.8e5.toString();
+0_8.8e5.toString();
+8.8e5.toString();
+088e4.toString();
+88_e4.toString();
+88e4.toString();
+8_8e4.toString();
+
+function main(): void {}
+=== P-0024
+// FILE lib
+010n
+=== P-0025
+// FILE lib
+00.5
+=== P-0026
+// FILE lib
+0xZZ
+=== P-0027
+// FILE lib
+1e_5
+=== P-0028
+// FILE lib
+1__0
+=== P-0029
+// FILE lib
+"hello
+=== P-0030
+// FILE lib
+/abc
+=== P-0031
+const s = 'abc;
+=== P-0032
+// FILE lib
+"\q"
+=== P-0033
+// FILE lib
+"\u{}"
+=== P-0034
+// FILE lib
+"\u{1F600"
+=== P-0035
+const s = "\u{0000041}";
+=== P-0036
+// FILE lib
+"\u{110000}"
+=== P-0037
+// FILE lib
+"\u123"
+=== P-0038
+// FILE lib
+`hello
+=== P-0039
+// FILE lib
+function f(): void {
+  const E = 1;
+  enum E { A }
+}
+=== P-0040
+// FILE lib
+function f<T>(): void {
+  interface T { }
+  {
+    interface T { }
+  }
+}
+=== P-0041
+// FILE lib
+function f(): void {
+  const x = 1;
+  type X = typeof x;
+}
+=== P-0042
+// FILE lib
+0xfg
+=== P-0043
+// FILE lib
+let x = 1 y;
+=== P-0044
+// FILE lib
+const x;
+=== P-0045
+const 5 = 1;
+=== P-0046
+const {} = { a: 1 };
+=== P-0047
+// FILE lib
+const { ...rest, a } = obj;
+=== P-0048
+const { a: { b } } = { a: { b: 1 } };
+console.log(b);
+=== P-0049
+// FILE lib
+const { default } = obj;
+=== P-0050
+// FILE lib
+for (const {a in []
+=== P-0051
+const o = { a: 1 };
+const { a = o;
+=== P-0052
+const [] = [1];
+=== P-0053
+// @target: es2015
+let a: number[] = null as unknown as (number[]);
+let [...x = a] = a;  // Error, rest element cannot have initializer
+
+
+function main(): void {}
+=== P-0054
+const [[a]] = [[1]];
+console.log(a);
+=== P-0055
+// FILE lib
+for (let [a in []
+=== P-0056
+const o = [1];
+const [a = o;
+=== P-0057
+// FILE lib
+function hello
+=== P-0058
+// FILE lib
+function f() { }
+=== P-0060
+// FILE lib
+class Sub
+=== P-0061
+// FILE lib
+class C {
+=== P-0062
+class C { protected x: number = 1; }
+new C();
+=== P-0063
+// FILE lib
+class C { abstract run(): void; }
+=== P-0064
+// FILE lib
+class C { static get x(): number { return 1; } }
+=== P-0065
+// FILE lib
+class C { static constructor() {} }
+=== P-0066
+// expect-error: a constructor cannot be `readonly`
+class C {
+  readonly constructor() {}
+}
+function main(): void {}
+=== P-0067
+class C { run<T> { } }
+=== P-0068
+// FILE lib
+class A {
+  bad() {}
+  type: number = 1;
+  function(): void {}
+  declare(): void {}
+  async(): void {}
+}
+=== P-0069
+class C { m?<T>(x: T): T; }
+=== P-0071
+// FILE lib
+class C { x = 1; }
+=== P-0072
+// FILE lib
+class C {
+  static
+}
+=== P-0073
+// FILE lib
+class A {
+  x: { a: number } 5
+}
+=== P-0074
+// FILE lib
+class C { constructor(): void {} }
+=== P-0075
+// @target: es5, es2015
+class C {
+   get Foo(a: number): void { }
+}
+
+function main(): void {}
+=== P-0076
+class C { private n: number = 0; set v() { this.n = 1; } }
+=== P-0077
+// An assignment always passes exactly one value, so a setter's parameter can't
+// be optional (tsc: TS1051), have a default (TS1052), or be a rest parameter
+// (TS1053).
+// expect-error-count: 3
+// expect-error: a setter's parameter can't be optional
+// expect-error: a setter's parameter can't have a default value
+// expect-error: a setter's parameter can't be a rest parameter
+class C {
+  private v: number = 0;
+  set a(x?: number) {}
+  set b(x: number = 1) {}
+  set c(...x: number[]) {}
+  set d(x: number) { this.v = x; }
+}
+
+function main(): void {}
+=== P-0078
+// @strict: true
+// @target: es5, es2015
+class C {
+   set Foo(a: number = 1) { }
+}
+
+function main(): void {}
+=== P-0079
+// @target: es5, es2015
+class C {
+   set Foo(a?: number) { }
+}
+
+function main(): void {}
+=== P-0080
+// FILE lib
+class C { get value() { return 1; } }
+=== P-0081
+// FILE lib
+class C { public private x: number; }
+=== P-0082
+// FILE lib
+class C { static private f(): void {} }
+=== P-0083
+// FILE lib
+class C { static static f(): void {} }
+=== P-0084
+// FILE lib
+class C { readonly readonly x: number; }
+=== P-0085
+// FILE lib
+interface String
+=== P-0086
+interface F { new <T>: F; }
+=== P-0087
+// FILE lib
+interface F { <T>(x: T): T; }
+=== P-0088
+interface A { get a(): number }
+=== P-0089
+interface F { run(x: number); }
+=== P-0090
+interface F { run?<T>(x: T): T; }
+=== P-0091
+// FILE lib
+interface Choice {
+=== P-0092
+interface I { m(a: number = 1): void; }
+=== P-0093
+// FILE lib
+declare const Symbol: { readonly iterator: unique symbol };
+
+=== P-0094
+// FILE lib
+type X;
+=== P-0095
+// FILE lib
+type T = {}number;
+=== P-0096
+// FILE lib
+export enum Tag
+=== P-0098
+enum E { A = 1 + 2 }
+=== P-0099
+// FILE lib
+  export enum LiveEnum {
+=== P-0100
+function main(): void { export const X: number = 1; }
+=== P-0102
+// FILE lib
+export 
+=== P-0103
+// FILE lib
+export {};
+=== P-0104
+import { a } from "./a";
+export { a } from a;
+=== P-0105
+// FILE lib
+export { v4 } from "submilli:uuid" 1;
+=== P-0106
+function main(): void { import { v4 } from "submilli:uuid"; }
+=== P-0107
+// FILE lib
+import type
+=== P-0108
+// FILE lib
+import { v4 } from;
+=== P-0109
+import { v4 } from "submilli:uuid" 1;
+=== P-0110
+import fs, * as other from "submilli:fs";
+=== P-0111
+// FILE lib
+import * from "submilli:uuid";
+=== P-0112
+// FILE lib
+import "submilli:uuid";
+=== P-0113
+// FILE lib
+import
+=== P-0114
+// FILE lib
+import {} from "submilli:uuid";
+=== P-0115
+import { readText from "submilli:fs";
+=== P-0116
+import { readText,
+=== P-0117
+enum E { A = -"x" }
+=== P-0118
+enum E { A = true }
+=== P-0119
+// FILE lib
+let x: Foo<> = null;
+=== P-0120
+// FILE lib
+let x: Foo<number = null;
+=== P-0121
+interface symbol { a: number }
+=== P-0122
+// FILE lib
+function f<>(): void { }
+=== P-0123
+// FILE lib
+type Alias<T = number> = T[];
+=== P-0124
+// @target: es2015
+class C<T, T> { }
+class C2<T, U, T> { }
+
+interface I<T, T> { }
+interface I2<T, U, T> { }
+
+function f<T, T>(): void { }
+function f2<T, U, T>(): void { }
+
+function main(): void {}
+=== P-0125
+function f<T U>(x: T): void {}
+=== P-0126
+// FILE lib
+function f(...xs: number[], y: number): void {}
+=== P-0127
+function f(x: number y: number): void {}
+=== P-0128
+// FILE lib
+function f(public x: number): void {}
+=== P-0129
+class C { constructor(public ...xs: number[]) {} }
+=== P-0130
+function f(...{ length }: number[]): void { console.log(length); }
+=== P-0131
+class C { constructor(public { a }: { a: number }) {} }
+=== P-0132
+// FILE lib
+function f(...xs): void {}
+=== P-0133
+// FILE lib
+function f(a): void { }
+=== P-0134
+// FILE lib
+function f(...x?: number[]): void {}
+=== P-0135
+// FILE lib
+const f = (x?: number = 1) => x;
+=== P-0136
+// FILE lib
+function f(...xs: number[] = []): void {}
+=== P-0137
+// FILE lib
+const f = (x?: number, y: number) => y;
+=== P-0138
+// FILE lib
+function f(): void
+=== P-0139
+{ console.log(1);
+=== P-0140
+// @target: es5, es2015
+//@sourcemap: true
+for (let v of ['a', 'b', 'c'])
+    let x = v;
+
+function main(): void {}
+=== P-0141
+// FILE lib
+if (a);
+=== P-0143
+// FILE lib
+for {q:?}
+=== P-0144
+const xs = [1];
+for (const [a, b] in xs) { console.log(a); }
+=== P-0145
+// expect-error: expected `)` after `for…in` object
+function main(): void {
+  const o = { a: 1 };
+  for (const k in o {
+    console.log(k);
+  }
+}
+=== P-0146
+// expect-error: expected `)` after `for` update
+// expect-error: expected `;` after `for` condition
+// expect-error: expected expression
+// expect-error-count: 3
+// A destructured `for` loop whose header fails to parse reports only parse
+// errors, not an internal compiler failure.
+function main(): void {
+  for (let [i, j] = [0, 6]; i < j; i++ j--) {}
+  for (let [k] = [0]; k < 1 k++) {}
+}
+=== P-0148
+let i = 0;
+for (i = 0 i < 1; i++) {}
+=== P-0149
+const xs = [{ a: 1 }];
+for (const { a } of xs) { console.log(a); }
+=== P-0150
+const xs = [1];
+for (const x xs) {}
+=== P-0151
+const xs = [1];
+for (const x of xs { console.log(x); }
+=== P-0152
+do { console.log(1); } console.log(2);
+=== P-0153
+// FILE lib
+switch
+=== P-0154
+const n = 1;
+switch (n { case 1: break; }
+=== P-0155
+const n = 1;
+switch (n) case 1: break;
+=== P-0156
+const n = 1;
+switch (n) { case 1: break;
+=== P-0157
+// FILE lib
+switch (1) { case 1: }
+=== P-0158
+// FILE lib
+switch (1) { case 1 }
+=== P-0159
+// FILE lib
+switch (1) { default: break; default: break; }
+=== P-0160
+// FILE lib
+switch (1) { default }
+=== P-0161
+// FILE lib
+switch (1) { x; }
+=== P-0162
+for (;;) { break 1; }
+=== P-0163
+for (;;) { continue 1; }
+=== P-0164
+// FILE lib
+return {}1;
+=== P-0165
+// FILE lib
+throw
+=== P-0166
+throw new Error("a") 1;
+=== P-0167
+// FILE lib
+try { } finally { } catch (e: Error) { }
+=== P-0168
+try { console.log(1); } finally { console.log(2); } finally { console.log(3); }
+=== P-0169
+// FILE lib
+try { }
+=== P-0170
+// FILE lib
+try { } catch e: Error) { }
+=== P-0171
+try { console.log(1); } catch (e { console.log(2); }
+=== P-0173
+// FILE lib
+while
+=== P-0174
+// FILE lib
+if (a { }
+=== P-0175
+// FILE lib
+let x: Foo. = null;
+=== P-0177
+// FILE lib
+let x: = 1;
+=== P-0178
+type T = { a: number };
+type A = T["a";
+=== P-0179
+// `readonly` as a type operator applies only to array and tuple types, as in
+// `tsc` (TS1354), and only when written as one: a parenthesized operand is
+// rejected too. Object properties take the `readonly` property modifier.
+// expect-error-count: 2
+// expect-error: `readonly` only applies to array and tuple types
+type Name = readonly string;
+type Grouped = readonly (number[]);
+type Nested = readonly (number[])[];
+
+function main(): void {}
+=== P-0180
+// No `=>` follows, so this really is an unclosed group and keeps the group's own
+// diagnostic — the function-type recovery must not swallow it.
+// expect-error: expected `)` to close a parenthesized type
+type Bad = (number;
+
+function main(): void {
+  console.log("unreachable");
+}
+=== P-0181
+type F = <T>number;
+=== P-0182
+type F = (x: number): number;
+=== P-0183
+type F = (...args) => number;
+=== P-0184
+// A typo in a function type's parameter list makes the parens look like a grouped
+// type. The parse recovers so the diagnostic still names the parameter rule rather
+// than reporting a stray `)`.
+// expect-error: expected `:` after parameter name
+// expect-error: function-type params require named annotations
+type Bad = (x number) => string;
+
+function main(): void {
+  console.log("unreachable");
+}
+=== P-0185
+// FILE lib
+let f: (...xs: number) => void = () => {};
+=== P-0186
+// expect-error: default values in function-type annotations are not yet supported
+
+
+function main(): void {
+  const f: (x: number = 0) => void = (x: number) => { return; };
+  f();
+}
+=== P-0187
+type F = (...args: number[], x: number) => number;
+=== P-0188
+type F = (a: number, b: number
+=== P-0189
+type T = (number;
+=== P-0190
+let p: [] = [];
+=== P-0192
+let x: [x: number?] = [1];
+=== P-0193
+// FILE lib
+let x: [number?, string] = value;
+=== P-0194
+type T = [number, string
+=== P-0195
+type T = number[;
+=== P-0196
+// FILE lib
+let q: { []: number } = {};
+=== P-0197
+type T = `a${string
+=== P-0198
+type T = { [k]: number };
+=== P-0199
+type T = { [k: string: number };
+=== P-0200
+type T = { [k: string] number };
+=== P-0202
+// FILE lib
+let p: { readonly x: number; x: string } = null;
+=== P-0203
+// FILE lib
+let p: { a: number
+=== P-0204
+interface F { (x: number); }
+=== P-0206
+type T = { new <T>: number };
+=== P-0207
+type T = { a number };
+=== P-0208
+type T = { m<U>: number };
+=== P-0209
+type T = { m(x: number) };
+=== P-0210
+// FILE lib
+function true
+=== P-0211
+// FILE lib
+const
+=== P-0213
+// FILE lib
+let arguments = 1;
+=== P-0214
+interface R { ! }
+=== P-0215
+const n = 1 # 2;
+=== P-0216
+// FILE lib
+class K {
+readonly m(): number { return 1; }
+public readonly n<T>(): number { return 1; }
+readonly get g(): number { return 1; }
+readonly p: number = 1;
+}
+type T = { readonly r(a: number): boolean; readonly f: () => void };
+interface I { readonly s(): void; readonly q: number; }
+=== P-0217
+function f(): number { return 1; }
+f() = 1;
+=== P-0218
+// FILE lib
+const x: number = a ? 1;
+=== P-0221
+const f = <T>x => x;
+=== P-0222
+const f = (a: number => a;
+=== P-0223
+const f = (a: number): number { return a; };
+=== P-0224
+// A line break before an arrow's `=>` is a syntax error in JavaScript (tsc:
+// TS1200). The arrow still parses, so each one is reported once and the rest
+// of the file is checked.
+// expect-error-count: 4
+// expect-error: a line break is not allowed before `=>`
+const a = ()
+  => 1;
+const b = (x: number) /*
+  */ => x;
+const c = (x: number): number
+  => x;
+const d = [1].map(x
+  => x);
+
+// A break inside the parameters or before the return type is fine.
+const e = (x: number
+) => x;
+const f = (x: number)
+  : number => x;
+
+function main(): void {}
+=== P-0225
+const f = function: number { return 1; };
+=== P-0226
+const f = function (this, x: number): number { return x; };
+=== P-0227
+const f = function (this: number x: number): number { return x; };
+=== P-0228
+const n = (1 + 2;
+=== P-0229
+const f = function (x: number): number return x;
+=== P-0230
+const f = (...[a, b]: number[]) => a;
+=== P-0231
+const f = (...a: number[], b: number) => b;
+=== P-0232
+const f = (a: number b: number) => a;
+=== P-0233
+const a: number | undefined = 1;
+const b = true;
+const x = a ?? b || b;
+=== P-0234
+// expect-error: unparenthesized unary expression
+function main(): void { const x: number = 3; console.log(!x ** 2); }
+=== P-0235
+// FILE lib
+new Foo.;
+=== P-0236
+// FILE lib
+throw new Error
+=== P-0237
+if (1 > 0 { console.log(1); }
+=== P-0238
+const o: { a: number } | undefined = { a: 1 };
+const x = o?.;
+=== P-0239
+const o = { a: 1 };
+const x = o?.a.;
+=== P-0240
+const o: number[] | undefined = [1];
+const x = o?.[0;
+=== P-0241
+console.log(1;
+=== P-0242
+// FILE lib
+a.txt.
+=== P-0243
+// FILE lib
+a[1;
+=== P-0244
+const d = new Map<string, number>(;
+=== P-0245
+// FILE lib
+f(1, 2
+=== P-0246
+// FILE lib
+a < < b;
+=== P-0247
+const x = ;
+=== P-0248
+// FILE lib
+super
+=== P-0249
+// FILE lib
+`a${x
+=== P-0250
+const k = "a";
+const o = { [k: 1 };
+=== P-0251
+const k = "a";
+const o = { [k] 1 };
+=== P-0252
+// FILE lib
+let p = { x: 1, x: 2 };
+=== P-0253
+const o = { a: 1, b: 2
+=== P-0254
+const s = `a${1`;
+=== P-0255
+const o = { + };
+=== P-0256
+// FILE lib
+let p = { "x" };
+=== P-0257
+const o = { m<T>: 1 };
+=== P-0258
+while (true { break; }
+=== P-0259
+const o = { m(x: number): number return x; };
+=== P-0260
+// FILE lib
+for ([a
+=== P-0261
+const xs = [1];
+const n = xs[0;
+=== P-0262
+const n = (1 2);
+=== P-0263
+// @strict: true
+// @target: es2016
+
+function a(a: number = 10): void {
+    "use strict";
+}
+
+export let foo = 10;
+function b(a: number = 10): void {
+}
+
+function container(): void {
+    "use strict";
+    function f(a: number = 10): void {
+    }
+}
+
+/*pruned*/;                          
+                 
+ 
+
+/*pruned*/;                                   
+                 
+ 
+
+function paramDefault(param: number = 1): void {
+    'use strict';
+}
+
+/*pruned*/;                                      
+                 
+ 
+
+/*pruned*/;                                       
+                 
+ 
+
+function manyParameter(a: number = 10, b: number = 20): void {
+    "use strict";
+}
+
+function manyPrologue(a: number = 10, b: number = 20): void {
+    "foo";
+    "use strict";
+}
+
+function invalidPrologue(a: number = 10, b: number = 20): void {
+    "foo";
+    const c = 1;
+    "use strict";
+}
+
+
+function main(): void {}
+=== P-0271
+// expect-error: binding `a` is already declared in this scope
+function main(): void { let a = 1; let a = 2; }
+=== P-0272
+// FILE lib
+function f(a: number = a): void {}
+=== P-0274
+class C { a: number; constructor() { this.a = 1; } constructor(a: number) { this.a = a; } }
+=== P-0275
+class C { private n: number = 0; get v(): number { return 1; } get v(): number { return this.n; } }
+=== P-0276
+// FILE lib
+
+            interface Named { name(): string; }
+            class Anon implements Named { }
+        
+=== P-0277
+// FILE lib
+class C { async(): void {} async: number = 1; }
+=== P-0278
+// FILE lib
+class C { static f(): number { return 1; } static readonly f: number = 2; }
+=== P-0279
+// @target: es2015
+class C {
+    prototype: number; // ok
+    static prototype: C; // error
+}
+
+function main(): void {}
+=== P-0280
+// FILE lib
+class Box<T> { static id(x: T): number { return 1; } }
+=== P-0281
+// FILE lib
+
+            interface Shape { area(): number; }
+            class Circle extends Shape { }
+        
+=== P-0282
+// `Map` and `Set` are classes, and an interface extends or a class implements
+// only interfaces and object types here. TypeScript accepts both forms: spell
+// the members as an interface, or extend the class.
+//
+// expect-error: interface base must be an interface or structural object type
+// expect-error: a class can only `implements` an interface or object type, but `Map<string, number>` is neither
+interface Labeled extends Map<string, number> {
+  label: string;
+}
+
+class Constant implements ReadonlyMap<string, number> {
+  get size(): number {
+    return 0;
+  }
+  get(key: string): number | undefined {
+    return undefined;
+  }
+}
+
+function main(): void {}
+=== P-0283
+// expect-error: circular inheritance
+class A extends B {}
+class B extends A {}
+
+function main(): void {}
+=== P-0284
+class A { m?: (x: number) => number; }
+class B extends A { m<T>(x: T): number { return 1; } }
+=== P-0285
+class A { m?(x: number): number; }
+class B extends A { m<T>(x: T): number { return 1; } }
+=== P-0286
+// expect-error: method `f` is not compatible with the inherited optional method
+class Base {
+  f?(x: number): number;
+}
+class Derived extends Base {
+  f(x: string): number {
+    return x.length;
+  }
+}
+function main(): void {}
+=== P-0287
+class A { m?(x: number): number; }
+class B extends A { private m(x: number): number { return 1; } }
+=== P-0288
+
+            class Base {
+              private n: string = "b";
+              get p(): string { return this.n; }
+              set p(x: string | null) { this.n = x === null ? "n" : x; }
+            }
+            class Sub extends Base {
+              get p(): string { return "child"; }
+              set p(x: string) { this.q = x; }
+              private q: string = "";
+            }
+            export function main(): string { return "x"; }
+            
+=== P-0291
+// FILE lib
+
+            class Base { value(): number { return 1; } }
+            class Sub extends Base { value(): string { return "x"; } }
+        
+=== P-0292
+// expect-error: `f` redeclares an inherited property as an optional method
+// A bodyless optional method can't stand in for an inherited property, or a
+// subclass method could then override the property through it.
+class Base {
+  f?: () => number = (): number => 5;
+}
+class Mid extends Base {
+  f?(): number;
+}
+class Low extends Mid {
+  f(): number {
+    return 2;
+  }
+}
+function main(): void {}
+=== P-0293
+// @target: es2015
+class Base<T> {
+    foo: T;
+}
+
+class Derived extends Base<{ bar: string; }> {
+    foo: {
+        bar: string; baz: number; // ok
+    }
+}
+
+class Derived2 extends Base<{ bar: string; }> {
+    foo: {
+        bar?: string; // error
+    }
+}
+
+function main(): void {}
+=== P-0294
+// A subclass can't declare a member named as a built-in class's internal slot:
+// the slot is private to the prelude.
+//
+// expect-error: redeclares a field that is private to another module
+class Shadowed extends Map<string, number> {
+  "[[MapData]]": number = 5;
+}
+
+function main(): void {
+  new Shadowed();
+}
+=== P-0295
+class A { constructor(private x: number) { console.log(this.x); } }
+class B extends A { constructor(public x: number) { super(x); } }
+=== P-0300
+// expect-error: cannot assign to readonly field
+// expect-error: cannot assign to read-only accessor
+// expect-error: postfix `++` is not supported on accessor property
+// expect-error: `extra` on `Box` is optional; `+=` requires a field that is never `undefined`
+// expect-error: `slack` on `Box` is nullable; `+=` requires a field that is never `null`
+// expect-error: write the assignment out: `if (b.slack !== null) { b.slack = b.slack + …; }`
+// expect-error: cannot assign to static readonly field
+class Box {
+  readonly value: number = 1;
+  static readonly origin: number = 0;
+  extra?: number;
+  slack: number | null = null;
+
+  get doubled(): number {
+    return this.value * 2;
+  }
+}
+
+function main(): void {
+  const b = new Box();
+  b.value += 1;
+  b.doubled += 1;
+  b.doubled++;
+  b.extra += 1;
+  // Narrowing does not reach a compound-assign target, so the guard does not
+  // make this legal — the written-out `b.slack = b.slack + 1` would be.
+  if (b.slack !== null) {
+    b.slack += 1;
+  }
+  Box.origin += 1;
+}
+=== P-0301
+class C { readonly a: number = 1; }
+const c = new C();
+c.a += 1;
+=== P-0302
+// @target: es2015
+class C {
+    constructor() {
+        super(); // error
+    }
+}
+
+class D<T> {
+    public constructor(public x: T) {
+        super(); // error
+    }
+}
+
+function main(): void {}
+=== P-0303
+// @target: es2015
+class C {
+  M(): void {
+    super<T>(0);
+  }
+}
+
+function main(): void {}
+=== P-0304
+// expect-error-count: 2
+// expect-error: `super(...)` can't be called from a function nested in a constructor
+// expect-error: a subclass constructor must call `super(...)`
+// A `super(...)` inside an arrow may run late or never, so it isn't the
+// constructor's call (SUB-1159).
+class Base {
+  v: number;
+  constructor(x: number) {
+    this.v = x;
+  }
+}
+
+class Derived extends Base {
+  constructor() {
+    const r = (): void => super(1);
+  }
+}
+
+function main(): void {
+  console.log(new Derived().v + 1);
+}
+=== P-0306
+// @target: es2015
+class B {
+    constructor(x?: string) {}
+    x(): string { return ""; }
+}
+class C1 extends B {
+    constructor() {
+        super.x();
+        super();
+    }
+}
+class C2 extends B {
+    constructor() {
+        super(super.x());
+    }
+}
+
+function main(): void {}
+=== P-0307
+// expect-error-count: 7
+// expect-error: the arguments of `super(...)` can't read `this` or a `super` member
+// expect-error: the arguments of `super(...)` can't read `this` or a `super` member
+// expect-error: `super(...)` must be called before accessing `this` or a `super` member
+// expect-error: a `catch` or `finally` around `super(...)` can't read `this` or a `super` member
+// expect-error: a `catch` or `finally` around `super(...)` can't read `this` or a `super` member
+// expect-error: a `catch` or `finally` around `super(...)` can't read `this` or a `super` member
+// expect-error: a `catch` or `finally` around `super(...)` can't read `this` or a `super` member
+// Until `super(...)` returns the parent's fields aren't set, so neither its
+// arguments, anything before it, nor a `catch` or `finally` around it (which
+// also runs when it throws) may read them, even in a function: the parent's
+// constructor may call it before the instance is built.
+class Base {
+  v: number;
+  constructor(x: number) {
+    this.v = x;
+  }
+  twice(): number {
+    return this.v * 2;
+  }
+}
+
+class FromThis extends Base {
+  w: number = 5;
+  constructor() {
+    super(this.w + 1);
+  }
+}
+
+class Callback {
+  v: number;
+  constructor(read: () => number) {
+    this.v = read();
+  }
+}
+
+class FromCallback extends Callback {
+  w: number = 5;
+  constructor() {
+    super((): number => this.w);
+  }
+}
+
+class FromSuperMethod extends Base {
+  constructor() {
+    const n: number = super.twice();
+    super(n);
+  }
+}
+
+class ReadInCatch extends Base {
+  w: number = 5;
+  constructor(x: number) {
+    try {
+      super(x);
+    } catch (e) {
+      console.log(this.w);
+      throw e;
+    }
+  }
+}
+
+class ReadInFinally extends Base {
+  constructor(x: number) {
+    try {
+      super(x);
+    } finally {
+      console.log(super.twice());
+    }
+  }
+}
+
+class ReadAfterNestedTry extends Base {
+  w: number = 5;
+  constructor(x: number) {
+    try {
+      try {
+        super(x);
+      } catch (e) {
+        throw e;
+      }
+    } catch (e) {
+      console.log(this.w);
+      throw e;
+    }
+  }
+}
+
+class ReadInFinallyAfterCatchCall extends Base {
+  w: number = 5;
+  constructor(x: number) {
+    try {
+      throw new Error("first");
+    } catch (e) {
+      super(x);
+    } finally {
+      console.log(this.w);
+    }
+  }
+}
+
+function main(): void {
+  console.log(new FromThis().v, new FromCallback().v, new FromSuperMethod().v);
+  console.log(new ReadInCatch(1).v, new ReadInFinally(1).v);
+  console.log(new ReadAfterNestedTry(1).v, new ReadInFinallyAfterCatchCall(1).v);
+}
+=== P-0309
+class A { n = 1; }
+class B extends A { constructor() { super(); super(); } }
+new B();
+=== P-0311
+"plain(" + super.toString()
+=== P-0314
+class A { id<T>(x: T): T { return x; } }
+class B extends A { run(): number { return super.id(1); } }
+=== P-0315
+function main(): void { }
+class C {
+  n: number = 0;
+  readonly f: () => number = () => {
+    if (this.n > 0) {
+      return 1;
+    }
+  };
+  pick(flag: boolean): number {
+    const inner = (): number => {
+      if (flag) {
+        return 1;
+      }
+    };
+    if (flag) {
+      return inner();
+    }
+  }
+  get sign(): number {
+    if (this.n > 0) {
+      return 1;
+    }
+  }
+  set value(v: number) {
+    this.n = v;
+  }
+}
+=== P-0317
+// A function expression or regular expression literal compared with `===` makes
+// a new object, so the comparison can't be true (tsc: TS2839). An arrow compares
+// like any other operand, as in tsc, and is typed by the other side only when
+// that side is a function type. Object and array literals compare by value, so
+// they are not reported.
+// expect-error-count: 4
+// expect-error: this comparison is always `false`: a function expression makes a new function
+// expect-error: this comparison is always `true`: a regular expression literal makes a new object
+const a = undefined === function (): number { return 1; };
+const b = null === function (): number { return 1; };
+const fn: () => number = () => 2;
+const c = fn === function (): number { return 1; };
+const r = /a/;
+const d = /a/ !== r;
+
+const e = undefined === (() => 1);
+const f = (() => 1) === null;
+const g = fn === ((): number => 1);
+const h = (function (): number { return 1; }) === fn;
+const i = [1, 2] === [1, 2];
+
+function main(): void {}
+=== P-0318
+// test262: test/built-ins/NaN/S15.1.1.1_A1.js
+// expect-error: this comparison is always `true`: `NaN` is not equal to any value
+//
+// Comparing with the global `NaN` is a compile error, as in TypeScript (TS2845):
+// the answer never depends on the other operand.
+
+function main(): void {
+  assert(NaN !== NaN, "NaN !== NaN");
+}
+=== P-0319
+type A<T extends A<T>["x"]> = { x: T };
+function f<T extends A<T>["x"]>(v: T): void { console.log(v.x); }
+=== P-0320
+// constraint
+function identity<T extends string>(value: T): T { return value; }
+function main(): void { identity<number>(1); }
+=== P-0324
+// FILE lib
+function g(): void { } function f(): void { if (g()) { } }
+=== P-0325
+// FILE lib
+// expect-error: cannot assign to `count` because it is an import
+// expect-error: cannot assign to `total` because it is an import
+// expect-error: cannot assign to `limit` because it is an import
+import { count, total as total, bump } from "./state";
+import { limit } from "./state";
+
+/** Writes the state module's variables. */
+export function update(): void {
+  count = 2;
+  total += 1;
+  limit++;
+  bump();
+}
+// FILE state
+export let count = 1;
+export let total = 0;
+export let limit = 5;
+
+export function bump(): void {
+  count++;
+}
+=== P-0326
+// As in TypeScript, a function declaration's binding cannot be reassigned.
+// expect-error: cannot assign to function `f`
+// expect-error-count: 1
+function main(): void {
+  function f(): void {}
+  f = () => {};
+}
+=== P-0329
+// A `let`/`const` of one clause is declared only when that clause runs, so
+// another clause, which may be entered directly, can't use it.
+// expect-error: `x` is declared in another `case` clause
+// expect-error-count: 1
+function pick(kind: number): string {
+  switch (kind) {
+    case 1:
+      const x = "one";
+      return x;
+    default:
+      return x;
+  }
+}
+function main(): void {}
+=== P-0334
+// FILE lib
+1..toString
+=== P-0341
+class A { private n: number = 0; get v(): number { return this.n; } set v(s: number | null) { this.n = 1; } }
+class B { private n: number = 0; get v(): number { return this.n; } set v(s: number | null) { this.n = 2; } }
+function main(): string { let u: A | B = new A() as A | B; u.v = null; return "x"; }
+=== P-0343
+// expect-error: cannot assign to field of `number`
+
+function main(): void {
+  let n = 1;
+  n.x = 2;
+}
+=== P-0344
+function main(): void { let x: unknown = 1; if (x) { } }
+=== P-0345
+// FILE lib
+
+            enum D { A }
+            enum D { B }
+            
+=== P-0346
+// FILE lib
+enum D { A, A }
+=== P-0347
+enum E { A = "a", A = "b" }
+=== P-0348
+// FILE lib
+enum S { A = "a", B }
+=== P-0349
+function g(): void { console.log(later); }
+const later = [];
+later.push(1);
+=== P-0351
+function main(): void {}
+export { main };
+=== P-0355
+// FILE lib
+// expect-error: duplicate public export `one`
+// A function exported directly and again by a specifier is exported twice, as
+// TypeScript reports it (TS2323).
+
+/** One. */
+export function one(): number {
+  return 1;
+}
+
+export { one };
+=== P-0359
+super
+=== P-0360
+// FILE lib
+let p: {} = null;
+=== P-0362
+
+        import { ask } from "submilli:human";
+        function main(): void {
+            const f = ask;
+            void f;
+        }
+        
+=== P-0363
+import { get } from "submilli:session";
+function main(): void { const read = get; console.log(read("k")); }
+=== P-0365
+// expect-error: `Direction` is an enum type, not a value
+enum Direction { Up, Down }
+
+function main(): void {
+  const x = Direction;
+}
+=== P-0371
+function main(): void { let x: unknown = 1; let y = x + 1; }
+=== P-0372
+// FILE lib
+function f(o: { a: number }): string { return "x" + o; }
+=== P-0373
+// expect-error: cannot apply `*` to `unknown`
+// expect-warning: caller-supplied `amount` is used as an operand in `charge`, which calls `check()`
+// expect-error-count: 2
+import { check } from "submilli:security";
+
+/** What a message is sent with. */
+export interface Input {
+  /** Conversation to post in. */
+  channelId: string;
+  /** Message text. */
+  text: string;
+  /** Thread to reply in. */
+  threadTs: string | null;
+  /** Labels to attach. */
+  tags: string[];
+  /** Delivery settings. */
+  options: Options | null;
+}
+
+/** Delivery settings. */
+export interface Options {
+  /** Whether links unfurl. */
+  unfurl: boolean;
+  /** Users to notify. */
+  notify: string[];
+}
+
+function post(channelId: string, text: string): void {}
+
+function bill(total: number): void {}
+
+/**
+ * Charges the amount.
+ * @param amount Amount to charge.
+ * @capability test.com/charge { total: number }
+ */
+export function charge(amount: unknown): void {
+  const total = amount * 2;
+  check("test.com/charge", { total: total });
+  bill(total);
+}
+=== P-0375
+// expect-error: cannot apply `<` to `unknown`
+
+function main(): void {
+  const x: unknown = 1;
+  const b = x < 5;
+}
+=== P-0377
+// FILE lib
+let x: boolean = 1 === "a";
+=== P-0378
+function main(): void { let x: unknown = 1; let y = x && true; }
+=== P-0379
+// FILE lib
+const async = { k: 1 }; const c = "k" in async; const d = async in ({ o: 1 });
+=== P-0380
+// expect-error: `in` operator receiver must be an object
+
+function check(s: string): boolean {
+  return "length" in s;
+}
+
+function main(): void {
+  assert(check("hi") === true);
+}
+=== P-0381
+function main(): void { let x: unknown = 1; let y = !x; }
+=== P-0382
+function main(): void { let x: unknown = 1; let y = -x; }
+=== P-0385
+// expect-error: not a valid narrowing guard
+
+
+function main(): void {
+  const x: number = 1;
+  const b: boolean = typeof x === "circle";
+  assert(!b, "never reached");
+}
+=== P-0386
+// SUB-1822: as in tsc, a ReadonlyMap or ReadonlySet can't be changed, and it
+// doesn't stand where a Map or Set is expected.
+// expect-error: cannot call `set` on `ReadonlyMap<string, number>`
+// expect-error: cannot call `add` on `ReadonlySet<number>`
+// expect-error: cannot call `clear` on `ReadonlySet<number>`
+// expect-error: expected `Set<number>`, got `ReadonlySet<number>`
+function main(): void {
+  const m: ReadonlyMap<string, number> = new Map();
+  m.set("a", 1);
+  const s: ReadonlySet<number> = new Set();
+  s.add(1);
+  s.clear();
+  const writable: Set<number> = s;
+}
+=== P-0387
+// A `readonly` rest parameter only permits reading.
+// expect-error: cannot assign to an element of `readonly string[]`
+// expect-error: cannot call `push` on `readonly string[]`
+// expect-error-count: 2
+function f(...args: readonly string[]): void {
+  args[0] = "abc";
+  args.push("def");
+}
+
+function main(): void {}
+=== P-0389
+// A method that writes, or takes an element, would have to accept every
+// member's element type at once, so it isn't offered on a union of arrays. A
+// callback's array argument is the receiver, so it only permits reading too.
+// expect-error: cannot call `push` on `number[] | string[]`
+// expect-error: cannot call `includes` on `number[] | string[]`
+// expect-error: cannot call `push` on `readonly (number | string)[]`
+// expect-error: cannot call `push` on `readonly (number | string | boolean)[]`
+// expect-error-count: 4
+function update(column: string[] | number[]): void {
+  column.push(3);
+  const found = column.includes(2);
+  column.forEach((cell, i, all) => {
+    all.push(5);
+  });
+}
+
+function intoTuple(row: [number, string] | boolean[]): void {
+  row.some((cell, i, all) => {
+    all.push(true);
+    return false;
+  });
+}
+
+function main(): void {}
+=== P-0394
+Number("1").toFixed<number>(1);
+=== P-0395
+function main(): void { let x: unknown = 1; let y = x(); }
+=== P-0396
+Number.MAX_VALUE();
+=== P-0400
+const s = String<number>(1);
+=== P-0401
+class Box<T> { v: T; constructor(v: T) { this.v = v; } }
+function boom(): never { throw new Error("x"); }
+const b = new Box(boom());
+=== P-0402
+class C { a: number = 1; }
+const c = new C<number>();
+=== P-0403
+// @target: es2015
+new `abc${0}abc`(`hello ${0} world`, `   `, `1${2}3`);
+
+function main(): void {}
+=== P-0405
+import llm from "submilli:llm"; function main(): void { const v = llm.call<unknown>("m", "p"); }
+=== P-0407
+// FILE lib
+import * as m from "./e";
+export const e: number = m.n();
+// FILE e
+export const n: number = 1;
+=== P-0408
+import * as fs from "submilli:fs";
+fs.readText<string>("a");
+=== P-0409
+class C { static make(): number { return 1; } }
+C.make<string>();
+=== P-0410
+class C { static n: number = 1; }
+C.n();
+=== P-0411
+// FILE lib
+// expect-error: the constructor of class `Point` is private
+// expect-error: the constructor of class `Labeled` is private
+// expect-error-count: 5
+import { Labeled, Point } from "./point";
+import { Point as Pt } from "./point";
+
+// `Point`'s constructor is private to module `point` (module-scoped privacy,
+// spec §2.2): another module can neither call it nor extend the class. Nor can
+// it call the constructor `Labeled` inherits.
+/**
+ * Tries to construct a `Point` directly.
+ * @returns The sum of the two `x` values.
+ */
+export function make(): number {
+  return new Point(3).x + new Labeled(4).x;
+}
+
+/** Tries to extend `Point`. */
+export class Point3 extends Point {
+  constructor(public z: number) {
+    super(0);
+  }
+}
+
+// Reported once, by its declared name, and the arguments aren't checked
+// against the hidden parameters.
+/**
+ * Tries to construct a `Point` through an alias, with the wrong arguments.
+ * @returns Its `x`.
+ */
+export function makeAliased(): number {
+  return new Pt("a", 2).x;
+}
+// FILE grand
+// expect-error: expected `number`, got `string`
+import { Point3 } from "./lib";
+
+// `Point3` may not extend `Point`, but its own constructor is public and
+// known, so a subclass that declares none inherits it and is checked against
+// it.
+/** A `Point3` with nothing added. */
+export class Grand extends Point3 {}
+
+/**
+ * Constructs a `Grand` with the wrong argument type.
+ * @returns Its `z`.
+ */
+export function wrong(): number {
+  return new Grand("z").z;
+}
+// FILE point
+/** A point built only through `origin`. */
+export class Point {
+  private constructor(public x: number) {}
+
+  static origin(): Point {
+    return new Point(0);
+  }
+}
+
+// Declares no constructor, so it inherits `Point`'s, private one included.
+/** A point with a label. */
+export class Labeled extends Point {
+  label(): string {
+    return "p";
+  }
+}
+=== P-0412
+// FILE lib
+import { C } from "./c";
+export const n: number = C.secret;
+// FILE c
+export class C { private static secret: number = 1; }
+=== P-0420
+function f(...a: number[]): number { return 1; }
+const n = 5;
+f(...n);
+=== P-0421
+// @target: es2015
+const x: number = null as unknown as (number);
+const nnnu: [number, number, number?] = null as unknown as ([number, number, number?]);
+const nntnnnt: [number, number] | [number, number, number] = null as unknown as ([number, number] | [number, number, number]);
+function fn(a: number, b: number, bb: number, ...c: number[]): number { return null as unknown as (number); }
+
+fn(...nnnu, x)
+fn(...nntnnnt, x)
+
+
+function main(): void {}
+=== P-0427
+// expect-error: `JSON.stringify` does not take type arguments
+
+function main(): void {
+  console.log(JSON.stringify<number>(42));
+}
+=== P-0433
+// expect-error: `JSON.parse` does not take type arguments
+
+function main(): void {
+  const _ = JSON.parse<number, string>("1");
+}
+=== P-0435
+const f = (n: number): number => n;
+const s = `a ${f}`;
+=== P-0436
+// A literal that is a source for inference, so not checked for unknown
+// fields, is still rejected when it shares no field with a target type whose
+// fields are all optional and no other member of the target takes it, as in
+// tsc. Fields a spread copies count.
+// expect-error: object literal has no fields in common with `Weak`, whose fields are all optional
+// expect-error: object literal has no fields in common with `{ a?: number; b?: string }`
+// expect-error-count: 5
+type Weak = { a?: number; b?: string };
+type B = { b: string };
+
+function id<T>(x: T): T {
+  return x;
+}
+
+function list<T>(xs: T[]): T[] {
+  return xs;
+}
+
+function make(f: () => Weak | B): Weak | B {
+  return f();
+}
+
+function main(): void {
+  const q = { q: 1 };
+  const direct: Weak = id({ q: 1 });
+  const union: Weak | B = id({ q: 1 });
+  const elements: (Weak | B)[] = list([{ q: 1 }]);
+  const returned = make(() => ({ q: 1 }));
+  const spread: Weak = id({ ...q, z: 1 });
+}
+=== P-0439
+const o = { __proto__: 1 };
+=== P-0440
+// expect-error: field `toJson` must have type `() => string`
+
+function main(): void {
+  let x: { toJson: number } = { toJson: 42 };
+}
+=== P-0445
+const o = { a: 1, ...{ a: 2 } };
+console.log(o);
+=== P-0450
+const xs: number[] = [1, "a"];
+=== P-0451
+// expect-error: expected an array to spread
+function main(): void {
+  const xs: number[] = [...5];
+}
+=== P-0452
+// FILE lib
+function f(source: { value: string }[]): { value: number }[] { return [...source]; }
+=== P-0453
+// FILE lib
+function f(source: Set<string>): number[] { return [...source]; }
+=== P-0454
+const o: { a: number } = { a: "x" };
+=== P-0457
+// expect-error: expected `number`, got `string`
+function main(): void {
+  const pair: [number, string] = [1, "two"];
+  const wrong: [number, number] = [...pair];
+}
+=== P-0460
+function f<T extends number>(xs: T[]): void { console.log(xs); }
+f(["a"]);
+=== P-0461
+// expect-error: namespace member `uuid.v4` is only valid in call position
+import uuid from "submilli:uuid";
+
+function main(): void {
+  const f = uuid.v4;
+}
+=== P-0464
+function main(): void { let x: unknown = 1; let n = x.length; }
+=== P-0471
+const u: unknown = [1];
+const [a] = u;
+=== P-0472
+function main(): void { let x: unknown = 1; let y = x[0]; }
+=== P-0474
+// #35497
+
+// @target: es5, es2015
+// @downlevelIteration: true
+// @lib: es6
+// @strict: true
+
+const data: number[] | null = null as unknown as (number[] | null);
+const [value] = data; // Error
+
+
+function main(): void {}
+=== P-0481
+// FILE lib
+const f = (x) => x;
+=== P-0483
+const f = (b: boolean) => { if (b) { return 1; } return; };
+const n: number = f(true);
+=== P-0484
+const f = (b: boolean) => { if (b) { return 1; } return "a"; };
+const n: number = f(true);
+=== P-0485
+// @target: es2015
+// ++ operator on number type
+let NUMBER: number = null as unknown as (number);
+let NUMBER1: number[] = [1, 2];
+
+function foo(): number { return 1; }
+
+/**/;    
+                      
+                                      
+ 
+/*pruned*/;  
+                                                
+ 
+
+/*pruned*/;        
+
+//number type var
+/*pruned*/;                     
+let ResultIsNumber2 = NUMBER1++;
+
+// number type literal
+/*pruned*/;               
+/*pruned*/;                           
+/*pruned*/;                                                       
+
+let ResultIsNumber6 = 1++;
+let ResultIsNumber7 = { x: 1, y: 2 }++;
+let ResultIsNumber8 = { x: 1, y: (n: number) => { return n; } }++;
+
+// number type expressions
+/*pruned*/;                   
+/*pruned*/;                      
+/*pruned*/;                                
+
+let ResultIsNumber12 = foo()++;
+/*pruned*/;                      
+let ResultIsNumber14 = (NUMBER + NUMBER)++;
+
+// miss assignment operator
+;   
+/**/;     
+/**/;   
+
+1++;
+NUMBER1++;
+foo()++;
+
+function main(): void {}
+=== P-0486
+// expect-error: postfix `++` expects `number`
+
+function main(): void {
+  let s: string = "hi";
+  s++;
+}
+=== P-0488
+const n = 1;
+const m = n++;
+=== P-0489
+function f(): void {}
+const m = f++;
+=== P-0490
+const n = "abc".length++;
+=== P-0491
+interface P { readonly a: number }
+function g(p: P): void { p.a++; const n = p.a++; }
+=== P-0493
+// `++`, `--` and compound arithmetic on a field or array element of literal
+// type are rejected, where tsc checks them against the base type. Every alias
+// reads the field at its literal type, which codegen trusts, so a `0 | 1`
+// field holding `2` would miss every case of an exhaustive switch on it.
+// expect-error: expected `0 | 1`, got `number`
+// expect-error: expected `""`, got `string`
+// expect-error: expected `0`, got `number`
+// expect-error: expected `5`, got `number`
+// expect-error-count: 4
+class Counter {
+  n: 5 = 5;
+}
+
+type Box = { c: 0 | 1; s: "" };
+
+function main(): void {
+  const box: Box = { c: 1, s: "" };
+  box.c++;
+  box.s += "z";
+  const zeros: 0[] = [0];
+  zeros[0] += 2;
+  const counter = new Counter();
+  counter.n--;
+}
+=== P-0494
+// expect-error: `++` expects
+class Counter {
+  static label: string = "n";
+}
+
+function main(): void {
+  Counter.label++;
+}
+=== P-0496
+// @target: es2015
+// ++ operator on string type
+let STRING: string = null as unknown as (string);
+let STRING1: string[] = ["", ""];
+
+function foo(): string { return ""; }
+
+/**/;    
+                      
+                                       
+ 
+/*pruned*/;  
+                                                
+ 
+
+/*pruned*/;        
+
+// string type var
+/*pruned*/;                    
+/*pruned*/;                     
+
+let ResultIsNumber3 = STRING++;
+let ResultIsNumber4 = STRING1++;
+
+// string type literal
+/*pruned*/;                
+/*pruned*/;                              
+/*pruned*/;                                                        
+
+let ResultIsNumber8 = ""++;
+let ResultIsNumber9 = { x: "", y: "" }++;
+let ResultIsNumber10 = { x: "", y: (s: string) => { return s; } }++;
+
+// string type expressions
+/*pruned*/;                     
+/*pruned*/;                  
+/*pruned*/;                         
+/*pruned*/;                    
+/*pruned*/;                      
+/*pruned*/;                                
+
+/*pruned*/;                     
+/*pruned*/;                  
+let ResultIsNumber19 = STRING1[0]++;
+let ResultIsNumber20 = foo()++;
+/*pruned*/;                      
+let ResultIsNumber22 = (STRING + STRING)++;
+
+// miss assignment operators
+/**/;
+/**/;    
+/**/;     
+/*pruned*/;  
+/**/;   
+/**/;    
+/**/; 
+/*pruned*/;   
+
+""++;
+STRING++;
+STRING1++;
+STRING1[0]++;
+foo()++;
+/**/;    
+/**/; 
+/*pruned*/;     
+
+function main(): void {}
+=== P-0497
+// FILE lib
+/**
+ * Provides value.
+ * @returns One.
+ */
+export function value(): number { const n:number=1;return n ?? 2; }
+=== P-0503
+interface P { f<T>(x: T): T }
+function g(p: P | undefined): void { p?.f?.(1); }
+=== P-0504
+interface Box { get?: () => number }
+const b: Box = {};
+console.log(b.get?.<number>());
+=== P-0505
+// FILE lib
+function f(r: { call: () => number } | null): void { r?.call<number>(); }
+=== P-0506
+
+        import { Both, Maybe, Callable, identity } from "@test/paths";
+        interface Child extends Both {}
+        interface OptionalChild extends Maybe {}
+        interface Calls extends Callable {}
+        let count: number = 0;
+        function stringArg(): string { count++; return "ok"; }
+        function missingReader(): OptionalChild { return {}; }
+        function main(): string {
+            const fn: Calls = identity;
+            const called: string = fn?.("called");
+            const direct: number = fn(7);
+            assert(called === "called" && direct === 7);
+            const missing: OptionalChild = missingReader();
+            const absent = missing.read?.(stringArg());
+            assert(absent === undefined && count === 0);
+            return "ok";
+        }
+    
+=== P-0507
+interface Box { get?: <T>(x: T) => T }
+const b: Box = {};
+console.log(b.get?.<number>(1));
+=== P-0508
+// FILE lib
+interface F { (): number; } function f(r: { call: F } | null): void { r?.call<number>(); }
+=== P-0509
+console.log(Number?.EPSILON);
+=== P-0510
+const p: { f: () => number } = { f: () => 1 };
+console.log(p?.f());
+=== P-0511
+// expect-error: cannot read `toUpperCase` on a value of type `unknown`
+// expect-error: cannot read `length` on a value of type `unknown`
+// expect-error: cannot index into a value of type `unknown`
+// `?.` narrows away `null`, not `unknown`: every member of an un-narrowed
+// `unknown` resolves to `unknown` again, which has no member to dispatch on and
+// no Wasm lowering to reach.
+function main(): void {
+  const u: unknown = "hi";
+  const called: unknown = u?.toUpperCase();
+  const read: unknown = u?.length;
+  const indexed: unknown = u?.[0];
+  assert(called === read && read === indexed, "unreachable");
+}
+=== P-0512
+// expect-error: always null
+function main(): void {
+  const value: { n: number } | null = null;
+  console.log(value?.n);
+}
+=== P-0515
+interface Row { commit: { message: string }; } function main(): void { const x: { commit?: { message: string }; sha: string } = { sha: "a" }; const y = x as Row; }
+=== P-0518
+// FILE lib
+class E { }
+function f(x: unknown): boolean {
+  enum E { A }
+  return x instanceof E;
+}
+=== P-0519
+// expect-error: is always false: the types are not related
+// Widening the `instanceof` right-hand side to accept `Uint8Array` does not
+// widen the relatedness gate: a statically-`string` operand can never be bytes,
+// so `unknown` stays the way to write a dynamic test.
+function main(): boolean {
+  const s: string = "bytes";
+  return s instanceof Uint8Array;
+}
+=== P-0520
+// expect-error: cannot be tested at a specific instantiation
+class Box<T> {
+  constructor(private value: T) {}
+}
+
+function main(): void {
+  const u: unknown = new Box("x") as unknown;
+  assert(u instanceof Box<string>);
+}
+=== P-0521
+// FILE lib
+/foo/bar
+=== P-0522
+function g(): number { return later; }
+const later = "a";
+g();
+=== P-0523
+const size = (): number => items.length;
+const items = [1, 2];
+function main(): void { console.log(size()); }
+=== P-0524
+// expect-error: `never` cannot be used as a type argument
+interface Sink<T> { emit(): T; }
+function make<T>(): number { return 1; }
+function main(): void { make<[Sink<void>, never]>(); }
+=== P-0525
+// FILE lib
+function f(r: number[] | null): void { r?.join<number>(); }
+=== P-0528
+// A lifted method signature renders with the bindings member *resolution*
+// produced. The prelude receivers are the ones with no other coverage: the unit
+// tests below `format_signature` hand the formatter a table directly, so nothing
+// but this pins the routing that builds it. A `find_method` change would print
+// `Map<string, number>.get(key: K): V | undefined` and no test would fail.
+// expect-error: Map<string, number>.get(key: string): number | undefined
+// expect-error: number[].map<U>(callback: (arg0: number, arg1: number, arg2: number[]) => U): U[]
+// expect-error: string.repeat(count: number): string
+// expect-error: Set<number>.add(value: number): Set<number>
+
+export function main(): string {
+    const m = new Map<string, number>();
+    m.get();
+
+    const arr: number[] = [1];
+    arr.map();
+
+    // Annotated, so the receiver renders as `string`; an unannotated `const`
+    // infers the literal type and would render `"hi"`.
+    const s: string = "hi";
+    s.repeat();
+
+    const st = new Set<number>();
+    st.add();
+
+    return "x";
+}
+=== P-0529
+// expect-error: `flat` expects a receiver of type `string`
+function main(): void {
+  [[1]].flat<string, 1>();
+}
+=== P-0531
+class Box<A> {
+  constructor(public v: A) {}
+}
+function pair<T>(o: { a: T | Box<number>; b: T | Box<number> }, c: T): T {
+  return c;
+}
+function run<T>(o: { a: T | Box<number>; cb: () => void }, c: T): T {
+  return c;
+}
+function main(): void {
+  pair({ a: new Box(true), b: new Box("s") }, 1);
+  run({ a: new Box(true), cb: () => { const n: number = "x"; } }, 1);
+}
+=== P-0532
+// expect-error: `Partial` does not apply to `Uint8Array`
+function part<T>(value: T): Partial<T> { return value; }
+function main(): void { const p = part(new Uint8Array(2)); }
+=== P-0534
+const a: number[] = [];
+const n = 5;
+a.push(...n);
+=== P-0535
+// expect-error: expected `number | undefined`, got `"deep"`
+function main(): void {
+  [[1], [2]].flat("deep");
+}
+=== P-0540
+function same<T>(a: T, b: T): T { return a ?? b; }
+same(1, "a");
+=== P-0541
+function pair<T>(a: T[], b: T[]): T { return a[0]!; }
+pair([1], ["a"]);
+=== P-0542
+// expect-error: expects 1 type argument(s), got 2
+
+function identity<T>(x: T): T {
+  return x;
+}
+
+function main(): void {
+  identity<number, string>(42);
+}
+=== P-0545
+const f = <T>(): T[] => [];
+function main(): void { const y = f(); console.log(y.length); }
+=== P-0546
+// expect-error: circular constraint
+function cycle<T extends U, U extends T>(value: T): T { return value; }
+function main(): void {}
+=== P-0547
+// FILE lib
+
+            interface Named { name(): string; }
+            class Sub extends Base implements Named { }
+            class Base { name(): string { return "b"; } }
+        
+=== P-0548
+class C { static n: number = "a"; }
+=== P-0560
+import { v4 } from "submilli:uuid";
+function v4(): string { return "a"; }
+=== P-0561
+// FILE lib
+import type { T } from "./a";
+import type { T } from "./b";
+export const n: T = 1;
+// FILE a
+export type T = number;
+// FILE b
+export type T = number;
+=== P-0572
+const readText = 1;
+import { readText } from "submilli:fs";
+=== P-0573
+import { Response, Response } from "submilli:http";
+=== P-0575
+import { v4 as uuid } from "submilli:uuid";
+import * as uuid from "submilli:uuid";
+=== P-0576
+import * as a from "submilli:fs";
+import * as a from "submilli:uuid";
+=== P-0577
+if ({ a: 1 }) { console.log(1); }
+=== P-0578
+// @target: es2015
+// @noImplicitAny: false
+
+// these are widened to any at the point of assignment
+
+let x1 = null;
+let y1 = undefined;
+let z1 = void 0;
+
+// these are not widened
+
+let x2: null = null as unknown as (null);
+let y2: undefined = null as unknown as (undefined);
+
+let x3: null = null;
+let y3: undefined = undefined;
+let z3: undefined = void 0;
+
+// widen only when all constituents of union are widening
+
+let x4 = null || null;
+let y4 = undefined || undefined;
+let z4 = void 0 || void 0;
+
+let x5 = null || x2;
+let y5 = undefined || y2;
+let z5 = void 0 || y2;
+
+function main(): void {}
+=== P-0579
+// The left side of `??` whose syntax decides whether it is nullish wastes one
+// operand, as tsc reports: never nullish (TS2869) leaves the right unreachable,
+// always nullish (TS2871) the left. A read, call or logical operator can be
+// either, so it isn't judged.
+// expect-error: right operand of `??` is unreachable because the left operand is never nullish
+// expect-error: this expression is always nullish
+// expect-error-count: 4
+function main(): void {
+  const n: number | null = null as number | null;
+  const a = 5 ?? 3;
+  const b = `x${n}` ?? "y";
+  const c = (n === null) ?? false;
+  const d = null ?? 1;
+  const e = n ?? 1;
+  console.log(a, b, c, d, e);
+}
+=== P-0580
+function first(x: number): object { return {} ?? { x }; }
+first(1);
+=== P-0581
+// Testing a function, which is always defined, where a call was meant is a
+// mistake, as tsc reports (TS2774), unless the code the test guards uses it.
+// So is testing an enum member, whose value is fixed (TS2845).
+// expect-error: this condition will always return true since this function is always defined
+// expect-error: this condition will always return `false`
+// expect-error-count: 5
+enum Level {
+  Off,
+  On,
+}
+
+interface Handlers {
+  ready: () => boolean;
+  done?: () => void;
+}
+
+function isReady(): boolean {
+  return true;
+}
+
+function main(): void {
+  const handlers: Handlers = { ready: isReady };
+  if (isReady) {}
+  const label = handlers.ready ? "ready" : "waiting";
+  const both = isReady && 1;
+  if (isReady && label) {}
+  if (Level.Off) {}
+  if (isReady) {
+    isReady();
+  }
+  if (handlers.ready) {
+    handlers.ready();
+  }
+  const called = isReady && isReady();
+  if (handlers.done) {}
+  if (isReady()) {}
+  console.log(label, both, called);
+}
+=== P-0582
+// @target: es2015
+// @declaration: true
+
+function myRandBool(): boolean { return null as unknown as (boolean); }
+
+let a: "foo" = ("foo");
+let b: "foo" | "bar" = ("foo");
+let c: "foo" = (myRandBool ? "foo" : ("foo"));
+let d: "foo" | "bar" = (myRandBool ? "foo" : ("bar"));
+
+
+function main(): void {}
+=== P-0586
+Math.PI.nope.more();
+=== P-0587
+Temporal.Now();
+=== P-0588
+interface Shape { a: number }
+Shape();
+=== P-0589
+// FILE lib
+Math.max
+=== P-0590
+// FILE lib
+Math.max.foo
+=== P-0592
+interface Shape { a: number }
+const s = Shape;
+=== P-0594
+import * as llm from "submilli:llm";
+function main(): void { console.log(llm.call<string>("m", "p")); }
+=== P-0595
+Math.PI();
+=== P-0599
+Math.abs.call(1);
+=== P-0602
+// A function that only writes a local still needs it to exist when called.
+// expect-error: `setX` is used before `x`, which it uses, is declared
+// expect-error-count: 1
+function main(): void {
+  setX();
+  let x = 1;
+  function setX(): void {
+    x = 5;
+  }
+  console.log(x);
+}
+=== P-0603
+// `tag` uses `prefix`, so it exists only once the clause declaring `prefix` has
+// run: another clause can't call it.
+// expect-error: `tag` can't be used here: it uses `prefix`, which is declared in another `case` clause
+// expect-error-count: 1
+function pick(kind: number): string {
+  switch (kind) {
+    case 1:
+      const prefix = "p:";
+      function tag(text: string): string {
+        return prefix + text;
+      }
+      return tag("a");
+    default:
+      return tag("b");
+  }
+}
+function main(): void {}
+=== P-0604
+function main(): void { function same<T>(x: T): T { return x; } console.log(same(1)); }
+=== P-0607
+function f(a: number): void; function f(a: string): void; function f(a: number | string): void { console.log(a); }
+f<number>(1);
+=== P-0813
+
+            function main(): number {
+                function f(a = () => b, b = a()): number {
+                    return a();
+                }
+                return f();
+            }
+        
+=== P-0608
+// FILE lib
+function f<T>(v: T = 5): void { }
+=== P-0610
+// expect-error: assertions require every name in the call target to be declared with an explicit type annotation
+const assertIsString = (x: unknown): asserts x is string => {
+  if (typeof x !== "string") throw new Error("not a string");
+};
+
+function main(): void {
+  const v: unknown = "hi";
+  assertIsString(v);
+}
+=== P-0611
+// tsc narrows after an assertion call only when every name in the call target
+// is declared with an explicit type (TS2775), and the target is a name or a
+// member of one (TS2776).
+// expect-error-count: 5
+// expect-error: assertions require every name in the call target to be declared with an explicit type annotation
+// expect-error: assertions require the call target to be an identifier or qualified name
+function assertIsString(x: unknown): asserts x is string {
+  if (typeof x !== "string") throw new Error("not a string");
+}
+
+function main(): void {
+  const v: unknown = "a";
+  const alias = assertIsString;
+  alias(v);
+  const holder = { check: assertIsString };
+  holder.check(v);
+  const { check } = holder;
+  check(v);
+  const checks: (typeof assertIsString)[] = [assertIsString];
+  checks[0](v);
+  const inner = (x: unknown): asserts x is string => {
+    if (typeof x !== "string") throw new Error("not a string");
+  };
+  inner(v);
+}
+=== P-0612
+// expect-error: unsupported Record key type
+// expect-error: expects two type arguments
+// expect-error: does not satisfy index signature
+// expect-error: cannot assign through readonly index signature
+// expect-error: expected
+interface BadMethods {
+  [key: string]: number;
+  read(): number;
+}
+function main(): void {
+  const invalid: Record<{ id: number }, string> = {};
+  const arity: Record<string> = {};
+  const mixed: { [key: string]: number; label: string } = { label: "wrong" };
+  const fixed: { readonly [key: string]: number } = {};
+  const key: string = "x";
+  fixed[key] = 1;
+  const record: Record<string, number> = {};
+  record[key] = "wrong";
+}
+=== P-0613
+// expect-error: Record keys must satisfy
+function main(): void { const value: Record<boolean, string> = {}; }
+=== P-0614
+// expect-error: unsupported Record key type
+function main(): void { const value: Record<{ id: number }, string> = {}; }
+=== P-0615
+// expect-error: `number` index type `number` is not assignable to `string` index type `string`
+// expect-error: `ab${string}`` index type `string` is not assignable to ``a${string}`` index type `number`
+// expect-error: duplicate index signature for type `string`
+// expect-error: incompatible inherited index signatures for key
+// expect-error: index key `string` does not satisfy
+// expect-error: expected `string`, got `number`
+// expect-error: `number` index type `string` is not assignable to `string` index type `T`
+// expect-error: expected `number`, got `string`
+// expect-error: expected `string`, got `0`
+// expect-error: cannot assign to readonly property `a1`
+// expect-error: expected `{ [key: `a${string}`]: number }`, got `Instance`
+// expect-error: expected `Signatures`, got `Instance`
+// expect-error: index signatures `[key: `a${string}`]` and `[key: `${string}z`]` overlap without one key containing the other
+// expect-error: `[key: `${string}y`]` and `[key: `b${string}`]` overlap
+// expect-error: `[key: `${string}x`]` and `[key: `c${string}`]` overlap
+// expect-error: ``dd${string}`` index type `{ b: string }` is not assignable to ``d${string}`` index type `{ a: number }`
+// expect-error: `[key: `e${number}`]` and `[key: `${string}f`]` overlap
+// expect-error: `[key: `g${string}`]` and `[key: `${string}w`]` overlap
+// expect-error: `[key: `${string}v`]` and `[key: `h${string}`]` overlap
+// expect-error-count: 22
+// Signatures must agree where their keys nest (tsc's TS2413), a key appears
+// once (TS2374), and bases agree on a key they share.
+type Inconsistent = { [k: string]: string; [i: number]: number };
+interface Base { [k: `a${string}`]: number }
+interface Narrower extends Base { [k: `ab${string}`]: string }
+type Duplicate = { [k: string]: number; [j: string]: number };
+interface Numbers { [k: `a${string}`]: number }
+interface Strings { [k: `a${string}`]: string }
+interface Both extends Numbers, Strings {}
+type Disjoint = { [k: `a${string}`]: number; [k: `b${string}`]: string };
+type ReadonlyMix = { readonly [k: `a${string}`]: number; [k: `ab${string}`]: number };
+// Checked once `T` is known to be any type, as tsc checks it.
+interface Generic<T> { [k: string]: T; [i: number]: string }
+// A write with a key union must fit the signature of every member.
+function put(o: Record<string, number>, k: string | number): void {
+  o[k] = "s";
+}
+function setAll(o: Disjoint, k: `a${string}` | `b${string}`): void {
+  o[k] = 0;
+}
+// A dynamic key may name a narrower signature's keys too, so a write must fit
+// it, where tsc checks only the `string` signature.
+function putWide(o: { [k: string]: number | string; [k: `a${string}`]: number }, k: string): void {
+  o[k] = "s";
+}
+// A key that overlaps a signature without nesting may name its keys too.
+function putOverlap(o: { [k: string]: number | string; [k: `${string}z`]: number }, k: `a${string}`): void {
+  o[k] = "s";
+}
+// A key parameter's bound may name a declared field.
+function putField<K extends "x" | `a${string}`>(o: { x: number; [k: `a${string}`]: string }, k: K): void {
+  o[k] = "s";
+}
+// Keys that overlap without nesting would read an intersection of unrelated
+// values, which this front end doesn't support: in a declaration, through
+// inheritance, or by Object.assign.
+type Crossing = { [k: `a${string}`]: number; [k: `${string}z`]: string };
+interface ByPrefix { [k: `b${string}`]: number }
+interface BySuffix { [k: `${string}y`]: string }
+interface Crossed extends ByPrefix, BySuffix {}
+function crossAssign(prefixed: Record<`c${string}`, number>, suffixed: Record<`${string}x`, string>): void {
+  const crossed = Object.assign({}, prefixed, suffixed);
+}
+// A number hole takes hex text such as "0xff", which ends with a hex letter.
+type HexEnd = { [k: `e${number}`]: number; [k: `${string}f`]: string };
+// Object values that overlap intersect field by field, which needs a type this
+// front end lacks, even where one fits the other.
+type ObjectValues = { [k: `g${string}`]: { x: number; y?: string }; [k: `${string}w`]: { x: number } };
+// Each alternative of a union result is checked.
+function unionAssign(target: Record<`h${string}`, string> | { kind: "none" }, suffixed: Record<`${string}v`, number>): void {
+  const merged = Object.assign(target, suffixed);
+}
+// Object.assign refuses nested signatures whose values don't nest, as a
+// declaration would.
+function nestAssign(wide: Record<`d${string}`, { a: number }>, narrow: Record<`dd${string}`, { b: string }>): void {
+  const nested = Object.assign({}, wide, narrow);
+}
+// A class instance has no signature to tell which members a key names.
+class Instance {
+  a1: number = 1;
+  name: string = "x";
+}
+interface Signatures { [k: string]: number }
+function main(): void {
+  const instance: { [k: `a${string}`]: number } = new Instance();
+  const asInterface: Signatures = new Instance();
+  const mix: ReadonlyMix = {};
+  mix.a1 = 2;
+  const o: Disjoint = { a1: 1 };
+  const k: string = "a1";
+  const read = o[k];
+  o.b9 = 3;
+}
+=== P-0616
+// FILE lib
+const byId: { [id: boolean]: string } = {}; const next = 1;
+=== P-0617
+// @target: es2015
+interface Base {
+    [x: string]: { a: number }
+    x: {
+        a: number; b: number;
+    }
+}
+
+interface Derived extends Base {
+    [x: string]: {
+        a: number; b: number
+    };
+    // error
+    y: {
+        a: number;
+    }
+}
+
+function main(): void {}
+=== P-0624
+const o: { readonly a: number } = { a: 1 };
+o["a"] = 2;
+=== P-0625
+// expect-error: incompatible inherited index signatures for key
+// expect-error: cannot assign through readonly index signature
+// expect-error: incompatible inherited member
+interface Wide { [key: string]: number | string; }
+interface Narrow { [key: string]: number; }
+interface BadOrder extends Wide, Narrow {}
+interface ImmutableIndexBase { readonly [key: string]: number; }
+interface Mutable { [key: string]: number; }
+interface ReadonlyFirst extends ImmutableIndexBase, Mutable {}
+interface A { [key: string]: unknown; data: ZNumber; }
+interface B { [key: string]: unknown; data: ZString; }
+interface BadNested extends A, B {}
+interface ZNumber { value: number; }
+interface ZString { value: string; }
+interface NumberField { x: number; }
+interface StringField { x: string; }
+interface BadOverride extends NumberField, StringField { x: number; }
+function main(): void {
+  const readonly: ReadonlyFirst = {};
+  readonly["other"] = 1;
+}
+=== P-0627
+function f(o: { readonly a: number; [k: string]: number }, k: string): void { o[k] = 2; }
+=== P-0628
+const k = true;
+const o = { [k]: 1 };
+=== P-0629
+const o: { [k: string]: number } = { ["a" + "b"]: "x" };
+=== P-0630
+interface A extends B { a: number }
+interface B extends A { b: number }
+=== P-0633
+// expect-error: incompatible inherited member
+interface Parent { pick<T>(value: T): T; }
+interface Child extends Parent { pick<T extends string>(value: T): T; }
+function main(): void {}
+=== P-0634
+// expect-error: incompatible inherited member
+interface A { [key: string]: number; x: 1; }
+interface B { [key: string]: number; x: number; }
+interface BadTypes extends A, B {}
+interface Mutable { [key: string]: number; x: number; }
+interface Immutable { [key: string]: number; readonly x: number; }
+interface BadReadonly extends Mutable, Immutable {}
+interface BadReverse extends Immutable, Mutable {}
+interface MethodBase { [key: string]: unknown; read(): number; }
+interface ScalarBase { [key: string]: unknown; read: number; }
+interface BadKinds extends MethodBase, ScalarBase {}
+interface BadOverride extends MethodBase { read: number; }
+function main(): void {}
+=== P-0635
+interface B { (x: string): string }
+interface C extends B { (x: number): number }
+=== P-0637
+// expect-error: property `value` of type `number` does not satisfy index signature `[key: string]: T`
+// expect-error: incompatible inherited member
+// expect-error: incompatible inherited index signatures for key
+interface Invalid<T> { [key: string]: T; value: number; }
+type InvalidAlias<T> = { [key: string]: T; value: number };
+interface Base<T> { [key: string]: T; value: T; }
+interface Child<T> extends Base<T> { value: number; }
+interface Other<U> { [key: string]: U; value: U; }
+interface Different<T, U> extends Base<T>, Other<U> {}
+interface Narrow<T> extends Base<T> { [key: string]: number; value: number; }
+function main(): void {}
+=== P-0638
+// expect-error: incompatible inherited member `id`
+// expect-error: incompatible inherited member `read`
+interface Identity { [key: string]: unknown; id<T>(value: T): T; }
+interface ConcreteOverride extends Identity { id(value: number): number; }
+interface Concrete { id(value: number): number; }
+interface BadBases extends Identity, Concrete {}
+interface Unused { id<T>(value: number): number; }
+interface UnusedMismatch extends Unused, Concrete {}
+interface Factory { [key: string]: unknown; read<T>(): T; }
+interface ConcreteFactory extends Factory { read<T>(): number; }
+interface Independent { id<T, U>(value: T): U; }
+interface BadRelationship extends Independent { id<T>(value: T): T; }
+function main(): void {}
+// expect-error: property `identity`
+interface BadIndex { [key: string]: (value: number) => string; identity<T>(value: T): T; }
+=== P-0639
+interface A extends Record<{ id: number }, string> { a: string }
+=== P-0640
+// expect-error: generic call signatures are not yet supported
+type Identity = <T>(value: T) => T;
+interface GenericIdentity extends Identity {}
+
+function main(): void {}
+=== P-0641
+type U = { a: number } | { b: number };
+interface A extends U { c: number }
+=== P-0642
+// FILE lib
+import * as m from "./e";
+export const e: m.Pair<number> = [1, 1];
+// FILE e
+export type Pair<A, B> = [A, B];
+=== P-0643
+// FILE lib
+import * as m from "./e";
+export function e(p: m.E<string>): void {}
+// FILE e
+export enum E { A }
+=== P-0644
+// FILE lib
+import * as m from "./e";
+export const e: m.E<number> = m.E.A;
+// FILE e
+export enum E { A = "a" }
+=== P-0645
+// FILE lib
+import * as m from "./e";
+export function e(p: m.P): void {}
+// FILE e
+export interface P<T> { a: T }
+=== P-0646
+// @target: es2015
+class C extends A<T> implements B<T> {
+}
+
+let v1: C<T> = null as unknown as (C<T>);
+let v2: D<T> = null;
+let v3: E.F<T> = null as unknown as (E.F<T>);
+let v3_2: G.H.I<T> = null as unknown as (G.H.I<T>);
+let v6: K<T>[] = null as unknown as (K<T>[]);
+
+
+function f1(a: E<T>): void {
+}
+
+function f2(): F<T> {
+}
+
+
+
+function main(): void {}
+=== P-0814
+// expect-error: class Box<T extends number>
+class Box<T extends number> { constructor(public value: T) {} }
+function main(): void { const box: Box = new Box(1); }
+=== P-0648
+// expect-error: `never` cannot be used as a type argument to class `Box`
+class Box<T> {
+  constructor(private value: T) {}
+}
+
+function main(): void {
+  const b: Box<never> | null = null;
+  assert(b === null);
+}
+=== P-0649
+// @target: es2015
+// Check that errors are reported for non-generic types with type arguments
+
+class C { }
+interface I { }
+enum E { }
+type T = { };
+let v1: C<string> = null as unknown as (C<string>);
+let v2: I<string> = null as unknown as (I<string>);
+let v3: E<string> = null as unknown as (E<string>);
+let v4: T<string> = null as unknown as (T<string>);
+
+function f<U>(): void {
+    class C { }
+    interface I { }
+    enum E { }
+    type T = {};
+    let v1: C<string> = null as unknown as (C<string>);
+    let v2: I<string> = null as unknown as (I<string>);
+    let v3: E<string> = null as unknown as (E<string>);
+    let v4: T<string> = null as unknown as (T<string>);
+    let v5: U<string> = null as unknown as (U<string>);
+}
+
+
+function main(): void {}
+=== P-0650
+function f<T>(x: T<number>): void {}
+=== P-0651
+function main(x: number<string>): void { }
+=== P-0652
+const a: Array = [1];
+=== P-0653
+const a: ReadonlyArray = [1];
+=== P-0654
+enum E { A }
+const e: E<number> = E.A;
+=== P-0655
+// FILE lib
+import { E } from "./e";
+export function f(e: E<string>): void {}
+// FILE e
+export enum E { A = "a" }
+=== P-0656
+const p: Iterable = [1];
+=== P-0663
+function main(): void { enum E { A } const e: E<number> = E.A; console.log(e); }
+=== P-0664
+interface Box<T> { v: T }
+const b: Box<number, string> = { v: 1 };
+=== P-0665
+import * as uuid from "submilli:uuid";
+const a: uuid.Nope = 1;
+=== P-0667
+type T = { __proto__: number };
+=== P-0669
+// A value fits `T["a"]` only where every instantiation's property holds it,
+// and a write may not contradict a bound naming another type parameter or a
+// `readonly` property (TS2322, TS2540).
+// expect-error: expected `T["a"]`, got `number`
+// expect-error: expected `U`, got `number`
+// expect-error: cannot assign to readonly property `a`
+// expect-error: cannot assign to readonly property `r`
+// expect-error: cannot assign to readonly property `g`
+// expect-error: field `a` does not exist on `Pick<T, K>
+// expect-error: expected `number`, got `undefined`
+// expect-error: template substitution must be string
+function read<T extends { a: number }>(value: T): T["a"] { return 5; }
+function nested<U extends string | number, T extends { a: U }>(value: T): void { value["a"] = 5; }
+function frozen<T extends { readonly a: number }>(value: T): void { value["a"] = 5; }
+class C { readonly r: number = 1; get g(): number { return 1; } }
+function classField<T extends C>(value: T): void { value["r"] = 5; }
+function getter<T extends C>(value: T): void { value["g"] = 5; }
+function picked<T extends { a: number; b: string }, K extends "a" | "b">(value: Pick<T, K>): number { return value.a; }
+function required<T extends { a?: number }>(value: Required<T>): void { value["a"] = undefined; }
+type Bad<T> = `p_${Partial<T>}`;
+function main(): void {}
+=== P-0670
+const o = { a: 1 };
+function f(): void { const x: typeof o.b = 1; }
+=== P-0673
+enum E { A }
+type Q = typeof E.A.b;
+=== P-0674
+// FILE lib
+const E = 1;
+function f(): number {
+  enum E { A, B }
+  const x = E.B;
+  const a: E.A = E.A;
+  const t: typeof E = E;
+  {
+    const E = { B: 2 };
+    return E.B;
+  }
+}
+=== P-0675
+type K = keyof number;
+const k: K = "nope";
+=== P-0676
+type A = B["a"];
+type B = { a: A };
+=== P-0677
+type A = B["a"]; type B = { a: A };
+=== P-0678
+interface I { a: number }
+type T = I["b"];
+=== P-0679
+// expect-error: `Color` is an enum type, not a value; use `Color.<variant>`
+// expect-error: variants: `Color.Red`, `Color.Blue`
+// expect-error: no variant `Green` on enum `Color`
+// expect-error: enum member `Color.Red` is not a generic type
+// expect-error: `Color` is an enum type, not a value, so `typeof` has no type to take
+// expect-error: unresolved identifier `Color`
+// expect-error: `instanceof` requires a class on the right-hand side, but `Color` is not a class
+// expect-error: `instanceof` requires a class on the right-hand side, but `Point` is not a class
+// Diagnostics about a local enum or interface use its source name.
+
+function main(): void {
+  enum Color { Red, Blue }
+  interface Point { x: number; }
+  const all = Object.values(Color);
+  const green: Color.Green = Color.Red;
+  const generic: Color.Red<number> = Color.Red;
+  const kind: typeof Color = Color.Red;
+  const p: Point = { x: 1 };
+  Color = 2;
+  const isColor = p instanceof Color;
+  const isPoint = p instanceof Point;
+}
+=== P-0681
+function assert(): void { } function main(): void { }
+=== P-0682
+// FILE lib
+function f<T, U>(): void {
+  interface A { x: T }
+  interface A { y: U }
+}
+=== P-0683
+class C { value: number = 1; m(): number { return 1; } } class C {} function main(): number { return 0; }
+=== P-0684
+// @module: commonjs
+// @target: es2015
+export type A = {}
+type A = {}
+
+
+function main(): void {}
+=== P-0686
+// expect-error: interface property `toString` must have type `() => string` (got `() => number`)
+// expect-error: interface property `toString` must have type `() => string` (got `() => T`)
+// expect-error: interface property `toString` must have type `() => string` (got `(() => string) | null`)
+// expect-error: interface property `toJson` must have type `() => string` (got `(...arg0: number[]) => string`)
+// expect-error-count: 4
+// An interface property named `toString` or `toJson` is called by the same
+// conversions as the method, so it must have exactly the method's type; it
+// may still be optional.
+interface Counted {
+  toString: () => number;
+}
+
+interface Generic<T> {
+  toString: () => T;
+}
+
+interface Nullable {
+  toString: (() => string) | null;
+}
+
+interface Variadic {
+  toJson: (...xs: number[]) => string;
+}
+
+interface Labeled {
+  toString?: () => string;
+}
+
+interface Fixed {
+  toString: () => "fixed";
+}
+
+type Side = "l" | "r";
+interface Sided {
+  toString: () => Side;
+}
+
+enum Color {
+  Red = "red",
+}
+interface Colored {
+  toJson: () => Color;
+}
+
+function main(): void {}
+=== P-0687
+// expect-error: duplicate call signature on interface `F`
+
+interface F {
+  (x: number): string;
+  (y: string): number;
+}
+
+function main(): void { }
+=== P-0688
+interface A { new (): A; new (): A; }
+=== P-0689
+interface A { a: number; a(): number }
+=== P-0690
+interface A { m(): number; m(): string }
+=== P-0691
+
+            interface Foo<T> {
+                f<T>(): T;
+            }
+            function main(): void {}
+            
+=== P-0692
+const assert = 1;
+=== P-0693
+function main(): string { let f = (a: number, a: number): number => a; return "x"; }
+=== P-0694
+function f(...xs): void { console.log(xs); }
+=== P-0695
+// expect-error: rest parameter `xs` type must be an array
+function f(...xs: number): void {}
+function main(): void {}
+=== P-0696
+function console(): void { } function main(): void { }
+=== P-0697
+// FILE lib
+break
+=== P-0698
+// FILE lib
+continue
+=== P-0700
+function f<T extends object>(o: T): void { const { ...rest } = o; console.log(rest); }
+f({ a: 1 });
+=== P-0702
+//@target: ES5, ES2015
+for (const v of 0) { }
+
+function main(): void {}
+=== P-0703
+for (const x: string of [1, 2]) {}
+=== P-0704
+// FILE lib
+function f(): void { try { } catch (e: string) { } }
+=== P-0707
+// expect-error: cannot assign to static readonly field `Counter.LIMIT`
+class Counter {
+  static readonly LIMIT: number = 10;
+}
+
+function main(): void {
+  Counter.LIMIT++;
+}
+=== P-0709
+// @target: es2015
+// string can add every type, and result string cannot be assigned to below types
+enum E { a, b, c }
+
+let x1: boolean = null as unknown as (boolean);
+x1 += '';
+
+let x2: number = null as unknown as (number);
+x2 += '';
+
+let x3: E = null as unknown as (E);
+x3 += '';
+
+let x4: {a: string} = null as unknown as ({a: string});
+x4 += '';
+
+let x5: void = null as unknown as (void);
+x5 += '';
+
+function main(): void {}
+=== P-0710
+interface P { a: number }
+function f(p: P): void { p.a = "x"; }
+=== P-0711
+// expect-error: cannot assign to read-only accessor `value`
+class Box {
+  private stored: number = 7;
+  get value(): number {
+    return this.stored;
+  }
+}
+
+function main(): void {
+  const b = new Box();
+  // A get-only accessor is read-only; assigning is a compile error.
+  b.value = 9;
+}
+=== P-0712
+// FILE lib
+
+            class Box {
+              readonly value: number;
+              constructor(v: number) { this.value = v; }
+              reset(): void { this.value = 0; }
+            }
+        
+=== P-0713
+class C { n = 1; }
+const c = new C();
+c.n = "a";
+=== P-0714
+// expect-error: cannot assign to readonly property `length`
+function main(): void {
+  let s: string = "hi";
+  s.length = 0;
+}
+=== P-0715
+interface I { n?: number }
+const i: I = {};
+i.n = "a";
+=== P-0716
+interface P { readonly a: number }
+const p: P = { a: 1 };
+const m = (p.a = 2);
+=== P-0717
+const o = { n: 1 };
+o.n = "a";
+=== P-0719
+// A guard to `unknown` leaves a `T` a `T`: an `unknown` doesn't fit it, nor
+// an array of it, as tsc reports.
+// expect-error: expected `T`, got `unknown`
+// expect-error: expected `T & unknown`, got `U`
+// expect-error-count: 2
+function isAnything(value: unknown): value is unknown {
+  return true;
+}
+
+function same<V>(first: V, second: V): V {
+  return second;
+}
+
+function leak<T>(t: T, u: unknown): T {
+  if (isAnything(t)) {
+    return same(t, u);
+  }
+  return t;
+}
+
+function overwrite<T, U>(t: T, u: U): T {
+  if (isAnything(t)) {
+    const items = [t];
+    items[0] = u;
+    return items[0];
+  }
+  return t;
+}
+
+function main(): void {
+  console.log(leak<number>(1, "a"), overwrite(1, "b"));
+}
+=== P-0721
+// expect-error: cannot assign through `Readonly<T>`, which only permits reading
+function write<T, K extends keyof T>(value: Readonly<T>, key: K, next: T[K]): void { value[key] = next; }
+function main(): void {}
+=== P-0722
+// @strict: true
+// @target: esnext
+
+function f1(obj: { a: number, b: 0 | 1, c: string }, k0: 'a', k1: 'a' | 'b', k2: 'a' | 'b' | 'c'): void {
+    obj[k0] = 1;
+    obj[k0] = 2;
+    obj[k0] = 'x';  // Error
+    obj[k1] = 1;
+    obj[k1] = 2;    // Error
+    obj[k1] = 'x';  // Error
+    obj[k2] = 1;    // Error
+    obj[k2] = 2;    // Error
+    obj[k2] = 'x';  // Error
+}
+
+function f2<T extends { [key: string]: number }>(a: { x: number, y: number }, b: { [key: string]: number }, c: T, k: keyof T): void {
+    a = b;  // Error, index signature in source doesn't imply properties are present
+    a = c;  // Error, index signature in source doesn't imply properties are present
+    b = a;
+    b = c;
+    c = a;  // Error, constraint on target doesn't imply any properties or signatures
+    c = b;  // Error, constraint on target doesn't imply any properties or signatures
+    a.x;
+    b.x;
+    c.x;
+    c[k];
+    a.x = 1;
+    b.x = 1;
+    c.x = 1;  // Error, cannot write to index signature through constraint
+    c[k] = 1; // Error, cannot write to index signature through constraint
+}
+
+/*pruned*/;                                                                                       
+                                                                          
+          
+         
+             
+ 
+
+/*pruned*/;                                                                                        
+                                                                          
+          
+ 
+
+function f4<K extends string>(a: { [key: string]: number }[K], b: number): void {
+  a = b;
+  b = a;
+}
+
+type Item = { a: string, b: number };
+
+function f10<T extends Item, K extends keyof T>(obj: T, k1: string, k2: keyof Item, k3: keyof T, k4: K): void {
+  obj[k1] = 123;  // Error
+  obj[k2] = 123;  // Error
+  obj[k3] = 123;  // Error
+  obj[k4] = 123;  // Error
+}
+
+type Dict = Record<string, number>;
+
+function f11<K extends keyof Dict>(obj: Dict, k1: keyof Dict, k2: K): void {
+  obj.foo = 123;
+  obj[k1] = 123;
+  obj[k2] = 123;
+}
+
+function f12<T extends Readonly<Dict>, K extends keyof T>(obj: T, k1: keyof Dict, k2: keyof T, k3: K): void {
+  obj.foo = 123;  // Error
+  obj[k1] = 123;  // Error
+  obj[k2] = 123;  // Error
+  obj[k3] = 123;  // Error
+}
+
+// Repro from #27895
+
+export interface Entity {
+    id: number | string;
+}
+
+export type IdOf<E extends Entity> = E['id'];
+
+export interface EntityState<E extends Entity> {
+    ids: IdOf<E>[];
+    entities: { [key: string]: E, [key: number]: E };
+}
+
+
+export function getAllEntities<E extends Entity>(state: EntityState<E>): E[] {
+    const { ids, entities } = state;
+    return ids.map(id => entities[id]);
+}
+
+export function getEntity<E extends Entity>(id: IdOf<E>, state: EntityState<E>): E | undefined {
+    const { ids, entities } = state;
+
+    if (!ids.includes(id)) {
+        return undefined;
+    }
+
+    return entities[id];
+}
+
+// Repro from #30603
+
+interface Type {
+    a: 123;
+    b: "some string";
+}
+
+function get123<K extends keyof Type>(): Type[K] {
+    return 123;  // Error
+}
+
+// Repro from #30920
+
+/*pruned*/;                                                              
+/*pruned*/;                                                          
+/*pruned*/;                                                   
+/*pruned*/;                                                          
+
+// Repros from #30938
+
+function fn<T extends {elements: Array<string>} | {elements: Array<number>}>(param: T, cb: (element: T['elements'][number]) => void): void {
+    cb(param.elements[0]);
+}
+
+function fn2<T extends Array<string>>(param: T, cb: (element: T[number]) => void): void {
+    cb(param[0]);
+}
+
+// Repro from #31149
+
+function fn3<T extends ReadonlyArray<string>>(param: T, cb: (element: T[number]) => void): void {
+    cb(param[0]);
+}
+
+function fn4<K extends number>(): void {
+    let x: Array<string>[K] = 'abc';
+    let y: ReadonlyArray<string>[K] = 'abc';
+}
+
+// Repro from #31439 and #31691
+
+/*pruned*/;     
+                      
+                 
+                 
+                    
+   
+ 
+
+// Repro from #31385
+
+/*pruned*/;                                                     
+
+/*pruned*/;                                                       
+
+/*pruned*/;                                                 
+
+/*pruned*/;                                                      
+
+// Repro from #32038
+
+/*pruned*/;                                       
+/*pruned*/;                    
+                             
+                       
+  
+ 
+
+
+function main(): void {}
+=== P-0723
+// expect-error: readonly
+function main(): void { const xs: readonly number[] = [1]; xs["0"] = 2; }
+=== P-0724
+const t: [number, string] = [1, "a"];
+t[0] = 2;
+=== P-0725
+// @target: es2015
+// @noEmit: true
+// @strict: true
+// @declaration: true
+
+function F(): void {}
+F["prop"] = 3;
+
+const f = function () {};
+f["prop"] = 3;
+
+
+function main(): void {}
+=== P-0726
+// expect-error: expected `unknown[]`
+let globalValues = [];
+globalValues = 1;
+function main(): void {
+  let values = [];
+  values = "not an array";
+  values = undefined;
+  let changing;
+  changing = [];
+  changing = 1;
+  // Uninitialized let is allowed to change from array to scalar; only this use fails.
+  changing.push(1);
+}
+=== P-0728
+// FILE lib
+  const k = 1;
+  k = 2;
+=== P-0729
+function helper(): void { } function main(): void { helper = 1; }
+=== P-0730
+// FILE lib
+function f(n: number): number { n += "a"; return n; }
+=== P-0731
+const n = 1;
+n += 1;
+=== P-0732
+function f(): void {}
+f += 1;
+=== P-0733
+const s = "abc";
+s.length += 1;
+=== P-0734
+interface P { readonly a: number }
+const p: P = { a: 1 };
+p.a += 1;
+=== P-0738
+// expect-error: not defined for `number` and `bigint`
+
+function main(): void {
+  let n: number = 1;
+  n += 2n;
+}
+=== P-0739
+// expect-error: a closure captures `k`, which this `for` loop's destructuring initializer declares
+function main(): void {
+  const fns: Array<() => number> = [];
+  for (let [i] = [0], k = 0; i < 2; i++) {
+    fns.push(() => k);
+  }
+}
+=== P-0740
+// expect-error: duplicate `case` label
+function main(): void {
+  let s: string = "a";
+  switch (s) {
+    case "a": break;
+    case "a": break;
+    default: break;
+  }
+}
+=== P-0741
+// @target: es2015
+// break is not allowed in a switch statement
+
+switch (12) {
+    case 5:
+        break;
+}
+
+
+function main(): void {}
+=== P-0742
+type Pair<A, B> = [A, B];
+interface P { a: Pair<number> }
+=== P-0743
+// expect-error: would need a tuple with a rest element
+function log(level: number, ...parts: string[]): void {}
+function main(): void { const args: Parameters<typeof log> = [1]; }
+=== P-0745
+// A form over a later declaration reports a missing member once it is bound.
+// expect-error: Property `zz` does not exist on type `B`
+// expect-error-count: 1
+interface A { v: B["zz"] }
+interface B { x: number }
+function main(): void {}
+=== P-0746
+// expect-error: type predicate references unknown parameter `x`
+
+function bogus(s: number): x is number {
+  return true;
+}
+
+function main(): void {
+  bogus(1);
+}
+=== P-0815
+function main(): void { const xs: number[] = [1]; xs.foo++; }
+=== P-0816
+function main(): void { const a: number[] = [1]; Object.assign(a, { extra: 3 }); }
+=== P-0753
+/** @capability x/op { 😀 } */
+function main(): number { return 1; }
+=== P-0754
+import { check } from "submilli:security";
+/** @capability x/op { foo: $bar } */
+function f(): void { check("x/op", { foo: 1 }); }
+function main(): void { }
+=== P-0755
+import { check } from "submilli:security";
+/** @capability x/op { owner: $input.team.idd } */
+function f(input: { team: { id: string } }): void {
+check("x/op", { owner: input.team.id });
+}
+function main(): void { }
+=== P-0756
+import { check } from "submilli:security";
+
+function main(): void {
+  check("test.com/op", { foo: 1 });
+}
+=== P-0757
+import { check } from "submilli:security";
+function f(): void { let cap = "x/op"; check(cap, { a: 1 }); }
+function main(): void { }
+=== P-0758
+// FILE lib
+// expect-warning: dynamic capability string in `check()`; use a string literal
+// expect-error-count: 1
+import { check } from "submilli:security";
+
+/**
+ * Runs the named operation.
+ * @param name Name to check.
+ */
+export function run(name: string): void {
+  check(name, {});
+}
+=== P-0759
+// FILE lib
+// expect-warning: missing `@capability test.com/op` for `check()` call
+// expect-error-count: 1
+import { check } from "submilli:security";
+
+/**
+ * Runs the operation.
+ * @param id Identifier of the target.
+ */
+export function run(id: string): void {
+  check("test.com/op", { id });
+}
+=== P-0760
+/** @capability fs.read { path: "/.." } */
+function callee(): void { }
+function main(): void { callee(); }
+=== P-0761
+
+            import { check } from "submilli:security";
+            /** @capability x/op */
+            function f(): void { check("x/op", { amount: 1 }); }
+            function main(): void {}
+        
+=== P-0763
+import { check } from "submilli:security";
+/** @capability x/op { a, c } */
+function f(a: number): void { check("x/op", { a }); }
+function main(): void { }
+=== P-0765
+// FILE lib
+import { check } from "submilli:security";
+export interface Input { channelId: string }
+function post(channelId: string): void {}
+export function guard(input: Input): void {
+check("x/guard", { channelId: input.channelId });
+post(input.channelId);
+}
+=== P-0766
+// FILE lib
+// expect-warning: `input.text` is read inside a loop in `send`, which calls `check()`
+// expect-error-count: 1
+import { check } from "submilli:security";
+
+/** What a message is sent with. */
+export interface Input {
+  /** Conversation to post in. */
+  channelId: string;
+  /** Message text. */
+  text: string;
+  /** Thread to reply in. */
+  threadTs: string | null;
+  /** Labels to attach. */
+  tags: string[];
+  /** Delivery settings. */
+  options: Options | null;
+}
+
+/** Delivery settings. */
+export interface Options {
+  /** Whether links unfurl. */
+  unfurl: boolean;
+  /** Users to notify. */
+  notify: string[];
+}
+
+function post(channelId: string, text: string): void {}
+
+/**
+ * Sends the message.
+ * @param input Message and where to send it.
+ * @param channelIds Conversations to post in.
+ * @capability test.com/send { channelId: string, text: string }
+ */
+export function send(input: Input, channelIds: string): void {
+  check("test.com/send", { channelId: channelIds, text: input.text });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    post(channelIds, input.text);
+  }
+}
+=== P-0767
+// FILE lib
+// expect-warning: elements of `tags` are read more than once in `send`, which calls `check()`
+// expect-error-count: 1
+import { check } from "submilli:security";
+
+/** What a message is sent with. */
+export interface Input {
+  /** Conversation to post in. */
+  channelId: string;
+  /** Message text. */
+  text: string;
+  /** Thread to reply in. */
+  threadTs: string | null;
+  /** Labels to attach. */
+  tags: string[];
+  /** Delivery settings. */
+  options: Options | null;
+}
+
+/** Delivery settings. */
+export interface Options {
+  /** Whether links unfurl. */
+  unfurl: boolean;
+  /** Users to notify. */
+  notify: string[];
+}
+
+function post(channelId: string, text: string): void {}
+
+/**
+ * Sends the message.
+ * @param channelId Conversation to post in.
+ * @param tags Labels to attach.
+ * @capability test.com/send { channelId: string }
+ */
+export function send(channelId: string, tags: string[]): void {
+  for (const tag of tags) {
+    check("test.com/send", { channelId: tag });
+  }
+  for (const tag of tags) {
+    post(channelId, tag);
+  }
+}
+=== P-0768
+// FILE lib
+// expect-warning: a conditional expression yields more than one caller-supplied value in `send`, which calls `check()`
+// expect-error-count: 1
+import { check } from "submilli:security";
+
+/** What a message is sent with. */
+export interface Input {
+  /** Conversation to post in. */
+  channelId: string;
+  /** Message text. */
+  text: string;
+  /** Thread to reply in. */
+  threadTs: string | null;
+  /** Labels to attach. */
+  tags: string[];
+  /** Delivery settings. */
+  options: Options | null;
+}
+
+/** Delivery settings. */
+export interface Options {
+  /** Whether links unfurl. */
+  unfurl: boolean;
+  /** Users to notify. */
+  notify: string[];
+}
+
+function post(channelId: string, text: string): void {}
+
+/**
+ * Sends the message.
+ * @param channelId Conversation to post in.
+ * @param options Delivery settings.
+ * @param fallback Settings used when options is null.
+ * @capability test.com/send { channelId: string, unfurl: boolean }
+ */
+export function send(channelId: string, options: Options | null, fallback: Options): void {
+  const chosen = options ?? fallback;
+  check("test.com/send", { channelId: channelId, unfurl: chosen.unfurl });
+  post(channelId, "sent");
+}
+=== P-0770
+// FILE lib
+// expect-warning: caller-supplied `input` is returned in `send`, which calls `check()`
+// expect-error-count: 1
+import { check } from "submilli:security";
+
+/** What a message is sent with. */
+export interface Input {
+  /** Conversation to post in. */
+  channelId: string;
+  /** Message text. */
+  text: string;
+  /** Thread to reply in. */
+  threadTs: string | null;
+  /** Labels to attach. */
+  tags: string[];
+  /** Delivery settings. */
+  options: Options | null;
+}
+
+/** Delivery settings. */
+export interface Options {
+  /** Whether links unfurl. */
+  unfurl: boolean;
+  /** Users to notify. */
+  notify: string[];
+}
+
+function post(channelId: string, text: string): void {}
+
+/**
+ * Sends the message.
+ * @param input Message and where to send it.
+ * @returns The message that was sent.
+ * @capability test.com/send { channelId: string }
+ */
+export function send(input: Input): Input {
+  check("test.com/send", { channelId: input.channelId });
+  return input;
+}
+=== P-0772
+/**
+ * @param a First.
+ * @param a Again.
+ * @returns r
+ */
+function f(a: number): number { return a; }
+function main(): void { }
+=== P-0773
+/**
+ * Sum two numbers.
+ * @param wrong The first operand.
+ * @param b The second operand.
+ * @returns The sum.
+ */
+function add(a: number, b: number): number { return a + b; }
+function main(): void { }
+=== P-0775
+// FILE lib
+// expect-warning: parameter `count` is undocumented (missing `@param count`)
+// expect-warning: missing `@returns` on a non-`void`-returning function
+// expect-warning: `@param size` does not match any parameter of this function
+// expect-warning: destructured parameter 1 is undocumented (add a `@param` in its position)
+// expect-warning: destructured method parameter 1 is undocumented (add a `@param` in its position)
+// expect-error-count: 5
+
+/**
+ * Repeats a word.
+ * @param word Word to repeat.
+ */
+export function repeat(word: string, count: number): string {
+  return word.repeat(count);
+}
+
+/**
+ * Logs nothing.
+ * @param size Ignored.
+ */
+export function quiet(): void {}
+
+/**
+ * Doubles a number.
+ * @param n Number to double.
+ * @returns Twice `n`.
+ */
+export function double(n: number): number {
+  return n * 2;
+}
+
+/**
+ * Adds a pair; the `@param` in a destructured parameter's position documents it.
+ * @param pair Numbers to add.
+ * @returns Their sum.
+ */
+export function add({ a, b }: { a: number; b: number }): number {
+  return a + b;
+}
+
+/**
+ * Subtracts a pair.
+ * @returns Their difference.
+ */
+export function subtract({ a, b }: { a: number; b: number }): number {
+  return a - b;
+}
+
+/** A shape. */
+export interface Shape {
+  /**
+   * Area at a scale; an interface method's destructured parameter is documented the same way.
+   * @param options Scale to apply.
+   * @returns The scaled area.
+   */
+  area({ scale }: { scale: number }): number;
+  /**
+   * Perimeter at a scale.
+   * @returns The scaled perimeter.
+   */
+  perimeter({ scale }: { scale: number }): number;
+}
+=== P-0776
+/**
+ * Does nothing.
+ * @returns Nothing.
+ */
+function noop(): void { }
+function main(): void { }
+=== P-0777
+// FILE lib
+/**
+ * Sum two numbers.
+ * @param a First.
+ * @param b Second.
+ */
+function add(a: number, b: number): number { return a + b; }
+=== P-0778
+/**
+ * Doc with typo.
+ * @parm a First.
+ * @returns r
+ */
+function f(a: number): number { return a; }
+function main(): void { }
+=== P-0779
+interface Box {
+  /**
+   * The boxed value.
+   * @param wrong This shouldn't be here.
+   */
+  value: number;
+}
+function main(): void { }
+=== P-0782
+// expect-error: non-exhaustive
+
+function classify(s: "a" | "b" | "c"): number {
+  switch (s) {
+    case "a": return 1;
+    case "b": return 2;
+  }
+}
+
+function main(): void {
+  assert(classify("a") === 1, "a");
+}
+=== P-0783
+// FILE lib
+export interface P { x: number; }
+=== P-0784
+// FILE lib
+export interface F { (): number; f(): number; }
+=== P-0785
+// FILE lib
+
+            export interface Made { id: number; }
+            export interface Factory {
+              (id: number): Made;
+              new (id: number): Made;
+              "new"(id: number): string;
+              "@call"(): number;
+            }
+        
+=== P-0786
+// FILE lib
+export class Foo {}
+=== P-0788
+// FILE lib
+interface Hidden { value: string } export function expose(value: Hidden): void {}
+=== P-0790
+// FILE lib
+export function finalizer(value: string): void {}
+=== P-0791
+// FILE lib
+import { registerFinalizer } from "submilli:session"; export function open(): void { const register = registerFinalizer; register("k", 1); } export function finalizer(key: string, value: number): void {}
+=== P-0792
+// FILE lib
+import * as session from "submilli:session"; export function open(): void { session.registerFinalizer("k", 1); }
+=== P-0793
+// FILE lib
+import * as session from "submilli:session"; export function open(): void { session.registerFinalizer("k", 1); } export function finalizer(key: string, value: string): void {}
+=== P-0795
+const x = 1;
+=== P-0796
+function main(a: number): void { }
+=== P-0797
+// FILE lib
+function main(): void { }
+=== P-0801
+// FILE lib
+
+        class Base {
+          v: number;
+          constructor(x: number) { this.v = x; }
+        }
+        class Derived extends Base {
+          constructor(c: boolean) { if (c) { super(1); } }
+        }
+    
+=== P-0774
+/**
+ * Joins two.
+ * @param b The second.
+ * @param a The first.
+ * @returns The two.
+ */
+function join(a: string, b: string): string { return a + b; }
+function main(): void { }
+=== P-0780
+interface Box {
+  /**
+   * The boxed value.
+   * @returns A number.
+   */
+  value: number;
+}
+function main(): void { }
+=== P-0803
+/** @capability { a } */
+function f(a: number): void { }
+function main(): void { }
+=== P-0804
+/** @capability x/op { a: 1, */
+function f(a: number): void { }
+function main(): void { }
+=== P-0805
+/** @capability x/op { a b } */
+function f(a: number): void { }
+function main(): void { }
+=== P-0806
+/** @capability x/op { a */
+function f(a: number): void { }
+function main(): void { }
+=== P-0807
+/** @capability x/op { : 1 } */
+function f(a: number): void { }
+function main(): void { }
+=== P-0808
+/** @capability x/op { a: } */
+function f(a: number): void { }
+function main(): void { }
+=== P-0809
+/** @capability x/op { a: $ } */
+function f(a: number): void { }
+function main(): void { }
+=== P-0810
+/** @capability x/op { a: $a. } */
+function f(a: number): void { }
+function main(): void { }
+=== P-0811
+/** @capability x/op { a: "x\*/
+function f(a: number): void { }
+function main(): void { }
+=== P-0812
+/** @capability x/op { a: "x } */
+function f(a: number): void { }
+function main(): void { }

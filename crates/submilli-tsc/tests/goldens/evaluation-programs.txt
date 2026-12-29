@@ -1,0 +1,336 @@
+=== syntax-missing-paren
+const xs = [1, 2];
+for (const x of xs {
+  console.log(x);
+}
+=== syntax-missing-brace
+function total(xs: number[]): number {
+  let sum = 0;
+  for (const x of xs) {
+    sum += x;
+  return sum;
+}
+=== syntax-missing-comma-object
+const point = { x: 1 y: 2 };
+=== syntax-missing-comma-array
+const xs = [1, 2 3];
+=== syntax-python-def
+def add(a: number, b: number): number {
+  return a + b;
+}
+=== syntax-elif
+const n = 2;
+if (n === 1) {
+  console.log("one");
+} elif (n === 2) {
+  console.log("two");
+}
+=== syntax-and
+const a = true, b = false;
+if (a and b) { console.log("both"); }
+=== syntax-arrow-return-type
+function area(w: number, h: number) -> number {
+  return w * h;
+}
+=== syntax-typed-variable
+int count = 5;
+=== syntax-let-mut
+let mut total = 0;
+total += 1;
+=== syntax-unterminated-string
+const name = "Ada;
+console.log(name);
+=== syntax-smart-quotes
+const name = “Ada”;
+=== syntax-hash-comment
+# the total
+const total = 1;
+=== syntax-ternary-incomplete
+const n = 3;
+const size = n > 2 ? "big";
+=== syntax-throw-nothing
+function f(): never {
+  throw;
+}
+=== syntax-reserved-name
+const class = "a";
+=== syntax-leading-zero
+const mode = 0755;
+=== syntax-try-alone
+try {
+  console.log("x");
+}
+=== syntax-missing-case-colon
+const n = 1;
+switch (n) {
+  case 1
+    console.log("one");
+    break;
+}
+=== syntax-import-star
+import * from "submilli:fs";
+=== syntax-colon-equals
+total := 5;
+=== syntax-object-equals
+const point = { x = 1, y = 2 };
+=== syntax-destructure-no-paren
+let a = 1;
+{ a } = { a: 2 };
+=== syntax-foreach
+const xs = [1];
+foreach (const x of xs) { console.log(x); }
+=== syntax-raise
+function f(): void {
+  raise new Error("bad");
+}
+=== syntax-stray-brace
+function f(): void {
+  console.log("x");
+}}
+=== syntax-type-colon-missing
+interface User { name string; }
+=== syntax-optional-default
+function greet(name?: string = "you"): string { return "hi " + name; }
+=== syntax-required-after-optional
+function greet(greeting?: string, name: string): string { return name; }
+=== syntax-power-unary
+const x = 3;
+const y = -x ** 2;
+=== syntax-mixed-nullish
+const ages = new Map<string, number>();
+const age = ages.get("a") ?? 0 || 1;
+console.log(age);
+=== assign-string-to-number
+const input: string = "5";
+const n: number = input;
+=== assign-literal-to-number
+const n: number = "5";
+=== assign-number-to-string
+const count = 3;
+const label: string = count;
+=== assign-map-get
+const m = new Map<string, number>();
+const n: number = m.get("a");
+=== assign-find
+const users = [{ id: 1, name: "Ada" }];
+const user: { id: number; name: string } = users.find((u) => u.id === 1);
+=== assign-string-to-union
+type Level = "low" | "high";
+const text: string = "low";
+const level: Level = text;
+=== assign-method-not-called
+class User { getName(): string { return "Ada"; } }
+const name: string = new User().getName;
+=== assign-array-elements
+const parts: string[] = ["1", "2"];
+const numbers: number[] = parts;
+=== assign-null
+let name: string = null;
+=== assign-missing-field
+interface User { id: number; name: string; }
+const u: User = { id: 1 };
+=== assign-excess-field
+interface User { id: number; }
+const u: User = { id: 1, nmae: "Ada" };
+=== assign-unknown
+const data: unknown = JSON.parse("{}");
+const s: string = data;
+=== argument-string-for-number
+function double(n: number): number { return n * 2; }
+const text = "4";
+double(text);
+=== argument-missing
+function greet(name: string, loud: boolean): string { return loud ? name.toUpperCase() : name; }
+greet("Ada");
+=== argument-excess
+function one(a: number): number { return a; }
+one(1, 2);
+=== argument-possibly-undefined
+function shout(s: string): string { return s.toUpperCase(); }
+const m = new Map<string, string>();
+shout(m.get("a"));
+=== member-misspelled
+const xs = [1, 2, 3];
+console.log(xs.lenght);
+=== member-python-append
+const xs = [1, 2, 3];
+xs.append(4);
+=== member-length-called
+const xs = [1, 2, 3];
+console.log(xs.length());
+=== member-size-of-array
+const xs = [1, 2, 3];
+console.log(xs.size);
+=== member-on-unknown
+const data: unknown = JSON.parse("{}");
+console.log(data.name);
+=== member-possibly-undefined
+interface User { address?: { city: string } }
+const u: User = {};
+console.log(u.address.city);
+=== name-undeclared
+console.log(totl);
+const total = 1;
+=== name-date
+const now = new Date();
+=== name-process
+const home = process.env.HOME;
+=== name-setTimeout
+setTimeout(() => { console.log("x"); }, 10);
+=== const-reassigned
+const total = 0;
+for (const x of [1, 2]) { total += x; }
+=== readonly-field
+class Counter {
+  readonly count: number = 0;
+  increment(): void { this.count += 1; }
+}
+=== readonly-array
+function add(xs: readonly number[]): void { xs.push(1); }
+=== readonly-interface
+interface Point { readonly x: number; }
+const p: Point = { x: 1 };
+p.x = 2;
+=== parameter-no-type
+function double(n) { return n * 2; }
+=== compare-different-types
+const id: number = 1;
+if (id === "1") { console.log("one"); }
+=== typeof-array
+const v: unknown = [1];
+if (typeof v === "array") { console.log("array"); }
+=== compare-nan
+const n = Number("x");
+if (n === NaN) { console.log("not a number"); }
+=== arithmetic-on-string
+const price = "5";
+const total = price * 2;
+=== condition-function-not-called
+function isReady(): boolean { return true; }
+if (isReady) { console.log("ready"); }
+=== class-missing-member
+interface Shape { area(): number; }
+class Square implements Shape { side: number = 1; }
+=== class-extends-interface
+interface Shape { area(): number; }
+class Square extends Shape { area(): number { return 1; } }
+=== class-super-missing
+class A { constructor(readonly name: string) {} }
+class B extends A {
+  size: number;
+  constructor(size: number) { this.size = size; }
+}
+=== class-private-read
+class Account { private balance: number = 0; }
+const a = new Account();
+console.log(a.balance);
+=== class-called-without-new
+class Point { constructor(readonly x: number) {} }
+const p = Point(1);
+=== class-field-uninitialized
+class User { name: string; }
+=== generic-missing-argument
+interface Box<T> { value: T; }
+const b: Box = { value: 1 };
+=== generic-extra-argument
+interface User { name: string; }
+const u: User<string> = { name: "Ada" };
+=== duplicate-variable
+const result = 1;
+const result = 2;
+=== duplicate-field
+const o = { a: 1, a: 2 };
+=== used-before-declaration
+console.log(size);
+const size = 3;
+=== return-missing
+function sign(n: number): number { if (n > 0) { return 1; } }
+=== return-wrong-type
+function name(): string { return 42; }
+=== iterate-object
+const o = { a: 1, b: 2 };
+for (const v of o) { console.log(v); }
+=== iterate-number
+for (const i of 5) { console.log(i); }
+=== index-object-by-string
+const o = { a: 1 };
+const key: string = "a";
+console.log(o[key]);
+=== import-unknown-name
+import { readFile } from "submilli:fs";
+readFile("a");
+=== import-node-module
+import { readFileSync } from "fs";
+readFileSync("a");
+=== import-relative
+import { helper } from "./helper";
+helper();
+=== async-await
+async function load(): Promise<string> { return "x"; }
+const s = await load();
+=== any-type
+function parse(s: string): any { return JSON.parse(s); }
+=== var-declaration
+var total = 1;
+=== cast-unrelated
+const n: number = 1;
+const s = n as string;
+=== spread-not-array
+const n = 5;
+const xs = [...n];
+=== switch-fallthrough
+const n: number = 1;
+switch (n) {
+  case 1:
+    console.log("one");
+  case 2:
+    console.log("two");
+}
+=== type-as-value
+interface User { name: string; }
+const u = new User();
+=== enum-string-member
+enum Color { Red = "red", Blue = "blue" }
+const c: Color = "red";
+=== void-result
+function log(s: string): void { console.log(s); }
+const n: number = log("x");
+=== json-parse-typed
+interface User { name: string }
+const user = JSON.parse<User>("{\"name\": \"Ada\"}");
+console.log(user.name);
+=== spread-and
+function options(limit: number): object {
+  return { ...(limit && { limit }) };
+}
+console.log(options(1));
+=== and-as-value
+function label(count: number, name: string): string {
+  return count && name;
+}
+console.log(label(1, "a"));
+=== readonly-map-set
+function add(ages: ReadonlyMap<string, number>): void {
+  ages.set("a", 1);
+}
+add(new Map());
+=== destructure-unknown
+const value: unknown = [1, 2];
+const [first] = value;
+console.log(first);
+=== array-hole
+const xs = [1, , 3];
+console.log(xs);
+=== let-unassigned
+let total: number;
+total += 1;
+console.log(total);
+=== element-possibly-undefined
+const names = ["a", "b"];
+const first: string = names.find((name) => name === "a");
+console.log(first);
+=== index-type-member
+class Box { value = 1; }
+type Value = Box.value;
+const v: Value = 1;
+console.log(v);

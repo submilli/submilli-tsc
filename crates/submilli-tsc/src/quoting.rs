@@ -93,6 +93,24 @@ pub(crate) fn quoted_or_undefined(ast: &crate::ast::Ast, root: Node, ty: Node) -
     }
 }
 
+/// `text` as a code span of a help (I-746): between backticks, and where it
+/// holds some itself (a template literal's type), between one more of them
+/// than its longest run, with a space inside each end, as Markdown reads it.
+pub(crate) fn code(text: impl AsRef<str>) -> String {
+    let text = text.as_ref();
+    let mut longest = 0_usize;
+    let mut run = 0_usize;
+    for c in text.chars() {
+        run = if c == '`' { run.saturating_add(1) } else { 0 };
+        longest = longest.max(run);
+    }
+    if longest == 0 {
+        return format!("`{text}`");
+    }
+    let fence: String = std::iter::repeat_n('`', longest.saturating_add(1)).collect();
+    format!("{fence} {text} {fence}")
+}
+
 /// The most characters of a name or of source text a message quotes.
 const MAX_QUOTED_CHARACTERS: usize = 80;
 
@@ -133,8 +151,16 @@ pub(crate) fn shortened_name(mangled: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_QUOTED_CHARACTERS, shortened, shortened_name};
+    use super::{MAX_QUOTED_CHARACTERS, code, shortened, shortened_name};
     use submilli_front_end::mangle;
+
+    #[test]
+    fn a_code_span_has_a_longer_fence_than_the_backticks_it_holds() {
+        assert_eq!(code("a.b"), "`a.b`");
+        assert_eq!(code(""), "``");
+        assert_eq!(code("`data-${string}`"), "`` `data-${string}` ``");
+        assert_eq!(code("a``b`c"), "``` a``b`c ```");
+    }
 
     #[test]
     fn a_name_is_cut_by_its_source_characters_and_never_inside_an_escape() {

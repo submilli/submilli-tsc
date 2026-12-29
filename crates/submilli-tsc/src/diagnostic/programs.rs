@@ -175,7 +175,7 @@ fn an_unavailable_name_comes_before_the_errors_that_follow_from_it() {
     // I-038 (D-821): `globalThis.nope` is the pin's TS7017 in the use of
     // `globalThis`; the STC0027 comes first, and the TS7017 says it
     // follows.
-    // The TS2322 after it, of no such use, gains nothing.
+    // The TS2322 after it, of no such use, has its own alone.
     let source = "const f = globalThis.nope;\nconst n: number = \"x\";\n";
     let found = structured(source);
     let codes: Vec<(Code, &str)> = found
@@ -194,7 +194,11 @@ fn an_unavailable_name_comes_before_the_errors_that_follow_from_it() {
         text: "this error follows from `globalThis` is not available in Submilli, reported before it (STC0027)".to_string(),
     };
     assert_eq!(found.get(1).map(|d| d.help.clone()), Some(vec![follows]));
-    assert_eq!(found.get(2).map(|d| d.help.len()), Some(0));
+    let own = Help::Note {
+        text: "give a value of the type `number`, or declare the place to take `string` too"
+            .to_string(),
+    };
+    assert_eq!(found.get(2).map(|d| d.help.clone()), Some(vec![own]));
     // Without an error in its use, the STC0027 comes after the pin's.
     let source = "const n: number = \"x\";\nconst f = globalThis;\n";
     let codes: Vec<Code> = structured(source).iter().map(|d| d.code).collect();
@@ -345,7 +349,10 @@ fn an_unavailable_name_comes_before_the_errors_that_follow_from_it() {
     let source = "const a = Symbol.iterator + 1;\n";
     let found = structured(source);
     let sum = found.iter().find(|d| d.code == Code::Ts(2365));
-    assert_eq!(sum.map(|d| d.help.len()), Some(0), "{found:?}");
+    assert!(
+        sum.is_some_and(|d| d.help.iter().all(|help| !matches!(help, Help::Note { text } if text.starts_with("this error follows from")))),
+        "{found:?}"
+    );
 }
 
 #[test]

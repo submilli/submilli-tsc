@@ -1,0 +1,862 @@
+=== conversion: a text where a number is
+const text = "4".trim();
+const n: number = text;
+--- TS2322 Type 'string' is not assignable to type 'number'.
+(at) n
+[rewrite] convert the text to a number (`NaN` where it holds none, `0` where it is empty): `Number(text)`
+  applied: no error
+=== conversion: a text literal of digits is written as a number
+const n: number = "42";
+const m: number = "-1.5";
+--- TS2322 Type 'string' is not assignable to type 'number'.
+(at) n
+[rewrite] write the value as the type expected: `42`
+  applied: TS2322
+--- TS2322 Type 'string' is not assignable to type 'number'.
+(at) m
+[rewrite] write the value as the type expected: `-1.5`
+  applied: TS2322
+=== conversion: a text literal that is no number gets none
+const n: number = "four";
+const m: number = "007";
+--- TS2322 Type 'string' is not assignable to type 'number'.
+(at) n
+[note] give a value of the type `number`, or declare the place to take `string` too
+--- TS2322 Type 'string' is not assignable to type 'number'.
+(at) m
+[note] give a value of the type `number`, or declare the place to take `string` too
+=== conversion: a number where a text is
+function f(n: number): string { return n; }
+const s: string = 5;
+--- TS2322 Type 'number' is not assignable to type 'string'.
+(at) return
+[rewrite] convert the value to a text: `String(n)`
+  applied: TS2322
+--- TS2322 Type 'number' is not assignable to type 'string'.
+(at) s
+[rewrite] write the value as the type expected: `"5"`
+  applied: TS2322
+=== conversion: a bigint beside a number
+function f(n: number, b: bigint): number { const c: bigint = n; return b; }
+--- TS2322 Type 'number' is not assignable to type 'bigint'.
+(at) c
+[rewrite] convert the value to a `bigint` (an error at run time where it is no whole number): `BigInt(n)`
+  applied: TS2322
+--- TS2322 Type 'bigint' is not assignable to type 'number'.
+(at) return
+[rewrite] convert the `bigint` to a number: `Number(b)`
+  applied: TS2322
+=== conversion: an argument
+function f(n: number): void {}
+const text = "4".trim();
+f(text);
+--- TS2345 Argument of type 'string' is not assignable to parameter of type 'number'.
+(at) text
+[signature] f(n: number): void
+[note] this argument is passed to parameter `n` of `f`
+[rewrite] convert the text to a number (`NaN` where it holds none, `0` where it is empty): `Number(text)`
+  applied: no error
+=== conversion: a field by its name alone
+interface Item { id: number }
+const id = "4".trim();
+const item: Item = { id };
+--- TS2322 Type 'string' is not assignable to type 'number'.
+(at) id
+[rewrite] convert the text to a number (`NaN` where it holds none, `0` where it is empty): `id: Number(id)`
+  applied: no error
+=== conversion: not of the target of a compound assignment
+let n = 1;
+n += "a";
+--- TS2322 Type 'string' is not assignable to type 'number'.
+(at) n
+[note] give a value of the type `number`, or declare the place to take `string` too
+=== conversion: not of a value that fits
+const h: () => number = async () => 1;
+--- TS2318 Cannot find global type 'Promise'.
+(at) 
+[note] this error follows from the construct the syntax gate rejects: Async functions and await are deferred in this language profile. (STC0015); the runtime's declarations have no `Promise`, which the checker looks up for it
+--- TS2318 Cannot find global type 'PromiseLike'.
+(at) 
+[note] this error follows from the construct the syntax gate rejects: Async functions and await are deferred in this language profile. (STC0015); the runtime's declarations have no `PromiseLike`, which the checker looks up for it
+--- TS2322 Type 'unknown' is not assignable to type 'number'.
+(at) 1
+[note] give a value of the type `number`, or declare the place to take `unknown` too
+--- STC0015 Async functions and await are deferred in this language profile.
+(at) async
+[note] this build of the compiler has the Cargo feature `async` off: the runtime does not run async functions and `await` yet (`docs/divergences.md` §3)
+[note] write synchronous code (stdlib calls return synchronously)
+[rewrite] write it synchronously: `const h: () => number = () => 1;`
+  applied: no error
+=== conversion: each element of an array
+const texts = ["1", "2"];
+const ns: number[] = texts;
+--- TS2322 Type 'string[]' is not assignable to type 'number[]'.
+(at) ns
+[rewrite] convert each element: `texts.map(Number)`
+  applied: no error
+=== conversion: a value that may be undefined
+const ages = new Map([["a", 1]]);
+const age: number = ages.get("a");
+--- TS2322 Type 'number | undefined' is not assignable to type 'number'.
+(at) age
+[rewrite] assert it is not `undefined` (checked: a `TypeError` at run time where it is): `ages.get("a")!`
+  applied: no error
+[rewrite] use `0` where it is `undefined`: `ages.get("a") ?? 0`
+  applied: no error
+[note] or test it first: inside `if (value !== undefined) { … }` the check narrows it; where `undefined` is a value to pass on, add it to the declared type
+=== conversion: a value that may be undefined of a type with no plain fallback
+declare function f(): "a" | "b" | undefined;
+const side: "a" | "b" = f();
+--- TS2322 Type '"a" | "b" | undefined' is not assignable to type '"a" | "b"'.
+(at) side
+[rewrite] assert it is not `undefined` (checked: a `TypeError` at run time where it is): `f()!`
+  applied: STC0032
+[rewrite] use a fallback where it is `undefined` (replace `fallback` with the value): `f() ?? fallback`
+  applied: TS2304, STC0032
+[note] or test it first: inside `if (value !== undefined) { … }` the check narrows it; where `undefined` is a value to pass on, add it to the declared type
+--- STC0032 `declare` is not allowed in a script
+(at) declare
+[note] `declare` describes what something else provides, and nothing provides a script's: give the declaration its value without `declare`, or remove an ambient block (`declare global`, `declare module`)
+[rewrite] give it its body without `declare`: `function f(): "a" | "b" | undefined { throw new Error("not implemented"); }`
+  applied: TS2322
+=== conversion: a value that may be undefined and does not fit without
+const ages = new Map([["a", "b"]]);
+const age: boolean = ages.get("a");
+--- TS2322 Type 'string | undefined' is not assignable to type 'boolean'.
+(at) age
+[note] give a value of the type `boolean`, or declare the place to take `string | undefined` too
+=== conversion: null for a declared type
+let name: string = null;
+class C { n: number = undefined; }
+--- TS2322 Type 'null' is not assignable to type 'string'.
+(at) name
+[note] add `| null` to the declared type, and test each read (`value !== null`), or give a value of the type itself
+[rewrite] declare it with `| null`: ` | null`
+  applied: TS2322
+--- TS2322 Type 'undefined' is not assignable to type 'number'.
+(at) n
+[note] add `| undefined` to the declared type, and test each read (`value !== undefined`), or give a value of the type itself
+[rewrite] declare it with `| undefined`: ` | undefined`
+  applied: TS2322
+=== conversion: null for a type parameter is not widened
+function f<T>(): T { const t: T = null; return t; }
+--- TS2322 Type 'null' is not assignable to type 'T'.
+(at) t
+[note] add `| null` to the declared type, and test each read (`value !== null`), or give a value of the type itself
+=== conversion: a member of an enum by its value
+enum Mode { On = "on", Off = "off" }
+const mode: Mode = "on";
+const other: Mode = "none";
+--- TS2322 Type '"on"' is not assignable to type 'Mode'.
+(at) mode
+[rewrite] name the member of the enum: `Mode.On`
+  applied: TS2322
+--- TS2322 Type '"none"' is not assignable to type 'Mode'.
+(at) other
+[note] give a value of the type `Mode`, or declare the place to take `"none"` too
+=== conversion: a function that was not called
+const s: string = "a".trim;
+const f = (x: number): number => x;
+const n: number = f;
+--- TS2322 Type '() => string' is not assignable to type 'string'.
+(at) "a".trim
+[rewrite] call the function for its result: `"a".trim()`
+  applied: TS2322
+--- TS2322 Type '(x: number) => number' is not assignable to type 'number'.
+(at) f
+[note] give a value of the type `number`, or declare the place to take `(x: number) => number` too
+=== conversion: the value of a call that gives none
+function f(): void {}
+const n: number = f();
+--- TS2322 Type 'void' is not assignable to type 'number'.
+(at) n
+[note] the call returns nothing: call a function that returns the value, or return it from this one (`return value;`) and declare its type
+=== conversion: an unknown value
+const u: unknown = 1;
+const n: number = u;
+--- TS2322 Type 'unknown' is not assignable to type 'number'.
+(at) n
+[note] narrow the value first: `if (typeof value === "string") { … }`, `Array.isArray(value)`, or `value as T` for a type the runtime checks
+=== conversion: a text where one of a few is
+type Side = "left" | "right";
+const text = "left".trim();
+const side: Side = text;
+--- TS2322 Type 'string' is not assignable to type 'Side'.
+(at) side
+[note] the value may be any text: declare it by the type expected where it is made, or test it for each of the texts first (`value === "…"`)
+=== conversion: a type parameter
+function f<T>(): T { return 1; }
+--- TS2322 Type 'number' is not assignable to type 'T'.
+(at) return
+[note] the caller chooses this type: take the value as a parameter of it, or declare the place by the type the value has
+=== conversion: a test and a value (I-772)
+function f(n: number, s: string, t: "a" | "b", o: { a: 1 }): void {
+  const a: string = n && s;
+  const b: "a" | "b" = n && t;
+  const c: { a: 1 } | undefined = n && o;
+  const d: object = { ...(n && { n }) };
+}
+--- TS2322 Type 'string | number' is not assignable to type 'string'.
+(at) a
+[note] `a && b` is `a` itself where `a` is falsy (`0`, `NaN`, `""`, `null`, `undefined`), so its type holds the type of `a` too: write `a ? b : …`, with a value of the type expected where there is no `b`
+[rewrite] choose by the test: `n ? s : ""`
+  applied: TS2322, TS2322, TS2698
+--- TS2322 Type 'number | "a" | "b"' is not assignable to type '"a" | "b"'.
+(at) b
+[note] `a && b` is `a` itself where `a` is falsy (`0`, `NaN`, `""`, `null`, `undefined`), so its type holds the type of `a` too: write `a ? b : …`, with a value of the type expected where there is no `b`
+[rewrite] choose by the test (replace `fallback` with the value where it fails): `n ? t : fallback`
+  applied: TS2322, TS2304, TS2322, TS2698
+--- TS2322 Type 'number | { a: 1; }' is not assignable to type '{ a: 1; } | undefined'.
+(at) c
+[note] `a && b` is `a` itself where `a` is falsy (`0`, `NaN`, `""`, `null`, `undefined`), so its type holds the type of `a` too: write `a ? b : …`, with a value of the type expected where there is no `b`
+[rewrite] choose by the test: `n ? o : undefined`
+  applied: TS2322, TS2322, TS2698
+--- TS2698 Spread types may only be created from object types.
+(at) ...(n && { n })
+[note] `a && b` is `a` itself where `a` is falsy (`0`, `NaN`, `""`, `null`, `undefined`), so its type holds the type of `a` too: write `a ? b : …`, with a value of the type expected where there is no `b`
+[rewrite] choose by the test: `n ? { n } : {}`
+  applied: TS2322, TS2322, TS2322
+=== conversion: a test and a value that does not fit either
+function f(n: number, s: string): void { const a: boolean = n && s; }
+--- TS2322 Type 'string | number' is not assignable to type 'boolean'.
+(at) a
+[note] give a value of the type `boolean`, or declare the place to take `string | number` too
+=== assignment to a constant
+const n = 1;
+n = 2;
+--- TS2588 Cannot assign to 'n' because it is a constant.
+(at) n
+[note] declare `n` by `let` if it changes, else give the new value a name of its own
+[rewrite] declare it by `let`: `let`
+  applied: no error
+=== assignment to a constant of a loop
+for (const x of [1]) { x = 2; }
+--- TS2588 Cannot assign to 'x' because it is a constant.
+(at) x
+[note] declare `x` by `let` if it changes, else give the new value a name of its own
+[rewrite] declare it by `let`: `let`
+  applied: no error
+=== assignment to a readonly field
+class C { readonly n = 1; }
+const c = new C();
+c.n = 2;
+--- TS2540 Cannot assign to 'n' because it is a read-only property.
+(at) n
+[note] a `readonly` field is assigned in the constructor of its own class alone: remove `readonly` from the declaration of `n` if it changes later
+[rewrite] remove `readonly` from its declaration: remove it
+  applied: no error
+=== assignment to a getter gets no edit
+class C { get n(): number { return 1; } }
+const c = new C();
+c.n = 2;
+--- TS2540 Cannot assign to 'n' because it is a read-only property.
+(at) n
+[note] `n` has a getter alone: add a setter to the class, `set n(value: T) { … }`, or change the field it reads
+=== assignment to the runtime's readonly member gets no edit
+const s = "a";
+s.length = 2;
+--- TS2540 Cannot assign to 'length' because it is a read-only property.
+(at) length
+[note] the runtime gives `length` its value: build a new value in place of writing to it
+=== type arguments of a type that takes none
+interface P { a: number }
+const p: P<string> = { a: 1 };
+--- TS2315 Type 'P' is not generic.
+(at) P<string>
+[note] remove the type arguments: `P` declares no type parameter
+[rewrite] remove the type arguments: remove it
+  applied: no error
+=== type arguments of a function that takes none
+function f(a: number): void {}
+f<number>(1);
+f<number, string,>(1);
+--- TS2558 Expected 0 type arguments, but got 1.
+(at) number
+[note] remove the type arguments: it declares no type parameter
+[rewrite] remove the type arguments: remove it
+  applied: TS2558, TS1009
+--- TS2558 Expected 0 type arguments, but got 2.
+(at) number, string,
+[note] remove the type arguments: it declares no type parameter
+[rewrite] remove the type arguments: remove it
+  applied: TS2558
+--- TS1009 Trailing comma not allowed.
+(at) ,
+[note] remove the comma before the closing bracket
+[rewrite] remove the comma: remove it
+  applied: TS2558, TS2558
+=== type arguments of JSON.parse
+interface P { a: number }
+const p = JSON.parse<P>("{}");
+const a = JSON.parse<P>("{}").a;
+--- TS2558 Expected 0 type arguments, but got 1.
+(at) P
+[note] `JSON.parse` takes no type: parse the text, then check the value by `as`, `JSON.parse(text) as T`, which throws where the value is no `T`
+[rewrite] parse, then check the type: `JSON.parse("{}") as P`
+  applied: TS2571, TS2558
+--- TS2571 Object is of type 'unknown'.
+(at) JSON.parse<P>("{}")
+[note] hold it first, `const value: unknown = JSON.parse<P>("{}");`, and narrow `value` before reading `a`: `if (typeof value === "string") { … }`, `if (Array.isArray(value)) { … }`, or for an object `if (typeof value === "object" && value !== null && "a" in value) { … }`
+--- TS2558 Expected 0 type arguments, but got 1.
+(at) P
+[note] `JSON.parse` takes no type: parse the text, then check the value by `as`, `JSON.parse(text) as T`, which throws where the value is no `T`
+[rewrite] parse, then check the type: `(JSON.parse("{}") as P)`
+  applied: TS2558
+=== type arguments of another parse
+class J { parse(s: string): string { return s; } }
+const p = new J().parse<string>("{}");
+--- TS2558 Expected 0 type arguments, but got 1.
+(at) string
+[note] remove the type arguments: it declares no type parameter
+[rewrite] remove the type arguments: remove it
+  applied: no error
+=== a call of a value that is no function
+const xs = [1];
+xs.length();
+--- TS2349 This expression is not callable.
+(at) length
+[note] remove the call for a value that is no function: read it by its name, or call one of its methods
+[rewrite] remove the `()`: it is read, not called: remove it
+  applied: no error
+=== a call with arguments of a value that is no function gets no edit
+const n = 1;
+n(2);
+--- TS2349 This expression is not callable.
+(at) n
+[note] remove the call for a value that is no function: read it by its name, or call one of its methods
+=== a class called without new
+class C {}
+const c = C();
+--- TS2348 Value of type 'typeof C' is not callable. Did you mean to include 'new'?
+(at) C()
+[note] construct the value with `new`
+[rewrite] construct it: `new`
+  applied: no error
+=== a function tested and not called
+function ready(): boolean { return true; }
+if (ready) { console.log(1); }
+--- TS2774 This condition will always return true since this function is always defined. Did you mean to call it instead?
+(at) ready
+[note] call it to test its result
+[rewrite] call it: `()`
+  applied: no error
+=== a class that extends an interface
+interface A { a: number }
+class C extends A { a = 1; }
+--- TS2689 Cannot extend an interface 'A'. Did you mean 'implements'?
+(at) A
+[note] write `implements A`
+[rewrite] implement the interface: `implements`
+  applied: no error
+=== a comparison with NaN
+const n = 1;
+if (n === NaN) { console.log(1); }
+if (n !== NaN) { console.log(1); }
+--- TS2845 This condition will always return 'false'.
+(at) n === NaN
+[note] test with `Number.isNaN(value)`: `NaN` equals no value, itself included
+[rewrite] test for `NaN`: `Number.isNaN(n)`
+  applied: TS2845
+--- TS2845 This condition will always return 'true'.
+(at) n !== NaN
+[note] test with `Number.isNaN(value)`: `NaN` equals no value, itself included
+[rewrite] test for `NaN`: `!Number.isNaN(n)`
+  applied: TS2845
+=== arithmetic on a text
+const s = "4".trim();
+const n = s * 2;
+const m = 2 - s;
+--- TS2362 The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+(at) s
+[note] give the operator numbers on both sides: convert a string with `Number(value)`, and test for `undefined` first
+[rewrite] convert the text to a number (`NaN` where it holds none, `0` where it is empty): `Number(s)`
+  applied: TS2363
+--- TS2363 The right-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+(at) s
+[note] give the operator numbers on both sides: convert a string with `Number(value)`, and test for `undefined` first
+[rewrite] convert the text to a number (`NaN` where it holds none, `0` where it is empty): `Number(s)`
+  applied: TS2362
+=== arithmetic on an object gets no edit
+const o = { a: 1 };
+const n = o * 2;
+--- TS2362 The left-hand side of an arithmetic operation must be of type 'any', 'number', 'bigint' or an enum type.
+(at) o
+[note] give the operator numbers on both sides: convert a string with `Number(value)`, and test for `undefined` first
+=== iteration of an object
+const o = { a: 1 };
+for (const x of o) { console.log(x); }
+const xs = [...o];
+--- TS2488 Type '{ a: number; }' must have a '[Symbol.iterator]()' method that returns an iterator.
+(at) o
+[note] use an array, a string, a `Map`, a `Set` or another iterable here: for the values of an object, write `Object.values(value)`; for one value, `[value]`
+[rewrite] read the object's values (`Object.entries` gives each key with its value): `Object.values(o)`
+  applied: TS2488
+--- TS2488 Type '{ a: number; }' must have a '[Symbol.iterator]()' method that returns an iterator.
+(at) o
+[note] use an array, a string, a `Map`, a `Set` or another iterable here: for the values of an object, write `Object.values(value)`; for one value, `[value]`
+[rewrite] read the object's values (`Object.entries` gives each key with its value): `Object.values(o)`
+  applied: TS2488
+=== iteration of a number
+for (const i of 3) { console.log(i); }
+--- TS2488 Type '3' must have a '[Symbol.iterator]()' method that returns an iterator.
+(at) 3
+[note] a number has no items: count with `for (let i = 0; i < n; i++) { … }`, or make an array of the counts, `Array.from({ length: n }, (_, i) => i)`
+=== a text near one of a type's
+type Side = "left" | "right";
+const side: Side = "lefft";
+--- TS2820 Type '"lefft"' is not assignable to type 'Side'. Did you mean '"left"'?
+(at) side
+[note] write `"left"`
+[rewrite] write the text the type has: `"left"`
+  applied: no error
+=== a class that lacks a member of its interface
+interface Shape { area(): number; name: string }
+class C implements Shape { name = "c"; }
+--- TS2420 Class 'C' incorrectly implements interface 'Shape'.
+(at) C
+[note] write the members of `Shape` that the class lacks, with the types it declares, or remove them from `Shape`
+[declaration] interface Shape {
+  name: string;
+  area(): number;
+}
+=== a typeof text that is none
+function f(v: unknown): boolean { return typeof v === "array"; }
+--- TS2367 This comparison appears to be unintentional because the types '"bigint" | "boolean" | "function" | "number" | "object" | "string" | "symbol" | "undefined"' and '"array"' have no overlap.
+(at) typeof v === "array"
+[note] `typeof` gives one of `"string"`, `"number"`, `"boolean"`, `"bigint"`, `"function"`, `"object"`, `"symbol"` and `"undefined"`: an array is tested by `Array.isArray(value)`, `null` by `=== null`, a class by `instanceof`
+=== an unknown value by its use
+function f(v: unknown): void {
+  console.log(v.length, v + 1, v[0], v(), -v);
+  for (const x of v) { console.log(x); }
+}
+--- TS18046 'v' is of type 'unknown'.
+(at) v
+[note] narrow `v` before reading `length`: `if (typeof v === "string") { … }`, `if (Array.isArray(v)) { … }`, or for an object `if (typeof v === "object" && v !== null && "length" in v) { … }`
+--- TS18046 'v' is of type 'unknown'.
+(at) v
+[note] narrow `v` before the `+`: `if (typeof v === "number") { … }`, or `if (typeof v === "string") { … }` to join texts
+--- TS18046 'v' is of type 'unknown'.
+(at) v
+[note] narrow `v` before this use: `if (Array.isArray(v)) { … }`
+--- TS18046 'v' is of type 'unknown'.
+(at) v
+[note] declare the value by the type of the function where it comes from, `name: (a: A) => R`: no test tells what a function takes
+--- TS18046 'v' is of type 'unknown'.
+(at) v
+[note] narrow `v` before this use: `if (typeof v === "number") { … }`
+--- TS18046 'v' is of type 'unknown'.
+(at) v
+[note] narrow `v` before this use: `if (Array.isArray(v)) { … }`
+=== a pattern of an unknown value
+const v: unknown = [1];
+const [a] = v;
+--- TS2488 Type 'unknown' must have a '[Symbol.iterator]()' method that returns an iterator.
+(at) [a]
+[note] test that the value is an array first: `if (Array.isArray(value)) { … }`, or check its type, `value as string[]`
+=== a method that changes a readonly collection
+function f(xs: readonly number[], m: ReadonlyMap<string, number>, s: ReadonlySet<string>): void {
+  xs.push(1);
+  xs.sort();
+  m.set("a", 1);
+  m.add("a");
+  s.add("a");
+}
+--- TS2339 Property 'push' does not exist on type 'readonly number[]'.
+(at) push
+[note] `push` changes the collection, and its type is `readonly`: change a copy (`[...value]`, or `value.concat(item)` for one more item), or declare it without `readonly`
+[candidates] members: with(), at(), find(), flat(), join(), keys(), map(), some(), every(), reduce(), slice(), toJson(), values(), concat(), filter(), forEach(), entries(), findLast(), flatMap(), length (30)
+[declaration] interface ReadonlyArray<T> {
+  readonly [key: number]: T;
+  readonly length: number;
+  flat<A, D extends number = 1>(this: A, depth?: D | undefined): FlatArray<A, D>[];
+  at(index: number): T | undefined;
+  concat(...items: (T | readonly T[])[]): T[];
+  entries(): Iterator<[number, T]>;
+  every<S extends T>(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): this is readonly S[];
+  every(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): boolean;
+  filter<S extends T>(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S[];
+  filter(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T[];
+  find<S extends T>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S | undefined;
+  find(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T | undefined;
+  findIndex(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): number;
+  findLast<S extends T>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S | undefined;
+  findLast(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T | undefined;
+  findLastIndex(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): number;
+  flatMap<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U[]): U[];
+  forEach(callback: (arg0: T, arg1: number, arg2: readonly T[]) => void): void;
+  includes(elem: T, fromIndex?: number | undefined): boolean;
+  indexOf(elem: T, fromIndex?: number | undefined): number;
+  join(separator?: string | undefined): string;
+  keys(): Iterator<number>;
+  lastIndexOf(elem: T, fromIndex?: number | undefined): number;
+  map<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U): U[];
+  reduce<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: readonly T[]) => U, initial: U): U;
+  reduceRight<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: readonly T[]) => U, initial: U): U;
+  slice(start?: number | undefined, end?: number | undefined): T[];
+  some(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): boolean;
+  toJson(): string;
+  toReversed(): T[];
+  toSorted(compareFn?: ((arg0: T, arg1: T) => number) | undefined): T[];
+  toSpliced(start: number, deleteCount?: number | undefined, ...items: T[]): T[];
+  toString(): string;
+  values(): Iterator<T>;
+  with(index: number, value: T): T[];
+}
+--- TS2339 Property 'sort' does not exist on type 'readonly number[]'.
+(at) sort
+[note] `sort` changes the collection, and its type is `readonly`: change a copy (`[...value]`, or `value.concat(item)` for one more item), or declare it without `readonly`
+[candidates] members: some(), at(), flat(), join(), concat(), every(), find(), keys(), map(), slice(), toSorted(), with(), filter(), forEach(), toJson(), entries(), flatMap(), reduce(), toString(), length (30)
+[declaration] interface ReadonlyArray<T> {
+  readonly [key: number]: T;
+  readonly length: number;
+  flat<A, D extends number = 1>(this: A, depth?: D | undefined): FlatArray<A, D>[];
+  at(index: number): T | undefined;
+  concat(...items: (T | readonly T[])[]): T[];
+  entries(): Iterator<[number, T]>;
+  every<S extends T>(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): this is readonly S[];
+  every(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): boolean;
+  filter<S extends T>(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S[];
+  filter(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T[];
+  find<S extends T>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S | undefined;
+  find(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T | undefined;
+  findIndex(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): number;
+  findLast<S extends T>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S | undefined;
+  findLast(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T | undefined;
+  findLastIndex(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): number;
+  flatMap<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U[]): U[];
+  forEach(callback: (arg0: T, arg1: number, arg2: readonly T[]) => void): void;
+  includes(elem: T, fromIndex?: number | undefined): boolean;
+  indexOf(elem: T, fromIndex?: number | undefined): number;
+  join(separator?: string | undefined): string;
+  keys(): Iterator<number>;
+  lastIndexOf(elem: T, fromIndex?: number | undefined): number;
+  map<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U): U[];
+  reduce<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: readonly T[]) => U, initial: U): U;
+  reduceRight<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: readonly T[]) => U, initial: U): U;
+  slice(start?: number | undefined, end?: number | undefined): T[];
+  some(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): boolean;
+  toJson(): string;
+  toReversed(): T[];
+  toSorted(compareFn?: ((arg0: T, arg1: T) => number) | undefined): T[];
+  toSpliced(start: number, deleteCount?: number | undefined, ...items: T[]): T[];
+  toString(): string;
+  values(): Iterator<T>;
+  with(index: number, value: T): T[];
+}
+--- TS2339 Property 'set' does not exist on type 'ReadonlyMap<string, number>'.
+(at) set
+[note] `set` changes the collection, and its type is `readonly`: change a copy (`new Map(value)`), or declare it without `readonly`
+[candidates] members: get(), has(), keys(), values(), entries(), forEach(), iterator(), size
+[declaration] interface ReadonlyMap<K, V> {
+  readonly size: number;
+  entries(): Iterator<[K, V]>;
+  forEach(callback: (arg0: V, arg1: K, arg2: ReadonlyMap<K, V>) => void): void;
+  get(key: K): V | undefined;
+  has(key: K): boolean;
+  iterator(): Iterator<[K, V]>;
+  keys(): Iterator<K>;
+  values(): Iterator<V>;
+}
+--- TS2339 Property 'add' does not exist on type 'ReadonlyMap<string, number>'.
+(at) add
+[candidates] members: get(), has(), keys(), values(), forEach(), entries(), iterator(), size
+[declaration] interface ReadonlyMap<K, V> {
+  readonly size: number;
+  entries(): Iterator<[K, V]>;
+  forEach(callback: (arg0: V, arg1: K, arg2: ReadonlyMap<K, V>) => void): void;
+  get(key: K): V | undefined;
+  has(key: K): boolean;
+  iterator(): Iterator<[K, V]>;
+  keys(): Iterator<K>;
+  values(): Iterator<V>;
+}
+--- TS2339 Property 'add' does not exist on type 'ReadonlySet<string>'.
+(at) add
+[note] `add` changes the collection, and its type is `readonly`: change a copy (`new Set(value)`), or declare it without `readonly`
+[candidates] members: has(), keys(), union(), values(), forEach(), entries(), iterator(), difference(), isSubsetOf(), intersection(), isSupersetOf(), isDisjointFrom(), symmetricDifference(), size
+[declaration] interface ReadonlySet<T> {
+  readonly size: number;
+  difference<U>(other: ReadonlySet<U>): Set<T>;
+  entries(): Iterator<[T, T]>;
+  forEach(callback: (arg0: T, arg1: T, arg2: ReadonlySet<T>) => void): void;
+  has(value: T): boolean;
+  intersection<U>(other: ReadonlySet<U>): Set<T & U>;
+  isDisjointFrom<U>(other: ReadonlySet<U>): boolean;
+  isSubsetOf<U>(other: ReadonlySet<U>): boolean;
+  isSupersetOf<U>(other: ReadonlySet<U>): boolean;
+  iterator(): Iterator<T>;
+  keys(): Iterator<T>;
+  symmetricDifference<U>(other: ReadonlySet<U>): Set<T | U>;
+  union<U>(other: ReadonlySet<U>): Set<T | U>;
+  values(): Iterator<T>;
+}
+=== a member a readonly array never has
+function f(xs: readonly number[]): void { xs.nope(); }
+--- TS2339 Property 'nope' does not exist on type 'readonly number[]'.
+(at) nope
+[did_you_mean] did you mean `some`?
+[candidates] members: some(), join(), map(), at(), find(), flat(), keys(), slice(), with(), concat(), entries(), every(), filter(), forEach(), reduce(), toJson(), values(), includes(), indexOf(), length (30)
+[declaration] interface ReadonlyArray<T> {
+  readonly [key: number]: T;
+  readonly length: number;
+  flat<A, D extends number = 1>(this: A, depth?: D | undefined): FlatArray<A, D>[];
+  at(index: number): T | undefined;
+  concat(...items: (T | readonly T[])[]): T[];
+  entries(): Iterator<[number, T]>;
+  every<S extends T>(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): this is readonly S[];
+  every(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): boolean;
+  filter<S extends T>(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S[];
+  filter(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T[];
+  find<S extends T>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S | undefined;
+  find(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T | undefined;
+  findIndex(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): number;
+  findLast<S extends T>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => arg0 is S): S | undefined;
+  findLast(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): T | undefined;
+  findLastIndex(callback: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): number;
+  flatMap<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U[]): U[];
+  forEach(callback: (arg0: T, arg1: number, arg2: readonly T[]) => void): void;
+  includes(elem: T, fromIndex?: number | undefined): boolean;
+  indexOf(elem: T, fromIndex?: number | undefined): number;
+  join(separator?: string | undefined): string;
+  keys(): Iterator<number>;
+  lastIndexOf(elem: T, fromIndex?: number | undefined): number;
+  map<U>(callback: (arg0: T, arg1: number, arg2: readonly T[]) => U): U[];
+  reduce<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: readonly T[]) => U, initial: U): U;
+  reduceRight<U>(callback: (arg0: U, arg1: T, arg2: number, arg3: readonly T[]) => U, initial: U): U;
+  slice(start?: number | undefined, end?: number | undefined): T[];
+  some(predicate: (arg0: T, arg1: number, arg2: readonly T[]) => unknown): boolean;
+  toJson(): string;
+  toReversed(): T[];
+  toSorted(compareFn?: ((arg0: T, arg1: T) => number) | undefined): T[];
+  toSpliced(start: number, deleteCount?: number | undefined, ...items: T[]): T[];
+  toString(): string;
+  values(): Iterator<T>;
+  with(index: number, value: T): T[];
+}
+=== ?? beside || names the parentheses alone
+function f(a: number | undefined, b: number): number { return a ?? b || 1; }
+--- TS5076 '??' and '||' operations cannot be mixed without parentheses.
+(at) a ?? b
+[note] write parentheses around one of them: `(a || b) ?? c` or `a || (b ?? c)`
+=== modifiers
+class C { static constructor() {} readonly m(): void {} constructor(): void {} }
+--- TS1089 'static' modifier cannot appear on a constructor declaration.
+(at) static
+[note] remove `static`: a constructor is called with `new`, and always belongs to the class
+[rewrite] remove `static`: remove it
+  applied: TS2392, TS1024, TS2392, TS1093, STC0025
+--- TS1024 'readonly' modifier can only appear on a property declaration or index signature.
+(at) readonly
+[note] remove `readonly`: only a field, a parameter of a constructor or an index signature takes it
+[rewrite] remove `readonly`: remove it
+  applied: TS1089, TS1093, STC0025
+--- TS1093 Type annotation cannot appear on a constructor declaration.
+(at) void
+[note] remove the return type: a constructor always gives the instance
+[rewrite] remove the return type: remove it
+  applied: TS1089, TS1024, STC0025
+--- STC0025 this compiler cannot lower a `Constructor` to the runtime's typed AST yet
+(at) static constructor() {}
+[note] even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct
+=== a duplicate name
+let a = 1;
+let a = 2;
+--- TS2451 Cannot redeclare block-scoped variable 'a'.
+(at) a
+[note] assign to the first (`a = value;`) if it is the same variable and a `let`, else rename one of the two
+--- TS2451 Cannot redeclare block-scoped variable 'a'.
+(at) a
+[note] assign to the first (`a = value;`) if it is the same variable and a `let`, else rename one of the two
+=== the members of a pattern in an array and a for…of head (I-740)
+let zz = 0;
+[{ zz }] = [{ alpha: 1 }];
+for ({ zz } of [{ beta: 1 }]) {}
+({ a: [, { zz }] } = { a: [1, { gamma: 1 }] as [number, { gamma: number }] });
+--- TS2339 Property 'zz' does not exist on type '{ alpha: number; }'.
+(at) zz
+[candidates] members: alpha
+--- TS2353 Object literal may only specify known properties, and 'alpha' does not exist in type '{ zz: number; }'.
+(at) alpha
+[rewrite] remove `alpha`: remove it
+  applied: TS2339, TS2339, TS2339
+[candidates] members: zz
+[field_diff] missing: `zz: number`
+--- TS2339 Property 'zz' does not exist on type '{ beta: number; }'.
+(at) zz
+[candidates] members: beta
+--- TS2339 Property 'zz' does not exist on type '{ gamma: number; }'.
+(at) zz
+[candidates] members: gamma
+=== an import of . and .. (I-741)
+import { a } from ".";
+import { b } from "..";
+--- TS2307 Cannot find module '.' or its corresponding type declarations.
+(at) "."
+[note] this package has no sibling modules: `.` refers to another file, but this is a single-file program; inline the code you need, or import from a package specifier (e.g. `submilli:http`): relative-path imports require a multi-file package
+--- TS2307 Cannot find module '..' or its corresponding type declarations.
+(at) ".."
+[note] `..` climbs above the package's top-level module: a relative import may not use `..` to leave the package; import a package specifier (e.g. `submilli:http`) or a module at or below the root instead
+=== a member of a class in a type (I-742)
+namespace N { export class C { x = 1; } export const v = 1; }
+type A = N.C.x;
+type B = N.v;
+--- TS2713 Cannot access 'C.x' because 'C' is a type, but not a namespace. Did you mean to retrieve the type of the property 'x' in 'C' with 'C["x"]'?
+(at) x
+[note] write `C["x"]` for the type of the member
+--- TS2749 'N.v' refers to a value, but is being used as a type here. Did you mean 'typeof N.v'?
+(at) N.v
+[note] write `typeof N.v` for the type of the value, or the name of a type
+--- STC0006 Namespaces and global augmentations are excluded from this language profile.
+(at) namespace N
+[note] this build of the compiler has the Cargo feature `namespaces` off: the runtime does not run namespaces yet (`docs/divergences.md` §3)
+[note] use modules
+=== a symbol key of a lifted declaration (I-743)
+const k: unique symbol = Symbol();
+interface I { [k]: number; a: string }
+const x: I = { a: "s" };
+--- TS2349 This expression is not callable.
+(at) Symbol
+[note] remove the call for a value that is no function: read it by its name, or call one of its methods
+--- TS2741 Property '[k]' is missing in type '{ a: string; }' but required in type 'I'.
+(at) x
+[field_diff] missing: `[k]: number`
+[declaration] interface I {
+  [k]: number;
+  a: string;
+}
+--- STC0019 Symbols and symbol index signatures are deferred in this language profile.
+(at) symbol
+[note] this build of the compiler has the Cargo feature `symbols` off: the runtime does not run symbols yet (`docs/divergences.md` §3)
+[note] use string keys; `iterator()` replaces `Symbol.iterator`
+--- STC0019 Symbols and symbol index signatures are deferred in this language profile.
+(at) Symbol
+[note] this build of the compiler has the Cargo feature `symbols` off: the runtime does not run symbols yet (`docs/divergences.md` §3)
+[note] use string keys; `iterator()` replaces `Symbol.iterator`
+--- STC0025 this compiler cannot lower a `PropertySignature` to the runtime's typed AST yet
+(at) [k]: number;
+[note] even once the program's errors are fixed, it cannot be compiled to run until the lowering supports this construct
+=== a type that holds a backtick (I-746)
+function f(o: { [k: `data-${string}`]: string }, n: string): void { console.log(o[n]); }
+--- TS7053 Element implicitly has an 'any' type because expression of type 'string' can't be used to index type '{ [k: `data-${string}`]: string; }'.
+(at) o[n]
+[note] its index signatures take keys of type `` `data-${string}` ``
+=== 2558-nested
+function f(): number { return 1; }
+f<Array<string>>();
+class P { a = 1; }
+new P<Map<string, Array<number>>>();
+type Q = P<Array<string>>;
+--- TS2558 Expected 0 type arguments, but got 1.
+(at) Array<string>
+[note] remove the type arguments: it declares no type parameter
+[rewrite] remove the type arguments: remove it
+  applied: TS2558, TS2315
+--- TS2558 Expected 0 type arguments, but got 1.
+(at) Map<string, Array<number>>
+[note] remove the type arguments: it declares no type parameter
+[rewrite] remove the type arguments: remove it
+  applied: TS2558, TS2315
+--- TS2315 Type 'P' is not generic.
+(at) P<Array<string>>
+[note] remove the type arguments: `P` declares no type parameter
+[rewrite] remove the type arguments: remove it
+  applied: TS2558, TS2558
+=== 2558-parse-called
+type F = { a: number };
+JSON.parse<F>("1").a;
+console.log(JSON.parse<F>("1"));
+JSON.parse<F>("1")();
+--- TS2571 Object is of type 'unknown'.
+(at) JSON.parse<F>("1")
+[note] hold it first, `const value: unknown = JSON.parse<F>("1");`, and narrow `value` before reading `a`: `if (typeof value === "string") { … }`, `if (Array.isArray(value)) { … }`, or for an object `if (typeof value === "object" && value !== null && "a" in value) { … }`
+--- TS2558 Expected 0 type arguments, but got 1.
+(at) F
+[note] `JSON.parse` takes no type: parse the text, then check the value by `as`, `JSON.parse(text) as T`, which throws where the value is no `T`
+[rewrite] parse, then check the type: `(JSON.parse("1") as F)`
+  applied: TS2558, TS2571, TS2558
+--- TS2558 Expected 0 type arguments, but got 1.
+(at) F
+[note] `JSON.parse` takes no type: parse the text, then check the value by `as`, `JSON.parse(text) as T`, which throws where the value is no `T`
+[rewrite] parse, then check the type: `JSON.parse("1") as F`
+  applied: TS2571, TS2558, TS2571, TS2558
+--- TS2571 Object is of type 'unknown'.
+(at) JSON.parse<F>("1")
+[note] declare the value by the type of the function where it comes from, `name: (a: A) => R`: no test tells what a function takes
+--- TS2558 Expected 0 type arguments, but got 1.
+(at) F
+[note] `JSON.parse` takes no type: parse the text, then check the value by `as`, `JSON.parse(text) as T`, which throws where the value is no `T`
+[rewrite] parse, then check the type: `(JSON.parse("1") as F)`
+  applied: TS2571, TS2558, TS2558, TS2349
+=== 18046-uses
+function f(x: unknown): void {
+  x();
+  console.log("a" in x);
+  console.log(x["name"]);
+  console.log(x[0]);
+  console.log(x * 2);
+}
+--- TS18046 'x' is of type 'unknown'.
+(at) x
+[note] declare the value by the type of the function where it comes from, `name: (a: A) => R`: no test tells what a function takes
+--- TS18046 'x' is of type 'unknown'.
+(at) x
+[note] narrow `x` before this use: `if (typeof x === "object" && x !== null) { … }`
+--- TS18046 'x' is of type 'unknown'.
+(at) x
+[note] narrow `x` before this use: `if (typeof x === "object" && x !== null && "name" in x) { … }`
+--- TS18046 'x' is of type 'unknown'.
+(at) x
+[note] narrow `x` before this use: `if (Array.isArray(x)) { … }`
+--- TS18046 'x' is of type 'unknown'.
+(at) x
+[note] narrow `x` before this use: `if (typeof x === "number") { … }`
+=== 2488-pairs
+function f(o: { a: number }): void {
+  for (const [k, v] of o) { console.log(k, v); }
+  for (const [k] of o) { console.log(k); }
+  for (const v of o) { console.log(v); }
+}
+--- TS2488 Type '{ a: number; }' must have a '[Symbol.iterator]()' method that returns an iterator.
+(at) o
+[note] use an array, a string, a `Map`, a `Set` or another iterable here: for the values of an object, write `Object.values(value)`; for one value, `[value]`
+[rewrite] read each key of the object with its value: `Object.entries(o)`
+  applied: TS2488, TS2488
+--- TS2488 Type '{ a: number; }' must have a '[Symbol.iterator]()' method that returns an iterator.
+(at) o
+[note] use an array, a string, a `Map`, a `Set` or another iterable here: for the values of an object, write `Object.values(value)`; for one value, `[value]`
+[rewrite] read the object's values (`Object.entries` gives each key with its value): `Object.values(o)`
+  applied: TS2488, TS2488, TS2488
+--- TS2488 Type '{ a: number; }' must have a '[Symbol.iterator]()' method that returns an iterator.
+(at) o
+[note] use an array, a string, a `Map`, a `Set` or another iterable here: for the values of an object, write `Object.values(value)`; for one value, `[value]`
+[rewrite] read the object's values (`Object.entries` gives each key with its value): `Object.values(o)`
+  applied: TS2488, TS2488
+=== 2540-by-type
+const o = { a: 1 } as const;
+o.a = 2;
+interface A { a: number; readonly b: number }
+function f(v: Readonly<A>): void { v.a = 2; v.b = 3; }
+--- TS2540 Cannot assign to 'a' because it is a read-only property.
+(at) a
+[note] `as const` makes each member read-only: build a new value with the change, `{ ...value, a: next }`, or declare the value by a type of its own in place of `as const`
+--- TS2540 Cannot assign to 'a' because it is a read-only property.
+(at) a
+[note] the value is read by a type that makes each member read-only, as `Readonly<T>` does: build a new value with the change, `{ ...value, a: next }`, or declare it by `T` itself
+--- TS2540 Cannot assign to 'b' because it is a read-only property.
+(at) b
+[note] the value is read by a type that makes each member read-only, as `Readonly<T>` does: build a new value with the change, `{ ...value, b: next }`, or declare it by `T` itself
+=== 2540-comment
+interface R { readonly /* kept */ x: number }
+function f(r: R): void { r.x = 1; }
+--- TS2540 Cannot assign to 'x' because it is a read-only property.
+(at) x
+[note] build a new value with the change, `{ ...value, x: next }`, or remove `readonly` from the declaration
+[rewrite] remove `readonly` from its declaration: remove it
+  applied: no error
+=== 2540-module
+import * as session from "submilli:session";
+session.get = session.get;
+
+--- TS2540 Cannot assign to 'get' because it is a read-only property.
+(at) get
+[note] the runtime gives `get` its value: build a new value in place of writing to it

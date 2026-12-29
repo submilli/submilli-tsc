@@ -685,7 +685,13 @@ impl Hinter<'_, '_, '_, '_> {
                         format!(
                             "`{name}` holds no narrowing by `{value}`: its value may be that of `{left}`, and then the right side has not run (row `{row}`); test `{name}` in a condition of its own"
                         ),
-                        Some((of, format!("this may have the value of `{left}`"))),
+                        Some((
+                            of,
+                            format!(
+                                "this may have the value of {left_code}",
+                                left_code = crate::quoting::code(&left)
+                            ),
+                        )),
                     )
                 }
                 RefusedNarrowing::OldValue { at } => {
@@ -699,7 +705,7 @@ impl Hinter<'_, '_, '_, '_> {
                         format!("`{name}`")
                     } else {
                         let file = crate::ast::get_source_file_of_node(ast, at);
-                        format!("`{}`", crate::quoting::quoted_source(ast, file, target))
+                        crate::quoting::code(crate::quoting::quoted_source(ast, file, target))
                     };
                     (
                         format!(
@@ -740,7 +746,10 @@ impl Hinter<'_, '_, '_, '_> {
                     ),
                     Some((
                         declaration.name(ast),
-                        format!("`{declared}` is declared here with no type"),
+                        format!(
+                            "{declared_code} is declared here with no type",
+                            declared_code = crate::quoting::code(&declared)
+                        ),
                     )),
                 ),
                 RefusedNarrowing::BrandMember => (

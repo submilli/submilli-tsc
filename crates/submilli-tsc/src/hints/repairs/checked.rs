@@ -23,8 +23,17 @@ use crate::prelude::{FileText, Node};
 /// are offered.
 const WORK: u64 = 8_000_000;
 
+/// What the parser says of a text.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::hints) struct Parsed {
+    /// How many errors it has.
+    pub(in crate::hints) count: usize,
+    /// Where the first of them starts.
+    pub(in crate::hints) first: Option<usize>,
+}
+
 /// The state of the checks of one program's edits.
-pub(super) struct Checked {
+pub(in crate::hints) struct Checked {
     keys: KeyedState,
     work: Work,
 }
@@ -33,7 +42,7 @@ impl Checked {
     /// # Errors
     ///
     /// An internal error when the OS gives no entropy.
-    pub(super) fn new() -> Result<Self, CompilerFailure> {
+    pub(in crate::hints) fn new() -> Result<Self, CompilerFailure> {
         let keys = KeyedState::from_entropy().map_err(|error| CompilerFailure::Internal {
             stage: CompilerStage::Infer,
             span: None,
@@ -46,8 +55,15 @@ impl Checked {
     }
 
     /// Whether the text of `parts` parses as a file; `None` once the budget is
-    /// spent, which is asked before the text is made.
+    /// spent.
     fn parses(&mut self, parts: [&str; 3]) -> Option<bool> {
+        Some(self.errors(parts)?.first.is_none())
+    }
+
+    /// The errors of the text of `parts`, parsed as a file; `None` once the
+    /// budget is spent, which is asked before the text is made, and of a text
+    /// the parser gives up on.
+    pub(in crate::hints) fn errors(&mut self, parts: [&str; 3]) -> Option<Parsed> {
         let length = parts
             .iter()
             .map(|part| part.len())
@@ -64,7 +80,17 @@ impl Checked {
             ..SourceFileParseOptions::default()
         };
         let parsed = parse_source_file(&ast, &options, FileText::new(text), ScriptKind::TS);
-        Some(parsed.diagnostics.is_empty() && ast.budget().failure().is_none())
+        if ast.budget().failure().is_some() {
+            return None;
+        }
+        Some(Parsed {
+            count: parsed.diagnostics.len(),
+            first: parsed
+                .diagnostics
+                .iter()
+                .map(|diagnostic| usize::try_from(diagnostic.pos).unwrap_or(0))
+                .min(),
+        })
     }
 }
 

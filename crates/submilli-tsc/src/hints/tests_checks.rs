@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use super::tests::{checked_alone, checked_hints, structured};
+use super::tests::{checked_alone, checked_hints, is_advice, structured};
 use crate::diagnostic::{Diagnostic, Help};
 
 /// The helps of `diagnostic` as `[kind] text`.
@@ -181,7 +181,10 @@ fn a_write_past_a_tuples_end_gets_no_at() {
         let source = format!("{PAIR}{write}");
         let all = hints(&source, "TS2493");
         assert!(!all.is_empty(), "{write}");
-        assert!(all.iter().all(Vec::is_empty), "{write}: {all:?}");
+        assert!(
+            all.iter().all(|helps| is_advice(helps, 2493)),
+            "{write}: {all:?}"
+        );
     }
 }
 
@@ -190,9 +193,9 @@ fn an_index_too_long_to_quote_gets_no_at() {
     // An index of more than 60 bytes, or of more than one line.
     let name = "k".repeat(61);
     let long = format!("{PAIR}const {name} = 5;\nconst v = t[{name}];\n");
-    assert_eq!(hints(&long, "TS2493"), [Vec::<String>::new()]);
+    assert!(is_advice(&one(&long, "TS2493"), 2493));
     let lines = format!("{PAIR}const v = t[(\n  5)];\n");
-    assert_eq!(hints(&lines, "TS2493"), [Vec::<String>::new()]);
+    assert!(is_advice(&one(&lines, "TS2493"), 2493));
     // At 60 bytes, it is quoted.
     let name = "k".repeat(60);
     let fits = format!("{PAIR}const {name} = 5;\nconst v = t[{name}];\n");
@@ -216,10 +219,10 @@ fn a_tuple_of_a_type_parameter_reads_its_constraints_elements() {
 }
 
 #[test]
-fn an_index_past_a_tuples_end_in_a_type_gets_no_hint() {
+fn an_index_past_a_tuples_end_in_a_type_gets_no_edit() {
     let source = "type Fifth = [number][5];\ntype Last = [number][-1];\n";
-    assert_eq!(hints(source, "TS2493"), [Vec::<String>::new()]);
-    assert_eq!(hints(source, "TS2514"), [Vec::<String>::new()]);
+    assert!(is_advice(&one(source, "TS2493"), 2493));
+    assert!(is_advice(&one(source, "TS2514"), 2514));
 }
 
 #[test]
@@ -483,7 +486,7 @@ fn a_dynamic_key_outside_the_keys_of_an_index_signature_names_them() {
     let source = "declare const attributes: { [key: `data-${string}`]: string };\ndeclare const name: string;\nconst value = attributes[name];\n";
     assert_eq!(
         one(source, "TS7053"),
-        ["[note] its index signatures take keys of type ``data-${string}``"]
+        ["[note] its index signatures take keys of type `` `data-${string}` ``"]
     );
 }
 
@@ -492,7 +495,7 @@ fn a_dynamic_key_outside_two_index_signatures_names_both_key_types() {
     let source = "declare const o: { [t: `x${string}`]: number; [u: `y${string}`]: number };\ndeclare const k: string;\nconst v = o[k];\n";
     assert_eq!(
         one(source, "TS7053"),
-        ["[note] its index signatures take keys of type ``x${string}``, ``y${string}``"]
+        ["[note] its index signatures take keys of type `` `x${string}` ``, `` `y${string}` ``"]
     );
 }
 
@@ -539,10 +542,11 @@ fn a_static_member_read_by_a_dynamic_key_keeps_its_member_hints() {
 }
 
 #[test]
-fn a_dynamic_key_of_a_receiver_only_the_checker_names_gets_no_hint() {
+fn a_dynamic_key_of_a_receiver_only_the_checker_names_gets_no_members() {
     // `Function` is STC0027's: it has no members to offer.
     let source = "declare const f: Function;\ndeclare const k: string;\nconst r = f[k];\n";
-    assert_eq!(hints(source, "TS7053"), [Vec::<String>::new()]);
+    let all = hints(source, "TS7053");
+    assert!(all.iter().all(|helps| is_advice(helps, 7053)), "{all:?}");
 }
 
 #[test]

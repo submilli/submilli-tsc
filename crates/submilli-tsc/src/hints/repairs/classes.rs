@@ -313,7 +313,7 @@ impl<'p> Repairs<'_, '_, 'p> {
 
     /// Whether the method `method` may be a field that holds an arrow
     /// function: its body reads nothing of a method's own, no class of the
-    /// file overrides it or reads it off `super`, and no field is given a
+    /// program overrides it or reads it off `super`, and no field is given a
     /// value by it, which may run before its own is there.
     fn may_be_a_field(&mut self, home: Site<'p>, method: Node) -> Option<bool> {
         let ast = self.ast;
@@ -354,7 +354,15 @@ impl<'p> Repairs<'_, '_, 'p> {
         if name.kind(ast) != SyntaxKind::Identifier {
             return Some(true);
         }
-        for node in self.named(home, name.text(ast))? {
+        // (A class of another module may extend it too.)
+        let mut named = Vec::new();
+        for root in self.files.roots() {
+            if !self.work.charge(1) {
+                return None;
+            }
+            named.extend(self.named(Site { root, ..home }, name.text(ast))?);
+        }
+        for node in named {
             let parent = node.parent(ast);
             let is_apart = node == name
                 || match parent.kind(ast) {

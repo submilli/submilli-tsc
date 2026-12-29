@@ -292,12 +292,14 @@ impl Hinter<'_, '_, '_, '_> {
         let mut fields = Vec::new();
         let mut methods = Vec::new();
         for (property, is_static) in listed {
+            let is_key = self.symbol_key(property).is_some();
             let data = self.checker.sym(property);
-            if data.name.is_internal() {
+            if data.name.is_internal() && !is_key {
                 continue;
             }
             let member_name = text_of(self.ast.names.text(&data.name));
-            if member_name.starts_with(RESERVED_PREFIX) || (is_static && member_name == "prototype")
+            if (!is_key && member_name.starts_with(RESERVED_PREFIX))
+                || (is_static && member_name == "prototype")
             {
                 continue;
             }
@@ -376,6 +378,19 @@ impl Hinter<'_, '_, '_, '_> {
             None => None,
         };
         Ok(Some(Lifted { text, span }))
+    }
+
+    /// The key of `property` as a program writes it, `[k]`, where a symbol
+    /// the program declares is it (I-743); none of a name, a private name,
+    /// the checker's own names and the runtime's `[Symbol.iterator]`, which
+    /// no program writes (`Symbol` is not available).
+    fn symbol_key(&mut self, property: SymbolId) -> Option<String> {
+        let name = self.checker.sym(property).name;
+        if !name.is_internal() || !self.ast.names.text(&name).contains('@') {
+            return None;
+        }
+        let shown = self.checker.symbol_to_string(property);
+        (shown.starts_with('[') && !shown.starts_with("[Symbol.")).then_some(shown)
     }
 
     /// Spends the work of printing `piece`'s types (`print_cost`). An
@@ -806,7 +821,13 @@ impl Hinter<'_, '_, '_, '_> {
                 }
                 let data = self.checker.sym(property);
                 let flags = data.flags;
-                let shown = super::shown_name(&text_of(self.ast.names.text(&data.name)));
+                let shown = match self.symbol_key(property) {
+                    Some(key) => key,
+                    None => {
+                        let data = self.checker.sym(property);
+                        super::shown_name(&text_of(self.ast.names.text(&data.name)))
+                    }
+                };
                 let from = match shape {
                     Shape::Alias => String::new(),
                     _ => self

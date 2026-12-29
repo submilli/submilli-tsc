@@ -150,24 +150,31 @@ pub(in crate::hints) fn shown_type(
     work: &mut Work,
     ty: TypeId,
 ) -> Option<String> {
+    rendered(checker, work, ty, Node::NIL)
+}
+
+/// The type `ty` as the checker renders it at `at`, where it is short and
+/// has no name or form of the checker's own.
+fn rendered(checker: &mut Checker<'_>, work: &mut Work, ty: TypeId, at: Node) -> Option<String> {
     if !work.charge(RENDERED) {
         return None;
     }
-    let text = checker.type_to_string_exported(ty);
+    let text = checker.type_to_string_enclosing(ty, at);
     work.spend(super::count(text.len()));
     (text.len() <= SHOWN && !text.contains("...") && !text.contains(RESERVED_PREFIX))
         .then_some(text)
 }
 
 /// [`shown_type`] where a program may write it at `at`: each name of it is
-/// in scope there.
+/// in scope there, and is the type's own there: rendered for the place, a
+/// type that another of the name hides is `import("…").T`, which is none.
 pub(in crate::hints) fn written_type(
     checker: &mut Checker<'_>,
     work: &mut Work,
     ty: TypeId,
     at: Node,
 ) -> Option<String> {
-    let text = shown_type(checker, work, ty)?;
+    let text = rendered(checker, work, ty, at)?;
     are_names_in_scope(checker, work, at, &text).then_some(text)
 }
 
