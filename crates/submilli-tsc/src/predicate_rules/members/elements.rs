@@ -18,11 +18,12 @@
 //! `index-signature-by-values`, O-506; PRF-112): what `Object.values`,
 //! `Object.entries` or `Object.keys` gives of the object is the list, and an
 //! element is the member's value, a pair of its key and its value, or its key,
-//! by which the value is read (`v[k]`; [`By`]).
+//! by which the value is read (`v[k]`; [`By`]); so is a name of a
+//! `for (const k in v)`.
 //!
 //! What it does not own: that the array is one, by a test and no cast, and
-//! what is written past the test (`members`, `writes`); how a loop goes by an
-//! index (`indexed`).
+//! what is written past the test (`members`, `writes`); what an expression goes
+//! over (`lists`); how a loop goes by an index (`indexed`).
 
 #![deny(
     clippy::unwrap_used,
@@ -46,12 +47,14 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::assigned::{Flag, Tally, counted, filter_of, is_method};
+use super::assigned::{Flag, Tally, counted, filter_of, is_method, past_marks};
 use super::indexed::{Indexed, Turning};
-use super::{Asked, Members, past_negations};
+use super::lists::{By, Over, past_casts};
+use super::pairs::uses_of;
+use super::{Asked, Members, Unshown, past_negations};
 use crate::ast::{
-    Ast, get_containing_function, get_function_flags, is_function_like, is_node_descendant_of,
-    is_optional_chain, skip_parentheses,
+    Ast, get_containing_function, get_function_flags, is_assignment_target, is_function_like,
+    is_node_descendant_of, is_optional_chain, skip_parentheses,
 };
 use crate::predicate_rules::writes::{Level, Writes};
 use crate::predicate_rules::{Rules, Subject};
@@ -64,35 +67,14 @@ use crate::prelude::{
 const NESTED: usize = 8;
 
 /// What a function says of an element of a type by its result.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(in crate::predicate_rules) struct Told {
     /// Where it gives the asked result, the element is of the type.
     shown: bool,
     /// Where it does not, the element is not.
     exact: bool,
-}
-
-/// What of a value a loop or a call goes over, and by what name.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum By {
-    /// The elements of an array.
-    Element,
-    /// An object's own enumerable members (`Object.values(v)`), or each as its
-    /// name and value (`Object.entries(v)`) by one name or by one of the value
-    /// (`[key, value]`), or the names (`Object.keys(v)`), by which it is read
-    /// (`v[key]`). They count as all of an index signature's (row
-    /// `index-signature-by-values`, O-506).
-    Value,
-    Entry,
-    EntryValue,
-    Key,
-}
-
-/// A read of a path of the value, and what is gone over of it.
-#[derive(Clone, Copy)]
-struct Over {
-    read: Node,
-    by: By,
+    /// The member of it that is left open where it is not shown.
+    unshown: Option<Rc<Unshown>>,
 }
 
 /// A loop over the elements of a path of the value: `for (const e of v.xs)`, or
@@ -102,8 +84,7 @@ struct Over {
 pub(super) struct Loop {
     pub(super) statement: Node,
     /// The read of the array or object, and what is gone over of it.
-    pub(super) array: Node,
-    pub(super) by: By,
+    pub(super) over: Over,
     /// The flow node that a way out of the loop passes once every element had
     /// its turn: its label, or its condition's that is false.
     pub(super) ended_at: FlowNodeId,
@@ -117,6 +98,8 @@ pub(super) struct Loop {
     /// true where the next turn starts, and the first where the loop ends too.
     pub(super) asked_first: Vec<Node>,
     pub(super) asked_last: Vec<Node>,
+    /// The name of what is read by it (`v[k]`), where the names are gone over.
+    pub(super) key: Option<SymbolId>,
     /// The name of the element, or a read of it by the index, and all these.
     pub(super) element: Node,
     pub(super) read_as: Rc<FxHashSet<Node>>,
@@ -125,19 +108,11 @@ pub(super) struct Loop {
     pub(super) members: Option<Box<Members>>,
 }
 
-impl Loop {
-    const fn over(&self) -> Over {
-        Over {
-            read: self.array,
-            by: self.by,
-        }
-    }
-}
-
 /// The name that a loop gives each element, once it is found in the flow.
 struct Named {
     statement: Node,
     over: Over,
+    key: Option<SymbolId>,
     element: Node,
     read_as: Rc<FxHashSet<Node>>,
 }
@@ -171,16 +146,20 @@ impl Rules<'_, '_, '_> {
         let mut names: FxHashMap<Node, Named> = FxHashMap::default();
         let mut indexed: FxHashMap<Node, (Indexed, Turning)> = FxHashMap::default();
         for &statement in statements {
-            if statement.kind(ast) != SyntaxKind::ForOfStatement {
+            if !matches!(
+                statement.kind(ast),
+                SyntaxKind::ForOfStatement | SyntaxKind::ForInStatement
+            ) {
                 if let Some(by) = self.indexed_loop(members, statement) {
                     indexed.insert(statement, (by, Turning::default()));
                 }
                 continue;
             }
-            let (over, declared) = self.element_declared(statement);
+            let (over, declared) = self.element_declared(members, statement);
             if !members.paths.contains_key(&over.read) {
                 continue;
             }
+            names.extend(self.given_name(members, statement, over));
             for declaration in declared {
                 if let Some((declaration, named)) =
                     self.named_by(members, statement, over, declaration)
@@ -212,14 +191,14 @@ impl Rules<'_, '_, '_> {
                 let turns = label.get_flow(ast).antecedents.get(1..);
                 loops.push(Loop {
                     statement: named.statement,
-                    array: named.over.read,
-                    by: named.over.by,
+                    over: named.over,
                     ended_at: label,
                     given_at: at,
                     label,
                     turns: turns.unwrap_or_default().to_vec(),
                     asked_first: Vec::new(),
                     asked_last: Vec::new(),
+                    key: named.key,
                     element: named.element,
                     read_as: Rc::clone(&named.read_as),
                     members: None,
@@ -256,53 +235,6 @@ impl Rules<'_, '_, '_> {
         loops
     }
 
-    /// What the expression `node`, of a loop or of the receiver of an `every`,
-    /// goes over: a call of `Object.values`, `entries` or `keys` its argument's
-    /// own members; any other is a read of an array itself.
-    fn gone_over(&mut self, node: Node) -> Over {
-        let ast = self.ast;
-        let read = skip_parentheses(ast, node);
-        let of_itself = Over {
-            read,
-            by: By::Element,
-        };
-        if read.kind(ast) != SyntaxKind::CallExpression {
-            return of_itself;
-        }
-        let callee = skip_parentheses(ast, read.expression(ast));
-        if callee.kind(ast) != SyntaxKind::PropertyAccessExpression {
-            return of_itself;
-        }
-        let by = match callee.name(ast).text(ast) {
-            "values" => By::Value,
-            "entries" => By::Entry,
-            "keys" => By::Key,
-            _ => return of_itself,
-        };
-        let holder = skip_parentheses(ast, callee.expression(ast));
-        let Some(mut read) = read.arguments(ast).first() else {
-            return of_itself;
-        };
-        if holder.kind(ast) != SyntaxKind::Identifier
-            || holder.text(ast) != "Object"
-            || !self.is_global(holder)
-        {
-            return of_itself;
-        }
-        // (A cast changes no member.)
-        while matches!(
-            read.kind(ast),
-            SyntaxKind::ParenthesizedExpression
-                | SyntaxKind::NonNullExpression
-                | SyntaxKind::AsExpression
-                | SyntaxKind::TypeAssertionExpression
-                | SyntaxKind::SatisfiesExpression
-        ) {
-            read = read.expression(ast);
-        }
-        Over { read, by }
-    }
-
     /// How the loop `statement` over `over` names each element by
     /// `declaration`, with the declaration that its flow assigns.
     fn named_by(
@@ -330,10 +262,69 @@ impl Rules<'_, '_, '_> {
         let named = Named {
             statement,
             over: Over { by, ..over },
+            key: (by == By::Key).then_some(symbol),
             element,
             read_as: Rc::new(read_as),
         };
         Some((declaration, named))
+    }
+
+    /// How the loop `statement` over `over` names each element by a variable that
+    /// is declared before it (`for (x of v)`), which nothing else in the loop
+    /// assigns, and no function within the body; with the node that its flow
+    /// assigns. (What the name is before a turn and past the last is no matter:
+    /// it is asked about within one.)
+    fn given_name(
+        &mut self,
+        members: &Members,
+        statement: Node,
+        over: Over,
+    ) -> Option<(Node, Named)> {
+        let ast = self.ast;
+        let target = statement.initializer(ast);
+        let name = past_marks(ast, target);
+        if name.kind(ast) != SyntaxKind::Identifier
+            || over.by == By::Entry
+            || !self.pay_walk(members.function)
+        {
+            return None;
+        }
+        let symbol = self.checker.get_resolved_symbol(name);
+        let declarations = self.checker.sym(symbol).declarations.clone();
+        let is_of_body = !declarations.is_empty()
+            && declarations.iter().all(|&declaration| {
+                get_containing_function(ast, declaration) == members.function
+                    && !is_node_descendant_of(ast, declaration, statement)
+            });
+        if !is_of_body {
+            return None;
+        }
+        let mut read_as = FxHashSet::default();
+        for found in uses_of(ast, members.function.body(ast), name.text(ast)) {
+            let is_within = get_containing_function(ast, found) != members.function;
+            if is_assignment_target(ast, found) {
+                let is_apart = !is_within && !is_node_descendant_of(ast, found, statement);
+                if found != name && !is_apart && self.is_name_of(found, symbol) {
+                    return None;
+                }
+            } else if !is_within
+                && is_node_descendant_of(ast, found, statement.statement(ast))
+                && self.is_name_of(found, symbol)
+            {
+                read_as.insert(found);
+            }
+        }
+        if over.by == By::Key {
+            read_as = self.reads_by(members, over.read, symbol, statement.statement(ast));
+        }
+        let named = Named {
+            statement,
+            over,
+            key: (over.by == By::Key).then_some(symbol),
+            element: read_as.iter().copied().min()?,
+            read_as: Rc::new(read_as),
+        };
+        Some((target, named))
     }
 
     /// The declaration, `declaration` or the second of the pattern `[key,
@@ -357,12 +348,20 @@ impl Rules<'_, '_, '_> {
         }
     }
 
-    /// What the `for (… of …)` `statement` goes over, with the declarations by one
-    /// of which its element may be named: `const e of v`, or the second of the
-    /// pairs of `v.entries()`.
-    fn element_declared(&mut self, statement: Node) -> (Over, Vec<Node>) {
+    /// What the `for (… of …)` or `for (… in …)` `statement` goes over, with the
+    /// declarations by one of which its element may be named: `const e of v`, or
+    /// the second of the pairs of `v.entries()`.
+    fn element_declared(&mut self, members: &Members, statement: Node) -> (Over, Vec<Node>) {
         let ast = self.ast;
-        let over = self.gone_over(statement.expression(ast));
+        let mut over = self.gone_over(members, statement.expression(ast));
+        if statement.kind(ast) == SyntaxKind::ForInStatement {
+            // (Every name of the object's own, and of what it inherits.)
+            over = Over {
+                read: past_casts(ast, statement.expression(ast)),
+                by: By::Key,
+                named: None,
+            };
+        }
         let array = over.read;
         let initializer = statement.initializer(ast);
         if statement.await_modifier(ast).is_some()
@@ -383,7 +382,7 @@ impl Rules<'_, '_, '_> {
             return (over, Vec::new());
         }
         let over = Over {
-            read: skip_parentheses(ast, callee.expression(ast)),
+            read: past_casts(ast, callee.expression(ast)),
             ..over
         };
         let mut second = Vec::new();
@@ -490,6 +489,7 @@ impl Rules<'_, '_, '_> {
             self.every_way(members, flow, &mut |rules, members, at, tested, outcome| {
                 let is_asked = |members: &Members, over: Over| {
                     (over.by != By::Element) == of_object
+                        && members.is_told_now(over)
                         && members
                             .path(over.read)
                             .is_some_and(|of| **of == *asked.path)
@@ -499,7 +499,7 @@ impl Rules<'_, '_, '_> {
                     .iter()
                     .position(|over| over.ended_at == at && over.statement == tested)
                 {
-                    let over = members.loops.get(index).map(Loop::over);
+                    let over = members.loops.get(index).map(|over| over.over);
                     return over.is_some_and(|over| {
                         is_asked(members, over) && {
                             let element = rules.each_wanted(over.by, element);
@@ -513,8 +513,11 @@ impl Rules<'_, '_, '_> {
                     .any(|test| {
                         is_asked(members, test.over) && {
                             let element = rules.each_wanted(test.over.by, element);
-                            test.callback.is_none()
-                                || rules.callback_tells(members, &test, element).shown
+                            test.callback.is_none() || {
+                                let told = rules.callback_tells(members, &test, element);
+                                members.note_unshown(told.unshown.as_deref().cloned());
+                                told.shown
+                            }
                         }
                     })
             })
@@ -576,6 +579,7 @@ impl Rules<'_, '_, '_> {
         // element, `row.every(…)`, is a test of that.)
         if let Some(test) = self.element_test(members, tested, outcome.map(|outcome| !outcome))
             && members.paths.contains_key(&test.over.read)
+            && members.is_told_now(test.over)
         {
             let element = self
                 .left_at(members, test.over.read, at, ty)
@@ -592,8 +596,9 @@ impl Rules<'_, '_, '_> {
                 over.statement.pos(ast) <= tested.pos(ast)
                     && tested.end(ast) <= over.statement.end(ast)
                     && over.statement != tested
+                    && members.is_told_now(over.over)
             })
-            .map(|(index, over)| (index, over.over(), over.given_at))
+            .map(|(index, over)| (index, over.over, over.given_at))
             .collect();
         within.into_iter().any(|(index, over, given_at)| {
             // (Nothing is written between the element's turn and its test.)
@@ -698,7 +703,7 @@ impl Rules<'_, '_, '_> {
                 let (length, is_any) = counted(ast, tested, outcome)?;
                 if let Some(call) = self.filter_named(members, length) {
                     return (!is_any)
-                        .then(|| self.given_each(call, "filter", false, None))
+                        .then(|| self.given_each(members, call, "filter", false, None))
                         .flatten();
                 }
                 if length.kind(ast) != SyntaxKind::PropertyAccessExpression {
@@ -706,10 +711,7 @@ impl Rules<'_, '_, '_> {
                 }
                 let Some(call) = filter_of(ast, length) else {
                     return (!is_any).then(|| Tested {
-                        over: Over {
-                            read: skip_parentheses(ast, length.expression(ast)),
-                            by: By::Element,
-                        },
+                        over: self.gone_over(members, length.expression(ast)),
                         callback: None,
                         kept: false,
                         flag: None,
@@ -718,13 +720,13 @@ impl Rules<'_, '_, '_> {
                 if is_any {
                     return None;
                 }
-                return self.given_each(call, "filter", false, None);
+                return self.given_each(members, call, "filter", false, None);
             }
         };
         if outcome != kept {
             return None;
         }
-        self.given_each(call, method, kept, flag)
+        self.given_each(members, call, method, kept, flag)
     }
 
     /// The call of `filter` that gives its value to the `const` whose count or
@@ -764,6 +766,7 @@ impl Rules<'_, '_, '_> {
     /// of an object's values.
     fn given_each(
         &mut self,
+        members: &Members,
         call: Node,
         method: &str,
         kept: bool,
@@ -778,14 +781,15 @@ impl Rules<'_, '_, '_> {
         if !self.is_builtin_member(callee) {
             return None;
         }
-        let mut over = self.gone_over(callee.expression(ast));
+        let mut over = self.gone_over(members, callee.expression(ast));
         if is_function_written(ast, callback) {
             if !get_function_flags(ast, callback).is_empty() {
                 return None;
             }
             let parameter = callback.parameters(ast).iter().next()?;
             (_, over.by) = self.value_named(parameter, over.by)?;
-        } else if over.by != By::Value && !(over.by == By::Entry && self.leaves_each_pair(callback))
+        } else if over.by != By::Value
+            && !(over.by == By::Entry && self.leaves_each(callback, By::Entry))
         {
             // (A guard given by its name: of an array, TypeScript narrows it.)
             return None;
@@ -814,8 +818,8 @@ impl Rules<'_, '_, '_> {
         subject.flag = test.flag;
         let flag = test.flag.map_or(SymbolId::NIL, |flag| flag.symbol);
         let key = (callback, subject.declared, element, test.kept, flag);
-        if let Some(&known) = self.callbacks.get(&key) {
-            return known;
+        if let Some(known) = self.callbacks.get(&key) {
+            return known.clone();
         }
         if self.nested >= NESTED || !self.pay_walk(callback) {
             return Told::default();
@@ -830,8 +834,9 @@ impl Rules<'_, '_, '_> {
         let told = returns.map_or(Told::default(), |returns| Told {
             shown: returns.wide.is_empty(),
             exact: returns.missed.is_empty(),
+            unshown: returns.unshown.map(Rc::new),
         });
-        self.callbacks.insert(key, told);
+        self.callbacks.insert(key, told.clone());
         told
     }
 
@@ -861,6 +866,7 @@ impl Rules<'_, '_, '_> {
         Told {
             shown: self.is_of(guarded, element),
             exact: self.is_of(element, guarded),
+            unshown: None,
         }
     }
 
@@ -986,7 +992,8 @@ impl Rules<'_, '_, '_> {
             return false;
         }
         let turns = self.turns_gone_on(members, index, turns);
-        let each = self.supposed_each_turn(members, label, &turns);
+        let mut each = self.supposed_each_turn(members, label, &turns);
+        each.extend(self.supposing_own(members, index, label, &turns));
         let held = std::mem::replace(&mut members.supposed, each);
         let is_shown = self.of_element(members, index, |rules, inner| {
             turns.iter().find_map(|&turn| {
@@ -999,9 +1006,7 @@ impl Rules<'_, '_, '_> {
             Some(None) => true,
             Some(Some(unshown)) => {
                 // (What a repair names: the first element's member left open.)
-                if members.unshown_element.is_none() {
-                    members.unshown_element = unshown;
-                }
+                members.note_unshown(unshown);
                 false
             }
             None => false,
@@ -1102,7 +1107,7 @@ impl Rules<'_, '_, '_> {
         let over = members.loops.get_mut(index)?;
         let known = over.members.take();
         let (element, read_as) = (over.element, Rc::clone(&over.read_as));
-        let (given_at, gone_over) = (over.given_at, over.over());
+        let (given_at, gone_over) = (over.given_at, over.over);
         let mut inner = match known {
             Some(inner) => inner,
             // (What the whole body reads is read for each loop.)

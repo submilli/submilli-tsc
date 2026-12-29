@@ -43,6 +43,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Rules;
 use super::members::past_marks;
+use super::missing::Shorteners;
+use super::throws::Within;
 use crate::ast::{
     Ast, get_class_extends_heritage_element, get_combined_modifier_flags, get_containing_function,
     get_function_flags, get_immediately_invoked_function_expression, get_source_file_of_node,
@@ -246,6 +248,18 @@ pub(super) struct Writers {
     /// The functions that throw nothing, of those asked about (`throws`), each
     /// with whether that is of what is given surely.
     pub(super) quiet: FxHashSet<(Node, bool)>,
+    /// The calls of each function asked about that may shorten an array, or
+    /// (`true`) give the member that holds one another (`missing`).
+    pub(super) shorteners: FxHashMap<(Node, bool), Option<Shorteners>>,
+    /// Those of each function that shorten what one name alone holds.
+    pub(super) own_shorteners: FxHashMap<(SymbolId, Node), Option<Shorteners>>,
+    /// Whether the variable of each index asked about is only stepped up (`true`), or
+    /// only down (`missing`).
+    pub(super) stepped: FxHashMap<(SymbolId, bool), bool>,
+    /// Whether the value of each name, or what each function gives back, may be
+    /// missing, of those asked about: through so many names more, in the functions
+    /// that are being run (`missing`).
+    pub(super) missing: FxHashMap<(Node, usize, Within), bool>,
     /// Whether the block of each `try` asked about throws nothing.
     pub(super) quiet_tries: FxHashMap<Node, bool>,
 }
@@ -801,7 +815,7 @@ impl Rules<'_, '_, '_> {
     /// `const` of a literal or a `new` that `run` makes, of which it only
     /// reads and calls members, or returns it; or one made outside of it
     /// ([`Self::is_held_alone`]).
-    fn is_held_here(&mut self, object: Node, run: Node) -> bool {
+    pub(super) fn is_held_here(&mut self, object: Node, run: Node) -> bool {
         let ast = self.ast;
         if object.kind(ast) != SyntaxKind::Identifier {
             return false;

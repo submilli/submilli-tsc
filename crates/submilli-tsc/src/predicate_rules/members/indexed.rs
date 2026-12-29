@@ -37,8 +37,9 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::assigned::{assigned_by, turned_over, write_of};
-use super::elements::{By, Loop};
-use super::{Members, Path, operands_of};
+use super::elements::Loop;
+use super::lists::{By, Over};
+use super::{Members, operands_of};
 use crate::ast::{
     Ast, get_containing_function, is_assignment_target, is_node_descendant_of, skip_parentheses,
 };
@@ -68,9 +69,9 @@ enum Way {
 struct Bound {
     index: SymbolId,
     way: Way,
-    /// The read of the array whose length it is; none of one that goes down,
-    /// which starts by it.
-    array: Option<Node>,
+    /// The array whose length it is, or the list of an object's values; none of
+    /// one that goes down, which starts by it.
+    array: Option<Over>,
     /// Whether each turn asks that there is an element at the index, however
     /// many there are by then: `i < v.length` alone.
     is_asked_anew: bool,
@@ -178,6 +179,11 @@ fn condition_of(ast: &Ast, statement: Node) -> Node {
     }
 }
 
+/// Whether `one` and `other` are of one array, or of one list.
+fn is_same(members: &Members, one: Over, other: Over) -> bool {
+    one.named == other.named && members.paths.get(&one.read) == members.paths.get(&other.read)
+}
+
 impl Rules<'_, '_, '_> {
     /// The loop `statement`, a `for` or a `while`, where its condition is by an
     /// index.
@@ -228,7 +234,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether `node` is the name of `symbol`.
-    pub(super) fn is_name_of(&mut self, node: Node, symbol: SymbolId) -> bool {
+    pub(in crate::predicate_rules) fn is_name_of(&mut self, node: Node, symbol: SymbolId) -> bool {
         let node = skip_parentheses(self.ast, node);
         node.kind(self.ast) == SyntaxKind::Identifier
             && self.checker.get_resolved_symbol(node) == symbol
@@ -326,7 +332,7 @@ impl Rules<'_, '_, '_> {
         end: Node,
         less: bool,
         statement: Node,
-    ) -> Option<Node> {
+    ) -> Option<Over> {
         let ast = self.ast;
         let mut end = skip_parentheses(ast, end);
         let mut less = less;
@@ -357,13 +363,25 @@ impl Rules<'_, '_, '_> {
                 SyntaxKind::PropertyAccessExpression
                     if !less && end.name(ast).text(ast) == "length" =>
                 {
-                    let array = skip_parentheses(ast, end.expression(ast));
-                    return members.paths.contains_key(&array).then_some(array);
+                    return self.array_read(members, end.expression(ast));
                 }
                 _ => return None,
             }
         }
         None
+    }
+
+    /// The array, a path of the value, that `node` reads, or the list of an
+    /// object's values that it names, whose element at an index is one of what is
+    /// gone over.
+    fn array_read(&mut self, members: &Members, node: Node) -> Option<Over> {
+        let over = self.gone_over(members, node);
+        let is_list = match over.by {
+            By::Element => true,
+            By::Value => over.named.is_some(),
+            By::Entry | By::EntryValue | By::Key => false,
+        };
+        (is_list && members.paths.contains_key(&over.read)).then_some(over)
     }
 
     /// Whether the body writes nothing the type names between `declaration` and
@@ -401,9 +419,8 @@ impl Rules<'_, '_, '_> {
         let given_at = at.given_at.unwrap_or(ended_at);
         let antecedents = label.get_flow(ast).antecedents.clone();
         let (&start, back) = antecedents.split_first()?;
-        let array = self.array_from(members, &by, start)?;
-        let path = Rc::clone(members.paths.get(&array)?);
-        let Steps { steps, read_as } = self.steps_of(members, uses, &by, &path)?;
+        let over = self.array_from(members, &by, start)?;
+        let Steps { steps, read_as } = self.steps_of(members, uses, &by, over)?;
         let element = read_as.iter().copied().max()?;
         let is_read_right = if by.bound.way == Way::DownPast {
             read_as.iter().all(|&read| {
@@ -430,8 +447,8 @@ impl Rules<'_, '_, '_> {
         }
         Some(Loop {
             statement: by.statement,
-            array,
-            by: By::Element,
+            over,
+            key: None,
             ended_at,
             given_at,
             label,
@@ -446,7 +463,7 @@ impl Rules<'_, '_, '_> {
 
     /// The array that the loop `by` goes over, where its index is at the first
     /// element of its way at `start`, the flow before the loop.
-    fn array_from(&mut self, members: &Members, by: &Indexed, start: FlowNodeId) -> Option<Node> {
+    fn array_from(&mut self, members: &Members, by: &Indexed, start: FlowNodeId) -> Option<Over> {
         let ast = self.ast;
         let mut array = by.bound.array;
         let mut met: FxHashSet<FlowNodeId> = FxHashSet::default();
@@ -496,7 +513,7 @@ impl Rules<'_, '_, '_> {
                     let is_less = way == Way::Down;
                     let of = self.array_of_length(members, value, is_less, by.statement)?;
                     if let Some(array) = array
-                        && members.paths.get(&array) != members.paths.get(&of)
+                        && !is_same(members, array, of)
                     {
                         return None;
                     }
@@ -543,14 +560,14 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The steps of the index of the loop `by`, and the reads by it of an
-    /// element of the array at `path`; none where the body assigns the index in
+    /// element of the array `over`; none where the body assigns the index in
     /// another way within the loop, or a function within it does.
     fn steps_of(
         &mut self,
         members: &Members,
         uses: &Uses,
         by: &Indexed,
-        path: &Path,
+        over: Over,
     ) -> Option<Steps> {
         let ast = self.ast;
         let index = by.bound.index;
@@ -564,15 +581,18 @@ impl Rules<'_, '_, '_> {
         if !self.pay(count(assigned).saturating_add(count(read_by)) / 16) {
             return None;
         }
-        let is_read = |node: &Node| {
-            let array = skip_parentheses(ast, node.expression(ast));
-            is_in(*node, body) && members.paths.get(&array).is_some_and(|of| of == path)
-        };
-        let read_as = read_by.into_iter().flatten().copied().filter(is_read);
         let mut found = Steps {
             steps: FxHashSet::default(),
-            read_as: read_as.collect(),
+            read_as: FxHashSet::default(),
         };
+        for &node in read_by.into_iter().flatten() {
+            if is_in(node, body)
+                && let Some(array) = self.array_read(members, node.expression(ast))
+                && is_same(members, array, over)
+            {
+                found.read_as.insert(node);
+            }
+        }
         for &node in assigned.into_iter().flatten() {
             let is_asked = is_in(node, condition_of(ast, by.statement));
             if get_containing_function(ast, node) != members.function

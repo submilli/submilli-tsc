@@ -52,16 +52,20 @@ mod elements;
 mod every;
 mod finally;
 mod indexed;
+mod lists;
 mod pairs;
 mod supposed;
 
 pub(super) use assigned::Flag;
-pub(super) use assigned::past_marks;
 use assigned::{Assigned, Tally};
+pub(super) use assigned::{past_marks, turned_over, write_of};
 use elements::Loop;
 pub(super) use elements::Told;
 pub(super) use every::Tests;
 use finally::{Past, Ways};
+pub(super) use lists::past_casts;
+use lists::{Lists, may_be_a_list};
+pub(super) use pairs::uses_of;
 use supposed::{Met, Supposition, TypeKey, met_by, passes_tests};
 
 use std::rc::Rc;
@@ -151,6 +155,8 @@ pub(super) struct Members {
     everies: Vec<(Node, Node)>,
     /// The loops of the body over the elements of what is a path of the value.
     loops: Vec<Loop>,
+    /// The names of the lists of an object's members.
+    lists: Lists,
     /// Whether a loop that ran over all elements is asked about too.
     asks_loops: bool,
     /// Where a walk back ends with nothing told: where the value of a loop's
@@ -181,9 +187,12 @@ pub(super) struct Members {
     /// The names that were given their values on the way to what is asked now,
     /// each within the question before.
     given_names: Vec<SymbolId>,
-    /// The member of a loop's element that no test shows, of the first loop
-    /// that leaves one open.
+    /// The member of an element that no test shows, of the first loop, or function
+    /// given to a call for each, that leaves one open.
     unshown_element: Option<Unshown>,
+    /// Whether tests of the elements left two members open, each perhaps shown by
+    /// the other: neither is named.
+    are_two_unshown: bool,
     /// What the body's writes undo.
     pub(super) undone: Writes,
     /// The least level of a write that undoes what is asked now.
@@ -201,6 +210,7 @@ pub(super) struct Members {
 }
 
 /// What leaves the value not shown to be of its type.
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Unshown {
     /// A member of it that no test shows to be of the type `wanted`, as a
     /// message names it (`v.name`).
@@ -233,6 +243,28 @@ impl Asked<'_> {
 }
 
 impl Members {
+    /// Notes the member of an element that a test of the elements left open: the
+    /// first, unless another test left another.
+    fn note_unshown(&mut self, unshown: Option<Unshown>) {
+        let Some(unshown) = unshown.filter(|_| !self.are_two_unshown) else {
+            return;
+        };
+        match &self.unshown_element {
+            None => self.unshown_element = Some(unshown),
+            Some(known) if *known != unshown => {
+                self.unshown_element = None;
+                self.are_two_unshown = true;
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// The member noted, which is forgotten.
+    fn take_unshown(&mut self) -> Option<Unshown> {
+        self.are_two_unshown = false;
+        self.unshown_element.take()
+    }
+
     /// Whether the steps are spent, so that what is not shown may be so.
     pub(super) fn is_spent(&self) -> bool {
         self.steps == 0
@@ -293,7 +325,10 @@ impl Rules<'_, '_, '_> {
         let ast = self.ast;
         let parameter = subject
             .reference
-            .filter(|reference| reference.kind(ast) == SyntaxKind::Identifier)
+            .filter(|reference| {
+                reference.kind(ast) == SyntaxKind::Identifier
+                    && !subject.read_as.contains(reference)
+            })
             .map(|reference| reference.parent(ast).symbol(ast));
         let is_this = subject
             .reference
@@ -317,6 +352,7 @@ impl Rules<'_, '_, '_> {
             copies: FxHashMap::default(),
             everies: everies.to_vec(),
             loops: Vec::new(),
+            lists: Lists::default(),
             asks_loops: false,
             given_at: None,
             turn: None,
@@ -330,6 +366,7 @@ impl Rules<'_, '_, '_> {
             names_at: FxHashMap::default(),
             given_names: Vec::new(),
             unshown_element: None,
+            are_two_unshown: false,
             undone,
             floor: Level::May,
             apart: WAYS,
@@ -345,6 +382,7 @@ impl Rules<'_, '_, '_> {
         // are read past it, and a path's expression is asked below.)
         let mut met: FxHashSet<(SymbolId, Path)> = FxHashSet::default();
         let mut loops = Vec::new();
+        let mut lists = Vec::new();
         let mut stack = vec![function.body(ast)];
         while let Some(node) = stack.pop() {
             if is_function_like(ast, node) || crate::ast::is_class_like(ast, node) {
@@ -352,13 +390,19 @@ impl Rules<'_, '_, '_> {
             }
             if node.kind(ast) == SyntaxKind::VariableDeclaration {
                 members.has_names |= node.name(ast).kind(ast) == SyntaxKind::Identifier;
+                if may_be_a_list(ast, node) {
+                    lists.push(node);
+                }
                 if is_var_const(ast, node) {
                     self.name_parts(node, is_this, &mut names, &mut members.cast);
                 }
             }
             if matches!(
                 node.kind(ast),
-                SyntaxKind::ForOfStatement | SyntaxKind::ForStatement | SyntaxKind::WhileStatement
+                SyntaxKind::ForInStatement
+                    | SyntaxKind::ForOfStatement
+                    | SyntaxKind::ForStatement
+                    | SyntaxKind::WhileStatement
             ) {
                 loops.push(node);
             }
@@ -388,6 +432,7 @@ impl Rules<'_, '_, '_> {
         let mut replacing = Replacing::default();
         let stale = self.note_read_of_stale(&mut members, &mut replacing);
         members.given = self.members_given(&members, &stale, &mut replacing);
+        members.lists = self.lists_named(&members, &lists);
         members.loops = self.loops_over(&members, &loops);
         self.note_unfounded(&mut members);
         members
@@ -827,7 +872,7 @@ impl Rules<'_, '_, '_> {
             };
             // (What the body tests again may rule out what is left, and what is
             // left then is what no test shows.)
-            let element = members.unshown_element.take();
+            let element = members.take_unshown();
             let by_names = self.aside(members, |rules, members| {
                 let known = rules.names_known(members, flow);
                 if known.is_empty() {
@@ -836,12 +881,16 @@ impl Rules<'_, '_, '_> {
                 let shown = rules.supposing(members, known, |rules, members| {
                     rules.is_shown(members, asked, ty, false)
                 });
+                // (Where the steps are spent, what is left is none that no test shows.)
+                if members.is_spent() {
+                    members.take_unshown();
+                }
                 shown.map_err(|left| left.filter(|_| !members.is_spent()))
             });
             if let Err(left) = by_names
                 && !self.is_ruled_out(members, flow)
             {
-                let by_names = members.unshown_element.take().filter(|_| left.is_some());
+                let by_names = members.take_unshown();
                 return Err(by_names.or(left).or(element).or(unshown));
             }
         }
@@ -969,8 +1018,12 @@ impl Rules<'_, '_, '_> {
             if is_function_like(ast, node) || !members.take() {
                 continue;
             }
+            // (The name of a list stands for the object that it was made of.)
+            let read = self
+                .list_named(members, node)
+                .map_or(node, |list| list.read);
             if members
-                .path(node)
+                .path(read)
                 .is_some_and(|read| read.starts_with(path))
                 || path
                     .split_last()
@@ -2468,7 +2521,11 @@ fn ways_joined(ast: &Ast, flow: FlowNodeId, members: &Members) -> Vec<FlowNodeId
 
 /// The test `tested` past its parentheses and `!`s, with the outcome it has
 /// where the whole has `outcome`.
-fn past_negations(ast: &Ast, tested: Node, outcome: Option<bool>) -> (Node, Option<bool>) {
+pub(super) fn past_negations(
+    ast: &Ast,
+    tested: Node,
+    outcome: Option<bool>,
+) -> (Node, Option<bool>) {
     let mut at = skip_parentheses(ast, tested);
     let mut outcome = outcome;
     while at.kind(ast) == SyntaxKind::PrefixUnaryExpression

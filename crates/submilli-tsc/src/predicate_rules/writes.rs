@@ -46,6 +46,7 @@
     clippy::cast_precision_loss
 )]
 
+mod again;
 mod each_guard;
 mod objects;
 
@@ -509,6 +510,7 @@ impl Rules<'_, '_, '_> {
         for act in acts.iter() {
             levels_known.push(self.levels_of_act(act, &compared));
         }
+        self.leave_written_again(&acts, &mut levels_known, (tests.around.value, ty));
         self.note_late(&mut undone, &acts, &mut levels_known);
         for (act, &(levels, may_fill)) in acts.iter().zip(&levels_known) {
             if levels.is_none() {
@@ -571,7 +573,12 @@ impl Rules<'_, '_, '_> {
     /// Whether `at` is in a `finally` that runs past a `return`, a `break` or
     /// a `continue` of its `try`: the flow that leaves by one does not pass
     /// the `finally`. `known` are the `try`s that were asked about.
-    fn is_past_a_jump(&self, at: Node, function: Node, known: &mut FxHashMap<Node, bool>) -> bool {
+    pub(super) fn is_past_a_jump(
+        &self,
+        at: Node,
+        function: Node,
+        known: &mut FxHashMap<Node, bool>,
+    ) -> bool {
         let ast = self.ast;
         let mut within = at;
         while within.is_some() && within != function {
@@ -590,7 +597,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether `block` has a `return`, a `break` or a `continue`.
-    fn jumps(&self, block: Node) -> bool {
+    pub(super) fn jumps(&self, block: Node) -> bool {
         let ast = self.ast;
         let mut stack = vec![block];
         while let Some(node) = stack.pop() {
@@ -657,7 +664,7 @@ impl Rules<'_, '_, '_> {
 
     /// What `doing` writes, each through a cast where the call `through_cast`
     /// gives it a value so; none where it may write anything.
-    fn writes_of(&mut self, doing: Doing, through_cast: bool) -> Option<Vec<Effect>> {
+    pub(super) fn writes_of(&mut self, doing: Doing, through_cast: bool) -> Option<Vec<Effect>> {
         match doing {
             Doing::Unknown => None,
             Doing::Writes(effect) => Some(vec![effect]),
@@ -1684,7 +1691,7 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether the range of `node` holds that of `other`.
-    fn holds(&self, node: Node, other: Node) -> bool {
+    pub(super) fn holds(&self, node: Node, other: Node) -> bool {
         let ast = self.ast;
         node.is_some() && node.pos(ast) <= other.pos(ast) && other.end(ast) <= node.end(ast)
     }

@@ -104,8 +104,9 @@ impl<'a> Binder<'a> {
         }
         // SUBMILLI INTERVENTION (O-43): in `submilli` mode (`call_sites`) a
         // test of what a cast in place holds (`typeof (v as { id?: unknown
-        // }).id === "string"`), and one by an order or a length (`i <
-        // v.length`, `errors.length > 0`), is a flow node too, for the
+        // }).id === "string"`), one by an order or a length (`i <
+        // v.length`, `errors.length > 0`), and one of each member of an object
+        // (`Object.values(v).every(…)`), is a flow node too, for the
         // layer's rule of a written type predicate (row `user-predicates`), in
         // a function that writes one; no other walk narrows by it, and `pin`
         // mode has none;
@@ -113,7 +114,8 @@ impl<'a> Binder<'a> {
         if !is_narrowing_expression(self.ast, expression)
             && !(self.call_sites
                 && (tests_through_cast(self.ast, expression)
-                    || is_condition_by_count(self.ast, expression))
+                    || is_condition_by_count(self.ast, expression)
+                    || is_condition_of_each_member(self.ast, expression))
                 && is_in_written_guard(self.ast, expression))
         {
             return antecedent;
@@ -2903,6 +2905,34 @@ fn is_condition_by_count(ast: &Ast, test: Node) -> bool {
         }
         _ => false,
     }
+}
+
+// SUBMILLI INTERVENTION (O-43): whether `test` is a call of `every` or `some`
+// on what `Object.values`, `entries` or `keys` gives of an object
+// (`create_flow_condition`), which holds no reference that a walk narrows; Go:
+// binder/binder.go:isNarrowingExpression
+fn is_condition_of_each_member(ast: &Ast, test: Node) -> bool {
+    let called = |node: Node, methods: &[&str]| {
+        let node = skip_parentheses(ast, node);
+        if node.kind(ast) != SyntaxKind::CallExpression {
+            return None;
+        }
+        let callee = skip_parentheses(ast, node.expression(ast));
+        (callee.kind(ast) == SyntaxKind::PropertyAccessExpression
+            && methods.contains(&callee.name(ast).text(ast)))
+        .then(|| skip_parentheses(ast, callee.expression(ast)))
+    };
+    let mut test = skip_parentheses(ast, test);
+    while test.kind(ast) == SyntaxKind::PrefixUnaryExpression
+        && test.operator(ast) == SyntaxKind::ExclamationToken
+    {
+        test = skip_parentheses(ast, test.operand(ast));
+    }
+    called(test, &["every", "some"])
+        .and_then(|list| called(list, &["values", "entries", "keys"]))
+        .is_some_and(|holder| {
+            holder.kind(ast) == SyntaxKind::Identifier && holder.text(ast) == "Object"
+        })
 }
 
 // SUBMILLI INTERVENTION (O-43): whether a function around `node` writes a

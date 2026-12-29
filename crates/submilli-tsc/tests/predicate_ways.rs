@@ -781,11 +781,11 @@ export function f(v: unknown): v is string[] { const errors: string[] = []; if (
 export function f(v: unknown[][]): v is string[][] { let ok = true; for (const r of v) {
   r.forEach((e) => { if (typeof e !== "string") ok = false; }); } return ok; }
 
-//// STC0082: forEach in a try (I-900)
+//// ok: forEach in a try
 export function f(v: unknown[]): v is string[] { let ok = true; try { v.forEach((e) => {
   if (typeof e !== "string") ok = false; }); } finally { console.log("x"); } return ok; }
 
-//// STC0082: forEach in a try, catch false (I-900)
+//// ok: forEach in a try, catch false
 export function f(v: unknown[]): v is string[] { let ok = true; try { v.forEach((e) => {
   if (typeof e !== "string") ok = false; }); } catch { ok = false; } return ok; }
 
@@ -875,7 +875,7 @@ function g(): boolean { return st.n > 0; }
 export function f(v: unknown[]): v is string[] { let ok = true; while (g()) {
   v.forEach((e) => { if (typeof e !== "string") ok = false; }); } return ok; }
 
-//// STC0083: else if, told of a type at once (I-900)
+//// ok: else if, told of a type at once
 export function f(v: unknown): v is string[] | string { let ok = true; if (Array.isArray(v)) {
   v.forEach((e) => { if (typeof e !== "string") ok = false; }); } else if (typeof v !== "string") ok = false; return ok; }
 
@@ -1044,7 +1044,7 @@ export function f(v: unknown, n: number): v is string { let ok = typeof v === "s
 //// STC0082: sets where not, other flag
 export function f(v: unknown, n: number[]): v is string { let ok = typeof v === "string"; let b = false; for (const e of n) { if (!ok) b = true; } return ok || b; }
 
-//// STC0082: for of a name declared before (I-900)
+//// ok: for of a name declared before
 export function f(v: unknown[]): v is string[] { let e: unknown = 1; let ok = true; for ((e) of v) { if (typeof e !== "string") ok = false; } return ok; }
 
 //// STC0082: n1
@@ -1214,7 +1214,7 @@ export function f(v: { a: unknown } | null): v is { a: string } { try { return t
 //// STC0082: of a null
 export function f(v: { a: unknown } | null): v is { a: string } | null { try { return typeof v!.a === "string"; } catch { return false; } }
 
-//// STC0083: loop by an index, whose read may throw (I-900)
+//// ok: loop by an index
 export function f(v: unknown): v is string[] { try { if (!Array.isArray(v)) return false; for (let i = 0; i < v.length; i++) { if (typeof v[i] !== "string") return false; } return true; } catch { return false; } }
 
 //// STC0083: a narrowed member past a call that may write it
@@ -1262,7 +1262,7 @@ export function f(v: { a: unknown }): v is { a: string } { if (typeof v.a !== "s
 fn a_write_that_the_types_hide_undoes_the_test_by_a_name() {
     check(
         r#"
-//// STC0082: given its own member again (I-900)
+//// ok: given its own member again
 export function f(v: { u: { t: { a: unknown } } }, w: { u: { t: { a: unknown } } }): v is { u: { t: { a: string } } } {
   const u = v.u; w.u = v.u; const t = u.t; return typeof t.a === "string"; }
 

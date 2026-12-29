@@ -62,6 +62,7 @@
 )]
 
 mod members;
+mod missing;
 mod throws;
 mod writers;
 mod writes;
@@ -72,7 +73,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use members::{Flag, Members, Tests, Told, Unshown};
-use writers::{Writers, is_host_module};
+use writers::{PRIMITIVE, Writers, is_host_module};
 use writes::{Around, Guards, Ways, Writes};
 
 use crate::ast::{
@@ -1032,9 +1033,10 @@ impl Rules<'_, '_, '_> {
     /// that the array is assignable to no type of
     /// ([`Self::is_array_record`]), as `unknown[]` tested of a `Record<string,
     /// unknown>` is, or `Json[]` of a `{ [key: string]: Json }` (row
-    /// `record-guard-array`, O-208): the guard's `false` for an array hides
-    /// no value of its own type. A `ty` that states such a member itself is
-    /// held to it.
+    /// `record-guard-array`, O-208), or both an array and a primitive, as
+    /// TypeScript narrows a `string` where `Array.isArray(v)` is `true`: the
+    /// guard's `false` for an array hides no value of its own type. A `ty` that
+    /// states such a member itself is held to it.
     fn but_array_records(&mut self, left: TypeId, ty: TypeId) -> TypeId {
         let members = self.parts_of(left, TypeFlags::UNION);
         let mut kept = Vec::with_capacity(members.len());
@@ -1056,9 +1058,9 @@ impl Rules<'_, '_, '_> {
     }
 
     /// Whether `ty` is an intersection of arrays and of an object of a
-    /// `string` index signature to which none of them is assignable. (An
-    /// array is to one of a `number` index signature alone, and to one of
-    /// `any`.)
+    /// `string` index signature to which none of them is assignable, or of a
+    /// primitive, which no array is. (An array is to one of a `number` index
+    /// signature alone, and to one of `any`.)
     fn is_array_record(&mut self, ty: TypeId) -> bool {
         let (arrays, others): (Vec<TypeId>, Vec<TypeId>) = self
             .parts_of(ty, TypeFlags::INTERSECTION)
@@ -1066,10 +1068,11 @@ impl Rules<'_, '_, '_> {
             .partition(|&part| self.checker.is_array_or_tuple_type(part));
         !arrays.is_empty()
             && others.into_iter().any(|other| {
-                self.has_string_index(other)
-                    && !arrays
-                        .iter()
-                        .any(|&array| self.checker.is_type_assignable_in_profile(array, other))
+                self.checker.ty(other).flags.intersects(PRIMITIVE)
+                    || self.has_string_index(other)
+                        && !arrays
+                            .iter()
+                            .any(|&array| self.checker.is_type_assignable_in_profile(array, other))
             })
     }
 

@@ -43,9 +43,10 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::assigned::{
-    Tally, Turned, added_to, assigned_by, constant, counted, past_marks, write_of,
+    Tally, Turned, added_to, assigned_by, constant, counted, is_method, past_marks, write_of,
 };
 use super::finally::{Past, Place, Ways};
+use super::lists::past_casts;
 use super::{Members, WAYS, operands_of, past_negations};
 use crate::ast::{get_assignment_target, get_containing_function, skip_parentheses};
 use crate::predicate_rules::Rules;
@@ -762,7 +763,11 @@ impl Rules<'_, '_, '_> {
                         operand.kind(ast) == SyntaxKind::Identifier
                             && self.checker.get_resolved_symbol(operand) == symbol
                     });
-                if !own.is_empty() && !rest.is_empty() {
+                // (`ok = ok` leaves it as it was, whatever that is.)
+                if rest.is_empty() {
+                    return End::Passes(Vec::new());
+                }
+                if !own.is_empty() {
                     others = rest;
                     every = Some(all);
                     break;
@@ -915,6 +920,70 @@ impl Rules<'_, '_, '_> {
             stack.extend(self.before(members, at));
         }
         held
+    }
+
+    /// The ways of the loop `index` of `members`, from the ends `turns` of its
+    /// turns to its `label`, on which its key names a member of the object's own:
+    /// a turn past `Object.hasOwn(v, k)` that is `false` is one of a member that
+    /// it inherits, which is none of those that count (row
+    /// `index-signature-by-values`, O-506).
+    pub(super) fn supposing_own(
+        &mut self,
+        members: &mut Members,
+        index: usize,
+        label: FlowNodeId,
+        turns: &[FlowNodeId],
+    ) -> Option<Rc<Supposition>> {
+        let (over, key) = members
+            .loops
+            .get(index)
+            .and_then(|over| Some((over.over, over.key?)))?;
+        let mut ends = FxHashMap::default();
+        let mut met: FxHashSet<FlowNodeId> = FxHashSet::default();
+        met.insert(label);
+        let mut stack = turns.to_vec();
+        while let Some(at) = stack.pop() {
+            if at.is_nil() || !met.insert(at) {
+                continue;
+            }
+            if !members.take() {
+                return None;
+            }
+            if let Some((tested, outcome)) = self.test_at(members, at) {
+                let (tested, outcome) = past_negations(self.ast, tested, outcome);
+                if outcome == Some(false) && self.is_test_of_own(members, tested, over.read, key) {
+                    ends.insert(at, End::RuledOut);
+                    continue;
+                }
+            }
+            stack.extend(self.before(members, at));
+        }
+        (!ends.is_empty()).then(|| Rc::new(members.supposition(None, ends)))
+    }
+
+    /// Whether `call` asks whether the object that `read` reads has a member of
+    /// its own of the name `key`: `Object.hasOwn(v, k)`.
+    fn is_test_of_own(&mut self, members: &Members, call: Node, read: Node, key: SymbolId) -> bool {
+        let ast = self.ast;
+        if !is_method(ast, call, "hasOwn") {
+            return false;
+        }
+        let holder = skip_parentheses(
+            ast,
+            skip_parentheses(ast, call.expression(ast)).expression(ast),
+        );
+        let mut arguments = call.arguments(ast).iter();
+        let (Some(object), Some(name)) = (arguments.next(), arguments.next()) else {
+            return false;
+        };
+        let object = past_casts(ast, object);
+        holder.kind(ast) == SyntaxKind::Identifier
+            && holder.text(ast) == "Object"
+            && self.is_global(holder)
+            && self.is_name_of(name, key)
+            && members.paths.get(&object).is_some()
+            && members.paths.get(&object) == members.paths.get(&read)
+            && self.root_of(object, &members.names) == self.root_of(read, &members.names)
     }
 
     /// Whether no value comes to `flow`, by the tests of one member there

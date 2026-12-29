@@ -16333,23 +16333,27 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 
 ## I-900 — A guard whose body calls something the member proof cannot follow is rejected
 
-- What is left of it since PRF-201 (D-1471 to D-1478), each a right guard refused as STC0082 with its
-  repair unless it says otherwise. `crates/submilli-tsc/tests/predicate_ways.rs`, `predicate_proofs.rs` and
-  `predicate_outcomes.rs` state most ("(I-900)" in a case's name).
+- What is left of it since PRF-213 (D-1555 to D-1562), each a right guard refused as STC0082 with its
+  repair unless it says otherwise. `crates/submilli-tsc/tests/predicate_lists.rs`, `predicate_ways.rs`,
+  `predicate_proofs.rs` and `predicate_outcomes.rs` state most ("(I-900)" in a case's name).
 - TypeScript: accepted, as it holds a guard to nothing.
 - **A call past the tests that may write anything:** a function that a user package exports, or that a
   parameter holds, but a type guard (O-436); a method of a `Map` or a `Set` that is given a function, of any where a package or a
   class of the program may extend it; an iterator's `next()`; a `toString()` of an object; a method of an
   instance in a package. *Why:* what runs is not in the program, or not told. The same call before the
   tests is accepted.
-- **A list of an object's own members by its name:** `const values = Object.values(v); return
-  values.every(…)`, and a `for`-`in`. The call in place is accepted (rows `index-signature-by-values`,
-  O-506, and `guard-by-unknown-function`, O-436; PRF-112). *Why:* the list is known by the call alone.
+- **A list of an object's own members, by more than its name** (D-1557): an index over the list of its keys or
+  its entries (`v[ks[i]]`, `es[i][1]`), a pair or the names of a pattern declared before the loop (`for ([k, e] of
+  Object.entries(v))`), a list made anew at each step (`i < Object.values(v).length`), and one that is given
+  to a call or to another name. *Why:* what is read is known by one name of the list, one declaration of the
+  element, and nothing that may change either.
 - **The prelude's `assert(…)`**: CD-147, `Approved` (D-1449; SUB-2884; PRF-134).
-- **A `forEach` that assigns a flag in a `try`, or past a `break` or `continue` of its block** (D-1475).
-  *Why:* its call may have ended early, or not run, and the flow graph joins the ways there.
-- **`v!.forEach(…)`, `for (const e of v[i]!)`, `for (x of v)` with a name declared before.** *Why:* the
-  element is known by a declaration of its own, and the array by a path without marks.
+- **A `forEach` that assigns a flag in a `try` whose `catch` may run** (D-1555), though it throws on or returns,
+  and one past a `break` that something else than the flag or the elements decides. *Why:* its call may have
+  ended early, or not run, and the flow graph joins the ways there.
+- **A flag that a `finally` gives a value past a jump that needs none of it** (D-1555; accepted before PRF-213):
+  `for (const e of v) { try { if (e === "skip") continue; } finally { if (typeof e !== "string") ok = false; } }`.
+  *Why:* the pin's flow past the `continue` does not pass the `finally`, so what it gives the flag is not seen.
 - **A write that never undoes the test:** a callback of a branch that never runs (`if (ctx.n > 0) {
   [1].forEach(() => { w.a = 2; }); }` where no caller has `n > 0`): not to be proved. `for (w.a of [1,
   "z"])`, whose last value alone is right: the order of the elements is not followed. A list emptied in a
@@ -16358,8 +16362,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   call may replace what holds `a`, and does so by a right value; `w.k = "a"; return v.k === "a";` past a
   refused guard of another kind; and a name of a member past two writes, tested between them. *Why:* the
   proof does not relate two writes, or a write and a later test.
-- **A flag given itself in a loop:** `ok = ok`, and `ok = ok && ok` before another loop that sets it, or two
-  flags given one another (D-1474); in part accepted before PRF-201. *Why:* each turn supposes the name anew.
+- **Two flags given one another in a loop** (`a = b; … b = a && b;`; D-1474, D-1560), STC0082 or STC0083.
+  *Why:* each turn supposes one name, not two at once.
 - **A write into another object past a test, which its type tells from the value** (`w.a = 5` of a `w: { a:
   number }`, `if (o.k === "c") { o.y = null; }` past a test of a `B`, a `finally` with one). *Why:* the types do not tell which object it is: a cast, an
   `in`, or a guard or a kind told before a write may have the value held at a type that it is no longer of
@@ -16370,15 +16374,16 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   guards of a union.
 - **A `catch` past what may throw** (STC0083, D-1476): a member read in a package or beside one, a function
   that calls itself or is called through more than 8 others (it may run out of stack), a call of the
-  library but those of `throws.rs`, a read of an element or a key by an index (`xs[3] === 1`, `v[i]` in a
-  loop), which throws where a missing one is stored or passed (row `missing-value`).
-- **A name read of a name of a member past `w.u = v.u`**, which gives the object its own member again.
-  *Why:* the values of two writes are not compared.
-- **A flag told of a union's type by `else if`, all at once** (STC0083).
-- An element's member that no test shows is named for a loop, not for `every` and `forEach`.
+  library but those of `throws.rs`, a constant list of the module (it may be read before it is declared), a read
+  of an element or a key by an index in place, but of a parameter within its bounds in a guard that writes nothing
+  (`xs[3] === 1`), which throws where a missing one is stored or passed (row `missing-value`; I-2486), and a name
+  of a pattern (`const { rows } = o; rows.length`), whose part may be missing.
+- **`v.u = v.u`** of the value itself past a test of `v.u.t`, and `w.u = v.u` where the predicate names a `u` at
+  more than one place, or beside a write that may change what `v.u` is (D-1559). *Why:* of the first, TypeScript's
+  own flow ends what was told of `v.u`; of the others, `w` may be the object of the other place.
 - STC0083, rightly: `function has<K extends string>(o: unknown, k: K): o is Record<K,
   unknown>`: `K` may be a union, of which `k` is one name.
-- Owner: PRF-213.
+- Owner: PRF-245; which object a write is of, PRF-214.
 
 ## I-901 — The predicate rules take a flow walk for each question of a long or nested guard
 
@@ -20080,22 +20085,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   that type.
 - Owner: HRD-002 (D-1464).
 
-## I-2246 — A `catch` past a method or the length of an array that may be missing is taken as never run
-
-- Found by PRF-201's fixes (2026-12-29); its review base accepts it too: `function f(v: string | number, xs:
-  string[][]): v is string { const row = xs[3]; try { if (row.every((e) => e === "")) { } return typeof v ===
-  "string"; } catch { return false; } }`.
-- TypeScript: accepted. JavaScript: `f("long", [])` is `false`, as `row` is `undefined`, so that `v` is taken
-  for a `number` (STC0083 is due). The
-  same by `row.length` and `for (const e of row)`, and in a function that is given the row by a name. `xs[3].every(…)` in place, and another member by such a
-  name, are asked. (In the product the read of the row throws before the `try` where it is missing, row
-  `missing-value`; not run.)
-- Cause: `may_be_missing` (`throws.rs`) follows no name for the methods, the `length` and a loop of an array, as the
-  base accepts right guards of a row read by an index within its bounds (`const row = v[i]`).
-- Fix: follow the name where the index is not one of a loop over the array.
-- Owner: PRF-213. An unsound guard, under the approved row `guard-false-branch` (O-138).
-- Status: open.
-
 ## I-2247 — What a guard's call told is kept past a write through a type that the object is no longer of
 
 - Found by PRF-201's reviews (2026-12-29); its review base accepts each too, and so does it. Each is by one
@@ -20295,16 +20284,6 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   each be of the signature's type stays, as both.
 - Owner: PRF-229.
 
-## I-2367 — A test of an object's values that ends a branch shows nothing of the object
-
-- Program (PRF-159, at the base too): `function g(v: object): v is Record<string, string> { if (!Object.values(v).every((e)
-  => typeof e === "string")) return false; return true; }`, and so by `some` and with an `else`.
-- TypeScript: accepted, and right. Ours: STC0082 with its repair. `return Object.values(v).every(…)` and a loop of the
-  values are accepted (row `index-signature-by-values`, O-506).
-- Cause: the binder makes a condition node only where TypeScript may narrow by the condition, and the receiver of this
-  call is no reference; so the rule's walk of the body does not meet the test.
-- Owner: PRF-213.
-
 ## I-2368 — A test for a primitive leaves a literal type where a `void` may be another value
 
 - `Proposed` row `void-value-test` (O-661), with its program; found by PRF-159, at the base too.
@@ -20316,3 +20295,63 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - `Proposed` row `guard-argument-write` (O-662), with its program; found by PRF-159, at the base too.
 - TypeScript: no error. JavaScript: `s.toUpperCase` is no function.
 - Owner: PRF-229.
+
+## I-2486 — A row within its array, by a test or a count that the proof does not follow, is taken as one that may be missing
+
+- Each a right guard refused as STC0083 since PRF-213 (D-1561), which its review base accepted as it followed no
+  name of a row (I-2246). Each is of a row by a name, beside a `try` that reads it and whose `catch` returns
+  `false`: `function f(v: string | number, xs: string[][]): v is string { xs.push(["a"]); const row = xs[0]; try { if
+  (row.length === 0) { } return typeof v === "string"; } catch { return false; } }`. So:
+  - by a count: past `xs.push(["a"])` or `xs[0] = ["b"]`; past `if (xs.length < 3) throw …; xs.pop();`; `xs[i]` in `for
+    (const i of [0, 1])` past `if (xs.length < 2) throw …`; `xs[0]` in a loop over `xs.keys()`; the last of a list
+    written there, and one of its elements that is read before the list is shortened; `xs.pop()` at the end of each
+    turn of a loop down; `const n = xs.length - 1; for (let i = n; i >= 0; i--)` (of `const n = xs.length` it is told);
+  - by a test that is not of the order of the index and the length: `i !== xs.length`, `i !== -1`, `j <= i` of an `i` that is
+    within it, `const [i = 3] of xs.entries()`, `if (i !== 0) { const row = xs[i - 1]; … }`; by one of more than the index
+    in a loop down (`i - 1 >= 0`, `i + 1 > 0` with `xs[0]`, `i >= -1` with `xs[i + 1]`), or by a name of a test (`const b =
+    i > 0; if (b) …`);
+  - by an index stepped before its read: `let i = xs.length; while (i > 0) { i--; const row = xs[i]; … }`, and one
+    that a closure steps;
+  - of a row of a row (`xs[i][j]` past `j < xs[i].length`), a member past `"a" in m` or of a record written there, a function that gives the first
+    of what it is given past a test of the length where it is called, a parameter whose default calls its own
+    function, and a list that is exported or given on.
+- TypeScript: accepted. JavaScript: the `catch` never runs.
+- Why: a test by an order tells a least length, or an index within it, until a call that may take an element away or a step
+  (`missing/bounds.rs`); no push, pop or assignment is counted. A call node of the flow may stand for a call that ran
+  on one of the ways alone (O-132), so a push there tells nothing. Repair, which the proof follows: test the row
+  (`if (row === undefined) …`), or its length after the last call that shortens the array. The text of STC0083 names
+  neither the row nor that repair, as before this row.
+- `crates/submilli-tsc/tests/predicate_lists.rs` ("(I-2486)" in a case's name).
+- Owner: PRF-245.
+
+## I-2487 — A `toString` or a `toJSON` that shortens an array is not seen as a write
+
+- Found by PRF-213's rust review, at its review base too: `function f(v: string | number, xs: string[][]): v is string {
+  if (xs.length < 1) return typeof v === "string"; const o = { toString() { xs.pop(); return ""; } }; const z = `${o}`;
+  const row = xs[0]; let k = 0; try { if (row.length > 3) k = 1; } catch { return false; } return typeof v === "string"; }`.
+  So by `"" + o`, `String(o)`, `[o].join()` and `JSON.stringify(o)`; the call `o.toString()` is asked.
+- TypeScript: accepted. JavaScript: `f("a", [["a"]])` is `false`, so that `v` is taken for a `number` (STC0083 is due).
+- Cause: `acts_of` (`writers.rs`) lists calls, assignments and getters, not the methods that an operator or a
+  function of the library runs of an object.
+- Owner: PRF-214. An unsound guard, under the approved row `guard-false-branch` (O-138).
+
+## I-2488 — A missing element that is stored is taken as there where it is read again
+
+- Found by PRF-213's behavior review, at its review base too: `function f(v: string | number, xs: string[][]): v is
+  string { const o = { r: xs[5] }; try { if (o.r.length === 0) { } return typeof v === "string"; } catch { return false; }
+  }`, and `for (const r of [xs[5]]) …`, `const ys = [xs[5]]; const row = ys[0]; …`.
+- TypeScript: accepted. JavaScript: `f("a", [])` is `false` (STC0083 is due). In the product the read that stores it is
+  to throw before the `try` (row `missing-value`); not run.
+- Cause: a member or an element that is there is taken to be of its declared type.
+- Fix: ask `may_be_missing` of what is stored where the object is written there.
+- Owner: PRF-245. An unsound guard, under the approved row `guard-false-branch` (O-138).
+
+## I-2489 — An index given the length before the array grew is taken as within it
+
+- Found by PRF-213's behavior review, at its review base too: `function f(v: string | number, xs: string[][]): v is
+  string { const last = xs.length - 1; xs.push(["a"]); if (xs.length > 0) { const p = xs[last]; try { if (p.length ===
+  0) { } } catch { return false; } } return typeof v === "string"; }`.
+- TypeScript: accepted. JavaScript: `f("a", [])` is `false`, as `last` is `-1` (STC0083 is due).
+- Cause: `is_index_down_within` (`missing/bounds.rs`) takes a least length told where the row is read for the length
+  that the index was given; nothing asks for a write between that makes the array longer.
+- Owner: PRF-245. An unsound guard, under the approved row `guard-false-branch` (O-138).

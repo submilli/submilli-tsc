@@ -41,8 +41,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{Members, operands_of, past_negations};
 use crate::ast::{
     Ast, for_each_return_statement, get_containing_function, get_function_flags,
-    is_assignment_target, is_block, is_function_like, is_optional_chain, is_var_const, is_var_let,
-    skip_outer_expressions, skip_parentheses,
+    is_assignment_target, is_block, is_function_like, is_iteration_statement, is_optional_chain,
+    is_var_const, is_var_let, skip_outer_expressions, skip_parentheses,
 };
 use crate::predicate_rules::Rules;
 use crate::prelude::{
@@ -88,7 +88,8 @@ pub(super) struct Turned {
 /// The names that the code of a body assigns past their declarations.
 #[derive(Default)]
 pub(super) struct Assigned {
-    /// Those that a function within it does, but by a call of `turned`.
+    /// Those that a function within it does, but by a call of `turned`, or a
+    /// `finally` that a way past it does not pass in the flow.
     within: FxHashSet<SymbolId>,
     /// Where each is, by the place in the text.
     at: FxHashMap<SymbolId, Vec<i32>>,
@@ -97,8 +98,10 @@ pub(super) struct Assigned {
     tallies: FxHashMap<SymbolId, Tally>,
     /// The calls of `forEach` that give an outcome to a name of the body.
     turned: Vec<Turned>,
-    /// The places of the `break`s and `continue`s, by the function each is in.
-    jumps: FxHashMap<Node, Vec<i32>>,
+    /// The `break`s and `continue`s, by the function each is in.
+    jumps: FxHashMap<Node, Vec<Node>>,
+    /// The `try`s whose block or `catch` one of these leaves.
+    left: FxHashSet<Node>,
 }
 
 impl Assigned {
@@ -113,7 +116,7 @@ impl Assigned {
     }
 
     /// Whether a function within the body assigns the name of `symbol`, by no
-    /// call that is followed.
+    /// call that is followed, or a `finally` that a `break` runs.
     pub(super) fn is_assigned_within(&self, symbol: SymbolId) -> bool {
         self.within.contains(&symbol)
     }
@@ -125,6 +128,21 @@ impl Assigned {
 
     pub(super) fn tally(&self, symbol: SymbolId) -> Option<Tally> {
         self.tallies.get(&symbol).copied()
+    }
+
+    /// Whether `target` is in a `finally` of `function` whose `try` or `catch` a
+    /// `break` or a `continue` leaves: the flow that leaves so does not pass the
+    /// `finally`, which runs then too. (What a `return` gives is evaluated before.)
+    fn is_past_a_jump(&self, ast: &Ast, target: Node, function: Node) -> bool {
+        let mut within = target;
+        while !self.left.is_empty() && within.is_some() && within != function {
+            let around = within.parent(ast);
+            if self.left.contains(&around) && around.finally_block(ast) == within {
+                return true;
+            }
+            within = around;
+        }
+        false
     }
 
     /// What the call `call` gives the name of `symbol`.
@@ -202,7 +220,7 @@ pub(super) fn counted(ast: &Ast, tested: Node, outcome: bool) -> Option<(Node, b
 }
 
 /// The comparison that `operator` is with its sides exchanged.
-pub(super) const fn turned_over(operator: SyntaxKind) -> SyntaxKind {
+pub(in crate::predicate_rules) const fn turned_over(operator: SyntaxKind) -> SyntaxKind {
     match operator {
         SyntaxKind::LessThanToken => SyntaxKind::GreaterThanToken,
         SyntaxKind::LessThanEqualsToken => SyntaxKind::GreaterThanEqualsToken,
@@ -230,7 +248,7 @@ pub(in crate::predicate_rules) fn past_marks(ast: &Ast, node: Node) -> Node {
 
 /// The expression that assigns `target` whole, past its parentheses and `!`s;
 /// none of a pattern or a loop.
-pub(super) fn write_of(ast: &Ast, target: Node) -> Option<Node> {
+pub(in crate::predicate_rules) fn write_of(ast: &Ast, target: Node) -> Option<Node> {
     let mut write = target.parent(ast);
     while matches!(
         write.kind(ast),
@@ -327,7 +345,8 @@ impl Rules<'_, '_, '_> {
             ) {
                 let function = get_containing_function(ast, node);
                 let jumps = assigned.jumps.entry(function).or_default();
-                jumps.push(node.pos(ast));
+                jumps.push(node);
+                note_left(ast, node, &mut assigned.left);
             }
             if node.kind(ast) == SyntaxKind::VariableDeclaration
                 && let Some(tally) = self.tally_declared(node)
@@ -475,7 +494,8 @@ impl Rules<'_, '_, '_> {
 
     /// Notes in `assigned` which of `targets`, all the places that give the name
     /// of `symbol` a value past its declaration, are in functions within the
-    /// body, and the calls of `forEach` that run these.
+    /// body, and the calls of `forEach` that run these; and whether one is where
+    /// the flow does not follow it ([`Assigned::is_past_a_jump`]).
     fn note_turned(
         &mut self,
         members: &Members,
@@ -487,6 +507,11 @@ impl Rules<'_, '_, '_> {
         let mut turned: Vec<Turned> = Vec::new();
         for &target in targets {
             if get_containing_function(ast, target) == members.function {
+                if assigned.is_past_a_jump(ast, target, members.function) {
+                    assigned.within.insert(symbol);
+                    assigned.tallies.remove(&symbol);
+                    return;
+                }
                 continue;
             }
             let found = self.turned_of(members, assigned, symbol, target);
@@ -540,8 +565,18 @@ impl Rules<'_, '_, '_> {
             }
             let function = get_containing_function(ast, call);
             if !self.is_run_for_each(call, at)
-                || !(is_run_with_its_block(ast, call, function, declaration)
-                    || self.is_run_by_ways_of_its_own(assigned, call, function))
+                || !(is_body_of(ast, call, function)
+                    || self
+                        .statement_run(call, function)
+                        .is_some_and(|(statement, is_in_try)| {
+                            is_run_with_its_block(ast, statement, function, declaration)
+                                || !is_in_try
+                                    && self.is_run_by_ways_of_its_own(
+                                        assigned,
+                                        (call.parent(ast), statement),
+                                        function,
+                                    )
+                        }))
             {
                 return None;
             }
@@ -651,53 +686,99 @@ impl Rules<'_, '_, '_> {
             && self.is_builtin_member(skip_parentheses(ast, call.expression(ast)))
     }
 
-    /// Whether the statement `call` runs in a branch or a loop of `function`
+    /// The statement by which the call `call` is run wherever the flow goes on
+    /// past it: its own, or the outermost `try` that is one with it
+    /// ([`Self::is_run_through`]), of whose block it is a statement; and whether a
+    /// `try` that is none is around it in `function`.
+    fn statement_run(&mut self, call: Node, function: Node) -> Option<(Node, bool)> {
+        let ast = self.ast;
+        let mut statement = call.parent(ast);
+        if statement.is_nil() || statement.kind(ast) != SyntaxKind::ExpressionStatement {
+            return None;
+        }
+        loop {
+            let block = statement.parent(ast);
+            let around = block.parent(ast);
+            if block.kind(ast) != SyntaxKind::Block
+                || around.kind(ast) != SyntaxKind::TryStatement
+                || around.try_block(ast) != block
+                || !self.is_run_through(around, function)
+            {
+                break;
+            }
+            statement = around;
+        }
+        let mut within = statement;
+        let mut around = within.parent(ast);
+        while around.is_some() && around != function {
+            let is_passed = around.kind(ast) != SyntaxKind::TryStatement
+                || around.try_block(ast) == within && self.is_run_through(around, function);
+            if !is_passed {
+                return Some((statement, true));
+            }
+            within = around;
+            around = within.parent(ast);
+        }
+        Some((statement, false))
+    }
+
+    /// Whether the flow goes on past the `try` `node` of `function` only by the
+    /// end of its block: its `catch` never runs, and no jump in its `finally` ends
+    /// what threw.
+    fn is_run_through(&mut self, node: Node, function: Node) -> bool {
+        let ast = self.ast;
+        let caught = node.catch_clause(ast);
+        let last = node.finally_block(ast);
+        (last.is_nil() || self.pay_walk(last) && !self.jumps(last))
+            && (caught.is_nil() || self.is_past_no_throw(caught.block(ast), function))
+    }
+
+    /// Whether the statement `run`, of which the call's own is `own`, runs in a
+    /// branch or a loop of `function`
     /// whose ways the flow tells from those that pass it by, so that no way to
     /// the binder's node of the call is one of these: the binder has one node
     /// for two ways that differ by nothing but their calls. A test, an
     /// assignment or a place where ways join is before the call in its block, or
     /// is what begins the block (the test of the `if`, the variable of the
-    /// loop); no jump leaves the block before the call, and no `try` is around
-    /// it, whose `catch` or `finally` goes on from before it.
+    /// loop), and past any jump that leaves the block before the call.
     fn is_run_by_ways_of_its_own(
         &mut self,
         assigned: &Assigned,
-        call: Node,
+        (own, run): (Node, Node),
         function: Node,
     ) -> bool {
         let ast = self.ast;
-        let statement = call.parent(ast);
-        if statement.is_nil() || statement.kind(ast) != SyntaxKind::ExpressionStatement {
-            return false;
-        }
-        let mut around = statement.parent(ast);
-        while around.is_some() && around != function {
-            if around.kind(ast) == SyntaxKind::TryStatement {
-                return false;
-            }
-            around = around.parent(ast);
-        }
-        let block = statement.parent(ast);
+        let block = run.parent(ast);
         let is_in_block = block.kind(ast) == SyntaxKind::Block;
-        let branch = if is_in_block { block } else { statement };
-        let is_left = assigned.jumps.get(&function).is_some_and(|jumps| {
-            jumps
-                .iter()
-                .any(|&at| at >= branch.pos(ast) && at < statement.pos(ast))
-        });
+        let branch = if is_in_block { block } else { run };
         let first = if is_in_block {
             block.statements(ast).iter().next()
         } else {
-            Some(statement)
+            Some(run)
         };
-        let Some(first) = first.filter(|_| !is_left) else {
+        let Some(first) = first else {
             return false;
         };
         let start = self.past_calls(get_flow_node_of_node(ast, first));
-        let before = self.past_calls(get_flow_node_of_node(ast, statement));
+        let before = self.past_calls(get_flow_node_of_node(ast, own));
         let (Some(start), Some(before)) = (start, before) else {
             return false;
         };
+        let jumps = assigned.jumps.get(&function).into_iter().flatten();
+        let left = jumps.filter(|&jump| {
+            let at = jump.pos(ast);
+            at >= branch.pos(ast) && at < own.pos(ast)
+        });
+        for &jump in left {
+            if !self.pay(1) {
+                return false;
+            }
+            // (A way that leaves by it, as one that ends past the call.)
+            let from = self.past_calls(get_flow_node_of_node(ast, jump));
+            if from.is_none_or(|from| from == before) {
+                return false;
+            }
+        }
         start != before || is_begun_by(ast, branch, start)
     }
 
@@ -748,24 +829,49 @@ impl Rules<'_, '_, '_> {
     }
 }
 
-/// Whether the statement `call` runs on every way to where the name that
+/// Whether `call` is all that the arrow function `function` does.
+fn is_body_of(ast: &Ast, call: Node, function: Node) -> bool {
+    // (`(row) => row.forEach(…)`.)
+    function.is_some() && skip_parentheses(ast, function.body(ast)) == call
+}
+
+/// Whether the statement `run` runs on every way to where the name that
 /// `declaration` declares is asked about: it is one of the statements of the
 /// body of `function`, or of the block of the declaration.
-fn is_run_with_its_block(ast: &Ast, call: Node, function: Node, declaration: Node) -> bool {
-    // (`(row) => row.forEach(…)`.)
-    if function.is_some() && skip_parentheses(ast, function.body(ast)) == call {
-        return true;
-    }
-    let statement = call.parent(ast);
-    if statement.is_nil() || statement.kind(ast) != SyntaxKind::ExpressionStatement {
-        return false;
-    }
-    let block = statement.parent(ast);
+fn is_run_with_its_block(ast: &Ast, run: Node, function: Node, declaration: Node) -> bool {
+    let block = run.parent(ast);
     block.kind(ast) == SyntaxKind::Block
         && (function.is_some() && function.body(ast) == block
             || is_var_block_scoped(ast, declaration)
                 && declaration.parent(ast).parent(ast).kind(ast) == SyntaxKind::VariableStatement
                 && declaration.parent(ast).parent(ast).parent(ast) == block)
+}
+
+/// Notes in `left` the `try`s that the `break` or the `continue` `jump` goes on
+/// out of, by their blocks or their `catch`es.
+fn note_left(ast: &Ast, jump: Node, left: &mut FxHashSet<Node>) {
+    let is_break = jump.kind(ast) == SyntaxKind::BreakStatement;
+    let label = jump.label(ast);
+    let mut within = jump;
+    let mut at = jump.parent(ast);
+    while at.is_some() && !is_function_like(ast, at) && !is_target_of(ast, at, label, is_break) {
+        if at.kind(ast) == SyntaxKind::TryStatement && at.finally_block(ast) != within {
+            left.insert(at);
+        }
+        within = at;
+        at = within.parent(ast);
+    }
+}
+
+/// Whether a `break` (`is_break`) or a `continue` within the statement `at`, to
+/// `label` if that is one, goes to it.
+fn is_target_of(ast: &Ast, at: Node, label: Node, is_break: bool) -> bool {
+    if label.is_some() {
+        return at.kind(ast) == SyntaxKind::LabeledStatement
+            && at.label(ast).text(ast) == label.text(ast);
+    }
+    is_iteration_statement(ast, at, false)
+        || is_break && at.kind(ast) == SyntaxKind::SwitchStatement
 }
 
 fn is_var_block_scoped(ast: &Ast, declaration: Node) -> bool {

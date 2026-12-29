@@ -31,7 +31,7 @@
 
 use rustc_hash::FxHashSet;
 
-use super::elements::By;
+use super::lists::By;
 use crate::ast::{Ast, is_assignment_target, is_function_like};
 use crate::predicate_rules::Rules;
 use crate::prelude::{Node, SyntaxKind};
@@ -70,13 +70,20 @@ impl Rules<'_, '_, '_> {
             .is_some_and(|pair| self.is_pair_read_alone(pair.name(ast), callback))
     }
 
-    /// Whether each function that `named`, a guard given by its name to a call that
-    /// goes over the pairs, may be leaves them as they are made.
-    pub(super) fn leaves_each_pair(&mut self, named: Node) -> bool {
-        self.functions_called(named).is_some_and(|functions| {
+    /// Whether each function that `callback` may be, one written there or a guard
+    /// given by its name to a call that goes over what the object makes, leaves
+    /// that as it is made ([`Self::leaves_what_it_is_given`]).
+    pub(super) fn leaves_each(&mut self, callback: Node, by: By) -> bool {
+        if matches!(
+            callback.kind(self.ast),
+            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+        ) {
+            return self.leaves_what_it_is_given(callback, by);
+        }
+        self.functions_called(callback).is_some_and(|functions| {
             functions
                 .into_iter()
-                .all(|function| self.leaves_what_it_is_given(function, By::Entry))
+                .all(|function| self.leaves_what_it_is_given(function, by))
         })
     }
 
@@ -158,7 +165,7 @@ impl Rules<'_, '_, '_> {
 /// The identifiers `text` within `within` that may be the variable's of that name
 /// there: not those of a function within that has a parameter of the name, but
 /// for its computed name, which is no part of it.
-fn uses_of(ast: &Ast, within: Node, text: &str) -> Vec<Node> {
+pub(in crate::predicate_rules) fn uses_of(ast: &Ast, within: Node, text: &str) -> Vec<Node> {
     let mut uses = Vec::new();
     let mut stack = vec![within];
     while let Some(node) = stack.pop() {
@@ -196,7 +203,7 @@ fn uses_of(ast: &Ast, within: Node, text: &str) -> Vec<Node> {
 
 /// Whether the use `pair` of a pair's name reads one of the two or the length,
 /// or names them.
-fn is_read_of_one(ast: &Ast, pair: Node) -> bool {
+pub(super) fn is_read_of_one(ast: &Ast, pair: Node) -> bool {
     let Some(pair) = as_it_is_used(ast, pair) else {
         return false;
     };
@@ -231,7 +238,7 @@ fn is_read_of_one(ast: &Ast, pair: Node) -> bool {
 
 /// The expression `node` with the parentheses and the assertions around it,
 /// which give the same value; none where one of them is written.
-fn as_it_is_used(ast: &Ast, node: Node) -> Option<Node> {
+pub(super) fn as_it_is_used(ast: &Ast, node: Node) -> Option<Node> {
     let mut used = node;
     loop {
         if is_assignment_target(ast, used) {

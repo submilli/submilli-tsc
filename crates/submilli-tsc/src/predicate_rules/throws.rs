@@ -11,7 +11,8 @@
 //! declaration; a cast, which the run checks; and a function that calls itself,
 //! which may run out of stack.
 //!
-//! What it does not own: what else the body returns (`predicate_rules`).
+//! What it does not own: what else the body returns (`predicate_rules`), and
+//! whether a value that an index reads is there (`missing`).
 
 #![deny(
     clippy::unwrap_used,
@@ -40,9 +41,6 @@ use crate::prelude::{Node, SymbolId, SyntaxKind, TypeFlags};
 
 /// The functions that a call is followed through, one within another.
 const CALLS: usize = 8;
-/// The names, each given what the one before it is, of which it is asked whether
-/// the value may be missing.
-const NAMES: usize = 4;
 
 /// The methods of the global `Array` and `Number` that throw nothing, whatever
 /// they are given.
@@ -83,7 +81,7 @@ const QUIET_OF_STRING: [&str; 15] = [
 type Left = Vec<Node>;
 /// The functions that are being run, each with whether what it is given is there
 /// surely, as its parameters' types say.
-type Within = Vec<(Node, bool)>;
+pub(super) type Within = Vec<(Node, bool)>;
 
 impl Rules<'_, '_, '_> {
     /// Whether `statement` is in the `catch` of a `try` whose block throws
@@ -120,7 +118,7 @@ impl Rules<'_, '_, '_> {
                 left.extend(node.statements(self.ast).iter());
                 true
             } else {
-                self.is_quiet_statement(node, &mut left)
+                self.is_quiet_statement(node, &mut left, within)
                     || self.is_quiet_expression(node, &mut left, within)
             };
             if !is_quiet {
@@ -132,7 +130,7 @@ impl Rules<'_, '_, '_> {
 
     /// Whether the statement `node` throws nothing where what it adds to `left`
     /// does not.
-    fn is_quiet_statement(&mut self, node: Node, left: &mut Left) -> bool {
+    fn is_quiet_statement(&mut self, node: Node, left: &mut Left, within: &Within) -> bool {
         let ast = self.ast;
         match node.kind(ast) {
             SyntaxKind::ReturnStatement => {
@@ -168,6 +166,7 @@ impl Rules<'_, '_, '_> {
                 node.await_modifier(ast).is_nil()
                     && node.initializer(ast).kind(ast) == SyntaxKind::VariableDeclarationList
                     && self.is_array_value(of)
+                    && !self.may_be_missing(of, within)
             }
             SyntaxKind::ForStatement => {
                 let parts = [
@@ -254,7 +253,7 @@ impl Rules<'_, '_, '_> {
                     SyntaxKind::InKeyword => {
                         self.is_primitive_value(one)
                             && self.is_object_value(other)
-                            && !self.may_be_missing(other, NAMES, within)
+                            && !self.may_be_missing(other, within)
                     }
                     SyntaxKind::PlusToken => [one, other]
                         .into_iter()
@@ -280,7 +279,7 @@ impl Rules<'_, '_, '_> {
                     && !is_optional_chain(ast, node)
                     && (self.is_array_value(of) || self.is_string_value(of))
                 {
-                    return !self.may_be_missing(of, 0, within);
+                    return !self.may_be_missing(of, within);
                 }
                 if !is_named {
                     let key = node.argument_expression(ast);
@@ -289,13 +288,14 @@ impl Rules<'_, '_, '_> {
                         return false;
                     }
                 }
-                // (What an index reads may be missing, wherever it goes then.)
-                self.is_of_declared_member(node)
-                    && !self.may_run_getter(node)
+                // (What an index reads may be missing, wherever it goes then, but
+                // an element that is there.)
+                (self.is_element_there(node, within)
+                    || self.is_of_declared_member(node) && !self.may_run_getter(node))
                     && (node.question_dot_token(ast).is_some()
                         || !is_optional_chain(ast, node)
                             && self.is_surely_there(of)
-                            && !self.may_be_missing(of, NAMES, within))
+                            && !self.may_be_missing(of, within))
             }
             SyntaxKind::CallExpression => self.is_quiet_call(node, left, within),
             _ => false,
@@ -335,80 +335,6 @@ impl Rules<'_, '_, '_> {
         };
         let function = get_containing_function(ast, node);
         is_kept && (!is_member || function.is_some() && self.acts_of(function).is_empty())
-    }
-
-    /// Whether the value of `node` may be `undefined` though its type says not:
-    /// what an index reads that an array, a string or an index signature does not
-    /// have, by a name given it too, through at most `names` of them, or by the
-    /// parameter of a function that is called with it.
-    fn may_be_missing(&mut self, node: Node, names: usize, within: &Within) -> bool {
-        let ast = self.ast;
-        let mut names = names;
-        let is_followed = names > 0;
-        let mut stack = vec![node];
-        while let Some(node) = stack.pop() {
-            match node.kind(ast) {
-                SyntaxKind::ParenthesizedExpression
-                | SyntaxKind::NonNullExpression
-                | SyntaxKind::AsExpression
-                | SyntaxKind::TypeAssertionExpression
-                | SyntaxKind::SatisfiesExpression => stack.push(node.expression(ast)),
-                SyntaxKind::ConditionalExpression => {
-                    stack.extend([node.when_true(ast), node.when_false(ast)]);
-                }
-                SyntaxKind::BinaryExpression => {
-                    stack.extend([node.left(ast), node.right(ast)]);
-                }
-                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
-                    if !self.is_of_declared_member(node) {
-                        return true;
-                    }
-                }
-                SyntaxKind::Identifier if is_followed => {
-                    let symbol = self.checker.get_resolved_symbol(node);
-                    let declaration = self.checker.sym(symbol).value_declaration;
-                    if declaration.is_nil() {
-                        return true;
-                    }
-                    let is_named = declaration.name(ast).kind(ast) == SyntaxKind::Identifier;
-                    match declaration.kind(ast) {
-                        SyntaxKind::Parameter if is_named => {
-                            if within.contains(&(declaration.parent(ast), false)) {
-                                return true;
-                            }
-                        }
-                        SyntaxKind::VariableDeclaration if is_named => {
-                            let value = declaration.initializer(ast);
-                            if value.is_some() {
-                                let Some(left) = names.checked_sub(1) else {
-                                    return true;
-                                };
-                                names = left;
-                                stack.push(value);
-                            }
-                        }
-                        _ => return true,
-                    }
-                }
-                SyntaxKind::CallExpression if is_followed => {
-                    let callee = skip_parentheses(ast, node.expression(ast));
-                    if !self.is_builtin_member(callee) && !self.is_global(callee) {
-                        return true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-
-    /// Whether the access `node` is of a member that its object's type names, not
-    /// of one that an index reads.
-    fn is_of_declared_member(&self, node: Node) -> bool {
-        let facts = self.checker.typed_facts().expression(node);
-        facts
-            .and_then(|facts| facts.symbol)
-            .is_some_and(|member| member != SymbolId::NIL)
     }
 
     /// Whether the read of the name `node` meets its value: a variable is one
@@ -481,7 +407,7 @@ impl Rules<'_, '_, '_> {
             }
             let is_given = !arguments
                 .iter()
-                .any(|&argument| self.may_be_missing(argument, NAMES, within));
+                .any(|&argument| self.may_be_missing(argument, within));
             return self.is_quiet_function(callee, is_given, within);
         }
         if callee.kind(ast) != SyntaxKind::PropertyAccessExpression {
@@ -499,15 +425,14 @@ impl Rules<'_, '_, '_> {
                     matches!(method, "hasOwn" | "keys")
                         && self.are_primitives(arguments.get(1..).unwrap_or_default())
                         && arguments.first().is_some_and(|&object| {
-                            self.is_object_value(object)
-                                && !self.may_be_missing(object, NAMES, within)
+                            self.is_object_value(object) && !self.may_be_missing(object, within)
                         })
                 }
                 _ => QUIET_STATICS.contains(&method),
             };
         }
         left.push(of);
-        if !self.is_builtin_member(callee) || self.may_be_missing(of, 0, within) {
+        if !self.is_builtin_member(callee) || self.may_be_missing(of, within) {
             return false;
         }
         let is_by_text = QUIET_OF_STRING.contains(&method) && self.is_string_value(of)
@@ -563,7 +488,11 @@ impl Rules<'_, '_, '_> {
         {
             return false;
         }
-        if self.writers.quiet.contains(&(function, is_given)) {
+        // (One written in a function that is given what may be missing reads that.)
+        let is_known_alone = within
+            .iter()
+            .all(|&(one, is_given)| is_given || !is_node_descendant_of(ast, function, one));
+        if is_known_alone && self.writers.quiet.contains(&(function, is_given)) {
             return true;
         }
         within.push((function, is_given));
@@ -571,7 +500,7 @@ impl Rules<'_, '_, '_> {
         within.pop();
         // (That it throws nothing is so whoever calls it so; what may throw
         // ends the question.)
-        if is_quiet {
+        if is_quiet && is_known_alone {
             self.writers.quiet.insert((function, is_given));
         }
         is_quiet
@@ -631,12 +560,6 @@ impl Rules<'_, '_, '_> {
         made.kind(ast) == SyntaxKind::RegularExpressionLiteral
     }
 
-    fn is_array_value(&mut self, node: Node) -> bool {
-        self.is_all(node, |rules, part| {
-            rules.checker.is_array_or_tuple_type(part)
-        })
-    }
-
     fn is_number_value(&mut self, node: Node) -> bool {
         self.is_all(node, |rules, part| {
             let flags = rules.checker.ty(part).flags;
@@ -644,7 +567,7 @@ impl Rules<'_, '_, '_> {
         })
     }
 
-    fn is_string_value(&mut self, node: Node) -> bool {
+    pub(super) fn is_string_value(&mut self, node: Node) -> bool {
         self.is_all(node, |rules, part| {
             let flags = rules.checker.ty(part).flags;
             flags.intersects(TypeFlags::STRING_LIKE)
