@@ -11,19 +11,22 @@
 //! instantiation. An array's signature is itself wider (`index_beside`,
 //! D-1411), so that the value is held at no signature of its elements alone: a
 //! second part says what a key writes there (`mark_of_writes`, I-2283,
-//! D-1526), and what an argument for a parameter of a type `T[K]` is taken at
-//! (`hook_written_parameter`). What a key read of the value may be written
-//! back to it, though the read is wider than what TypeScript writes there
-//! (`hook_written_back`). A spread and an object rest of the value have the
-//! parts too (`hook_copy_of_assign`, I-2280), but for the reads of a member
-//! that may hold a function whose type is inferred (`is_all_written`, I-2402).
+//! D-1526), which [`super::writes_by_keys`] reads. A spread and an object rest
+//! of the value have the parts too (`hook_copy_of_assign`, I-2280).
 //!
 //! In a generic function the read has the members of the type parameter,
 //! `T[keyof T & string]`, and a part of the read's own beside `T`, by which an
 //! instance leaves out a member whose type is inferred from the read
-//! (`hook_unread_member`, I-2284). Which are, the program's text says
-//! ([`super::inferred_from`], D-1525). The type inferred for a function whose
-//! read holds that function has `{}` there (`hook_returned_by_itself`).
+//! (`hook_member_of_a_read`, I-2284). Which are, the program's text says
+//! ([`super::inferred_from`], D-1525).
+//!
+//! What a read adds to TypeScript's type may be the function that returns the
+//! read, whose type TypeScript infers with no cycle: the read has `{}` for it
+//! (`function_of_a_cycle`, D-1585). An object that holds such a function is
+//! noted (`AddedObjects`), a union that reduces its members by their subtypes
+//! compares none of them (`hook_reduce_apart`), and the type inferred for a
+//! function or a getter has `{}` for one that holds a function of its cycle
+//! (`hook_returned_by_itself`).
 //!
 //! SUBMILLI INTERVENTION (D-231): this module is Submilli's, a part of the
 //! profile hooks' module, with no counterpart in the pin; Go: none.
@@ -53,9 +56,9 @@ use crate::prelude::*;
 /// ([`Checker::hook_returned_by_itself`]).
 const PARTS_OF_A_RETURN: usize = 4096;
 
-/// Most nodes read of a value that a key writes, for a read that a test
-/// narrowed ([`Checker::holds_what_a_test_left`]).
-const PARTS_OF_A_SOURCE: usize = 4096;
+/// Most types that hold one another in what a function returns, of which each
+/// is written again without the function ([`Checker::cut_of_function`]).
+const CUTS_IN_ANOTHER: usize = 512;
 
 /// The value type of an index signature, of keys of the type `key`, that is
 /// wider than TypeScript's.
@@ -67,28 +70,63 @@ pub(super) struct WiderValue {
     pub(super) written: TypeId,
 }
 
+/// The types of a read by a key, where no test narrows it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct WiderRead {
+    pub(super) ty: TypeId,
+    /// TypeScript's, which is what a key writes there.
+    pub(super) written: TypeId,
+}
+
+/// A read by a key in a generic function.
+#[derive(Debug, Clone, Copy)]
+struct ReadInGeneric {
+    node: Node,
+    /// What TypeScript reads there: the signature's.
+    value: TypeId,
+}
+
+/// Object types, by what declares each (a type that is widened is another
+/// one of the same object), or by itself.
+#[derive(Debug, Default)]
+struct AddedObjects {
+    symbols: FxHashSet<SymbolId>,
+    types: FxHashSet<TypeId>,
+    /// What a test left of a read, where it left such objects alone.
+    left: FxHashSet<TypeId>,
+    /// What a read has for a function that returns the read
+    /// (`Checker::function_of_a_cycle`).
+    function: Option<TypeId>,
+}
+
 /// The parts of types that say how a key reads the value of `Object.assign`,
 /// and what the reads ask of the program.
 #[derive(Debug, Default)]
 pub(crate) struct ReadByKeys {
     /// The part that says that keys read a value so
     /// (`Checker::mark_of_keys`), once a call has it.
-    mark: Option<TypeId>,
-    /// The same of a spread or an object rest of such a value, once there is
-    /// one (`Checker::hook_copy_of_assign`).
-    mark_of_copies: Option<TypeId>,
-    /// The reads in generic functions of such a copy.
-    of_copies: FxHashSet<Node>,
+    pub(super) mark: Option<TypeId>,
     /// By the part of a read in a generic function, the read, and the reverse
     /// (`Checker::values_named_by`).
-    reads: FxHashMap<TypeId, Node>,
+    reads: FxHashMap<TypeId, ReadInGeneric>,
     marks_of_reads: FxHashMap<Node, TypeId>,
-    /// By an element access that reads a value by a key, the type it has
-    /// where no test narrows it.
-    read: FxHashMap<Node, TypeId>,
+    /// The objects that a read is of beside what TypeScript has it of
+    /// (`Checker::note_members_read`).
+    added: AddedObjects,
+    /// By an element access that reads a value by a key.
+    pub(super) read: FxHashMap<Node, WiderRead>,
     /// By one that writes a value whose signature is wider than TypeScript's,
     /// what the signature reads.
-    written: FxHashMap<Node, TypeId>,
+    pub(super) written: FxHashMap<Node, TypeId>,
+    /// By a type, that of the same members of which each signature is what a
+    /// key writes (`Checker::type_as_written`).
+    pub(super) as_written: FxHashMap<TypeId, TypeId>,
+    /// By a constant that a write by a key asks about, whether nothing reads
+    /// its value by its signature (`Checker::is_read_by_keys_alone`).
+    pub(super) read_by_keys_alone: FxHashMap<SymbolId, bool>,
+    /// The variables of a written type that nothing narrows, of those that are
+    /// the key of a value of `read_by_keys_alone`.
+    pub(super) never_narrowed: FxHashSet<SymbolId>,
     pub(super) inferred: InferredFrom,
 }
 
@@ -202,18 +240,6 @@ impl Checker<'_> {
         mark
     }
 
-    /// The part of the type of a spread or an object rest of such a value: a
-    /// key reads it so too, but for a member that may hold a function whose
-    /// type is inferred ([`Self::is_all_written`]).
-    fn mark_of_copies(&mut self) -> TypeId {
-        if let Some(mark) = self.typed_facts.object_assign.mark_of_copies {
-            return mark;
-        }
-        let mark = self.interface_of_no_member();
-        self.typed_facts.object_assign.mark_of_copies = Some(mark);
-        mark
-    }
-
     /// A new interface of no member and no declaration.
     fn interface_of_no_member(&mut self) -> TypeId {
         let symbol = self.new_symbol(SymbolFlags::INTERFACE, Name::INTERNAL_TYPE);
@@ -237,7 +263,7 @@ impl Checker<'_> {
     }
 
     /// What `part` says, where it is [`Self::mark_of_writes`]'s.
-    fn written_beside(&mut self, part: TypeId) -> Option<WiderValue> {
+    pub(super) fn written_beside(&mut self, part: TypeId) -> Option<WiderValue> {
         let mark = self.typed_facts.object_assign.mark?;
         let data = self.ty(part);
         if !data.object_flags.intersects(ObjectFlags::MAPPED) {
@@ -261,7 +287,6 @@ impl Checker<'_> {
     fn is_mark(&mut self, part: TypeId) -> bool {
         let known = &self.typed_facts.object_assign;
         known.mark == Some(part)
-            || known.mark_of_copies == Some(part)
             || known.reads.contains_key(&part)
             || self.written_beside(part).is_some()
     }
@@ -319,8 +344,7 @@ impl Checker<'_> {
     /// source of another `Object.assign`, read by a key as the value is.
     pub(super) fn with_marks_of(&mut self, value: TypeId, copied: TypeId) -> TypeId {
         if self.has_marks(value) {
-            let mark = self.mark_of_keys();
-            self.marked_as_copied(&[value], copied, mark)
+            self.marked_as_copied(&[value], copied)
         } else {
             copied
         }
@@ -330,8 +354,8 @@ impl Checker<'_> {
     /// one at least is an `Object.assign`'s, with the parts that say how a key
     /// reads it, and what a key writes where a signature of it is wider than
     /// TypeScript's, which has it of those of the values.
-    fn marked_as_copied(&mut self, values: &[TypeId], copied: TypeId, mark: TypeId) -> TypeId {
-        let mut marks = vec![mark];
+    fn marked_as_copied(&mut self, values: &[TypeId], copied: TypeId) -> TypeId {
+        let mut marks = vec![self.mark_of_keys()];
         for member in self.members_of(copied) {
             for info in self.get_index_infos_of_type(member) {
                 let (key, read) = {
@@ -378,57 +402,7 @@ impl Checker<'_> {
         }
         let shown = values.map(|value| self.type_without_mark(value));
         let copied = copy(self, shown);
-        let mark = self.mark_of_copies();
-        Some(self.marked_as_copied(&values, copied, mark))
-    }
-
-    /// The type of what a key of the type `key` writes onto a value of the type
-    /// `object`, whose index signature gives `value`: TypeScript's, where the
-    /// signature is wider ([`Self::mark_of_writes`]). Of several signatures
-    /// it is what each takes, as TypeScript has it.
-    pub(super) fn written_by_key(&mut self, object: TypeId, key: TypeId, value: TypeId) -> TypeId {
-        let mut is_wider = false;
-        let mut values = Vec::new();
-        for member in self.members_of(object) {
-            let mut wider = Vec::new();
-            let mut parts = self.parts_of(member);
-            parts.retain(|&part| {
-                let written = self.written_beside(part);
-                wider.extend(written);
-                written.is_none()
-            });
-            is_wider |= !wider.is_empty();
-            let mut written = Vec::with_capacity(parts.len());
-            for part in parts {
-                let mut info = self.get_applicable_index_info(part, key);
-                if info.is_nil() {
-                    info = self.get_index_info_of_type(part, self.string_type);
-                }
-                if info.is_some() {
-                    let (key, read) = {
-                        let info = self.index_info(info);
-                        (info.key_type, info.value_type)
-                    };
-                    // (Two signatures may each be wider, and read the same.)
-                    let known = written.len();
-                    written.extend(
-                        wider
-                            .iter()
-                            .filter(|value| value.key == key && value.read == read)
-                            .map(|value| value.written),
-                    );
-                    if written.len() == known {
-                        written.push(read);
-                    }
-                }
-            }
-            values.push(self.get_intersection_type(&written));
-        }
-        if is_wider {
-            self.get_union_type(&values)
-        } else {
-            value
-        }
+        Some(self.marked_as_copied(&values, copied))
     }
 
     /// Whether the type of `property` may be asked for where a type is being
@@ -466,15 +440,18 @@ impl Checker<'_> {
             return value;
         }
         if access.intersects(AccessFlags::WRITING) {
-            if self.is_target_of_a_loop(access_node) {
-                return value;
-            }
             let written = self.written_by_key(object, key, value);
-            if written != value && access_node.is_some() {
-                self.typed_facts
-                    .object_assign
-                    .written
-                    .insert(access_node, value);
+            if access_node.is_some() {
+                let held = if written == value {
+                    let held = self.values_of_assign(object);
+                    self.held_beside_a_record(access_node, &held, (key, value))
+                } else {
+                    Some(value)
+                };
+                if let Some(held) = held {
+                    let known = &mut self.typed_facts.object_assign.written;
+                    known.insert(access_node, held);
+                }
             }
             return written;
         }
@@ -485,7 +462,7 @@ impl Checker<'_> {
         let held = self.values_of_assign(object);
         let is_assigns = !held.is_empty();
         for held in held {
-            values.extend(self.members_a_key_names(held, key, access_node));
+            values.extend(self.members_a_key_names(held, key, (access_node, value)));
             let flags = self.ty(key).flags;
             for info in self.get_index_infos_of_type(held) {
                 let (named, member) = {
@@ -500,15 +477,11 @@ impl Checker<'_> {
             }
         }
         for held in self.values_of_assign(whole) {
-            if self.is_copy_of_assign(held) {
-                let known = &mut self.typed_facts.object_assign;
-                known.of_copies.insert(access_node);
-            }
             for part in self.parts_of(held) {
                 // (`this` is read by its class's members, above: what a class
                 // below declares more is not told.)
                 if self.is_generic_object_type(part) && !self.is_this_type_parameter(part) {
-                    values.push(self.values_named_by(part, key, access_node));
+                    values.push(self.values_named_by(part, key, (access_node, value)));
                 }
             }
         }
@@ -517,43 +490,29 @@ impl Checker<'_> {
         } else {
             self.get_union_type(&values)
         };
-        if is_assigns {
-            self.typed_facts
-                .object_assign
-                .read
-                .insert(access_node, read);
+        let written = self.written_by_key(object, key, value);
+        if is_assigns || written != value {
+            let types = WiderRead { ty: read, written };
+            let known = &mut self.typed_facts.object_assign.read;
+            known.insert(access_node, types);
         }
         read
     }
 
-    /// Whether `target` is what a `for...of` assigns its values to, which is
-    /// taken as a pattern's target is (I-2399).
-    fn is_target_of_a_loop(&self, target: Node) -> bool {
-        if target.is_nil() {
-            return false;
-        }
-        let ast = self.ast;
-        let mut around = target;
-        while around.parent(ast).is_some()
-            && around.parent(ast).kind(ast) == SyntaxKind::ParenthesizedExpression
-        {
-            around = around.parent(ast);
-        }
-        let place = around.parent(ast);
-        place.is_some()
-            && place.kind(ast) == SyntaxKind::ForOfStatement
-            && place.initializer(ast) == around
-    }
-
     /// The type of each member of the intersection `held` that a key of the
-    /// type `key` may name, as TypeScript has it of the parts that declare it.
-    /// (Not of one whose type may not be asked for here, as the `read` may be
-    /// what it is inferred from ([`Self::may_be_asked`]): TypeScript, which
-    /// does not ask, finds no cycle. Nor of a function
-    /// that may return the read: [`Self::without_functions_of`]; nor, of a
-    /// spread's copy, of one that may hold a function: [`Self::is_all_written`].)
-    fn members_a_key_names(&mut self, held: TypeId, key: TypeId, read: Node) -> Vec<TypeId> {
-        let is_copy = self.is_copy_of_assign(held);
+    /// type `key` may name at `read`, where TypeScript reads `value`, as
+    /// TypeScript has it of the parts that declare it. (Not of one whose type
+    /// may not be asked for here, as the read may be what it is inferred from
+    /// ([`Self::may_be_asked`]): TypeScript, which does not ask, finds no cycle.
+    /// Nor of a function that may return the read, where it may be called:
+    /// [`Self::without_functions_of`].)
+    fn members_a_key_names(
+        &mut self,
+        held: TypeId,
+        key: TypeId,
+        (read, value): (Node, TypeId),
+    ) -> Vec<TypeId> {
+        let is_called = self.is_callable(value);
         let mut found: FxIndexMap<Name, Vec<TypeId>> = FxIndexMap::default();
         for part in self.parts_of(held) {
             if !self.members_are_told(part) && !self.properties_are_told(part) {
@@ -564,11 +523,9 @@ impl Checker<'_> {
                     && self.is_named_by(property, key)
                     && self.may_be_asked(property)
                 {
-                    let member = self.get_type_of_symbol(property);
-                    if is_copy && !self.is_all_written(member) {
-                        continue;
-                    }
-                    let member = self.without_functions_of(member, read);
+                    let mut member = self.get_type_of_symbol(property);
+                    let instead = self.function_of_a_cycle(is_called);
+                    member = self.without_functions_of(member, read, instead);
                     let name = self.sym(property).name;
                     found.entry(name).or_default().push(member);
                 }
@@ -577,16 +534,79 @@ impl Checker<'_> {
         let mut values = Vec::with_capacity(found.len());
         for (_, types) in found {
             let member = self.get_intersection_type(&types);
-            values.push(self.get_type_with_facts(member, TypeFacts::NE_UNDEFINED));
+            let member = self.get_type_with_facts(member, TypeFacts::NE_UNDEFINED);
+            self.note_members_read(member);
+            values.push(member);
         }
         values
     }
 
-    /// The type `member` of a member, without a function that may return what
-    /// `read` reads, where its return type is not written: to call the read
-    /// value would ask for that type while it is inferred, a cycle that
-    /// TypeScript has not (I-2284).
-    fn without_functions_of(&mut self, member: TypeId, read: Node) -> TypeId {
+    /// Whether a value of the type `t` may be called.
+    fn is_callable(&mut self, t: TypeId) -> bool {
+        self.members_of(t).into_iter().any(|member| {
+            let kinds = [SignatureKind::CALL, SignatureKind::CONSTRUCT];
+            let kinds = kinds.into_iter();
+            let mut kinds = kinds.map(|kind| self.get_signatures_of_type(member, kind));
+            kinds.any(|signatures| !signatures.is_empty())
+        })
+    }
+
+    /// Notes the object types of `t`, the type of a member that a key may name
+    /// where TypeScript has it of the signature alone, as those a read adds
+    /// ([`Self::is_added_by_a_read`]).
+    pub(super) fn note_members_read(&mut self, t: TypeId) {
+        // (A variable that is given the read is of the widened type.)
+        let mut members = self.members_of(t);
+        let widened = self.get_widened_type(t);
+        if widened != t {
+            members.extend(self.members_of(widened));
+        }
+        for member in members {
+            let data = self.ty(member);
+            let (flags, symbol) = (data.flags, data.symbol);
+            if flags.intersects(TypeFlags::OBJECT | TypeFlags::INTERSECTION) {
+                let is_named = data.object_flags.intersects(ObjectFlags::REFERENCE);
+                let added = &mut self.typed_facts.object_assign.added;
+                if symbol.is_some() && !is_named {
+                    added.symbols.insert(symbol);
+                } else {
+                    added.types.insert(member);
+                }
+            }
+        }
+    }
+
+    /// Whether the object type `t`, no union, is one that a read by a key is of
+    /// where TypeScript has it of the signature alone.
+    fn is_added_by_a_read(&self, t: TypeId) -> bool {
+        let added = &self.typed_facts.object_assign.added;
+        let symbol = self.ty(t).symbol;
+        added.types.contains(&t) || symbol.is_some() && added.symbols.contains(&symbol)
+    }
+
+    /// What a read has for a member that is a function that returns the read,
+    /// whose type would hold the read's: `{}`, one of its own, which every
+    /// function is, and which TypeScript, that has nothing there, does not have
+    /// called. None where what TypeScript reads may be called (`is_called`).
+    fn function_of_a_cycle(&mut self, is_called: bool) -> TypeId {
+        if is_called {
+            return self.never_type;
+        }
+        if let Some(known) = self.typed_facts.object_assign.added.function {
+            return known;
+        }
+        let members = self.symbols.new_table();
+        let function = self.new_anonymous_type(SymbolId::NIL, members, &[], &[], &[]);
+        self.typed_facts.object_assign.added.function = Some(function);
+        function
+    }
+
+    /// The type `member` of a member, with `instead` for a function that may
+    /// return what `read` reads, where its return type is not written: to call
+    /// the read value, as TypeScript has it, would ask for that type while it is
+    /// inferred, a cycle that TypeScript has not (I-2284), and to write it out
+    /// is to write the read's type in itself.
+    fn without_functions_of(&mut self, member: TypeId, read: Node, instead: TypeId) -> TypeId {
         self.map_type(member, &mut |c: &mut Checker, part: TypeId| {
             let is_function = c.ty(part).object_flags.intersects(ObjectFlags::ANONYMOUS);
             if is_function
@@ -597,19 +617,171 @@ impl Checker<'_> {
                         declaration.is_some() && c.may_return_what_is_read(declaration, read)
                     })
             {
-                c.never_type
+                instead
             } else {
                 part
             }
         })
     }
 
-    /// The type `returned` inferred for what the function `declaration`
-    /// returns, a part of which that holds the function itself is `{}`, which
-    /// any value of it is, where it has the part of a read by a key: the
-    /// function's type would else name itself, and the lowering has no form
-    /// for such a type (I-2284). One that names itself in TypeScript too, and
-    /// an `async` function's or a generator's, stays as it is.
+    /// Notes that a test left the type `ty` of a name or a read of the type
+    /// `declared`: where TypeScript has a `never`, as of a read by a key of
+    /// which no member that TypeScript has is left.
+    pub(crate) fn hook_left_of_a_read(&mut self, ty: TypeId, declared: TypeId) {
+        let added = &self.typed_facts.object_assign.added;
+        if ty == declared || added.symbols.is_empty() && added.types.is_empty() {
+            return;
+        }
+        let is_added = |c: &Self, t: TypeId| {
+            let members = c.members_of(t);
+            members
+                .into_iter()
+                .all(|member| c.is_added_by_a_read(member))
+        };
+        if is_added(self, ty) && !is_added(self, declared) {
+            self.typed_facts.object_assign.added.left.insert(ty);
+        }
+    }
+
+    /// Reduces `members`, those of the union of `types`, by their subtypes as
+    /// TypeScript does, but for those that a read by a key adds and that hold a
+    /// function whose type is inferred: TypeScript, which has none of them
+    /// there, asks for no such type, which may be the one being inferred
+    /// (I-2403). `None` where there is none, else whether the rest was reduced.
+    ///
+    /// A read's type is a union of such a member and of what TypeScript reads,
+    /// or what a test left of one; a member of another of `types` is
+    /// TypeScript's too.
+    pub(crate) fn hook_reduce_apart(
+        &mut self,
+        types: &[TypeId],
+        members: &mut TypeSet,
+        has_object_types: bool,
+    ) -> Option<bool> {
+        let added = &self.typed_facts.object_assign.added;
+        if added.symbols.is_empty() && added.types.is_empty() {
+            return None;
+        }
+        let mut apart = FxHashSet::default();
+        let mut others = FxHashSet::default();
+        for &t in types {
+            let (added, own): (Vec<TypeId>, Vec<TypeId>) = self
+                .members_of(t)
+                .into_iter()
+                .partition(|&member| self.is_added_by_a_read(member));
+            let is_left = self.typed_facts.object_assign.added.left.contains(&t);
+            // (A read has a value of TypeScript's type too: an `undefined`
+            // beside the member is of a type that is written so.)
+            let is_read = own
+                .iter()
+                .any(|&member| !self.ty(member).flags.intersects(TypeFlags::NULLABLE));
+            if !is_read && !is_left {
+                others.extend(added);
+            } else {
+                apart.extend(added);
+            }
+        }
+        apart.retain(|&member| !others.contains(&member) && !self.is_written_apart(member));
+        if apart.is_empty() {
+            return None;
+        }
+        let mut rest: TypeSet = members.iter().copied().collect();
+        rest.retain(|member| !apart.contains(member));
+        let is_reduced = self.remove_subtypes(&mut rest, has_object_types);
+        apart.extend(rest);
+        members.retain(|member| apart.contains(member));
+        Some(is_reduced)
+    }
+
+    /// The type `t` of `left`, the left operand of `??` or `||`, as the context
+    /// of the right one: without the members that a read by a key in it adds and
+    /// that hold a function whose type is inferred, which TypeScript does not
+    /// have there, and which may be the one being inferred (I-2403).
+    pub(crate) fn hook_context_of_a_read(&mut self, left: Node, t: TypeId) -> TypeId {
+        let added = &self.typed_facts.object_assign.added;
+        if added.symbols.is_empty() && added.types.is_empty() {
+            return t;
+        }
+        let Some(written) = self.members_beside_reads(left) else {
+            return t;
+        };
+        let members = self.members_of(t);
+        let mut own = Vec::with_capacity(members.len());
+        for &member in &members {
+            if !self.is_added_by_a_read(member)
+                || written.contains(&member)
+                || self.is_written_apart(member)
+            {
+                own.push(member);
+            }
+        }
+        if own.is_empty() || own.len() == members.len() {
+            t
+        } else {
+            self.get_union_type(&own)
+        }
+    }
+
+    /// The members that TypeScript has of the type of `node`, a read by a key, a
+    /// variable that is initialized with one, or a choice of such and of other
+    /// values. `None` where no part of it is a read, or the type of a part is not
+    /// known yet: none is checked again for it, as a part may ask for its own
+    /// context, which asks for each part before it.
+    fn members_beside_reads(&mut self, node: Node) -> Option<FxHashSet<TypeId>> {
+        let ast = self.ast;
+        let mut found = FxHashSet::default();
+        let mut has_read = false;
+        // An explicit stack: a source nests as deep as the parser allows.
+        let mut pending = vec![node];
+        while let Some(part) = pending.pop() {
+            let part = skip_parentheses(ast, part);
+            match part.kind(ast) {
+                SyntaxKind::NonNullExpression => {
+                    pending.push(part.expression(ast));
+                    continue;
+                }
+                SyntaxKind::ConditionalExpression => {
+                    pending.extend([part.when_true(ast), part.when_false(ast)]);
+                    continue;
+                }
+                SyntaxKind::BinaryExpression
+                    if is_logical_or_coalescing_binary_operator(
+                        part.operator_token(ast).kind(ast),
+                    ) =>
+                {
+                    pending.extend([part.left(ast), part.right(ast)]);
+                    continue;
+                }
+                _ => {}
+            }
+            let read = match part.kind(ast) {
+                SyntaxKind::Identifier => self
+                    .initializer_of_inferred(part)
+                    .filter(|&(_, is_own)| is_own)
+                    .map_or(part, |(value, _)| skip_parentheses(ast, value)),
+                _ => part,
+            };
+            let read = self.typed_facts.object_assign.read.get(&read).copied();
+            let ty = match read {
+                Some(read) => {
+                    has_read = true;
+                    read.written
+                }
+                None if part.kind(ast) == SyntaxKind::Identifier => {
+                    self.get_type_of_expression(part)
+                }
+                None => self.typed_facts.last_checked(part)?.ty,
+            };
+            found.extend(self.members_of(ty));
+        }
+        has_read.then_some(found)
+    }
+
+    /// The type `returned` inferred for what the function or the getter
+    /// `declaration` returns, in which what a read by a key adds that holds the
+    /// function itself is `{}`, which any value of it is: the function's type
+    /// would else name itself, and the lowering has no form for such a type
+    /// (I-2284). One that names itself in TypeScript too stays as it is.
     pub(crate) fn hook_returned_by_itself(
         &mut self,
         declaration: Node,
@@ -619,31 +791,135 @@ impl Checker<'_> {
         if known.read.is_empty() && known.reads.is_empty() {
             return returned;
         }
-        let mut holds = false;
-        let cut = self.map_type(returned, &mut |c: &mut Checker, part: TypeId| {
-            if c.holds_function(part, declaration) {
-                holds = true;
-                c.empty_type_literal_type
-            } else {
-                part
-            }
-        });
-        if !holds || get_function_flags(self.ast, declaration) != FunctionFlags::NORMAL {
+        if !self.holds_function(returned, declaration) {
             return returned;
         }
         let known = &self.typed_facts.object_assign;
         let mut reads: Vec<Node> = known.read.keys().copied().collect();
-        reads.extend(known.reads.values().copied());
+        reads.extend(known.reads.values().map(|read| read.node));
         let is_read = reads
             .into_iter()
             .any(|read| self.may_return_what_is_read(declaration, read));
-        if is_read { cut } else { returned }
+        if !is_read {
+            return returned;
+        }
+        let mut cut = CutOfFunction::new(declaration);
+        let cut = self.cut_of_function(returned, &mut cut, CUTS_IN_ANOTHER);
+        if get_function_flags(self.ast, declaration) != FunctionFlags::NORMAL {
+            return cut;
+        }
+        // (One that holds the function by a type that the cut does not go into.)
+        self.map_type(cut, &mut |c: &mut Checker, part: TypeId| {
+            if c.holds_function(part, declaration) {
+                c.empty_type_literal_type
+            } else {
+                part
+            }
+        })
     }
 
-    /// Whether a value of the type `t` holds the function `declaration`, by
-    /// the types that are known: a class or an interface is named, whatever
-    /// its members are.
+    /// The type `t` with `{}` for each part that a read by a key adds
+    /// ([`Self::is_added_by_a_read`]) and that holds the function of `cut`, or
+    /// one whose own type is inferred from its: in an object that a literal
+    /// makes and in what a type is of, `depth` deep. (Of functions that each
+    /// return a read of all, each type would else write out every other's.)
+    fn cut_of_function(&mut self, t: TypeId, cut: &mut CutOfFunction, depth: usize) -> TypeId {
+        if let Some(&known) = cut.known.get(&t) {
+            return known;
+        }
+        let Some(deeper) = depth.checked_sub(1) else {
+            return t;
+        };
+        let of_parts = self.map_type(t, &mut |c: &mut Checker, part: TypeId| {
+            if let Some(&known) = cut.known.get(&part) {
+                return known;
+            }
+            let of_part = c.cut_of_member(part, cut, deeper);
+            cut.known.insert(part, of_part);
+            of_part
+        });
+        cut.known.insert(t, of_parts);
+        of_parts
+    }
+
+    /// [`Self::cut_of_function`], of a type that is no union.
+    fn cut_of_member(&mut self, part: TypeId, cut: &mut CutOfFunction, deeper: usize) -> TypeId {
+        if self.is_added_by_a_read(part) {
+            return if self.holds_one_of(part, cut) {
+                self.empty_type_literal_type
+            } else {
+                part
+            };
+        }
+        if !self.holds_one_of(part, cut) {
+            return part;
+        }
+        let data = self.ty(part);
+        let (flags, symbol) = (data.object_flags, data.symbol);
+        if flags.intersects(ObjectFlags::REFERENCE) {
+            let arguments = self.get_type_arguments(part);
+            let of_arguments: Vec<TypeId> = arguments
+                .iter()
+                .map(|&argument| self.cut_of_function(argument, cut, deeper))
+                .collect();
+            if of_arguments.as_slice() == arguments.as_ref() {
+                return part;
+            }
+            let target = self.get_target_type(part);
+            return self.create_type_reference(target, &of_arguments);
+        }
+        let is_literals = symbol.is_some()
+            && self
+                .sym(symbol)
+                .flags
+                .intersects(SymbolFlags::OBJECT_LITERAL)
+            && !flags.intersects(ObjectFlags::MAPPED);
+        if !is_literals {
+            return part;
+        }
+        let members = self.symbols.new_table();
+        for property in self.get_properties_of_type(part) {
+            let of_property = self.get_type_of_symbol(property);
+            let of_cut = self.cut_of_function(of_property, cut, deeper);
+            let kept = if of_cut == of_property {
+                property
+            } else {
+                self.create_symbol_with_type(property, of_cut)
+            };
+            let name = self.sym(property).name;
+            self.symbols.set(members, &name, kept);
+        }
+        let infos = self.get_index_infos_of_type(part);
+        self.new_anonymous_type(symbol, members, &[], &[], &infos)
+    }
+
+    /// Whether a value of the type `t` holds the function or the getter
+    /// `declaration`, by the types that are known: a class or an interface is
+    /// named, whatever its members are.
     fn holds_function(&mut self, t: TypeId, declaration: Node) -> bool {
+        self.holds_function_where(t, &mut |_: &mut Self, held| held == declaration)
+    }
+
+    /// [`Self::holds_function`], of the function of `cut`, or of one that TypeScript
+    /// infers from it.
+    fn holds_one_of(&mut self, t: TypeId, cut: &mut CutOfFunction) -> bool {
+        let declaration = cut.declaration;
+        self.holds_function_where(t, &mut |c: &mut Self, held| {
+            held == declaration
+                || *cut
+                    .of_a_cycle
+                    .entry(held)
+                    .or_insert_with(|| c.may_return_a_type_of(held, declaration))
+        })
+    }
+
+    /// Whether a value of the type `t` holds a function or a getter whose
+    /// declaration `is_one`.
+    fn holds_function_where(
+        &mut self,
+        t: TypeId,
+        is_one: &mut dyn FnMut(&mut Self, Node) -> bool,
+    ) -> bool {
         let mut seen = FxHashSet::default();
         let mut pending = vec![t];
         while let Some(part) = pending.pop() {
@@ -663,23 +939,43 @@ impl Checker<'_> {
                 pending.extend(self.get_type_arguments(part).iter());
                 continue;
             }
+            // (What another type is at type arguments holds what that does, and
+            // its members are not asked for.)
+            if flags.intersects(ObjectFlags::INSTANTIATED)
+                && !flags.intersects(ObjectFlags::MEMBERS_RESOLVED)
+                && let Some(object) = data.data.as_object_type()
+                && object.target.is_some()
+            {
+                pending.push(object.target);
+                continue;
+            }
             if !flags.intersects(ObjectFlags::ANONYMOUS | ObjectFlags::MAPPED)
                 || !self.members_are_told(part) && !self.properties_are_told(part)
             {
                 continue;
             }
             for kind in [SignatureKind::CALL, SignatureKind::CONSTRUCT] {
-                for &signature in self.get_signatures_of_type(part, kind).iter() {
-                    let signature = self.sig(signature);
-                    if signature.declaration == declaration {
+                for &asked in self.get_signatures_of_type(part, kind).iter() {
+                    let mut signature = self.sig(asked);
+                    let held = signature.declaration;
+                    if held.is_some() && is_one(self, held) {
                         return true;
                     }
-                    if signature.resolved_return_type.is_some() {
-                        pending.push(signature.resolved_return_type);
+                    signature = self.sig(asked);
+                    // (A method of an instance is one of the class's, at the
+                    // instance's `this`, which returns what that does.)
+                    while signature.resolved_return_type.is_nil() && signature.target.is_some() {
+                        signature = self.sig(signature.target);
                     }
+                    pending.extend(some_type(signature.resolved_return_type));
                 }
             }
             for property in self.get_properties_of_type(part) {
+                for held in self.sym(property).declarations.to_vec() {
+                    if held.kind(self.ast) == SyntaxKind::GetAccessor && is_one(self, held) {
+                        return true;
+                    }
+                }
                 if self.is_told(property) {
                     pending.push(self.get_type_of_symbol(property));
                 }
@@ -692,8 +988,13 @@ impl Checker<'_> {
     /// signature of keys of the type `key` names at `read`: `T[keyof T &
     /// string]`. The object is `T` beside a part that says which read it is of,
     /// by which an instance leaves out the members that may not be asked for
-    /// ([`Self::hook_unread_member`]).
-    fn values_named_by(&mut self, part: TypeId, key: TypeId, read: Node) -> TypeId {
+    /// ([`Self::hook_member_of_a_read`]).
+    fn values_named_by(
+        &mut self,
+        part: TypeId,
+        key: TypeId,
+        (read, value): (Node, TypeId),
+    ) -> TypeId {
         let names = if key == self.number_type {
             let numeric = [self.number_type, self.numeric_string_type];
             self.get_union_type(&numeric)
@@ -708,20 +1009,28 @@ impl Checker<'_> {
             let mark = self.interface_of_no_member();
             let known = &mut self.typed_facts.object_assign;
             known.marks_of_reads.insert(read, mark);
-            known.reads.insert(mark, read);
+            known
+                .reads
+                .insert(mark, ReadInGeneric { node: read, value });
             mark
         };
         let object = self.get_intersection_type(&[part, mark]);
         self.get_indexed_access_type(object, named)
     }
 
-    /// Whether `property`, of the type `object`, is left out of the type of a
-    /// read by a key in a generic function, at the type arguments that `object`
-    /// has ([`Self::values_named_by`]): its type may be one that is being
-    /// inferred from the read, as of [`Self::members_a_key_names`].
-    pub(crate) fn hook_unread_member(&mut self, object: TypeId, property: SymbolId) -> bool {
+    /// The type of `property`, of the type `object`, in a read by a key in a
+    /// generic function, at the type arguments that `object` has
+    /// ([`Self::values_named_by`]), where it is not the property's own: none
+    /// where the type may be one that is being inferred from the read, and
+    /// without a function that returns it where the value may be called, as of
+    /// [`Self::members_a_key_names`].
+    pub(crate) fn hook_member_of_a_read(
+        &mut self,
+        object: TypeId,
+        property: SymbolId,
+    ) -> Option<TypeId> {
         if self.typed_facts.object_assign.reads.is_empty() {
-            return false;
+            return None;
         }
         let mut reads = Vec::new();
         for member in self.members_of(object) {
@@ -732,375 +1041,45 @@ impl Checker<'_> {
             }
         }
         if reads.is_empty() {
-            return false;
-        }
-        if !self.may_be_asked(property) {
-            return true;
-        }
-        let known = &self.typed_facts.object_assign.of_copies;
-        reads.iter().any(|read| known.contains(read)) && {
-            let member = self.get_type_of_symbol(property);
-            !self.is_all_written(member)
-        }
-    }
-
-    /// The type that the assignment target `target`, of the type `ty`, takes of
-    /// the expression `source` (none: a part of a pattern's value) of the type
-    /// `given`: that of its signature, and not what TypeScript writes there,
-    /// where the value is one that a key read of such a value
-    /// may give ([`Self::is_read_back`]).
-    pub(crate) fn hook_written_back(
-        &mut self,
-        target: Node,
-        ty: TypeId,
-        (source, given): (Node, TypeId),
-    ) -> TypeId {
-        let written = &self.typed_facts.object_assign.written;
-        if written.is_empty() {
-            return ty;
-        }
-        let target = skip_parentheses(self.ast, target);
-        match written.get(&target).copied() {
-            Some(read) if self.is_read_back((source, given), read, ty) => read,
-            _ => ty,
-        }
-    }
-
-    /// The type of what the value holds that the element access `target` writes
-    /// by a key, where its signature is wider than what TypeScript writes: the
-    /// typed facts have the target of it.
-    pub(crate) fn type_held_at(&self, target: Node) -> Option<TypeId> {
-        self.typed_facts.object_assign.written.get(&target).copied()
-    }
-
-    /// Whether the value takes the expression `source`, of the type `given`,
-    /// where its signature reads `read` and TypeScript writes `written`, less:
-    /// it may be what a key read of such a value gives (`r[j] = r[i]`, `const t
-    /// = r[i]; r[j] = t`), which TypeScript has as `written`. So it is, but
-    /// where a part of it that is no choice of others is surely nothing that
-    /// TypeScript takes: no member of its type is, and it is nothing that a
-    /// test narrowed of such a type, but of a variable whose type is written, nor
-    /// a variable's that is initialized with what may be one.
-    /// What a pattern gives (no `source`) is taken (I-2399).
-    ///
-    /// The parts have the types that their check recorded, and none is checked
-    /// again: a source may hold another such write, at each depth.
-    pub(crate) fn is_read_back(
-        &mut self,
-        (source, given): (Node, TypeId),
-        read: TypeId,
-        written: TypeId,
-    ) -> bool {
-        if read == written || self.is_type_assignable_to(given, written) {
-            return false;
-        }
-        if source.is_nil() {
-            return self.is_type_assignable_to(given, read);
-        }
-        let ast = self.ast;
-        // An explicit stack: a source nests as deep as the parser allows. Each
-        // with what an operator around it leaves of its value.
-        let mut seen = FxHashSet::default();
-        let mut pending = vec![(source, TypeFacts::NONE)];
-        let mut steps = 0_usize;
-        while let Some((node, left)) = pending.pop() {
-            if !seen.insert(node) {
-                continue;
-            }
-            let known = if node == source {
-                Some(given)
-            } else {
-                self.typed_facts.last_checked(node).map(|facts| facts.ty)
-            };
-            let Some(ty) = known else {
-                continue;
-            };
-            let ty = self.type_left_of(ty, left);
-            if self.is_type_assignable_to(ty, written) {
-                continue;
-            }
-            match node.kind(ast) {
-                SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression => {
-                    pending.push((node.expression(ast), left));
-                    continue;
-                }
-                SyntaxKind::NonNullExpression => {
-                    let left = left | TypeFacts::NE_UNDEFINED_OR_NULL;
-                    pending.push((node.expression(ast), left));
-                    continue;
-                }
-                SyntaxKind::ConditionalExpression => {
-                    pending.extend([(node.when_true(ast), left), (node.when_false(ast), left)]);
-                    continue;
-                }
-                SyntaxKind::BinaryExpression
-                    if matches!(
-                        node.operator_token(ast).kind(ast),
-                        SyntaxKind::QuestionQuestionToken
-                            | SyntaxKind::BarBarToken
-                            | SyntaxKind::AmpersandAmpersandToken
-                            | SyntaxKind::EqualsToken
-                            | SyntaxKind::CommaToken
-                    ) =>
-                {
-                    let of_left = match node.operator_token(ast).kind(ast) {
-                        SyntaxKind::QuestionQuestionToken => Some(TypeFacts::NE_UNDEFINED_OR_NULL),
-                        SyntaxKind::BarBarToken => Some(TypeFacts::TRUTHY),
-                        SyntaxKind::AmpersandAmpersandToken => Some(TypeFacts::FALSY),
-                        _ => None,
-                    };
-                    pending.extend(of_left.map(|of_left| (node.left(ast), left | of_left)));
-                    // (TypeScript has no `b` of `a ?? b` where it knows `a`,
-                    // which a wider read tells less of, nor beside a `never`.)
-                    let left_side = node.left(ast);
-                    let is_known = match of_left {
-                        None => true,
-                        Some(TypeFacts::NE_UNDEFINED_OR_NULL) => {
-                            self.is_known_as_written(left_side, (read, written), &mut steps)
-                        }
-                        Some(_) => {
-                            !self.holds_what_a_test_left(left_side, (read, written), &mut steps)
-                        }
-                    };
-                    if is_known {
-                        pending.push((node.right(ast), left));
-                    }
-                    continue;
-                }
-                _ => {}
-            }
-            if self.may_be_written(ty, read, written) {
-                continue;
-            }
-            let initializer = match node.kind(ast) {
-                SyntaxKind::Identifier => self.initializer_of_inferred(node),
-                _ => None,
-            };
-            match initializer {
-                Some((initializer, true)) => pending.push((initializer, TypeFacts::NONE)),
-                // (Of a pattern's part, any of its value.)
-                Some((initializer, false))
-                    if self.holds_what_a_test_left(initializer, (read, written), &mut steps) => {}
-                _ if self.holds_what_a_test_left(node, (read, written), &mut steps) => {}
-                _ => return false,
-            }
-        }
-        true
-    }
-
-    /// Whether a value of the type `ty` may be one that TypeScript writes where
-    /// it takes `written`, or a key read's of the type `read`.
-    fn may_be_written(&mut self, ty: TypeId, read: TypeId, written: TypeId) -> bool {
-        ty == read
-            || self
-                .members_of(ty)
-                .into_iter()
-                .any(|member| self.is_type_assignable_to(member, written))
-    }
-
-    /// Whether the expression `node` is of a type that TypeScript has too: it is
-    /// nothing that may be a key read's, wider than what may be written, nor
-    /// what a test left of one.
-    fn is_known_as_written(
-        &mut self,
-        node: Node,
-        (read, written): (TypeId, TypeId),
-        steps: &mut usize,
-    ) -> bool {
-        let node = skip_parentheses(self.ast, node);
-        let Some(facts) = self.typed_facts.last_checked(node) else {
-            return false;
-        };
-        let (ty, declared) = (facts.ty, facts.declared);
-        let of_read = self.typed_facts.object_assign.read.get(&node).copied();
-        let types = [Some(ty), of_read.or(declared)];
-        types.into_iter().flatten().all(|ty| {
-            let ty = self.get_type_with_facts(ty, TypeFacts::NE_UNDEFINED_OR_NULL);
-            self.is_type_assignable_to(ty, written) || !self.may_be_written(ty, read, written)
-        }) && !self.holds_what_a_test_left(node, (read, written), steps)
-    }
-
-    /// The initializer of the variable that the identifier `node` names, where
-    /// the variable's type is not written, and whether it is the variable's own
-    /// and not of a pattern that the variable is in.
-    fn initializer_of_inferred(&mut self, node: Node) -> Option<(Node, bool)> {
-        let ast = self.ast;
-        let symbol = self.get_resolved_symbol(node);
-        let declaration = self.sym(symbol).value_declaration;
-        if declaration.is_nil() {
             return None;
         }
-        let root = get_root_declaration(ast, declaration);
-        (root.kind(ast) == SyntaxKind::VariableDeclaration
-            && root.type_(ast).is_nil()
-            && root.initializer(ast).is_some())
-        .then(|| (root.initializer(ast), root == declaration))
-    }
-
-    /// Whether the expression `node` holds a read that a test left nothing of
-    /// that TypeScript writes, though its type before the test had such: where
-    /// the test was of a key read, TypeScript has a `never` there. Not one of a
-    /// variable whose type is written. (Each node read is one of `steps`: past
-    /// [`PARTS_OF_A_SOURCE`] there may be one.)
-    fn holds_what_a_test_left(
-        &mut self,
-        node: Node,
-        (read, written): (TypeId, TypeId),
-        steps: &mut usize,
-    ) -> bool {
-        let ast = self.ast;
-        let mut pending = vec![node];
-        while let Some(part) = pending.pop() {
-            *steps = steps.saturating_add(1);
-            if *steps > PARTS_OF_A_SOURCE {
-                return true;
-            }
-            // (A name that is no expression has no facts. An access whose
-            // check has recorded none yet may be one.)
-            let facts = self.typed_facts.last_checked(part);
-            if facts.is_none()
-                && matches!(
-                    part.kind(ast),
-                    SyntaxKind::ElementAccessExpression | SyntaxKind::PropertyAccessExpression
-                )
-            {
-                return true;
-            }
-            let facts = facts.map(|facts| (facts.ty, facts.declared, facts.symbol));
-            if let Some((ty, declared, symbol)) = facts {
-                let declared = match self.typed_facts.object_assign.read.get(&part) {
-                    Some(&declared) => Some(declared),
-                    None => declared,
-                };
-                if !self.is_variable_of_a_written_type(part, symbol)
-                    && (ty == self.never_type || !self.may_be_written(ty, read, written))
-                    && declared.is_some_and(|ty| self.may_be_written(ty, read, written))
-                {
-                    return true;
-                }
-            }
-            part.for_each_child(ast, |child| {
-                pending.push(child);
-                false
-            });
+        if !self.may_be_asked(property) {
+            return Some(self.never_type);
         }
-        false
-    }
-
-    /// Whether the expression `node`, of the symbol `symbol`, is an identifier
-    /// that names no variable or parameter whose type is inferred.
-    fn is_variable_of_a_written_type(&self, node: Node, symbol: Option<SymbolId>) -> bool {
-        let ast = self.ast;
-        if node.kind(ast) != SyntaxKind::Identifier {
-            return false;
+        let member = self.get_type_of_symbol(property);
+        self.note_members_read(member);
+        let mut left = member;
+        for read in reads {
+            let is_called = self.is_callable(read.value);
+            let instead = self.function_of_a_cycle(is_called);
+            left = self.without_functions_of(left, read.node, instead);
         }
-        let declaration = symbol.map(|symbol| self.sym(symbol).value_declaration);
-        !declaration.is_some_and(|declaration| {
-            declaration.is_some() && {
-                let root = get_root_declaration(ast, declaration);
-                matches!(
-                    root.kind(ast),
-                    SyntaxKind::VariableDeclaration | SyntaxKind::Parameter
-                ) && root.type_(ast).is_nil()
-            }
-        })
-    }
-
-    /// The type of the values of the type `ty` that the operators around an
-    /// expression leave, each a fact of `left`.
-    fn type_left_of(&mut self, ty: TypeId, left: TypeFacts) -> TypeId {
-        // (`(a && b) || c` gives an `a` that is falsy and is not.)
-        if left.intersects(TypeFacts::TRUTHY) && left.intersects(TypeFacts::FALSY) {
-            return self.never_type;
-        }
-        let facts = [
-            TypeFacts::NE_UNDEFINED_OR_NULL,
-            TypeFacts::TRUTHY,
-            TypeFacts::FALSY,
-        ];
-        let asked = facts.into_iter().filter(|&fact| left.intersects(fact));
-        asked.fold(ty, |ty, fact| self.get_type_with_facts(ty, fact))
-    }
-
-    /// The type that the parameter of `signature` at `position` takes, whose
-    /// type is `ty`: of a `T[K]` where `T` is an `Object.assign`'s value of a
-    /// wider signature, what a key writes there (`set<T, K extends keyof T>(o:
-    /// T, k: K, v: T[K])`, I-2283).
-    pub(crate) fn hook_written_parameter(
-        &mut self,
-        signature: SignatureId,
-        position: i32,
-        ty: TypeId,
-    ) -> TypeId {
-        if self.typed_facts.object_assign.mark.is_none() {
-            return ty;
-        }
-        let parameter = usize::try_from(position)
-            .ok()
-            .and_then(|at| self.sig(signature).parameters.get(at).copied());
-        let Some(parameter) = parameter else {
-            return ty;
-        };
-        let links = self.value_symbol_links.get_by_id(&self.symbols, parameter);
-        let (declared, mapper) = (links.target, links.mapper);
-        if declared.is_nil() || mapper.is_nil() {
-            return ty;
-        }
-        let declared = self.get_type_of_symbol(declared);
-        if !self
-            .ty(declared)
-            .flags
-            .intersects(TypeFlags::INDEXED_ACCESS)
-        {
-            return ty;
-        }
-        let (object, key) = {
-            let access = self.ty(declared).as_indexed_access_type();
-            (access.object_type, access.index_type)
-        };
-        let object = self.instantiate_type(object, mapper);
-        let key = self.instantiate_type(key, mapper);
-        let is_index = self
-            .ty(key)
-            .flags
-            .intersects(TypeFlags::STRING | TypeFlags::NUMBER);
-        if is_index {
-            self.written_by_key(object, key, ty)
-        } else {
-            ty
-        }
+        (left != member).then_some(left)
     }
 
     /// The members of the type `t` that are values of an `Object.assign`,
     /// read by keys ([`Self::mark_of_keys`]), or copies of one.
-    fn values_of_assign(&mut self, t: TypeId) -> Vec<TypeId> {
+    pub(super) fn values_of_assign(&mut self, t: TypeId) -> Vec<TypeId> {
         let mut found = self.members_of(t);
         found.retain(|&member| self.ty(member).flags.intersects(TypeFlags::INTERSECTION));
         if !found.is_empty() {
-            let known = &self.typed_facts.object_assign;
-            let marks = [known.mark, known.mark_of_copies];
-            found.retain(|&member| {
-                let parts = self.ty(member).types();
-                marks.iter().flatten().any(|mark| parts.contains(mark))
-            });
+            let mark = self.typed_facts.object_assign.mark;
+            found
+                .retain(|&member| mark.is_some_and(|mark| self.ty(member).types().contains(&mark)));
         }
         found
     }
 
-    /// Whether the type `held`, one of [`Self::values_of_assign`], is of a
-    /// spread or an object rest.
-    fn is_copy_of_assign(&self, held: TypeId) -> bool {
-        let known = &self.typed_facts.object_assign;
-        let parts = self.ty(held).types();
-        !known.mark.is_some_and(|mark| parts.contains(&mark))
+    /// Whether the type `member`, which a read adds, is one that may be compared
+    /// with TypeScript's: nothing in it is inferred ([`Self::is_all_written`]).
+    fn is_written_apart(&mut self, member: TypeId) -> bool {
+        self.typed_facts.object_assign.added.function != Some(member) && self.is_all_written(member)
     }
 
     /// Whether no function whose return type is inferred is reached from a
     /// value of the type `t`, by what the program writes, of
     /// [`PARTS_OF_A_RETURN`] types at most: a value of a primitive type, or an
-    /// object of such members, whose functions' types are written. A read of a
-    /// spread of an `Object.assign`'s value has no other member: TypeScript,
-    /// which reads its signature alone, has no cycle by one (I-2402).
+    /// object of such members, whose functions' types are written.
     fn is_all_written(&mut self, t: TypeId) -> bool {
         let ast = self.ast;
         let mut seen = FxHashSet::default();
@@ -1172,4 +1151,30 @@ impl Checker<'_> {
         let name = self.get_string_literal_type(&self.ast.names.text(&self.sym(property).name));
         self.is_type_assignable_to(name, key)
     }
+}
+
+/// The function or the getter whose return type is cut, and what is known of the
+/// types in it ([`Checker::cut_of_function`]).
+#[derive(Debug)]
+struct CutOfFunction {
+    declaration: Node,
+    known: FxHashMap<TypeId, TypeId>,
+    /// By a function that is held, whether its type is inferred from the type
+    /// of `declaration`.
+    of_a_cycle: FxHashMap<Node, bool>,
+}
+
+impl CutOfFunction {
+    fn new(declaration: Node) -> Self {
+        Self {
+            declaration,
+            known: FxHashMap::default(),
+            of_a_cycle: FxHashMap::default(),
+        }
+    }
+}
+
+/// `t`, where there is one.
+fn some_type(t: TypeId) -> Option<TypeId> {
+    t.is_some().then_some(t)
 }

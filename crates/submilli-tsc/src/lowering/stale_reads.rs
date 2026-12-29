@@ -612,7 +612,8 @@ impl Lowerer<'_, '_> {
     /// The read of `target` that the update `node` of the type `ty` (of one
     /// kind) steps by `op`, a level below the current one: converted as
     /// JavaScript converts it (ToNumeric) where the step is an addition,
-    /// which would join a string.
+    /// which would join a string, or where the value holds more than a number
+    /// there (`held_updates`).
     pub(super) fn lower_stepped(
         &mut self,
         node: Node,
@@ -620,7 +621,7 @@ impl Lowerer<'_, '_> {
         op: BinOp,
         ty: &Type,
     ) -> Step<ExprId> {
-        if op == BinOp::Add {
+        if op == BinOp::Add || self.holds_what_an_operator_converts(target) {
             return Ok(self.lower_numeric(node, target, ty)?.0);
         }
         // A type parameter's value through its bound (I-193).
@@ -649,7 +650,12 @@ impl Lowerer<'_, '_> {
     /// `ty` (of one kind), converted by ToNumeric, a level below the current
     /// one: `+x` of a number; a bigint, which has no operator that keeps it,
     /// held to its type.
-    fn lower_numeric(&mut self, node: Node, target: Node, ty: &Type) -> Step<(ExprId, Type)> {
+    pub(super) fn lower_numeric(
+        &mut self,
+        node: Node,
+        target: Node,
+        ty: &Type,
+    ) -> Step<(ExprId, Type)> {
         if matches!(ty, Type::BigInt) {
             let (held, read) = self.lower_held_to_type(target)?;
             self.refuse_step_of(node, target, read, ty)?;

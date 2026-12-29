@@ -882,7 +882,14 @@ impl<'a> Checker<'a> {
                             .unwrap_or_default()
                             .is_some())
                 {
-                    return self.get_type_of_expression(binary.left(self.ast));
+                    // SUBMILLI INTERVENTION (D-1585): a read by a key of the
+                    // value of `Object.assign` gives the right operand the
+                    // context that TypeScript's has (`hook_context_of_a_read`,
+                    // row `object-assign-record-source`, O-596); Go:
+                    // checker/checker.go:getContextualTypeForBinaryOperand
+                    let left = binary.left(self.ast);
+                    let left_type = self.get_type_of_expression(left);
+                    return self.hook_context_of_a_read(left, left_type);
                 }
                 return t;
             }

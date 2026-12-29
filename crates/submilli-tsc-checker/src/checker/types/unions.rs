@@ -254,8 +254,15 @@ impl<'a> Checker<'a> {
                 // union's other members' types (`profile::absorbed`); Go:
                 // checker/checker.go:getUnionTypeEx.
                 let before = self.absorption_snapshot(&type_set);
-                let reduced =
-                    self.remove_subtypes(&mut type_set, includes.intersects(TypeFlags::OBJECT));
+                // SUBMILLI INTERVENTION (D-1585): what a read by a key of the
+                // value of `Object.assign` adds is compared with no other
+                // member where it holds a function whose type is inferred
+                // (`hook_reduce_apart`, row `object-assign-record-source`,
+                // O-596); Go: checker/checker.go:getUnionTypeEx
+                let has_object_types = includes.intersects(TypeFlags::OBJECT);
+                let reduced = self
+                    .hook_reduce_apart(types, &mut type_set, has_object_types)
+                    .unwrap_or_else(|| self.remove_subtypes(&mut type_set, has_object_types));
                 self.note_absorbed(before, &type_set, reduced);
                 if !reduced {
                     return self.error_type;

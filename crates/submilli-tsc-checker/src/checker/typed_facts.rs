@@ -310,7 +310,7 @@ impl TypedFacts {
     }
 
     // SUBMILLI INTERVENTION (D-1526): new; read by the check of a write by a
-    // key onto the value of `Object.assign` (`Checker::is_read_back`); Go: none
+    // key onto the value of `Object.assign` (`Checker::hook_written_back`); Go: none
     /// The facts of the last check of the expression `node` that recorded any:
     /// of a part of the expression in progress too, whose record waits for its
     /// end.
@@ -626,10 +626,14 @@ impl Checker<'_> {
         // SUBMILLI INTERVENTION (D-1486): the part that says how a key reads
         // the value of `Object.assign` is the check's alone, here and of the
         // declared type below; so is what a key writes there where the value
-        // holds more (D-1526); Go: none
+        // holds more (D-1526), and what a test left of a read by a key is noted
+        // (D-1585); Go: none
         let ty = self.type_held_at(node).unwrap_or(ty);
         let ty = self.type_without_mark(ty);
         self.typed_facts.saw(&frame, ty);
+        if let Some(declared) = frame.declared {
+            self.hook_left_of_a_read(ty, declared);
+        }
         let facts = (!check_mode.intersects(PROVISIONAL_MODES))
             .then(|| self.expression_facts(node, ty, &frame));
         self.typed_facts.record(frame, facts);
@@ -769,7 +773,11 @@ impl Checker<'_> {
     #[inline(never)]
     fn expression_facts(&mut self, node: Node, ty: TypeId, frame: &Frame) -> ExpressionFacts {
         let (declared, narrowed_inside) = (frame.declared, frame.access_narrowed);
-        let declared = declared.map(|declared| self.type_without_mark(declared));
+        // (Of an update's target too, what the value holds: I-2404, D-1588.)
+        let declared = declared.map(|declared| {
+            let declared = self.type_held_at(node).unwrap_or(declared);
+            self.type_without_mark(declared)
+        });
         // `checkExpressionWithContextualType` pushes the node's contextual
         // type and checks it: at the check's end that entry is the top. (An
         // object or array literal's own cached entry is popped before its
@@ -786,13 +794,7 @@ impl Checker<'_> {
             _ => (None, None),
         };
         let signature = if is_call_like_expression(self.ast, node) {
-            self.signature_links
-                .try_get(node)
-                .map(|links| links.resolved_signature)
-                // The resolving marker is back to the result once the call's
-                // check ends; a marker would be no signature.
-                .filter(|signature| signature.is_some() && *signature != self.resolving_signature)
-                .or(frame.signature)
+            self.recorded_signature(node).or(frame.signature)
         } else {
             None
         };
@@ -804,6 +806,22 @@ impl Checker<'_> {
             signature,
             narrowed_inside,
         }
+    }
+
+    /// The signature that the call `node` was resolved to, as the links of its
+    /// check have it.
+    pub(super) fn recorded_signature(&self, node: Node) -> Option<SignatureId> {
+        let links = self.signature_links.try_get(node)?;
+        // The resolving marker is back to the result once the call's check
+        // ends; a marker would be no signature.
+        Some(links.resolved_signature)
+            .filter(|signature| signature.is_some() && *signature != self.resolving_signature)
+    }
+
+    /// Whether the call `node` is being resolved.
+    pub(super) fn is_being_resolved(&self, node: Node) -> bool {
+        let links = self.signature_links.try_get(node);
+        links.is_some_and(|links| links.resolved_signature == self.resolving_signature)
     }
 
     /// The type arguments the call signature `signature` was resolved
@@ -924,7 +942,7 @@ impl Checker<'_> {
     /// links (no lookup runs here). A node's links may exist and hold no
     /// symbol (a read through an index signature): the nil id is no
     /// member, so that no reader of the facts meets one.
-    fn recorded_member(&self, node: Node) -> Option<SymbolId> {
+    pub(super) fn recorded_member(&self, node: Node) -> Option<SymbolId> {
         self.symbol_node_links
             .try_get(node)
             .map(|links| links.resolved_symbol)

@@ -90,6 +90,43 @@ struct NamesOfProgram {
     /// assignment to one and a call that may assert it: the outermost, in the
     /// order of their places in each source.
     tests: FxHashMap<(Node, Name), Vec<Node>>,
+    /// Each more that may narrow a variable or `this` that it names, but that
+    /// no type is asked for by: the value of a constant, with the constant's
+    /// name, which a test of the constant is a test of (`const same = u === 1;
+    /// if (same)`), and what a loop assigns.
+    others: FxHashMap<(Node, Name), Vec<(Node, Option<Name>)>>,
+    /// The constants of `others` that a test names, or the value of another
+    /// such constant (`const b = !a; if (b)`).
+    tested: FxHashSet<(Node, Name)>,
+}
+
+impl NamesOfProgram {
+    /// Finds `tested`, once `tests` and `others` are read.
+    fn find_tested(&mut self) {
+        // By a constant, the names that its value has.
+        let mut named: FxHashMap<(Node, Name), Vec<Name>> = FxHashMap::default();
+        for (&(file, name), others) in &self.others {
+            for constant in others.iter().filter_map(|&(_, constant)| constant) {
+                named.entry((file, constant)).or_default().push(name);
+            }
+        }
+        let tests = &self.tests;
+        let mut pending: Vec<(Node, Name)> = named
+            .keys()
+            .copied()
+            .filter(|constant| tests.contains_key(constant))
+            .collect();
+        while let Some(constant) = pending.pop() {
+            if !self.tested.insert(constant) {
+                continue;
+            }
+            for &name in named.get(&constant).into_iter().flatten() {
+                if named.contains_key(&(constant.0, name)) {
+                    pending.push((constant.0, name));
+                }
+            }
+        }
+    }
 }
 
 /// What a text mentions.
@@ -176,8 +213,39 @@ fn is_test(ast: &Ast, node: Node) -> bool {
     }
 }
 
+/// What `node` is of [`NamesOfProgram::others`]: `None` where it is none.
+fn other_test(ast: &Ast, node: Node) -> Option<Option<Name>> {
+    let parent = node.parent(ast);
+    if parent.is_nil() {
+        return None;
+    }
+    match parent.kind(ast) {
+        SyntaxKind::VariableDeclaration if parent.initializer(ast) == node => {
+            let name = parent.name(ast);
+            (name.kind(ast) == SyntaxKind::Identifier && parent.type_(ast).is_nil())
+                .then(|| Some(name.text_name(ast)))
+        }
+        SyntaxKind::ForOfStatement | SyntaxKind::ForInStatement => (parent.initializer(ast)
+            == node
+            && node.kind(ast) != SyntaxKind::VariableDeclarationList)
+            .then_some(None),
+        _ => None,
+    }
+}
+
+/// The name that [`Checker::tests_that_name`] has the root of a reference by,
+/// `node`: an identifier, `this` or `super`.
+pub(super) fn root_name(ast: &Ast, node: Node) -> Option<Name> {
+    match node.kind(ast) {
+        SyntaxKind::Identifier => Some(node.text_name(ast)),
+        SyntaxKind::ThisKeyword => Some(ast.names.intern("this")),
+        SyntaxKind::SuperKeyword => Some(ast.names.intern("super")),
+        _ => None,
+    }
+}
+
 /// The name that `key`, a literal, is.
-fn literal_name(ast: &Ast, key: Node) -> Option<Name> {
+pub(super) fn literal_name(ast: &Ast, key: Node) -> Option<Name> {
     (key.is_some()
         && matches!(
             key.kind(ast),
@@ -190,7 +258,7 @@ fn literal_name(ast: &Ast, key: Node) -> Option<Name> {
 
 /// The name of a declaration's `name`, where the text says it: of a computed
 /// one a literal's, or the last of `[Symbol.iterator]`.
-fn name_written(ast: &Ast, name: Node) -> Option<Name> {
+pub(super) fn name_written(ast: &Ast, name: Node) -> Option<Name> {
     if name.is_nil() {
         return None;
     }
@@ -211,13 +279,26 @@ fn name_written(ast: &Ast, name: Node) -> Option<Name> {
 /// Reads the names of the source `file` into `names`.
 fn read_names(ast: &Ast, file: Node, names: &mut NamesOfProgram) {
     // An explicit stack: a source nests as deep as the parser allows.
-    let mut pending = vec![(file, Node::NIL)];
-    while let Some((node, around)) = pending.pop() {
-        let mut test = around;
+    let mut pending = vec![(file, Node::NIL, None)];
+    while let Some((node, around, other)) = pending.pop() {
+        let (mut test, mut other) = (around, other);
         if is_function_like(ast, node) || is_class_like(ast, node) {
-            test = Node::NIL;
+            (test, other) = (Node::NIL, None);
         } else if test.is_nil() && is_test(ast, node) {
             test = node;
+        }
+        if other.is_none() {
+            other = other_test(ast, node).map(|constant| (node, constant));
+        }
+        if let Some(root) = root_name(ast, node) {
+            let is_test_of_this = test.is_some() && node.kind(ast) != SyntaxKind::Identifier;
+            let found = other.or(is_test_of_this.then_some((test, None)));
+            if let Some(found) = found {
+                let others = names.others.entry((file, root)).or_default();
+                if others.last() != Some(&found) {
+                    others.push(found);
+                }
+            }
         }
         if node.kind(ast) == SyntaxKind::Identifier && test.is_some() {
             let tests = names.tests.entry((file, node.text_name(ast)));
@@ -243,7 +324,7 @@ fn read_names(ast: &Ast, file: Node, names: &mut NamesOfProgram) {
             }
         }
         node.for_each_child(ast, |child| {
-            pending.push((child, test));
+            pending.push((child, test, other));
             false
         });
     }
@@ -350,9 +431,41 @@ impl Checker<'_> {
         for tests in names.tests.values_mut() {
             tests.sort_by_key(|test| test.pos(ast));
         }
+        names.find_tested();
         let names = Rc::new(names);
         self.typed_facts.object_assign.inferred.names = Some(Rc::clone(&names));
         names
+    }
+
+    /// The tests and the assignments of its source that hold the root of a
+    /// reference `root` ([`root_name`]), each the outermost.
+    pub(super) fn tests_that_name(&mut self, root: Node) -> Vec<Node> {
+        let ast = self.ast;
+        let Some(name) = root_name(ast, root) else {
+            return Vec::new();
+        };
+        let names = self.names_of_program();
+        let file = get_source_file_of_node(ast, root);
+        let tests = names.tests.get(&(file, name));
+        let mut tests = tests.cloned().unwrap_or_default();
+        let others = names.others.get(&(file, name)).into_iter().flatten();
+        tests.extend(others.filter_map(|&(test, constant)| {
+            // (A constant that no test names narrows nothing.)
+            constant
+                .is_none_or(|constant| names.tested.contains(&(file, constant)))
+                .then_some(test)
+        }));
+        tests
+    }
+
+    /// Whether what the function `declaration` returns, where its return type
+    /// is inferred, may be inferred from the type of the declaration `other`.
+    pub(super) fn may_return_a_type_of(&mut self, declaration: Node, other: Node) -> bool {
+        let ast = self.ast;
+        !is_written(ast, declaration) && {
+            let reached = self.reached_from(declaration);
+            reached.declarations.contains(&other) || reached.checks(ast, other)
+        }
     }
 
     /// [`Self::reached_from`], which is not kept.
@@ -740,7 +853,7 @@ fn some(node: Node) -> Option<Node> {
 }
 
 /// The class or the object literal whose value `this` is at `node`.
-fn holder_of_this(ast: &Ast, node: Node) -> Option<Node> {
+pub(super) fn holder_of_this(ast: &Ast, node: Node) -> Option<Node> {
     let mut around = node.parent(ast);
     while around.is_some() {
         if is_class_like(ast, around) || around.kind(ast) == SyntaxKind::ObjectLiteralExpression {

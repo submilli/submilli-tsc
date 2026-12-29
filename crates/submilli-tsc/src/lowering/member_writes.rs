@@ -149,6 +149,15 @@ impl<'l> Lowerer<'l, '_> {
                 let result = self.read_temporary(span, &updated)?;
                 Ok((stmts, result, ty))
             }
+            WriteKind::Compound {
+                op: BinOp::Add,
+                value,
+            } if self.is_sum_or_text(write, value) => {
+                let (assigned, ty) = self.lower_sum_or_text(write, value, span, &mut stmts)?;
+                self.write_member(write.target, &assigned, span, &mut stmts)?;
+                let result = self.read_temporary(span, &assigned)?;
+                Ok((stmts, result, ty))
+            }
             WriteKind::Compound { .. } | WriteKind::Step { postfix: false, .. } => {
                 let (value, ty) = self.lower_write_value(write)?;
                 let assigned = self.declare_assigned(value, ty.clone(), span, &mut stmts)?;

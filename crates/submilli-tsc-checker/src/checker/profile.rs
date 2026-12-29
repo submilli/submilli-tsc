@@ -230,6 +230,7 @@ mod given_values;
 mod guard_constraints;
 mod guard_members;
 mod held_arrays;
+mod held_reads;
 mod inferred_from;
 mod iterable_members;
 mod json_slots;
@@ -257,7 +258,9 @@ mod undetermined;
 mod values_apart;
 mod void_members;
 mod walk_ends;
+mod writes_by_keys;
 mod written_aliases;
+mod written_records;
 mod written_types;
 mod written_values;
 

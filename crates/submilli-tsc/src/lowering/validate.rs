@@ -8631,6 +8631,7 @@ fn is_temporary(name: &str) -> bool {
         super::dispatch::KEY_TEMPORARY,
         super::assignments::ASSIGNED_TEMPORARY,
         super::assignments::UPDATED_TEMPORARY,
+        super::held_updates::ADDED_TEMPORARY,
         super::assignments::INSTANCE_TEMPORARY,
         super::conditions::TYPEOF_TEMPORARY,
         super::member_writes::OBJECT_TEMPORARY,

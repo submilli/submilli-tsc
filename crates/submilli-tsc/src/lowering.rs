@@ -132,6 +132,7 @@ mod generic_classes;
 mod generic_values;
 mod guarded;
 mod held_generics;
+mod held_updates;
 mod hidden_uses;
 mod higher_order;
 mod host_generics;

@@ -1090,6 +1090,9 @@ fixes an entry removes it in the same change. IDs are never reused.
   them, integer-like keys first.
 - The back end: `{"a":[1,2],"b":1}`: keys sorted by name (the canonical
   field layout of a structural object type, `codegen/field_names.rs`).
+- The value of an `Object.assign` with a `Record` too (PRF-234's review, 2026-12-29; its base gives the same): `const m:
+  Record<string, number> = { q: 4, y: 6 }; JSON.stringify(Object.assign({ z: "a" }, m))` is `{"z":"a","q":4,"y":6}` in
+  JavaScript, and `{"q":4,"y":6,"z":"a"}` here; `Object.keys` has JavaScript's order.
 - Proposed fix (a runtime change): keep the order of a value's keys, as
   SUB-2168 asks for object literals and class instances.
 - Upstream issue: SUB-2168 (it existed; `Object.keys`, `values`,
@@ -17001,6 +17004,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   Infer: nil node dereference", so the program publishes nothing. It needs both
   classes, the `super.q()`, the hole and the default; with the results of the two
   methods stated it is right.
+- The long fuzz meets it with no class (PRF-234, its review base `abfb42fec` too; seeds 234 and 1734 of 1,500 scripts each,
+  one of each): `const [{ p: z0 }, [w0, , v0 = "v"]] = [{ p: String(b) }, [String(b), "h"]];` within a function of a `try`.
 - Owner: HRD-002, with the program as a test.
 
 ## I-986 — An operator of many operands of distinct object types takes time that grows faster than the source
@@ -20158,7 +20163,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts it. JavaScript: `v` is `"a"`. Row `object-assign-record-source` (O-596) is of the value itself,
   whose type says how a key reads it (`mark_of_keys`, D-1486); a spread's type is made of its members and signatures.
 - Fix: the part in a spread's type too, where the value's has it.
-- Status: closed. Fixed by PRF-217 (D-1526), with the object rest and the value as another `Object.assign`'s source. A member that may hold an inferred function is left out: I-2402.
+- Status: closed. Fixed by PRF-217 (D-1526), with the object rest and the value as another `Object.assign`'s source. A member that may hold an inferred function was left out until PRF-234
+  (I-2402).
 
 ## I-2281 — A call in the body of a function that a property's call takes is not inferred again
 
@@ -20482,7 +20488,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `number` (D-1526).
 - Fix: a type of the read's own, by which what comes of it is told from another `string | number`.
 - Owner: PRF-234.
-- Status: open.
+- Status: closed. Fixed by PRF-234 (D-1586), but for the forms of I-2576.
 
 ## I-2400 — What a key read of an `Object.assign`'s value with a `Record` cannot be written back to it
 
@@ -20493,7 +20499,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: the array's rule. Here the signature reads as a `number` wherever the value is held at another type, so what is
   written has to stay seen by the value's own reads alone; a member of the target may be of another type too.
 - Owner: PRF-234.
-- Status: open.
+- Status: closed. Fixed by PRF-234 (D-1587) where keys alone read the value; elsewhere I-2577.
 
 ## I-2401 — A function of an `Object.assign`'s value that returns the read is left out of the read's type
 
@@ -20506,7 +20512,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   not (D-1525).
 - Fix: `{}` for the function where the value of the read is not called.
 - Owner: PRF-234.
-- Status: open.
+- Status: closed. Fixed by PRF-234 (D-1585).
 
 ## I-2402 — A key read off a spread of an `Object.assign`'s value leaves out a member that holds an inferred function
 
@@ -20518,7 +20524,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   where the base ran the program: TypeScript asks for no member's type there (`is_all_written`, D-1525).
 - Fix: with I-2403's.
 - Owner: PRF-234.
-- Status: open.
+- Status: closed. Fixed by PRF-234 (D-1585).
 
 ## I-2403 — A function whose returned read holds a function that calls it, beside another object it returns, is TS7023
 
@@ -20530,7 +20536,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `hook_returned_by_itself` cuts it, and the reduction compares the two `f`s, whose return type is being inferred.
 - Fix: the cut at each returned expression's type, before the union.
 - Owner: PRF-234.
-- Status: open.
+- Status: closed. Fixed by PRF-234 (D-1585).
 
 ## I-2404 — `r[i]++` of an `Object.assign`'s value with an array is not lowered
 
@@ -20540,7 +20546,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   typed facts have (`type_held_at`, D-1526), and the lowering has no such operator of a union.
 - Fix: the arithmetic of the value read, checked to be a `number`, as TypeScript has it.
 - Owner: PRF-234.
-- Status: open.
+- Status: closed. Fixed by PRF-234 (D-1588), but for the forms of I-2578.
 
 ## I-2405 — What a function returns of a read that holds it is `{}` whole
 
@@ -20551,7 +20557,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   STC0025, as at the base: the cut is at a signature's return type alone.
 - Fix: the cut at the part, and at an accessor's type.
 - Owner: PRF-234.
-- Status: open.
+- Status: closed. Fixed by PRF-234 (D-1585); a getter of a class too. One of an object literal is behind the feature
+  `object-accessors` (STC0049).
 
 ## I-2406 — The types of objects that each read the next are written out at each use
 
@@ -20621,3 +20628,83 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Cause: `is_index_down_within` (`missing/bounds.rs`) takes a least length told where the row is read for the length
   that the index was given; nothing asks for a write between that makes the array longer.
 - Owner: PRF-245. An unsound guard, under the approved row `guard-false-branch` (O-138).
+
+## I-2576 — Writes onto an `Object.assign`'s value with an array that TypeScript rejects, and that are taken
+
+- Programs (PRF-234's search; the same at its base), of an `r = Object.assign({ 5: "x" as string | number }, xs)` with an
+  `xs: number[]` and a `u: string | number`: `r[j] = [r[i], u][0];`, what a call makes of a read and of another value
+  (`r[j] = r[i] || pick(true)` inside `[…].pop()!`); `let t = r[i]!; t = "s";`; a parameter `v: (o: T) => T[K]`, a
+  `Pick<T, K>` or a `Partial<T>` given a `"s"`; with `type R = typeof r`, a `v: R[number]`, a `v: R[K]` beside a literal key
+  (`s(1, "s")`, `s(i, r[5])`), and a `v: V` of a `V extends T[K]`; a function that reads a variable of a wider written type which another
+  function assigns a read to; and `r[i] === "s"`, which is TypeScript's TS2367;
+  and `t[i] = c;` beside `[t[0], t[1]] = [t[1], c]; ({ a: t[2] } = { a: t[5] });`, whose pattern may assign `t[5]` a read.
+- TypeScript: TS2322, TS2345 and TS2367. Ours: accepts them; the value holds a `string | number` there, so each runs as
+  typed (row `object-assign-instance-source`, O-217).
+- Cause: the source may come of a key read by its text, which is asked of the whole expression (`held_reads.rs`, D-1586).
+- Owner: PRF-257.
+- Status: open.
+
+## I-2577 — What a key read of an `Object.assign`'s value with a `Record` gives is not written back where the value is used otherwise
+
+- Programs (PRF-234; the same at its base), of an `r = Object.assign({ z: "a" as string | number }, m)` with an `m:
+  Record<string, number>`: `r[j] = r[k];` where `r` is given to a function, returned, copied, exported, held in another
+  name, read by `r["y"]`, `r.q` or a key of the type `number`, made of a target that is no literal, or has a member of another type (`w: 1`).
+- TypeScript: accepts it. Ours: TS2322. `r` is a `Record<string, number>` by its signature, which would tell a `string` as a
+  `number` there: a sound program among them is one whose readers never meet the key.
+- Fix: a signature that is of the named members' types too, as an array's is (D-1411), which D-1486 decided against, as the
+  value is then no `Record<string, number>`; or the reads of a copy, a `return` and a call of the program's own.
+- Owner: PRF-257.
+- Status: open.
+
+## I-2578 — Operators on what an `Object.assign`'s value holds that are not lowered, or read its signature
+
+- Programs (PRF-234's search), of the `r` of I-2576: `const n = (r[i] += 1);`, whose value may be a text where TypeScript has
+  a `number` (STC0025), and one whose value goes nowhere but by an operator, `yes() && (r[i] += 1);`, `yes() ? (r[i] += 1) :
+  (r[i] += 2);` and `for (…; …; n++, r[i] += 1)`; `r[i] += 1` where the texts are of `"x" | "y"`, a template or an enum, and
+  `r[i] += n` of an `n` of a type parameter (STC0025); `r[i]++` and `r[i] += 1` where the value may hold an object or a `bigint` (STC0025 and STC0070). Of
+  the `r` of I-2577: `r[k] += 1`, `r[k] ||= 1`, `r[k] ??= 1` where `r[k]` is the text: the back end's `TypeError`, "expected
+  number, got string", as at the base.
+- TypeScript: accepts them. JavaScript: the joined text; ToPrimitive of the object.
+- Fix: the operator's own type, of what the value holds; for the `Record`, I-2577's.
+- Owner: PRF-257.
+- Status: open.
+
+## I-2579 — A function that TypeScript finds circular is not reported beside a read whose test left an added object
+
+- Program (PRF-234's search, one of 4,200; TS7023 and TS7022 at the base): a class `S` whose `get` reads `Object.assign({ b:
+  new S(), y: 1 }, m)[k]`, narrows it to the object by a test and returns it, and whose getter `go` returns `no() ? new
+  S().get(k) : new S()`.
+- TypeScript: TS7023 at `go`, whose two sides are the same `S`. Ours: accepts it and runs it as JavaScript does; what the
+  test left is told from the class's own instances by its type alone (`AddedObjects::left`).
+- Owner: PRF-257.
+- Status: open.
+
+## I-2580 — Many `Record` values of one block, and many generic reads in one returned object, take time that grows faster than the source
+
+- Programs (PRF-234's fix check 1; each ends):
+  - `const rI = Object.assign({ z: "a" as string | number }, m); rI[j] = rI[k];`, 2,000 times in one function: 4.4 s (1.7 s at
+    PRF-234's base, which is quadratic too). The uses of each constant are looked for in its whole block, 65,536 nodes at most
+    (`are_uses_by_keys`, `written_records.rs`).
+  - `const o = { y: 1, read: (k: string) => ({ a0: rd(o, k), a1: rd(o, k), … }) };` with a generic `rd` that returns
+    `Object.assign(t, m)[k]`: 2,000 members 9.2 s (0.1 s at the base). With the read written in place, 13.5 s (6.4 s).
+- Fix: the uses of the names of a block, read once; what a returned type holds, known for the types of the cut.
+- Owner: HRD-002.
+- Status: open.
+
+## I-2581 — A false TS7023 where the read on the left of a `??` or `||` is within a comma, a `satisfies`, a call or an array
+
+- Program (PRF-234's fix check 2; the same at its base), a form of I-2403:
+
+  ```ts
+  const m: Record<string, number> = { q: 4, y: 6 };
+  const no = (): boolean => false;
+  const inner = { f: () => o.read("y") };
+  const o = { read: (k: string) => { const r = Object.assign({ z: inner, y: 1 }, m); return (no(), r[k]) ?? { f: () => 2 }; } };
+  function main() { return typeof o.read("y"); }
+  ```
+
+  And `(r[k] satisfies unknown) ?? …`, `(no() ? id(r[k]) : r[k]) ?? …` of a generic `id`, and `(no() ? r[k] : [r[k]][0]) ?? …`.
+- TypeScript: accepts it; JavaScript gives `"number"`. Ours: TS7023 at `f` and at `read`. The parts of the left operand that
+  are looked for a read (`members_beside_reads`, `profile/read_by_keys.rs`) are none of these.
+- Owner: PRF-257.
+- Status: open.

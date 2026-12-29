@@ -499,6 +499,12 @@ impl<'a> Checker<'a> {
                 // because we accessed properties from anyType, or it may have led to an error inside
                 // getElementTypeOfIterable.
                 if iterated_type.is_some() {
+                    // SUBMILLI INTERVENTION (D-1586): what a key read of the
+                    // value of `Object.assign` may be written back to it
+                    // (`hook_written_back`, row `object-assign-instance-source`,
+                    // O-217); Go: checker/checker.go:checkForOfStatement
+                    let left_type =
+                        self.hook_written_back(var_expr, left_type, (Node::NIL, iterated_type));
                     self.check_type_assignable_to_and_optionally_elaborate(
                         iterated_type,
                         left_type,

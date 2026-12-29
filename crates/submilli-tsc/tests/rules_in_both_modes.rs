@@ -315,6 +315,25 @@ fn a_call_of_object_assign_is_of_the_type_of_its_value_in_submilli_mode_alone() 
         assert_eq!(pin, none, "{source}");
         assert_eq!(ours, ["TS2322"], "{source}");
     }
+    // What a key writes there is TypeScript's in both modes (I-2399, I-2400).
+    for (source, expected) in [
+        (
+            "function f(xs: number[], i: number, v: string | number): void { const r = Object.assign({ 5: \"x\" as string | number }, xs); r[i] = v; [r[i]] = [v]; console.log(r); }\nconsole.log(f);\n",
+            vec!["TS2322", "TS2322"],
+        ),
+        (
+            "function f(xs: number[], i: number, j: number): void { const r = Object.assign({ 5: \"x\" as string | number }, xs); let t = r[i]; t = r[j]; r[i] = t; r[i]++; console.log(r); }\nconsole.log(f);\n",
+            vec![],
+        ),
+        (
+            "function f(m: Record<string, number>, j: string, k: string): void { const r = Object.assign({ z: \"x\" as string | number }, m); r[j] = r[k]; console.log(r); }\nconsole.log(f);\n",
+            vec![],
+        ),
+    ] {
+        let (ours, pin) = codes(source);
+        assert_eq!(pin, expected, "{source}");
+        assert_eq!(ours, expected, "{source}");
+    }
     // A member of the target, which a primitive source hides from no read
     // (O-135 reads the member of `{ a: number } & false` as the primitive's).
     let (ours, pin) = codes(

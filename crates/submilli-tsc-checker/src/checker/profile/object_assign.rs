@@ -400,7 +400,9 @@ impl Checker<'_> {
                     return Vec::new();
                 }
                 let held = self.get_type_of_symbol(member);
-                values.push(self.get_type_with_facts(held, TypeFacts::NE_UNDEFINED));
+                let held = self.get_type_with_facts(held, TypeFacts::NE_UNDEFINED);
+                self.note_members_read(held);
+                values.push(held);
             }
             let held = self.get_union_type(&values);
             infos.push(if held == value {

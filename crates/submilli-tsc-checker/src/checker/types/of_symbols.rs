@@ -1858,6 +1858,11 @@ impl<'a> Checker<'a> {
                 let body = getter.body(self.ast);
                 if body.is_some() {
                     t = self.get_return_type_from_body(getter, CheckMode::NORMAL);
+                    // SUBMILLI INTERVENTION (D-1585): of a getter as of a
+                    // function (`hook_returned_by_itself`, row
+                    // `object-assign-record-source`, O-596); Go:
+                    // checker/checker.go:getTypeOfAccessors
+                    t = self.hook_returned_by_itself(getter, t);
                 }
             }
             if t.is_nil() && accessor.is_some() {

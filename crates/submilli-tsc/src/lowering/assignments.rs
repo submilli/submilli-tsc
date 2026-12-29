@@ -633,7 +633,9 @@ impl Lowerer<'_, '_> {
                 let indexed = self
                     .expression_facts(skip_parentheses(self.ast, target))
                     .is_some_and(|facts| self.is_bounded_indexed_access(facts.ty));
-                let (lhs, target_ty) = if indexed || self.is_generic_union_operand(target) {
+                let (lhs, target_ty) = if self.is_converted_by(op, target) {
+                    self.lower_numeric(node, target, ty)?
+                } else if indexed || self.is_generic_union_operand(target) {
                     self.lower_viewed_operand(target)?
                 } else {
                     let (lhs, target_ty) = self.lower_expression(target)?;
@@ -715,7 +717,9 @@ impl Lowerer<'_, '_> {
     ) -> Step<()> {
         let read = self.read_type(target, ty)?;
         let of_its_kind = match StepKind::of(result) {
-            Some(StepKind::Number) => is_operand_of(&read, &Type::Number),
+            Some(StepKind::Number) => {
+                is_operand_of(&read, &Type::Number) || self.holds_what_an_operator_converts(target)
+            }
             Some(StepKind::BigInt) => is_operand_of(&read, &Type::BigInt),
             None => false,
         };

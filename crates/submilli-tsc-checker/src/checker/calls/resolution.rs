@@ -1313,19 +1313,18 @@ impl<'a> Checker<'a> {
                 // that `T` is (`hook_written_parameter`, row
                 // `object-assign-instance-source`, O-217); Go:
                 // checker/checker.go:isSignatureApplicable
-                let read_type = param_type;
-                let param_type = self.hook_written_parameter(signature, i, param_type);
+                let written = self.hook_written_parameter(signature, i, param_type);
                 let arg_type = self.check_expression_with_contextual_type(
                     arg,
-                    param_type,
+                    written.context,
                     InferenceContextId::NIL, /*inferenceContext*/
                     check_mode,
                 );
                 // SUBMILLI INTERVENTION (D-1526): but one that a key read of
-                // the value may be written back to it (`is_read_back`); Go:
+                // the value may be written back to it
+                // (`hook_argument_read_back`); Go:
                 // checker/checker.go:isSignatureApplicable
-                let is_read_back = self.is_read_back((arg, arg_type), read_type, param_type);
-                let param_type = if is_read_back { read_type } else { param_type };
+                let param_type = self.hook_argument_read_back((arg, arg_type), param_type, written);
                 // If one or more arguments are still excluded (as indicated by CheckMode.SkipContextSensitive),
                 // we obtain the regular type of any object literal arguments because we may not have inferred complete
                 // parameter types yet and therefore excess property checks may yield false positives (see #17041).
