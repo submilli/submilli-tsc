@@ -19955,8 +19955,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   can be written, `e` is refused (row `readonly-member-view`). Before PRF-112 the
   facts of row `empty-object-route-truthiness` (O-190) typed `r || d` with both operands; the
   operator's decision on O-597 gives those facts back.
-- **For the operator:** row `primitive-shape-at-index` (O-482, `Proposed`).
-- Owner: PRF-159, once the operator decides the row.
+- Fix: none. The operator dropped row `primitive-shape-at-index` on 2026-12-29 (O-482, D-1512): TypeScript's behavior
+  is kept.
+- Owner: none (decided).
 
 ## I-1825 — A guard leaves out a member of a union that is a type variable
 
@@ -19964,8 +19965,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   const all: [number, number][] = toArray<[number, number]>([1, 2]); all[0][1];`.
 - TypeScript: accepted. JavaScript: `undefined`, an element of the number `1`.
 - Ours: accepted, the same; the review base too.
-- **For the operator:** row `guard-drops-type-parameter` (O-483, `Proposed`).
-- Owner: PRF-159, once the operator decides the row.
+- Fix: none. The operator dropped row `guard-drops-type-parameter` on 2026-12-29 (O-483, D-1512): TypeScript's behavior
+  is kept.
+- Owner: none (decided).
 
 ## I-1828 — A guard leaves out a member of a union that is not comparable to its type
 
@@ -19977,7 +19979,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepted. JavaScript: `"b"`, at the type `"a" | "none"`. Ours the same, before PRF-112 too: row
   `guard-drops-member` (O-437) keeps the members that are comparable to the guard's type, as the operator
   decided, and `U` is not: `An` has no `w`.
-- Owner: PRF-159, with `guard-drops-type-parameter` (O-483), which asks the operator of the other members left.
+- Owner: PRF-159. (Row `guard-drops-type-parameter`, O-483, is dropped, D-1512.)
 
 ## I-1829 — A guard is held to O-21 where what its signature gives back may be written and has a function
 
