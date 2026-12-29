@@ -605,9 +605,9 @@ pub(crate) fn submilli_checks(
 /// take, D-989, a type predicate its function does not keep, D-1012, a `flat`,
 /// a spread argument and a tuple's method whose types the run does not
 /// keep, PRF-007; an `Array.from` whose elements are missing, PRF-009; a
-/// function named as its catch clause's variable, PRF-158), so that the
-/// lowering runs as without them, as it runs without the gate's errors
-/// (D-859).
+/// declaration named as its catch clause's variable, PRF-158, PRF-225), so
+/// that the lowering runs as without them, as it runs without the gate's
+/// errors (D-859).
 const UNCOVERING: [crate::diagnostic::Stc; 15] = [
     crate::diagnostic::Stc::UnionMemberWrite,
     crate::diagnostic::Stc::BrandedMemberWrite,
@@ -623,7 +623,7 @@ const UNCOVERING: [crate::diagnostic::Stc; 15] = [
     crate::diagnostic::Stc::SpreadPositionShift,
     crate::diagnostic::Stc::TupleMutators,
     crate::diagnostic::Stc::ArrayFromArrayLike,
-    crate::diagnostic::Stc::CatchBlockFunction,
+    crate::diagnostic::Stc::CatchBlockDeclaration,
 ];
 
 /// The row whose errors cover nothing either, where its code reports another

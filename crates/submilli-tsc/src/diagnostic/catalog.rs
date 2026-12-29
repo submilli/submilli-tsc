@@ -110,7 +110,7 @@ pub enum Stc {
     SpreadBuiltIn,
     GenericCopy,
     ObjectAssignMember,
-    CatchBlockFunction,
+    CatchBlockDeclaration,
 }
 
 impl Stc {
@@ -215,7 +215,7 @@ impl Stc {
         Stc::SpreadBuiltIn,
         Stc::GenericCopy,
         Stc::ObjectAssignMember,
-        Stc::CatchBlockFunction,
+        Stc::CatchBlockDeclaration,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -321,7 +321,7 @@ impl Stc {
             Stc::SpreadBuiltIn => 173,
             Stc::GenericCopy => 174,
             Stc::ObjectAssignMember => 175,
-            Stc::CatchBlockFunction => 371,
+            Stc::CatchBlockDeclaration => 371,
         }
     }
 
@@ -434,7 +434,7 @@ impl Stc {
             Stc::SpreadBuiltIn => "a spread of an array or a built-in's value into an object",
             Stc::GenericCopy => "a copy of a generic value that may be no plain object",
             Stc::ObjectAssignMember => "an `Object.assign` of a property the target does not take",
-            Stc::CatchBlockFunction => "a function named as its catch clause's variable",
+            Stc::CatchBlockDeclaration => "a declaration named as its catch clause's variable",
         }
     }
 
@@ -598,7 +598,7 @@ impl Stc {
                 "object-assign-index-source",
                 "object-assign-inferred-source",
             ],
-            Stc::CatchBlockFunction => &["catch-block-function"],
+            Stc::CatchBlockDeclaration => &["catch-block-function", "catch-block-declaration"],
         }
     }
 

@@ -4151,3 +4151,44 @@ try { console.log(1); } catch (e: unknown) { function e(): number { return 2; } 
 (at) e
 (rule) catch-block-function
 [note] rename the function or the clause's variable, or leave the variable out (`catch { … }`), which the block cannot read beside the function
+[rewrite] leave the clause's variable out: ``
+  applied: no error
+=== STC0371
+try { console.log(1); } catch (e: unknown) { const e = 2; console.log(e); }
+--- STC0371 A 'const' declared in a catch block by the name of the clause's variable is a syntax error in JavaScript and is excluded from this language profile.
+(at) e
+(rule) catch-block-declaration
+[note] rename the `const` or the clause's variable, or leave the variable out (`catch { … }`), which the block cannot read beside the `const`
+[rewrite] leave the clause's variable out: ``
+  applied: no error
+=== STC0371
+try { console.log(1); } catch (e: Error) { let e = 2; e = 3; console.log(e); }
+--- STC0371 A 'let' declared in a catch block by the name of the clause's variable is a syntax error in JavaScript and is excluded from this language profile.
+(at) e
+(rule) catch-block-declaration
+[note] rename the `let` or the clause's variable
+=== STC0371
+try { console.log(1); } catch ({ message }) { class message {} }
+--- STC0053 Class expressions and classes below the top level are deferred in this language profile.
+(at) class message
+(rule) feature:nested-classes
+[note] this build of the compiler has the Cargo feature `nested-classes` off: the runtime does not run class expressions and nested classes yet (`docs/divergences.md` §3)
+[note] declare the class at the top level
+--- STC0371 A class declared in a catch block by the name of the clause's variable is a syntax error in JavaScript and is excluded from this language profile.
+(at) message
+(rule) catch-block-declaration
+[note] rename the class or the clause's variable
+=== STC0371
+try { console.log(1); } catch (e: any) { let e = 1; e = 2; console.log(e); }
+--- STC0371 A 'let' declared in a catch block by the name of the clause's variable is a syntax error in JavaScript and is excluded from this language profile.
+(at) e
+(rule) catch-block-declaration
+[note] rename the `let` or the clause's variable, or leave the variable out (`catch { … }`), which the block cannot read beside the `let`
+[rewrite] leave the clause's variable out: ``
+  applied: no error
+--- STC0065 The type 'any' is excluded from this language profile.
+(at) any
+(rule) any-ban
+[note] write the type the value holds: a concrete type, an interface, or `unknown`, which is narrowed before it is used
+[rewrite] catch every error, `unknown` until it is tested (`e: RangeError`, an error class, catches its errors alone): `e`
+  applied: TS2492

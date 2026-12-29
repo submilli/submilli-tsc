@@ -594,16 +594,13 @@ impl<'p> Repairs<'_, '_, 'p> {
     }
 
     /// STC0371: the clause without its variable, which its block reads
-    /// nowhere beside the function, where no written type of it filters what
-    /// the clause catches.
-    pub(super) fn catch_block_function(&mut self, site: Site<'p>) -> Option<Help> {
+    /// nowhere beside the declaration of its name, where the clause catches
+    /// the same without it.
+    pub(super) fn catch_block_declaration(&mut self, site: Site<'p>) -> Option<Help> {
         let ast = self.ast;
         let clause = self.around_kind(site.node, SyntaxKind::CatchClause)?;
         let variable = clause.variable_declaration(ast);
-        if variable.is_nil()
-            || variable.name(ast).kind(ast) != SyntaxKind::Identifier
-            || variable.type_(ast).is_some()
-        {
+        if variable.is_nil() || !crate::early_error_rules::is_variable_spare(ast, variable) {
             return None;
         }
         let from = self.start(clause).checked_add("catch".len())?;

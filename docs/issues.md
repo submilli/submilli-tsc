@@ -20372,14 +20372,15 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 ## I-2338 — A `let`, a `const` or a class in a catch block takes the name of an annotated clause variable
 
 - Found by PRF-158 (2026-12-29): `try { throw new Error("m"); } catch (e: unknown) { const e = 2; return e; }`,
-  and `catch (e) { class e {} }`.
+  and `catch (e) { class e {} }`. PRF-225 finds the same of `const { e } = …` and of a typed clause,
+  `catch (e: Error)`; of an `enum e`, I-2426.
 - TypeScript: no error (TS2492 only of a `let` or a `const` where the variable has no annotation). JavaScript:
   `SyntaxError: Identifier 'e' has already been declared`. Here: the `const` runs as TypeScript reads it; the
   class is a planned refusal (STC0053).
 - Never reported to microsoft/TypeScript (AGENTS.md).
 - Fix: row `catch-block-declaration` (O-653), approved by the operator (D-1595): STC0371 there too.
-- Owner: PRF-225.
-- Status: open.
+- Done by PRF-225 (D-1536).
+- Status: closed.
 
 ## I-2339 — A spread writes over a member written before it, unlisted
 
@@ -20828,3 +20829,14 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   (`missing/least.rs` `is_met`).
 - Fix: ask it of a `const` where it is declared.
 - Owner: HRD-002 (D-204, D-842).
+
+## I-2426 — An `enum` in a catch block takes the name of the clause's variable
+
+- Found by PRF-225 (2026-12-29): `try { throw new Error("m"); } catch (e: unknown) { enum e { A } console.log(e.A); }`,
+  and the same with no annotation.
+- TypeScript: no error. Here: accepted, and it runs as TypeScript types it. JavaScript has no `enum`; what a compiler
+  that writes it as a `let` gives is JavaScript's early error, as of O-653's forms.
+- Never reported to microsoft/TypeScript (AGENTS.md).
+- `Proposed` row `catch-block-enum` (O-677), with the recommendation to keep TypeScript's behavior.
+- Owner: none: nothing is to be built unless the operator approves the rule.
+- Status: open, for the operator.

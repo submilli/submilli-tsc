@@ -93,6 +93,15 @@ const REJECTED: &[(&str, &str)] = &[
         "STC0371",
         "try { console.log(1); } catch (e) { function e(): number { return 2; } console.log(e()); }\n",
     ),
+    // `catch-block-declaration` (O-653).
+    (
+        "STC0371",
+        "try { console.log(1); } catch (e: unknown) { let e = 2; e = 3; console.log(e); }\n",
+    ),
+    (
+        "STC0371",
+        "try { console.log(1); } catch (e: unknown) { const { e } = { e: 2 }; console.log(e); }\n",
+    ),
     // `optional-spread-last` (O-583).
     (
         "STC0091",
@@ -340,4 +349,54 @@ fn a_call_of_object_assign_is_of_the_type_of_its_value_in_submilli_mode_alone() 
         "function f(flag: false): number { return Object.assign({ a: 1 }, flag).a; }\nconsole.log(f(false));\n",
     );
     assert_eq!((ours, pin), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_declaration_beside_a_catch_variable_is_its_rows_or_typescripts_error() {
+    // Row `catch-block-declaration` (O-653): of a class, beside the refusal
+    // of its lowering, whether or not the variable's type is written.
+    let none: [&str; 0] = [];
+    for variable in ["e", "e: unknown"] {
+        let source = format!(
+            "try {{ console.log(1); }} catch ({variable}) {{ class e {{}} console.log(new e()); }}\n"
+        );
+        let (ours, pin) = codes(&source);
+        assert_eq!(pin, none, "{source}");
+        assert_eq!(ours, ["STC0053", "STC0371"], "{source}");
+    }
+    // Of a `let` or a `const` beside a variable of no written type,
+    // TypeScript's own error, in both modes.
+    for block in ["let e = 2; console.log(e);", "const e = 2; console.log(e);"] {
+        let source = format!("try {{ console.log(1); }} catch (e) {{ {block} }}\n");
+        let (ours, pin) = codes(&source);
+        assert_eq!(pin, ["TS2492"], "{source}");
+        assert_eq!(ours, ["TS2492"], "{source}");
+    }
+    // An `enum`, TypeScript's behavior (O-677, which the operator has not
+    // decided).
+    for variable in ["e", "e: unknown"] {
+        let source = format!(
+            "try {{ console.log(1); }} catch ({variable}) {{ enum e {{ A }} console.log(e.A); }}\n"
+        );
+        assert_eq!(codes(&source), (Vec::new(), Vec::new()), "{source}");
+    }
+}
+
+#[test]
+fn a_member_written_before_a_spread_is_typescripts_in_both_modes() {
+    // Row `spread-over-written-member`, which the operator dropped (O-654):
+    // TypeScript's behavior, of a member that the spread's type does not
+    // list, and of the common forms a rule would reject.
+    let none: [&str; 0] = [];
+    for source in [
+        "function f(x: { a: number }): number { return { b: 1, ...x }.b; }\nconst held = { a: 1, b: \"s\" };\nconsole.log(f(held));\n",
+        "function f(o: { k?: number }): { kind: string; k?: number } { return { kind: \"x\", ...o }; }\nconsole.log(f({}).kind);\n",
+        "function f(o: { a?: number }): { a?: number; b: number } { const defaults = { a: 1, b: 2 }; return { ...defaults, ...o }; }\nconsole.log(f({}).b);\n",
+        // Written after the spread, the member is the literal's own.
+        "function f(x: { a: number }): number { return { ...x, b: 1 }.b; }\nconst held = { a: 1, b: \"s\" };\nconsole.log(f(held));\n",
+    ] {
+        let (ours, pin) = codes(source);
+        assert_eq!(pin, none, "{source}");
+        assert_eq!(ours, none, "{source}");
+    }
 }

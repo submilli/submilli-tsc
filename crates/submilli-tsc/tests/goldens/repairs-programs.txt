@@ -1277,3 +1277,11 @@ function nested(o: { p: Sized }, i: number): void { if (xs[i] !== null) { const 
 try { console.log(1); } catch (e) { function e(): number { return 2; } console.log(e()); }
 === STC0371 default
 try { console.log(1); } catch (e: unknown) { function e(): number { return 2; } console.log(e()); }
+=== STC0371 default
+try { console.log(1); } catch (e: unknown) { const e = 2; console.log(e); }
+=== STC0371 default
+try { console.log(1); } catch (e: Error) { let e = 2; e = 3; console.log(e); }
+=== STC0371 default
+try { console.log(1); } catch ({ message }) { class message {} }
+=== STC0371 default
+try { console.log(1); } catch (e: any) { let e = 1; e = 2; console.log(e); }

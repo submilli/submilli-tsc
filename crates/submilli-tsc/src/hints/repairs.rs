@@ -375,7 +375,7 @@ impl<'p> Repairs<'_, '_, 'p> {
             Stc::EnumForms => self.mixed_enum(site),
             Stc::RequiredInitializer => return self.required_initializer(site),
             Stc::DefiniteAssignmentAssertion => return self.definite_assertion(site),
-            Stc::CatchBlockFunction => self.catch_block_function(site),
+            Stc::CatchBlockDeclaration => self.catch_block_declaration(site),
             Stc::UnreachableCatch => self.unreachable_catch(site),
             Stc::ArrayHole => self.array_hole(site),
             Stc::RestPatternTarget => self.rest_pattern(site),

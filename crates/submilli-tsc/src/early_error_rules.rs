@@ -1,10 +1,10 @@
 //! Rows `early-error-rest-pattern` (the operator's O-183),
-//! `early-error-constructor-accessor` (O-184) and `catch-block-function`
-//! (O-591): JavaScript's early errors that `tsc` accepts in these forms,
-//! rules of the layer after the check (D-231; PRF-013, D-863; PRF-158),
-//! which only add their errors in `submilli` mode, each with the row's
-//! repair. The lowering lowers each form as TypeScript means it (D-371,
-//! D-380): there is no refusal to cover.
+//! `early-error-constructor-accessor` (O-184), `catch-block-function`
+//! (O-591) and `catch-block-declaration` (O-653): JavaScript's early errors
+//! that `tsc` accepts in these forms, rules of the layer after the check
+//! (D-231; PRF-013, D-863; PRF-158; PRF-225), which only add their errors
+//! in `submilli` mode, each with the row's repair. The lowering lowers each
+//! form as TypeScript means it (D-371, D-380): there is no refusal to cover.
 //!
 //! - **`early-error-rest-pattern`** (STC0060): an object rest of an
 //!   assignment pattern (an object literal the pin's `isAssignmentTarget`
@@ -25,10 +25,16 @@
 //! - **`catch-block-function`** (STC0371): a function declared in a catch
 //!   clause's own block by the name of the clause's variable, or of one its
 //!   pattern binds (`catch (e) { function e() {} }`). JavaScript lets no
-//!   declaration of the block take the name; the pin reports a `let` or a
-//!   `const` only (TS2492). The error is at the function's name. A function
-//!   in a block of that block, which has its own names, is JavaScript's; an
-//!   overload with no body declares nothing.
+//!   declaration of the block take the name. The error is at the function's
+//!   name. A function in a block of that block, which has its own names, is
+//!   JavaScript's; an overload with no body declares nothing.
+//! - **`catch-block-declaration`** (STC0371): a `let`, a `const` or a class
+//!   declared there by such a name, at the name (each that a pattern of the
+//!   `let` or the `const` binds). The pin reports a `let` or a `const` where
+//!   the clause's variable has no written type (TS2492), which is then the
+//!   error alone, and never a class. (A `var` is the gate's, STC0007, and a
+//!   `using` its feature's, STC0017. An `enum` is no declaration of
+//!   JavaScript: row `catch-block-enum`, O-677.)
 
 #![deny(
     clippy::unwrap_used,
@@ -49,6 +55,7 @@
 )]
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use submilli_front_end::Span;
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use crate::ast::Ast;
@@ -70,47 +77,83 @@ const CONSTRUCTOR_ACCESSOR: &str = "A class accessor named 'constructor' is a sy
 /// The repair of a class accessor named `constructor` by a string.
 const CONSTRUCTOR_ACCESSOR_REPAIR: &str = "name the accessor otherwise";
 
-/// The error of a function named as the variable of its catch clause.
-const CATCH_BLOCK_FUNCTION: &str = "A function declared in a catch block by the name of the clause's variable is a syntax error in JavaScript and is excluded from this language profile.";
+/// What a catch block declares by the name of its clause's variable.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Declared {
+    Function,
+    Let,
+    Const,
+    Class,
+}
 
-/// The repair of a function named as the variable of its catch clause.
-const CATCH_BLOCK_FUNCTION_REPAIR: &str = "rename the function or the clause's variable, or leave the variable out (`catch { … }`), which the block cannot read beside the function";
+impl Declared {
+    const fn row(self) -> &'static str {
+        match self {
+            Declared::Function => "catch-block-function",
+            Declared::Let | Declared::Const | Declared::Class => "catch-block-declaration",
+        }
+    }
+
+    fn message(self) -> String {
+        let declared = match self {
+            Declared::Function => "function",
+            Declared::Let => "'let'",
+            Declared::Const => "'const'",
+            Declared::Class => "class",
+        };
+        format!(
+            "A {declared} declared in a catch block by the name of the clause's variable is a syntax error in JavaScript and is excluded from this language profile."
+        )
+    }
+
+    /// The repair; `is_spare`, where the clause may do without its variable
+    /// ([`is_variable_spare`]).
+    fn repair(self, is_spare: bool) -> String {
+        let declared = match self {
+            Declared::Function => "function",
+            Declared::Let => "`let`",
+            Declared::Const => "`const`",
+            Declared::Class => "class",
+        };
+        if is_spare {
+            format!(
+                "rename the {declared} or the clause's variable, or leave the variable out (`catch {{ … }}`), which the block cannot read beside the {declared}"
+            )
+        } else {
+            format!("rename the {declared} or the clause's variable")
+        }
+    }
+}
 
 /// A finding of the rules.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Finding {
     RestPattern,
     ConstructorAccessor,
-    CatchBlockFunction,
+    /// What is declared, and whether the clause's variable is spare.
+    CatchBlock(Declared, bool),
 }
 
 impl Finding {
-    const fn code(self) -> Stc {
+    /// The finding's error at `span`, with its row and its repair.
+    fn diagnostic(self, span: Span) -> Diagnostic {
         match self {
-            Finding::RestPattern => Stc::RestPatternTarget,
-            Finding::ConstructorAccessor => Stc::ConstructorAccessor,
-            Finding::CatchBlockFunction => Stc::CatchBlockFunction,
-        }
-    }
-
-    const fn message(self) -> &'static str {
-        match self {
-            Finding::RestPattern => REST_PATTERN,
-            Finding::ConstructorAccessor => CONSTRUCTOR_ACCESSOR,
-            Finding::CatchBlockFunction => CATCH_BLOCK_FUNCTION,
-        }
-    }
-
-    const fn repair(self) -> &'static str {
-        match self {
-            Finding::RestPattern => REST_PATTERN_REPAIR,
-            Finding::ConstructorAccessor => CONSTRUCTOR_ACCESSOR_REPAIR,
-            Finding::CatchBlockFunction => CATCH_BLOCK_FUNCTION_REPAIR,
+            Finding::RestPattern => Diagnostic::stc(Stc::RestPatternTarget, span, REST_PATTERN)
+                .with_note(REST_PATTERN_REPAIR),
+            Finding::ConstructorAccessor => {
+                Diagnostic::stc(Stc::ConstructorAccessor, span, CONSTRUCTOR_ACCESSOR)
+                    .with_note(CONSTRUCTOR_ACCESSOR_REPAIR)
+            }
+            Finding::CatchBlock(declared, is_spare) => {
+                Diagnostic::stc(Stc::CatchBlockDeclaration, span, declared.message())
+                    .with_rule(declared.row())
+                    .with_note(declared.repair(is_spare))
+            }
         }
     }
 }
 
-/// The errors of the three rows over the caller's sources, in the caller's
+/// The errors of the four rows over the caller's sources, in the caller's
 /// order and by position in each; none where the pin reports an error
 /// (`pin_errors`) within the finding's node.
 ///
@@ -134,10 +177,14 @@ pub(crate) fn check(
                 false
             });
             let one = finding(ast, &mut patterns, node);
-            let functions = catch_block_functions(ast, node)
-                .into_iter()
-                .map(|name| (name, Finding::CatchBlockFunction));
-            for (at, finding) in one.into_iter().chain(functions) {
+            let declared =
+                catch_block_declarations(ast, node)
+                    .into_iter()
+                    .map(|(name, declared)| {
+                        let is_spare = is_variable_spare(ast, node.variable_declaration(ast));
+                        (name, Finding::CatchBlock(declared, is_spare))
+                    });
+            for (at, finding) in one.into_iter().chain(declared) {
                 let start = get_token_pos_of_node(ast, at, root, false);
                 let span = files.span(root, start, at.end(ast))?;
                 if pin_errors.any_within(span) {
@@ -148,14 +195,7 @@ pub(crate) fn check(
         }
         found.sort_unstable();
         for (start, end, finding) in found {
-            diagnostics.push(
-                Diagnostic::stc(
-                    finding.code(),
-                    files.span(root, start, end)?,
-                    finding.message(),
-                )
-                .with_note(finding.repair()),
-            );
+            diagnostics.push(finding.diagnostic(files.span(root, start, end)?));
         }
     }
     Ok(diagnostics)
@@ -188,34 +228,73 @@ fn finding(ast: &Ast, patterns: &mut Patterns, node: Node) -> Option<(Node, Find
     }
 }
 
-/// The names of the functions that `node`, a catch clause, declares in its
-/// block by a name its variable binds.
-fn catch_block_functions(ast: &Ast, node: Node) -> Vec<Node> {
+/// The names that `node`, a catch clause, declares in its block by a name
+/// its variable binds, and what declares each.
+fn catch_block_declarations(ast: &Ast, node: Node) -> Vec<(Node, Declared)> {
     if node.kind(ast) != SyntaxKind::CatchClause || node.variable_declaration(ast).is_nil() {
         return Vec::new();
     }
-    let functions: Vec<Node> = node
-        .block(ast)
-        .statements(ast)
-        .iter()
-        .filter(|statement| {
-            statement.kind(ast) == SyntaxKind::FunctionDeclaration
-                && statement.body(ast).is_some()
-                && statement.name(ast).is_some()
-        })
-        .map(|function| function.name(ast))
-        .collect();
-    if functions.is_empty() {
-        return functions;
+    let mut declared = Vec::new();
+    for statement in node.block(ast).statements(ast).iter() {
+        match statement.kind(ast) {
+            SyntaxKind::FunctionDeclaration
+                if statement.body(ast).is_some() && statement.name(ast).is_some() =>
+            {
+                declared.push((statement.name(ast), Declared::Function));
+            }
+            SyntaxKind::ClassDeclaration if statement.name(ast).is_some() => {
+                declared.push((statement.name(ast), Declared::Class));
+            }
+            SyntaxKind::VariableStatement => {
+                let list = statement.declaration_list(ast);
+                let keyword = if crate::ast::is_var_let(ast, list) {
+                    Declared::Let
+                } else if crate::ast::is_var_const(ast, list) {
+                    Declared::Const
+                } else {
+                    continue;
+                };
+                for declaration in list.declarations(ast).nodes(ast).iter() {
+                    let names = bound_names(ast, declaration.name(ast));
+                    declared.extend(names.into_iter().map(|name| (name, keyword)));
+                }
+            }
+            _ => {}
+        }
     }
-    let mut bound = FxHashSet::default();
+    if declared.is_empty() {
+        return declared;
+    }
+    let bound: FxHashSet<&str> = bound_names(ast, node.variable_declaration(ast).name(ast))
+        .into_iter()
+        .map(|name| name.text(ast))
+        .collect();
+    declared.retain(|(name, _)| bound.contains(name.text(ast)));
+    declared
+}
+
+/// Whether a catch clause catches the same without `variable`, its own,
+/// where its block declares the name again: a pattern may bind other names
+/// that the block reads, and a written type but `any` and `unknown` filters
+/// what the clause catches (O-96).
+pub(crate) fn is_variable_spare(ast: &Ast, variable: Node) -> bool {
+    let written = variable.type_(ast);
+    variable.name(ast).kind(ast) == SyntaxKind::Identifier
+        && (written.is_nil()
+            || matches!(
+                written.kind(ast),
+                SyntaxKind::AnyKeyword | SyntaxKind::UnknownKeyword
+            ))
+}
+
+/// The identifiers that `name`, a variable's name or pattern, binds.
+fn bound_names(ast: &Ast, name: Node) -> Vec<Node> {
+    let mut bound = Vec::new();
     // An explicit stack: a pattern nests as deep as the parser allows.
-    let mut targets = vec![node.variable_declaration(ast).name(ast)];
+    let mut targets = vec![name];
     while let Some(target) = targets.pop() {
         match target.kind(ast) {
-            SyntaxKind::Identifier => {
-                bound.insert(target.text(ast).to_owned());
-            }
+            SyntaxKind::Identifier => bound.push(target),
             SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern => {
                 // (An element left out binds nothing.)
                 targets.extend(
@@ -229,10 +308,7 @@ fn catch_block_functions(ast: &Ast, node: Node) -> Vec<Node> {
             _ => {}
         }
     }
-    functions
-        .into_iter()
-        .filter(|name| bound.contains(name.text(ast)))
-        .collect()
+    bound
 }
 
 /// Whether each object or array literal asked about is an assignment
