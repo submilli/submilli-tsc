@@ -660,6 +660,15 @@ impl<'a> Checker<'a> {
                         return self.auto_type;
                     }
                 }
+                // SUBMILLI INTERVENTION (D-1525): the read by a key, in a
+                // generic function, of the value of `Object.assign` leaves
+                // out at an instance the member whose type is inferred from
+                // the read (`hook_unread_member`, row
+                // `object-assign-record-source`, O-596); Go:
+                // checker/checker.go:getPropertyTypeForIndexType
+                if access_node.is_nil() && self.hook_unread_member(object_type, prop) {
+                    return self.never_type;
+                }
                 let prop_type = if access_flags.intersects(AccessFlags::WRITING) {
                     self.get_write_type_of_symbol(prop)
                 } else {

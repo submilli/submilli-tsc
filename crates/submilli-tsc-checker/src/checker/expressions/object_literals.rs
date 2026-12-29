@@ -489,6 +489,15 @@ impl<'a> Checker<'a> {
             }
             return self.error_type;
         }
+        // SUBMILLI INTERVENTION (D-1526): a key reads the spread of the value
+        // of `Object.assign` as it reads the value (`hook_copy_of_assign`, row
+        // `object-assign-record-source`, O-596); Go:
+        // checker/checker.go:getSpreadType
+        if let Some(spread) = self.hook_copy_of_assign([left, right], |c, [left, right]| {
+            c.get_spread_type(left, right, symbol, object_flags, readonly)
+        }) {
+            return spread;
+        }
         if self.ty(right).flags.intersects(
             TypeFlags::BOOLEAN_LIKE
                 | TypeFlags::NUMBER_LIKE

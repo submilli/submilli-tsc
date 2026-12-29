@@ -19594,7 +19594,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   xs: string[], i: number) { return Object.assign({}, q, xs)[i]; }`), where a line above asks for that return
   type: the field's type may be one that is being inferred from the read (`is_told`), so the read is
   TypeScript's. Where the two types differ, the array over the field is itself an error since PRF-157 (O-581).
-- Owner: PRF-217.
+- Status: closed. (3) is fixed by PRF-217 (D-1525): the program's names tell whether the field's type may be inferred from
+  the read, so the read has the field's type here too.
 
 ## I-2067 — A view of a setter alone at a union told apart by `in` gives a silent `undefined`
 
@@ -20116,7 +20117,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   the call's type says it (O-217).
 - Fix: row `object-assign-parameter-built-in` (O-637), approved by the operator (D-1523). What a call gives each type parameter is
   recorded already (`copy_rules/instantiations.rs`).
-- Owner: PRF-217.
+- Status: closed. Built by PRF-217 (D-1527): STC0037.
 
 ## I-2277 — A copy of an interface that extends a built-in's is typed with the built-in's members
 
@@ -20126,7 +20127,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   an `e: Readonly<Error>`.
 - TypeScript: accepts them. JavaScript: `undefined`.
 - Fix: row `built-in-interface-copy` (O-638), approved by the operator (D-1523).
-- Owner: PRF-217.
+- Status: closed. Built by PRF-217 (D-1528): STC0173. `Object.assign` of the same values: I-2396.
 
 ## I-2278 — What a function passed as a value is given is not seen by the rule of `Object.assign`'s sources
 
@@ -20139,7 +20140,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   argument may as well be an object literal's, which is right, and the type does not tell.
 - Fix: record what the assignment of a generic function to a function type gives, as a call's does; and ask of a
   call's argument itself, with its type, what `lost` asks of a source (`is_made_by_literal`).
-- Owner: PRF-217.
+- Status: closed. Fixed by PRF-217 (D-1530): a place of a function type is a caller, and an argument that no literal makes
+  is judged by the classes whose instances its interface takes. Of an interface that no class fits: I-2397.
 
 ## I-2279 — A named member of a type parameter's target is read as it was before `Object.assign` of an array
 
@@ -20151,7 +20153,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   by a key that is no literal the type is right (O-596).
 - Fix: O-581's rule at what the program's calls give `T`, as O-582 has it of a source (D-1484), if the operator
   agrees: `Object.assign` within a generic is O-174's too, which does not ask it either.
-- Owner: PRF-217.
+- Row `object-assign-parameter-target` (O-669), `Proposed` by PRF-217 (D-1531).
+- Owner: PRF-233, once the operator decides it.
 
 ## I-2280 — A spread of an `Object.assign`'s value is read by a key as TypeScript reads it
 
@@ -20160,7 +20163,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts it. JavaScript: `v` is `"a"`. Row `object-assign-record-source` (O-596) is of the value itself,
   whose type says how a key reads it (`mark_of_keys`, D-1486); a spread's type is made of its members and signatures.
 - Fix: the part in a spread's type too, where the value's has it.
-- Owner: PRF-217.
+- Status: closed. Fixed by PRF-217 (D-1526), with the object rest and the value as another `Object.assign`'s source. A member that may hold an inferred function is left out: I-2402.
 
 ## I-2281 — A call in the body of a function that a property's call takes is not inferred again
 
@@ -20169,12 +20172,12 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: accepts it, and rejects `u.cur = run(() => made())` (TS2322). JavaScript: `u.cur` is `undefined`. Row
   `object-assign-inferred-source` (O-594) infers the property's calls again, with those in their arguments (D-1485).
 - Fix: `calls_within` goes into the expression body of an arrow function whose type is inferred.
-- Owner: PRF-217.
+- Status: closed. Fixed by PRF-217 (D-1529), a body in braces too.
 
 ## I-2282 — Each read by a key of an `Object.assign`'s value lists its members again
 
 - Program (PRF-157's review): a value of 2,000 members and a `Record`, read by a key 2,000 times: 23 s and 6.4 GB,
-  6.7 s and 1.4 GB at the base, which grows as fast. `members_a_key_names` (`profile/object_assign.rs`) has no
+  6.7 s and 1.4 GB at the base, which grows as fast. `members_a_key_names` (`profile/read_by_keys.rs`) has no
   memo by the value's type and the key's.
 - Owner: HRD-002 (D-984).
 
@@ -20186,7 +20189,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   that an index may name, is read and written. A `Record`'s is TypeScript's and wider in a read alone (D-1486).
 - Fix: the array's signature as the `Record`'s, and the value's assignment to an index signature asked by the read's
   type.
-- Owner: PRF-217.
+- Status: closed. Fixed by PRF-217 (D-1526): TypeScript's TS2322 and TS2345. Other forms of the write: I-2399.
 
 ## I-2284 — A read by a key of an `Object.assign`'s value beside functions whose return type is inferred
 
@@ -20203,7 +20206,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   anonymous function type that names itself.
 - Fix: to know, once the return types are inferred, which member's type has the read's in it, and leave out that one
   alone; or the lowering's form of such a type.
-- Owner: PRF-217.
+- Status: closed. Fixed by PRF-217 (D-1525): only a member whose type may be inferred from the read is left out. A function
+  whose own text returns itself (`const o = { b: (n: number) => o.b }`) names itself in TypeScript too, and is STC0025
+  with or without `Object.assign`. Left: I-2401, I-2403, I-2405.
 
 ## I-2336 — A template that reads a field before its constructor assigns it throws
 
@@ -20295,6 +20300,136 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - `Proposed` row `guard-argument-write` (O-662), with its program; found by PRF-159, at the base too.
 - TypeScript: no error. JavaScript: `s.toUpperCase` is no function.
 - Owner: PRF-229.
+
+## I-2396 — `Object.assign` of an interface over a built-in, and of a function or a primitive given to a type parameter
+
+- Programs (PRF-217's search; the same at the base):
+  1. `interface MyErr extends Error { code: number }`, `function f(e: MyErr): string { return Object.assign({},
+     e).message; }`, and of an `e: Pick<Error, "message">`; and `g(e).message` through a `function g<T extends object>(t:
+     T) { return Object.assign({}, t); }`.
+  2. `function g<T>(t: T) { return Object.assign({}, t); }`, `g(() => 1)()` and `g("ab").length`.
+- TypeScript: accepts them. JavaScript: `undefined` for (1) and for the `length`, a `TypeError` for the call. The spread and
+  the rest of (1) are errors (O-638); a value of the built-in's own type, given to `T`, is one too (O-637).
+- Fix: row `object-assign-of-built-in-interface` (O-670), `Proposed` (D-1531).
+- Owner: PRF-233, once the operator decides it.
+- Status: open.
+
+## I-2397 — A value held at an interface that declares a method, given to a type parameter that `Object.assign` copies
+
+- Program (PRF-217's review; the same at the base): `interface I { id: string; m(): number }`, `function g<T extends
+  object>(t: T) { return Object.assign({ z: 1 }, t); }`, `function f(i: I) { return g(i).m(); }`, where no class of the
+  program has an `m`.
+- TypeScript: accepts it. JavaScript: 5 of `f({ id: "a", m: () => 5 })`, and a `TypeError` of a package's instance.
+  `Object.assign({}, i)` in `f` is an error by the declaration (O-169).
+- Fix: row `object-assign-given-interface` (O-671), `Proposed` (D-1531), which recommends TypeScript's behavior.
+- Owner: PRF-233, once the operator decides it.
+- Status: open.
+
+## I-2398 — A guard before the copy is not read by the rules of a type parameter's `Object.assign`
+
+- Program (PRF-217's review): `function clone<T>(t: T): T { if (Array.isArray(t)) return t.slice() as unknown as T; if
+  (typeof t === "object" && t !== null) return Object.assign({}, t); return t; }` and `clone([1, 2])`; the same of an
+  `instanceof` before the copy and `clone(new P())` (at the base too, O-582).
+- TypeScript: accepts it, and JavaScript is right: the array does not reach the copy. Here STC0037, as the text of
+  `object-assign-parameter-built-in` (O-637) and `object-assign-held-instance` (O-582) has it: a call of the program gives
+  the parameter such a value.
+- Fix: leave out of what the calls give a type that a test of the parameter, which leaves the function, takes away
+  before the copy. A relaxation of two approved rows, so the operator's.
+- Owner: PRF-233, once the operator decides it.
+- Status: open.
+
+## I-2399 — Writes onto an `Object.assign`'s value with an array that TypeScript rejects in other forms
+
+- Programs (PRF-217's reviews; the same at the base), of an `r = Object.assign({ 5: "x" as string | number }, xs)` with an
+  `xs: number[]`: a setter's `v?: T[K]`, `v: T[K] | null` or `...v: T[K][]` given a `"s"`; a callback that returns a `T[K]`;
+  a write through a `{ [K in keyof typeof r]: … }`; a pattern's target or a loop's, `[r[i]] = ["s"]`, `for (r[i] of
+  ["s"])`; and a source of a type that has more than TypeScript writes and that too: `r[j] = r[5]`, a parameter `v: string |
+  number`, `let t = r[i]; t = "s"; r[j] = t`.
+- TypeScript: TS2345 or TS2322. Ours: accepts them; the value holds a `string | number` there, so each runs as typed
+  (row `object-assign-instance-source`, O-217, has the signature so). `hook_written_parameter` reads a parameter of the
+  type `T[K]` alone, and a source of such a type may be what a key read of the value gives, which TypeScript has as a
+  `number` (D-1526).
+- Fix: a type of the read's own, by which what comes of it is told from another `string | number`.
+- Owner: PRF-234.
+- Status: open.
+
+## I-2400 — What a key read of an `Object.assign`'s value with a `Record` cannot be written back to it
+
+- Program (PRF-217's review; the same at the base): `const r = Object.assign({ z: "a" as string | number }, m); r[j] =
+  r[i];` of an `m: Record<string, number>`.
+- TypeScript: accepts it. Ours: TS2322, as the read is of `string | number` (O-596) and the signature stays TypeScript's
+  `number` (D-1486). With an array it is accepted (D-1526).
+- Fix: the array's rule. Here the signature reads as a `number` wherever the value is held at another type, so what is
+  written has to stay seen by the value's own reads alone; a member of the target may be of another type too.
+- Owner: PRF-234.
+- Status: open.
+
+## I-2401 — A function of an `Object.assign`'s value that returns the read is left out of the read's type
+
+- Program (PRF-217's search; the same at the base, but where another member's type names the read, which was STC0025):
+  `const o = { y: 1, read(k: string) { return Object.assign({}, o, m)[k]; } }; o.read("read")` of an `m: Record<string,
+  number>`.
+- TypeScript: accepts it, a `number`. JavaScript: a function. Ours: a `number`, and the back end's `TypeError`. Row
+  `object-assign-record-source` (O-596) has the members in the read; this one's type cannot be asked for where the read's
+  value is called, `run(k) { const h = Object.assign({}, o, fns)[k]; return h("x"); }`, without a cycle that TypeScript has
+  not (D-1525).
+- Fix: `{}` for the function where the value of the read is not called.
+- Owner: PRF-234.
+- Status: open.
+
+## I-2402 — A key read off a spread of an `Object.assign`'s value leaves out a member that holds an inferred function
+
+- Program (PRF-217's review; the same at the base): `const theme = { resolve: () => 1 }; const all = { ...Object.assign({
+  theme, width: 2 }, m) }; all["theme" as string]` of an `m: Record<string, number>`; the same of an object rest, and of an
+  instance of a class with a field or a getter of no written type.
+- TypeScript: a `number`. JavaScript: the object. Ours: a `number`, and the back end's `TypeError`. A read off the value
+  itself has the member (O-596). With it a function of the member that returns such a read had a false TS7023 or TS2322,
+  where the base ran the program: TypeScript asks for no member's type there (`is_all_written`, D-1525).
+- Fix: with I-2403's.
+- Owner: PRF-234.
+- Status: open.
+
+## I-2403 — A function whose returned read holds a function that calls it, beside another object it returns, is TS7023
+
+- Program (PRF-217's review; the same at the base): `const inner = { f: () => o.read("y") }; const o = { read: (k: string)
+  => { if (k === "q") { return { f: () => 1 }; } const r = Object.assign({ z: inner, y: 1 }, m); return r[k]; } };` of an
+  `m: Record<string, number>`. The same of `?:`, of `?? { f: () => 1 }`, of an array of both, of a read through a generic
+  function and of an array as the source.
+- TypeScript: accepts it. Ours: TS7023 at `f` and `read`: the union of what the function returns is reduced before
+  `hook_returned_by_itself` cuts it, and the reduction compares the two `f`s, whose return type is being inferred.
+- Fix: the cut at each returned expression's type, before the union.
+- Owner: PRF-234.
+- Status: open.
+
+## I-2404 — `r[i]++` of an `Object.assign`'s value with an array is not lowered
+
+- Program (PRF-217's review; at the base TS2356): `const r = Object.assign({ 5: "x" as string | number }, xs); r[i]++;` of an
+  `xs: number[]`; the same of `+=`, `-=` and `--`.
+- TypeScript: accepts it, as `r[i]` is a `number`. Ours: STC0025, as the value holds a `string | number` there, which the
+  typed facts have (`type_held_at`, D-1526), and the lowering has no such operator of a union.
+- Fix: the arithmetic of the value read, checked to be a `number`, as TypeScript has it.
+- Owner: PRF-234.
+- Status: open.
+
+## I-2405 — What a function returns of a read that holds it is `{}` whole
+
+- Program (PRF-217's review; STC0025 at the base): `const inner = { f: () => ({ v: rd({ z: inner, y: 1 }, "z") }) };
+  inner.f().v` of an `rd` that reads `Object.assign(t, m)` by a key.
+- TypeScript: accepts it. Ours: TS2339, `v` is not on `{}`: `hook_returned_by_itself` (D-1525) puts `{}` for the member of
+  the returned union that holds the function, and not for the part of it that does. A getter in place of the function is
+  STC0025, as at the base: the cut is at a signature's return type alone.
+- Fix: the cut at the part, and at an accessor's type.
+- Owner: PRF-234.
+- Status: open.
+
+## I-2406 — The types of objects that each read the next are written out at each use
+
+- Program (PRF-217's review): 100 objects whose functions each read the next one off an `Object.assign`'s value and the last
+  the first: 0.7 s and 528 MB, where the base has STC0025; with two reads each, 18 objects take 4.9 s and 2.6 GB, and 24
+  the limit of 65,536 parts. A chain that is no ring takes the same at the base (18 objects: 5.2 s, 3.1 GB).
+- Cause: the lowering writes an object type out at each place that holds it.
+- Owner: HRD-002.
+- Status: open.
 
 ## I-2486 — A row within its array, by a test or a count that the proof does not follow, is taken as one that may be missing
 

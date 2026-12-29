@@ -848,6 +848,11 @@ impl<'a> Checker<'a> {
             diag::The_left_hand_side_of_an_assignment_expression_may_not_be_an_optional_property_access
         };
         if self.check_reference_expression(target, message, optional_message) {
+            // SUBMILLI INTERVENTION (D-1526): what a key read of the value of
+            // `Object.assign` may be written back to it (`hook_written_back`,
+            // row `object-assign-instance-source`, O-217); Go:
+            // checker/checker.go:checkReferenceAssignment
+            let target_type = self.hook_written_back(target, target_type, (Node::NIL, source_type));
             self.check_type_assignable_to_and_optionally_elaborate(
                 source_type,
                 target_type,
@@ -985,6 +990,11 @@ impl<'a> Checker<'a> {
                         head_message = Some(diag::Type_0_is_not_assignable_to_type_1_with_exactOptionalPropertyTypes_Colon_true_Consider_adding_undefined_to_the_type_of_the_target);
                     }
                 }
+                // SUBMILLI INTERVENTION (D-1526): what a key read of the value
+                // of `Object.assign` may be written back to it
+                // (`hook_written_back`, row `object-assign-instance-source`,
+                // O-217); Go: checker/checker.go:checkAssignmentOperator
+                let left_type = self.hook_written_back(left, left_type, (right, right_type));
                 // to avoid cascading errors check assignability only if 'isReference' check succeeded and no errors were reported
                 self.check_type_assignable_to_and_optionally_elaborate(right_type, left_type, left, right, head_message, None);
             }

@@ -30,7 +30,9 @@
 
 use rustc_hash::FxHashSet;
 
-use crate::ast::{Ast, skip_outer_expressions, skip_parentheses};
+use crate::ast::{
+    Ast, for_each_return_statement, is_block, skip_outer_expressions, skip_parentheses,
+};
 use crate::prelude::{
     AccessFlags, Checker, Name, Node, OuterExpressionKinds, SignatureId, SymbolFlags, SymbolId,
     SyntaxKind, TypeFlags, TypeId, is_numeric_literal_name,
@@ -412,8 +414,8 @@ fn property_misfit(
                     continue;
                 }
                 let again = *again.get_or_insert_with(|| {
-                    let (_, calls) = calls_within(checker, ast, vec![skip_parentheses(ast, at)]);
-                    checker.type_inferred_again(at, &calls, whole)
+                    let given = given_within(checker, ast, vec![skip_parentheses(ast, at)]);
+                    checker.type_inferred_again(at, &given.inferred, whole)
                 });
                 if !is_missing_in(checker, again, &name, member) {
                     continue;
@@ -775,21 +777,24 @@ fn is_missing_untaken(checker: &mut Checker<'_>, member: TypeId, written: TypeId
     })
 }
 
-/// Whether the property `name` of the type `source` may be `undefined` or
-/// `null`, where the member of the type `member` may not.
+/// Whether the property `name` of the type `source`, inferred for the place it
+/// goes to, may be `undefined` or `null`, where the member of the type `member`
+/// may not: what is `unknown` there too may be either.
 fn is_missing_in(checker: &mut Checker<'_>, source: TypeId, name: &Name, member: TypeId) -> bool {
     union_members(checker, source).into_iter().any(|part| {
         let property = checker.get_property_of_type(part, name);
         property.is_some() && {
             let written = written_type(checker, property);
-            is_missing_untaken(checker, member, written)
+            checker.ty(written).flags.intersects(TypeFlags::UNKNOWN)
+                || is_missing_untaken(checker, member, written)
         }
     })
 }
 
-/// Whether the type of the property `name` of the argument `argument` is one that the place it goes to would have given it and that
-/// checking the argument again does not: the value has a call whose type
-/// arguments TypeScript inferred (`new Map()`, `ids.map((id) => ({ id }))`),
+/// Whether the type of the property `name` of the argument `argument` is one
+/// that the place it goes to would have given it and that checking the
+/// argument again does not: the value has a call whose type arguments
+/// TypeScript inferred (`new Map()`, `ids.map((id) => ({ id }))`),
 /// which keeps those it resolved first, or a function, which keeps its return
 /// type.
 fn is_typed_by_context(checker: &mut Checker<'_>, ast: &Ast, argument: Node, name: &str) -> bool {
@@ -809,49 +814,96 @@ fn is_typed_by_context(checker: &mut Checker<'_>, ast: &Ast, argument: Node, nam
             pending = vec![named];
         }
     }
-    let (has_function, calls) = calls_within(checker, ast, pending);
-    has_function || !calls.is_empty()
+    let given = given_within(checker, ast, pending);
+    given.has_function || given.has_call
 }
 
-/// Whether the values of `pending`, expressions and the properties of object
-/// literals, are given by a function, and the calls that give them whose type
-/// arguments TypeScript inferred, with those that give such a call's
-/// arguments (`id(made())`).
-fn calls_within(checker: &mut Checker<'_>, ast: &Ast, mut pending: Vec<Node>) -> (bool, Vec<Node>) {
-    let mut calls = Vec::new();
-    let mut has_function = false;
+/// What gives a value that the place it goes to has a part in the type of
+/// ([`given_within`]).
+#[derive(Default)]
+struct Given {
+    /// Whether a function is the value, or a part of it.
+    has_function: bool,
+    /// Whether a call whose type arguments TypeScript inferred is.
+    has_call: bool,
+    /// Such calls, with those that give their arguments (`id(made())`); the
+    /// functions with no return type written among the arguments, and what
+    /// each returns (`run(() => made())`): what is inferred again with the
+    /// place's type.
+    inferred: Vec<Node>,
+}
+
+/// What gives the values of `pending`, expressions and the properties of
+/// object literals.
+fn given_within(checker: &mut Checker<'_>, ast: &Ast, values: Vec<Node>) -> Given {
+    let mut given = Given::default();
+    // (Each with whether it is of a call's argument.)
+    let mut pending: Vec<(Node, bool)> = values.into_iter().map(|value| (value, false)).collect();
     // An explicit stack: a literal nests as deep as the parser allows.
-    while let Some(node) = pending.pop() {
+    while let Some((node, is_argument)) = pending.pop() {
+        let mut parts = Vec::new();
+        let mut are_arguments = is_argument;
         match node.kind(ast) {
             SyntaxKind::ArrowFunction
             | SyntaxKind::FunctionExpression
             | SyntaxKind::MethodDeclaration
-            | SyntaxKind::GetAccessor => has_function = true,
-            SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
-                if is_inferred(checker, node) {
-                    calls.push(node);
-                    pending.extend(node.arguments(ast).iter());
+                if is_argument =>
+            {
+                if node.type_(ast).is_nil() {
+                    parts = returned_by(ast, node);
+                    given.inferred.push(node);
+                    given.inferred.extend(&parts);
                 }
             }
-            SyntaxKind::PropertyAssignment => pending.push(node.initializer(ast)),
+            SyntaxKind::ArrowFunction
+            | SyntaxKind::FunctionExpression
+            | SyntaxKind::MethodDeclaration
+            | SyntaxKind::GetAccessor => given.has_function = true,
+            SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
+                if is_inferred(checker, node) {
+                    given.has_call = true;
+                    given.inferred.push(node);
+                    parts = node.arguments(ast).to_vec();
+                    are_arguments = true;
+                }
+            }
+            SyntaxKind::PropertyAssignment => parts.push(node.initializer(ast)),
             SyntaxKind::ParenthesizedExpression
             | SyntaxKind::SatisfiesExpression
             | SyntaxKind::NonNullExpression
-            | SyntaxKind::AwaitExpression => pending.push(node.expression(ast)),
-            SyntaxKind::ObjectLiteralExpression => pending.extend(node.properties(ast).iter()),
-            SyntaxKind::ArrayLiteralExpression => pending.extend(node.elements(ast).iter()),
+            | SyntaxKind::AwaitExpression => parts.push(node.expression(ast)),
+            SyntaxKind::ObjectLiteralExpression => parts = node.properties(ast).to_vec(),
+            SyntaxKind::ArrayLiteralExpression => parts = node.elements(ast).to_vec(),
             SyntaxKind::ConditionalExpression => {
-                pending.push(node.when_true(ast));
-                pending.push(node.when_false(ast));
+                parts = vec![node.when_true(ast), node.when_false(ast)];
             }
-            SyntaxKind::BinaryExpression => {
-                pending.push(node.left(ast));
-                pending.push(node.right(ast));
-            }
+            SyntaxKind::BinaryExpression => parts = vec![node.left(ast), node.right(ast)],
             _ => {}
         }
+        pending.extend(parts.into_iter().map(|part| (part, are_arguments)));
     }
-    (has_function, calls)
+    given
+}
+
+/// The expressions that the function `function` returns: its body, or those
+/// of its `return` statements.
+fn returned_by(ast: &Ast, function: Node) -> Vec<Node> {
+    let body = function.body(ast);
+    if body.is_nil() {
+        return Vec::new();
+    }
+    if !is_block(ast, body) {
+        return vec![body];
+    }
+    let mut found = Vec::new();
+    for_each_return_statement(ast, body, |statement| {
+        let returned = statement.expression(ast);
+        if returned.is_some() {
+            found.push(returned);
+        }
+        false
+    });
+    found
 }
 
 /// Whether the call `call` is of a signature with type parameters.

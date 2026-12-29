@@ -31,13 +31,10 @@
 //! I-1736, and `object-assign-record-source`, O-596):
 //! `Object.assign({ z: "a" }, m)[k]` of a `m: Record<string, "b" | "c">` is a
 //! `string`, and `Object.assign({ 0: true }, xs)[i]` of numbers a `number |
-//! boolean`. The call's type keeps TypeScript's signature and says it by a
-//! part of its own, an object type of no member (`mark_of_keys`), which
-//! `hook_read_by_key` asks for where TypeScript reads an index signature.
-//! So what is written by a key and what the value is assigned to stay
-//! TypeScript's, a repeated `Object.assign` adds nothing, and a generic
-//! function's call has it by its instantiation. (Of an array the signature
-//! itself is wider, of the members that are known: `index_beside`, D-1411.)
+//! boolean`. The call's type says so by a part of its own, and what is
+//! written by a key stays TypeScript's ([`super::read_by_keys`]). (Of an array
+//! the signature itself is wider, of the members that are known:
+//! `index_beside`, D-1411.)
 //!
 //! What stays TypeScript's: a source of any other object type or an interface
 //! (one that declares a method is the layer's error, row
@@ -68,6 +65,7 @@
     clippy::cast_precision_loss
 )]
 
+use super::read_by_keys::WiderValue;
 use crate::prelude::*;
 
 /// What a source of one type (no union) adds to the target.
@@ -92,6 +90,14 @@ enum Held {
     Always,
 }
 
+/// What a source adds to the target.
+struct AddedType {
+    ty: TypeId,
+    /// The value types of its index signatures that are wider than
+    /// TypeScript's, each with TypeScript's, which a key writes.
+    wider: Vec<WiderValue>,
+}
+
 /// The members of the type `of` that a copy of its value has.
 struct Members {
     of: TypeId,
@@ -107,21 +113,22 @@ impl Checker<'_> {
         if !self.is_object_assign(signature) || self.signature_has_rest_parameter(signature) {
             return pin;
         }
-        let mut parts = self.assigned_parts(signature);
+        let mut added = self.added_parts(signature);
         let is_pins = (0..)
-            .zip(&parts)
-            .all(|(position, &part)| part == self.get_type_at_position(signature, position));
+            .zip(&added)
+            .all(|(position, part)| part.ty == self.get_type_at_position(signature, position));
         let mut is_marked = false;
         for position in self.sources_read_by_keys(signature) {
-            if let Some(part) = parts.get_mut(position) {
-                let marked = self.read_by_keys(*part);
-                is_marked |= marked != *part;
-                *part = marked;
+            if let Some(part) = added.get_mut(position) {
+                let marked = self.read_by_keys(part.ty, &part.wider);
+                is_marked |= marked != part.ty;
+                part.ty = marked;
             }
         }
         if is_pins && !is_marked {
             return pin;
         }
+        let parts: Vec<TypeId> = added.iter().map(|part| part.ty).collect();
         let value = self.get_intersection_type(&parts);
         // A call in an optional chain, as `getReturnTypeOfSignature` types
         // it: the signature, or the one it instantiates, is the chain's.
@@ -163,8 +170,20 @@ impl Checker<'_> {
     /// `signature` (one of no rest parameter): the target's type, and what
     /// each source adds to it.
     pub fn assigned_parts(&mut self, signature: SignatureId) -> Vec<TypeId> {
+        let added = self.added_parts(signature);
+        added.into_iter().map(|part| part.ty).collect()
+    }
+
+    /// [`Self::assigned_parts`], with the index signatures that are wider than
+    /// TypeScript's.
+    fn added_parts(&mut self, signature: SignatureId) -> Vec<AddedType> {
         let target = self.get_type_at_position(signature, 0);
-        let mut parts = vec![self.assigned_onto(target)];
+        let onto = self.assigned_onto(target);
+        let mut parts = vec![onto];
+        let mut found = vec![AddedType {
+            ty: onto,
+            wider: Vec::new(),
+        }];
         let sources: Vec<TypeId> = (1..self.get_parameter_count(signature))
             .map(|position| self.get_type_at_position(signature, position))
             .collect();
@@ -173,9 +192,10 @@ impl Checker<'_> {
             beside.extend(sources.iter().take(at));
             beside.extend(sources.iter().skip(at.saturating_add(1)));
             let added = self.added_by_source(target, (&parts, &beside), source);
-            parts.push(added);
+            parts.push(added.ty);
+            found.push(added);
         }
-        parts
+        found
     }
 
     /// The type of `value`, an argument of a call that is checked, checked
@@ -194,22 +214,55 @@ impl Checker<'_> {
         })
     }
 
-    /// [`Self::type_in_context`] with the type arguments of `calls`, parts of
-    /// `value`, inferred again too, as if none had been resolved: a call that
-    /// is checked again keeps those it resolved first. Each has its own back
-    /// after it (as `runWithoutResolvedSignatureCaching` does).
-    pub fn type_inferred_again(&mut self, value: Node, calls: &[Node], context: TypeId) -> TypeId {
-        let mut resolved = Vec::with_capacity(calls.len());
-        for &call in calls {
-            let links = self.signature_links.get(call);
-            resolved.push(links.resolved_signature);
-            links.resolved_signature = SignatureId::NIL;
+    /// [`Self::type_in_context`] with what TypeScript resolved of `parts`,
+    /// parts of `value`, resolved again too, as if nothing had been: a call
+    /// that is checked again keeps the type arguments it resolved first, and a
+    /// function the type of what it returns, which it is asked for in its place
+    /// but once (`CONTEXT_CHECKED`). Each has its own back after it (as
+    /// `runWithoutResolvedSignatureCaching` does). A function is of another
+    /// type for the while, so that no relation found of it here is one of its
+    /// own type.
+    pub fn type_inferred_again(&mut self, value: Node, parts: &[Node], context: TypeId) -> TypeId {
+        let mut resolved = Vec::with_capacity(parts.len());
+        for &part in parts {
+            let signature = std::mem::replace(
+                &mut self.signature_links.get(part).resolved_signature,
+                SignatureId::NIL,
+            );
+            let ty = std::mem::replace(
+                &mut self.type_node_links.get(part).resolved_type,
+                TypeId::NIL,
+            );
+            let function = if is_function_like(self.ast, part) {
+                self.get_symbol_of_declaration(part)
+            } else {
+                SymbolId::NIL
+            };
+            let own = self.replace_type_of_function(function, TypeId::NIL);
+            let flags = self.node_links.get(part).flags;
+            self.node_links.get(part).flags = flags.without(NodeCheckFlags::CONTEXT_CHECKED);
+            resolved.push((signature, ty, function, own, flags));
         }
         let ty = self.type_in_context(value, context);
-        for (&call, signature) in calls.iter().zip(resolved) {
-            self.signature_links.get(call).resolved_signature = signature;
+        // (In reverse: a part may be in `parts` twice, and what it had is what
+        // was taken from it first.)
+        for (&part, (signature, ty, function, own, flags)) in parts.iter().zip(resolved).rev() {
+            self.signature_links.get(part).resolved_signature = signature;
+            self.type_node_links.get(part).resolved_type = ty;
+            self.replace_type_of_function(function, own);
+            self.node_links.get(part).flags |= flags;
         }
         ty
+    }
+
+    /// Gives `function`, the symbol of a function if there is one, the type
+    /// `ty`; the one it had.
+    fn replace_type_of_function(&mut self, function: SymbolId, ty: TypeId) -> TypeId {
+        if function.is_nil() {
+            return TypeId::NIL;
+        }
+        let links = self.value_symbol_links.get_by_id(&self.symbols, function);
+        std::mem::replace(&mut links.resolved_type, ty)
     }
 
     /// The type of the value that the rest `rest` of a declaration's pattern
@@ -255,7 +308,8 @@ impl Checker<'_> {
         target: TypeId,
         (held, beside): (&[TypeId], &[TypeId]),
         source: TypeId,
-    ) -> TypeId {
+    ) -> AddedType {
+        let mut wider = Vec::new();
         let mut kept = Vec::new();
         let mut may_add_nothing = false;
         let mut is_pins = true;
@@ -277,14 +331,15 @@ impl Checker<'_> {
                     Added::Whole => kept.push(part),
                     Added::Own => {
                         let mut own = self.own_members(part);
-                        self.index_beside(&mut own, beside);
-                        kept.push(self.type_of_members(&own));
+                        wider.extend(self.index_beside(&mut own, beside));
+                        let own = self.type_of_members(&own);
+                        kept.push(self.with_marks_of(part, own));
                     }
                 }
             }
         }
         if is_pins {
-            return source;
+            return AddedType { ty: source, wider };
         }
         if may_add_nothing {
             let optional = match kept.as_slice() {
@@ -292,30 +347,33 @@ impl Checker<'_> {
                 _ => None,
             };
             match optional {
-                Some(optional) => return optional,
+                Some(ty) => return AddedType { ty, wider },
                 None => kept.push(self.empty_type_literal_type),
             }
         }
-        self.get_union_type(&kept)
+        AddedType {
+            ty: self.get_union_type(&kept),
+            wider,
+        }
     }
 
     /// Makes the index signatures of `own`, the own properties of a source (an
     /// array), of the types too of the members they name that an argument of a
     /// type of `beside` has: the value keeps those where the source has no
     /// element, or they are written over the source's (I-1736). Nothing where
-    /// a member's type may not be asked for ([`Self::is_told`],
-    /// [`Self::type_stated_is_told`]), as it may be one that is being inferred
-    /// from the call, or is a type parameter's: a read alone is wider then
-    /// ([`Self::hook_read_by_key`]).
-    fn index_beside(&mut self, own: &mut Members, beside: &[TypeId]) {
+    /// a member's type may not be asked for ([`Self::may_be_asked`]), as it may
+    /// be one that is being inferred from the call, or is a type parameter's: a
+    /// read alone is wider then ([`Self::hook_read_by_key`]). Gives each
+    /// signature's type that it made wider, with the one it had.
+    fn index_beside(&mut self, own: &mut Members, beside: &[TypeId]) -> Vec<WiderValue> {
         if own.infos.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut members = Vec::new();
         for &part in beside {
             let bound = self.get_base_constraint_or_type(part);
             if !self.members_are_told(bound) && !self.properties_are_told(bound) {
-                return;
+                return Vec::new();
             }
             for member in self.members_of(bound) {
                 if !self.adds_nothing(member) {
@@ -323,7 +381,8 @@ impl Checker<'_> {
                 }
             }
         }
-        let mut wider = Vec::with_capacity(own.infos.len());
+        let mut infos = Vec::with_capacity(own.infos.len());
+        let mut wider = Vec::new();
         for &info in &own.infos {
             let (key, value, is_readonly) = {
                 let info = self.index_info(info);
@@ -337,290 +396,29 @@ impl Checker<'_> {
                 {
                     continue;
                 }
-                if !self.is_told(member) && !self.type_stated_is_told(member) {
-                    return;
+                if !self.may_be_asked(member) {
+                    return Vec::new();
                 }
                 let held = self.get_type_of_symbol(member);
                 values.push(self.get_type_with_facts(held, TypeFacts::NE_UNDEFINED));
             }
             let held = self.get_union_type(&values);
-            wider.push(if held == value {
+            infos.push(if held == value {
                 info
             } else {
+                // (Of a source that is another call's value, what is written
+                // is not what its signature reads.)
+                let written = self.written_by_key(own.of, key, value);
+                wider.push(WiderValue {
+                    key,
+                    read: held,
+                    written,
+                });
                 self.new_index_info(key, held, is_readonly, Node::NIL, &[])
             });
         }
-        own.infos = wider;
-    }
-
-    /// The positions of the sources of the call of `Object.assign` resolved to
-    /// `signature` that have an index signature whose key may name a member of
-    /// another argument (rows `object-assign-instance-source`, O-217, I-1736,
-    /// and `object-assign-record-source`, O-596). No member's type is asked
-    /// for: it may be one that is being inferred from the call.
-    fn sources_read_by_keys(&mut self, signature: SignatureId) -> Vec<usize> {
-        let arguments: Vec<TypeId> = (0..self.get_parameter_count(signature))
-            .map(|position| self.get_type_at_position(signature, position))
-            .collect();
-        let mut found = Vec::new();
-        for (at, &source) in arguments.iter().enumerate().skip(1) {
-            if self.has_index(source) {
-                found.push(at);
-            }
-        }
-        if !found.is_empty() {
-            let mut named = Vec::with_capacity(arguments.len());
-            for &argument in &arguments {
-                named.push(self.may_have_named(argument));
-            }
-            found.retain(|&source| {
-                named
-                    .iter()
-                    .enumerate()
-                    .any(|(at, &is_named)| is_named && at != source)
-            });
-        }
-        found
-    }
-
-    /// Whether a value of the type `t` has an index signature, by a type that
-    /// may be asked for it ([`Self::members_are_told`]).
-    fn has_index(&mut self, t: TypeId) -> bool {
-        let bound = self.get_base_constraint_or_type(t);
-        self.members_of(bound).into_iter().any(|member| {
-            !self.adds_nothing(member)
-                && self.members_are_told(member)
-                && !self.get_index_infos_of_type(member).is_empty()
-        })
-    }
-
-    /// Whether a value of the type `t` may have a member of its own type
-    /// that a key names: of a type parameter's value, at some type argument.
-    fn may_have_named(&mut self, t: TypeId) -> bool {
-        if self.is_generic_object_type(t) {
-            return true;
-        }
-        self.members_of(t).into_iter().any(|member| {
-            !self.adds_nothing(member)
-                && (!self.members_are_told(member)
-                    || self
-                        .get_properties_of_type(member)
-                        .into_iter()
-                        .any(|property| self.is_named_by_keys_of_type(property)))
-        })
-    }
-
-    /// Whether a key may name `property`: no symbol's, no `#name`, and none
-    /// that the prelude declares, as an array's `length`.
-    fn is_named_by_keys_of_type(&mut self, property: SymbolId) -> bool {
-        !self.is_known_symbol(property)
-            && !self.is_private_identifier_symbol(property)
-            && !self.is_declared_by_prelude(property)
-    }
-
-    /// The type `added` of what a source adds to an `Object.assign`'s value,
-    /// each member of it that has an index signature with the part that says
-    /// that a read of the value by a key gives a member that the key may name
-    /// too ([`Self::hook_read_by_key`]).
-    fn read_by_keys(&mut self, added: TypeId) -> TypeId {
-        let mark = self.mark_of_keys();
-        self.map_type(added, &mut |c: &mut Checker, member: TypeId| {
-            if c.has_index(member) {
-                c.get_intersection_type(&[member, mark])
-            } else {
-                member
-            }
-        })
-    }
-
-    /// That part: an interface of no member and no declaration, of which every
-    /// object is and which each instantiation of a type keeps. No program can
-    /// name it, and an interface's value may have more members than it tells,
-    /// so TypeScript finds no index signature in it. Type texts, the typed
-    /// facts and the lowering leave it out ([`Self::type_without_mark`]), as
-    /// does what is inferred of a value beside another type.
-    fn mark_of_keys(&mut self) -> TypeId {
-        if let Some(mark) = self.typed_facts.read_by_keys {
-            return mark;
-        }
-        let symbol = self.new_symbol(SymbolFlags::INTERFACE, Name::INTERNAL_TYPE);
-        let mark = self.new_object_type(ObjectFlags::INTERFACE, symbol);
-        let members = self.symbols.new_table();
-        self.set_structured_type_members(mark, members, &[], &[], &[]);
-        self.typed_facts.read_by_keys = Some(mark);
-        mark
-    }
-
-    /// `parts`, those of an intersection, without that of
-    /// [`Self::mark_of_keys`].
-    pub fn hook_parts_shown(&mut self, mut parts: Vec<TypeId>) -> Vec<TypeId> {
-        if let Some(mark) = self.typed_facts.read_by_keys {
-            parts.retain(|&part| part != mark);
-        }
-        parts
-    }
-
-    /// The type `t` without the part of [`Self::mark_of_keys`], of each member
-    /// of a union: as the typed facts record it and the lowering writes it.
-    /// (That part alone is `{}`.)
-    pub fn type_without_mark(&mut self, t: TypeId) -> TypeId {
-        // (No type is read for it before a call has made one: each read of a
-        // loop's analysis has its price, O-130.)
-        let Some(mark) = self.typed_facts.read_by_keys else {
-            return t;
-        };
-        if t == mark {
-            return self.empty_type_literal_type;
-        }
-        let flags = self.ty(t).flags;
-        let may_be_marked = flags.intersects(TypeFlags::INTERSECTION)
-            || flags.intersects(TypeFlags::UNION)
-                && self
-                    .ty(t)
-                    .types()
-                    .iter()
-                    .any(|&member| self.ty(member).flags.intersects(TypeFlags::INTERSECTION));
-        if !may_be_marked || self.values_of_assign(t).is_empty() {
-            return t;
-        }
-        let mut types = self.members_of(t);
-        for ty in &mut types {
-            if self.ty(*ty).flags.intersects(TypeFlags::INTERSECTION) {
-                let parts = self.parts_of(*ty);
-                let parts = self.hook_parts_shown(parts);
-                *ty = self.get_intersection_type(&parts);
-            }
-        }
-        self.get_union_type(&types)
-    }
-
-    /// Row `object-assign-record-source` (O-596), and an array's elements
-    /// (O-217, I-1736): the type of a read by a key of the type `key`, no
-    /// property's name, of a value of the type `object` (`whole`: before its
-    /// type parameters are read by their bounds), whose index signature gives
-    /// `value`. Of the value of an `Object.assign`, it is of the types too of
-    /// the members that the key may name: the value keeps those where the
-    /// source has no such key, or they are written over the source's.
-    ///
-    /// Only of a read that the source writes, at `access_node`: what is
-    /// written by a key stays TypeScript's, as every member that it may name
-    /// is not of the wider type, and so does a type `T[K]`, which a call of a
-    /// setter instantiates.
-    pub(crate) fn hook_read_by_key(
-        &mut self,
-        (whole, object): (TypeId, TypeId),
-        key: TypeId,
-        value: TypeId,
-        (access, access_node): (AccessFlags, Node),
-    ) -> TypeId {
-        if self.typed_facts.read_by_keys.is_none()
-            || access.intersects(AccessFlags::WRITING)
-            || access_node.is_nil()
-            || access_node.kind(self.ast) == SyntaxKind::IndexedAccessType
-        {
-            return value;
-        }
-        let mut values = vec![value];
-        for held in self.values_of_assign(object) {
-            values.extend(self.members_a_key_names(held, key));
-            let flags = self.ty(key).flags;
-            for info in self.get_index_infos_of_type(held) {
-                let (named, member) = {
-                    let info = self.index_info(info);
-                    (info.key_type, info.value_type)
-                };
-                if flags.intersects(TypeFlags::STRING)
-                    || flags.intersects(TypeFlags::NUMBER) && named == self.string_type
-                {
-                    values.push(member);
-                }
-            }
-        }
-        for held in self.values_of_assign(whole) {
-            for part in self.parts_of(held) {
-                // (`this` is read by its class's members, above: what a class
-                // below declares more is not told.)
-                if self.is_generic_object_type(part) && !self.is_this_type_parameter(part) {
-                    values.push(self.values_named_by(part, key));
-                }
-            }
-        }
-        if values.len() == 1 {
-            return value;
-        }
-        self.get_union_type(&values)
-    }
-
-    /// The type of each member of the intersection `held` that a key of the
-    /// type `key` may name, as TypeScript has it of the parts that declare it.
-    /// (Not of one whose type may not be asked for here, as the read may be
-    /// what it is inferred from ([`Self::is_told`]): TypeScript, which does
-    /// not ask, finds no cycle. Nor of a function with no return type written:
-    /// it may return what is read here, whose type would then name itself.)
-    fn members_a_key_names(&mut self, held: TypeId, key: TypeId) -> Vec<TypeId> {
-        let mut found: FxIndexMap<Name, Vec<TypeId>> = FxIndexMap::default();
-        for part in self.parts_of(held) {
-            if !self.members_are_told(part) && !self.properties_are_told(part) {
-                continue;
-            }
-            for property in self.get_properties_of_type(part) {
-                if self.is_named_by_keys_of_type(property)
-                    && self.is_named_by(property, key)
-                    && (self.is_told(property) || self.type_stated_is_told(property))
-                {
-                    let member = self.get_type_of_symbol(property);
-                    if !self.returns_what_is_inferred(member) {
-                        let name = self.sym(property).name;
-                        found.entry(name).or_default().push(member);
-                    }
-                }
-            }
-        }
-        let mut values = Vec::with_capacity(found.len());
-        for (_, types) in found {
-            let member = self.get_intersection_type(&types);
-            values.push(self.get_type_with_facts(member, TypeFacts::NE_UNDEFINED));
-        }
-        values
-    }
-
-    /// Whether a value of the type `t` may be a function whose declaration
-    /// writes no return type.
-    fn returns_what_is_inferred(&mut self, t: TypeId) -> bool {
-        self.members_of(t).into_iter().any(|member| {
-            let signatures = self.get_signatures_of_type(member, SignatureKind::CALL);
-            signatures.iter().any(|&signature| {
-                let declaration = self.sig(signature).declaration;
-                declaration.is_some() && declaration.type_(self.ast).is_nil()
-            })
-        })
-    }
-
-    /// The members of the type `t` that are values of an `Object.assign`,
-    /// read by keys ([`Self::mark_of_keys`]).
-    fn values_of_assign(&mut self, t: TypeId) -> Vec<TypeId> {
-        let mut found = self.members_of(t);
-        found.retain(|&member| self.ty(member).flags.intersects(TypeFlags::INTERSECTION));
-        if !found.is_empty() {
-            let mark = self.typed_facts.read_by_keys;
-            found
-                .retain(|&member| mark.is_some_and(|mark| self.ty(member).types().contains(&mark)));
-        }
-        found
-    }
-
-    /// Whether a key of the type `key`, a `string`, a `number` or a template's,
-    /// may be the name of `property`.
-    fn is_named_by(&mut self, property: SymbolId, key: TypeId) -> bool {
-        let flags = self.ty(key).flags;
-        if flags.intersects(TypeFlags::STRING) {
-            return true;
-        }
-        if flags.intersects(TypeFlags::NUMBER) {
-            return is_numeric_literal_name(self.ast.names.text(&self.sym(property).name));
-        }
-        let name = self.get_string_literal_type(&self.ast.names.text(&self.sym(property).name));
-        self.is_type_assignable_to(name, key)
+        own.infos = infos;
+        wider
     }
 
     /// The object type of `members`. One in which a type parameter may stand
@@ -684,23 +482,9 @@ impl Checker<'_> {
 
     /// The type alias `name` of `arity` type parameters, where it is the
     /// prelude's.
-    fn prelude_alias(&mut self, name: &str, arity: i32) -> Option<SymbolId> {
+    pub(super) fn prelude_alias(&mut self, name: &str, arity: i32) -> Option<SymbolId> {
         let alias = self.get_global_type_alias_symbol(name, arity, false);
         (alias.is_some() && self.is_declared_by_prelude(alias)).then_some(alias)
-    }
-
-    /// The type of the members of the generic type `part` that an index
-    /// signature of keys of the type `key` names: `T[keyof T & string]`.
-    fn values_named_by(&mut self, part: TypeId, key: TypeId) -> TypeId {
-        let names = if key == self.number_type {
-            let numeric = [self.number_type, self.numeric_string_type];
-            self.get_union_type(&numeric)
-        } else {
-            key
-        };
-        let keys = self.get_index_type(part);
-        let named = self.get_intersection_type(&[keys, names]);
-        self.get_indexed_access_type(part, named)
     }
 
     /// The type of what a source of the type `added`, which may add nothing,

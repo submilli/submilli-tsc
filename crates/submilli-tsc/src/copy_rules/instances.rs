@@ -402,7 +402,7 @@ impl Instances {
 /// Whether a property of the type `property` takes the member `member` of an
 /// instance: its type is assignable to it or, of a generic one (`T["m"]`), to
 /// its bound.
-fn takes(checker: &mut Checker<'_>, property: TypeId, member: SymbolId) -> bool {
+pub(super) fn takes(checker: &mut Checker<'_>, property: TypeId, member: SymbolId) -> bool {
     let member = checker.get_type_of_symbol(member);
     let bound = checker.get_base_constraint_or_type(property);
     checker.is_type_assignable_to(member, property)

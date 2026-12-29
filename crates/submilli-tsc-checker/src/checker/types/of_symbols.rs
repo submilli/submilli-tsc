@@ -1350,6 +1350,15 @@ impl<'a> Checker<'a> {
                 c.get_rest_type(t, properties, symbol)
             });
         }
+        // SUBMILLI INTERVENTION (D-1526): a key reads the object rest of the
+        // value of `Object.assign` as it reads the value
+        // (`hook_copy_of_assign`, row `object-assign-record-source`, O-596);
+        // Go: checker/checker.go:getRestType
+        if let Some(rest) = self.hook_copy_of_assign([source], |c, [source]| {
+            c.get_rest_type(source, properties, symbol)
+        }) {
+            return rest;
+        }
         let mut literal_types: Vec<TypeId> = Vec::with_capacity(properties.len());
         for &p in properties {
             literal_types.push(self.get_literal_type_from_property_name(p));

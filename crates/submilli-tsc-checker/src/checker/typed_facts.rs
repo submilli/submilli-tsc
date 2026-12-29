@@ -191,10 +191,10 @@ pub struct TypedFacts {
     limit_after_check: Option<(i32, String)>,
     // SUBMILLI INTERVENTION (D-1486): the part of a type that says
     // how a key reads the value of `Object.assign`; Go: none
-    /// The part of a type that says how a key reads the value of
-    /// `Object.assign` (`Checker::mark_of_keys`), once a call has it: until
-    /// then no recorded type is asked for it.
-    pub(super) read_by_keys: Option<TypeId>,
+    /// The parts of a type that say how a key reads the value of
+    /// `Object.assign`, once a call has one: until then no recorded type is
+    /// asked for them.
+    pub(super) object_assign: ReadByKeys,
 }
 
 /// A node's record, and how its check stood to the node's parent.
@@ -298,7 +298,7 @@ impl TypedFacts {
             to_imply: None,
             check_over: false,
             elaborating: None,
-            read_by_keys: None,
+            object_assign: ReadByKeys::default(),
             limit_after_check: None,
         }
     }
@@ -307,6 +307,20 @@ impl TypedFacts {
     #[must_use]
     pub fn expression(&self, node: Node) -> Option<&ExpressionFacts> {
         self.expressions.get(&node).map(|recorded| &recorded.facts)
+    }
+
+    // SUBMILLI INTERVENTION (D-1526): new; read by the check of a write by a
+    // key onto the value of `Object.assign` (`Checker::is_read_back`); Go: none
+    /// The facts of the last check of the expression `node` that recorded any:
+    /// of a part of the expression in progress too, whose record waits for its
+    /// end.
+    pub(super) fn last_checked(&self, node: Node) -> Option<&ExpressionFacts> {
+        let waits = self.pending.iter().rev();
+        waits
+            .filter_map(|pending| pending.records.get(&node))
+            .chain(self.expressions.get(&node))
+            .map(|recorded| &recorded.facts)
+            .next()
     }
 
     /// Starts the check of the expression `node`, which is part of the
@@ -611,7 +625,9 @@ impl Checker<'_> {
         }
         // SUBMILLI INTERVENTION (D-1486): the part that says how a key reads
         // the value of `Object.assign` is the check's alone, here and of the
-        // declared type below; Go: none
+        // declared type below; so is what a key writes there where the value
+        // holds more (D-1526); Go: none
+        let ty = self.type_held_at(node).unwrap_or(ty);
         let ty = self.type_without_mark(ty);
         self.typed_facts.saw(&frame, ty);
         let facts = (!check_mode.intersects(PROVISIONAL_MODES))

@@ -3039,7 +3039,7 @@ fn by_position(checker: &mut Checker<'_>, own: TypeId, member: TypeId) -> Option
 }
 
 /// The one call signature, with type parameters, of the checker's type `t`.
-fn sole_generic_signature(checker: &mut Checker<'_>, t: TypeId) -> Option<SignatureId> {
+pub(crate) fn sole_generic_signature(checker: &mut Checker<'_>, t: TypeId) -> Option<SignatureId> {
     match checker
         .get_signatures_of_type(t, SignatureKind::CALL)
         .as_ref()

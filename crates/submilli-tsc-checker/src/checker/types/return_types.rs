@@ -40,6 +40,12 @@ impl<'a> Checker<'a> {
             if t.is_nil() {
                 if !node_is_missing(self.ast, declaration.body(self.ast)) {
                     t = self.get_return_type_from_body(declaration, CheckMode::NORMAL);
+                    // SUBMILLI INTERVENTION (D-1525): a function that returns
+                    // what a key read of the value of `Object.assign` returns
+                    // no value of its own type (`hook_returned_by_itself`, row
+                    // `object-assign-record-source`, O-596); Go:
+                    // checker/checker.go:getReturnTypeOfSignature
+                    t = self.hook_returned_by_itself(declaration, t);
                 } else {
                     t = self.any_type;
                 }

@@ -99,6 +99,8 @@ const INTERFACE_PROPERTY: (&str, &str) = ("STC0037", "interface-function-propert
 const SUBCLASS: (&str, &str) = ("STC0173", "built-in-subclass-spread");
 const REST: (&str, &str) = ("STC0037", "instance-rest");
 const BUILT_IN_REST: (&str, &str) = ("STC0173", "instance-rest");
+const OF_BUILT_IN: (&str, &str) = ("STC0173", "built-in-interface-copy");
+const GIVEN_BUILT_IN: (&str, &str) = ("STC0037", "object-assign-parameter-built-in");
 
 /// A program that spreads a value of the parameter `v`, of `generics` and
 /// the type `ty`.
@@ -2328,5 +2330,843 @@ function f{index}(i: I{index}, m: Record<string, number>, ps: number[], u: {{ n:
     assert!(
         large < small * 8 + Duration::from_millis(500),
         "{small:?} -> {large:?}"
+    );
+}
+
+/// The declarations of the programs of values made from a built-in's.
+const FAILURES: &str = "class E2 extends Error { code = 1; }
+class Named2 extends Error { kind = \"k\"; describe(): string { return this.kind; } }
+interface MyErr extends Error { code: number }
+interface Deeper extends MyErr { path: string }
+interface OfSubclass extends E2 { path: string }
+interface Said { message: string }
+interface Taken extends Pick<Error, \"message\"> { code: number }
+";
+
+#[test]
+fn a_copy_of_a_value_of_a_type_made_from_a_built_ins_is_rejected() {
+    for ty in [
+        "MyErr",
+        "MyErr | undefined",
+        "Deeper",
+        "OfSubclass",
+        "Readonly<Error>",
+        "Readonly<E2>",
+        "Readonly<MyErr>",
+        "Pick<Error, \"message\">",
+        "Readonly<Pick<Error, \"message\">>",
+    ] {
+        rejected(
+            &format!("{FAILURES}function f(e: {ty}): void {{ console.log({{ a: 1, ...e }}); }}\n"),
+            OF_BUILT_IN,
+            "...e",
+            &["cannot spread", "no `message`, which its type gives it"],
+        );
+        if !ty.contains("undefined") {
+            rejected(
+                &format!(
+                    "{FAILURES}function f(e: {ty}): void {{ const {{ ...r }} = e; console.log(r); }}\n"
+                ),
+                OF_BUILT_IN,
+                "...r",
+                &["cannot take an object rest", "no `message`"],
+            );
+        }
+    }
+    // An array's `length`; a type parameter's value by its bound.
+    rejected(
+        "function f(e: Pick<number[], \"length\">): number { return { ...e }.length; }\nconsole.log(f([1]));\n",
+        OF_BUILT_IN,
+        "...e",
+        &["`Pick<number[], \"length\">`", "no `length`"],
+    );
+    rejected(
+        &format!(
+            "{FAILURES}function f<T extends MyErr>(e: T): string {{ return {{ ...e }}.message; }}\nconsole.log(f);\n"
+        ),
+        OF_BUILT_IN,
+        "...e",
+        &["`MyErr`"],
+    );
+    // An interface that declares a method, or extends a type that does, is
+    // O-169's.
+    rejected(
+        "interface Table extends Map<string, number> { id: number }\nfunction f(t: Table): void { console.log({ ...t }); }\nconsole.log(f);\n",
+        INTERFACE,
+        "...t",
+        &["`Table`"],
+    );
+}
+
+#[test]
+fn a_copy_of_what_is_no_built_ins_member_is_accepted() {
+    for program in [
+        // An object type that only happens to be an error's.
+        "function f(e: Said): string { return { ...e }.message; }",
+        "function f(e: Taken): string { return { ...e }.message; }",
+        "function f(e: Readonly<Said>): string { return { ...e }.message; }",
+        // The members that the built-in has are left out, or may be missing.
+        "function f(e: Pick<Error, \"message\">): string { const { message, ...r } = e; console.log(r); return message; }",
+        "function f(e: Pick<MyErr, \"code\">): number { return { ...e }.code; }",
+        "function f(e: Partial<Said>): string | undefined { return { ...e }.message; }",
+        // The mapped type gives them another type.
+        "function f(e: { [K in keyof Error]: boolean }): boolean { return { ...e }.message; }",
+        // A literal makes the value.
+        "function f(): string { const e: MyErr = { name: \"n\", message: \"m\", code: 1 }; return { ...e }.message; }",
+        "function f(): string { const e: Readonly<Error> = { name: \"n\", message: \"m\" }; const { ...r } = e; return r.message; }",
+        // A class's own field.
+        "class Own extends Error { message = \"own\"; name = \"n\"; }\nfunction f(e: Pick<Own, \"message\">): string { return { ...e }.message; }",
+        // `Object.assign` of one is TypeScript's (`Proposed`, O-670).
+        "function f(e: MyErr): string { return Object.assign({}, e).message; }",
+    ] {
+        accepted(&format!("{FAILURES}{program}\nconsole.log(f);\n"));
+    }
+}
+
+/// The generic functions whose `Object.assign` the program's calls judge.
+const GENERIC: &str = "function g<T extends object>(t: T) { return Object.assign({}, t); }
+function view<T extends object>(t: Readonly<T>) { return Object.assign({}, t); }
+function through<U extends object>(u: U) { return g(u); }
+function onto<T extends object, U extends object>(t: T, u: U) { return Object.assign(t, u); }
+function make(): Named { return new Q(); }
+function held(): Held { return { x: 1, f: () => {} }; }
+";
+
+#[test]
+fn an_object_assign_of_a_type_parameter_given_what_the_runtime_makes_is_rejected() {
+    for (call, given, member) in [
+        ("g([1, 2])", "number[]", "length"),
+        (
+            "g([1, \"a\"] as [number, string])",
+            "[number, string]",
+            "at",
+        ),
+        ("g(new Map([[\"a\", 1]]))", "Map<string, number>", "size"),
+        ("g(new Error(\"m\"))", "Error", "message"),
+        ("g(new E2(\"m\"))", "E2", "message"),
+        ("through(new E2(\"m\"))", "E2", "message"),
+        ("[new E2(\"m\")].map(g)", "E2", "message"),
+    ] {
+        rejected(
+            &format!("{DECLARED}{FAILURES}{GENERIC}console.log({call});\n"),
+            GIVEN_BUILT_IN,
+            "t",
+            &[
+                "of a value of type `T`",
+                &format!("a call gives it a `{given}`, whose `{member}`"),
+            ],
+        );
+    }
+    rejected(
+        &format!("{DECLARED}{FAILURES}{GENERIC}console.log(view(new Error(\"m\")));\n"),
+        GIVEN_BUILT_IN,
+        "t",
+        &[
+            "of a value of type `Readonly<T>`",
+            "a call gives it a `Error`, whose `message`",
+        ],
+    );
+    // A class's own method is O-582's, before what the class inherits.
+    rejected(
+        &format!("{DECLARED}{FAILURES}{GENERIC}console.log(g(new Named2(\"m\")));\n"),
+        HELD_SOURCE,
+        "t",
+        &["a `Named2`, whose `describe` is its class's"],
+    );
+    for program in [
+        // The target has the members.
+        "console.log(onto([1], [2]).length, onto(new Map([[\"a\", 1]]), new Map([[\"b\", 2]])).get(\"a\"));",
+        // The value is dropped.
+        "function save<T extends object>(t: T): void { Object.assign({}, t); }\nsave([1]);",
+        // A plain object, and no call at all.
+        "console.log(g({ a: 1 }).a);",
+        "console.log(g);",
+        // An interface's type is no sign of a built-in's value (O-670).
+        "function err(): MyErr { return Object.assign(new Error(\"m\"), { code: 1 }); }\nconsole.log(g(err()).message);",
+    ] {
+        accepted(&format!("{DECLARED}{FAILURES}{GENERIC}{program}\n"));
+    }
+    // What the runtime makes gives another source's copy no member either.
+    rejected(
+        &format!(
+            "{DECLARED}interface Sized {{ size: number; clear(): void }}\nfunction f(s: Sized, m: Map<string, number>): void {{ console.log(Object.assign({{}}, s, m)); }}\nconsole.log(f);\n"
+        ),
+        INTERFACE,
+        "s",
+        &["`clear`"],
+    );
+}
+
+#[test]
+fn a_generic_function_passed_as_a_value_is_called_with_what_its_place_takes() {
+    for program in [
+        "console.log([new Q()].map(g)[0]?.m());",
+        "const h: (q: Q) => Q = g;\nconsole.log(h(new Q()).m());",
+        "const h: <U extends object>(u: U) => U = g;\nconsole.log(h(new Q()).m());",
+        "function apply(q: Q, k: (q: Q) => Q): Q { return k(q); }\nconsole.log(apply(new Q(), g).m());",
+        "function pick(): (q: Q) => Q { return g; }\nconsole.log(pick()(new Q()).m());",
+        "const o: { k: (q: Q) => Q } = { k: g };\nconsole.log(o.k(new Q()).m());",
+        "const h = g;\nconsole.log(h(new Q()).m());",
+        "const h: ((q: Q) => Q) | undefined = (g);\nconsole.log(h);",
+    ] {
+        rejected(
+            &format!("{DECLARED}{GENERIC}{program}\n"),
+            HELD_SOURCE,
+            "t",
+            &["a call gives it a `Q`, whose `m` is its class's"],
+        );
+    }
+    for program in [
+        "console.log([{ a: 1 }].map(g)[0]?.a);",
+        "const h: (f: Fields) => { x: number } = g;\nconsole.log(h({ x: 1 }).x);",
+        "const h: <U extends object>(u: U) => U = g;\nconsole.log(h({ a: 1 }).a);",
+        // One that is called with fields alone.
+        "console.log([{ m(): number { return 1; } }].map(g)[0]?.m());",
+    ] {
+        accepted(&format!("{DECLARED}{GENERIC}{program}\n"));
+    }
+}
+
+#[test]
+fn a_type_parameters_source_given_a_value_held_at_an_interface_is_judged_by_the_argument() {
+    for (program, given, member) in [
+        ("console.log(g(make()).m());", "Named", "m"),
+        ("console.log(through(make()).m());", "Named", "m"),
+        (
+            "function f(v: { m(): number }): number { return g(v).m(); }\nconsole.log(f(new Q()));",
+            "{ m(): number; }",
+            "m",
+        ),
+        (
+            "function list(): Named[] { return [new Q()]; }\nconsole.log(list().map(g)[0]?.m());",
+            "Named",
+            "m",
+        ),
+        (
+            "function all<T extends object>(ts: T[]) { return ts.map((t) => Object.assign({}, t)); }\nconsole.log(all([make()])[0]?.m());",
+            "Named",
+            "m",
+        ),
+        (
+            "function rest<T extends object>(...ts: T[]) { return ts.map((t) => Object.assign({}, t)); }\nconsole.log(rest(make())[0]?.m());",
+            "Named",
+            "m",
+        ),
+    ] {
+        rejected(
+            &format!("{DECLARED}{GENERIC}{program}\n"),
+            HELD_SOURCE,
+            "t",
+            &[&format!(
+                "a call gives it a value of type `{given}`, whose `{member}` may be its class's"
+            )],
+        );
+    }
+    for program in [
+        // An object literal makes the value.
+        "console.log(g({ x: 1, m(): number { return 3; } }).m());",
+        "const v: Named = { x: 1, m: () => 3 };\nconsole.log(g(v).m());",
+        "console.log(through({ x: 1, m(): number { return 3; } }).m());",
+        "function all<T extends object>(ts: T[]) { return ts.map((t) => Object.assign({}, t)); }\nconsole.log(all([{ m(): number { return 4; } }])[0]?.m());",
+        // An interface of fields alone, and one of a function that no class has
+        // as a method.
+        "function fields(): Fields { return { x: 1 }; }\nconsole.log(g(fields()).x);",
+        "console.log(g(held()).x);",
+        // The target is one too.
+        "console.log(onto(make(), make()).m());",
+    ] {
+        accepted(&format!("{DECLARED}{GENERIC}{program}\n"));
+    }
+}
+
+#[test]
+fn a_call_in_a_functions_body_within_a_propertys_call_is_inferred_again() {
+    const CALLS: &str = "interface P { x: number }
+class U { cur: P = { x: 1 }; m: Map<string, number> = new Map(); xs: { id: number }[] = []; }
+function made<T>(): T | undefined { return undefined; }
+function run<T>(k: () => T): T { return k(); }
+function given<T, R>(t: T, k: (t: T) => R): R { return k(t); }
+";
+    for property in [
+        "cur: run(() => made())",
+        "cur: run(() => { return made(); })",
+        "cur: run(function () { return made(); })",
+        "cur: run(() => run(() => made()))",
+        "cur: run(() => (u.cur.x > 0 ? made() : { x: 2 }))",
+        "cur: given(1, (n) => (n > 0 ? made() : { x: n }))",
+        // The body tells nothing of it: `unknown`, which TypeScript takes for
+        // no `P` in the place either.
+        "cur: run(() => { const q = made(); return q; })",
+    ] {
+        rejected(
+            &format!(
+                "{CALLS}function f(u: U): void {{ Object.assign(u, {{ {property} }}); }}\nconsole.log(f);\n"
+            ),
+            INFERRED_SOURCE,
+            &format!("{{ {property} }}"),
+            &["`cur`"],
+        );
+    }
+    for property in [
+        "cur: run(() => ({ x: 2 }))",
+        "cur: run(() => made() ?? { x: 2 })",
+        "cur: run((): P => ({ x: 2 }))",
+        "cur: given(1, (n) => ({ x: n }))",
+        "m: run(() => new Map())",
+        "xs: run(() => [1].map((id) => ({ id })))",
+    ] {
+        accepted(&format!(
+            "{CALLS}function f(u: U): void {{ Object.assign(u, {{ {property} }}); }}\nconsole.log(f);\n"
+        ));
+    }
+}
+
+/// That `source` has one error, TypeScript's, at `at`, of `message`.
+fn mistyped(source: &str, at: &str, message: &str) {
+    let found = found(source);
+    assert!(
+        matches!(found.as_slice(), [one] if one.0 == at && one.1.starts_with("TS")
+            && one.3 == message),
+        "{source}\n{found:#?}"
+    );
+}
+
+#[test]
+fn a_key_read_off_a_copy_of_an_object_assigns_value_is_of_the_members_it_names() {
+    const MESSAGE: &str = "Type 'string | number' is not assignable to type 'number'.";
+    for copy in [
+        "{ ...VALUE }",
+        "{ ...{ ...VALUE } }",
+        "Object.assign({}, new C(), VALUE)",
+        "Object.assign({}, Object.assign(new C(), m))",
+        "Object.assign(VALUE, { y: 1 })",
+    ] {
+        let copy = copy.replace(
+            "VALUE",
+            "Object.assign({ n: 1, z: \"a\" as string | number }, m)",
+        );
+        mistyped(
+            &format!(
+                "class C {{ n = 1; z = \"a\" as string | number; }}\nfunction f(m: Record<string, number>, k: string): number {{ const r = {copy}; const v: number = r[k]; return v; }}\nconsole.log(f({{}}, \"z\"));\n"
+            ),
+            "v",
+            MESSAGE,
+        );
+    }
+    mistyped(
+        "function f(m: Record<string, number>, k: string): number { const { ...r } = Object.assign({ n: 1, z: \"a\" as string | number }, m); const v: number = r[k]; return v; }\nconsole.log(f({}, \"z\"));\n",
+        "v",
+        MESSAGE,
+    );
+    accepted(
+        "function f(m: Record<string, number>, k: string): string { const r = { ...Object.assign({ n: 1, z: \"a\" as string | number }, m) }; const { n, ...q } = r; r[k] = 5; return `${r[k]}${r.n}${q[k]}${n}`; }\nconsole.log(f({}, \"z\"));\n",
+    );
+}
+
+#[test]
+fn what_an_index_writes_onto_an_object_assigns_value_of_an_array_stays_typescripts() {
+    const DECLARE: &str =
+        "function set<T, K extends keyof T>(o: T, k: K, v: T[K]): void { o[k] = v; }\n";
+    mistyped(
+        "function f(xs: number[], i: number): void { const r = Object.assign({ 5: \"x\" as string | number }, xs); r[i] = \"s\"; console.log(r); }\nconsole.log(f);\n",
+        "r[i]",
+        "Type 'string' is not assignable to type 'number'.",
+    );
+    mistyped(
+        "function f(xs: number[], i: number): void { const r = { ...Object.assign({ 5: \"x\" as string | number | boolean }, Object.assign({ 6: true as number | boolean }, xs)) }; r[i] = \"s\"; console.log(r); }\nconsole.log(f);\n",
+        "r[i]",
+        "Type 'string' is not assignable to type 'number'.",
+    );
+    mistyped(
+        &format!(
+            "{DECLARE}function f(xs: number[], i: number): void {{ const r = Object.assign({{ 5: \"x\" as string | number }}, xs); set(r, i, \"s\"); console.log(r); }}\nconsole.log(f);\n"
+        ),
+        "\"s\"",
+        "Argument of type 'string' is not assignable to parameter of type 'number'.",
+    );
+    accepted(&format!(
+        "{DECLARE}function f(xs: number[], i: number): string {{ const r = Object.assign({{ 5: \"x\" as string | number }}, xs); r[i] = 2; r[5] = \"y\"; set(r, i, 3); const v: string | number = r[i]; return String(v); }}\nconsole.log(f([1], 0));\n"
+    ));
+}
+
+#[test]
+fn a_key_reads_an_inferred_member_where_nothing_is_inferred_from_the_read() {
+    // A field with no type written, whose class is declared below, read where a
+    // function above asks for the return type (I-2066).
+    mistyped(
+        "function top(): number { const v: number = g(new Q(), [2], 0); return v; }
+function g(q: Q, xs: number[], i: number) { return Object.assign({}, q, xs)[i]; }
+class Q { 0 = [1].length > 0 ? 1 : \"a\"; }
+console.log(top());
+",
+        "v",
+        "Type 'string | number' is not assignable to type 'number'.",
+    );
+    // A function with no return type written that returns nothing of the read.
+    mistyped(
+        "const twice = (n: number) => n * 2;\nfunction f(m: Record<string, number>, k: string): void { const v: number = Object.assign({ x: 1, twice }, m)[k]; console.log(v); }\nconsole.log(f);\n",
+        "v",
+        "Type 'number | ((n: number) => number)' is not assignable to type 'number'.",
+    );
+    // What the member is inferred from leads back to the read: TypeScript's
+    // type, and no cycle.
+    for program in [
+        "class A { x = 1; m3(k: string) { return rd(new A(), k); } }\nconsole.log(new A().m3(\"x\"));",
+        "const o = { x: 1, o: { f(k: string) { return rd(o, k); } } };\nconsole.log(o.o.f(\"x\"));",
+        "class A { x = 1; v = rd(new B(), \"x\"); }\nclass B { x = 1; w: number[] = []; get g() { return rd(new B(), \"x\"); } }\nconsole.log(new A().v);",
+        "const o = { x: 1, k: (s: string) => f(s) };\nfunction f(k: string) { return Object.assign(o, m)[k]; }\nconsole.log(f(\"x\"));",
+        "const xs: number[] = [];\nconst o = { 0: 1, 1: (n: number) => f(n) };\nfunction f(i: number) { return Object.assign(o, xs)[i]; }\nconsole.log(f(0));",
+        "function f(k: string) { return Object.assign(new A(), m)[k]; }\nclass A { x = 1; y = helper(); }\nfunction helper() { return typeof f(\"x\"); }\nconsole.log(f(\"x\"));",
+        "function f(k: string) { const a = new A(); for (const [n] of Object.entries(a)) { k = n; } return Object.assign(a, m)[k]; }\nclass A { x = 1; get y() { return f(\"x\") === 1; } }\nconsole.log(f(\"x\"));",
+    ] {
+        accepted(&format!(
+            "const m: Record<string, number> = {{}};\nfunction rd<T extends object>(a: T, k: string) {{ return Object.assign(a, m)[k]; }}\n{program}\n"
+        ));
+    }
+}
+
+#[test]
+fn reads_by_keys_beside_inferred_members_are_decided_in_bounded_time() {
+    // Each class's fields are inferred by the next one's reads.
+    let time = |count: usize| {
+        let mut source = String::from(
+            "const m: Record<string, number> = {};\nfunction rd<T extends object>(a: T, k: string) { return Object.assign(a, m)[k]; }\n",
+        );
+        for at in 0..count {
+            // (Each type is written within that of the read before it: ten deep.)
+            let next = if at % 10 == 9 { count } else { at + 1 };
+            writeln!(
+                source,
+                "class C{at} {{ x = 1; y{at} = [{at}].length; f{at}(k: string) {{ return rd(new C{next}(), k); }} g{at}(k: string) {{ const v = Object.assign(new C{at}(), m)[k]; if (typeof v === \"number\") {{ return v; }} return 0; }} }}"
+            )
+            .unwrap();
+        }
+        writeln!(
+            source,
+            "class C{count} {{ x = 1; }}\nconsole.log(new C0().f0(\"x\"));"
+        )
+        .unwrap();
+        let start = Instant::now();
+        accepted(&source);
+        start.elapsed()
+    };
+    time(10);
+    let (small, large) = (time(75), time(300));
+    assert!(
+        large < small * 10 + Duration::from_millis(500),
+        "{small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn functions_passed_as_values_are_decided_in_bounded_time() {
+    let time = |count: usize| {
+        let mut source = format!("{DECLARED}{FAILURES}");
+        for at in 0..count {
+            writeln!(
+                source,
+                "function g{at}<T extends object>(t: T) {{ return Object.assign({{}}, t); }}
+interface I{at} extends MyErr {{ i{at}: number }}
+const h{at}: (f: Fields) => {{ x: number }} = g{at};
+console.log([{{ a{at}: {at} }}].map(g{at}), h{at}({{ x: {at} }}), g{at}(new E2(\"m\")));
+function c{at}(i: I{at}, u: {{ n: number }}): void {{ console.log({{ ...i }}); Object.assign(u, {{ n: [{at}].map((n) => [n].map((q) => q)).length }}); }}"
+            )
+            .unwrap();
+        }
+        let start = Instant::now();
+        let found = found(&source);
+        let elapsed = start.elapsed();
+        assert_eq!(found.len(), 2 * count, "{:#?}", found.last());
+        elapsed
+    };
+    time(10);
+    let (small, large) = (time(75), time(300));
+    assert!(
+        large < small * 8 + Duration::from_millis(500),
+        "{small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn a_getter_and_a_mapped_type_read_an_object_assigns_value_of_an_array_as_its_signature_has_it() {
+    const DECLARE: &str = "function get<T, K extends keyof T>(o: T, k: K): T[K] { return o[k]; }
+function ro<T>(t: T): Readonly<T> { return t; }
+type Copy<T> = { [K in keyof T]: T[K] };
+const xs: number[] = [1];
+const i: number = 5;
+const r = Object.assign({ 5: \"x\" as string | number }, xs);
+";
+    const MESSAGE: &str = "Type 'string | number' is not assignable to type 'number'.";
+    for read in ["get(r, i)", "ro(r)[i]", "(r as (typeof r))[i]"] {
+        mistyped(
+            &format!("{DECLARE}const v: number = {read};\nconsole.log(v);\n"),
+            "v",
+            MESSAGE,
+        );
+    }
+    for program in [
+        "const q: Readonly<typeof r> = r;\nconsole.log(q[5]);",
+        "const q: Copy<typeof r> = r;\nconsole.log(q[5]);",
+        "const v: (typeof r)[number] = r[i];\nconsole.log(v);",
+        "function f(t: Readonly<typeof r>): string { return String(t[i]); }\nconsole.log(f(r));",
+        "const q: Readonly<typeof r> = { ...r };\nconsole.log(ro(q)[i]);",
+    ] {
+        accepted(&format!("{DECLARE}{program}\n"));
+    }
+}
+
+#[test]
+fn what_an_index_writes_is_what_each_signature_of_the_value_takes() {
+    for (value, written, message) in [
+        // Two arrays, of which one takes a `string`.
+        (
+            "Object.assign({ 5: true as boolean | string | number }, xs, ys)",
+            "\"s\"",
+            "Type 'string' is not assignable to type 'number'.",
+        ),
+        (
+            "Object.assign(Object.assign({ 5: true as boolean | string | number }, xs), ys)",
+            "\"s\"",
+            "Type 'string' is not assignable to type 'number'.",
+        ),
+        // Two spreads: TypeScript's signature is of both types.
+        (
+            "{ ...Object.assign({ 5: \"x\" as string | number }, ys), ...Object.assign({ 5: \"x\" as string | boolean }, bs) }",
+            "\"s\"",
+            "Type '\"s\"' is not assignable to type 'number | boolean'.",
+        ),
+    ] {
+        mistyped(
+            &format!(
+                "function f(xs: (string | number)[], ys: number[], bs: boolean[], i: number): void {{ const r = {value}; r[i] = {written}; console.log(r); }}\nconsole.log(f);\n"
+            ),
+            "r[i]",
+            message,
+        );
+    }
+    // A `string` key writes by the other signature alone.
+    accepted(
+        "function f(ys: number[], m: Record<string, string | number>, k: string): void { const r = Object.assign({ 5: \"x\" as string | number }, ys, m); r[k] = \"s\"; console.log(r); }\nconsole.log(f);\n",
+    );
+}
+
+#[test]
+fn a_member_inferred_through_an_index_is_read_by_a_key() {
+    const DECLARE: &str = "const m: Record<string, number> = {};
+const rows = [\"s\"];
+const at: number = 0;
+function rd<T extends object>(a: T, k: string) { return Object.assign({}, a, m)[k]; }
+";
+    for (program, message) in [
+        (
+            "class C { n = 1; first = rows[at]; }\nfunction show(k: string) { return rd(new C(), k); }\nconst v: number = show(\"first\");",
+            "Type 'string | number' is not assignable to type 'number'.",
+        ),
+        // The class below what asks.
+        (
+            "function show(k: string) { return rd(new C(), k); }\nclass C { n = 1; first = rows[at]; }\nconst v: number = show(\"first\");",
+            "Type 'string | number' is not assignable to type 'number'.",
+        ),
+        (
+            "const o = { n: 1, at: (i: number) => rows[i] };\nconst v: number = rd(o, \"at\" as string);",
+            "Type 'number | ((i: number) => string)' is not assignable to type 'number'.",
+        ),
+    ] {
+        mistyped(
+            &format!("{DECLARE}{program}\nconsole.log(v);\n"),
+            "v",
+            message,
+        );
+    }
+    // By an index the member is inferred from the read, through `this` too:
+    // TypeScript's type, and no cycle.
+    for program in [
+        "class A { x = 1; y = rows[typeof this.f(\"x\") === \"number\" ? 0 : 1]; f(k: string) { return onto(new A(), k); } }\nconsole.log(new A().f(\"x\"));",
+        "class A { x = 1; list = [() => onto(new A(), \"x\")]; get g() { return this.list[at]?.(); } }\nconsole.log(new A().g);",
+        "class A { x = 1; ys = [2]; y = whole(this); }\nfunction whole(a: A) { return typeof onto(a, \"x\") + typeof a.ys[at]; }\nconsole.log(new A().y);",
+    ] {
+        accepted(&format!(
+            "{DECLARE}function onto<T extends object>(a: T, k: string) {{ return Object.assign(a, m)[k]; }}\n{program}\n"
+        ));
+    }
+}
+
+#[test]
+fn a_function_that_returns_a_read_that_holds_it_returns_an_object_for_itself() {
+    // `inner` holds a function that returns the read of it.
+    let program = |properties: usize, read: &str| {
+        let mut held = String::new();
+        for at in 0..properties {
+            write!(held, ", p{at}: {{ q{at}: 0 }}").unwrap();
+        }
+        format!(
+            "const m: Record<string, number> = {{ x: 1 }};\nconst inner = {{ f: () => o.read(\"z\"){held} }};\nconst o = {{ read: (k: string) => {{ const r = Object.assign({{ z: inner, y: 1 }}, m); return r[k]; }} }};\n{read}\n"
+        )
+    };
+    mistyped(
+        &program(0, "const v: number = o.read(\"z\");\nconsole.log(v);"),
+        "v",
+        "Type 'number | { f: () => number | {}; }' is not assignable to type 'number'.",
+    );
+    for properties in [0, 300] {
+        accepted(&program(
+            properties,
+            "const v = o.read(\"z\");\nconsole.log(typeof v === \"number\" ? v : typeof v.f());",
+        ));
+    }
+    // Past the types that are read for it the type names itself.
+    let found = found(&program(4_200, "console.log(typeof o.read(\"z\"));"));
+    assert!(
+        found.iter().all(|one| one.1 == "STC0025") && !found.is_empty(),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_function_that_is_named_as_the_one_of_a_read_keeps_its_type() {
+    // By their names alone these may return what is read.
+    for program in [
+        "const other = { read: (k: string) => k.length };
+const inner = { f: () => other.read(\"z\") };
+const o = { read: (k: string) => { const r = Object.assign({ z: inner, y: 1 }, m); return r[k]; } };
+function use(v: number | { f: () => number }): number { return typeof v === \"number\" ? v : v.f(); }
+console.log(use(o.read(\"z\")));",
+        "class Other { get(k: string) { return k.length; } }
+const inner = { size: () => new Other().get(\"abc\") };
+class Store { get(k: string) { return Object.assign({ z: inner, y: 1 }, m)[k]; } }
+function use(v: number | { size: () => number }): number { return typeof v === \"number\" ? v : v.size(); }
+console.log(use(new Store().get(\"z\")));",
+        "const other = { read: (k: string) => k.length };
+const inner = [() => other.read(\"z\")];
+const o = { read: (k: string) => { const r = Object.assign({ z: inner, y: 1 }, m); return r[k]; } };
+function use(v: number | (() => number)[]): number { return typeof v === \"number\" ? v : v.length; }
+console.log(use(o.read(\"z\")));",
+        "const other = { read: (k: string) => k.length };
+const o = { inner: { f: () => other.read(\"z\") }, read: (k: string) => rd({ z: o.inner, y: 1 }, k) };
+function rd<T extends object>(a: T, k: string) { return Object.assign(a, m)[k]; }
+function use(v: number | { f: () => number }): number { return typeof v === \"number\" ? v : v.f(); }
+console.log(use(rd({ z: { f: () => other.read(\"z\") }, y: 1 }, \"z\")));",
+    ] {
+        accepted(&format!(
+            "const m: Record<string, number> = {{}};\n{program}\n"
+        ));
+    }
+}
+
+#[test]
+fn what_a_key_read_of_an_object_assigns_value_is_written_back_to_it() {
+    const DECLARE: &str = "function get<T, K extends keyof T>(o: T, k: K): T[K] { return o[k]; }
+function set<T, K extends keyof T>(o: T, k: K, v: T[K]): void { o[k] = v; }
+";
+    for body in [
+        "r[j] = r[i];",
+        "[r[i], r[j]] = [r[j], r[i]];",
+        "[r[i], r[j]] = [7, 8]; ({ a: r[j] } = { a: 9 });",
+        "const t = r[i]; r[i] = r[j]; r[j] = t;",
+        "if (r[i]) { r[j] = r[i]; }",
+        "const t = r[i]; if (typeof t !== \"boolean\") { r[j] = t; }",
+        "r[j] = i > 0 ? r[i] : 0;",
+        "r[j] = (r[i] || 1);",
+        "const t = r[i] || 1; r[j] = t;",
+        "[r[i], r[j]] = [r[j] || 1, r[i]];",
+        "set(r, j, get(r, i));",
+        "set(r, j, r[i]);",
+        "for (const n of xs) { r[n] = r[i]; }",
+        // What an operator takes of a part tells nothing of the read.
+        "const m = new Map([[1, r[i]]]); r[j] = m.get(1) ?? 1;",
+        "r[j] = [r[i]].pop() ?? 1; r[j] = ([r[i]].pop())!;",
+        "const o: { a?: number } = {}; r[j] = o.a ?? r[i]; r[j] = o.a || r[i];",
+        "r[j] = r[i] ?? undefined ?? 1; r[j] = (i > 0 ? undefined : r[i]) ?? 1;",
+        "const c = i > 0 ? r[i] : null; r[j] = c ?? 1;",
+        "const e = [r[i], undefined][0]; r[j] = e ?? 0;",
+        "set(r, j, [r[i]].pop() ?? 1);",
+        "r[j] = (i > 0 && r[i]) || 1; r[j] = ((r[i] && \"\") || 1);",
+        // TypeScript has no right side where it knows the left one.
+        "r[j] = r[i] ?? \"s\";",
+        "r[j] = r[i] = r[j] ?? 1; r[j] = (console.log(), r[i]);",
+        "if (typeof r[i] === \"string\") { r[j] = r[i]; r[j] = [r[i]][0] ?? 1; }",
+        "if (typeof r[i] === \"string\" && typeof r[j] === \"string\") { r[i] = r[i] + r[j]; }",
+        "[r[i]].forEach((v) => { if (typeof v === \"string\") { r[j] = v; } });",
+        "const { v } = { v: r[i] }; if (typeof v === \"string\") { r[j] = v; }",
+        "const v = r[i]; const { p } = { p: typeof v === \"string\" ? r[i] + v : 1 }; r[j] = p;",
+        "const v = r[i]; if (typeof v !== \"string\") { r[j] = typeof v === \"string\" ? v + r[i] : 1; }",
+        "if (typeof r[i] === \"string\") { r[j] = String(r[i]) || \"s\"; }",
+        // A loop's target is as a pattern's (I-2399).
+        "for (r[j] of [r[i]]) { console.log(r[j]); } for ((r[j]) of xs) { console.log(r[j]); }",
+    ] {
+        accepted(&format!(
+            "{DECLARE}function f(xs: number[], i: number, j: number): void {{ const r = Object.assign({{ 5: \"x\" as string | number | boolean }}, xs); {body} console.log(r); }}\nconsole.log(f);\n"
+        ));
+    }
+    for (body, at, message) in [
+        (
+            "r[j] = i > 0 ? r[i] : \"s\";",
+            "r[j]",
+            "Type 'string | number | boolean' is not assignable to type 'number'.",
+        ),
+        (
+            "const s = String(r[i]) || \"t\"; r[j] = s;",
+            "r[j]",
+            "Type 'string' is not assignable to type 'number'.",
+        ),
+        (
+            "const s: string | number = \"s\"; r[j] = s;",
+            "r[j]",
+            "Type 'string' is not assignable to type 'number'.",
+        ),
+        (
+            "r[j] = r[i] || \"s\";",
+            "r[j]",
+            "Type 'string | number | true' is not assignable to type 'number'.",
+        ),
+        (
+            "r[j] = (i > 0 ? undefined : xs[i]) ?? \"s\";",
+            "r[j]",
+            "Type 'number | \"s\"' is not assignable to type 'number'.",
+        ),
+    ] {
+        let source = format!(
+            "function f(xs: number[], i: number, j: number): void {{ const r = Object.assign({{ 5: \"x\" as string | number | boolean }}, xs); {body} console.log(r); }}\nconsole.log(f);\n"
+        );
+        mistyped(&source, at, message);
+    }
+}
+
+#[test]
+fn a_chain_of_writes_by_keys_is_decided_in_bounded_time() {
+    // Each write asks what its source gives, which is the next write.
+    let time = |count: usize, last: &str| {
+        let writes = "mk()[n()] = n() > 0 ? 1 : ".repeat(count);
+        let source = format!(
+            "const xs: number[] = [1, 2];\nfunction mk() {{ return Object.assign({{ 5: \"x\" as string | number | boolean }}, xs); }}\nfunction n(): number {{ return 1; }}\nfunction f(): void {{ {writes}{last}; }}\nconsole.log(f);\n"
+        );
+        let start = Instant::now();
+        assert_eq!(found(&source).is_empty(), last != "\"s\"");
+        start.elapsed()
+    };
+    for last in ["mk()[n()]", "\"s\""] {
+        time(4, last);
+        let (small, large) = (time(20, last), time(80, last));
+        assert!(
+            large < small * 20 + Duration::from_millis(500),
+            "{small:?} -> {large:?}"
+        );
+    }
+}
+
+#[test]
+fn a_key_reads_no_holder_of_an_inferred_function_off_a_copy() {
+    // TypeScript reads the signature alone, and has no cycle: such a member is
+    // left out of a read off a spread or an object rest (I-2402).
+    const DECLARE: &str = "const m: Record<string, number> = { size: 10 };\n";
+    for program in [
+        "const theme = { resolve: () => lookup(\"size\"), name: \"t\" };
+function lookup(key: string) { const all = { ...Object.assign({ theme, width: 2 }, m) }; if (key === \"none\") { return { resolve: () => 0, name: \"none\" }; } return all[key]; }
+console.log(lookup(\"width\"));",
+        "const b = { f: () => go(\"y\") };
+function go(k: string) { const { n, ...r } = Object.assign({ z: b, y: 1, n: 2 }, m); if (k === \"q\") { return { f: () => 1 }; } return r[k]; }
+console.log(go(\"y\"));",
+        "class S { n = 2; get go() { const v = ({ ...Object.assign({ z: a, y: 1 }, m) })[k]; return k === \"y\" ? v : \"q\"; } }
+const k = \"y\" as string; const a = new S();
+console.log(a.go);",
+        "const b = { f: () => go({ z: 1 }, \"z\") };
+function rd<T extends { y: number }>(t: T, k: string) { return ({ ...Object.assign({}, t, m) })[k]; }
+function go(o: object, k: string) { if (k === \"q\") { return { f: () => 1 }; } return rd({ z: b, y: 1 }, k); }
+console.log(go({}, \"y\"));",
+    ] {
+        accepted(&format!("{DECLARE}{program}\n"));
+    }
+    // One whose functions' types are written is read.
+    for member in [
+        "{ a: \"s\" }",
+        "{ f: (n: number): string => `${n}` }",
+        "[\"s\"]",
+        "new Date(0)",
+        "w",
+    ] {
+        let source = format!(
+            "{DECLARE}interface W {{ p: string; m(): number }}\nfunction f(w: W, k: string): void {{ const r = {{ ...Object.assign({{ z: {member} }}, m) }}; const v: number = r[k]; console.log(v); }}\nconsole.log(f);\n"
+        );
+        assert!(!found(&source).is_empty(), "{member}");
+    }
+}
+
+#[test]
+fn a_function_returned_within_a_propertys_call_is_inferred_again() {
+    const CALLS: &str = "interface P { x: number }
+class U { cur: P = { x: 1 }; }
+function need<T>(): T | undefined { return undefined; }
+function call<T>(k: () => () => T): T { return k()(); }
+";
+    let assign = |given: &str| {
+        format!(
+            "{CALLS}function f(u: U): void {{ Object.assign(u, {{ cur: {given} }}); }}\nconst after: P | undefined = need();\nconsole.log(f, after);\n"
+        )
+    };
+    rejected(
+        &assign("call(() => () => need())"),
+        INFERRED_SOURCE,
+        "{ cur: call(() => () => need()) }",
+        &["`cur`"],
+    );
+    accepted(&assign("call(() => () => ({ x: 2 }))"));
+    accepted(&assign("call(() => () => need() ?? { x: 2 })"));
+}
+
+#[test]
+fn a_type_parameter_given_an_interfaces_value_is_right_where_no_class_has_its_method() {
+    // (O-671: that the interface declares a method is no sign of a class.)
+    for program in [
+        "function f(i: I): number { return g(i).m(); }\nconsole.log(f({ id: \"a\", m: () => 5 }));",
+        "function f(is: I[]): number { return is.map(g)[0]?.m() ?? 0; }\nconsole.log(f([{ id: \"a\", m: () => 5 }]));",
+        // A class has the method, and no instance of it is an `I`.
+        "class Other { m(): number { return 1; } }\nfunction f(i: I): number { return g(i).m(); }\nconsole.log(f({ id: \"a\", m: () => 5 }), new Other());",
+    ] {
+        accepted(&format!(
+            "interface I {{ id: string; m(): number }}\nfunction g<T extends object>(t: T) {{ return Object.assign({{ z: 1 }}, t); }}\n{program}\n"
+        ));
+    }
+}
+
+#[test]
+fn the_names_that_a_walk_follows_are_bounded() {
+    // Functions that name their own variables alike, each narrowed.
+    let mut source = String::from(
+        "class C { n = 1; s = q0(3) > 100 ? \"x\" : \"y\"; }\nfunction pick(k: string) { const r = Object.assign(new C(), {} as Record<string, number>); return r[k]; }\nclass D { v = pick(\"s\"); }\nconst v: number = new D().v; console.log(v);\nfunction q800(x: number): number { return x; }\n",
+    );
+    for at in 0..800 {
+        let next = at + 1;
+        writeln!(
+            source,
+            "function q{at}(x: number) {{ if (x > {at}) {{ return x; }} if (x < 0) {{ return 0; }} return q{next}(x); }}"
+        )
+        .unwrap();
+    }
+    mistyped(
+        &source,
+        "v",
+        "Type 'string | number' is not assignable to type 'number'.",
+    );
+    // Fields that each infer from one function that names more members than
+    // the walks of a program read: the reads are TypeScript's.
+    let mut source = String::from(
+        "const m: Record<string, number> = {};\nclass D { v = show(\"last\"); }\nfunction show(k: string) { return Object.assign({}, new C(), m)[k]; }\nfunction big(o: Record<string, number>) { return [\n",
+    );
+    for at in 0..12_000 {
+        writeln!(source, "o.k{at},").unwrap();
+    }
+    source.push_str("].length; }\nclass C {\n");
+    for at in 0..3_000 {
+        writeln!(source, "f{at} = big({{}});").unwrap();
+    }
+    source.push_str(
+        "last = [1].length > 0 ? \"s\" : big({});\n}\nconst v: number = new D().v; console.log(v);\n",
+    );
+    let start = Instant::now();
+    accepted(&source);
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
     );
 }

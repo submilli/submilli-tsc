@@ -229,6 +229,30 @@ fn a_copy_a_row_of_prf_157_rejects_is_typescripts_in_pin_mode() {
             "STC0037",
             "class P { x = 1; m(): number { return 2; } }\nfunction g<T extends object>(t: T) { return Object.assign({}, t); }\nconsole.log(g(new P()).m());\n",
         ),
+        // The same of a function passed as a value, and by an argument held at
+        // an interface (PRF-217).
+        (
+            "STC0037",
+            "class P { x = 1; m(): number { return 2; } }\nfunction g<T extends object>(t: T) { return Object.assign({}, t); }\nconsole.log([new P()].map(g)[0]?.m());\n",
+        ),
+        (
+            "STC0037",
+            "interface I { m(): number }\nclass P { m(): number { return 2; } }\nfunction made(): I { return new P(); }\nfunction g<T extends object>(t: T) { return Object.assign({}, t); }\nconsole.log(g(made()).m());\n",
+        ),
+        // `object-assign-parameter-built-in` (O-637).
+        (
+            "STC0037",
+            "function g<T extends object>(t: T) { return Object.assign({}, t); }\nconsole.log(g([1, 2]).length);\n",
+        ),
+        // `built-in-interface-copy` (O-638).
+        (
+            "STC0173",
+            "interface MyErr extends Error { code: number }\nfunction f(e: MyErr): string { return { ...e }.message; }\nconsole.log(f);\n",
+        ),
+        (
+            "STC0173",
+            "function f(e: Readonly<Error>): string { const { name, ...r } = e; return name + r.message; }\nconsole.log(f);\n",
+        ),
         // `object-assign-inferred-source` (O-594).
         (
             "STC0175",
@@ -281,6 +305,10 @@ fn a_call_of_object_assign_is_of_the_type_of_its_value_in_submilli_mode_alone() 
     // type parameter too.
     for source in [
         "function f(m: Record<string, number>, k: string): number { return Object.assign({ z: \"a\", n: 1 }, m)[k]; }\nconsole.log(f({}, \"z\"));\n",
+        // By a spread and a rest of the value, and beside a function.
+        "function f(m: Record<string, number>, k: string): number { const r = { ...Object.assign({ z: \"a\" as string | number }, m) }; return r[k]; }\nconsole.log(f({}, \"z\"));\n",
+        "function f(m: Record<string, number>, k: string): number { const { ...r } = Object.assign({ z: \"a\" as string | number }, m); return r[k]; }\nconsole.log(f({}, \"z\"));\n",
+        "const twice = (n: number) => n * 2;\nfunction f(m: Record<string, number>, k: string): number { return Object.assign({ x: 1, twice }, m)[k]; }\nconsole.log(f({}, \"twice\"));\n",
         "function h<T extends object>(t: T, xs: number[]) { return Object.assign(t, xs); }\nfunction f(i: number): number { return h({ 0: true }, [])[i]; }\nconsole.log(f(0));\n",
     ] {
         let (ours, pin) = codes(source);

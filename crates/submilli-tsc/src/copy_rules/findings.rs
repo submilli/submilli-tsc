@@ -22,7 +22,7 @@
 )]
 
 use super::instances::InstanceMember;
-use super::{Lost, Rules, assign};
+use super::{GivenMember, Lost, Rules, assign};
 use crate::ast::Ast;
 use crate::diagnostic::Stc;
 use crate::prelude::{Node, TypeId};
@@ -48,6 +48,10 @@ impl Finding {
     }
 }
 
+/// The row of a spread and of an object rest of a value of a type made from a
+/// built-in's.
+const BUILT_IN_INTERFACE: &str = "built-in-interface-copy";
+
 /// The repair of a copy of `this`.
 const FIELDS_BY_INTERFACE: &str =
     "copy the fields by name, or spread a value typed by an interface of the fields";
@@ -66,6 +70,10 @@ const REST_BY_TYPE: &str =
 /// The repair of a source of `Object.assign` of a wider type.
 const ASSIGN_BY_TYPE: &str =
     "copy the fields by name, or assign a value of an object type of the fields alone";
+
+/// The repair of a source of a type parameter, for which a call gives a value
+/// the runtime makes.
+const ASSIGN_BY_NAME: &str = "give the call an object of the needed properties, each by name (`{ size: value.size }`), or assign them by name";
 
 /// The repair of a source of a type parameter, for which a call gives a
 /// class's instance.
@@ -114,6 +122,17 @@ impl Rules<'_, '_, '_> {
                     help: PROPERTIES_BY_NAME.to_string(),
                 }
             }
+            Lost::OfBuiltIn { held, member } => {
+                let (name, member) = (self.text(held), self.name(member));
+                Finding {
+                    code: Stc::SpreadBuiltIn,
+                    row: BUILT_IN_INTERFACE,
+                    message: format!(
+                        "cannot spread `{name}`, whose type is made from a built-in's: the copy has the value's own enumerable fields, and no `{member}`, which its type gives it"
+                    ),
+                    help: PROPERTIES_BY_NAME.to_string(),
+                }
+            }
             Lost::Interface { interface, member } => {
                 let (name, member) = (self.text(interface), self.name(member));
                 Finding::class_form(
@@ -127,7 +146,6 @@ impl Rules<'_, '_, '_> {
             Lost::Instance {
                 found: InstanceMember { class, member },
                 of_interface,
-                ..
             } => {
                 let (name, member) = (self.text(ty), self.name(member));
                 let class = self.name(class);
@@ -214,6 +232,17 @@ impl Rules<'_, '_, '_> {
                     help: "read the needed properties explicitly, by name".to_string(),
                 }
             }
+            Lost::OfBuiltIn { held, member } => {
+                let (name, member) = (self.text(held), self.name(member));
+                Finding {
+                    code: Stc::SpreadBuiltIn,
+                    row: BUILT_IN_INTERFACE,
+                    message: format!(
+                        "cannot take an object rest of `{name}`, whose type is made from a built-in's: the rest has the value's own enumerable fields, and no `{member}`, which its type gives it"
+                    ),
+                    help: "read the needed properties explicitly, by name".to_string(),
+                }
+            }
             Lost::Interface { interface, member } => {
                 let (name, member) = (self.text(interface), self.name(member));
                 Finding::class_form(
@@ -259,30 +288,66 @@ impl Rules<'_, '_, '_> {
             }
             Lost::Instance {
                 found: InstanceMember { class, member },
-                by_call,
                 ..
             } => {
                 let (name, member) = (self.text(ty), self.name(member));
                 let class = self.name(class);
-                let (may_be, help) = if by_call {
-                    ("a call gives it a", ASSIGN_BY_CALL)
-                } else {
-                    ("the value may be a", ASSIGN_BY_TYPE)
-                };
                 Some(Finding::class_form(
                     "object-assign-held-instance",
                     format!(
-                        "`Object.assign` copies the own fields only of a value of type `{name}`: {may_be} `{class}`, whose `{member}` is its class's"
+                        "`Object.assign` copies the own fields only of a value of type `{name}`: the value may be a `{class}`, whose `{member}` is its class's"
                     ),
-                    help,
+                    ASSIGN_BY_TYPE,
                 ))
             }
             Lost::This { .. }
             | Lost::BuiltIn(_)
             | Lost::Inherited { .. }
+            | Lost::OfBuiltIn { .. }
             | Lost::BoundInstance { .. }
             | Lost::Bound { .. } => None,
         }
+    }
+
+    /// The error of a source of the type `ty` of an `Object.assign` whose
+    /// value is used, for whose type parameter a call gives a value of the
+    /// member `given` (O-582 and row `object-assign-parameter-built-in`,
+    /// O-637).
+    pub(super) fn given_finding(&mut self, ty: TypeId, given: GivenMember) -> Finding {
+        let name = self.text(ty);
+        let (row, given, help) = match given {
+            GivenMember::OfInstance(InstanceMember { class, member }) => {
+                let (class, member) = (self.name(class), self.name(member));
+                (
+                    "object-assign-held-instance",
+                    format!("a `{class}`, whose `{member}` is its class's"),
+                    ASSIGN_BY_CALL,
+                )
+            }
+            GivenMember::OfHeld { held, member } => {
+                let (held, member) = (self.text(held), self.name(member));
+                (
+                    "object-assign-held-instance",
+                    format!("a value of type `{held}`, whose `{member}` may be its class's"),
+                    ASSIGN_BY_CALL,
+                )
+            }
+            GivenMember::OfBuiltIn { built_in, member } => {
+                let (built_in, member) = (self.text(built_in), self.name(member));
+                (
+                    "object-assign-parameter-built-in",
+                    format!("a `{built_in}`, whose `{member}` is no field that is copied"),
+                    ASSIGN_BY_NAME,
+                )
+            }
+        };
+        Finding::class_form(
+            row,
+            format!(
+                "`Object.assign` copies the own fields only of a value of type `{name}`: a call gives it {given}"
+            ),
+            help,
+        )
     }
 
     /// The name of the built-in's type `built_in`, and what a copy of its

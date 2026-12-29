@@ -230,6 +230,7 @@ mod given_values;
 mod guard_constraints;
 mod guard_members;
 mod held_arrays;
+mod inferred_from;
 mod iterable_members;
 mod json_slots;
 mod later_writes;
@@ -243,6 +244,7 @@ mod object_assign;
 mod overloads;
 mod pattern_values;
 mod primitive_views;
+mod read_by_keys;
 mod read_once;
 mod relations;
 mod shared_type_parameters;
@@ -269,6 +271,7 @@ pub use left_out_tests::LeftOutTests;
 pub(crate) use left_ways::{LeftWays, Outcome};
 pub(crate) use member_variance::ReadonlyHeld;
 pub(crate) use primitive_views::Comparison;
+pub(crate) use read_by_keys::ReadByKeys;
 pub(crate) use relations::{
     CastValue, Generic, IndexConstrained, IndexConstraintSite, MeasuredVariances, PairPlace,
     StaticSide, StrictCheck, Variances,
