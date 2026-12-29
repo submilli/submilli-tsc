@@ -1,4 +1,4 @@
-types: 28 of 79 tsc entries compared, 13 differ
+types: 29 of 79 tsc entries compared, 13 differ
 
 line 48: () => this
   tsc:  () => this

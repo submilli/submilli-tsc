@@ -1,4 +1,4 @@
-types: 8 of 49 tsc entries compared, 4 differ
+types: 12 of 49 tsc entries compared, 6 differ
 
 line 9: x
   tsc:  Record<"a", string>
@@ -8,11 +8,19 @@ line 10: x
   tsc:  Record<"a", string>
   ours: { a: string }
 
+line 22: x
+  tsc:  Record<"a", string>
+  ours: { a: string }
+
 line 25: x
   tsc:  Record<"a", T>
   ours: { a: T }
 
 line 26: x
+  tsc:  Record<"a", T>
+  ours: { a: T }
+
+line 38: x
   tsc:  Record<"a", T>
   ours: { a: T }
 

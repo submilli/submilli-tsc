@@ -108,6 +108,7 @@ use submilli_front_end::{
     ClassExtends, Ident, MangledName, Param, Span, Type, TypeKind, TypeSymbol,
 };
 
+use super::alias_roots::RefusedArgument;
 use super::classes::ClassMemberKind;
 use super::declarations::ScriptType;
 use super::script::{Lowerer, Step, Stop};
@@ -224,6 +225,17 @@ impl<'l> Lowerer<'l, '_> {
         // fixed program lowers (I-542): the class is built past it.
         if symbol.is_some() && self.is_refused(symbol) {
             if self.rooted_search.is_rooted_type_declaration(symbol) {
+                // (Applied to a type argument refused for itself, the
+                // fixed program refuses it there, I-549.)
+                let arguments: Vec<Node> = base.type_arguments(ast).iter().collect();
+                match self.refused_type_argument(symbol, &arguments) {
+                    Some(RefusedArgument::Own(argument)) => {
+                        let ty = self.checker.get_type_from_type_node(argument);
+                        return Err(self.refuse_type_for_itself(base, ty));
+                    }
+                    Some(RefusedArgument::Elsewhere) => return Err(self.refused_elsewhere()),
+                    None => {}
+                }
                 return Err(self.refuse_rooted(expression));
             }
             return Err(self.refused_elsewhere());

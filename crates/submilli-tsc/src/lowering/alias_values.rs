@@ -25,6 +25,15 @@
 //! union annotation, an evolving one and a pattern's element of one are of
 //! the values the flow assigns them before the read.
 //!
+//! INT-114 (I-549, I-551): a later spread, by its written members or its
+//! type's properties, and a computed key of one literal override; a call of
+//! no written return type is of what its function returns, by the type
+//! parameters that names, one of written type arguments of them and the
+//! defaults past them; a comma and an assignment are of their right
+//! operand, a short circuit of the operand its left one leaves; a field of
+//! no written type is of its initializer. The flow of a name's values is
+//! `alias_flows`'.
+//!
 //! What it does not tell (a generator function, a member of no written
 //! type, a hole) is of its own type. Each node or member it reads
 //! is charged to the walks' budget; the script's assigned values are
@@ -53,7 +62,10 @@ use rustc_hash::FxHashMap;
 use super::alias_roots::Parts;
 use super::script::{Lowerer, present};
 use crate::ast::is_type_node;
-use crate::prelude::{FlowFlags, FlowNodeId, Node, SymbolFlags, SymbolId, SyntaxKind};
+use crate::prelude::{
+    FlowNodeId, ModifierFlags, Node, ObjectFlags, SignatureKind, SymbolFlags, SymbolId, SyntaxKind,
+    TypeData, TypeFacts, TypeFlags, TypeId,
+};
 
 /// How many reads and calls [`Lowerer::written_source`] follows at most.
 const MAX_SOURCE_STEPS: usize = 16;
@@ -74,12 +86,20 @@ pub(super) struct ValueIndex {
     pattern_index: FxHashMap<Node, usize>,
     indexed_patterns: rustc_hash::FxHashSet<Node>,
     /// The values the flow assigns a declaration before each flow node a
-    /// walk began at ([`Lowerer::flow_values`]): a later read whose walk
+    /// walk began at (`alias_flows`): a later read whose walk
     /// meets the node takes them.
-    flows: FxHashMap<(SymbolId, FlowNodeId), Option<std::rc::Rc<[Node]>>>,
+    pub(super) flows: FxHashMap<(SymbolId, FlowNodeId), Option<std::rc::Rc<[Node]>>>,
     /// What each signature declaration's written result is made of
     /// ([`Lowerer::result_parameters`]), the same at every call.
     results: FxHashMap<Node, Option<std::rc::Rc<ResultReach>>>,
+}
+
+/// What the members a spread copies are found in
+/// ([`Lowerer::spread_source`]): the node that writes them, or a type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SpreadSource {
+    Written(Node),
+    Typed(TypeId),
 }
 
 /// What a binding element's type is found in ([`Lowerer::element_source`]).
@@ -90,6 +110,29 @@ pub(super) struct ElementSource {
     parts: Vec<Node>,
     /// The source's member every step selected, if each did.
     selected: Option<Node>,
+}
+
+impl ElementSource {
+    /// The source `source`, whose members a step may select.
+    pub(super) fn of(source: Node) -> Self {
+        ElementSource {
+            parts: Vec::new(),
+            selected: Some(source),
+        }
+    }
+
+    /// The source `source`, taken whole by every step.
+    pub(super) fn whole(source: Node) -> Self {
+        ElementSource {
+            parts: vec![source],
+            selected: None,
+        }
+    }
+
+    /// Everything the element's type is found in.
+    pub(super) fn into_parts(self) -> Vec<Node> {
+        self.parts.into_iter().chain(self.selected).collect()
+    }
 }
 
 /// The members a source writes, by the keys a pattern selects them with
@@ -110,6 +153,9 @@ pub(super) struct ResultReach {
     /// Whether the last of them is a rest parameter.
     rest: bool,
     receiver: bool,
+    /// Of each type parameter the signature declares, whether its result
+    /// names it.
+    named: Vec<bool>,
 }
 
 impl ResultReach {
@@ -127,7 +173,7 @@ impl ResultReach {
 }
 
 /// A step from a pattern's source to an element of it.
-enum Key {
+pub(super) enum Key {
     /// A property's name.
     Name(String),
     /// An array pattern's element at its index.
@@ -138,6 +184,19 @@ impl Lowerer<'_, '_> {
     /// The parts of the value `node` (`alias_roots`' `parts_of`).
     pub(super) fn value_parts(&mut self, node: Node) -> Parts {
         let ast = self.ast;
+        // (The name of a class's method or getter of no written result,
+        // refused for it: of the values its body returns, I-551.)
+        let holder = node.parent(ast);
+        if matches!(
+            holder.kind(ast),
+            SyntaxKind::MethodDeclaration | SyntaxKind::GetAccessor
+        ) && holder.name(ast) == node
+            && holder.type_(ast).is_nil()
+            && holder.body(ast).is_some()
+            && holder.asterisk_token(ast).is_nil()
+        {
+            return Parts::Of(vec![holder.body(ast)]);
+        }
         match node.kind(ast) {
             SyntaxKind::ParenthesizedExpression
             | SyntaxKind::SatisfiesExpression
@@ -150,7 +209,8 @@ impl Lowerer<'_, '_> {
                 }
             }
             SyntaxKind::ConditionalExpression => {
-                Parts::Made(vec![node.when_true(ast), node.when_false(ast)])
+                let branches = vec![node.when_true(ast), node.when_false(ast)];
+                Parts::Made(self.in_union_order(branches))
             }
             SyntaxKind::BinaryExpression
                 if matches!(
@@ -160,7 +220,18 @@ impl Lowerer<'_, '_> {
                         | SyntaxKind::QuestionQuestionToken
                 ) =>
             {
-                Parts::Made(vec![node.left(ast), node.right(ast)])
+                let operands = self.short_circuit_parts(node);
+                Parts::Made(self.in_union_order(operands))
+            }
+            // A comma's value is its right operand's, and so is an
+            // assignment's.
+            SyntaxKind::BinaryExpression
+                if matches!(
+                    node.operator_token(ast).kind(ast),
+                    SyntaxKind::CommaToken | SyntaxKind::EqualsToken
+                ) =>
+            {
+                Parts::Made(vec![node.right(ast)])
             }
             SyntaxKind::ArrowFunction
             | SyntaxKind::FunctionExpression
@@ -226,28 +297,92 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// The parts of the object literal `node`: each member's value, a
-    /// method's or an accessor's type, and of a spread the members of its
-    /// source no later member of the literal overrides (all of it where its
-    /// members are not written, I-535).
+    /// The operands the value of the `&&`, `||` or `??` `node` may be of,
+    /// as the checker types it by its left operand's type: an object's is
+    /// always truthy, so an `||` of one is of it alone and an `&&` of its
+    /// right operand's, and so is a `??` of a left operand that is never
+    /// `null` or `undefined`. (The type an alias's fix gives a primitive is
+    /// not known here: both.)
+    fn short_circuit_parts(&mut self, node: Node) -> Vec<Node> {
+        let ast = self.ast;
+        let (left, right) = (node.left(ast), node.right(ast));
+        let Some(ty) = self.expression_facts(left).map(|facts| facts.ty) else {
+            return vec![left, right];
+        };
+        match node.operator_token(ast).kind(ast) {
+            SyntaxKind::QuestionQuestionToken => {
+                let nullish = TypeFacts::EQ_UNDEFINED | TypeFacts::EQ_NULL;
+                if self.checker.has_type_facts(ty, nullish) {
+                    vec![left, right]
+                } else {
+                    vec![left]
+                }
+            }
+            operator if self.checker.ty(ty).flags.intersects(TypeFlags::OBJECT) => {
+                vec![if operator == SyntaxKind::BarBarToken {
+                    left
+                } else {
+                    right
+                }]
+            }
+            _ => vec![left, right],
+        }
+    }
+
+    /// The parts of the object literal `node`: each member's value no later
+    /// member of its name overrides, a method's or an accessor's type, and
+    /// of a spread the members of its source so kept (all of it where its
+    /// members are not written, I-535, I-549).
     fn object_literal_parts(&mut self, node: Node) -> Parts {
         let ast = self.ast;
         let members: Vec<Node> = node.properties(ast).iter().collect();
-        // (The last member that declares each name written literally: what
-        // overrides a spread before it.)
+        // (The last member that declares each name: what overrides one
+        // before it.)
         let mut last: FxHashMap<String, usize> = FxHashMap::default();
         let mut last_named = None;
-        for (index, member) in members.iter().enumerate() {
+        // (From the last on: a source spread again after it writes its names
+        // there, so each source's are read once.)
+        let mut last_spread: FxHashMap<SpreadSource, usize> = FxHashMap::default();
+        for (index, member) in members.iter().enumerate().rev() {
             self.charge_alias_walk(1);
-            if member.kind(ast) != SyntaxKind::SpreadAssignment
-                && let Some(name) = literal_name(ast, member.name(ast))
-            {
-                last.insert(name, index);
-                last_named = Some(index);
+            // (The first member writes over none: `{ ...a, x: 1 }`.)
+            if index == 0 {
+                break;
+            }
+            let names = if member.kind(ast) == SyntaxKind::SpreadAssignment {
+                let Some(source) = self.spread_source(member.expression(ast)) else {
+                    continue;
+                };
+                if last_spread.contains_key(&source) {
+                    continue;
+                }
+                last_spread.insert(source, index);
+                self.names_spread_over(source)
+            } else {
+                self.declared_name(member.name(ast)).into_iter().collect()
+            };
+            for name in names {
+                last.entry(name).or_insert(index);
+                last_named.get_or_insert(index);
             }
         }
+        // (Of each type spread, the member before which it is overridden.)
+        let mut before: FxHashMap<TypeId, usize> = FxHashMap::default();
         let mut parts = Vec::new();
         for (index, member) in members.into_iter().enumerate() {
+            let overridden = member.kind(ast) != SyntaxKind::SpreadAssignment
+                && self
+                    .declared_name(member.name(ast))
+                    .is_some_and(|name| last.get(&name).is_some_and(|last| *last > index));
+            // (An accessor's other half is no other member of its name.)
+            if overridden
+                && !matches!(
+                    member.kind(ast),
+                    SyntaxKind::GetAccessor | SyntaxKind::SetAccessor
+                )
+            {
+                continue;
+            }
             match member.kind(ast) {
                 SyntaxKind::PropertyAssignment => parts.push(member.initializer(ast)),
                 // (A shorthand's default, the pin's TS1312 outside a
@@ -262,6 +397,14 @@ impl Lowerer<'_, '_> {
                 }
                 SyntaxKind::SpreadAssignment => {
                     let spread = member.expression(ast);
+                    let source = self.spread_source(spread);
+                    // (A written source spread again later: each member of
+                    // it is overridden, or a part there.)
+                    if let Some(source @ SpreadSource::Written(_)) = source
+                        && last_spread.get(&source).is_some_and(|last| *last > index)
+                    {
+                        continue;
+                    }
                     // (None is overridden past the last member that
                     // declares a name.)
                     let kept = last_named
@@ -270,6 +413,7 @@ impl Lowerer<'_, '_> {
                         .flatten();
                     match kept {
                         Some(kept) => parts.extend(kept),
+                        None if self.overridden_before(spread, &last, &mut before) > index => {}
                         None => parts.push(spread),
                     }
                 }
@@ -282,6 +426,98 @@ impl Lowerer<'_, '_> {
             }
         }
         Parts::Made(parts)
+    }
+
+    /// The name a member of an object literal of the name `name` declares:
+    /// written literally, or a computed key's whose type is one string or
+    /// number literal (`[key]` of a `const key = "j"`, TypeScript's late
+    /// bound name).
+    fn declared_name(&mut self, name: Node) -> Option<String> {
+        let ast = self.ast;
+        if let Some(name) = literal_name(ast, name) {
+            return Some(name);
+        }
+        let name = present(name)?;
+        if name.kind(ast) != SyntaxKind::ComputedPropertyName {
+            return None;
+        }
+        let key = self.expression_facts(name.expression(ast))?.ty;
+        self.checker
+            .ty(key)
+            .flags
+            .intersects(TypeFlags::STRING_LITERAL | TypeFlags::NUMBER_LITERAL)
+            .then(|| self.checker.get_property_name_from_type_exported(key))
+    }
+
+    /// What the members the spread of `spread` copies are found in: the
+    /// node that writes them ([`Self::source_members`]), else its type.
+    fn spread_source(&mut self, spread: Node) -> Option<SpreadSource> {
+        let source = self.written_source(spread);
+        if let Some(Written::Named(_)) = self.source_members(source).as_deref() {
+            return Some(SpreadSource::Written(source));
+        }
+        self.expression_facts(spread)
+            .map(|facts| SpreadSource::Typed(facts.ty))
+    }
+
+    /// The names a spread of `source` surely writes over those of the
+    /// members before it: its members, where they are written, but an
+    /// optional one, whose value may be the earlier member's; elsewhere the
+    /// properties of its type ([`Self::properties_spread_over`]). Each
+    /// charged.
+    fn names_spread_over(&mut self, source: SpreadSource) -> Vec<String> {
+        let ast = self.ast;
+        let source = match source {
+            SpreadSource::Written(source) => source,
+            SpreadSource::Typed(ty) => return self.properties_spread_over(ty),
+        };
+        let members = self.source_members(source);
+        let Some(Written::Named(named)) = members.as_deref() else {
+            return Vec::new();
+        };
+        self.charge_alias_walk(named.len());
+        named
+            .iter()
+            .filter(|(_, value)| {
+                value.is_some_and(|value| {
+                    let member = value.parent(ast);
+                    member.kind(ast) != SyntaxKind::PropertySignature
+                        || member.question_token(ast).is_nil()
+                })
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// The names of the properties the checker's type `ty` of a spread
+    /// source surely has and a spread copies, where it is an object type
+    /// (a class's instance, an application's): none optional, private or
+    /// protected, and no method or accessor, whose place on the instance
+    /// or its class this does not ask. Each charged.
+    fn properties_spread_over(&mut self, ty: TypeId) -> Vec<String> {
+        if !self.checker.ty(ty).flags.intersects(TypeFlags::OBJECT)
+            || self.checker.is_generic_mapped_type(ty)
+        {
+            return Vec::new();
+        }
+        let properties = self.checker.get_properties_of_type(ty).to_vec();
+        self.charge_alias_walk(properties.len());
+        let mut names = Vec::new();
+        for property in properties {
+            let flags = self.checker.sym(property).flags;
+            let hidden = self
+                .checker
+                .get_declaration_modifier_flags_from_symbol(property)
+                .intersects(ModifierFlags::PRIVATE | ModifierFlags::PROTECTED);
+            if flags.intersects(SymbolFlags::PROPERTY)
+                && !flags.intersects(SymbolFlags::OPTIONAL)
+                && !hidden
+            {
+                let name = self.ast.names.text(&self.checker.sym(property).name);
+                names.push(crate::sources::literal_text(name));
+            }
+        }
+        names
     }
 
     /// The members of the spread source `spread`, the literal's member at
@@ -313,16 +549,71 @@ impl Lowerer<'_, '_> {
         Some(kept)
     }
 
+    /// The index in the literal of the member before which later ones write
+    /// over every property of the spread source `spread` (`last`: the last
+    /// member declaring each name), by the checker's type of it: an object
+    /// type of properties alone, or a union of them; 0 where none does.
+    /// Found once per type (`found`), each property charged.
+    fn overridden_before(
+        &mut self,
+        spread: Node,
+        last: &FxHashMap<String, usize>,
+        found: &mut FxHashMap<TypeId, usize>,
+    ) -> usize {
+        let Some(ty) = self.expression_facts(spread).map(|facts| facts.ty) else {
+            return 0;
+        };
+        if let Some(before) = found.get(&ty) {
+            return *before;
+        }
+        let members = match &self.checker.ty(ty).data {
+            TypeData::Union(union) => union.union_or_intersection.types.to_vec(),
+            _ => vec![ty],
+        };
+        let mut before = usize::MAX;
+        for member in members {
+            if !self.checker.ty(member).flags.intersects(TypeFlags::OBJECT)
+                || !self.checker.get_index_infos_of_type(member).is_empty()
+            {
+                before = 0;
+                break;
+            }
+            // (One of more properties than the names later members declare
+            // keeps one of them.)
+            let properties = self.checker.get_properties_of_type(member);
+            if properties.len() > last.len() {
+                before = 0;
+                break;
+            }
+            let properties = properties.to_vec();
+            self.charge_alias_walk(properties.len());
+            for property in properties {
+                let name = self.ast.names.text(&self.checker.sym(property).name);
+                let over = last.get(crate::sources::literal_text(name).as_str());
+                before = before.min(over.copied().unwrap_or(0));
+            }
+        }
+        found.insert(ty, before);
+        before
+    }
+
     /// The parts of the read `node` of a name: where its declaration
     /// writes its type.
     fn read_parts(&mut self, node: Node) -> Parts {
         let ast = self.ast;
+        // (The name a `for…of` assigns: of the values iterated.)
+        let parent = node.parent(ast);
+        if parent.kind(ast) == SyntaxKind::ForOfStatement
+            && parent.initializer(ast) == node
+            && let Some(values) = self.assigned_to_target(node)
+        {
+            return Parts::Made(values);
+        }
         if let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol) {
             return self.declared_parts(symbol, Some(node));
         }
         // (A declaration's name, refused for the declaration's type: a
         // `for…of` head's variable.)
-        let parent = node.parent(ast);
         if matches!(
             parent.kind(ast),
             SyntaxKind::VariableDeclaration | SyntaxKind::BindingElement | SyntaxKind::Parameter
@@ -342,7 +633,7 @@ impl Lowerer<'_, '_> {
     /// the member's own declaration; of an instance's (a member of a
     /// generic type, read at its type arguments), of the type its
     /// declaration writes and of the receiver that instantiates it; of an
-    /// element read through an index signature, of the receiver.
+    /// element or a name read through an index signature, of the receiver.
     fn member_read_parts(&mut self, node: Node) -> Parts {
         let ast = self.ast;
         let receiver = node.expression(ast);
@@ -354,11 +645,8 @@ impl Lowerer<'_, '_> {
             return Parts::Made(vec![member]);
         }
         let Some(symbol) = self.expression_facts(node).and_then(|facts| facts.symbol) else {
-            return if node.kind(ast) == SyntaxKind::ElementAccessExpression {
-                Parts::Made(vec![receiver])
-            } else {
-                Parts::Own
-            };
+            // (Through an index signature: of the receiver.)
+            return Parts::Made(vec![receiver]);
         };
         self.member_parts(symbol, receiver, Some(node))
     }
@@ -429,7 +717,7 @@ impl Lowerer<'_, '_> {
     /// Whether the member `declaration`'s own type (its symbol's at the
     /// declaration, not an instance's) may hold a type variable, which an
     /// instance's receiver instantiates.
-    fn is_declared_of_type_variables(&mut self, declaration: Node) -> bool {
+    pub(super) fn is_declared_of_type_variables(&mut self, declaration: Node) -> bool {
         let symbol = self.checker.get_symbol_of_declaration(declaration);
         if symbol.is_nil() {
             return true;
@@ -489,15 +777,24 @@ impl Lowerer<'_, '_> {
                 if annotation.is_some() {
                     // A variable of a union annotation is read at the
                     // types of the values assigned to it where the read is
-                    // (the assignment's narrowing, `getAssignmentReducedType`).
+                    // (the assignment's narrowing, `getAssignmentReducedType`),
+                    // but one an `any` takes whole.
+                    let declared = self.checker.get_type_of_symbol(symbol);
                     if let Some(read) = read
                         && declaration.kind(ast) == SyntaxKind::VariableDeclaration
                         && is_union_type_node(ast, annotation)
+                        && !self.checker.ty(declared).flags.intersects(TypeFlags::ANY)
                         && let Some(values) = self.flow_values(declaration, read)
                     {
                         return Parts::Made(values);
                     }
                     return Parts::Made(vec![annotation]);
+                }
+                // (A field of no written type is of its initializer's.)
+                if declaration.kind(ast) == SyntaxKind::PropertyDeclaration
+                    && declaration.initializer(ast).is_some()
+                {
+                    return Parts::Made(vec![declaration]);
                 }
                 if !matches!(
                     declaration.kind(ast),
@@ -545,160 +842,19 @@ impl Lowerer<'_, '_> {
             // (A function's, `typeof f`: of its parameters and its written
             // or returned type, I-535.)
             SyntaxKind::FunctionDeclaration => Parts::Made(vec![declaration]),
+            // (An accessor's: of the type its getter writes.)
+            SyntaxKind::GetAccessor | SyntaxKind::SetAccessor => {
+                let written = self
+                    .checker
+                    .sym(symbol)
+                    .declarations
+                    .iter()
+                    .copied()
+                    .filter(|declaration| declaration.kind(ast) == SyntaxKind::GetAccessor)
+                    .find_map(|getter| present(getter.type_(ast)));
+                written.map_or(Parts::Own, |written| Parts::Made(vec![written]))
+            }
             _ => Parts::Own,
-        }
-    }
-
-    /// The values the read `read` of `declaration` (a variable, or a
-    /// binding element of a declaration's pattern) is of, where TypeScript
-    /// types it by the assignments that reach it (I-535): a declaration of
-    /// a union annotation (`getAssignmentReducedType` narrows the declared
-    /// union to an assigned value's type) or an evolving variable (its
-    /// auto type is its assignments'), read in the flow container of its
-    /// declaration, as `checkIdentifier` extends it through closures,
-    /// literal methods and accessors for a `const` or a variable past its
-    /// last assignment. The flow is walked back from the read to the
-    /// assignments of the name on every path (each flow node once,
-    /// charged; a condition's narrowing is a part of what is assigned, so
-    /// its values are kept whole); `None` where a path reaches the start
-    /// of the container (the declared type, or `undefined`), an
-    /// assignment whose value is not written (`+=`, a destructuring
-    /// assignment, a `for…of` head), an evolving array's mutation, or
-    /// past the walks' budget.
-    fn flow_values(&mut self, declaration: Node, read: Node) -> Option<Vec<Node>> {
-        let ast = self.ast;
-        if read.kind(ast) != SyntaxKind::Identifier {
-            return None;
-        }
-        let symbol = self.checker.get_symbol_of_declaration(declaration);
-        if symbol.is_nil() {
-            return None;
-        }
-        let declared_in = self.checker.get_control_flow_container(declaration);
-        let mut container = self.checker.get_control_flow_container(read);
-        while container != declared_in
-            && container.is_some()
-            && (crate::ast::is_function_expression_or_arrow_function(ast, container)
-                || crate::ast::is_object_literal_or_class_expression_method_or_accessor(
-                    ast, container,
-                ))
-            && (self.checker.is_constant_variable(symbol)
-                || self.checker.is_parameter_or_mutable_local_variable(symbol)
-                    && self.checker.is_past_last_assignment(symbol, read))
-        {
-            self.charge_alias_walk(1);
-            container = self.checker.get_control_flow_container(container);
-        }
-        if container != declared_in {
-            return None;
-        }
-        let start = read.flow_node(ast);
-        let found = self.flow_values_from(symbol, container, read, start);
-        if !start.is_nil() {
-            self.alias_causes.values.flows.insert(
-                (symbol, start),
-                found.as_ref().map(|values| values.as_slice().into()),
-            );
-        }
-        found.filter(|values| !values.is_empty())
-    }
-
-    /// [`Self::flow_values`] of the read `read` of `symbol`, from the flow
-    /// node `start`, in `container`: a walk that meets a node an earlier
-    /// walk began at takes its values (each charged to the walks' budget).
-    fn flow_values_from(
-        &mut self,
-        symbol: SymbolId,
-        container: Node,
-        read: Node,
-        start: FlowNodeId,
-    ) -> Option<Vec<Node>> {
-        let ast = self.ast;
-        let mut values = Vec::new();
-        let mut seen: rustc_hash::FxHashSet<FlowNodeId> = rustc_hash::FxHashSet::default();
-        let mut pending = vec![start];
-        while let Some(flow) = pending.pop() {
-            if flow.is_nil() {
-                return None;
-            }
-            if !seen.insert(flow) {
-                continue;
-            }
-            self.charge_alias_walk(1);
-            if self.is_alias_walk_spent() {
-                return None;
-            }
-            if let Some(known) = self.alias_causes.values.flows.get(&(symbol, flow)) {
-                let known = known.clone()?;
-                self.charge_alias_walk(known.len());
-                values.extend(known.iter().copied());
-                continue;
-            }
-            let data = flow.get_flow(ast);
-            let flags = data.flags;
-            if flags.intersects(FlowFlags::ASSIGNMENT) {
-                let target = data.node;
-                if target.is_some() && self.checker.is_matching_reference(read, target) {
-                    values.extend(self.assigned_values(target)?);
-                } else {
-                    pending.push(data.antecedent);
-                }
-            } else if flags.intersects(FlowFlags::START) {
-                // (Into the function around a closure, up to the
-                // container, as the checker's walk of a name goes.)
-                let function = data.node;
-                if function.is_nil() || function == container {
-                    return None;
-                }
-                pending.push(function.flow_node(ast));
-            } else if flags.intersects(FlowFlags::LABEL) {
-                pending.extend(data.antecedents.iter().copied());
-            } else if flags.intersects(FlowFlags::ARRAY_MUTATION) {
-                return None;
-            } else if flags.intersects(
-                FlowFlags::CONDITION
-                    | FlowFlags::SWITCH_CLAUSE
-                    | FlowFlags::CALL
-                    | FlowFlags::REDUCE_LABEL,
-            ) {
-                // (A reduce label's antecedent is the label whose
-                // antecedents it narrows: all of them, a superset.)
-                pending.push(data.antecedent);
-            } else if !flags.intersects(FlowFlags::UNREACHABLE) {
-                return None;
-            }
-        }
-        Some(values)
-    }
-
-    /// The values the assignment of the flow at `target` assigns
-    /// ([`Self::flow_values`]): a variable's initializer, a binding
-    /// element's member of its declaration's initializer, the right
-    /// operand of an `=` to the name; `None` where it is not written.
-    fn assigned_values(&mut self, target: Node) -> Option<Vec<Node>> {
-        let ast = self.ast;
-        match target.kind(ast) {
-            SyntaxKind::VariableDeclaration => {
-                present(target.initializer(ast)).map(|value| vec![value])
-            }
-            SyntaxKind::BindingElement => self.initializer_element(target),
-            // (`(x) = …` is an assignment of the parenthesized target, and
-            // `(x satisfies T) = …` one of the name, O-203.)
-            SyntaxKind::Identifier | SyntaxKind::ParenthesizedExpression => {
-                let mut at = target;
-                while matches!(
-                    at.parent(ast).kind(ast),
-                    SyntaxKind::ParenthesizedExpression | SyntaxKind::SatisfiesExpression
-                ) {
-                    at = at.parent(ast);
-                }
-                let assignment = at.parent(ast);
-                (assignment.kind(ast) == SyntaxKind::BinaryExpression
-                    && assignment.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
-                    && assignment.left(ast) == at)
-                    .then(|| vec![assignment.right(ast)])
-            }
-            _ => None,
         }
     }
 
@@ -706,7 +862,7 @@ impl Lowerer<'_, '_> {
     /// declaration's initializer (its initial type, which narrows a union
     /// its annotation declares it of), and the defaults on the way; `None`
     /// where its outermost holder is no variable of an initializer.
-    fn initializer_element(&mut self, element: Node) -> Option<Vec<Node>> {
+    pub(super) fn initializer_element(&mut self, element: Node) -> Option<Vec<Node>> {
         let ast = self.ast;
         let mut chain = vec![element];
         let mut at = element;
@@ -724,24 +880,11 @@ impl Lowerer<'_, '_> {
         }
         let declaration = at.parent(ast).parent(ast);
         let initializer = present(declaration.initializer(ast))?;
-        let mut source = ElementSource {
-            parts: Vec::new(),
-            selected: Some(initializer),
-        };
+        let mut source = ElementSource::of(initializer);
         for at in chain.into_iter().rev() {
             source = self.element_of(source, at);
         }
-        Some(source.parts.into_iter().chain(source.selected).collect())
-    }
-
-    /// Whether the read `read` is of an evolving variable (TypeScript's
-    /// auto type of a variable of no annotation and no initializer, or of
-    /// `null` or `undefined`; not an evolving array, whose mutations type
-    /// it), as its check recorded its declared type.
-    fn is_evolving_read(&self, read: Node) -> bool {
-        self.expression_facts(read)
-            .and_then(|facts| facts.declared)
-            .is_some_and(|declared| declared == self.checker.auto_type)
+        Some(source.into_parts())
     }
 
     /// Whether the binding element `element`'s declared type, the member of
@@ -772,7 +915,7 @@ impl Lowerer<'_, '_> {
     /// written, the source there whole; a rest element's source whole.
     fn binding_parts(&mut self, element: Node) -> Parts {
         match self.element_source(element) {
-            Some(source) => Parts::Made(source.parts.into_iter().chain(source.selected).collect()),
+            Some(source) => Parts::Made(source.into_parts()),
             None => Parts::Own,
         }
     }
@@ -823,10 +966,7 @@ impl Lowerer<'_, '_> {
     fn declaration_source(&mut self, declaration: Node) -> Option<ElementSource> {
         let ast = self.ast;
         if declaration.type_(ast).is_some() {
-            return Some(ElementSource {
-                parts: Vec::new(),
-                selected: Some(declaration.type_(ast)),
-            });
+            return Some(ElementSource::of(declaration.type_(ast)));
         }
         if let Some(values) = self.decided_values(declaration) {
             return Some(ElementSource {
@@ -835,40 +975,44 @@ impl Lowerer<'_, '_> {
             });
         }
         let initializer = declaration.initializer(ast);
-        initializer.is_some().then(|| ElementSource {
-            parts: Vec::new(),
-            selected: Some(initializer),
-        })
+        initializer
+            .is_some()
+            .then(|| ElementSource::of(initializer))
     }
 
     /// The source of the binding element `at` of a pattern of the source
     /// `source`: its member at `at`'s key, and `at`'s default.
     fn element_of(&mut self, source: ElementSource, at: Node) -> ElementSource {
-        let ast = self.ast;
+        let key = self.element_key(at);
+        self.step_source(source, key.as_ref(), present(at.initializer(self.ast)))
+    }
+
+    /// The source of a pattern's element of the source `source`: its member
+    /// at `key` (the source whole where there is no key, or it writes no
+    /// such member), and the element's `default`.
+    pub(super) fn step_source(
+        &mut self,
+        source: ElementSource,
+        key: Option<&Key>,
+        default: Option<Node>,
+    ) -> ElementSource {
         let ElementSource {
             mut parts,
             selected,
         } = source;
         self.charge_alias_walk(parts.len());
-        let key = self.element_key(at);
-        let selected = match (selected, key) {
-            (Some(written), Some(key)) => match self.select(written, &key) {
-                Some(member) => Some(member),
-                None => {
-                    parts.push(written);
-                    None
-                }
-            },
-            (Some(written), None) => {
-                parts.push(written);
-                None
-            }
-            (None, _) => None,
+        let member = match (selected, key) {
+            (Some(written), Some(key)) => self.select(written, key),
+            _ => None,
         };
-        if at.initializer(ast).is_some() {
-            parts.push(at.initializer(ast));
+        if member.is_none() {
+            parts.extend(selected);
         }
-        ElementSource { parts, selected }
+        parts.extend(default);
+        ElementSource {
+            parts,
+            selected: member,
+        }
     }
 
     /// The key of the binding element `at` in its pattern: its index in an
@@ -1056,7 +1200,7 @@ impl Lowerer<'_, '_> {
                         _ => return None,
                     };
                     // (A later property of a name is the member.)
-                    named.insert(literal_name(ast, property.name(ast))?, Some(value));
+                    named.insert(self.declared_name(property.name(ast))?, Some(value));
                 }
                 Written::Named(named)
             }
@@ -1251,6 +1395,11 @@ impl Lowerer<'_, '_> {
     /// instantiate it.
     pub(super) fn call_parts(&mut self, node: Node) -> Parts {
         let ast = self.ast;
+        if node.kind(ast) == SyntaxKind::NewExpression
+            && let Some(parts) = self.new_of_root_parts(node)
+        {
+            return parts;
+        }
         let mut parts: Vec<Node> = node.type_arguments(ast).iter().collect();
         let Some(signature) = self
             .expression_facts(node)
@@ -1286,14 +1435,37 @@ impl Lowerer<'_, '_> {
         // (A type argument inference may take from no argument, a default's
         // or a constraint's, is no part the walk reads: of its own type,
         // fail-safe.)
-        if instance
-            && node.type_arguments(ast).len() == 0
-            && !self.is_inferred_from_arguments(declaration, node)
-        {
-            return Parts::Own;
+        let mut bounds = Vec::new();
+        if instance && node.type_arguments(ast).len() == 0 {
+            match self.inferred_from_arguments(declaration, node) {
+                Some(found) => bounds = found,
+                None => return Parts::Own,
+            }
+        } else if instance {
+            // (A type parameter past the written type arguments is of its
+            // default.)
+            let written = node.type_arguments(ast).len();
+            let parameters = declaration.type_parameters(ast);
+            self.charge_alias_walk(parameters.len());
+            bounds = parameters
+                .iter()
+                .enumerate()
+                .skip(written)
+                .filter_map(|(index, parameter)| {
+                    present(parameter.default_type(ast)).map(|default| (index, default))
+                })
+                .collect();
         }
         let returned = declaration.type_(ast);
         if returned.is_some() {
+            // (An `any` the script writes there is reported there: the
+            // root of the result's refusal, as a refused alias is.)
+            if writes_any_whole(ast, returned)
+                && crate::ast::get_source_file_of_node(ast, returned)
+                    == crate::ast::get_source_file_of_node(ast, node)
+            {
+                return Parts::Alias;
+            }
             parts.push(returned);
         } else if declaration.body(ast).is_some()
             && declaration.asterisk_token(ast).is_nil()
@@ -1328,9 +1500,20 @@ impl Lowerer<'_, '_> {
             // parameter the written result names, I-535; all of them where
             // the result is not written.)
             let reach = self.result_parameters(declaration);
+            // (And the bounds inference may fall back to.)
+            for (index, bound) in bounds {
+                if reach
+                    .as_ref()
+                    .is_none_or(|reach| reach.named.get(index).copied().unwrap_or(true))
+                {
+                    parts.push(bound);
+                }
+            }
             // (A tagged template's first parameter is its strings.)
             let offset = usize::from(node.kind(ast) == SyntaxKind::TaggedTemplateExpression);
-            for (index, argument) in arguments.into_iter().enumerate() {
+            // (Written type arguments are inferred from no argument.)
+            let inferring = node.type_arguments(ast).len() == 0;
+            for (index, argument) in arguments.into_iter().filter(|_| inferring).enumerate() {
                 let spread = argument.kind(ast) == SyntaxKind::SpreadElement;
                 let reaches = spread
                     || reach
@@ -1356,18 +1539,96 @@ impl Lowerer<'_, '_> {
         Parts::Made(parts)
     }
 
-    /// Whether every type parameter `declaration` declares is one its
-    /// call `call` infers from an argument it is given: of no default and
-    /// no constraint, written in a parameter's annotation that an argument
-    /// is passed to (or a rest parameter's). Each parameter read charged.
-    fn is_inferred_from_arguments(&mut self, declaration: Node, call: Node) -> bool {
+    /// The parts of the `new` `node` of a class of the script that is a
+    /// root ([`Self::is_root_declaration`]), as a reference to it: the
+    /// alias's, and of its written type arguments, or of the arguments that
+    /// infer them (a generic one's, `Self::is_generic_root`, I-551). `None`
+    /// of any other. Each argument read charged.
+    fn new_of_root_parts(&mut self, node: Node) -> Option<Parts> {
+        let ast = self.ast;
+        let (class, written) = self.constructed_name(node);
+        if self.is_root_declaration(class) {
+            return Some(Parts::Alias);
+        }
+        if !self.is_refused_through_alias(class) {
+            return None;
+        }
+        if !written.is_empty() {
+            return Some(Parts::Root(written));
+        }
+        let declaration = self.checker.sym(class).value_declaration;
+        let symbols: Vec<SymbolId> = declaration
+            .type_parameters(ast)
+            .iter()
+            .map(|parameter| self.checker.get_symbol_of_declaration(parameter))
+            .collect();
+        let parameters: Vec<Node> = declaration
+            .members(ast)
+            .iter()
+            .find(|member| member.kind(ast) == SyntaxKind::Constructor)
+            .map(|constructor| constructor.parameters(ast).iter().collect())
+            .unwrap_or_default();
+        let arguments: Vec<Node> = node.arguments(ast).iter().collect();
+        self.charge_alias_walk(
+            declaration
+                .members(ast)
+                .len()
+                .saturating_add(arguments.len()),
+        );
+        let mut inferring = Vec::new();
+        for (index, argument) in arguments.into_iter().enumerate() {
+            let annotation = parameters
+                .get(index)
+                .and_then(|parameter| present(parameter.type_(ast)));
+            // (An argument of no such parameter, a spread's or a rest's, or
+            // a base's constructor's: taken to infer one, fail-safe.)
+            let infers = annotation.is_none_or(|annotation| {
+                self.type_parameters_named(&symbols, annotation)
+                    .is_none_or(|named| named.contains(&true))
+            });
+            if infers {
+                inferring.push(argument);
+            }
+        }
+        Some(Parts::Root(inferring))
+    }
+
+    /// The name the `new` `node` constructs, out of parentheses and at the
+    /// type arguments written, there or on the callee (`new
+    /// (G<number>)(3)`): the nil symbol where the callee is no name.
+    pub(super) fn constructed_name(&mut self, node: Node) -> (SymbolId, Vec<Node>) {
+        let ast = self.ast;
+        let mut written: Vec<Node> = node.type_arguments(ast).iter().collect();
+        let mut callee = super::expressions::skip_parentheses(ast, node.expression(ast));
+        // (Down the source, bounded by its size.)
+        while callee.kind(ast) == SyntaxKind::ExpressionWithTypeArguments {
+            if written.is_empty() {
+                written = callee.type_arguments(ast).iter().collect();
+            }
+            callee = super::expressions::skip_parentheses(ast, callee.expression(ast));
+        }
+        let symbol = self
+            .expression_facts(callee)
+            .and_then(|facts| facts.symbol)
+            .unwrap_or_default();
+        (symbol, written)
+    }
+
+    /// Where every type parameter `declaration` declares is one its call
+    /// `call` infers from an argument it is given (written in a parameter's
+    /// annotation that an argument is passed to, or a rest parameter's),
+    /// the constraints and defaults inference may fall back to, each with
+    /// the index of its type parameter: of one no such annotation is alone
+    /// (a parameter `x: T` infers `T` from its argument whatever its
+    /// bounds are; one that does not fit them is the pin's error). `None`
+    /// where one is inferred from no argument. Each node read charged.
+    fn inferred_from_arguments(
+        &mut self,
+        declaration: Node,
+        call: Node,
+    ) -> Option<Vec<(usize, Node)>> {
         let ast = self.ast;
         let own: Vec<Node> = declaration.type_parameters(ast).iter().collect();
-        if own.iter().any(|parameter| {
-            parameter.default_type(ast).is_some() || parameter.constraint(ast).is_some()
-        }) {
-            return false;
-        }
         let given = if call.kind(ast) == SyntaxKind::TaggedTemplateExpression {
             usize::MAX
         } else {
@@ -1377,25 +1638,29 @@ impl Lowerer<'_, '_> {
             .iter()
             .map(|parameter| self.checker.get_symbol_of_declaration(*parameter))
             .collect();
-        let mut inferred = vec![false; own.len()];
+        // (Of each type parameter: inferred, and inferred alone.)
+        let mut inferred = vec![(false, false); own.len()];
         for (index, parameter) in declaration.parameters(ast).iter().enumerate() {
-            let passed = index < given || parameter.dot_dot_dot_token(ast).is_some();
+            let rest = parameter.dot_dot_dot_token(ast).is_some();
+            let passed = index < given || rest;
             let annotation = parameter.type_(ast);
             if !passed || annotation.is_nil() {
                 continue;
             }
+            let whole = super::alias_operators::skip_parenthesized_types(ast, annotation);
             let mut pending = vec![annotation];
             while let Some(at) = pending.pop() {
                 self.charge_alias_walk(1);
                 if self.is_alias_walk_spent() {
-                    return false;
+                    return None;
                 }
                 if at.kind(ast) == SyntaxKind::TypeReference {
                     let symbol = self.symbol_at(at.type_name(ast));
-                    if let Some(at) = symbols.iter().position(|own| *own == symbol)
-                        && let Some(flag) = inferred.get_mut(at)
+                    if let Some(position) = symbols.iter().position(|own| *own == symbol)
+                        && let Some(flags) = inferred.get_mut(position)
                     {
-                        *flag = true;
+                        flags.0 = true;
+                        flags.1 |= at == whole && !rest;
                     }
                 }
                 at.for_each_child(ast, |child| {
@@ -1404,17 +1669,32 @@ impl Lowerer<'_, '_> {
                 });
             }
         }
-        inferred.iter().all(|flag| *flag)
+        if !inferred.iter().all(|(found, _)| *found) {
+            return None;
+        }
+        let mut bounds = Vec::new();
+        for (index, (parameter, (_, alone))) in own.into_iter().zip(inferred).enumerate() {
+            if !alone {
+                let written = [parameter.constraint(ast), parameter.default_type(ast)];
+                bounds.extend(
+                    written
+                        .into_iter()
+                        .filter(|bound| bound.is_some())
+                        .map(|bound| (index, bound)),
+                );
+            }
+        }
+        Some(bounds)
     }
 
     /// Which parameters of the generic signature `declaration` (and
     /// whether the receiver, which instantiates the type around it) its
     /// written result is made of: a parameter whose written type names a
     /// type parameter the result names; a parameter of no written type
-    /// reaches. `None` where
-    /// the result is not written, or written of a value (`typeof x`):
-    /// every argument reaches. Each node read charged; kept per
-    /// declaration.
+    /// reaches. A result of no written type is read by the checker's
+    /// inferred one (I-549). `None` where that does not tell
+    /// ([`Self::type_parameters_held`]): every argument reaches. Each node
+    /// read charged; kept per declaration.
     fn result_parameters(&mut self, declaration: Node) -> Option<std::rc::Rc<ResultReach>> {
         if let Some(known) = self.alias_causes.values.results.get(&declaration) {
             return known.clone();
@@ -1430,10 +1710,7 @@ impl Lowerer<'_, '_> {
     /// [`Self::result_parameters`], unkept.
     fn result_parameters_of(&mut self, declaration: Node) -> Option<ResultReach> {
         let ast = self.ast;
-        let returned = declaration.type_(ast);
-        if returned.is_nil() {
-            return None;
-        }
+        let returned = present(declaration.type_(ast));
         // (The type parameters in scope: the signature's own, and those of
         // the class or interface it is a member of, the receiver's.)
         let own: Vec<Node> = declaration.type_parameters(ast).iter().collect();
@@ -1453,11 +1730,17 @@ impl Lowerer<'_, '_> {
             .iter()
             .map(|parameter| self.checker.get_symbol_of_declaration(*parameter))
             .collect();
-        // (No bound is read: a call that infers a type parameter of a
-        // constraint or a default is of its own type, `call_parts`, and
+        // (No bound is read: a call's own are its parts, `call_parts`, and
         // where the type arguments are written, or the receiver's, no
         // argument infers them.)
-        let named = self.type_parameters_named(&symbols, returned)?;
+        let named = match returned {
+            Some(returned) => self.type_parameters_named(&symbols, returned)?,
+            None => {
+                let signature = self.checker.get_signature_from_declaration(declaration);
+                let inferred = self.checker.get_return_type_of_signature(signature);
+                self.type_parameters_held(&symbols, inferred)?
+            }
+        };
         let mut parameters = Vec::new();
         let mut rest = false;
         for parameter in declaration.parameters(ast).iter() {
@@ -1466,18 +1749,24 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             rest = parameter.dot_dot_dot_token(ast).is_some();
-            let annotation = parameter.type_(ast);
-            let reaches = annotation.is_nil()
-                || self
-                    .type_parameters_named(&symbols, annotation)
-                    .is_none_or(|names| names.iter().zip(&named).any(|(a, b)| *a && *b));
+            // (One of no annotation is of its default's type, which the
+            // checker gives it, `y = x`, I-549.)
+            let names = match present(parameter.type_(ast)) {
+                Some(annotation) => self.type_parameters_named(&symbols, annotation),
+                None => {
+                    let symbol = self.checker.get_symbol_of_declaration(parameter);
+                    let ty = self.checker.get_type_of_symbol(symbol);
+                    self.type_parameters_held(&symbols, ty)
+                }
+            };
+            let reaches = names.is_none_or(|names| names.iter().zip(&named).any(|(a, b)| *a && *b));
             parameters.push(reaches);
         }
         // (A method of a type literal or an object literal: the type
         // parameters around it are not read, so its receiver reaches,
         // fail-safe.)
         let receiver = named.iter().skip(own.len()).any(|flag| *flag)
-            || self.names_this_type(returned)
+            || returned.is_none_or(|returned| self.names_this_type(returned))
             || (!matches!(
                 holder.kind(ast),
                 SyntaxKind::ClassDeclaration
@@ -1491,12 +1780,14 @@ impl Lowerer<'_, '_> {
             parameters,
             rest,
             receiver,
+            named: named.into_iter().take(own.len()).collect(),
         })
     }
 
-    /// Which of the type parameters `symbols` the type node `node` names
-    /// by a reference; `None` where it writes a value's type (`typeof x`)
-    /// or past the walks' budget. Each node read charged.
+    /// Which of the type parameters `symbols` the type node `node` names by
+    /// a reference, or through a value's type it writes (`typeof x`, by the
+    /// checker's type of it); `None` where that does not tell, or past the
+    /// walks' budget. Each node read charged.
     fn type_parameters_named(&mut self, symbols: &[SymbolId], node: Node) -> Option<Vec<bool>> {
         let ast = self.ast;
         let mut named = vec![false; symbols.len()];
@@ -1506,8 +1797,16 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             self.charge_alias_walk(1);
-            if self.is_alias_walk_spent() || at.kind(ast) == SyntaxKind::TypeQuery {
+            if self.is_alias_walk_spent() {
                 return None;
+            }
+            if at.kind(ast) == SyntaxKind::TypeQuery {
+                let queried = self.checker.get_type_from_type_node(at);
+                let held = self.type_parameters_held(symbols, queried)?;
+                for (flag, held) in named.iter_mut().zip(held) {
+                    *flag |= held;
+                }
+                continue;
             }
             if at.kind(ast) == SyntaxKind::TypeReference {
                 let symbol = self.symbol_at(at.type_name(ast));
@@ -1525,9 +1824,68 @@ impl Lowerer<'_, '_> {
         Some(named)
     }
 
+    /// Which of the type parameters `symbols` the checker's type `ty`
+    /// holds: as itself, in a union's or an intersection's members, a
+    /// reference's type arguments (an array's, a tuple's, an interface's),
+    /// or an anonymous object type's properties and call signatures. `None`
+    /// where a part that may hold one is of another form, or past the
+    /// walks' budget. Each part charged.
+    fn type_parameters_held(&mut self, symbols: &[SymbolId], ty: TypeId) -> Option<Vec<bool>> {
+        let mut held = vec![false; symbols.len()];
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            if !seen.insert(ty) || !self.checker.could_contain_type_variables(ty) {
+                continue;
+            }
+            self.charge_alias_walk(1);
+            if self.is_alias_walk_spent() {
+                return None;
+            }
+            let data = self.checker.ty(ty);
+            let (flags, object_flags) = (data.flags, data.object_flags);
+            if flags.intersects(TypeFlags::TYPE_PARAMETER) {
+                let symbol = data.symbol;
+                let index = symbols.iter().position(|own| *own == symbol)?;
+                if let Some(flag) = held.get_mut(index) {
+                    *flag = true;
+                }
+            } else if let Some(composite) = data.data.as_union_or_intersection_type() {
+                pending.extend(composite.types.iter().copied());
+            } else if object_flags.intersects(ObjectFlags::REFERENCE) {
+                pending.extend(self.checker.get_type_arguments(ty).iter().copied());
+            } else if object_flags.intersects(ObjectFlags::ANONYMOUS)
+                && self
+                    .checker
+                    .get_signatures_of_type(ty, SignatureKind::CONSTRUCT)
+                    .is_empty()
+                && self.checker.get_index_infos_of_type(ty).is_empty()
+            {
+                let mut members: Vec<SymbolId> = self
+                    .checker
+                    .get_properties_of_type(ty)
+                    .iter()
+                    .copied()
+                    .collect();
+                let signatures = self.checker.get_signatures_of_type(ty, SignatureKind::CALL);
+                for signature in signatures.iter() {
+                    members.extend(self.checker.sig(*signature).parameters.iter().copied());
+                    pending.push(self.checker.get_return_type_of_signature(*signature));
+                }
+                self.charge_alias_walk(members.len());
+                for member in members {
+                    pending.push(self.checker.get_type_of_symbol(member));
+                }
+            } else {
+                return None;
+            }
+        }
+        Some(held)
+    }
+
     /// Whether the type node `node` writes the `this` type, each node read
     /// charged.
-    fn names_this_type(&mut self, node: Node) -> bool {
+    pub(super) fn names_this_type(&mut self, node: Node) -> bool {
         let ast = self.ast;
         let mut pending = vec![node];
         while let Some(at) = pending.pop() {
@@ -1547,6 +1905,14 @@ impl Lowerer<'_, '_> {
     /// script of no type parameters, whose members the walk reads.
     pub(super) fn script_interface(&mut self, symbol: SymbolId) -> Option<Node> {
         let ast = self.ast;
+        self.interface_declaration(symbol)
+            .filter(|declaration| declaration.type_parameters(ast).is_empty())
+    }
+
+    /// The declaration of `symbol` where it names an interface of the
+    /// script, generic or not.
+    pub(super) fn interface_declaration(&self, symbol: SymbolId) -> Option<Node> {
+        let ast = self.ast;
         if symbol.is_nil()
             || !self
                 .checker
@@ -1562,9 +1928,7 @@ impl Lowerer<'_, '_> {
             return None;
         }
         let declaration = self.checker.sym(symbol).declarations.first().copied()?;
-        (declaration.kind(ast) == SyntaxKind::InterfaceDeclaration
-            && declaration.type_parameters(ast).is_empty())
-        .then_some(declaration)
+        (declaration.kind(ast) == SyntaxKind::InterfaceDeclaration).then_some(declaration)
     }
 
     /// What the interface `declaration` (and the declarations it merges
@@ -1599,15 +1963,28 @@ impl Lowerer<'_, '_> {
     }
 }
 
-/// The text of the property name `name` where it is written literally (an
-/// identifier, a string or a numeric literal), else `None`.
-fn literal_name(ast: &crate::ast::Ast, name: Node) -> Option<String> {
-    (name.is_some()
-        && matches!(
-            name.kind(ast),
-            SyntaxKind::Identifier | SyntaxKind::StringLiteral | SyntaxKind::NumericLiteral
-        ))
-    .then(|| name.text(ast).to_string())
+/// The text of the property name `name` where it is written literally: an
+/// identifier, a string or a numeric literal, or one of these literals in
+/// brackets (`["b"]`); else `None`.
+pub(super) fn literal_name(ast: &crate::ast::Ast, name: Node) -> Option<String> {
+    let name = present(name)?;
+    let literal = if name.kind(ast) == SyntaxKind::ComputedPropertyName {
+        let key = name.expression(ast);
+        if key.kind(ast) == SyntaxKind::Identifier {
+            return None;
+        }
+        key
+    } else {
+        name
+    };
+    matches!(
+        literal.kind(ast),
+        SyntaxKind::Identifier
+            | SyntaxKind::StringLiteral
+            | SyntaxKind::NoSubstitutionTemplateLiteral
+            | SyntaxKind::NumericLiteral
+    )
+    .then(|| literal.text(ast).to_string())
 }
 
 /// Whether the type node `node` is a union, in parentheses.
@@ -1622,4 +1999,17 @@ fn is_class_like(kind: SyntaxKind) -> bool {
         kind,
         SyntaxKind::ClassDeclaration | SyntaxKind::ClassExpression
     )
+}
+
+/// Whether the type node `node` writes `any`, or a union of it (which is
+/// `any`).
+fn writes_any_whole(ast: &crate::ast::Ast, node: Node) -> bool {
+    let is_any = |node| {
+        super::alias_operators::skip_parenthesized_types(ast, node).kind(ast)
+            == SyntaxKind::AnyKeyword
+    };
+    let node = super::alias_operators::skip_parenthesized_types(ast, node);
+    is_any(node)
+        || (node.kind(ast) == SyntaxKind::UnionType
+            && node.types(ast).nodes(ast).iter().any(is_any))
 }

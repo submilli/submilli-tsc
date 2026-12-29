@@ -24,7 +24,7 @@ use submilli_front_end::{BinOp, ExprId, GenericParameters, Ident, MangledName, T
 
 use super::higher_order::FreeCall;
 use super::overload_sets::is_generic_overload_set;
-use super::script::{Binding, Lowerer, Step, Stop};
+use super::script::{Binding, Lowerer, Step, Stop, present};
 use super::shared_arguments::Route;
 use crate::prelude::{
     LiteralValue, Node, OuterExpressionKinds, SymbolId, SyntaxKind, TypeData, TypeFlags,
@@ -129,6 +129,14 @@ impl Lowerer<'_, '_> {
         let converted = node;
         let (inner, reported_at_step) = self.step_to_value(node)?;
         reported_around = reported_around || reported_at_step;
+        // (Stepped to, a use of such a `this` as well, `this satisfies C`,
+        // I-551.)
+        if inner != node
+            && self.past_class.is_some()
+            && let Some(stop) = self.refuse_past_class_use(inner)
+        {
+            return Err(stop);
+        }
         node = inner;
         // A call whose generic result TypeScript infers from a generic
         // argument, instantiated once where it is used, is lowered at that
@@ -321,7 +329,7 @@ impl Lowerer<'_, '_> {
         self.rooted_search.searching = true;
         let mut searched = Ok(());
         while let Some((next, walk_root)) = self.rooted_search.pending.pop() {
-            if let Err(Stop::Failed(failure)) = self.search_under(next, walk_root) {
+            if let Err(Stop::Failed(failure)) = self.search_from(next, walk_root, !walk_root) {
                 searched = Err(failure);
                 break;
             }
@@ -352,7 +360,25 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         let outside = self.outside(ty);
-        if outside != super::types::Outside::Unexpressed || self.is_rooted_type(ty, outside, node) {
+        if self.is_rooted_type(ty, outside, node) {
+            return Ok(());
+        }
+        // (Refused through a declaration of the script refused otherwise:
+        // the fixed program stops at it with no error of its own.)
+        let elsewhere = match outside {
+            super::types::Outside::Unexpressed => {
+                self.rooting(node) == super::alias_roots::Rooting::BesideDeclaration
+            }
+            super::types::Outside::ScriptDeclaration => {
+                if self.names_past_class(ty) {
+                    return Ok(());
+                }
+                !self.applies_own_arguments(node)
+            }
+            _ => return Ok(()),
+        };
+        if elsewhere {
+            self.rooted_search.note_refused(node);
             return Ok(());
         }
         match self.refuse_type_outside(node, ty, outside) {
@@ -374,42 +400,49 @@ impl Lowerer<'_, '_> {
     /// tagged template in an optional chain) is reported, and the
     /// operands the walk would lower are searched, each once. Every such
     /// refusal under the placeholder is reported, where the walk would
-    /// stop at the first. A work list: an expression nests as deep as the
-    /// parser allows.
+    /// stop at the first; but of a node on the way from a use rooted at a
+    /// refused alias, whose operands the walk lowers in turn, none past the
+    /// first operand refused, where the fixed program stops (I-549,
+    /// [`lowers_each_operand`]). A work list: an expression nests as deep
+    /// as the parser allows.
     fn search_under(&mut self, node: Node, walk_root: bool) -> Step<()> {
+        self.search_from(node, walk_root, false)
+    }
+
+    /// [`Self::search_under`] of `node`, itself a use rooted at a refused
+    /// alias where `rooted_root` says.
+    fn search_from(&mut self, node: Node, walk_root: bool, rooted_root: bool) -> Step<()> {
         let ast = self.ast;
         // Each with whether it is walked as a value: a callee and a
         // member's receiver are not (the walk reads a name of a function,
         // a namespace or an enum through its declaration), only searched.
         let mut pending = vec![(node, walk_root)];
-        // The nodes gone through met, each with the length of `pending`
-        // its operands are pushed above and the refusals reported before
-        // them: its own type is weighed after them, where none of them was
-        // refused (the fixed program, an operand of it refused, stops
-        // there, I-537).
-        let mut gone_through: Vec<(Node, usize, usize)> = Vec::new();
+        // The nodes gone through met: its own type is weighed after its
+        // operands, where none of them was refused (the fixed program, an
+        // operand of it refused, stops there, I-537).
+        let mut gone_through: Vec<GoneThrough> = Vec::new();
+        // The rooted uses met here whose operands are searched next, each
+        // from this work list.
+        let mut rooted: FxHashSet<Node> = FxHashSet::default();
+        if rooted_root {
+            rooted.insert(skip_parentheses(ast, node));
+        }
         loop {
-            while let Some(&(through, depth, refusals)) = gone_through.last()
-                && pending.len() <= depth
+            while let Some(last) = gone_through.last()
+                && pending.len() <= last.depth
             {
+                let (through, weighed, stopped) = (last.node, last.weighed, last.stopped);
                 gone_through.pop();
-                if self.refusal_mark() <= refusals
-                    && !self.rooted_search.refused_under.contains(&through)
-                {
+                let mut stopped = stopped;
+                if weighed && !self.rooted_search.refused_under.contains(&through) {
                     self.report_type_through(through)?;
+                    stopped = true;
                 }
-                if self.refusal_mark() > refusals
-                    || self.rooted_search.refused_under.contains(&through)
-                {
-                    // (Itself too: a later search through it, of the
-                    // statement around a unit searched first, finds its
-                    // refusals reported already, I-537.)
-                    self.rooted_search.refused_under.insert(through);
-                    let mut parent = through.parent(ast);
-                    while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
-                        parent = parent.parent(ast);
-                    }
-                    self.rooted_search.refused_under.insert(parent);
+                // (Kept: a later search through it, of the statement around
+                // a unit searched first, finds its refusals reported
+                // already, I-537.)
+                if self.rooted_search.refused_under.contains(&through) {
+                    self.note_refused_operand(through, stopped, &mut gone_through, &mut pending)?;
                 }
             }
             let Some((written, value)) = pending.pop() else {
@@ -449,6 +482,7 @@ impl Lowerer<'_, '_> {
                 if !self.walked_bodies.contains(&next) && self.unlowered_reported.insert(next) {
                     let mark = self.kept_mark();
                     let uses = self.rooted_search.uses_mark();
+                    let stops = self.rooted_search.rooted();
                     let lowered = self.lower_expression(next);
                     self.discard_since(mark);
                     match lowered {
@@ -456,24 +490,58 @@ impl Lowerer<'_, '_> {
                             self.mark_through(uses, next);
                         }
                         Err(Stop::Refused) => {
-                            if self.mark_through(uses, next) {
+                            let rooted_stop = self
+                                .rooted_search
+                                .is_rooted_stop(stops, self.refusal_mark());
+                            let inside = self.mark_through(uses, next);
+                            if inside {
                                 pending.push((written, value));
+                            }
+                            if rooted_stop && !inside {
+                                // (A rooted use itself, met in the search
+                                // under another: what is under it is
+                                // searched here, before what is beside it.)
+                                if self.rooted_search.pending.last() == Some(&(next, false)) {
+                                    self.rooted_search.pending.pop();
+                                    rooted.insert(next);
+                                    pending.push((written, false));
+                                }
+                            } else if !rooted_stop {
+                                // (A refusal of its own, here or reported
+                                // where a name it reads is declared.)
+                                self.rooted_search.refused_under.insert(next);
                             }
                         }
                         Err(Stop::Failed(failure)) => return Err(Stop::Failed(failure)),
                     }
+                    self.rooted_search.forget_uses(uses);
+                }
+                if !self.rooted_search.is_through(next)
+                    && self.rooted_search.refused_under.contains(&next)
+                {
+                    self.note_refused_operand(next, false, &mut gone_through, &mut pending)?;
                 }
                 continue;
+            }
+            // (One an error is in, refused where the walk met it, `s ?? 1`
+            // whose right operand an error says is unreachable: the node
+            // gone through around it is refused too.)
+            if !self.rooted_search.is_through(next)
+                && self.rooted_search.refused_under.contains(&next)
+            {
+                self.note_refused_operand(next, false, &mut gone_through, &mut pending)?;
             }
             // (One gone through is refused for its own type where the fixed
             // program, its operands lowered, refuses it: a cast's written
             // type of a part of its own beside the alias, I-537.)
-            if value
-                && self.search_walks
-                && self.rooted_search.is_through(next)
-                && crate::ast::is_expression_node(ast, next)
-            {
-                gone_through.push((next, pending.len(), self.refusal_mark()));
+            let weighed = value && self.search_walks && self.rooted_search.is_through(next);
+            if (weighed || rooted.remove(&next)) && crate::ast::is_expression_node(ast, next) {
+                gone_through.push(GoneThrough {
+                    node: next,
+                    depth: pending.len(),
+                    weighed,
+                    stopped: false,
+                });
             }
             // A value the walk reaches through operators it steps through,
             // one of which an error is reported at, is the walk's
@@ -493,6 +561,7 @@ impl Lowerer<'_, '_> {
                     continue;
                 }
             }
+            let refusals = self.refusal_mark();
             let refusal = match next.kind(ast) {
                 SyntaxKind::NumericLiteral
                 | SyntaxKind::StringLiteral
@@ -584,7 +653,8 @@ impl Lowerer<'_, '_> {
                     None
                 }
                 SyntaxKind::ObjectLiteralExpression => {
-                    self.object_literal_operands(next, &mut pending)?;
+                    let through = gone_through.last().is_some_and(|last| last.node == next);
+                    self.object_literal_operands(next, through, &mut pending)?;
                     None
                 }
                 SyntaxKind::ArrayLiteralExpression => {
@@ -703,6 +773,16 @@ impl Lowerer<'_, '_> {
             if let Some(construct) = refusal {
                 self.report_unlowered(next, &construct)?;
             }
+            // (What a closure's block holds is refused statement by
+            // statement, and the closure lowered past it.)
+            let of_block = crate::ast::is_function_like(ast, next)
+                && present(next.body(ast)).is_some_and(|body| body.kind(ast) == SyntaxKind::Block);
+            if self.refusal_mark() > refusals && !of_block {
+                self.rooted_search.refused_under.insert(next);
+                if gone_through.last().is_none_or(|last| last.node != next) {
+                    self.note_refused_operand(next, false, &mut gone_through, &mut pending)?;
+                }
+            }
         }
         Ok(())
     }
@@ -746,8 +826,33 @@ impl Lowerer<'_, '_> {
     /// (`literals`), pushed on `pending` in reverse: each property's value,
     /// a computed key before its value, a spread's source; a member of a
     /// kind no literal of the lowering holds is reported.
-    fn object_literal_operands(&mut self, node: Node, pending: &mut Vec<(Node, bool)>) -> Step<()> {
+    fn object_literal_operands(
+        &mut self,
+        node: Node,
+        through: bool,
+        pending: &mut Vec<(Node, bool)>,
+    ) -> Step<()> {
         let ast = self.ast;
+        // (The fixed program finds the literal's members before it lowers
+        // one, and stops at the first of a form it has none of, I-549.)
+        if through {
+            let refused = node.properties(ast).iter().find(|member| {
+                !matches!(
+                    member.kind(ast),
+                    SyntaxKind::PropertyAssignment
+                        | SyntaxKind::ShorthandPropertyAssignment
+                        | SyntaxKind::SpreadAssignment
+                        | SyntaxKind::MethodDeclaration
+                ) || self.is_prototype_property(*member)
+            });
+            if let Some(member) = refused {
+                return if self.is_prototype_property(member) {
+                    self.report_once(member, |lowerer| lowerer.refuse_prototype_property(member))
+                } else {
+                    self.report_unlowered(member, &super::kind_phrase(member.kind(ast)))
+                };
+            }
+        }
         for member in node.properties(ast).iter().rev() {
             match member.kind(ast) {
                 SyntaxKind::PropertyAssignment if self.is_prototype_property(member) => {
@@ -782,6 +887,59 @@ impl Lowerer<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Notes that the operand `operand` of the innermost of the nodes
+    /// gone through, `gone_through`, is refused for a reason of its own:
+    /// that node is so too, and where the walk lowers its operands in turn
+    /// those left of it in `pending` are not searched, as the fixed program
+    /// stops at the first ([`lowers_each_operand`], I-549). One an error is
+    /// in is a placeholder the walk goes past, but where the walk stopped in
+    /// it at one of none (`stopped`).
+    fn note_refused_operand(
+        &mut self,
+        operand: Node,
+        stopped: bool,
+        gone_through: &mut [GoneThrough],
+        pending: &mut Vec<(Node, bool)>,
+    ) -> Step<()> {
+        let ast = self.ast;
+        self.rooted_search.refused_under.insert(operand);
+        let mut parent = operand.parent(ast);
+        while parent.kind(ast) == SyntaxKind::ParenthesizedExpression {
+            parent = parent.parent(ast);
+        }
+        self.rooted_search.refused_under.insert(parent);
+        if let Some(around) = gone_through.last_mut() {
+            self.rooted_search.refused_under.insert(around.node);
+            if !stopped && self.is_error_in_operand(operand, around.node)? {
+                return Ok(());
+            }
+            around.stopped = true;
+            if !lowers_each_operand(ast, around.node) {
+                pending.truncate(around.depth);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether an error is in the operand of `around` that `node` is, or is
+    /// inside. Each parent on the way is charged to the walks' budget, asked
+    /// only where an error is in `around`; past the budget, one is.
+    fn is_error_in_operand(&mut self, node: Node, around: Node) -> Step<bool> {
+        if !self.covering().is_within(self.span(around)?) {
+            return Ok(false);
+        }
+        let ast = self.ast;
+        let mut operand = node;
+        while operand.parent(ast).is_some() && operand.parent(ast) != around {
+            self.charge_alias_walk(1);
+            if self.is_alias_walk_spent() {
+                return Ok(true);
+            }
+            operand = operand.parent(ast);
+        }
+        Ok(self.covering().is_within(self.span(operand)?))
     }
 
     /// Reports `construct` at `node`, which no walk reaches, as its
@@ -1426,7 +1584,14 @@ impl Lowerer<'_, '_> {
             }
             // Its declaration's error is the root; one refused for a use
             // rooted at a refused alias alone makes this read such a use.
-            if self.is_rooted_declaration(symbol)? {
+            // (So does the name of a value merged with a type declaration so
+            // refused, `interface I { s: S }` beside `const I = 1`, whose
+            // value stands, I-551.)
+            if self.is_rooted_declaration(symbol)?
+                || (self.binding(symbol).is_some()
+                    && (self.rooted_search.is_rooted_type_declaration(symbol)
+                        || self.is_root_declaration(symbol)))
+            {
                 let refusals = self.refusal_mark();
                 self.rooted_search.note_rooted(node, refusals);
             } else {
@@ -2259,6 +2424,7 @@ impl Lowerer<'_, '_> {
         ) {
             self.refuse_circular_receiver(callee.expression(ast))?;
         }
+        self.refuse_own_argument_of_rooted(node, callee)?;
         // A callee in parentheses is the callee (`(f)(1)`, `(o.m)(1)`:
         // JavaScript calls what the parentheses hold, with its receiver),
         // and so is one under a `satisfies` or a cast to its own type,
@@ -2748,6 +2914,37 @@ impl Lowerer<'_, '_> {
     }
 }
 
+/// A node the search past a rooted use goes through
+/// ([`Lowerer::search_under`]).
+struct GoneThrough {
+    node: Node,
+    /// The length of the work list its operands are pushed above.
+    depth: usize,
+    /// Whether its own type is weighed after them (not a rooted use's,
+    /// weighed where it was refused).
+    weighed: bool,
+    /// Whether an operand no error is in was refused: the walk stopped at
+    /// this node, whatever error is elsewhere in it.
+    stopped: bool,
+}
+
+/// Whether the walk lowers each operand of the expression `node`, past one
+/// that is refused (`statements`' `sibling`): a conditional's, a `??`'s, a
+/// comma's and an assignment's, and the elements and members of a literal.
+/// It stops at the first refused operand of any other.
+fn lowers_each_operand(ast: &crate::prelude::Ast, node: Node) -> bool {
+    match node.kind(ast) {
+        SyntaxKind::ConditionalExpression
+        | SyntaxKind::ArrayLiteralExpression
+        | SyntaxKind::ObjectLiteralExpression => true,
+        SyntaxKind::BinaryExpression => matches!(
+            node.operator_token(ast).kind(ast),
+            SyntaxKind::QuestionQuestionToken | SyntaxKind::CommaToken | SyntaxKind::EqualsToken
+        ),
+        _ => false,
+    }
+}
+
 /// What a call calls: a script's function by its mangled name, or the value
 /// of the callee expression.
 enum Callee {
@@ -2949,6 +3146,12 @@ impl RootedSearch {
         self.used.insert(node);
     }
 
+    /// Notes that the expression `node`, which a stop of another part left
+    /// refused, is refused for its own too: the fixed program stops at it.
+    pub(super) fn note_refused(&mut self, node: Node) {
+        self.refused_under.insert(node);
+    }
+
     /// Notes a stop of no error of its own and no rooted use: a use of a
     /// declaration refused for its own refusal elsewhere (`refused_elsewhere`,
     /// a read of a refused name), which the fixed program stops at too.
@@ -3107,8 +3310,8 @@ impl Lowerer<'_, '_> {
     /// [`RootedSearch::uses_mark`] was `from`, met a use rooted at a
     /// refused alias inside it (not `unit` itself): the nodes from each
     /// such use up to `unit` are then gone through by a search past it
-    /// ([`RootedSearch::is_through`]). The uses met since `from` are
-    /// handled: each is weighed once, by the innermost unit around it, up
+    /// ([`RootedSearch::is_through`]). The uses met since `from` inside
+    /// `unit` are handled: each is weighed once, by the innermost unit around it, up
     /// a chain of parents as deep as the source.
     pub(super) fn mark_through(&mut self, from: usize, unit: Node) -> bool {
         let ast = self.ast;
@@ -3122,7 +3325,10 @@ impl Lowerer<'_, '_> {
         let mut inside = false;
         let mut way = Vec::new();
         for using in uses {
+            // (The unit itself: a use the unit around it goes past, `i ? 1 :
+            // 2` of a rooted `i`, an argument of a call, I-551.)
             if using == unit {
+                self.rooted_search.uses.push(using);
                 continue;
             }
             way.clear();

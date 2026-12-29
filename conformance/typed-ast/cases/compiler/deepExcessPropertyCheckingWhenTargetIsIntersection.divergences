@@ -1,4 +1,12 @@
-types: 0 of 36 tsc entries compared, 0 differ
+types: 2 of 36 tsc entries compared, 2 differ
+
+line 5: (props) => { return null; }
+  tsc:  (props: TestProps & { children?: number; }) => null
+  ours: (arg0: { children?: number; icon: NestedProp<ITestProps> }) => null
+
+line 23: (props) => { return null; }
+  tsc:  (props: (TestProps | { props2: { x: number; }; }) & { children?: number; }) => null
+  ours: (arg0: { children?: number; icon: NestedProp<ITestProps> } | { children?: number; props2: { x: number } }) => null
 
 errors:
 line 2: ours: The type 'any' is excluded from this language profile. (tsc accepts)

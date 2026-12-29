@@ -609,10 +609,12 @@ fn a_search_past_many_rooted_uses_is_bounded() {
         "{:?}",
         found.last()
     );
+    // (Of the calls, the fixed program lowers each callee's first argument
+    // and stops there: one array is refused, the innermost call's.)
+    let depth = 300;
     let mut source = String::from(
         "type S = symbol;\nfunction g(a: unknown, b: unknown): number { return 1; }\nconst r = ",
     );
-    let depth = 300;
     for _ in 0..depth {
         source.push_str("g(");
     }
@@ -621,14 +623,13 @@ fn a_search_past_many_rooted_uses_is_bounded() {
         let _ = write!(source, ", [{SYM}].length)");
     }
     source.push_str(";\nfunction main(): void {}\n");
-    let found = bounded(&source);
-    assert_eq!(
-        found
-            .iter()
-            .filter(|(at, _)| at == &format!("[{SYM}]"))
-            .count(),
-        depth
-    );
+    let arrays = |source: &str| {
+        let found = bounded(source);
+        let at = format!("[{SYM}]");
+        found.iter().filter(|(place, _)| *place == at).count()
+    };
+    assert_eq!(arrays(&source), 1);
+    assert_eq!(arrays(&source.replacen("symbol", "number", 1)), 1);
 }
 
 #[test]

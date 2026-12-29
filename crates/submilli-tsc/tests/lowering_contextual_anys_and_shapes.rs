@@ -118,8 +118,8 @@ fn banned_as_fixed(body: &str) {
 
 /// [`banned_as_fixed`], with the refusals `residue` beside the ban's error
 /// in both programs: a closure's parameter whose contextual type the
-/// written `any` gives through an alias, a variable's declared type or a
-/// method's type parameter default, which the error does not cover yet
+/// written `any` gives through a variable's declared type or a method's
+/// type parameter default, which the error does not cover yet
 /// (I-761, a cascade in a program with an error).
 fn banned_beside(body: &str, residue: &[&str]) {
     let (found, fixed) = covered_places(body);
@@ -254,11 +254,11 @@ fn a_parameter_whose_any_the_instance_does_not_make_is_refused() {
     for (body, residue) in [
         (
             "type A = any;\nfunction n(x: number, cb: (t: A) => void): void {}\nn(f(1), (t) => { const z = [t]; });",
-            &["t"][..],
+            &[][..],
         ),
         (
             "type CB = (t: any) => void;\nfunction k(x: number, cb: CB): void {}\nk(f(1), (t) => { const z = [t]; });",
-            &["t"],
+            &[],
         ),
         (
             "function k<T>(x: number, cb: (t: T) => void): void {}\nk<any>(f(1), (t) => { const z = [t]; });",

@@ -1058,9 +1058,9 @@ fn a_patterns_method_keys_of_a_walked_classes_this_are_each_refused() {
 #[test]
 fn a_static_this_of_a_walked_class_is_no_instance() {
     // A static block's, a static field's initializer's, a static method's
-    // or accessor's `this` is the class: no instance's unknown member, no pattern of a
-    // value of the type `this` (the fixed program refuses the `this`
-    // itself, which these hide, as at the base: I-551).
+    // or accessor's `this` is the class: no instance's unknown member, no
+    // pattern of a value of the type `this`. A `this` read as a value is
+    // refused for itself, as the fixed program refuses it.
     for (places, body) in [
         (
             COVERED,
@@ -1100,8 +1100,8 @@ fn a_static_this_of_a_walked_class_is_no_instance() {
         ),
     ] as [(Places, &str); 9]
     {
-        let (found, _) = places(body);
-        assert!(found.is_empty(), "{body}: {found:?}");
+        let (found, fixed) = places(body);
+        assert_eq!(found, fixed, "{body}");
     }
 }
 
@@ -1716,4 +1716,27 @@ fn a_type_of_rooted_declarations_is_a_rooted_use_up_to_the_cap_of_parts() {
     let (found, fixed) = wide_rooted_places(300);
     assert_eq!(fixed, [array.clone(), array]);
     assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_covered_root_inside_a_signature_or_beside_the_fixed_forms_hides_no_sibling() {
+    // INT-114's forms with a declaration an error covers for the root.
+    let r = "[1 as unknown as symbol].length";
+    for declared in ["interface I { a: typeof f }", "class I { a = f(1); }"] {
+        for used in [
+            format!("function g(cb: (i: I) => number): number {{ return {r}; }}"),
+            format!("function g(cb: () => I): number {{ return {r}; }}"),
+            format!("function g(o: {{ m(i: I): void }}): number {{ return {r}; }}"),
+            format!("function g(i?: I): number {{ return k(i ? 1 : 2, {r}); }}"),
+            format!("function g(i: Partial<{{ i: I }}>): number {{ return k(1, {r}); }}"),
+        ] {
+            covered_as_fixed(&format!("{declared}\n{used}"));
+        }
+    }
+    covered_as_fixed(&format!(
+        "interface G<T> {{ a: typeof f; t: T }}\nfunction g(x: G<number>): number {{ return k(x.t, {r}); }}"
+    ));
+    covered_as_fixed(&format!(
+        "class C {{ a = f(1); static m(): void {{ const v = [this]; const w = {r}; }} }}"
+    ));
 }

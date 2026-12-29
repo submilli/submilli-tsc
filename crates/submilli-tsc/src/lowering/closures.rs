@@ -324,6 +324,7 @@ impl Lowerer<'_, '_> {
                 .map(|(symbol, name)| (symbol, name, false)),
         };
         let past = header.past;
+        let stops = self.rooted_search.rooted();
         let lowered = self.lower_closure(node, header, bound.map(|bound| bound.0));
         // One whose header a covered or rooted part stopped, its body
         // walked for refusals of their own, is that stop's, whatever its
@@ -334,6 +335,15 @@ impl Lowerer<'_, '_> {
         if let Some(past) = past {
             if let Err(Stop::Failed(failure)) = lowered {
                 return Err(Stop::Failed(failure));
+            }
+            // (Its expression body refused for its own: so is the closure in
+            // the fixed program, which stops at it, I-549.)
+            if matches!(lowered, Err(Stop::Refused))
+                && !self
+                    .rooted_search
+                    .is_rooted_stop(stops, self.refusal_mark())
+            {
+                self.rooted_search.note_refused(node);
             }
             self.walked_bodies.insert(node);
             // (One a rooted part stopped is a rooted use, noted after its
@@ -529,6 +539,9 @@ impl Lowerer<'_, '_> {
             return Err(self.refuse_function_with_properties(at, own));
         }
         match self.lower_type(own) {
+            Ok(Some(_)) if self.is_value_decided(at, own) => {
+                Err(self.refuse_decided_value(at, own))
+            }
             Ok(Some(lowered)) => Ok(lowered),
             Ok(_) => Err(self.refuse_type(at, own)),
             Err(exceeded) => {

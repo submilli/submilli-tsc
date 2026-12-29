@@ -2076,6 +2076,33 @@ impl Lowerer<'_, '_> {
             );
             return Some(self.refuse(node, &construct));
         }
+        // (A static member's `this` as a value, `const { n } = this`: the
+        // class read as one, row `class-values`, as `lower_this` refuses
+        // it, I-551.)
+        // (Not a receiver's, `this.t += 1`, which the member's route reads.)
+        if node.kind(ast) == SyntaxKind::ThisKeyword
+            && is_static_this(ast, node)
+            && super::receivers::access_through(ast, node).is_none()
+        {
+            if let Some(stop) = self.refuse_static_member_through_class(node) {
+                return Some(stop);
+            }
+            // (Where the class is read as a value elsewhere, that error's,
+            // I-756.)
+            if let Some(facts) = self.expression_facts(node)
+                && self.is_made_by_reported_form(facts.ty)
+            {
+                return Some(Stop::Covered);
+            }
+            let name = self
+                .past_class
+                .as_ref()
+                .map(|past| past.declaration.name(ast))
+                .and_then(present)
+                .map_or_else(|| "this".to_string(), |name| self.source_text(name));
+            let construct = format!("the class `{name}` read as a value");
+            return Some(self.refuse(node, &construct));
+        }
         let receiver = match node.kind(ast) {
             SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
                 Some(node.expression(ast))
@@ -2839,6 +2866,12 @@ impl Lowerer<'_, '_> {
             let text = self.source_text(left);
             return self.refuse(left, &format!("the class `{text}` read as a value"));
         }
+        // (A field's read of a type refused for itself, `(new
+        // B<symbol>()).b`: the fixed program lowers the read's type before
+        // its receiver, I-549.)
+        if !is_static && let Some(stop) = self.refuse_own_type_of_field(node) {
+            return stop;
+        }
         // (An instance method read as a value through a cast of the class's
         // `this`, `(this as C).n`: the fixed program's refusal, I-546.)
         if !is_static && let Some(stop) = self.refuse_past_method_value(node) {
@@ -2853,6 +2886,31 @@ impl Lowerer<'_, '_> {
             return stop;
         }
         self.refuse_rooted(node)
+    }
+
+    /// The refusal of `node`, a read of a field of a class refused for a
+    /// covered or rooted stop alone, where its type is refused for itself
+    /// (not through the class, nor a refused alias).
+    fn refuse_own_type_of_field(&mut self, node: Node) -> Option<Stop> {
+        let facts = self.expression_facts(node)?;
+        let (ty, symbol) = (facts.ty, facts.symbol?);
+        let field = self
+            .checker
+            .sym(symbol)
+            .flags
+            .intersects(crate::prelude::SymbolFlags::PROPERTY);
+        if !field || !matches!(self.lower_type(ty), Ok(None)) {
+            return None;
+        }
+        // (Or through a declaration refused through the alias, applied to a
+        // part refused for itself, `H<symbol>`, I-539.)
+        let outside = self.outside(ty);
+        let own = match outside {
+            super::types::Outside::Unexpressed => !self.is_rooted_type(ty, outside, node),
+            super::types::Outside::ScriptDeclaration => self.applies_own_arguments(node),
+            _ => false,
+        };
+        own.then(|| self.refuse_type_outside(node, ty, outside))
     }
 
     /// The stop of `node`, a use of a member through the receiver `left`,

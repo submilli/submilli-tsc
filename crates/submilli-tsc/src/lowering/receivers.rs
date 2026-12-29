@@ -2052,25 +2052,10 @@ impl<'l> Lowerer<'l, '_> {
     /// `this.k.indexOf(5)`), not written, not deleted.
     fn is_receiver_of_member(&self, access: Node) -> bool {
         let ast = self.ast;
-        let outermost = |mut node: Node| {
-            while matches!(
-                node.parent(ast).kind(ast),
-                SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
-            ) {
-                node = node.parent(ast);
-            }
-            node
-        };
-        let receiver = outermost(access);
-        let read = receiver.parent(ast);
-        if !matches!(
-            read.kind(ast),
-            SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
-        ) || read.expression(ast) != receiver
-        {
+        let Some(read) = access_through(ast, access) else {
             return false;
-        }
-        let used = outermost(read);
+        };
+        let used = out_of_assertions(ast, read);
         let parent = used.parent(ast);
         let called = matches!(
             parent.kind(ast),
@@ -2813,6 +2798,29 @@ fn wraps(ast: &crate::prelude::Ast, node: Node, operand: Node) -> bool {
         }
         _ => false,
     }
+}
+
+/// The expression `node` in its parentheses and under its `!`s.
+fn out_of_assertions(ast: &crate::prelude::Ast, mut node: Node) -> Node {
+    while matches!(
+        node.parent(ast).kind(ast),
+        SyntaxKind::ParenthesizedExpression | SyntaxKind::NonNullExpression
+    ) {
+        node = node.parent(ast);
+    }
+    node
+}
+
+/// The access of a member or an element whose receiver the expression
+/// `node` is, through parentheses and `!`; `None` where it is none's.
+pub(super) fn access_through(ast: &crate::prelude::Ast, node: Node) -> Option<Node> {
+    let receiver = out_of_assertions(ast, node);
+    let access = receiver.parent(ast);
+    (matches!(
+        access.kind(ast),
+        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+    ) && access.expression(ast) == receiver)
+        .then_some(access)
 }
 
 /// Whether the expression `node` (out of its wrappers) is read through by

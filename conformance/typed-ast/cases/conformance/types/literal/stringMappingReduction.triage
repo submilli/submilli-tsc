@@ -1,0 +1,1 @@
+line 25 extra: row method-parameter-variance a method's parameter compared contravariantly in the strict relation, which tsc compares bivariantly (O-23)

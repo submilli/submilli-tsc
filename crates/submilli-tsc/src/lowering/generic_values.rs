@@ -278,7 +278,9 @@ impl Lowerer<'_, '_> {
     /// What `step` gives with each of `parameters` written by its name of
     /// `names`, and with memos of its own: what is lowered there names
     /// them so, which is no lowering of the same types elsewhere, and a
-    /// type lowered elsewhere names them by no such name.
+    /// type lowered elsewhere names them by no such name (an alias
+    /// synthesized for a type that names no type parameter is the same in
+    /// both, [`Lowerer::put_synthesized_aside`]).
     pub(super) fn with_named_type_parameters<R>(
         &mut self,
         parameters: &[TypeId],
@@ -288,7 +290,7 @@ impl Lowerer<'_, '_> {
         let aside = PutAside {
             lowered_types: std::mem::take(&mut self.lowered_types),
             lowered_labels: std::mem::take(&mut self.lowered_labels),
-            synthesized_by_type: std::mem::take(&mut self.synthesized_by_type),
+            synthesized_by_type: self.put_synthesized_aside(),
             names: parameters
                 .iter()
                 .zip(names)
@@ -313,7 +315,7 @@ impl Lowerer<'_, '_> {
         }
         self.lowered_types = aside.lowered_types;
         self.lowered_labels = aside.lowered_labels;
-        self.synthesized_by_type = aside.synthesized_by_type;
+        self.take_synthesized_back(aside.synthesized_by_type);
         result
     }
 

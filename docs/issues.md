@@ -8666,7 +8666,7 @@ said:
   declaration of a component left to a root alias is built again past
   it; two walked classes using each other's members, and a covered
   class's uses outside its bodies, as the fixed program. Left: a generic
-  declaration so refused (`G<number>`), I-551 (owner INT-114). Tests:
+  declaration so refused (`G<number>`), I-551 (done by INT-114). Tests:
   `lowering_stops_and_refused_declarations.rs`.
 
 
@@ -8895,9 +8895,9 @@ said:
   through the class's stop (`names_only_rooted_declarations`, the class
   walk's receivers). Left: a later read of a binding of a refused cast in
   a walked body (`const v: C & { z: number } = this as any; k(v.b, R)`
-  reports `R` too), I-549's later-read form (owner INT-114, D-653); a
+  reports `R` too), I-549's later-read form (done by INT-114); a
   setter before a getter of an unwritten result rooted at the alias,
-  I-551 (owner INT-114). Tests: `lowering_stops_and_refused_declarations.rs`.
+  I-551 (done by INT-114). Tests: `lowering_stops_and_refused_declarations.rs`.
 
 ## I-547 — Nested object-literal methods using `this` are superlinear
 
@@ -9133,7 +9133,9 @@ said:
   by its returned values; the covering of a cast under an error asked of
   its written type; the through-alias test followed through declarations
   (a bounded work list); the class context in a field's syntax search.
-- Owner: INT-114 (D-650), the class forms INT-112.
+- Done (INT-114, 2026-12-29, D-1428 to D-1431): every form above but the budget's and what I-2124
+  lists; the fail-safe ones by design stay (D-650). Tests: `lowering_alias_root_cascades.rs`,
+  `lowering_alias_root_forms.rs`.
 
 ## I-550 — A generic function value passed where a `symbol` index signature fails inside the lowering
 
@@ -9311,9 +9313,10 @@ said:
   receivers, the static `this`, the covered default and enum member, the
   closure's whole type, a getter of a duplicate name, the component's
   alias of its own part).
+- Done for INT-114's forms (2026-12-29, D-1428 to D-1431). Tests: `lowering_alias_root_cascades.rs`,
+  `lowering_stops_and_refused_declarations.rs`.
 - Owner: INT-115 (the first form), INT-116 (the forms beside an error)
-  (D-655), INT-114
-  (the others) (D-653).
+  (D-655).
 
 ## I-552 — A long chain of subclasses of a rooted base grows the lowering's memory
 
@@ -13521,8 +13524,9 @@ said:
     any) => void`), a variable's declared type (`const cb: CB = (t) => …`)
     or a method's type parameter default (`each<U = any>(cb: (t: T, u: U)
     => void)`): STC0025 "the type `any`" at the parameter beside the
-    keyword's STC0065 (`k<any>(…)`, a function's `<T = any>` and a
-    parameter of an object type are covered);
+    keyword's STC0065 (`k<any>(…)`, a function's `<T = any>`, a
+    parameter of an object type and, since INT-114, a call's argument
+    through an alias are covered);
   - an object rest target (`let v; ({ ...v } = { a: 1 }); const o = { v
     };`): STC0065 at `{ ...v }`, which TypeScript types `any`
     (`getAssignedType` has no case for it), and STC0025 "the type `any`"
@@ -19490,6 +19494,119 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Not known: whether the pin's own check takes as long on it. No repair or hint is asked for
   there, as the program has no error.
 - Owner: HRD-002.
+
+## I-2124 — The alias-root walk's forms INT-114 leaves
+
+- Programs (INT-114's generated programs, probes and mutated corpus, 2026-12-29), each with `type S =
+  symbol;` and its fixed form `type S = number;`; `Y` is `(1 as unknown as symbol)`, `R` is `[Y].length`:
+  - fail-safe, refused beside the alias where the fixed program refuses nothing of it: a conditional no
+    written shape decides (`S extends { b: 1 } ? symbol : 1`, `C extends { s: S } ? S : symbol` of an
+    interface `C` with that member, `T extends { b?: S } ? symbol : 1` of `{ a: S }`; an `infer A extends string`
+    of `symbol`; a nested one of a true branch, `B extends string ? A : S`), a default of a
+    destructuring target (`[x = Y] = [(1 as unknown as S)]`, `({ x = Y } = …)`), and a `for (const [x]
+    of …)`'s pattern assigned to a declared `x`;
+  - a type an operator alias of the script makes (`type D = S extends number ? symbol : 1`) inside
+    another one that is refused at the use: `null! as { a: H<1>; b: { b: D } }`, `1 as unknown as (S
+    extends Partial<{ a: "a"; b: D }> ? … : G<1>)`, hidden or refused at another part;
+  - hidden, at the base too: an `infer` that takes a rest of a function type's parameters (`X<(x: S, y:
+    string, ...z: boolean[]) => 1>` of `(h: infer A, ...t: infer B) => 1 ? [A, B] : 1`, whose `[y:
+    string, ...z: boolean[]]` has no lowering), and a generic alias whose conditional writes a
+    constructor type (`type X<T> = T extends new () => { a: infer U } ? ["s", U] : S`), refused at its
+    body by the fixed program; one applied beside an `any` (the corpus' `inferTypesWithExtends1.ts`) is
+    refused at each use;
+  - a type error of one program or of both beside a refused operand: a destructured value of the error
+    type before `R` (`k((1 as unknown as S), v1, R)`), a cast to a function type the run cannot check
+    (`null! as unknown as ((x: A) => S)` read through a covered `this.f0`);
+  - an unannotated parameter whose context is a mapped or a conditional type of a refused `any`
+    (`mappedTypeIndexedAccessConstraint.ts`, `callOfConditionalTypeWithConcreteBranches.ts` with `any`
+    for their first `number`).
+  - found by the review (round 1), each beside `const v = null! as (S extends number ? symbol : 1)`-like
+    values the alias decides: a class's method or getter of no written result, or a field, is refused at the value in its body
+    (the base's place), where the fixed program refuses the member; the same method written (`m(): S
+    extends number ? symbol : 1`) hides `[new C().m()]`, as at the base; a field of such a value (`x =
+    f()`) is refused at its reads (`new D().x`), hidden at the base; an interface that inherits such an
+    index signature hides the TS2411 only the fixed program has;
+  - an intersection with an interface that writes its `this` type and has a part of its own (`[A & { a:
+    S }]` of `interface A { p?: this; q: symbol }`) is hidden, as at the base (the walk opens no such
+    interface: its `this` is another type there);
+  - a type error beside an application to a part of its own (`k({ a: nope, b: null! as G<symbol> }, R)`
+    of `interface G<T> { s: S; t: T }`): the fixed program refuses the literal, whose `any` is the
+    error's; here its `G<symbol>` and `R` are refused, at the base nothing;
+  - found by the review (first fix check): a refusal the base has too, at another place (none in the
+    fixed program): `class X extends H<GI<symbol>["s"]> { q() { return [this.t]; } }` of `interface GI<T> {
+    s: S; t: T }` (the base at the clause, here at `q`), `function f<T = GI<symbol>["s"]>(x?: T): T` with
+    `[f()]` (at the call alone), `const v: Map<string, GI<symbol>["s"]> = new Map()` (at the `new`), `class X
+    { p = null! as [S, number?]; q() { const { p } = this; return [p]; } }` (at `q`);
+  - with `type S = any;`, `type X<U> = U | (S extends number ? symbol : 1); const v: X<symbol> = null!;` hides
+    `X<symbol>`, which the base reports (the alias's body is refused); with `type S = { b: symbol };`, the
+    `R` of `k(v.b, R)` is hidden for a `v` of `type X = { [k: string]: I & Q }` (`interface I { s: S }`,
+    `interface Q { q: symbol }`), where the base hides the two refusals of `X` and of `v.b` instead;
+  - found by the review (second fix check): `type P1<T> = Pick<{ a: S; b: T }, "a">; [null! as P1<symbol>]`
+    is refused at the literal, the base not (the argument is told as a part, though the key leaves it
+    out); a member's parameter whose default value the alias decides (`class A { m(x = null! as (S extends
+    number ? symbol : 1)) {} }`) is refused at the value, the base's place, where the fixed program refuses
+    the parameter; and `Pick<GI<symbol>, "s">` moves as `GI<symbol>["s"]` does above;
+  - a type error beside such a parameter with `type S = any;` (`class A { m({ a } = { a: new K().m() }) {
+    return x; } }` of no `x`, where `K`'s `m` returns `null! as D0`): the fixed program refuses `m` for the
+    error's `any`, here hidden, as at the base; `k(v.p, R)` of `const v = { ["p"]: null! as GI<number>, z: R }`
+    reports both `R`s, the fixed program one, the base none;
+  - a conditional the alias does not reach but through a recursive alias (`interface I1 { c: { m: D0 }
+    extends I0 ? symbol : 1 }`, `type D0 = S extends number ? 1 : Pick<{ a: D0 }, "a">`): an application
+    `P0<T>` of another alias that writes `D0` is refused beside it (the base refuses the conditional).
+- Beside them, two refused aliases in one type (`class Z extends K<{ a: symbol; b: B }>` of `type B = {
+  q: symbol }` and `class K<T> { a: S; t: T }`): each is a root, so the use is refused for its
+  `symbol`, which a program with `S` alone fixed leaves to `B`. Nothing to fix.
+- TypeScript: the fixed programs report what is named. Each program has the alias's error, so none is
+  accepted.
+- Owner: INT-098 (D-1432).
+
+## I-2125 — A recursive utility type written in a generic closure's signature
+
+- Program (found by INT-114's review, no refused alias in it; the base gives the same): `type D<X> = 1
+  extends 2 ? 1 : Pick<{ a: D<X>; x: X }, "a" | "x">; { function f<T>(q: T): { a: D<T> } { return null!;
+  } }`.
+- TypeScript: no error. Ours: an internal failure, "a closure is not of the type of its signature".
+- Cause: the alias synthesized for the utility type's application met inside itself (`Pick%u1`,
+  `declarations`' `synthesized_reference`) is kept in a memo that a generic signature's names put
+  aside, so that the closure's own type and its result name two aliases of one type.
+- Done in part by INT-114 (D-1434): an alias that names no type parameter is shared by the signature and
+  what is around it (`shared_synthesized`), so that `type D = 1 extends 2 ? 1 : Pick<{ a: D }, "a">` in
+  such a signature lowers. Left: one that names the signature's own type parameter, as above.
+- Owner: INT-098.
+
+## I-2126 — A call whose type parameter's default names one the call writes, beside its argument's error
+
+- Program (found by INT-114's review; the base gives the same, no refused alias in it): `function f<T, U
+  = T>(x: T): U { return null!; } const v = [f<number>("a")];`.
+- TypeScript: TS2345 at `"a"`. Ours: TS2345 and an internal failure, "a type names a type parameter
+  outside its scope". With `f<number>(1)`, no error, as TypeScript.
+- Owner: INT-098.
+
+## I-2127 — A literal of many spreads of a wide class
+
+- Program (found by INT-114's review; the base takes the same time, no refused alias in it): `class K {
+  p0: number = 0; … p999: number = 0; }` and `const o = { ...new K(), ...new K(), … };` of 1,000
+  spreads: more than 60 seconds; of 300 properties and 300 spreads, 2.1 seconds. The time grows with
+  the product of the two and the spreads' number again: it ends.
+- Beside it: each generic signature copies the memo of synthesized aliases twice (`shared_synthesized`,
+  INT-114), so 3,000 recursive `type D<i> = 1 extends 2 ? 1 : Pick<{ a: D<i> }, "a">` beside 3,000 generic
+  closures take 3.1 seconds (2.6 at INT-114's base, which is quadratic there too); and a chain of
+  literals that spread the one before after a member of their own (`{ x1: 1, ...a0 }`) reads all its
+  properties at each. So do the uses of a mapped type of a wide interface refused for a part of its own
+  (`Partial<Q>`, 300 members, some thousands of uses): each reads the members that may be refused, and
+  past the walks' budget the later uses are told by the base's rule.
+- TypeScript: no error.
+- Owner: HRD-002.
+
+## I-2128 — A refused interface that a recursive utility type of its base names
+
+- Program (found by INT-114's review; the base gives the same, no refused alias in it): `interface GI<T> {
+  u?: Required<R<number>> }` and `interface R<T> extends GI<T> { r: R<T[]>; me: this }`.
+- TypeScript: no error. Ours: the refusal of `this`, and an internal failure, "a type names a type of
+  the tree's package it does not declare". Without `me: this`, no error.
+- Cause (not confirmed): the type synthesized for `Required<R<number>>` stays in the tree past the
+  refusal of the interface `R` it names.
+- Owner: INT-098.
 
 ## I-2154 — A member written on an object that the value's own right side replaced counts as the value's
 

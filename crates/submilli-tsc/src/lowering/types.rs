@@ -254,6 +254,8 @@ impl Lowerer<'_, '_> {
             {
                 Err(self.refuse_written_type(at, at, t))
             }
+            // (So is a value of such a type, I-549.)
+            Ok(Some(_)) if self.is_value_decided(at, t) => Err(self.refuse_decided_value(at, t)),
             Ok(Some(lowered)) => Ok(lowered),
             Ok(None) => Err(self.refuse_type(at, t)),
             Err(exceeded) => {

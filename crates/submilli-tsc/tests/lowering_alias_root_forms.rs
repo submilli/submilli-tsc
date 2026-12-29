@@ -7,8 +7,9 @@
 //! construct lowers each, searched past a rooted use (I-537); an
 //! application of a declaration refused through the alias, beside an
 //! argument of its own (I-539). Each case is held to what the fixed
-//! program (`type S = number`) refuses; the forms the walk leaves fail-safe
-//! are held to their cascade (D-650).
+//! program (`type S = number`) refuses; a type the alias decides away is
+//! held to its cascade (D-650). The forms INT-114 added are in
+//! `lowering_alias_root_cascades.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -121,21 +122,6 @@ fn refused_beside_the_alias(body: &str, at: &str) {
     let (found, fixed) = places(body);
     assert!(fixed.is_empty(), "{body}: {fixed:?}");
     assert_eq!(found, [at.to_string()], "{body}");
-}
-
-/// Asserts that `body` beside the alias gives what the fixed program
-/// refuses and `beyond` too: the search past a rooted use reports a
-/// sibling the fixed program's walk stops before, or a part the walk
-/// takes as reaching (a fail-safe cascade, D-650).
-fn refused_beyond_the_fixed(body: &str, beyond: &[&str]) {
-    let (found, mut fixed) = places(body);
-    assert!(
-        !fixed.is_empty(),
-        "{body}: the fixed program refuses nothing"
-    );
-    fixed.extend(beyond.iter().map(ToString::to_string));
-    fixed.sort();
-    assert_eq!(found, fixed, "{body}");
 }
 
 /// Asserts that `source` gives its diagnostics in under 20 seconds.
@@ -611,57 +597,40 @@ fn a_result_the_alias_decides_away_stays_refused_beside_it() {
         "S extends number ? 1 : symbol",
     );
     refused_beside_the_alias(
-        "function f(x: Exclude<S | symbol, symbol>): void {}",
-        "Exclude<S | symbol, symbol>",
-    );
-    refused_beside_the_alias(
         "type F<T> = T extends { a: infer A } ? A : never;\nfunction f(x: F<{ a: S } & { a: symbol }>): void {}",
         "F<{ a: S } & { a: symbol }>",
     );
 }
 
 #[test]
-fn a_search_past_a_rooted_use_reports_what_the_fixed_walk_stops_before() {
-    // The fixed program stops at the getter; the search reports the
-    // setter too.
-    refused_beyond_the_fixed(
-        &format!(
-            "const o = {{ a: {C}, get g() {{ return 1; }}, set g(x: number) {{}} }};\nconst v = [o];"
-        ),
-        &["set g(x: number) {}"],
-    );
+fn a_search_past_a_rooted_use_reports_what_the_fixed_walk_reaches() {
+    // The fixed program stops at the getter, and so does the search: the
+    // setter behind it is not reported.
+    refused_as_once_fixed(&format!(
+        "const o = {{ a: {C}, get g() {{ return 1; }}, set g(x: number) {{}} }};\nconst v = [o];"
+    ));
     // The fixed program stops at the first argument, and so does the
     // program beside the alias: the cast of a rooted operand is refused
     // for its written type (INT-112).
     refused_as_once_fixed(&format!(
         "function g(a: unknown, b: unknown): void {{}}\ng({C} as S | symbol, {Y});"
     ));
-    // A computed member after a spread is not taken as overriding.
-    refused_beyond_the_fixed(
-        &format!(
-            "const key = \"j\";\nconst s = {{ j: {Y} }};\nconst o = {{ ...s, [key]: {C} }};\nconst v = [o];"
-        ),
-        &["[o]", "{ ...s, [key]: (1 as unknown as S) }"],
-    );
-    // A return type the function infers, or one of a `typeof`: every
-    // argument reaches.
-    refused_beyond_the_fixed(
-        &format!("function mk<T>(x: T, y: symbol) {{ return x; }}\nconst v = [mk({C}, {Y})];"),
-        &["[mk((1 as unknown as S), (1 as unknown as symbol))]"],
-    );
-    refused_beyond_the_fixed(
-        &format!(
-            "const k = {C};\nfunction mk<T>(x: T, y: symbol): T | typeof k {{ return x; }}\nconst v = [mk({C}, {Y})];"
-        ),
-        &["[mk((1 as unknown as S), (1 as unknown as symbol))]"],
-    );
-    // A later spread's members are not taken as overriding.
-    refused_beyond_the_fixed(
-        &format!(
-            "const s = {{ j: {Y} }};\nconst t = {{ j: {C} }};\nconst o = {{ ...s, ...t }};\nconst v = [o.j];"
-        ),
-        &["{ ...s, ...t }"],
-    );
+    // A computed member of a literal key after a spread overrides.
+    refused_as_once_fixed(&format!(
+        "const key = \"j\";\nconst s = {{ j: {Y} }};\nconst o = {{ ...s, [key]: {C} }};\nconst v = [o];"
+    ));
+    // A return type the function infers, or one of a `typeof`: the
+    // arguments whose type parameter the result names.
+    refused_as_once_fixed(&format!(
+        "function mk<T>(x: T, y: symbol) {{ return x; }}\nconst v = [mk({C}, {Y})];"
+    ));
+    refused_as_once_fixed(&format!(
+        "const k = {C};\nfunction mk<T>(x: T, y: symbol): T | typeof k {{ return x; }}\nconst v = [mk({C}, {Y})];"
+    ));
+    // A later spread's members override.
+    refused_as_once_fixed(&format!(
+        "const s = {{ j: {Y} }};\nconst t = {{ j: {C} }};\nconst o = {{ ...s, ...t }};\nconst v = [o.j];"
+    ));
 }
 
 // ---------------------------------------------------------------------
@@ -725,11 +694,8 @@ fn an_alias_a_generic_alias_writes_decides_its_application() {
 fn an_indexed_access_into_an_application_keeps_a_member_of_no_written_name() {
     refused_as_once_fixed(r#"function f(x: Readonly<{ a: S; ["b"]: symbol }>["b"]): void {}"#);
     refused_as_once_fixed(r#"function f(x: Partial<{ a: S; ["b"]: symbol }>["b"]): void {}"#);
-    // Kept beside another key (fail-safe, I-549).
-    refused_beside_the_alias(
-        r#"function f(x: Readonly<{ a: S; ["b"]: symbol }>["a"]): void {}"#,
-        r#"Readonly<{ a: S; ["b"]: symbol }>["a"]"#,
-    );
+    // Not kept beside another key.
+    rooted_at_alias(r#"function f(x: Readonly<{ a: S; ["b"]: symbol }>["a"]): void {}"#);
     // A method member at another key, an intrinsic mapping that lowers.
     rooted_at_alias(r#"function f(x: Readonly<{ a: S; m(): symbol }>["a"]): void {}"#);
     rooted_at_alias(r#"function f(x: [S, Uppercase<"a">]): void {}"#);
@@ -898,118 +864,76 @@ fn each_operand_a_construct_lowers_is_a_unit_past_a_rooted_use() {
 }
 
 #[test]
-fn the_forms_the_walk_takes_whole_stay_refused_beside_the_alias() {
-    // Fail-safe (I-549): a conditional of a union argument, an indexed
-    // access of no literal key of a parameter, into a tuple or of a
-    // default key, `keyof` of a computed name, a rest `infer` of another
-    // length.
-    for (body, at) in [
-        (
-            "type F<T, U> = U extends string ? [U] : T;\nfunction f(x: F<S, symbol | number>): void {}",
-            "F<S, symbol | number>",
-        ),
-        (
-            r#"type F<T, K extends keyof T = "a" & keyof T> = T[K];
+fn the_forms_the_walk_once_took_whole_are_refused_as_once_fixed() {
+    // A conditional of a union argument, an indexed access of no literal
+    // key of a parameter, into a tuple or of a default key, `keyof` of a
+    // computed name, a rest `infer` of another length.
+    for body in [
+        "type F<T, U> = U extends string ? [U] : T;\nfunction f(x: F<S, symbol | number>): void {}",
+        r#"type F<T, K extends keyof T = "a" & keyof T> = T[K];
 function f(x: F<{ a: S; b: symbol }>): void {}"#,
-            "F<{ a: S; b: symbol }>",
-        ),
-        (
-            "type F<T, K extends keyof T> = T[K];\nfunction f(x: F<{ a: S; b: symbol }, keyof { a: 1 }>): void {}",
-            "F<{ a: S; b: symbol }, keyof { a: 1 }>",
-        ),
-        (
-            r#"type F<T, K extends keyof T> = T[K];
+        "type F<T, K extends keyof T> = T[K];\nfunction f(x: F<{ a: S; b: symbol }, keyof { a: 1 }>): void {}",
+        r#"type F<T, K extends keyof T> = T[K];
 function f(x: F<[S, symbol], "0">): void {}"#,
-            r#"F<[S, symbol], "0">"#,
-        ),
-        (
-            r#"function f(x: Readonly<[S, symbol]>["0"]): void {}"#,
-            r#"Readonly<[S, symbol]>["0"]"#,
-        ),
-        (
-            r#"function f(x: [S, symbol]["0"]): void {}"#,
-            r#"[S, symbol]["0"]"#,
-        ),
-        (
-            r#"type U = S | keyof { ["a"]: symbol };
+        r#"function f(x: Readonly<[S, symbol]>["0"]): void {}"#,
+        r#"function f(x: [S, symbol]["0"]): void {}"#,
+        r#"type U = S | keyof { ["a"]: symbol };
 function f(x: U): void {}"#,
-            r#"S | keyof { ["a"]: symbol }"#,
-        ),
+        "type F<T> = T extends [infer A, ...infer B] ? A : never;\nfunction f(x: F<[S, symbol, number]>): void {}",
     ] {
-        refused_beside_the_alias(body, at);
+        rooted_at_alias(body);
     }
     // (The fixed program reports TypeScript's TS2536 at `T["a"]`.)
-    refused_beyond_the_fixed(
+    refused_as_once_fixed(
         r#"type F<T> = T["a"];
 function f(x: F<{ a: S; b: symbol }>): void {}"#,
-        &["F<{ a: S; b: symbol }>"],
     );
-    refused_beyond_the_fixed(
+    refused_as_once_fixed(
         r#"type F<K extends "a" | "b"> = { a: S; b: symbol }[K];
 function f(x: F<"a">): void {}"#,
-        &[r#"F<"a">"#],
     );
-    refused_beside_the_alias(
-        "type F<T> = T extends [infer A, ...infer B] ? A : never;\nfunction f(x: F<[S, symbol, number]>): void {}",
-        "F<[S, symbol, number]>",
-    );
-    // Where no answer is kept: a composite past the told depth, a literal
+
+    // A composite of nested literals, a literal
     // of methods, a tuple of an optional element.
     for part in [
         "[[[[[1]]]]]",
         "{ m() { return 1; } }",
         "[1, 2] as [number, number?]",
     ] {
-        refused_beside_the_alias(
-            &format!("const g = <T>(t: T) => {{ const v = [{C}, {part}]; return t; }};"),
-            &format!("[{C}, {part}]"),
-        );
+        rooted_at_alias(&format!(
+            "const g = <T>(t: T) => {{ const v = [{C}, {part}]; return t; }};"
+        ));
     }
     // A call inferring a parameter of a bound, a parameter of no
     // annotation.
-    refused_beside_the_alias(
-        &format!(
-            "function mk<T, U extends T>(x: T, y: U): U {{ return y; }}\nconst v = [mk({C}, {C})];"
-        ),
-        "[mk((1 as unknown as S), (1 as unknown as S))]",
-    );
-    refused_beside_the_alias(
-        &format!(
-            "const k = {C};\nfunction mk<T, U extends typeof k>(x: T, y: U): T {{ return x; }}\nconst v = [mk({C}, {C})];"
-        ),
-        "[mk((1 as unknown as S), (1 as unknown as S))]",
-    );
-    refused_beyond_the_fixed(
-        &format!("function mk<T>(x: T, y = {Y}): T {{ return x; }}\nconst v = [mk({C}, {Y})];"),
-        &["[mk((1 as unknown as S), (1 as unknown as symbol))]"],
-    );
+    rooted_at_alias(&format!(
+        "function mk<T, U extends T>(x: T, y: U): U {{ return y; }}\nconst v = [mk({C}, {C})];"
+    ));
+    rooted_at_alias(&format!(
+        "const k = {C};\nfunction mk<T, U extends typeof k>(x: T, y: U): T {{ return x; }}\nconst v = [mk({C}, {C})];"
+    ));
+    refused_as_once_fixed(&format!(
+        "function mk<T>(x: T, y = {Y}): T {{ return x; }}\nconst v = [mk({C}, {Y})];"
+    ));
     // (A receiver of a part of its own is refused where it is declared.)
     refused_as_once_fixed(&format!(
         "class B<T, U extends T> {{ m(x: T): U {{ return null!; }} }}\nfunction h(b: B<S | symbol, S>): void {{ const v = [b.m({Y})]; }}"
     ));
     // A spread of no written members; an evolving array's mutation and
     // assignments of no written value.
-    refused_beyond_the_fixed(
-        &format!(
-            "function mk(c: boolean) {{ if (c) {{ return {{ j: {Y} }}; }} return {{ j: 1 }}; }}\nconst o = {{ ...mk(true), j: {C} }};\nconst v = [o.j];"
-        ),
-        &["{ ...mk(true), j: (1 as unknown as S) }"],
-    );
+    refused_as_once_fixed(&format!(
+        "function mk(c: boolean) {{ if (c) {{ return {{ j: {Y} }}; }} return {{ j: 1 }}; }}\nconst o = {{ ...mk(true), j: {C} }};\nconst v = [o.j];"
+    ));
     // (The fixed program's `x` of `x.push` lowers since INT-119, D-665.)
-    refused_beside_the_alias(
-        &format!("let x;\nx = [];\nx.push({C});\nconst v = [x];"),
-        "[x]",
-    );
+    rooted_at_alias(&format!("let x;\nx = [];\nx.push({C});\nconst v = [x];"));
     for assigned in [format!("x ||= {C};"), format!("[x] = [{C}];")] {
-        refused_beyond_the_fixed(
-            &format!("let x: S | symbol = {C};\n{assigned}\nconst v = [x];"),
-            &["[x]"],
-        );
+        refused_as_once_fixed(&format!(
+            "let x: S | symbol = {C};\n{assigned}\nconst v = [x];"
+        ));
     }
-    refused_beyond_the_fixed(
-        &format!("let x: S | symbol = {C};\nfor (x of [{C}]) {{}}\nconst v = [x];"),
-        &["[x]", "x"],
-    );
+    refused_as_once_fixed(&format!(
+        "let x: S | symbol = {C};\nfor (x of [{C}]) {{}}\nconst v = [x];"
+    ));
 }
 
 // ---------------------------------------------------------------------
@@ -1042,14 +966,8 @@ fn a_declarations_type_the_alias_decides_is_refused_once_the_types_are_settled()
     // Of no part of its own: nothing.
     rooted_at_alias("class K { m(x: S extends number ? 1 : 2): void {} }");
     rooted_at_alias("type Q = S extends number ? 1 : 2;");
-    // In a generic signature's names, at the written type (the fixed
-    // program refuses the closure, D-650).
-    let (found, fixed) = places("const v = <T,>(x: T): (S extends number ? symbol : 1) => null!;");
-    assert_eq!(found, ["(S extends number ? symbol : 1)"]);
-    assert_eq!(
-        fixed,
-        ["<T,>(x: T): (S extends number ? symbol : 1) => null!"]
-    );
+    // In a generic signature's names: the closure, as the fixed program.
+    refused_as_once_fixed("const v = <T,>(x: T): (S extends number ? symbol : 1) => null!;");
 }
 
 #[test]
@@ -1136,15 +1054,14 @@ fn a_function_whose_header_the_gate_refuses_is_no_function_of_the_tree() {
     ] {
         refused_as_once_fixed(body);
     }
-    // A read of it is that refusal's too, with no internal failure (the
-    // fixed program refuses the read of a function of a `symbol`
-    // parameter for itself as well: a later read, recorded in I-549).
+    // A read of it is refused where the fixed program refuses the read of
+    // a function of a `symbol` parameter for itself as well, with no
+    // internal failure.
     for body in [
         "function f(x?: Exclude<S | symbol, S>): void {}\nconst g = [f];",
         "function f(x: Exclude<S | symbol, S>): void {}\nfunction h(): void { const g = f; }",
     ] {
-        let (found, _) = places(body);
-        assert_eq!(found, ["Exclude<S | symbol, S>"], "{body}");
+        refused_as_once_fixed(body);
     }
 }
 

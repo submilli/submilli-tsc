@@ -623,6 +623,9 @@ impl<'l> Lowerer<'l, '_> {
         match self.lower_type(t) {
             Ok(Some(ty)) => {
                 self.refuse_hidden_error_type(t, at)?;
+                if self.is_value_decided(at, t) {
+                    return Err(self.refuse_decided_value(at, t));
+                }
                 Ok(ty)
             }
             Ok(None) => {

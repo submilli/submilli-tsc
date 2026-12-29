@@ -1,4 +1,4 @@
-types: 21 of 68 tsc entries compared, 8 differ
+types: 25 of 68 tsc entries compared, 8 differ
 
 line 3: x
   tsc:  T[K] & ({} | null)

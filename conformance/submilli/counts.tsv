@@ -28,7 +28,7 @@ excluded	generic-value-conversions	6
 excluded	import-cycles	3
 excluded	import-equals	68
 excluded	interface-merging	17
-excluded	not-lowered	293
+excluded	not-lowered	291
 excluded	prototype-mutation	9
 excluded	require	8
 excluded	runtime-evaluation	12
@@ -57,7 +57,7 @@ option-mismatch		3341
 pass		1669
 relax	named-iterator-protocol	3
 relax	typed-multi-catch	1
-strict	any-ban	193
+strict	any-ban	195
 strict	array-invariance	1
 strict	assertion-predicates	2
 strict	cast-targets	1
@@ -148,7 +148,7 @@ row	no-function-type	6
 row	nominal-classes	122
 row	nominal-enums	12
 row	nominal-method-interfaces	7
-row	not-lowered	801
+row	not-lowered	795
 row	object-type-truthiness	1
 row	optional-member-width	37
 row	overload-type-parameter-erasure	3

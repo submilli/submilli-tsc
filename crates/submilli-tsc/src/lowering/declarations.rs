@@ -53,8 +53,8 @@ use super::types::{Lowered, NotLowered, Outside, Walk};
 use crate::ast::Ast;
 use crate::enum_values::{EnumValues, enum_values};
 use crate::prelude::{
-    Checker, LiteralValue, ModifierFlags, Node, SignatureId, SignatureKind, SymbolFlags, SymbolId,
-    SyntaxKind, TypeId,
+    Checker, IndexInfoId, LiteralValue, ModifierFlags, Node, SignatureId, SignatureKind,
+    SymbolFlags, SymbolId, SyntaxKind, TypeId,
 };
 use crate::scanner_util::get_token_pos_of_node;
 use crate::sources::{Files, literal_text, text_of};
@@ -2224,6 +2224,23 @@ impl Lowerer<'_, '_> {
             })
     }
 
+    /// Whether the refused declaration `symbol` of the script declares type
+    /// parameters and is refused for a covered or rooted stop alone, or
+    /// only through such declarations (`RootedSearch::note_type`): the
+    /// fixed program lowers it, so that an application of it is a rooted
+    /// use, but for its arguments refused for themselves (I-551).
+    pub(super) fn is_generic_root(&self, symbol: SymbolId) -> bool {
+        self.rooted_search.is_rooted_type_declaration(symbol)
+            && self
+                .library
+                .script()
+                .and_then(|script| script.of_symbol(symbol))
+                .is_some_and(|script_type| {
+                    script_type.is_refused()
+                        && !script_type.declaration.type_parameters(self.ast).is_empty()
+                })
+    }
+
     /// Whether the build of `script_type`, just refused, stopped at a part
     /// an error covers, or at one rooted at a refused alias, alone (I-542):
     /// of a class, one whose bodies are walked past the stop
@@ -2800,6 +2817,11 @@ impl Lowerer<'_, '_> {
         let lowered =
             self.lower_part_or_why(|lowerer, walk| lowerer.lower_index_signatures(&infos, 1, walk));
         match lowered {
+            // (One written of a refused alias that decides it, beside a part
+            // of its own the fixed program keeps, is refused, I-549.)
+            Ok(Ok(_)) if self.is_index_signature_decided(&infos) => {
+                Err(self.refuse_index_signatures(&script_type.name, at))
+            }
             // An interface's `keyof` holds `number` beside a `string`
             // signature, wherever the signature comes from (one inherited
             // from `Record<string, V>`, a mapped type's, too): only a mapped
@@ -2821,19 +2843,52 @@ impl Lowerer<'_, '_> {
             }
             // A type the script declares, refused at its own declaration.
             Ok(Err(Outside::ScriptDeclaration)) => Err(self.refused_elsewhere()),
-            // A key or value of no lowering.
-            Ok(Err(_)) => {
-                let construct = format!(
-                    "the index signatures of the interface `{}`",
-                    script_type.name
-                );
-                Err(self.refuse(at, &construct))
+            // A key or value of no lowering, for a refused alias alone or not.
+            Ok(Err(_)) if !infos.is_empty() && self.are_signatures_rooted(&infos) => {
+                Err(self.refuse_rooted(at))
             }
+            Ok(Err(_)) => Err(self.refuse_index_signatures(&script_type.name, at)),
             Err(limit) => {
                 let span = self.span(at)?;
                 Err(Stop::Failed(limit.into_failure(Some(span))))
             }
         }
+    }
+
+    /// The refusal at `at` of the index signatures of the interface named
+    /// `interface`.
+    pub(super) fn refuse_index_signatures(&mut self, interface: &str, at: Node) -> Stop {
+        let construct = format!("the index signatures of the interface `{interface}`");
+        self.refuse(at, &construct)
+    }
+
+    /// Whether the value one of the index signatures `infos` writes is a
+    /// type a refused alias decides ([`Self::is_decided_by_refused_alias`]).
+    fn is_index_signature_decided(&mut self, infos: &[IndexInfoId]) -> bool {
+        let ast = self.ast;
+        infos.iter().any(|info| {
+            let declaration = self.checker.index_info(*info).declaration;
+            declaration.is_some()
+                && declaration.kind(ast) == SyntaxKind::IndexSignature
+                && present(declaration.type_(ast))
+                    .is_some_and(|written| self.is_decided_by_refused_alias(written))
+        })
+    }
+
+    /// Whether each of the index signatures `infos` is one the script
+    /// writes whose key lowers, and whose value does or is rooted at a
+    /// refused alias.
+    fn are_signatures_rooted(&mut self, infos: &[IndexInfoId]) -> bool {
+        infos.iter().all(|info| {
+            let info = self.checker.index_info(*info);
+            let (key, value, declaration) = (info.key_type, info.value_type, info.declaration);
+            let written = present(declaration).and_then(|at| present(at.type_(self.ast)));
+            written.is_some_and(|written| {
+                matches!(self.lowers(key), Ok(true))
+                    && (matches!(self.lowers(value), Ok(true))
+                        || self.is_rooted_at_refused_alias(written))
+            })
+        })
     }
 
     /// Whether the type the member `member` of the declaration `owner`
@@ -4050,6 +4105,49 @@ impl Lowerer<'_, '_> {
                 .map(Type::TypeVar)
                 .collect(),
         ))
+    }
+
+    /// The memo of synthesized aliases, put aside while a generic
+    /// signature's type parameters are written by names of its own: the
+    /// aliases that name no type parameter ([`Self::shared_synthesized`])
+    /// are left, so that a type has one alias in the signature and out of
+    /// it (a closure's own type and its result are compared, I-2125).
+    pub(super) fn put_synthesized_aside(&mut self) -> FxHashMap<TypeId, usize> {
+        let shared = self.shared_synthesized();
+        std::mem::replace(&mut self.synthesized_by_type, shared)
+    }
+
+    /// Takes back the memo `aside` ([`Self::put_synthesized_aside`]), with
+    /// the aliases made meanwhile that name no type parameter.
+    pub(super) fn take_synthesized_back(&mut self, aside: FxHashMap<TypeId, usize>) {
+        let shared = self.shared_synthesized();
+        self.synthesized_by_type = aside;
+        for (t, index) in shared {
+            self.synthesized_by_type.entry(t).or_insert(index);
+        }
+    }
+
+    /// The synthesized aliases of the memo that name no type parameter:
+    /// none while one is not complete, whose type parameters one that
+    /// refers to it would name too.
+    fn shared_synthesized(&self) -> FxHashMap<TypeId, usize> {
+        if self.synthesized_by_type.values().any(|index| {
+            self.synthesized
+                .get(*index)
+                .is_none_or(|alias| alias.body.is_none())
+        }) {
+            return FxHashMap::default();
+        }
+        self.synthesized_by_type
+            .iter()
+            .filter(|(_, index)| {
+                self.synthesized
+                    .get(**index)
+                    .and_then(|alias| alias.generics.as_ref())
+                    .is_some_and(Vec::is_empty)
+            })
+            .map(|(t, index)| (*t, *index))
+            .collect()
     }
 
     /// `body`, the lowered type of the utility type's application `t`; if

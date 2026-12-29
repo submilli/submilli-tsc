@@ -95,6 +95,7 @@
     clippy::cast_precision_loss
 )]
 
+mod alias_flows;
 mod alias_operators;
 mod alias_roots;
 mod alias_values;

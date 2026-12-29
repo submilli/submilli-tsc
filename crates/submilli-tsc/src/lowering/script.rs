@@ -22,6 +22,7 @@ use submilli_front_end::{
     TypePredicate, TypedAst,
 };
 
+use super::alias_roots::Rooting;
 use super::covering::Covering;
 use super::declarations::ScriptTypes;
 use super::declared::Library;
@@ -1582,8 +1583,8 @@ impl Lowerer<'_, '_> {
     /// the subset, each of its parameters' and its result's types lowered
     /// or so rooted, and one so rooted
     /// (`lower_function` refuses it at that part, with no error of its
-    /// own), its type parameters' bounds and defaults too; of no
-    /// predicate.
+    /// own), its type parameters' bounds and defaults, and the type its
+    /// predicate asserts, too.
     fn is_rooted_function(&mut self, declaration: Node) -> Step<bool> {
         let ast = self.ast;
         if !self.header_is_lowerable(declaration) {
@@ -1612,14 +1613,19 @@ impl Lowerer<'_, '_> {
             parts.push((declared, present(parameter.type_(ast)).unwrap_or(parameter)));
         }
         let signature = self.checker.get_signature_from_declaration(declaration);
-        if !matches!(
-            self.signature_predicate(signature),
-            SignaturePredicate::Absent
-        ) {
-            return Ok(false);
+        let site = return_site(ast, declaration).unwrap_or(declaration);
+        // (A type guard's, or an assertion's, asserted type is a part, at
+        // the predicate written, I-551; a malformed one is the pin's error.)
+        match self.signature_predicate(signature) {
+            SignaturePredicate::Absent => {}
+            SignaturePredicate::OfParameter { asserted, .. }
+            | SignaturePredicate::OfThis { asserted, .. } => {
+                parts.extend(asserted.map(|asserted| (asserted, site)));
+            }
+            SignaturePredicate::Malformed => return Ok(false),
         }
         let result = self.result_type(declaration);
-        parts.push((result, return_site(ast, declaration).unwrap_or(declaration)));
+        parts.push((result, site));
         // (A type limit fails at its part, as `lowerable_signature`'s and
         // the fixed program's lowering of it do.)
         let mut rooted = false;
@@ -3454,6 +3460,7 @@ impl Lowerer<'_, '_> {
         match super::not_lowered(self.files, node, construct, self.checked()) {
             Ok(diagnostic) => {
                 self.refusals.push(diagnostic);
+                self.rooted_search.note_refused(node);
                 Stop::Refused
             }
             Err(failure) => Stop::Failed(failure),
@@ -4079,10 +4086,13 @@ impl Lowerer<'_, '_> {
             }
             // Written through an alias that was refused, the alias's where
             // the alias is its whole cause (`alias_roots`, I-456, I-482).
-            super::types::Outside::Unexpressed if self.is_rooted_type(t, outside, node) => {
-                return self.refuse_rooted(node);
-            }
-            super::types::Outside::Unexpressed => {}
+            // (Beside a declaration of the script refused otherwise, that
+            // refusal's, as in the fixed program, I-551.)
+            super::types::Outside::Unexpressed => match self.rooting(node) {
+                Rooting::Alone => return self.refuse_rooted(node),
+                Rooting::BesideDeclaration => return self.refused_elsewhere(),
+                Rooting::None => {}
+            },
         }
         self.refuse_type_for_itself(node, t)
     }
@@ -4207,6 +4217,31 @@ impl Lowerer<'_, '_> {
         }
     }
 
+    /// The refusal of the value `node` of the type `t`, which lowers but
+    /// which a refused alias of the script decides ([`Self::is_value_decided`]):
+    /// its error, naming the value and the type written of the alias
+    /// ([`Self::deciding_type_of`]), or the stop of an error that covers it;
+    /// a use of a function so decided is its declaration's
+    /// ([`Self::reads_decided_function`]).
+    pub(super) fn refuse_decided_value(&mut self, node: Node, t: TypeId) -> Stop {
+        if self.reads_decided_function(node) {
+            return self.refuse_rooted(node);
+        }
+        let value = self.source_text(node);
+        let construct = match self.deciding_type_of(node, t) {
+            Some(written) => format!(
+                "the type of `{value}`, which the refused type alias in `{}` decides,",
+                self.source_text(written)
+            ),
+            None => format!("the type of `{value}`"),
+        };
+        match self.covers_type_refusal(node, t) {
+            Ok(true) => Stop::Covered,
+            Ok(false) => self.refuse_syntax(node, &construct),
+            Err(failure) => Stop::Failed(failure),
+        }
+    }
+
     /// The stop of `node`, refused for a type written through an alias of
     /// the script that was refused, the alias its whole cause
     /// (`alias_roots`, I-456, I-482): no error of its own; the use is
@@ -4280,13 +4315,15 @@ impl Lowerer<'_, '_> {
     /// Whether every declaration of the script that the type `t` names and
     /// that was refused is a root (`is_root_declaration`: a refused alias
     /// of no type parameters, or one refused for a covered or rooted stop
-    /// alone, or only through such declarations, I-542), and one is: as a
-    /// part of a union or an intersection, the operand of `keyof` or of an
-    /// indexed access, a type argument, or an anonymous object type's
-    /// member, at most [`MAX_ROOTED_TYPE_PARTS`] parts taken in (past them,
+    /// alone, or only through such declarations, I-542; or an application
+    /// of a generic one so refused, `is_generic_root`, I-551), and one is:
+    /// as a part of a union or an intersection, the operand of `keyof` or
+    /// of an indexed access, a type argument, or an anonymous object
+    /// type's member, the value of its index signatures, or a parameter or
+    /// the result of its signatures, at most [`MAX_ROOTED_TYPE_PARTS`] parts taken in (past them,
     /// no: the refusal is the declarations', as at the base).
     pub(super) fn names_only_rooted_declarations(&mut self, t: TypeId) -> bool {
-        use crate::prelude::{ObjectFlags, TypeData, TypeFlags};
+        use crate::prelude::{ObjectFlags, SignatureKind, TypeData, TypeFlags};
         let Some(script) = self.library.script() else {
             return false;
         };
@@ -4311,38 +4348,77 @@ impl Lowerer<'_, '_> {
                         .filter(|script_type| script_type.is_refused())
                 });
             if let Some(script_type) = named {
-                if !self.is_root_declaration(script_type.symbol) {
+                let symbol = script_type.symbol;
+                let generic = self.is_generic_root(symbol);
+                if !generic && !self.is_root_declaration(symbol) {
                     return false;
                 }
                 found = true;
+                // (Of a generic alias, the arguments applied.)
                 if alias.is_some() {
+                    let arguments = self
+                        .checker
+                        .ty(t)
+                        .alias
+                        .as_ref()
+                        .filter(|_| generic)
+                        .map(|alias| alias.type_arguments.to_vec())
+                        .unwrap_or_default();
+                    taken = taken.saturating_add(arguments.len());
+                    pending.extend(arguments);
                     continue;
                 }
             }
             let flags = self.checker.ty(t).flags;
             let object_flags = self.checker.ty(t).object_flags;
-            let parts: Vec<TypeId> =
-                if let Some(data) = self.checker.ty(t).data.as_union_or_intersection_type() {
-                    data.types.to_vec()
-                } else if let TypeData::Index(index) = &self.checker.ty(t).data {
-                    vec![index.target]
-                } else if let TypeData::IndexedAccess(access) = &self.checker.ty(t).data {
-                    vec![access.object_type, access.index_type]
-                } else if object_flags.intersects(ObjectFlags::REFERENCE) {
-                    self.checker.get_type_arguments(t).to_vec()
-                } else if flags.intersects(TypeFlags::OBJECT)
-                    && object_flags.intersects(ObjectFlags::ANONYMOUS)
-                {
-                    let properties = self.checker.get_properties_of_type(t);
-                    let room = MAX_ROOTED_TYPE_PARTS.saturating_sub(taken);
-                    let mut types = Vec::new();
-                    for property in properties.iter().take(room.saturating_add(1)) {
-                        types.push(self.checker.get_type_of_symbol(*property));
+            let parts: Vec<TypeId> = if let Some(data) =
+                self.checker.ty(t).data.as_union_or_intersection_type()
+            {
+                data.types.to_vec()
+            } else if let TypeData::Index(index) = &self.checker.ty(t).data {
+                vec![index.target]
+            } else if let TypeData::IndexedAccess(access) = &self.checker.ty(t).data {
+                vec![access.object_type, access.index_type]
+            } else if object_flags.intersects(ObjectFlags::REFERENCE) {
+                self.checker.get_type_arguments(t).to_vec()
+            } else if flags.intersects(TypeFlags::OBJECT)
+                && object_flags.intersects(ObjectFlags::ANONYMOUS | ObjectFlags::MAPPED)
+            {
+                let properties = self.checker.get_properties_of_type(t);
+                let room = MAX_ROOTED_TYPE_PARTS.saturating_sub(taken);
+                let mut types = Vec::new();
+                for property in properties.iter().take(room.saturating_add(1)) {
+                    types.push(self.checker.get_type_of_symbol(*property));
+                }
+                // (Its index signatures' too, `{ [k: string]: S }`, I-549.)
+                for index in self.checker.get_index_infos_of_type(t).to_vec() {
+                    types.push(self.checker.index_info(index).value_type);
+                }
+                // (Its signatures' too, `(i: I) => number`, I-551.)
+                for kind in [SignatureKind::CALL, SignatureKind::CONSTRUCT] {
+                    for signature in self.checker.get_signatures_of_type(t, kind).to_vec() {
+                        if types.len() > room {
+                            break;
+                        }
+                        let parameters = self.checker.sig(signature).parameters.to_vec();
+                        for parameter in parameters {
+                            types.push(self.checker.get_type_of_symbol(parameter));
+                        }
+                        // (And the bounds of its type parameters.)
+                        let own = self.checker.sig(signature).type_parameters.to_vec();
+                        for parameter in own {
+                            let bound = self.checker.get_constraint_of_type_parameter(parameter);
+                            if !bound.is_nil() {
+                                types.push(bound);
+                            }
+                        }
+                        types.push(self.checker.get_return_type_of_signature(signature));
                     }
-                    types
-                } else {
-                    Vec::new()
-                };
+                }
+                types
+            } else {
+                Vec::new()
+            };
             taken = taken.saturating_add(parts.len());
             if taken > MAX_ROOTED_TYPE_PARTS {
                 return false;
@@ -4455,7 +4531,7 @@ impl Lowerer<'_, '_> {
     /// declared, where `node` names one (`x: S`).
     fn is_written_through_alias(&mut self, node: Node, asking: bool) -> bool {
         if asking {
-            return self.is_rooted_at_refused_alias(node);
+            return self.rooting(node) != Rooting::None;
         }
         let ast = self.ast;
         let mut named = node;
@@ -4655,7 +4731,7 @@ impl Lowerer<'_, '_> {
     /// reported reference is. The rule's error at the form is the root,
     /// wherever the type is refused (a function's inferred result, a call
     /// of it, a use of an alias of it).
-    fn is_made_by_reported_form(&mut self, t: TypeId) -> bool {
+    pub(super) fn is_made_by_reported_form(&mut self, t: TypeId) -> bool {
         if !self.covering.has_made() {
             return false;
         }

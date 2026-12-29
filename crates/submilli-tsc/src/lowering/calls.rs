@@ -43,6 +43,7 @@ use submilli_front_end::{
     ValueSymbol, mangle,
 };
 
+use super::alias_roots::RefusedArgument;
 use super::callees::ByType;
 use super::declared::{
     InterfaceMember, MemberKind, ParameterFacts, RestParameter, TypeDeclaration,
@@ -692,18 +693,22 @@ impl<'l> Lowerer<'l, '_> {
                 }
                 // (Applied to a type argument refused for itself: the fixed
                 // program, the class fixed, refuses it there, I-539.)
-                let arguments: Vec<Node> = node.type_arguments(ast).iter().collect();
-                if let Some(argument) = self.own_type_argument(symbol, &arguments) {
-                    let ty = self.checker.get_type_from_type_node(argument);
-                    return Err(self.refuse_type_for_itself(node, ty));
+                let (_, arguments) = self.constructed_name(node);
+                match self.refused_type_argument(symbol, &arguments) {
+                    Some(RefusedArgument::Own(argument)) => {
+                        let ty = self.checker.get_type_from_type_node(argument);
+                        return Err(self.refuse_type_for_itself(node, ty));
+                    }
+                    Some(RefusedArgument::Elsewhere) => return Err(self.refused_elsewhere()),
+                    None => {}
                 }
                 // (A class refused through a refused alias, which the fixed
                 // program lowers: a rooted use, its arguments searched past
                 // it, I-539; one refused for a covered or rooted stop alone,
                 // I-542.)
-                if self.rooted_search.is_rooted_type_declaration(symbol)
-                    || self.is_refused_through_alias(symbol)
-                {
+                // (One refused for a part of its own as well is that
+                // refusal's: the fixed program stops at its name.)
+                if self.rooted_search.is_rooted_type_declaration(symbol) {
                     return Err(self.refuse_rooted(node));
                 }
                 return Err(super::script::Stop::Refused);
