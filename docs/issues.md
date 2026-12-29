@@ -16933,6 +16933,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   x.flat(8); }`, a file with no other error: the process is stopped for lack of
   memory (16 GB) after some 30 s. With a type error beside it, `flat(12)` is
   refused in 3 s, so the check is not what grows.
+- Measured at `0800ef052` (2026-12-28): each level takes three to four times the
+  memory of the one before: `flat(3)` 0.3 GB, `flat(4)` 0.9 GB, `flat(5)` 3.4 GB
+  in 9 s, and `flat(6)` passes 8 GB.
 - TypeScript: accepts `flat(8)`; TS2589 from a deeper level on.
 - Owner: HRD-002.
 
@@ -19523,3 +19526,29 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: count an operand or a part of a template that is an object, a `for … of`, a spread, and a
   read of a getter; or read the bodies of the predicates.
 - Owner: DIA-005.
+## I-2184 — A destructuring assignment of nested patterns with defaults doubles its time and memory at each level
+
+- Program (from a probe of PRF-061's rust review that the kernel stopped at 29 GB,
+  2026-12-28), here of two levels: `type N = { a: N; b?: N }; function f(v: N):
+  void { let r: unknown; ({ a: { a: { ...r } = v } = v } = v); }`.
+- Measured at `0800ef052`: 18 levels 0.6 s and 0.17 GB, 20 levels 2.4 s and 0.63 GB,
+  22 levels 9.6 s and 2.5 GB, and 24 levels, a file of 389 bytes, pass 7 GB
+  unfinished after 25 s. The check alone does it, in `pin` mode too: the walk is the
+  pin's. The same pattern in a `const` or a parameter takes 0.01 s at 20 levels.
+- TypeScript: accepts it.
+- I-928's last note is of nested patterns with defaults in a declaration.
+- Owner: HRD-002.
+
+## I-2185 — Many calls of an array's method over a wide union take memory by calls times members
+
+- Program (from a probe of PRF-052's performance review, 2026-12-27; a runner was
+  stopped at 29 GB in those minutes): `type T = { k: 0 } | { k: 1 } | …;` of n
+  members, and `function f(a: T[], c: T): void {` with n statements `a.concat(c);`.
+- Measured through the whole front end at `0800ef052`: n = 100 0.19 GB, 200 0.6 GB,
+  400 (11 KB of source) 2.2 GB, and 800 (22 KB) passes 8 GB. For n = 400,
+  `a.push(c)` takes 1.3 GB, a call of a `function g(c: T): void` 0.4 GB, and one
+  `a.concat(c)` alone 0.1 GB. The check without the lowering takes 0.02 s at 800.
+- TypeScript: accepts it.
+- To do: find what each call holds of the union (probably the method's type with
+  `T` written out, as D-204's types written out at each use), and share or bound it.
+- Owner: HRD-002, with I-775.
