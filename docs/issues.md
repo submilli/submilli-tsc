@@ -20187,7 +20187,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   of a `class E2 extends Error {}`.
 - TypeScript: accepts them. JavaScript: `undefined`, a `TypeError`, and `undefined`. Of the value's own type
   the call's type says it (O-217).
-- `Proposed` row `object-assign-parameter-built-in` (O-637). What a call gives each type parameter is
+- Fix: row `object-assign-parameter-built-in` (O-637), approved by the operator (D-1523). What a call gives each type parameter is
   recorded already (`copy_rules/instantiations.rs`).
 - Owner: PRF-217.
 
@@ -20198,7 +20198,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   Readonly<E2>` and an `e: { message: string }`, each given an `E2 extends Error`, and of `const { ...r } = e` of
   an `e: Readonly<Error>`.
 - TypeScript: accepts them. JavaScript: `undefined`.
-- `Proposed` row `built-in-interface-copy` (O-638).
+- Fix: row `built-in-interface-copy` (O-638), approved by the operator (D-1523).
 - Owner: PRF-217.
 
 ## I-2278 — What a function passed as a value is given is not seen by the rule of `Object.assign`'s sources
