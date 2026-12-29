@@ -1,4 +1,4 @@
-types: 13 of 576 tsc entries compared, 0 differ
+types: 8 of 576 tsc entries compared, 0 differ
 
 errors:
 line 10: ours: Decorators are excluded from this language profile. (tsc accepts)

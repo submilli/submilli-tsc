@@ -1,4 +1,4 @@
-types: 0 of 112 tsc entries compared, 0 differ
+types: 4 of 112 tsc entries compared, 0 differ
 
 errors:
 line 1: ours: `TemplateStringsArray` is not available in Submilli (tsc accepts)

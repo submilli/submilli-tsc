@@ -1,4 +1,4 @@
-types: 122 of 369 tsc entries compared, 2 differ
+types: 124 of 369 tsc entries compared, 2 differ
 
 line 102: v
   tsc:  { [x: string]: any; }

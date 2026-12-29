@@ -113,18 +113,9 @@ fn as_fixed_refusing(body: &str) {
 /// row `any-ban`'s error at the written `any` (STC0065) and refuse nothing:
 /// the error roots the type, and covers its uses (PRF-015, D-880).
 fn banned_as_fixed(body: &str) {
-    banned_beside(body, &[]);
-}
-
-/// [`banned_as_fixed`], with the refusals `residue` beside the ban's error
-/// in both programs: a closure's parameter whose contextual type the
-/// written `any` gives through a variable's declared type or a method's
-/// type parameter default, which the error does not cover yet
-/// (I-761, a cascade in a program with an error).
-fn banned_beside(body: &str, residue: &[&str]) {
     let (found, fixed) = covered_places(body);
     assert_eq!(found, fixed, "{body}");
-    assert_eq!(fixed, residue, "{body}");
+    assert!(fixed.is_empty(), "{body}: {fixed:#?}");
     for f in ["(x) => x", "(x: number) => x"] {
         let source = program(&format!("const f = {f};\n{body}"));
         let found = located(&source);
@@ -251,41 +242,17 @@ fn a_parameter_whose_any_the_instance_does_not_make_is_refused() {
     // `any-ban`'s STC0065 at the keyword, whose error roots the type and
     // covers the parameter's uses, as in the fixed program, though the
     // call holds a value an error typed (PRF-015, D-880).)
-    for (body, residue) in [
-        (
-            "type A = any;\nfunction n(x: number, cb: (t: A) => void): void {}\nn(f(1), (t) => { const z = [t]; });",
-            &[][..],
-        ),
-        (
-            "type CB = (t: any) => void;\nfunction k(x: number, cb: CB): void {}\nk(f(1), (t) => { const z = [t]; });",
-            &[],
-        ),
-        (
-            "function k<T>(x: number, cb: (t: T) => void): void {}\nk<any>(f(1), (t) => { const z = [t]; });",
-            &[],
-        ),
-        (
-            "function k<T = any>(x: number, cb: (t: T) => void): void {}\nk(f(1), (t) => { const z = [t]; });",
-            &[],
-        ),
-        (
-            "function k<T = any>(x: number, cb: (t: T) => void): void {}\nconst q = f(1);\nk(q, (t) => { const z = [t]; });",
-            &[],
-        ),
-        (
-            "function k<T, U = any>(x: T, cb: (t: T, u: U) => void): void {}\nk(f(1), (t, u) => { const z = [u]; });",
-            &[],
-        ),
-        (
-            "class B<T> { each<U = any>(cb: (t: T, u: U) => void): void {} }\nconst b = new B<ReturnType<typeof f>>();\nb.each((t, u) => { const z = [u]; });",
-            &["u"],
-        ),
-        (
-            "function k<T>(o: { v: T; cb: (t: any) => void }): void {}\nk({ v: f(1), cb: (t) => { const z = [t]; } });",
-            &[],
-        ),
+    for body in [
+        "type A = any;\nfunction n(x: number, cb: (t: A) => void): void {}\nn(f(1), (t) => { const z = [t]; });",
+        "type CB = (t: any) => void;\nfunction k(x: number, cb: CB): void {}\nk(f(1), (t) => { const z = [t]; });",
+        "function k<T>(x: number, cb: (t: T) => void): void {}\nk<any>(f(1), (t) => { const z = [t]; });",
+        "function k<T = any>(x: number, cb: (t: T) => void): void {}\nk(f(1), (t) => { const z = [t]; });",
+        "function k<T = any>(x: number, cb: (t: T) => void): void {}\nconst q = f(1);\nk(q, (t) => { const z = [t]; });",
+        "function k<T, U = any>(x: T, cb: (t: T, u: U) => void): void {}\nk(f(1), (t, u) => { const z = [u]; });",
+        "class B<T> { each<U = any>(cb: (t: T, u: U) => void): void {} }\nconst b = new B<ReturnType<typeof f>>();\nb.each((t, u) => { const z = [u]; });",
+        "function k<T>(o: { v: T; cb: (t: any) => void }): void {}\nk({ v: f(1), cb: (t) => { const z = [t]; } });",
     ] {
-        banned_beside(body, residue);
+        banned_as_fixed(body);
     }
     // (A type argument written of a type an error made is a source.)
     as_fixed(
@@ -293,10 +260,9 @@ fn a_parameter_whose_any_the_instance_does_not_make_is_refused() {
     );
     // (A receiver's type argument of the error's beside a parameter of the
     // method's default: the first is the error's, the second the written
-    // `any`'s, its refusal beside the ban's error, I-761.)
-    banned_beside(
+    // `any`'s.)
+    banned_as_fixed(
         "class B<T> { each<U = any>(cb: (t: T, u: U) => void): void {} }\nconst b = new B<ReturnType<typeof f>>();\nb.each((t, u) => { const z = [t, u]; });",
-        &["u"],
     );
 }
 

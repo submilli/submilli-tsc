@@ -343,7 +343,7 @@ fn a_value_whose_type_is_written_elsewhere_than_the_walk_follows_is_refused_too(
         ),
         // Fail-safe, `typeof` of an instantiation expression.
         (
-            "const f: <T>(x: T) => T | S = 1 as unknown as <T>(x: T) => T | S;\ntype Q = typeof f<number>;\nfunction h(q: Q): void {}",
+            "const f: <T>(x: T) => T | S = null!;\ntype Q = typeof f<number>;\nfunction h(q: Q): void {}",
             "typeof f<number>",
         ),
     ] {

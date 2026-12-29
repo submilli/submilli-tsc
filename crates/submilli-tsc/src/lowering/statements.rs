@@ -167,9 +167,7 @@ impl Lowerer<'_, '_> {
                     if matches!(stop, Stop::Covered) || rooted {
                         let searched = self.refusal_mark();
                         self.report_unlowered_in(statement)?;
-                        if rooted {
-                            self.note_rooted_declarators(statement, searched)?;
-                        }
+                        self.note_rooted_declarators(statement, searched, rooted)?;
                     }
                     statements.extend(self.statement_placeholder(statement, mark)?);
                     statements.extend(self.declare_read_ahead(statement)?);

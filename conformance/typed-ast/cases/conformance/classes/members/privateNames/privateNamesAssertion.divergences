@@ -1,0 +1,5 @@
+types: 6 of 34 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: Type '(v: any) => void' is not assignable to type '(v: any) => asserts v is string'. (tsc accepts)
+line 14: ours: The type 'any' is excluded from this language profile. (tsc accepts)

@@ -60,8 +60,10 @@ use super::script::{Lowerer, Step, Stop};
 use super::types::TypeLimit;
 use crate::diagnostic::Stc;
 use crate::prelude::{
-    Node, SignatureId, SignatureKind, SymbolFlags, SyntaxKind, TypeData, TypeFlags, TypeId,
+    Checker, Node, ObjectFlags, SignatureId, SignatureKind, SymbolFlags, SyntaxKind, TypeData,
+    TypeFlags, TypeId,
 };
+use crate::type_parts::{HeldWalk, MAX_HELD_TYPES, held_parts};
 
 /// Where the walk of a cast's target for the classes it names is
 /// ([`Lowerer::with_class_tests`]).
@@ -215,7 +217,14 @@ impl Lowerer<'_, '_> {
         let (Some(source), Some(target)) = (source, target) else {
             return Err(self.refuse_kind(node));
         };
-        let target_ty = self.lower_type_at(target, node)?;
+        let mark = self.part_mark();
+        let target_ty = match self.lower_type_at(target, node) {
+            Err(stop) => {
+                let types = (source, target);
+                return Err(self.refuse_callable_cast((node, operand), types, stop, mark));
+            }
+            Ok(lowered) => lowered,
+        };
         // (A written type a refused alias decides, beside a part of its own
         // the fixed program keeps, is refused at the cast, I-536.)
         let written = node.type_(self.ast);
@@ -274,6 +283,58 @@ impl Lowerer<'_, '_> {
         }
         self.hold_value(node);
         Ok((id, target_ty))
+    }
+
+    /// The stop of the cast `node` of a value of the type `source` to
+    /// `target`, whose own lowering stopped with `stop` since `mark`: where
+    /// an error covers it, or it is rooted at a refused alias, and a part of
+    /// `target` is a function, which no run-time test tells whatever the
+    /// other parts are once fixed, the cast is refused for that part
+    /// (`((y: number) => void) & { p: typeof f }`, I-548), as the fixed
+    /// program refuses it where TypeScript's assignability does not prove
+    /// it. (An error's `any` proves more than the type it stands for, never
+    /// less; a refused alias's type may prove less, but of an `unknown`,
+    /// which nothing proves.) Else `stop`; and where an error lies in its
+    /// `operand`, whose own stop is the cast's in the fixed program too
+    /// (`nope as unknown as …`).
+    fn refuse_callable_cast(
+        &mut self,
+        (node, operand): (Node, Node),
+        (source, target): (TypeId, TypeId),
+        stop: Stop,
+        mark: super::parameters::PartMark,
+    ) -> Stop {
+        let told = match stop {
+            Stop::Covered => true,
+            Stop::Refused => {
+                self.is_rooted_since(mark)
+                    && self.checker.ty(source).flags.intersects(TypeFlags::UNKNOWN)
+            }
+            Stop::Failed(_) => false,
+        };
+        if !told || node.kind(self.ast) == SyntaxKind::SatisfiesExpression {
+            return stop;
+        }
+        match self.span(operand) {
+            Ok(span) if self.covering().is_within(span) => return stop,
+            Ok(_) => {}
+            Err(failure) => return failure,
+        }
+        let Some(callable) = callable_part(self.checker, target) else {
+            return stop;
+        };
+        self.checker.begin_query();
+        if self.checker.is_cast_proven(source, target) {
+            return stop;
+        }
+        let message = untested_message(&format!("a cast to `{}`", self.type_text(target)));
+        let (help, note) = callable_texts(&self.type_text(callable));
+        match self.span(node) {
+            Ok(span) => {
+                self.reject_past_cover(node, Stc::UntestedCast, message, help, (span, note))
+            }
+            Err(stop) => stop,
+        }
     }
 
     /// The initializer of the annotated `declaration`, a direct call of
@@ -1216,12 +1277,12 @@ impl Lowerer<'_, '_> {
 
     /// [`Self::refuse_untested_cast`] of the check `what`, at `node`.
     fn refuse_untested(&mut self, node: Node, what: String, untested: Untested) -> Stop {
-        let message = format!("{what} cannot be checked at run time");
         let note_at = match self.span(node) {
             Ok(span) => span,
             Err(stop) => return stop,
         };
         let (help, note) = untested_texts(&untested);
+        let message = untested_message(&what);
         self.reject(node, untested.code(), message, help, (note_at, note))
     }
 
@@ -2155,17 +2216,7 @@ pub(super) fn untested_texts(untested: &Untested) -> (String, String) {
                  `typeof`, `in` or a type guard"
             ),
         ),
-        Untested::Callable(part) => (
-            "Submilli tests a cast at run time (the operator's O-40), and the run time \
-             tests a function only by how many arguments it takes and a method only by \
-             its name (row `cast-targets`)"
-                .to_string(),
-            format!(
-                "`{part}` is tested only in part: cast to a type of data (an object of \
-                 fields, an array, a primitive), and keep functions in values whose type \
-                 the program gives them where it makes them"
-            ),
-        ),
+        Untested::Callable(part) => callable_texts(&part.to_string()),
         Untested::Class(part) => (
             "Submilli tests a cast at run time (the operator's O-40), and the run time \
              tests a class by its `instanceof` and, at type arguments, by the fields \
@@ -2192,6 +2243,61 @@ pub(super) fn untested_texts(untested: &Untested) -> (String, String) {
             ),
         ),
     }
+}
+
+/// The error of the check `what` the run time cannot make.
+fn untested_message(what: &str) -> String {
+    format!("{what} cannot be checked at run time")
+}
+
+/// The texts of [`untested_texts`] of the function or the interface of a
+/// method `part`.
+fn callable_texts(part: &str) -> (String, String) {
+    (
+        "Submilli tests a cast at run time (the operator's O-40), and the run time \
+         tests a function only by how many arguments it takes and a method only by \
+         its name (row `cast-targets`)"
+            .to_string(),
+        format!(
+            "`{part}` is tested only in part: cast to a type of data (an object of \
+             fields, an array, a primitive), and keep functions in values whose type \
+             the program gives them where it makes them"
+        ),
+    )
+}
+
+/// The first function type the checker's type `target` is made of, as a
+/// run-time test of a value of it takes it apart: a union's or an
+/// intersection's member, an array's or a tuple's element, an anonymous
+/// object's property or index (not a named type's, whose own declaration
+/// is asked). `None` past [`MAX_HELD_TYPES`] parts too.
+fn callable_part(checker: &mut Checker<'_>, target: TypeId) -> Option<TypeId> {
+    let mut seen: FxHashSet<TypeId> = FxHashSet::default();
+    let mut walk = HeldWalk {
+        pending: vec![target],
+        reached: 1,
+    };
+    while let Some(part) = walk.pending.pop() {
+        if !seen.insert(part) {
+            continue;
+        }
+        let object_flags = checker.ty(part).object_flags;
+        if object_flags.intersects(ObjectFlags::ANONYMOUS)
+            && !checker
+                .get_signatures_of_type(part, SignatureKind::CALL)
+                .is_empty()
+        {
+            return Some(part);
+        }
+        if object_flags.intersects(ObjectFlags::REFERENCE)
+            && !checker.is_array_type(part)
+            && !checker.is_tuple_type(part)
+        {
+            continue;
+        }
+        held_parts(checker, part, &mut walk)?;
+    }
+    None
 }
 
 /// What of a checked cast's target the back end cannot test, by the row

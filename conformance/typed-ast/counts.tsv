@@ -2,7 +2,7 @@
 # A refused case counts once as `refused` and once per construct it refuses.
 # Written by `UPDATE_TYPED_AST=1`; any change fails the `typed` stage.
 compared			2826
-compared-with-errors			4819
+compared-with-errors			4818
 limit			12
 not-a-script	.cjs		8
 not-a-script	.css		1
@@ -18,7 +18,7 @@ not-a-script	.mts		29
 not-a-script	.tsbuildinfo		1
 not-a-script	.tsx		350
 not-text			1
-refused			2569
+refused			2570
 refused-construct	`…`	INT-098	15
 refused-construct	`…` of the value `…` that is no class	EXT-001	3
 refused-construct	a `BinaryExpression`	INT-098	1
@@ -47,7 +47,7 @@ refused-construct	a `…` of a value of type `…`	EXT-001	13
 refused-construct	a call of `…`, a member some values of a union hold by name as a generic method	INT-047	1
 refused-construct	a call of a callee that is not a name	EXT-001	18
 refused-construct	a call of a value of type `…`	INT-098	1
-refused-construct	a class expression	EXT-001	66
+refused-construct	a class expression	EXT-001	63
 refused-construct	a function with properties	EXT-001	33
 refused-construct	a re-export of a module's namespace (`…`) from a package	EXT-001	15
 refused-construct	a rest parameter of the type `…`	INT-098	1
@@ -69,8 +69,8 @@ refused-construct	an index signature of the class `…`	EXT-001	98
 refused-construct	an instantiation expression of a value of type `…`	INT-101	1
 refused-construct	the base `…` of the class `…`, which names no class	EXT-001	47
 refused-construct	the base `…` of the class `…`, which the global scope declares as no class	EXT-001	3
-refused-construct	the class `…` declared below the top level	EXT-001	46
-refused-construct	the class `…` read as a value	EXT-001	29
+refused-construct	the class `…` declared below the top level	EXT-001	43
+refused-construct	the class `…` read as a value	EXT-001	30
 refused-construct	the computed name `…` of a member of the class `…`	EXT-001	39
 refused-construct	the element `…` of a class	INT-098	6
 refused-construct	the element `…` of a class's instance	INT-098	6
@@ -105,7 +105,7 @@ refused-construct	the static member `…` that no class declares, written as `�
 refused-construct	the static member that no class declares, written as `…`	INT-098	2
 refused-construct	the type `…`	INT-098	314
 refused-construct	the type `…` & `…`	INT-098	1
-refused-construct	the type `…`, of `any`	INT-116	74
+refused-construct	the type `…`, of `any`	INT-116	75
 refused-construct	the type `…`, of `symbol`	EXT-001	52
 refused-construct	the type `…`, of two variadic elements	EXT-001	7
 refused-construct	the type argument `…` for `…`	INT-098	1

@@ -206,7 +206,16 @@ impl Lowerer<'_, '_> {
             // walk kept is taken back.
             Err(super::script::Stop::Covered) => {
                 self.discard_since(mark);
-                self.unwalked_placeholder(node)
+                let refusals = self.refusal_mark();
+                let placeholder = self.unwalked_placeholder(node)?;
+                // (Refused for a part of its own, it stops what it is an
+                // operand of, as in the fixed program, I-548.)
+                if is_operand_in_turn(self.ast, converted)
+                    && self.is_refused_since(node, refusals)?
+                {
+                    return Err(Stop::Refused);
+                }
+                Ok(placeholder)
             }
             // A value of a generic function type is converted where it
             // flows (`generic_values`, INT-038).
@@ -2943,6 +2952,26 @@ fn lowers_each_operand(ast: &crate::prelude::Ast, node: Node) -> bool {
         ),
         _ => false,
     }
+}
+
+/// Whether the expression `node` is an operand of one that stops at the first
+/// of its operands refused, or a part of one through those that lower each of
+/// theirs ([`lowers_each_operand`]).
+fn is_operand_in_turn(ast: &crate::prelude::Ast, node: Node) -> bool {
+    let mut around = node.parent(ast);
+    while lowers_each_operand(ast, around)
+        || matches!(
+            around.kind(ast),
+            SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::PropertyAssignment
+                | SyntaxKind::SpreadAssignment
+                | SyntaxKind::SpreadElement
+                | SyntaxKind::TemplateSpan
+        )
+    {
+        around = around.parent(ast);
+    }
+    crate::ast::is_expression_node(ast, around)
 }
 
 /// What a call calls: a script's function by its mangled name, or the value

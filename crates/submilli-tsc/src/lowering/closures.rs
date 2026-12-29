@@ -336,6 +336,7 @@ impl Lowerer<'_, '_> {
             if let Err(Stop::Failed(failure)) = lowered {
                 return Err(Stop::Failed(failure));
             }
+            self.walked_bodies.insert(node);
             // (Its expression body refused for its own: so is the closure in
             // the fixed program, which stops at it, I-549.)
             if matches!(lowered, Err(Stop::Refused))
@@ -344,8 +345,10 @@ impl Lowerer<'_, '_> {
                     .is_rooted_stop(stops, self.refusal_mark())
             {
                 self.rooted_search.note_refused(node);
+                if past == PastStop::Covered {
+                    return Err(self.refused_past_cover(node));
+                }
             }
-            self.walked_bodies.insert(node);
             // (One a rooted part stopped is a rooted use, noted after its
             // body's refusals: they are its body's, not the stop's, which
             // the unit around it is searched past.)
@@ -374,6 +377,16 @@ impl Lowerer<'_, '_> {
             self.keep_closure_name(id, name);
         }
         Ok((id, ty))
+    }
+
+    /// The stop of the closure `node`, refused for a part of its own (its
+    /// result, its expression body) past one an error covers: the fixed
+    /// program refuses the closure there, and what holds it stops with it
+    /// (`a.map((e) => 1 as unknown as symbol)` of an `a` of an error's
+    /// type refuses the closure alone, I-548), its body walked no further.
+    fn refused_past_cover(&mut self, node: Node) -> Stop {
+        self.walked_bodies.insert(node);
+        Stop::Refused
     }
 
     /// The local `const` whose initializer is the closure `node` (in
@@ -573,7 +586,16 @@ impl Lowerer<'_, '_> {
             lowered: params,
             stopped,
             stop: mut past,
-        } = self.lower_header_parameters(node, past)?;
+        } = match self.lower_header_parameters(node, past) {
+            // (Not of a covered `this` parameter, which stops the header at
+            // once.)
+            Err(Stop::Covered)
+                if !is_declaration && crate::ast::get_this_parameter(ast, node).is_nil() =>
+            {
+                return Err(self.refused_past_cover(node));
+            }
+            header => header?,
+        };
         let signature = self.checker.get_signature_from_declaration(node);
         let result = self.result_type(node);
         let site = if is_declaration {
@@ -585,7 +607,12 @@ impl Lowerer<'_, '_> {
         let ret = match self.lower_annotated_type_at(result, node, site) {
             Ok(ret) => ret,
             Err(stop) => {
-                past = Some(self.past_stop(past, stop, mark)?);
+                past = Some(match self.past_stop(past, stop, mark) {
+                    Err(Stop::Covered) if !is_declaration => {
+                        return Err(self.refused_past_cover(node));
+                    }
+                    past => past?,
+                });
                 Type::Error
             }
         };

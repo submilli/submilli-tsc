@@ -1,8 +1,12 @@
-types: 20 of 67 tsc entries compared, 2 differ
+types: 27 of 67 tsc entries compared, 3 differ
 
 line 4: fn
   tsc:  (first: { value: typeof val; }) => O
   ours: (arg0: { value: number }) => O
+
+line 6: ({value}) => 5
+  tsc:  ({ value }: { value: typeof val; }) => number
+  ours: (arg0: { value: number }) => number
 
 line 9: fn
   tsc:  (first: typeof val) => O

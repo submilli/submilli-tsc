@@ -8983,7 +8983,8 @@ said:
   asked of the type with its members' errors as the fixed program has
   them; a refused shape under a reference's type arguments marked as the
   annotation's is.
-- Owner: INT-115 (D-655; D-645, D-646, D-647).
+- Done (INT-115, 2026-12-29, D-1461 to D-1463): every form above; what the probes find beside them is
+  I-2216 and I-2217. Tests: `lowering_contextual_links_and_built_types.rs`.
 
 ## I-549 — The alias-root walk's cascades and hidden roots INT-111 leaves
 
@@ -9315,8 +9316,8 @@ said:
   alias of its own part).
 - Done for INT-114's forms (2026-12-29, D-1428 to D-1431). Tests: `lowering_alias_root_cascades.rs`,
   `lowering_stops_and_refused_declarations.rs`.
-- Owner: INT-115 (the first form), INT-116 (the forms beside an error)
-  (D-655).
+- Done for INT-115's form (2026-12-29, D-1461, D-1462). Tests: `lowering_contextual_links_and_built_types.rs`.
+- Owner: INT-116 (the forms beside an error) (D-655).
 
 ## I-552 — A long chain of subclasses of a rooted base grows the lowering's memory
 
@@ -13558,6 +13559,8 @@ said:
     }`; PRF-015's rust review, round 14): STC0025 "the type `any`" at
     `f()` beside the keyword's STC0065 (a method's `r.m()` of `interface R
     { m(): any }` is covered).
+- Done by INT-115 (2026-12-29, D-1461): the closures' parameters (a declared type, a type parameter's
+  default, a rest parameter) and the construction's written type argument.
 - Owner: INT-116 (the forms beside an error). Tests, which state it until
   then: `an_operand_of_a_type_of_any_with_no_error_inside_keeps_its_refusal`
   (`crates/submilli-tsc/tests/lowering_derived_anys.rs`),
@@ -20049,3 +20052,82 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Neither is a wrong result. The first fails on a busy machine; the second says that work grows faster
   than the program.
 - Owner: HRD-002 (D-984).
+
+## I-2216 — Refusals beside an error that INT-115 leaves
+
+- Programs (INT-115's probes, 2026-12-29; the base gives the same, or another wrong place where said), each
+  with `const f = (x) => x;` (TS7006) and its fixed form (`x: number`); `Y` is `(1 as unknown as symbol)`, `R` is `[Y].length`:
+  - a refused shape under a conditional alias of the script or of several arguments
+    (`Exclude<(new () => ReturnType<typeof f>) | number, number>`) is hidden: the walk does not tell which
+    argument the conditional keeps (D-1461);
+  - after a covered spread, `k(...([v, v] as const), (t) => Y, R)` (`const v = f(1)`) reports `R` beside the
+    closure, where the fixed program stops at the closure (D-641's design; the base refuses `t` and `R`);
+  - a context through a call that returns its argument, of `keyof ReturnType<typeof f>` (`const h: (k: keyof
+    ReturnType<typeof f>) => void = id((k) => { … })`), refuses `k` in place of the body;
+  - a union of contexts (`const h: ((t: ReturnType<typeof f>) => void) | ((t: string) => void) = (t) => { … }`)
+    hides the body;
+  - a cast to an interface of a call signature with a covered member (`interface K { (y: number): void; p:
+    ReturnType<typeof f> }`), hidden: the profile refuses the interface itself.
+  - a call refused for its function's own parameters, whose type is the error's: `[g(null!)]` and
+    `ReturnType<typeof g>[]` of a `function g(v: symbol) { return f(1); }` (no written result), and `[s[0]]` of
+    an `s: [ReturnType<typeof f>, symbol]`, are refused beside the declaration;
+  - a cast to a function deeper in its target (`Map<string, () => ReturnType<typeof f>>`, an `interface I { m():
+    ReturnType<typeof f> }`, `{ k: K; p: ReturnType<typeof f> }` of an `interface K { m(): number }`), of a
+    covered operand (`f(1) as unknown as (() => void)`, `o as unknown as { m: () => void }` of an `o = { a: f(1)
+    }`), is hidden;
+  - `[symbol | ReturnType<typeof f>, number][0][]` and `ReturnType<(z: keyof ReturnType<typeof f>) => symbol>`
+    are hidden: the error's `any` takes the `symbol` in, or may have made it by `keyof`;
+  - `[[v].at(0)]` of a `v = [[Y], f(1)]` is refused at the inner `[v]` (hidden at the base);
+  - a type left out by `Parameters` that is read of a declaration refused for itself (`Parameters<(p:
+    ReturnType<typeof f>[]) => typeof o>` of an `o = { a: Y }`, `=> ReturnType<typeof g>` of a `function g(v:
+    number): { b?: symbol }`, `Parameters<(p: …, q: Record<string, typeof o>) => 1>[0]`) refuses the use;
+  - a package class's value beside a covered one (`[Map, f(1)]`, `[g(), f(1)]` of a `const g = () => Map`) is hidden;
+  - `{ ...s, a: 1, v: f(1) }` of an `s = { a: Y, b: 1 }`, whose `symbol` a later property replaces, is refused;
+    `[(o = c)]` of a `let c: { a: ReturnType<typeof f>; s: symbol }` and a `let o: unknown` is hidden.
+- TypeScript: the errors alone; the fixed programs refuse what is named.
+- Owner: INT-116 (D-1464).
+
+## I-2217 — Refusals beside a refused alias that INT-115 leaves
+
+- Programs (INT-115's probes, 2026-12-29; the base gives the same), each with `type S = symbol;` and its
+  fixed form `type S = number;`, `Y` and `R` as in I-2216:
+  - `{ a: Parameters<typeof g>[0]; b: S }`, and its `ReturnType` form, of a `function g(v: number) { return {
+    a: Y, b: 1 as unknown as S }; }` refused for its own result: refused beside `g`, where the fixed program
+    refuses `g` alone;
+  - `Readonly<{ (): void; p: S }>` and `Partial<…>`, in an annotation or a cast: refused beside the alias, where
+    the fixed program lowers it;
+  - `k(v, (t) => Y, R)` of `const v = 1 as unknown as S` and `function k<T>(x: number, cb: (t: number) => T, n:
+    number): T`: `R` is refused, where the fixed program refuses the closure (or, in `{ r: k(…), s: R }`, the
+    literal): the search past the rooted `v` does not stop at a closure refused in its body.
+  - a closure whose context the walk does not find refuses its parameter in place of its body: `new K<S>((t) =>
+    …)`, `k({ v: s, on: (t) => … })` of a `k<T>(o: { v: T; on: (t: T) => void })`, `new Set([s]).forEach((t) =>
+    …)`, `new Map<number, (t: S) => void>([[1, (t) => …]])` (at the literal), `const { cb = (t) => … }: { cb?:
+    (t: S) => void } = {}`, a tagged template's; `new K(s, (t) => …)` reports the `new` beside the body;
+  - `[Y].map((x) => 1)` in a literal beside a value of `S` refuses the literal, where the fixed program refuses
+    `[Y]`; so does `[tk({ a: s, b: Y }, (p) => p.a)]`;
+  - `ReturnType<typeof g>[]` of a `function g(v: symbol[]) { return s; }` is refused beside `g`;
+  - `a.map((e): symbol => { const c = class {}; … })` of an `a: S[]` reports the class in the body of the closure
+    refused for its result;
+  - `const h: G<any, S> = (a, b) => { … }` of a `type G<A, B> = (a: A, b: B) => void` refuses `b` (`a` at the
+    base), not the body; `({ a, b }) => { const z = [a]; }` under `(t: { a: S; b: number }) => void` refuses
+    `[a]`; `((a, ...r) => …)(...[1, s] as const)` refuses `...r`;
+  - a literal passed to a parameter of the alias's type (`k([R])` of a `function k(v: S[]): number`, `k(R)` of a
+    `v: S`) is refused at its inner `Y`, not at `[Y]`: the search past the rooted call walks the operands;
+  - a cast to a function beside `S` is hidden: `{ k: K; p: S }` of an `interface K { m(): number }`, `s as
+    unknown as (y: number) => S`, and `u as { m: (y: number) => void; p: S }` of a `const u: unknown = s`.
+- TypeScript: accepts the programs. Each has the alias's refusal, so none is accepted here.
+- Owner: INT-098 (D-1464).
+
+## I-2218 — Many closures of one nested context, beside an error, take longer than the source
+
+- Found by INT-115's Rust review (2026-12-29). Beside `const f = (x) => x;`, `const h: (t: ReturnType<typeof f>)
+  => void = 1 > 0 ? (t) => {} : 1 > 0 ? (t) => {} : …` of 800 levels takes 5 s (0.2 s at the base): the
+  covering walk asks the checker for each closure's contextual signature, which walks the nesting again
+  (`contextual::context_links`). `id(id(…(t) => 1…))` of 240 calls takes 0.3 s (0.1 s). It ends; 200 levels
+  take 0.2 s.
+- `((a0, a1, …) => {})(…)` beside a refused alias collects the arguments for each parameter: 8,000 of each take
+  3.4 s (1.6 s at the base).
+- 500 statements `((t) => 1) || …` beside the error take 5.4 s (4.4 s at the base).
+- Proposed: ask the contextual type once for the outermost value of a context, and each closure's signature of
+  that type.
+- Owner: HRD-002 (D-1464).

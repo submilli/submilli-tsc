@@ -99,6 +99,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::{FileId, Span};
 
 use super::alias_operators::skip_parenthesized_types;
+use super::contextual::{argument_count, returns_argument};
 use super::declarations::{DeclarationKind, ScriptType};
 use super::expressions::skip_parentheses;
 use super::script::{Lowerer, Step, Stop, present};
@@ -1094,7 +1095,8 @@ impl Lowerer<'_, '_> {
     /// else the other arguments and a member's callee (an instance's, of
     /// what infers its type arguments and of its receiver); the annotation of
     /// the declaration it initializes; an assignment's target; a closure's
-    /// written result, of which it is the returned value; through a value it
+    /// written result, of which it is the returned value; the type a cast or
+    /// a `satisfies` writes; through a value it
     /// is a part of (an object literal's property, an array literal's
     /// element, a conditional's branch, a returned value), that value's
     /// context (the whole of the type written there).
@@ -1128,12 +1130,54 @@ impl Lowerer<'_, '_> {
             .parameters(ast)
             .iter()
             .position(|each| each == parameter)?;
-        // (The closure, then each value it is a part of whose type
-        // TypeScript takes from that value's context (an object literal's
-        // property, an array literal's element, a conditional's branch, a
-        // closure's returned value), out to the context that writes it: a
-        // work loop up the parents, as deep as the source nests. Past a
-        // part, the context's whole type.)
+        let mut inferred = None;
+        self.written_context(function, index, &mut inferred)
+            .or(inferred)
+    }
+
+    /// Where the context of the closure `function` writes the type of its
+    /// parameter of index `index` ([`Self::contextual_source`]): the
+    /// closure, then each value it is a part of whose type TypeScript takes
+    /// from that value's context (an object literal's property, an array
+    /// literal's element, a conditional's branch, a closure's returned
+    /// value, the argument of a call that returns it, `id(…)`), out to the
+    /// context that writes it: a work loop up the parents, as deep as the
+    /// source nests. Past a part, the context's whole type. `inferred`
+    /// takes what such a call's own arguments are, or the left operand of a
+    /// `??`, for one in no context.
+    fn written_context(
+        &mut self,
+        function: Node,
+        index: usize,
+        inferred: &mut Option<Vec<Node>>,
+    ) -> Option<Vec<Node>> {
+        let ast = self.ast;
+        // (Of a function type written for the closure itself, the parameter
+        // it writes there.)
+        let rest = function
+            .parameters(ast)
+            .iter()
+            .nth(index)
+            .is_some_and(|parameter| !parameter.dot_dot_dot_token(ast).is_nil());
+        let of_written = |written: Node, nested: bool| -> Option<Vec<Node>> {
+            let written = present(written)?;
+            let parameter = Some(skip_parenthesized_types(ast, written))
+                .filter(|written| !nested && !rest && written.kind(ast) == SyntaxKind::FunctionType)
+                // (Its own type parameters' bounds are its parameters' too.)
+                .filter(|written| written.type_parameters(ast).is_empty())
+                .filter(|written| {
+                    [*written, function].into_iter().all(|node| {
+                        !node
+                            .parameters(ast)
+                            .iter()
+                            .any(|parameter| crate::ast::is_this_parameter(ast, parameter))
+                    })
+                })
+                .and_then(|written| written.parameters(ast).iter().nth(index))
+                .filter(|parameter| parameter.dot_dot_dot_token(ast).is_nil())
+                .and_then(|parameter| present(parameter.type_(ast)));
+            Some(vec![parameter.unwrap_or(written)])
+        };
         let mut value = function;
         let mut nested = false;
         loop {
@@ -1160,16 +1204,30 @@ impl Lowerer<'_, '_> {
                 SyntaxKind::ConditionalExpression if holder.condition(ast) != value => {
                     value = holder;
                 }
-                // (A `new`'s argument is none: a class of the script is
-                // refused through its rooted member, its `new` no rooted use,
-                // I-542, and walked only with its class's body, INT-110; the
-                // global scope's constructors are generic, of no written
-                // parameter type and no member callee.)
-                SyntaxKind::CallExpression => {
-                    let argument = holder
-                        .arguments(ast)
-                        .iter()
-                        .position(|each| each == value)?;
+                // (A function called where it is written: of the argument at
+                // its parameter's index, or, past a spread or for a rest
+                // parameter, of all of them.)
+                SyntaxKind::CallExpression if holder.expression(ast) == value => {
+                    let arguments: Vec<Node> = holder.arguments(ast).iter().collect();
+                    let spread = |each: &Node| each.kind(ast) == SyntaxKind::SpreadElement;
+                    return match arguments.get(index) {
+                        Some(argument) if !rest && !arguments.iter().any(spread) => {
+                            Some(vec![*argument])
+                        }
+                        _ => Some(arguments),
+                    };
+                }
+                SyntaxKind::CallExpression | SyntaxKind::NewExpression => {
+                    // (Its position in the signature, past a spread as the
+                    // checker counts it.)
+                    let mut argument = 0_usize;
+                    for each in holder.arguments(ast).iter() {
+                        if each == value {
+                            break;
+                        }
+                        let count = argument_count(ast, self.checker, each);
+                        argument = argument.saturating_add(count);
+                    }
                     let written = if nested {
                         self.written_argument_type(holder, argument)
                     } else {
@@ -1179,40 +1237,82 @@ impl Lowerer<'_, '_> {
                     // generic signature, and of a member's callee, whose
                     // receiver instantiates its type's; a function named as
                     // the callee is no value the parameter's type is of.)
-                    return Some(written.map_or_else(
-                        || {
-                            let callee = holder.expression(ast);
-                            let member = matches!(
-                                skip_parentheses(ast, callee).kind(ast),
-                                SyntaxKind::PropertyAccessExpression
-                                    | SyntaxKind::ElementAccessExpression
-                            );
-                            let mut sources: Vec<Node> = holder
-                                .arguments(ast)
-                                .iter()
-                                .filter(|each| *each != value)
-                                .collect();
-                            if member || sources.is_empty() {
-                                sources.push(callee);
-                            }
-                            sources
-                        },
-                        |written| vec![written],
-                    ));
+                    if let Some(written) = written {
+                        return Some(vec![written]);
+                    }
+                    let callee = holder.expression(ast);
+                    let member = matches!(
+                        skip_parentheses(ast, callee).kind(ast),
+                        SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression
+                    );
+                    // (A spread's elements are of what it spreads.)
+                    let mut sources: Vec<Node> = holder
+                        .arguments(ast)
+                        .iter()
+                        .filter(|each| *each != value)
+                        .map(|each| match each.kind(ast) {
+                            SyntaxKind::SpreadElement => each.expression(ast),
+                            _ => each,
+                        })
+                        .collect();
+                    if member || sources.is_empty() {
+                        sources.push(callee);
+                    }
+                    let returned = self.resolved_signature(holder).is_some_and(|signature| {
+                        returns_argument(ast, self.checker, holder, signature, argument)
+                    });
+                    if !returned {
+                        return Some(sources);
+                    }
+                    inferred.get_or_insert(sources);
+                    value = holder;
                 }
-                // (A class field's closure is walked only with its class's
-                // body, INT-110: its initializer is none of these.)
-                SyntaxKind::VariableDeclaration | SyntaxKind::Parameter
+                // (A cast's operand, or a `satisfies`'s: of the type it
+                // writes, but a `const` assertion's.)
+                SyntaxKind::AsExpression
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::SatisfiesExpression => {
+                    if !super::covering::is_const_assertion(ast, holder) {
+                        return of_written(holder.type_(ast), nested);
+                    }
+                    value = holder;
+                }
+                SyntaxKind::VariableDeclaration
+                | SyntaxKind::Parameter
+                | SyntaxKind::PropertyDeclaration
                     if holder.initializer(ast) == value =>
                 {
-                    return present(holder.type_(ast)).map(|written| vec![written]);
+                    return of_written(holder.type_(ast), nested);
                 }
                 // An assignment's value: of its target's type.
                 SyntaxKind::BinaryExpression
-                    if holder.operator_token(ast).kind(ast) == SyntaxKind::EqualsToken
-                        && holder.right(ast) == value =>
+                    if matches!(
+                        holder.operator_token(ast).kind(ast),
+                        SyntaxKind::EqualsToken
+                            | SyntaxKind::QuestionQuestionEqualsToken
+                            | SyntaxKind::BarBarEqualsToken
+                            | SyntaxKind::AmpersandAmpersandEqualsToken
+                    ) && holder.right(ast) == value =>
                 {
                     return Some(vec![holder.left(ast)]);
+                }
+                // An operand of `??`, `||` or `&&`: of the operator's
+                // context; a right one of no such, of the left's type.
+                SyntaxKind::BinaryExpression
+                    if matches!(
+                        holder.operator_token(ast).kind(ast),
+                        SyntaxKind::QuestionQuestionToken
+                            | SyntaxKind::BarBarToken
+                            | SyntaxKind::AmpersandAmpersandToken
+                    ) =>
+                {
+                    if holder.right(ast) == value
+                        && holder.operator_token(ast).kind(ast)
+                            != SyntaxKind::AmpersandAmpersandToken
+                    {
+                        inferred.get_or_insert_with(|| vec![holder.left(ast)]);
+                    }
+                    value = holder;
                 }
                 // A closure's returned value (its expression body or a
                 // `return`'s): of the function's written result, else of

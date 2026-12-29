@@ -1,4 +1,4 @@
-types: 48 of 538 tsc entries compared, 18 differ
+types: 54 of 538 tsc entries compared, 18 differ
 
 line 144: a
   tsc:  any
