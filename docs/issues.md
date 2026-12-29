@@ -16428,7 +16428,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `Object.values(v).every((e) => typeof e === "string")`. **For the operator:** row
   `index-signature-by-values` (O-506).
 - **The prelude's `assert(typeof v === "string")`**, which returns `void` and is no assertion:
-  proposed as CD-147 (PRF-134).
+  CD-147, `Approved` (D-1449; SUB-2884; PRF-134).
 - **Loops of other forms:** a `while` over an index; a `for` that goes down, or whose condition
   is not `i < v.length` alone (`ok && i < v.length`, `i !== v.length`); `v.entries()`;
   `v.forEach((e) => { if (…) ok = false; })`, whose function assigns the flag; a count (`n++`,
@@ -17434,7 +17434,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Not repaired by another function as D-1128's: other packages load the same build
   (`submilli build` links the packages under test in their builds for tests), and
   their programs do not call it.
-- Fix: CD-091 (`Proposed`), a form of the contract for a module evaluated on demand.
+- Fix: CD-091 (`Rejected` for now, D-1449), a form of the contract for a module evaluated on demand.
 - Owner: INT-202.
 
 ## I-1226 — A build for tests words a warning of an unreached module's `check()` differently
@@ -17452,7 +17452,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   function, not under the module; nothing reads the map of a build for tests. The
   backtrace of an error the module throws names that frame `<anonymous>`, where a
   module the load evaluates has `<top level>`.
-- Fix: CD-091 (`Proposed`), whose form says the statements are the module's.
+- Fix: CD-091 (`Rejected` for now, D-1449), whose form says the statements are the module's.
 - Owner: INT-202.
 
 ## I-1227 — A file that imports thousands of modules its package's root does not reach passes the engine's limit of locals
@@ -17469,7 +17469,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   function may have": each import is a call of the module's evaluation (D-1128), and
   the engine gives each call several locals. A public build of as many calls at one
   top level meets the same limit.
-- Fix: CD-091 (`Proposed`), whose form needs no such calls.
+- Fix: CD-091 (`Rejected` for now, D-1449), whose form needs no such calls.
 - Owner: INT-202.
 
 ## I-1254 — A `case` leaves out an object type that its value's object may be of
@@ -17553,7 +17553,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   plain interface as `T0`, and another re-exports `T0` as `T`, two stars of the
   two are TS2308 in TypeScript and one name here, and a value use of the second
   is TS1362 here for TS2693 (INT-136's second fix check).
-- Fix: CD-103 (`Proposed`), the same flag on `ValueSymbol`.
+- Fix: CD-103 (`Approved`, D-1449; SUB-2883), the same flag on `ValueSymbol`.
 - Owner: INT-214.
 
 ## I-1315 — Another package's function exported as the package's `finalizer` or `run` is refused
@@ -18955,7 +18955,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   conditional type's `infer` declares: `type S<A, B extends A> = B; T extends { m: <X>(x:
   X) => S<X, infer U> } ? [U] : null` is `[1]` at a `{ m: <X>(x: X) => 1 }` (TypeScript
   `[X] | null`), and `T extends { q: X extends infer A ? S<A, infer U> : never }`.
-- Fix: CD-163 (`Proposed`), then the lowering and `global_scope/render.rs`, which writes a
+- Fix: CD-163 (`Rejected` for now, D-1449), then the lowering and `global_scope/render.rs`, which writes a
   constraint where the name is first used.
 - Owner: EXT-001. Test
   `an_infer_constraint_that_names_a_binder_inside_the_extends_type_has_no_form`.

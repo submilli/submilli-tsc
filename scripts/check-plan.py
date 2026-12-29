@@ -36,7 +36,7 @@ CONTRACT_STATUSES = {"Proposed", "Approved", "Rejected", "Implemented"}
 CELL_SPLIT = re.compile(r"(?<!\\)\|")
 # The end of the operator's words in an Approval cell: what follows is the
 # agent's notes (D-749).
-OPERATOR_WORDS_END = re.compile(r"at the operator's explicit request(?: \(D-[0-9]{3}\))?\.")
+OPERATOR_WORDS_END = re.compile(r"at the operator's explicit request(?: \(D-[0-9]{3,4}\))?\.")
 
 
 def table_rows(path, text=None):

@@ -267,6 +267,10 @@ that TypeScript's own signature takes.
 
 ### Undecided rows
 
+**Decided by the operator on 2026-12-28 (D-1448), "apply your recommendations":**
+each row below is `Planned` or `Dropped` in `divergences.md`, whose **Decided** text
+stands where it differs from the recommendation here. The list is kept as it was put.
+
 The `Proposed` rows of `divergences.md`, each with its program there. TypeScript's
 behavior stands until one is decided; PRF-112 builds what is approved. "Build"
 is the row's own proposal.

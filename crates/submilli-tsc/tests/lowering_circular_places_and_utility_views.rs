@@ -1875,10 +1875,11 @@ fn the_views_bound_counts_members_and_mapped_bodies() {
         lowered(&source);
     }
     for source in forms(20) {
+        // (3.35 s alone on GitHub's runner, D-1450.)
         let started = Instant::now();
         let (_, diagnostics) = typecheck_to_typed_ast(&source, FILE);
         assert!(
-            started.elapsed() < Duration::from_secs(3),
+            started.elapsed() < Duration::from_secs(6),
             "{:?}",
             started.elapsed()
         );
