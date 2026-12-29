@@ -19308,8 +19308,9 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   `[q, q].copyWithin(0, 1)`, which row `array-invariance` had refused for another reason.
 - TypeScript accepts it, and JavaScript throws a `TypeError`. Ours accepts it, and the back
   end's test of the value traps.
-- Fix: row `implicit-index-hidden-member` (`Proposed`), as the operator decides it.
-- Owner: PRF-159.
+- Fix: none. The operator dropped row `implicit-index-hidden-member` on 2026-12-29 (O-636, D-1481): TypeScript's
+  behavior is kept, and the defect is TypeScript's own.
+- Owner: none (decided).
 
 ## I-2006 — Calls of many unions of many constructors take superlinear time
 
