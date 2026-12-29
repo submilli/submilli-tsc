@@ -6,6 +6,7 @@ pub(super) const WRITABLE_MEMBER_INVARIANCE: &str = "writable-member-invariance"
 pub(super) const OPTIONAL_MEMBER_WIDTH: &str = "optional-member-width";
 pub(super) const NOMINAL_ENUMS: &str = "nominal-enums";
 pub(super) const EMPTY_OBJECT_TYPE: &str = "empty-object-type";
+pub(super) const ROUTED_PRIMITIVE_VIEW: &str = "routed-primitive-view";
 pub(super) const NOMINAL_METHOD_INTERFACES: &str = "nominal-method-interfaces";
 pub(super) const NOMINAL_CLASSES: &str = "nominal-classes";
 pub(super) const GUARD_FALSE_BRANCH: &str = "guard-false-branch";
@@ -37,6 +38,9 @@ pub(super) fn repair_of(row: &str) -> Option<&'static str> {
         }
         EMPTY_OBJECT_TYPE => {
             "`{}` holds a number, a string or a boolean too: declare the value `object`, or test it first (`typeof v === \"object\"`)"
+        }
+        ROUTED_PRIMITIVE_VIEW => {
+            "`{}` holds a number, a string or a boolean too, which has no members to read by a key: declare the value with this type where it is made (`const env: Record<string, string> = {}`), or test it first with a guard to this type (`(v: unknown): v is Record<string, string> => typeof v === \"object\" && v !== null && Object.values(v).every((e) => typeof e === \"string\")`); as a type argument or a type parameter's default, write the record's type for `{}` (`<T extends Record<string, unknown> = Record<string, unknown>>`)"
         }
         "method-parameter-variance" => {
             "a method is called through this type with every value its parameter's type names: declare the parameter with that type, and narrow it in the method"

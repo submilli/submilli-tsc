@@ -14,6 +14,12 @@
 //! loop shows its array where it has ended and nothing in it writes what it
 //! showed: a way out by a `break` or a `return` passes no such end.
 //!
+//! An object's own members are tested so too, for an index signature (row
+//! `index-signature-by-values`, O-506; PRF-112): what `Object.values`,
+//! `Object.entries` or `Object.keys` gives of the object is the list, and an
+//! element is the member's value, a pair of its key and its value, or its key,
+//! by which the value is read (`v[k]`; [`By`]).
+//!
 //! What it does not own: that the array is one, by a test and no cast, and
 //! what is written past the test (`members`, `writes`); how a loop goes by an
 //! index (`indexed`).
@@ -42,15 +48,17 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::assigned::{Flag, Tally, counted, filter_of, is_method};
 use super::indexed::{Indexed, Turning};
+use super::pairs::{is_pair_read_alone, leaves_what_it_is_given};
 use super::{Asked, Members, past_negations};
 use crate::ast::{
-    get_containing_function, get_function_flags, is_function_like, is_node_descendant_of,
+    Ast, get_containing_function, get_function_flags, is_function_like, is_node_descendant_of,
     is_optional_chain, skip_parentheses,
 };
 use crate::predicate_rules::writes::{Level, Writes};
 use crate::predicate_rules::{Rules, Subject};
 use crate::prelude::{
-    FlowFlags, FlowNodeId, Node, SymbolId, SyntaxKind, TypeFlags, TypeId, get_flow_node_of_node,
+    FlowFlags, FlowNodeId, Node, SignatureKind, SymbolId, SyntaxKind, TypeFlags, TypeId,
+    TypePredicateId, TypePredicateKind, get_flow_node_of_node,
 };
 
 /// The functions given to calls, one within another, that a proof follows.
@@ -65,13 +73,38 @@ pub(in crate::predicate_rules) struct Told {
     exact: bool,
 }
 
+/// What of a value a loop or a call goes over, and by what name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum By {
+    /// The elements of an array.
+    Element,
+    /// An object's own enumerable members (`Object.values(v)`), or each as its
+    /// name and value (`Object.entries(v)`) by one name or by one of the value
+    /// (`[key, value]`), or the names (`Object.keys(v)`), by which it is read
+    /// (`v[key]`). They count as all of an index signature's (row
+    /// `index-signature-by-values`, O-506).
+    Value,
+    Entry,
+    EntryValue,
+    Key,
+}
+
+/// A read of a path of the value, and what is gone over of it.
+#[derive(Clone, Copy)]
+struct Over {
+    read: Node,
+    by: By,
+}
+
 /// A loop over the elements of a path of the value: `for (const e of v.xs)`, or
 /// by an index from the first to the last (`for (let i = 0; i < v.length;
-/// i++)`).
+/// i++)`); or over an object's own members (`for (const e of
+/// Object.values(v))`).
 pub(super) struct Loop {
     pub(super) statement: Node,
-    /// The read of the array.
+    /// The read of the array or object, and what is gone over of it.
     pub(super) array: Node,
+    pub(super) by: By,
     /// The flow node that a way out of the loop passes once every element had
     /// its turn: its label, or its condition's that is false.
     pub(super) ended_at: FlowNodeId,
@@ -93,9 +126,26 @@ pub(super) struct Loop {
     pub(super) members: Option<Box<Members>>,
 }
 
-/// What has told of each element of an array.
+impl Loop {
+    const fn over(&self) -> Over {
+        Over {
+            read: self.array,
+            by: self.by,
+        }
+    }
+}
+
+/// The name that a loop gives each element, once it is found in the flow.
+struct Named {
+    statement: Node,
+    over: Over,
+    element: Node,
+    read_as: Rc<FxHashSet<Node>>,
+}
+
+/// What has told of each element of an array, or of each member of an object.
 struct Tested {
-    array: Node,
+    over: Over,
     /// The function that was given each; none where there is no element.
     callback: Option<Node>,
     /// The result that `callback` gave of each element (`true` of `every`), or
@@ -105,14 +155,21 @@ struct Tested {
     flag: Option<Flag>,
 }
 
+/// Whether `node` is a function where it is written.
+fn is_function_written(ast: &Ast, node: Node) -> bool {
+    matches!(
+        node.kind(ast),
+        SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
+    )
+}
+
 impl Rules<'_, '_, '_> {
     /// Those of `statements`, the loops of the body, that go over each element
     /// of a path of the value.
     pub(super) fn loops_over(&mut self, members: &Members, statements: &[Node]) -> Vec<Loop> {
         let ast = self.ast;
-        // The name of each loop's element by the node that declares it, with the
-        // read of the array.
-        let mut names: FxHashMap<Node, (Node, Node, Node)> = FxHashMap::default();
+        // The name of each loop's element by the node that declares it.
+        let mut names: FxHashMap<Node, Named> = FxHashMap::default();
         let mut indexed: FxHashMap<Node, (Indexed, Turning)> = FxHashMap::default();
         for &statement in statements {
             if statement.kind(ast) != SyntaxKind::ForOfStatement {
@@ -121,16 +178,15 @@ impl Rules<'_, '_, '_> {
                 }
                 continue;
             }
-            let (array, declared) = self.element_declared(statement);
-            if !members.paths.contains_key(&array) {
+            let (over, declared) = self.element_declared(statement);
+            if !members.paths.contains_key(&over.read) {
                 continue;
             }
             for declaration in declared {
-                let name = declaration.name(ast);
-                if name.kind(ast) == SyntaxKind::Identifier
-                    && !self.checker.is_symbol_assigned(declaration.symbol(ast))
+                if let Some((declaration, named)) =
+                    self.named_by(members, statement, over, declaration)
                 {
-                    names.insert(declaration, (statement, array, name));
+                    names.insert(declaration, named);
                 }
             }
         }
@@ -151,21 +207,22 @@ impl Rules<'_, '_, '_> {
             }
             let data = at.get_flow(ast);
             if data.flags.intersects(FlowFlags::ASSIGNMENT)
-                && let Some(&(statement, array, name)) = names.get(&data.node)
-                && let Some(label) = self.label_before(at, statement)
+                && let Some(named) = names.get(&data.node)
+                && let Some(label) = self.label_before(at, named.statement)
             {
                 let turns = label.get_flow(ast).antecedents.get(1..);
                 loops.push(Loop {
-                    statement,
-                    array,
+                    statement: named.statement,
+                    array: named.over.read,
+                    by: named.over.by,
                     ended_at: label,
                     given_at: at,
                     label,
                     turns: turns.unwrap_or_default().to_vec(),
                     asked_first: Vec::new(),
                     asked_last: Vec::new(),
-                    element: name,
-                    read_as: Rc::default(),
+                    element: named.element,
+                    read_as: Rc::clone(&named.read_as),
                     members: None,
                 });
             }
@@ -200,21 +257,123 @@ impl Rules<'_, '_, '_> {
         loops
     }
 
-    /// The array that the `for (… of …)` `statement` goes over, with the
-    /// declarations by one of which its element may be named: `const e of v`, or
-    /// the second of the pairs of `v.entries()`.
-    fn element_declared(&mut self, statement: Node) -> (Node, Vec<Node>) {
+    /// What the expression `node`, of a loop or of the receiver of an `every`,
+    /// goes over: a call of `Object.values`, `entries` or `keys` its argument's
+    /// own members; any other is a read of an array itself.
+    fn gone_over(&mut self, node: Node) -> Over {
         let ast = self.ast;
-        let array = skip_parentheses(ast, statement.expression(ast));
+        let read = skip_parentheses(ast, node);
+        let of_itself = Over {
+            read,
+            by: By::Element,
+        };
+        if read.kind(ast) != SyntaxKind::CallExpression {
+            return of_itself;
+        }
+        let callee = skip_parentheses(ast, read.expression(ast));
+        if callee.kind(ast) != SyntaxKind::PropertyAccessExpression {
+            return of_itself;
+        }
+        let by = match callee.name(ast).text(ast) {
+            "values" => By::Value,
+            "entries" => By::Entry,
+            "keys" => By::Key,
+            _ => return of_itself,
+        };
+        let holder = skip_parentheses(ast, callee.expression(ast));
+        let Some(mut read) = read.arguments(ast).first() else {
+            return of_itself;
+        };
+        if holder.kind(ast) != SyntaxKind::Identifier
+            || holder.text(ast) != "Object"
+            || !self.is_global(holder)
+        {
+            return of_itself;
+        }
+        // (A cast changes no member.)
+        while matches!(
+            read.kind(ast),
+            SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::NonNullExpression
+                | SyntaxKind::AsExpression
+                | SyntaxKind::TypeAssertionExpression
+                | SyntaxKind::SatisfiesExpression
+        ) {
+            read = read.expression(ast);
+        }
+        Over { read, by }
+    }
+
+    /// How the loop `statement` over `over` names each element by
+    /// `declaration`, with the declaration that its flow assigns.
+    fn named_by(
+        &mut self,
+        members: &Members,
+        statement: Node,
+        over: Over,
+        declaration: Node,
+    ) -> Option<(Node, Named)> {
+        let ast = self.ast;
+        let (declaration, by) = self.value_named(declaration, over.by)?;
+        let name = declaration.name(ast);
+        let symbol = declaration.symbol(ast);
+        if self.checker.is_symbol_assigned(symbol) {
+            return None;
+        }
+        if by == By::Entry && !is_pair_read_alone(ast, name, statement.statement(ast)) {
+            return None;
+        }
+        let (mut element, mut read_as) = (name, FxHashSet::default());
+        if by == By::Key {
+            read_as = self.reads_by(members, over.read, symbol, statement.statement(ast));
+            element = read_as.iter().copied().min()?;
+        }
+        let named = Named {
+            statement,
+            over: Over { by, ..over },
+            element,
+            read_as: Rc::new(read_as),
+        };
+        Some((declaration, named))
+    }
+
+    /// The declaration, `declaration` or the second of the pattern `[key,
+    /// value]` that it is of an entry, that names what is asked about of each of
+    /// what is gone over by `by`, and by what then.
+    fn value_named(&self, declaration: Node, by: By) -> Option<(Node, By)> {
+        let ast = self.ast;
+        let name = declaration.name(ast);
+        match name.kind(ast) {
+            SyntaxKind::Identifier => Some((declaration, by)),
+            SyntaxKind::ArrayBindingPattern if by == By::Entry => {
+                let value = name.elements(ast).iter().nth(1)?;
+                (value.kind(ast) == SyntaxKind::BindingElement
+                    && value.name(ast).is_some()
+                    && value.name(ast).kind(ast) == SyntaxKind::Identifier
+                    && value.initializer(ast).is_nil()
+                    && value.dot_dot_dot_token(ast).is_nil())
+                .then_some((value, By::EntryValue))
+            }
+            _ => None,
+        }
+    }
+
+    /// What the `for (… of …)` `statement` goes over, with the declarations by one
+    /// of which its element may be named: `const e of v`, or the second of the
+    /// pairs of `v.entries()`.
+    fn element_declared(&mut self, statement: Node) -> (Over, Vec<Node>) {
+        let ast = self.ast;
+        let over = self.gone_over(statement.expression(ast));
+        let array = over.read;
         let initializer = statement.initializer(ast);
         if statement.await_modifier(ast).is_some()
             || initializer.kind(ast) != SyntaxKind::VariableDeclarationList
         {
-            return (array, Vec::new());
+            return (over, Vec::new());
         }
         let declared: Vec<Node> = initializer.declarations(ast).nodes(ast).to_vec();
-        if array.kind(ast) != SyntaxKind::CallExpression {
-            return (array, declared);
+        if over.by != By::Element || array.kind(ast) != SyntaxKind::CallExpression {
+            return (over, declared);
         }
         let callee = skip_parentheses(ast, array.expression(ast));
         if callee.kind(ast) != SyntaxKind::PropertyAccessExpression
@@ -222,9 +381,12 @@ impl Rules<'_, '_, '_> {
             || is_optional_chain(ast, array)
             || !self.is_builtin_member(callee)
         {
-            return (array, Vec::new());
+            return (over, Vec::new());
         }
-        let array = skip_parentheses(ast, callee.expression(ast));
+        let over = Over {
+            read: skip_parentheses(ast, callee.expression(ast)),
+            ..over
+        };
         let mut second = Vec::new();
         for declaration in declared {
             let pair = declaration.name(ast);
@@ -247,7 +409,7 @@ impl Rules<'_, '_, '_> {
                     .filter(|element| element.name(ast).is_some()),
             );
         }
-        (array, second)
+        (over, second)
     }
 
     /// The label of the loop `statement`, where the flow node `at`, which gives
@@ -295,38 +457,111 @@ impl Rules<'_, '_, '_> {
             let Some(element) = self.element_of(target) else {
                 continue;
             };
-            let asks = std::mem::replace(&mut members.asks_loops, true);
-            let is_shown = asked.places().any(|flow| {
-                self.every_way(members, flow, &mut |rules, members, at, tested, outcome| {
-                    if let Some(index) = members
-                        .loops
-                        .iter()
-                        .position(|over| over.ended_at == at && over.statement == tested)
-                    {
-                        let array = members.loops.get(index).map(|over| over.array);
-                        return array
-                            .and_then(|array| members.path(array))
-                            .is_some_and(|of| **of == *asked.path)
-                            && rules.loop_shows(members, index, element);
-                    }
-                    rules
-                        .element_tests(members, tested, outcome)
-                        .into_iter()
-                        .any(|test| {
-                            members
-                                .path(test.array)
-                                .is_some_and(|of| **of == *asked.path)
-                                && (test.callback.is_none()
-                                    || rules.callback_tells(members, &test, element).shown)
-                        })
-                })
-            });
-            members.asks_loops = asks;
-            if is_shown {
+            if self.is_each_shown(members, asked, element, false) {
                 return true;
             }
         }
         false
+    }
+
+    /// Whether each own enumerable member of the value asked about, an object,
+    /// is of the type `value` by a test of each, which counts as each of an
+    /// index signature's (row `index-signature-by-values`, O-506).
+    pub(super) fn is_shown_by_values(
+        &mut self,
+        members: &mut Members,
+        asked: Asked<'_>,
+        value: TypeId,
+    ) -> bool {
+        self.is_each_shown(members, asked, value, true)
+    }
+
+    /// Whether each way to a place asked about passes a test that shows each
+    /// element of the value asked about, or, `of_object`, each own member, to
+    /// be of the type `element`.
+    fn is_each_shown(
+        &mut self,
+        members: &mut Members,
+        asked: Asked<'_>,
+        element: TypeId,
+        of_object: bool,
+    ) -> bool {
+        let asks = std::mem::replace(&mut members.asks_loops, true);
+        let is_shown = asked.places().any(|flow| {
+            self.every_way(members, flow, &mut |rules, members, at, tested, outcome| {
+                let is_asked = |members: &Members, over: Over| {
+                    (over.by != By::Element) == of_object
+                        && members
+                            .path(over.read)
+                            .is_some_and(|of| **of == *asked.path)
+                };
+                if let Some(index) = members
+                    .loops
+                    .iter()
+                    .position(|over| over.ended_at == at && over.statement == tested)
+                {
+                    let over = members.loops.get(index).map(Loop::over);
+                    return over.is_some_and(|over| {
+                        is_asked(members, over) && {
+                            let element = rules.each_wanted(over.by, element);
+                            rules.loop_shows(members, index, element)
+                        }
+                    });
+                }
+                rules
+                    .element_tests(members, tested, outcome)
+                    .into_iter()
+                    .any(|test| {
+                        is_asked(members, test.over) && {
+                            let element = rules.each_wanted(test.over.by, element);
+                            test.callback.is_none()
+                                || rules.callback_tells(members, &test, element).shown
+                        }
+                    })
+            })
+        });
+        members.asks_loops = asks;
+        is_shown
+    }
+
+    /// What each of what is gone over by `by` is of, where the element or
+    /// member is of the type `value`.
+    fn each_wanted(&mut self, by: By, value: TypeId) -> TypeId {
+        if by == By::Entry {
+            let key = self.checker.string_type;
+            return self.checker.create_tuple_type(&[key, value]);
+        }
+        value
+    }
+
+    /// The type of each of what is gone over by `by` of a value of the type
+    /// `ty`; none where it is no array and its elements are asked.
+    fn each_of(&mut self, by: By, ty: TypeId) -> Option<TypeId> {
+        if by == By::Element {
+            return self.element_of(ty);
+        }
+        let value = self.value_of(ty);
+        Some(self.each_wanted(by, value))
+    }
+
+    /// The type of the own members of a value of the type `ty`: its `string`
+    /// index signature's, else `unknown`, as it may have one its type does not
+    /// name.
+    fn value_of(&mut self, ty: TypeId) -> TypeId {
+        let string = self.checker.string_type;
+        let mut values = Vec::new();
+        for part in self.parts_of(ty, TypeFlags::UNION) {
+            let infos = self.checker.get_index_infos_of_type(part);
+            let value = infos.iter().find_map(|&info| {
+                let info = self.checker.index_info(info);
+                (info.key_type == string).then_some(info.value_type)
+            });
+            values.push(value.unwrap_or(self.checker.unknown_type));
+        }
+        if values.is_empty() {
+            return self.checker.unknown_type;
+        }
+        self.checker.get_union_type(&values)
     }
 
     /// Whether no value of the type `ty` gives the test `tested` of an
@@ -341,16 +576,16 @@ impl Rules<'_, '_, '_> {
         // (A call of `every` that is `false` has the other outcome. One of an
         // element, `row.every(…)`, is a test of that.)
         if let Some(test) = self.element_test(members, tested, outcome.map(|outcome| !outcome))
-            && members.paths.contains_key(&test.array)
+            && members.paths.contains_key(&test.over.read)
         {
             let element = self
-                .left_at(members, test.array, at, ty)
-                .and_then(|array| self.element_of(array));
+                .left_at(members, test.over.read, at, ty)
+                .and_then(|of| self.each_of(test.over.by, of));
             return element
                 .is_some_and(|element| self.callback_tells(members, &test, element).exact);
         }
         let ast = self.ast;
-        let within: Vec<(usize, Node, FlowNodeId)> = members
+        let within: Vec<(usize, Over, FlowNodeId)> = members
             .loops
             .iter()
             .enumerate()
@@ -359,17 +594,17 @@ impl Rules<'_, '_, '_> {
                     && tested.end(ast) <= over.statement.end(ast)
                     && over.statement != tested
             })
-            .map(|(index, over)| (index, over.array, over.given_at))
+            .map(|(index, over)| (index, over.over(), over.given_at))
             .collect();
-        within.into_iter().any(|(index, array, given_at)| {
+        within.into_iter().any(|(index, over, given_at)| {
             // (Nothing is written between the element's turn and its test.)
             if !self.is_unwritten_between(members, &[at], given_at, members.floor) {
                 return false;
             }
-            let before = get_flow_node_of_node(ast, array);
+            let before = get_flow_node_of_node(ast, over.read);
             let Some(element) = self
-                .left_at(members, array, before, ty)
-                .and_then(|array| self.element_of(array))
+                .left_at(members, over.read, before, ty)
+                .and_then(|of| self.each_of(over.by, of))
             else {
                 return false;
             };
@@ -472,7 +707,10 @@ impl Rules<'_, '_, '_> {
                 }
                 let Some(call) = filter_of(ast, length) else {
                     return (!is_any).then(|| Tested {
-                        array: skip_parentheses(ast, length.expression(ast)),
+                        over: Over {
+                            read: skip_parentheses(ast, length.expression(ast)),
+                            by: By::Element,
+                        },
                         callback: None,
                         kept: false,
                         flag: None,
@@ -523,7 +761,8 @@ impl Rules<'_, '_, '_> {
     }
 
     /// The test that the call `call` of the prelude's `method` is, where the
-    /// function it gives each element is written there.
+    /// function it gives each element is written there, or is the name of a guard
+    /// of an object's values.
     fn given_each(
         &mut self,
         call: Node,
@@ -537,16 +776,22 @@ impl Rules<'_, '_, '_> {
         }
         let callee = skip_parentheses(ast, call.expression(ast));
         let callback = skip_parentheses(ast, call.arguments(ast).iter().next()?);
-        if !matches!(
-            callback.kind(ast),
-            SyntaxKind::ArrowFunction | SyntaxKind::FunctionExpression
-        ) || !get_function_flags(ast, callback).is_empty()
-            || !self.is_builtin_member(callee)
-        {
+        if !self.is_builtin_member(callee) {
+            return None;
+        }
+        let mut over = self.gone_over(callee.expression(ast));
+        if is_function_written(ast, callback) {
+            if !get_function_flags(ast, callback).is_empty() {
+                return None;
+            }
+            let parameter = callback.parameters(ast).iter().next()?;
+            (_, over.by) = self.value_named(parameter, over.by)?;
+        } else if over.by != By::Value {
+            // (A guard given by its name: of an array, TypeScript narrows it.)
             return None;
         }
         Some(Tested {
-            array: skip_parentheses(ast, callee.expression(ast)),
+            over,
             callback: Some(callback),
             kept,
             flag,
@@ -556,14 +801,16 @@ impl Rules<'_, '_, '_> {
     /// What the function of `test` says of an element by its result: whether
     /// it is of the type `element`.
     fn callback_tells(&mut self, members: &mut Members, test: &Tested, element: TypeId) -> Told {
-        let ast = self.ast;
         let Some(callback) = test.callback else {
             return Told::default();
         };
-        let Ok(mut subject) = self.parameter_of(callback, 0) else {
+        if !is_function_written(self.ast, callback) {
+            return self.guard_tells(callback, test.kept, element);
+        }
+        let Some(mut subject) = self.subject_of(members, callback, test.over) else {
             return Told::default();
         };
-        subject.declared = self.element_at(members, test.array);
+        subject.declared = self.element_at(members, test.over);
         subject.flag = test.flag;
         let flag = test.flag.map_or(SymbolId::NIL, |flag| flag.symbol);
         let key = (callback, subject.declared, element, test.kept, flag);
@@ -573,8 +820,11 @@ impl Rules<'_, '_, '_> {
         if self.nested >= NESTED || !self.pay_walk(callback) {
             return Told::default();
         }
+        if !leaves_what_it_is_given(self.ast, callback, test.over.by) {
+            self.callbacks.insert(key, Told::default());
+            return Told::default();
+        }
         self.nested = self.nested.saturating_add(1);
-        subject.read_as = Rc::new(self.elements_read(members, test.array, callback));
         let returns = self.guard_returns(callback, &subject, element, test.kept);
         self.nested = self.nested.saturating_sub(1);
         let told = returns.map_or(Told::default(), |returns| Told {
@@ -585,43 +835,132 @@ impl Rules<'_, '_, '_> {
         told
     }
 
-    /// The reads, in the function `callback`, of the element of `array` that it is
-    /// given, by the index that it is given too (`v.every((_, i) => typeof v[i] ===
-    /// "string")`).
-    fn elements_read(&mut self, members: &Members, array: Node, callback: Node) -> FxHashSet<Node> {
-        let ast = self.ast;
-        let mut read = FxHashSet::default();
-        let Some(index) = callback.parameters(ast).iter().nth(1) else {
-            return read;
+    /// What the guard `callback` says of an element, where a call `kept` it: it is of the
+    /// guard's type where every one passes, and is none where one does not.
+    fn guard_tells(&mut self, callback: Node, kept: bool, element: TypeId) -> Told {
+        let signatures = self
+            .type_of(callback)
+            .map(|ty| {
+                self.checker
+                    .get_signatures_of_type(ty, SignatureKind::CALL)
+                    .to_vec()
+            })
+            .unwrap_or_default();
+        let &[signature] = signatures.as_slice() else {
+            return Told::default();
         };
-        let symbol = index.symbol(ast);
-        let Some(path) = members.paths.get(&array) else {
-            return read;
-        };
-        if index.name(ast).kind(ast) != SyntaxKind::Identifier
-            || index.initializer(ast).is_some()
-            || index.dot_dot_dot_token(ast).is_some()
-            || self.checker.is_symbol_assigned(symbol)
-        {
-            return read;
+        let predicate = self.checker.get_type_predicate_of_signature(signature);
+        if predicate == TypePredicateId::NIL || !kept {
+            return Told::default();
         }
-        let root = self.root_of(array, &members.names);
-        let mut stack = vec![callback.body(ast)];
+        let predicate = self.checker.pred(predicate);
+        if predicate.kind != TypePredicateKind::IDENTIFIER || predicate.parameter_index != 0 {
+            return Told::default();
+        }
+        let guarded = predicate.t;
+        Told {
+            shown: self.is_of(guarded, element),
+            exact: self.is_of(element, guarded),
+        }
+    }
+
+    /// The element of what `over` goes over that the function `callback` is
+    /// given, as its body reads it.
+    fn subject_of(&mut self, members: &Members, callback: Node, over: Over) -> Option<Subject> {
+        let ast = self.ast;
+        let body = callback.body(ast);
+        match over.by {
+            By::Element | By::Value | By::Entry => {
+                let mut subject = self.parameter_of(callback, 0).ok()?;
+                // (By the index that it is given too: `v.every((_, i) => typeof
+                // v[i] === "string")`.)
+                if over.by == By::Element
+                    && let Some(index) = self.name_given(callback, 1)
+                {
+                    let read = self.reads_by(members, over.read, index, body);
+                    subject.read_as = Rc::new(read);
+                }
+                Some(subject)
+            }
+            By::EntryValue => {
+                let parameter = callback.parameters(ast).iter().next()?;
+                if parameter.initializer(ast).is_some()
+                    || parameter.dot_dot_dot_token(ast).is_some()
+                {
+                    return None;
+                }
+                let (value, _) = self.value_named(parameter, By::Entry)?;
+                let symbol = value.symbol(ast);
+                if self.checker.is_symbol_assigned(symbol) {
+                    return None;
+                }
+                Some(Subject {
+                    name: value.name(ast).text(ast).to_string(),
+                    reference: Some(value.name(ast)),
+                    read_as: Rc::default(),
+                    declared: self.checker.unknown_type,
+                    flag: None,
+                })
+            }
+            By::Key => {
+                let key = self.name_given(callback, 0)?;
+                let read = self.reads_by(members, over.read, key, body);
+                let reference = read.iter().copied().min()?;
+                Some(Subject {
+                    name: crate::quoting::quoted_source(ast, self.root, reference),
+                    reference: Some(reference),
+                    read_as: Rc::new(read),
+                    declared: self.checker.unknown_type,
+                    flag: None,
+                })
+            }
+        }
+    }
+
+    /// The name of the parameter `index` of `function`, which is what it is
+    /// given.
+    fn name_given(&mut self, function: Node, index: usize) -> Option<SymbolId> {
+        let ast = self.ast;
+        let parameter = function.parameters(ast).iter().nth(index)?;
+        let symbol = parameter.symbol(ast);
+        (parameter.name(ast).kind(ast) == SyntaxKind::Identifier
+            && parameter.initializer(ast).is_nil()
+            && parameter.dot_dot_dot_token(ast).is_nil()
+            && !self.checker.is_symbol_assigned(symbol))
+        .then_some(symbol)
+    }
+
+    /// The reads within `within`, no function of its own, of what `read`, a path
+    /// of the value, has by the name `key` (`v[key]`).
+    fn reads_by(
+        &mut self,
+        members: &Members,
+        read: Node,
+        key: SymbolId,
+        within: Node,
+    ) -> FxHashSet<Node> {
+        let ast = self.ast;
+        let mut reads = FxHashSet::default();
+        let Some(path) = members.paths.get(&read) else {
+            return reads;
+        };
+        let root = self.root_of(read, &members.names);
+        let mut stack = vec![within];
         while let Some(node) = stack.pop() {
             if is_function_like(ast, node) {
                 continue;
             }
             if node.kind(ast) == SyntaxKind::ElementAccessExpression
-                && self.is_name_of(node.argument_expression(ast), symbol)
+                && self.is_name_of(node.argument_expression(ast), key)
             {
-                let array = skip_parentheses(ast, node.expression(ast));
+                let of = skip_parentheses(ast, node.expression(ast));
                 if root != SymbolId::NIL
                     && self
-                        .path_of(array, false, &members.names, false)
+                        .path_of(of, false, &members.names, true)
                         .is_some_and(|of| of == *path)
-                    && self.root_of(array, &members.names) == root
+                    && self.root_of(of, &members.names) == root
                 {
-                    read.insert(node);
+                    reads.insert(node);
                 }
             }
             node.for_each_child(ast, |child| {
@@ -629,7 +968,7 @@ impl Rules<'_, '_, '_> {
                 false
             });
         }
-        read
+        reads
     }
 
     /// Whether the loop `index` of `members`, once it has ended, has shown each
@@ -763,7 +1102,7 @@ impl Rules<'_, '_, '_> {
         let over = members.loops.get_mut(index)?;
         let known = over.members.take();
         let (element, read_as) = (over.element, Rc::clone(&over.read_as));
-        let (given_at, array) = (over.given_at, over.array);
+        let (given_at, gone_over) = (over.given_at, over.over());
         let mut inner = match known {
             Some(inner) => inner,
             // (What the whole body reads is read for each loop.)
@@ -778,7 +1117,7 @@ impl Rules<'_, '_, '_> {
                     },
                     reference: Some(element),
                     read_as,
-                    declared: self.element_at(members, array),
+                    declared: self.element_at(members, gone_over),
                     flag: members.subject.flag,
                 };
                 let undone = std::mem::take(&mut members.undone);
@@ -811,13 +1150,20 @@ impl Rules<'_, '_, '_> {
         Some(told)
     }
 
-    /// The type of the elements of `array`, a read of a path of the value, as
-    /// the tests before it show it: `unknown` where they show no array.
-    fn element_at(&mut self, members: &mut Members, array: Node) -> TypeId {
-        let flow = get_flow_node_of_node(self.ast, array);
-        self.held_at(members, array, flow)
-            .and_then(|held| self.element_of(held))
-            .unwrap_or(self.checker.unknown_type)
+    /// The type of each of what `over` goes over, as the tests before it show
+    /// it: `unknown` where they show no array.
+    fn element_at(&mut self, members: &mut Members, over: Over) -> TypeId {
+        let flow = get_flow_node_of_node(self.ast, over.read);
+        let held = self.held_at(members, over.read, flow);
+        match held {
+            Some(held) => self.each_of(over.by, held),
+            None if over.by == By::Element => None,
+            None => {
+                let unknown = self.checker.unknown_type;
+                Some(self.each_wanted(over.by, unknown))
+            }
+        }
+        .unwrap_or(self.checker.unknown_type)
     }
 
     /// The type of the elements of `ty`, if every value of it is an array.

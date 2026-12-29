@@ -1372,6 +1372,13 @@ impl<'a> Checker<'a> {
                 c.never_type
             });
             if !c.ty(directly_related).flags.intersects(TypeFlags::NEVER) {
+                // SUBMILLI INTERVENTION (O-437): in `submilli` mode each other
+                // member that may be of the guard's type stays too, narrowed
+                // to both (`hook_members_of_guard`, D-1331); Go:
+                // checker/flow.go:getNarrowedTypeWorker
+                if !check_derived {
+                    return c.hook_members_of_guard(matching, n, directly_related);
+                }
                 return directly_related;
             }
             // If no constituents are directly related, create intersections for any generic constituents that

@@ -4074,11 +4074,10 @@ fn an_empty_literal_at_a_mapped_type_of_optional_members_is_accepted() {
     // A literal declares what it leaves out, and a generic mapped type has no
     // member to relate.
     accepted(
-        "interface Options { retries: number; name: string }\nfunction take(o: Partial<Options> = {}): number { return o.retries ?? 0; }\nexport function f<T>(): Partial<T> {\n  const o: Partial<Options> = {};\n  const p: Partial<Record<string, number>> = {};\n  const e: {} = {};\n  const q: Partial<Record<string, number>> = e;\n  take({});\n  take(o);\n  const t: Partial<T> = {};\n  return t;\n}\n",
+        "interface Options { retries: number; name: string }\nfunction take(o: Partial<Options> = {}): number { return o.retries ?? 0; }\nexport function f<T>(): Partial<T> {\n  const o: Partial<Options> = {};\n  const p: Partial<Record<string, number>> = {};\n  take({});\n  take(o);\n  const t: Partial<T> = {};\n  return t;\n}\n",
     );
-    // Nor is a value of `{}` refused a type of no member it lacks: a key of no
-    // name, and a member every object has.
-    accepted(
-        "export function f(v: unknown): Partial<Record<string, number>> {\n  if (!v) { return {}; }\n  return v;\n}\nexport function g(e: {}): Partial<{ toString(): string }> { return e; }\n",
-    );
+    // Nor is a value of `{}` refused a type of no member it lacks, a member
+    // every object has. (One of index signatures takes none: row
+    // `routed-primitive-view`, `guard_relations.rs`.)
+    accepted("export function g(e: {}): Partial<{ toString(): string }> { return e; }\n");
 }

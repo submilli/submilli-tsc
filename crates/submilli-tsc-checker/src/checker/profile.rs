@@ -154,6 +154,21 @@
 //!   checked again for the reads the lowering's rule of the row found, each
 //!   is `T | undefined`, so that what TypeScript infers from one is too.
 //!
+//! The rows of PRF-112, of a guard and of what `{}` is related to:
+//!
+//! - `is_given_by_guards_alone` (row `guard-constraint-variance`, O-434;
+//!   `guard_constraints`): a type parameter that a signature's guards alone
+//!   give is held to its constraint by the pin's relation;
+//! - `hook_walk_before_tests` and `hook_type_before_test` (row
+//!   `narrowed-reference-own-type`, O-435; `before_tests`): a name a test
+//!   narrowed is related by the type it had before;
+//! - `hook_members_of_guard` (row `guard-drops-member`, O-437;
+//!   `guard_members`): a guard's `true` leaves each member of a union that may
+//!   be of its type;
+//! - `hook_empty_object_at_index` (row `routed-primitive-view`, O-597;
+//!   `empty_object_route`): `{}`, which may hold a primitive, is not of a type
+//!   of index signatures.
+//!
 //! What a hook decides it decides from the syntax and the profile's
 //! scope ([`SubmilliScope`]); the checker's algorithms around it are the
 //! pin's.
@@ -181,6 +196,7 @@
 )]
 
 mod absorbed;
+mod before_tests;
 mod brand_members;
 pub(crate) use absorbed::JoinedWays;
 pub(crate) use brand_members::BrandReads;
@@ -192,6 +208,8 @@ mod equal_objects;
 mod filled_arrays;
 mod finished_loops;
 mod fresh_values;
+mod guard_constraints;
+mod guard_members;
 mod held_arrays;
 mod iterable_members;
 mod json_slots;

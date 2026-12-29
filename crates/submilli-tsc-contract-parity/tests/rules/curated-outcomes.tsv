@@ -18,6 +18,9 @@
 # - I-801: a package's program that the rows of PRF-020 (D-933) reject, as the
 #   operator approved them (an options object at a type of more optional
 #   members, an array of a narrower element), the package then compiling on the engine's tree alone;
+# - I-1826: a JSON body typed `{}`, which may be a primitive and so is not of
+#   the runtime's record of `unknown` (row `routed-primitive-view`, O-597), the
+#   package then compiling on the engine's tree alone;
 # (The rows `catch-binding-error`, `typed-multi-catch` and
 # `named-iterator-protocol` stopped three packages until PRF-012 built them,
 # D-791: `browserbase-stagehand`, `google-docs` and `posthog` compile since,
@@ -33,10 +36,9 @@
 @submilli/fathom	authority	edge the engine's alone: edge Function appendErrorArrayEntry -> ? unresolved structural property may invoke an accessor	I-664
 @submilli/fathom	authority	edge the engine's alone: edge Function downloadTranscript -> ? unresolved unresolved direct call target	I-670
 @submilli/fathom	authority	edge the engine's alone: edge Function extractErrorDetails -> ? unresolved structural property may invoke an accessor	I-664
-@submilli/github	authority	callable Function rateResourceFrom: direct ours alone: unresolved structural property may invoke an accessor; transitive ours alone: unresolved structural property may invoke an accessor	I-665
-@submilli/github	authority	callable Function readTextFile: direct the engine's alone: unresolved unresolved direct call target	I-670
-@submilli/github	authority	edge ours alone: edge Function rateResourceFrom -> ? unresolved structural property may invoke an accessor	I-665
-@submilli/github	authority	edge the engine's alone: edge Function readTextFile -> ? unresolved unresolved direct call target	I-670
+@submilli/github	compiles	the engine's alone compiles	I-1826
+@submilli/github	errors	lib:2756: Argument of type 'string | {}' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
+@submilli/github	errors	lib:2772: Argument of type 'string | {}' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
 @submilli/gmail	compiles	the engine's alone compiles	I-671
 @submilli/gmail	errors	lib:582: Argument of type 'DraftRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
 @submilli/gmail	errors	lib:652: Argument of type 'RawMessageRequest' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
@@ -51,6 +53,7 @@
 @submilli/google-docs	errors	request:1128: Type 'URL' is not assignable to type '{ protocol: string; host: string; port?: number | undefined; path: string; }'.	I-801
 @submilli/google-drive	compiles	the engine's alone compiles	I-671
 @submilli/google-drive	errors	lib:1022: Argument of type 'ContentUpdateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
+@submilli/google-drive	errors	lib:1085: Argument of type '{}' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
 @submilli/google-drive	errors	lib:585: Argument of type 'FileUploadMetadata' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
 @submilli/google-drive	errors	lib:636: Argument of type 'FileCreateBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
 @submilli/google-drive	errors	lib:656: Argument of type 'FileCopyBody' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-671
@@ -112,12 +115,9 @@
 @submilli/google-slides	authority	edge the engine's alone: edge Function parseUpdateReply -> ? unresolved structural property may invoke an accessor	I-664
 @submilli/linear	authority	callable Function buildPageVars: direct ours alone: unresolved structural property may invoke an accessor; transitive ours alone: unresolved structural property may invoke an accessor	I-665
 @submilli/linear	authority	edge ours alone: edge Function buildPageVars -> ? unresolved structural property may invoke an accessor	I-665
-@submilli/notion	authority	callable Function multipartBody: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670
-@submilli/notion	authority	callable Function richText: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-662
-@submilli/notion	authority	callable Function validateUploadOptions: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670
-@submilli/notion	authority	edge the engine's alone: edge Function multipartBody -> ? unresolved unresolved direct call target	I-670
-@submilli/notion	authority	edge the engine's alone: edge Function richText -> ? unresolved structural property may invoke an accessor	I-662
-@submilli/notion	authority	edge the engine's alone: edge Function validateUploadOptions -> ? unresolved unresolved direct call target	I-670
+@submilli/notion	compiles	the engine's alone compiles	I-1826
+@submilli/notion	errors	transport:239: Argument of type 'string | unknown[] | Uint8Array | {} | undefined' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
+@submilli/notion	errors	transport:243: Argument of type 'string | unknown[] | Uint8Array | {}' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
 @submilli/salesforce	authority	callable Function cellValue: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
 @submilli/salesforce	authority	callable Function idOf: direct the engine's alone: unresolved structural property may invoke an accessor; transitive the engine's alone: unresolved structural property may invoke an accessor	I-664
 @submilli/salesforce	authority	callable Function noteContent: direct the engine's alone: unresolved unresolved direct call target; transitive the engine's alone: unresolved unresolved direct call target	I-670
@@ -129,8 +129,10 @@
 @submilli/salesforce	authority	edge the engine's alone: edge Function typeOf -> ? unresolved structural property may invoke an accessor	I-664
 @submilli/slack-bot	compiles	the engine's alone compiles	I-801
 @submilli/slack-bot	errors	lib:546: Argument of type 'HistoryRequest' is not assignable to parameter of type 'PageRequest'.	I-801
+@submilli/slack-bot	errors	lib:568: Argument of type '{}' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
 @submilli/slack-user	compiles	the engine's alone compiles	I-801
 @submilli/slack-user	errors	lib:797: Argument of type 'HistoryRequest' is not assignable to parameter of type 'PageRequest'.	I-801
+@submilli/slack-user	errors	lib:819: Argument of type '{}' is not assignable to parameter of type 'string | unknown[] | Uint8Array | { [x: string]: unknown; } | null | undefined'.	I-1826
 @submilli/x	authority	callable Function readMetrics: direct ours alone: unresolved structural property may invoke an accessor; transitive ours alone: unresolved structural property may invoke an accessor	I-665
 @submilli/x	authority	edge ours alone: edge Function readMetrics -> ? unresolved structural property may invoke an accessor	I-665
 @submilli/xai	authority	callable Function readUsage: direct ours alone: unresolved structural property may invoke an accessor; transitive ours alone: unresolved structural property may invoke an accessor	I-665

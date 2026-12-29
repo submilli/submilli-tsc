@@ -1,4 +1,4 @@
-types: 35 of 139 tsc entries compared, 6 differ
+types: 37 of 139 tsc entries compared, 6 differ
 
 line 22: obj
   tsc:  X & Y & Z
@@ -31,6 +31,5 @@ line 15: ours: `declare` is not allowed in a script (tsc accepts)
 line 38: ours: the guard says `toTest is B`, so a caller takes `B` out of the type of `toTest` where it returns `false`, but its body does not show that it returns `true` for every `B`: at `toTest && toTest.b`, `false` is returned here with `toTest` possibly of type `B` (tsc accepts)
 line 53: ours: `declare` is not allowed in a script (tsc accepts)
 line 62: ours: the guard says `x is Winged`, so a caller takes `Winged` out of the type of `x` where it returns `false`, but its body does not show that it returns `true` for every `Winged`: at `x && !!x.wings`, `false` is returned here with `x` possibly of type `Winged` (tsc accepts)
-line 71: ours: Argument of type 'Legged' is not assignable to parameter of type 'Beast'. (tsc accepts)
 line 101: ours: Argument of type 'Object' is not assignable to parameter of type 'Beast'. (tsc accepts)
 line 108: ours: Argument of type 'Object' is not assignable to parameter of type 'Beast'. (tsc accepts)

@@ -131,7 +131,7 @@ row	generic-spread	5
 row	generic-update-write	2
 row	generic-value-conversions	49
 row	getter-narrowing	5
-row	guard-false-branch	19
+row	guard-false-branch	18
 row	import-cycles	16
 row	import-equals	384
 row	index-variance	37
@@ -160,6 +160,7 @@ row	require	18
 row	required-initializer	160
 row	reserved-namespace	3
 row	rest-and-overrides	98
+row	routed-primitive-view	10
 row	runtime-evaluation	25
 row	setter-only-read	2
 row	shared-contextual-type-parameters	1

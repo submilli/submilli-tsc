@@ -2,11 +2,13 @@
 //! D-1209): the routes by which a primitive reaches an object type that none is
 //! assignable to, which `hook_object_type_truthiness` asks about:
 //!
-//! - **`{}`**, which holds any primitive and is assignable to a type of index
-//!   signatures (`const e: {} = 0; const r: Record<string, unknown> = e;`). A
-//!   weak type (`{ a?: number }`), to which TypeScript assigns it too, takes no
-//!   `{}` in `submilli` mode (row `optional-member-width`, O-33), nor does a
-//!   class (row `nominal-classes`, O-30), so their facts stay TypeScript's;
+//! - **`{}`**, which holds any primitive. It is assignable to no type whose
+//!   members are known in `submilli` mode: a weak type (`{ a?: number }`), to
+//!   which TypeScript assigns it, takes none (row `optional-member-width`,
+//!   O-33), nor does a class (row `nominal-classes`, O-30) or a type of index
+//!   signatures (row `routed-primitive-view`, O-597,
+//!   [`Checker::hook_empty_object_at_index`]), so their facts are TypeScript's.
+//!   A mapped type of optional members of a type parameter does (`Partial<T>`);
 //! - **a type parameter**, of which the relation knows no instance: a
 //!   homomorphic mapped type of a primitive is the primitive (`Readonly<T>` at
 //!   `T = number`), a mapped type of keys that may be none is `{}` (`Pick<T, K>`
@@ -45,8 +47,10 @@
     clippy::cast_precision_loss
 )]
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::relations::{FiredArgs, ROUTED_PRIMITIVE_VIEW};
 use super::{HeldPrimitive, PRIMITIVE_BITS, WalkKind};
 use crate::prelude::*;
 
@@ -199,21 +203,114 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether a value of the type `t` may be a primitive in `submilli` mode: `t`
+    /// is one, or an `unknown`, or a type that one is assignable to (`{}`, `{
+    /// toString(): string }`) or that is a primitive's at some type argument
+    /// (`Readonly<T>`); a union where a member may, an intersection where each
+    /// may.
+    pub fn may_be_a_primitive(&mut self, t: TypeId) -> bool {
+        self.may_be_a_primitive_within(t, VIEWS)
+    }
+
+    fn may_be_a_primitive_within(&mut self, t: TypeId, depth: usize) -> bool {
+        let Some(depth) = depth.checked_sub(1) else {
+            return true;
+        };
+        let flags = self.ty(t).flags;
+        if flags.intersects(TypeFlags::INSTANTIABLE) {
+            let constraint = self.get_base_constraint_of_type(t);
+            return constraint.is_nil()
+                || constraint == t
+                || self.may_be_a_primitive_within(constraint, depth);
+        }
+        if flags.intersects(TypeFlags::UNION) {
+            let members = self.ty(t).types().to_vec();
+            return members
+                .into_iter()
+                .any(|member| self.may_be_a_primitive_within(member, depth));
+        }
+        if flags.intersects(TypeFlags::INTERSECTION) {
+            // (A weak type takes a primitive beside a type that is one's.)
+            let members = self.ty(t).types().to_vec();
+            return members.into_iter().all(|member| {
+                self.is_weak_type(member) || self.may_be_a_primitive_within(member, depth)
+            });
+        }
+        if flags.intersects(TypeFlags::OBJECT) {
+            return self.held_primitive(t).is_some();
+        }
+        !flags.intersects(TypeFlags::NON_PRIMITIVE | TypeFlags::NEVER)
+    }
+
+    /// Whether the object type `t` requires a member that no primitive has, so
+    /// that a value with `t`'s members is none.
+    pub fn requires_a_member_of_no_primitive(&mut self, t: TypeId) -> bool {
+        let properties = self.get_properties_of_type(t).to_vec();
+        properties.into_iter().any(|property| {
+            let property = self.sym(property);
+            let (name, flags) = (property.name, property.flags);
+            !flags.intersects(SymbolFlags::OPTIONAL)
+                && self.primitives().into_iter().all(|primitive| {
+                    let apparent = self.get_apparent_type(primitive);
+                    self.get_property_of_type(apparent, &name).is_nil()
+                })
+        })
+    }
+
     /// Whether the type parameter `parameter` has no constraint, or `unknown`.
     fn takes_any_type(&mut self, parameter: TypeId) -> bool {
         let constraint = self.get_base_constraint_of_type(parameter);
         constraint.is_nil() || self.ty(constraint).flags.intersects(TypeFlags::UNKNOWN)
     }
 
+    /// Row `routed-primitive-view` (O-597, D-1330): whether a strict
+    /// assignability of `source` to `target`, a type of index signatures,
+    /// turns false where the pin asks each index signature of `source`'s
+    /// members alone: an empty object type (`{}`, `Object`, an empty
+    /// interface, a type parameter whose constraint is one), which may hold a
+    /// primitive, has none to break one. An object literal's own type is an
+    /// object's, where the value is held here alone, and so is `object`'s
+    /// apparent type (`unapparent` is `source` before it), and an empty
+    /// class's (row `nominal-classes`, O-30).
+    pub(crate) fn hook_empty_object_at_index(
+        &mut self,
+        r: &Rc<RefCell<Relater>>,
+        (unapparent, source): (TypeId, TypeId),
+        target: TypeId,
+        report_errors: bool,
+    ) -> bool {
+        if !self.member_hooks_run(r)
+            || self.get_index_infos_of_type(target).is_empty()
+            || !self.ty(source).flags.intersects(TypeFlags::OBJECT)
+            || self
+                .ty(unapparent)
+                .flags
+                .intersects(TypeFlags::NON_PRIMITIVE | TypeFlags::PRIMITIVE)
+            || self.is_class_instance(source)
+            || source != self.global_object_type && !self.is_empty_object_type(source)
+            || self.is_held_here(source)
+        {
+            return false;
+        }
+        self.fire(
+            ROUTED_PRIMITIVE_VIEW,
+            diag::Type_0_is_not_assignable_to_type_1,
+            FiredArgs::Types(source, target),
+            report_errors,
+        );
+        true
+    }
+
     /// Whether `{}` has what the object type `t` requires of its members, the
     /// structural step of `submilli` mode's assignability before it reads a
     /// member's type: each property of `t`, an optional one too (row
     /// `optional-member-width`, O-33), is one that every object has, `t` has no
-    /// signature, and it is no class's (row `nominal-classes`, O-30). An index
-    /// signature requires nothing of a type of no member.
+    /// signature nor index signature (row `routed-primitive-view`, O-597), and
+    /// it is no class's (row `nominal-classes`, O-30).
     pub(super) fn takes_empty_object(&mut self, t: TypeId) -> bool {
         let empty_object = self.empty_type_literal_type;
         !self.is_class_instance(t)
+            && (self.is_generic_mapped_type(t) || self.get_index_infos_of_type(t).is_empty())
             && !self
                 .get_unmatched_property(empty_object, t, true, false)
                 .is_some()

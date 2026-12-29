@@ -964,13 +964,20 @@ impl Rules<'_, '_, '_> {
                             .flags
                             .intersects(TypeFlags::NON_PRIMITIVE | TypeFlags::OBJECT)
                     });
+                let primitive = object && self.checker.may_be_a_primitive(part);
                 self.checker.is_read_as_in_profile(part, ty)
                     || object
                         && targets.iter().any(|target| {
-                            target.iter().all(|&member| {
-                                self.says_nothing(member)
-                                    || self.checker.is_read_as_in_profile(part, member)
-                            })
+                            // (`{}` holds a number, which is no record: row
+                            // `routed-primitive-view`, O-597.)
+                            (!primitive
+                                || target.iter().any(|&member| {
+                                    self.checker.requires_a_member_of_no_primitive(member)
+                                }))
+                                && target.iter().all(|&member| {
+                                    self.says_nothing(member)
+                                        || self.checker.is_read_as_in_profile(part, member)
+                                })
                         })
             })
     }

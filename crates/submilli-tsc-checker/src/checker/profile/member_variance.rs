@@ -67,7 +67,7 @@ const READONLY_MEMBER_VIEW: &str = "readonly-member-view";
 /// The row of a property with a setter alone at a readable one (O-120).
 const SETTER_ONLY_READ: &str = "setter-only-read";
 /// Row `index-variance` (O-47).
-const INDEX_VARIANCE: &str = "index-variance";
+pub(super) const INDEX_VARIANCE: &str = "index-variance";
 /// Row `optional-member-width` (O-33).
 const OPTIONAL_MEMBER_WIDTH: &str = "optional-member-width";
 
@@ -1657,7 +1657,7 @@ impl Checker<'_> {
     /// Whether the generic type `generic` is a mutable container whose
     /// type arguments relate invariantly (O-20): the global `Array`, or a
     /// global class of the prelude named in [`CONTAINERS`]. Kept per type.
-    fn is_invariant_container(&mut self, generic: TypeId) -> bool {
+    pub(super) fn is_invariant_container(&mut self, generic: TypeId) -> bool {
         if generic == self.global_array_type {
             return true;
         }
@@ -2261,7 +2261,8 @@ impl Checker<'_> {
     /// as the same members written out are
     /// ([`Checker::hook_optional_member_width`]). A generic mapped type
     /// (`Partial<T>`) has none that are known, and an index signature
-    /// (`Partial<Record<string, number>>`) none to lack.
+    /// (`Partial<Record<string, number>>`) none to lack, but takes no type that
+    /// may hold a primitive ([`Checker::hook_empty_object_at_index`]).
     /// Where the members may not be resolved yet
     /// ([`Checker::hook_unresolved_members`]) the run is undecided.
     pub(crate) fn hook_partial_mapped_members(
@@ -2277,6 +2278,7 @@ impl Checker<'_> {
             || self
                 .get_unmatched_property(source, target, true, false)
                 .is_some()
+            || !self.get_index_infos_of_type(target).is_empty()
     }
 
     /// Whether the pin's shortcut for an empty array literal's type

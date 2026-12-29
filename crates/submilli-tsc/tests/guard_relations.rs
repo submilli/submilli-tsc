@@ -1,0 +1,571 @@
+//! The relations and the narrowing of a guard (PRF-112, D-1448): in
+//! `submilli` mode a type parameter that a signature's guards alone give is
+//! held to its constraint by TypeScript's relation (row
+//! `guard-constraint-variance`, O-434), a name a test narrowed is related by
+//! the type it had before (`narrowed-reference-own-type`, O-435), a guard's
+//! `true` leaves each member of a union that may be of its type
+//! (`guard-drops-member`, O-437), and `{}`, which may hold a primitive, is
+//! not of a type of index signatures (`routed-primitive-view`, O-597). The
+//! guards a body is proved by are `predicate_proofs.rs`'s.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod common;
+
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use submilli_front_end::{PackageDeclaration, ScriptRequest};
+use submilli_tsc::diagnostic::Diagnostic;
+
+/// The product's structured diagnostics of `source` and the pin's of the
+/// same program.
+fn both(source: &str) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
+    let [prelude, host, stdlib] = common::runtime_groups();
+    let prelude: Vec<&PackageDeclaration> = prelude.iter().collect();
+    let host: Vec<&PackageDeclaration> = host.iter().collect();
+    let stdlib: Vec<&PackageDeclaration> = stdlib.iter().collect();
+    let request = ScriptRequest {
+        stdlib: &stdlib,
+        ..ScriptRequest::new(&prelude, &host)
+    };
+    let ours = submilli_tsc::oracle::check_submilli(source, &request)
+        .unwrap()
+        .expect("no syntax error");
+    let pin = submilli_tsc::oracle::check_pin_structured(source, &request).unwrap();
+    (ours, pin)
+}
+
+/// A diagnostic as the tests read it: its code, the text it spans, its
+/// row.
+type Seen = (String, String, Option<&'static str>);
+
+fn seen(source: &str, diagnostics: &[Diagnostic]) -> Vec<Seen> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let start = usize::try_from(diagnostic.span.start).unwrap();
+            let end = usize::try_from(diagnostic.span.end).unwrap();
+            (
+                diagnostic.code.to_string(),
+                source[start..end].to_string(),
+                diagnostic.rule,
+            )
+        })
+        .collect()
+}
+
+/// Asserts that `source` has no diagnostic in `pin` mode and the one error
+/// `code` at `at`, of the row `row`, in `submilli` mode.
+fn rejected(source: &str, code: &str, at: &str, row: Option<&'static str>) {
+    let (ours, pin) = both(source);
+    assert_eq!(seen(source, &pin), [], "pin: {source}");
+    assert_eq!(
+        seen(source, &ours),
+        [(code.to_string(), at.to_string(), row)],
+        "{source}\n{ours:#?}"
+    );
+}
+
+/// Asserts that `source` has no diagnostic in either mode.
+fn accepted(source: &str) {
+    let (ours, pin) = both(source);
+    assert_eq!(seen(source, &pin), [], "pin: {source}");
+    assert_eq!(seen(source, &ours), [], "{source}\n{ours:#?}");
+}
+
+// ---------------------------------------------------------------------
+// guard-constraint-variance (O-434)
+// ---------------------------------------------------------------------
+
+/// An `Item`, a guard of a part of it, and functions a guard is given to.
+const ITEMS: &str = "interface Item { v: number | null; tag: string }
+interface Full { v: number; tag: string }
+function isFull(i: Item): i is Full { return i.v !== null; }
+function only<S extends Item>(xs: Item[], p: (x: Item) => x is S): S[] { const out: S[] = []; for (const x of xs) { if (p(x)) { out.push(x); } } return out; }
+function put<S extends Item>(p: (x: Item) => x is S, s: S): void { const i: Item = s; i.v = null; }
+function many<S extends Item>(ss: S[], p: (x: Item) => x is S): void { for (const s of ss) { const i: Item = s; i.v = null; } }
+const items: Item[] = [{ v: 1, tag: \"a\" }];
+const full: Full = { v: 1, tag: \"b\" };
+";
+
+#[test]
+fn a_type_parameter_that_guards_alone_give_is_held_to_typescripts_relation() {
+    for body in [
+        // The prelude's methods, and a function of the program's.
+        "export const a: Full[] = items.filter(isFull);",
+        "export const a: Full | undefined = items.find(isFull);",
+        "export const a = items.every(isFull);",
+        "export const a: Full[] = only(items, isFull);",
+        "export const a: Full[] = only<Full>(items, isFull);",
+        "export const a = items.filter((i): i is Full => i.v !== null).map((f) => f.v.toFixed(1));",
+        // The guard is optional, or one of two.
+        "function maybe<S extends Item>(p?: (x: Item) => x is S): S[] { return []; }\nexport const a: Full[] = maybe(isFull);",
+        "function two<S extends Item>(p: (x: Item) => x is S, q: (x: Item) => x is S): S[] { return []; }\nexport const a: Full[] = two(isFull, isFull);",
+        // What it gives back holds the values: an object, a map, a function, a
+        // class's instance, a recursive type.
+        "function part<T, S extends T>(xs: T[], p: (x: T) => x is S): { yes: S[]; no: Exclude<T, S>[] } { return { yes: [], no: [] }; }\nexport const a: Full[] = part(items, isFull).yes;",
+        "function by<S extends Item>(p: (x: Item) => x is S): Map<string, S> { return new Map(); }\nexport const a: Map<string, Full> = by(isFull);",
+        "function all<S extends Item>(p: (x: Item) => x is S): (xs: Item[]) => readonly S[] { return (xs) => xs.filter(p); }\nexport const a: readonly Full[] = all(isFull)(items);",
+        "class F<S extends Item> { private readonly kept: readonly S[]; constructor(xs: Item[], private readonly p: (x: Item) => x is S) { this.kept = xs.filter(p); } has(x: Item): boolean { return this.p(x); } first(): S | null { return this.kept[0] ?? null; } all(): readonly S[] { return this.kept; } }\nexport const a: Full | null = new F(items, isFull).first();",
+        "function uniq<S extends Item>(xs: Item[], p: (x: Item) => x is S): Iterable<S> { return new Set(xs.filter(p)); }\nexport const a: Full[] = [...uniq(items, isFull)];",
+        // An alias of the prelude's, whose type is no reference.
+        "function by<S extends Item>(p: (x: Item) => x is S): Record<string, S> { return {}; }\nexport const a: Record<string, Full> = by(isFull);\nexport const b: Record<string, Full> = by<Full>(isFull);",
+        "function by<S extends Item>(p: (x: Item) => x is S): Record<string, S[]> | null { return null; }\nexport const a: Record<string, Full[]> | null = by(isFull);",
+        "function by<S extends Item>(p: (x: Item) => x is S): Record<\"a\" | \"b\", S | null> { return { a: null, b: null }; }\nexport const a: Full | null = by(isFull).a;",
+        "function by<S extends Item>(p: (x: Item) => x is S): Required<{ a?: S }> | Pick<{ a: S; b: number }, \"a\"> | null { return null; }\nexport const a = by(isFull);",
+        "function by<S extends Item>(p: (x: Item) => x is S): IteratorResult<S> | null { return null; }\nexport const a = by(isFull);",
+        "interface Tree<T> { value: T; kids: Tree<T>[] }\nfunction one<S extends Item>(p: (x: Item) => x is S): Tree<S> | null { return null; }\nexport const a: Tree<Full> | null = one(isFull);",
+        // The guard takes a `null` too.
+        "function some<S extends Item>(p: (x: Item | null) => x is S): S[] { return []; }\nexport const a: Full[] = some((i): i is Full => i !== null && i.v !== null);",
+    ] {
+        accepted(&format!("{ITEMS}{body}\n"));
+    }
+}
+
+/// The guard's own error, by the row `row`, that a type parameter which it
+/// gives is no type of the constraint.
+fn held_to(source: &str, row: &str) {
+    let (ours, pin) = both(source);
+    assert_eq!(seen(source, &pin), [], "pin: {source}");
+    assert!(
+        ours.iter()
+            .any(|d| d.code.to_string() == "TS2345" && d.rule == Some(row)),
+        "{source}\n{ours:#?}"
+    );
+}
+
+#[test]
+fn a_guard_given_type_parameter_is_held_where_a_value_no_guard_saw_reaches_it() {
+    for body in [
+        // What the function gives back takes an `S`: `n.v` is written.
+        "function mk<S extends Item>(p: (x: Item) => x is S): (s: S) => void { return (s) => { const i: Item = s; i.v = null; }; }\nmk(isFull)(full);",
+        "function mk<S extends Item>(p: (x: Item) => x is S): { put(s: S): void } { return { put(s: S) { const i: Item = s; i.v = null; } }; }\nmk(isFull).put(full);",
+        "class F<S extends Item> { constructor(private readonly p: (x: Item) => x is S) {} put(s: S): void { const i: Item = s; i.v = null; } }\nnew F(isFull).put(full);",
+        // Or the caller writes one where a function of it reads: in an array,
+        // a member, a map, or an array that a function gives.
+        "class F<S extends Item> { readonly kept: S[] = []; constructor(private readonly p: (x: Item) => x is S) {} go(): void { for (const s of this.kept) { const i: Item = s; i.v = null; } } }\nnew F(isFull).kept.push(full);",
+        // In a private one, by the class's own static method.
+        "class F<S extends Item> { private readonly kept: S[] = []; constructor(private readonly p: (x: Item) => x is S) {} static run(f: Full): void { const c = new F(isFull); c.kept.push(f); c.go(); } go(): void { for (const s of this.kept) { const i: Item = s; i.v = null; } } }\nF.run(full);",
+        "class F<S extends Item> { #last: S | null = null; constructor(private readonly p: (x: Item) => x is S) {} static set(c: F<Full>, f: Full): void { c.#last = f; } go(): void { const i: Item | null = this.#last; if (i !== null) { i.v = null; } } }\nF.set(new F(isFull), full);",
+        "function mk<S extends Item>(p: (x: Item) => x is S): { out: S[]; go(): void } { return { out: [], go() {} }; }\nmk(isFull).out.push(full);",
+        "function mk<S extends Item>(p: (x: Item) => x is S): { cur: S | null; inner: { go(): void } } { return { cur: null, inner: { go() {} } }; }\nmk(isFull).cur = full;",
+        "function mk<S extends Item>(p: (x: Item) => x is S): { m: Map<string, S>; go: () => void } { return { m: new Map(), go: () => {} }; }\nmk(isFull).m.set(\"a\", full);",
+        "class F<S extends Item> { #kept: S | null = null; constructor(private readonly p: (x: Item) => x is S) {} get last(): Item | null { return this.#kept; } set last(s: S | null) { this.#kept = s; } first(): S | null { return this.#kept; } }\nnew F(isFull).last = full;",
+        "function mk<S extends Item>(p: (x: Item) => x is S): { [k: string]: S | (() => void) } { return {}; }\nmk(isFull).a = full;",
+        "function mk<S extends Item>(p: (x: Item) => x is S): () => S[] { const kept: S[] = []; return () => { for (const s of kept) { const i: Item = s; i.v = null; } return kept; }; }\nmk(isFull)().push(full);",
+    ] {
+        held_to(&format!("{ITEMS}{body}\n"), "writable-member-invariance");
+    }
+    // The value the guard is asked of is no `Item`, and a guard that says it of
+    // a member (the guard's `false` is compared too, whose row is named).
+    for body in [
+        "function ub<S extends Item>(x: unknown, p: (x: unknown) => x is S): void { if (p(x)) { const i: Item = x; i.v = null; } }\nexport const f = (g: (x: unknown) => x is Full): void => ub(full, g);",
+        "function ub<S extends Item>(x: { b: Item }, p: (x: { b: Item }) => x is { b: S }): void {}\nexport const f = (b: { b: Item }, g: (x: { b: Item }) => x is { b: Full }): void => ub(b, g);",
+    ] {
+        held_to(&format!("{ITEMS}{body}\n"), "guard-false-branch");
+    }
+}
+
+#[test]
+fn a_guard_given_type_parameter_is_held_to_every_other_row() {
+    for (source, row) in [
+        (
+            "function use<S extends object>(x: unknown, p: (x: unknown) => x is S): object | null { return p(x) ? x : null; }\nexport const o = use(5, (x): x is {} => x !== null && x !== undefined);\n",
+            "empty-object-type",
+        ),
+        (
+            "class A { n = 1; }\nclass C { n = 2; }\nfunction use<S extends A>(x: A, p: (x: A) => x is S): A | null { return p(x) ? x : null; }\nexport const f = (g: (x: A) => x is C): A | null => use(new A(), g);\n",
+            "guard-false-branch",
+        ),
+        (
+            "interface W { b: string; a?: number }\nexport const f = (ws: W[], g: (x: W) => x is { b: string }): W[] => ws.filter(g);\n",
+            "optional-member-width",
+        ),
+        (
+            "interface W { v: number | null; m: Record<string, number | null> }\nexport const f = (ws: W[], g: (x: W) => x is { v: number; m: Record<string, number> }): number => ws.filter(g).length;\n",
+            "guard-false-branch",
+        ),
+        (
+            "export const f = (rs: Record<string, unknown>[], g: (x: Record<string, unknown>) => x is {}): Record<string, unknown>[] => rs.filter(g);\n",
+            "routed-primitive-view",
+        ),
+    ] {
+        held_to(source, row);
+    }
+}
+
+/// What a signature returns may be what is being inferred where its call is
+/// checked: it is read once nothing is (D-907).
+#[test]
+fn what_a_signature_gives_back_is_read_after_the_inference() {
+    for body in [
+        "function pick<S extends Item>(p: (x: Item) => x is S) { return { size: 1, found: null as S | null, again() { return first; } }; }\nexport const first = pick<Item>((x): x is Item => true).size;",
+        "function pick<S extends Item>(p: (x: Item) => x is S) { return { size: 1, found(): S | null { return null; }, again() { return first; } }; }\nexport const first = pick(isFull).size;",
+        "class Picker<S extends Item> { count = 0; constructor(private readonly p: (x: Item) => x is S) {} total() { return started.count + this.count; } }\nexport const started = new Picker<Item>((x): x is Item => true);",
+        "class F<S extends Item> { n = 1; constructor(private readonly p: (x: Item) => x is S) {} twice() { return n * 2; } }\nexport const n = new F(isFull).n;",
+    ] {
+        accepted(&format!("{ITEMS}{body}\n"));
+    }
+}
+
+#[test]
+fn a_type_parameter_that_a_value_gives_is_held_to_the_profiles_relation() {
+    let source = |body: &str| format!("{ITEMS}{body}\n");
+    // (`full` is then an `Item` whose `v` is written.)
+    let (ours, pin) = both(&source("put(isFull, full);"));
+    assert_eq!(pin.len(), 0);
+    assert!(!ours.is_empty());
+    let (ours, pin) = both(&source(
+        "many([full], isFull);\nexport const all: Full[] = [full];\nmany(all, isFull);",
+    ));
+    assert_eq!(pin.len(), 0);
+    assert!(!ours.is_empty());
+    // One that another type parameter's constraint names.
+    let (ours, pin) = both(&source(
+        "function held<S extends Item, B extends { s: S }>(p: (x: Item) => x is S, b: B): void { const i: Item = b.s; i.v = null; }\nexport const box: { s: Full } = { s: full };\nheld(isFull, box);",
+    ));
+    assert_eq!(pin.len(), 0);
+    assert!(!ours.is_empty());
+}
+
+// ---------------------------------------------------------------------
+// narrowed-reference-own-type (O-435)
+// ---------------------------------------------------------------------
+
+/// Rows whose cells may be `null`, and what reads them.
+const ROWS: &str = "type Cell = string | null;
+function show(row: Cell[]): string { return row.join(); }
+function isFull(row: Cell[]): row is string[] { return row.every((c) => c !== null); }
+";
+
+#[test]
+fn a_narrowed_name_is_related_by_the_type_it_had_before_the_test() {
+    for body in [
+        // An argument, a `const` of the first type, a return, a member of a
+        // literal, an element pushed, an assignment.
+        "export function f(row: Cell[]): string { if (row.every((c) => c !== null)) { return show(row); } return \"\"; }",
+        "export function f(row: Cell[]): string { if (!isFull(row)) { return \"\"; } return show(row); }",
+        "export function f(row: Cell[]): void { if (isFull(row)) { const all: Cell[] = row; all.push(null); } }",
+        "export function f(row: Cell[]): Cell[] { if (isFull(row)) { return row; } return []; }",
+        "export function f(row: Cell[]): { cells: Cell[] } | null { return isFull(row) ? { cells: row } : null; }",
+        "export function f(rows: Cell[][], row: Cell[]): void { if (isFull(row)) { rows.push(row); rows.push([...row]); } }",
+        "export function f(row: Cell[]): void { let last: Cell[] = []; if (isFull(row)) { last = row; } last.push(null); }",
+        // A path, and a method's receiver's.
+        "export function f(t: { readonly row: Cell[] }): string { if (isFull(t.row)) { return show(t.row); } return \"\"; }",
+        // With a `!` that asserts nothing, and a `satisfies`.
+        "export function f(row: Cell[]): string { if (isFull(row)) { return show(row!); } return \"\"; }",
+        "export function f(t: { readonly row: Cell[] }): string { if (isFull(t.row)) { return show(t.row!) + show((t.row)!) + show(t.row satisfies Cell[]); } return \"\"; }",
+        // One that may be absent keeps the test of that.
+        "export function f(row: Cell[] | null): string { if (row !== null && isFull(row)) { return show(row); } return \"\"; }",
+        "export function f(row?: Cell[]): string { if (row && row.every((c) => c !== null)) { return show(row); } return \"\"; }",
+        // Past two tests, and an assertion.
+        "function full(row: Cell[]): asserts row is string[] { if (!row.every((c) => c !== null)) { throw new Error(\"null\"); } }\nexport function f(row: Cell[]): string { full(row); return show(row); }",
+        // The narrowed type is still what is read.
+        "export function f(row: Cell[]): number { if (isFull(row)) { show(row); return row[0].length; } return 0; }",
+        // The repair of a function that returns it.
+        "function run(get: () => Cell[]): void { get().push(null); }\nexport function f(row: Cell[]): void { if (isFull(row)) { run((): Cell[] => row); } }",
+    ] {
+        accepted(&format!("{ROWS}{body}\n"));
+    }
+}
+
+/// A narrowed name beside what is made there is of its narrowed type too: a
+/// place takes the value that takes it by either (O-435; D-1337).
+#[test]
+fn a_narrowed_name_beside_a_value_made_there_is_of_both_its_types() {
+    for body in [
+        // Of the narrowed type, beside a list a call makes for a wider place.
+        "export function f(row: Cell[]): unknown { if (isFull(row)) { const x: { list: Cell[]; b: string[] } = { list: mk(), b: row }; return x; } return 0; }",
+        "export function f(row: Cell[]): [Cell[], string[]] | null { return isFull(row) ? [mk(), row] : null; }",
+        "interface A { v: number | null }\ninterface B { v: number }\nfunction isB(a: A): a is B { return a.v !== null; }\nexport function f(a: A): { l: Cell[]; b: B } | null { return isB(a) ? { l: mk(), b: a } : null; }",
+        "function take(x: { list: Cell[]; b: string[] }): void { x.list.push(null); }\nexport function f(row: Cell[]): void { if (isFull(row)) { take({ list: mk(), b: row }); } }",
+        "export function f(row: Cell[]): { list: Cell[]; b: string[] }[] { return isFull(row) ? [\"a\"].map((k) => ({ list: mk(), b: row })) : []; }",
+        // Of the one before the test.
+        "export function f(row: Cell[]): { list: Cell[]; b: Cell[] } | null { return isFull(row) ? { list: mk(), b: row } : null; }",
+        "export function f(row: Cell[]): { list: Cell[]; b: Cell[] }[] { return isFull(row) ? [\"a\"].map((k) => ({ list: mk(), b: row })) : []; }",
+        "function run(get: () => { list: Cell[]; b: Cell[] }): void { get().b.push(null); }\nexport function f(row: Cell[]): void { if (isFull(row)) { const all: string[] = row; run(() => ({ list: mk(), b: row })); } }",
+    ] {
+        accepted(&format!(
+            "{ROWS}function mk(): string[] {{ return [\"a\"]; }}\n{body}\n"
+        ));
+    }
+}
+
+#[test]
+fn a_value_of_the_narrowed_type_alone_is_not_of_the_wider() {
+    for (body, code, at) in [
+        // A new array, a name of the narrowed type.
+        (
+            "export function f(row: Cell[]): string { const full = row.filter((c) => c !== null); const s: string[] = full; return show(full) + s[0]; }",
+            "TS2345",
+            "full",
+        ),
+        (
+            "export function f(row: string[]): string { return show(row); }",
+            "TS2345",
+            "row",
+        ),
+        // Another type than the one before the test.
+        (
+            "function any(xs: unknown[]): void { xs.push(1); }\nexport function f(row: Cell[]): void { if (isFull(row)) { any(row); } }",
+            "TS2345",
+            "row",
+        ),
+        (
+            "function wide(xs: (Cell | number)[]): void { xs.push(1); }\nexport function f(row: Cell[]): void { if (isFull(row)) { wide(row); } }",
+            "TS2345",
+            "row",
+        ),
+    ] {
+        rejected(
+            &format!("{ROWS}{body}\n"),
+            code,
+            at,
+            Some("array-invariance"),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------
+// guard-drops-member (O-437)
+// ---------------------------------------------------------------------
+
+#[test]
+fn a_guard_s_true_leaves_each_member_that_may_be_of_its_type() {
+    let shapes = "type B = { k: \"b\"; y: number | null };
+type C = { k: \"c\"; y: number | null };
+function hasY(v: { y: number | null }): v is { y: number } { return v.y !== null; }
+";
+    rejected(
+        &format!(
+            "{shapes}export function read(v: B | C): \"b\" | \"none\" {{ if (v.k === \"b\" && !hasY(v)) return \"none\"; if (hasY(v)) {{ const k: \"b\" = v.k; return k; }} return \"none\"; }}\n"
+        ),
+        "TS2322",
+        "k",
+        None,
+    );
+    // Both members, each narrowed to the guard's type too.
+    accepted(&format!(
+        "{shapes}export function read(v: B | C): string {{ if (v.k === \"b\" && !hasY(v)) return \"none\"; if (hasY(v)) {{ const k: \"b\" | \"c\" = v.k; const y: number = v.y; return k + y; }} const c: \"c\" = v.k; return c; }}\n"
+    ));
+    // And where the guard is `false`, the one that is of its type is gone.
+    accepted(
+        "type P = { readonly a: number | null; k: 1 };\ntype Q = { readonly a: number; k: 2 };\nfunction num(v: { readonly a: number | null }): v is { readonly a: number } { return v.a !== null; }\nexport function f(v: P | Q): number { if (num(v)) { const k: 1 | 2 = v.k; return k + v.a; } const k: 1 = v.k; return k; }\n",
+    );
+}
+
+#[test]
+fn a_guard_s_true_leaves_out_what_is_of_no_value_of_its_type() {
+    for source in [
+        // A member told apart, a type variable, a class's instance.
+        "type A = { k: \"a\"; x: number };\ntype B = { k: \"b\"; x: number };\nfunction isA(v: A | B): v is A { return v.k === \"a\"; }\nexport function f(v: A | B): \"a\" | \"b\" { if (isA(v)) { const k: \"a\" = v.k; return k; } const k: \"b\" = v.k; return k; }\n",
+        "export function list<T>(x: T | T[]): T[] { return Array.isArray(x) ? x : [x]; }\n",
+        "export function flat<T>(xs: (T | T[])[]): T[] { const out: T[] = []; for (const x of xs) { if (Array.isArray(x)) { out.push(...x); } else { out.push(x); } } return out; }\n",
+        "class A { constructor(public x: number) {} a(): void {} }\nclass B { constructor(public x: number | null) {} b(): void {} a(): void {} }\nfunction isA(v: A | B): v is A { return v instanceof A; }\nexport function f(v: A | B): void { if (isA(v)) { const a: A = v; a.a(); } else { v.b(); } }\n",
+        "type Json = string | number | boolean | null | Json[] | { [k: string]: Json };\nexport function f(j: Json): number { if (Array.isArray(j)) { const l: Json[] = j; return l.length; } return 0; }\n",
+    ] {
+        accepted(source);
+    }
+}
+
+// ---------------------------------------------------------------------
+// routed-primitive-view (O-597)
+// ---------------------------------------------------------------------
+
+const ROUTED: Option<&str> = Some("routed-primitive-view");
+
+#[test]
+fn an_empty_object_type_is_not_of_a_type_of_index_signatures() {
+    for (source, code, at) in [
+        (
+            "const e: {} = 5;\nexport const r: Record<string, unknown> = e;\n",
+            "TS2322",
+            "r",
+        ),
+        (
+            "const e: {} = 5;\nexport const r: { readonly [k: string]: number } = e;\n",
+            "TS2322",
+            "r",
+        ),
+        (
+            "const e: {} = 5;\nexport const r: Partial<Record<string, number>> = e;\n",
+            "TS2322",
+            "r",
+        ),
+        // What a test leaves of an `unknown`.
+        (
+            "export function f(v: unknown): Partial<Record<string, number>> { if (!v) { return {}; } return v; }\n",
+            "TS2322",
+            "return",
+        ),
+        (
+            "function f(r: Record<number, string>): void {}\nexport function g(e: {}): void { f(e); }\n",
+            "TS2345",
+            "e",
+        ),
+        // A type parameter whose constraint is empty.
+        (
+            "export function f<T extends {}>(t: T): Record<string, unknown> { return t; }\n",
+            "TS2322",
+            "return",
+        ),
+        // A member of a union, and within an object.
+        (
+            "export function f(e: {}): Record<string, unknown> | string { return e; }\n",
+            "TS2322",
+            "return",
+        ),
+        // A type argument, and the default of a type parameter, as at `object`
+        // (O-26).
+        (
+            "interface Actors<T extends Record<string, unknown>> { readonly all: T }\nexport function f(a: Actors<{}>): void {}\n",
+            "TS2344",
+            "{}",
+        ),
+        (
+            "export function f<T extends Record<string, unknown> = {}>(t?: T): void {}\n",
+            "TS2344",
+            "{}",
+        ),
+        // A variable of a literal's type takes a number too.
+        (
+            "let e = {};\ne = 5;\nexport const r: Record<string, unknown> = e;\n",
+            "TS2322",
+            "r",
+        ),
+    ] {
+        rejected(source, code, at, ROUTED);
+    }
+}
+
+/// A type whose signatures the value lacks is failed by TypeScript's own
+/// relation: the error names the row that the union's other member fails by.
+#[test]
+fn a_type_that_a_value_is_not_of_by_typescript_names_no_row_of_index_signatures() {
+    let source = "interface D { d: number }\nexport function f(e: {}): void { const a: { new (): D; [k: string]: unknown } | { a?: number } = e; }\n";
+    let (ours, _) = both(source);
+    // (A construct signature is refused by the profile beside it.)
+    let error = (
+        "TS2322".to_string(),
+        "a".to_string(),
+        Some("optional-member-width"),
+    );
+    assert_eq!(seen(source, &ours).first(), Some(&error), "{ours:#?}");
+}
+
+#[test]
+fn an_object_literal_of_no_member_is_of_a_type_of_index_signatures() {
+    for source in [
+        "export const r: Record<string, number> = {};\n",
+        "export function f(r: Record<string, number> = {}): void {}\nf({});\n",
+        "export function f(h?: Record<string, number>): void { const a: Record<string, number> = h ?? {}; const b: Record<string, number> = h || {}; f(a); f(b); }\n",
+        "export function f(on: boolean, h: Record<string, number>): Record<string, number> { return on ? {} : h; }\n",
+        "export const make = (): Record<string, number> => ({});\n",
+        "export function f({ env = {} }: { env?: Record<string, string> }): number { return Object.keys(env).length; }\n",
+        "export const n = [\"a\"].reduce<Record<string, number>>((m, k) => { m[k] = 1; return m; }, {});\n",
+        "export class C { m: Record<string, string> = {}; }\n",
+        "export const o: { m: Record<string, Record<string, number>> } = { m: { q: {} } };\n",
+        // A `const` of one, read once.
+        "const e = {};\nexport const r: Record<string, number> = e;\n",
+        // A type literal whose members are known.
+        "export function f(t: { readonly a: number }): Readonly<Record<string, number>> { return t; }\n",
+        // A guard, the repair.
+        "function isRecord(v: unknown): v is Record<string, unknown> { return typeof v === \"object\" && v !== null; }\nexport function f(e: {}): Record<string, unknown> { return isRecord(e) ? e : {}; }\n",
+    ] {
+        accepted(source);
+    }
+}
+
+#[test]
+fn a_test_of_a_record_s_truth_is_typescripts() {
+    // No primitive reaches a record, so its facts are TypeScript's again.
+    for source in [
+        "export function f(r: Record<string, number>, y: string): string { return r && y; }\n",
+        "export function f(m: Record<string, string> | undefined): string | undefined { return m && m[\"a\"]; }\n",
+        "export function f(r: Record<string, unknown>): false { return !r; }\n",
+        "export function f(r: { [k: string]: number } & { [k: number]: number }, d: string): Record<string, number> { return r || d; }\n",
+    ] {
+        accepted(source);
+    }
+}
+
+// ---------------------------------------------------------------------
+// The work of the hooks
+// ---------------------------------------------------------------------
+
+#[test]
+fn the_hooks_cost_what_the_program_does() {
+    // A name narrowed 600 times, one test after another, each time given to
+    // a function (TypeScript's own limit of a flow is some 2,000 nodes); a
+    // union of 400 members a guard narrows; a signature of 200 type
+    // parameters that guards give, called 20 times; a path of 800 steps; a
+    // union of 200 members, each narrowed, given to a function 200 times.
+    let mut tests = String::from(ROWS);
+    tests.push_str("export function f(row: Cell[]): void {\n");
+    for _ in 0..600 {
+        tests.push_str("  if (isFull(row)) { show(row); }\n");
+    }
+    tests.push_str("}\n");
+    let mut nested = String::from(ROWS);
+    nested.push_str("export function f(row: Cell[]): void {\n");
+    for _ in 0..600 {
+        nested.push_str("  if (!isFull(row)) { return; }\n  show(row);\n");
+    }
+    nested.push_str("}\n");
+    let members: Vec<String> = (0..400)
+        .map(|index| format!("{{ k: {index}; readonly y: number | null }}"))
+        .collect();
+    let union = format!(
+        "type U = {};\nfunction hasY(v: {{ readonly y: number | null }}): v is {{ readonly y: number }} {{ return v.y !== null; }}\nexport function f(v: U): number {{ if (v.k === 0 && !hasY(v)) return 0; if (hasY(v)) {{ return v.y; }} return 1; }}\n",
+        members.join(" | ")
+    );
+    let mut wide = String::from(
+        "interface Item { v: number | null }\ninterface Full { v: number }\nfunction isFull(i: Item): i is Full { return i.v !== null; }\n",
+    );
+    let names: Vec<String> = (0..200).map(|index| format!("S{index}")).collect();
+    let _ = writeln!(
+        wide,
+        "function all<{}>({}): void {{}}",
+        names
+            .iter()
+            .map(|name| format!("{name} extends Item"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        names
+            .iter()
+            .map(|name| format!("p{name}: (x: Item) => x is {name}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let call = format!("all({});\n", vec!["isFull"; 200].join(", "));
+    for _ in 0..20 {
+        wide.push_str(&call);
+    }
+    let path = format!("t{}.row", ".n".repeat(800));
+    let deep = format!(
+        "{ROWS}interface T {{ row: Cell[]; n: T }}\nexport function f(t: T): void {{ if ({path}.every((c) => c !== null)) {{ show({path}); }} }}\n"
+    );
+    let shapes = |v: &str| {
+        let members: Vec<String> = (0..200)
+            .map(|index| format!("{{ k: {index}; v: {v} }}"))
+            .collect();
+        members.join(" | ")
+    };
+    let mut sites = format!(
+        "type U = {};\ntype N = {};\nfunction take(u: U): void {{}}\nexport function f(x: U, isN: (u: U) => u is N): void {{\n  if (!isN(x)) {{ return; }}\n",
+        shapes("number | null"),
+        shapes("number")
+    );
+    for index in 0..200 {
+        let _ = writeln!(sites, "  if (x.k === {index}) {{ take(x); return; }}");
+    }
+    sites.push_str("}\n");
+    for source in [tests, nested, union, wide, deep, sites] {
+        let started = Instant::now();
+        accepted(&source);
+        let time = started.elapsed();
+        eprintln!("{time:?}");
+        assert!(time < Duration::from_secs(10), "{time:?}");
+    }
+}

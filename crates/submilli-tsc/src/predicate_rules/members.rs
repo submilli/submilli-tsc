@@ -51,6 +51,7 @@ mod assigned;
 mod elements;
 mod every;
 mod indexed;
+mod pairs;
 mod supposed;
 
 pub(super) use assigned::Flag;
@@ -1058,9 +1059,10 @@ impl Rules<'_, '_, '_> {
         }
         parts.into_iter().all(|(name, wanted)| {
             let path: Vec<Name> = asked.path.iter().copied().chain([name]).collect();
+            let known = held.iter().find_map(|&held| self.known_member(held, name));
             let part = Asked {
                 path: &path,
-                held: None,
+                held: known,
                 ..asked
             };
             // (An element is there by the length.)
@@ -1266,7 +1268,7 @@ impl Rules<'_, '_, '_> {
         ty: TypeId,
         but: Option<Name>,
     ) -> Result<(), Option<Unshown>> {
-        let Some(properties) = self.members_beside(members, held, ty) else {
+        let Some(properties) = self.members_beside(members, asked, held, ty) else {
             return Err(None);
         };
         for property in properties {
@@ -1285,16 +1287,7 @@ impl Rules<'_, '_, '_> {
             {
                 continue;
             }
-            let known = held
-                .iter()
-                .find_map(|&held| self.member_of(held, name))
-                .filter(|&known| {
-                    !self
-                        .checker
-                        .ty(known)
-                        .flags
-                        .intersects(TypeFlags::ANY_OR_UNKNOWN)
-                });
+            let known = held.iter().find_map(|&held| self.known_member(held, name));
             let path: Vec<Name> = asked.path.iter().copied().chain([name]).collect();
             let member = Asked {
                 path: &path,
@@ -1328,6 +1321,7 @@ impl Rules<'_, '_, '_> {
     fn members_beside(
         &mut self,
         members: &mut Members,
+        asked: Asked<'_>,
         held: &[TypeId],
         ty: TypeId,
     ) -> Option<Vec<SymbolId>> {
@@ -1340,7 +1334,7 @@ impl Rules<'_, '_, '_> {
             if at != ty && held.iter().any(|&held| self.is_of(held, at)) {
                 continue;
             }
-            if !self.has_only_members(at) {
+            if !self.has_only_members(at) || !self.has_index_values(members, asked, held, at) {
                 return None;
             }
             let all = self.checker.get_properties_of_type(at).to_vec();
@@ -1504,7 +1498,9 @@ impl Rules<'_, '_, '_> {
                 }
             };
         }
-        self.left_by_reads(members, &path, said, at)
+        let left = self.left_by_reads(members, &path, said, at)?;
+        // (An array is none of its records: row `record-guard-array`, O-208.)
+        Some(self.but_array_records(left, said))
     }
 
     /// What the tests of each read of `path` leave at `at` of a value of the
@@ -1622,6 +1618,7 @@ impl Rules<'_, '_, '_> {
             if self
                 .left_at(members, node, at, ty)
                 .is_some_and(|left| self.is_never(left))
+                || self.is_no_key(members, node, at)
             {
                 return true;
             }
@@ -1631,6 +1628,37 @@ impl Rules<'_, '_, '_> {
             });
         }
         false
+    }
+
+    /// Whether the tests before `at` leave nothing of the name `read`, which
+    /// the pattern that names the value asked about gives the key beside it
+    /// (`([key, value]) => typeof key === "string" && ...` of
+    /// `Object.entries(v)`).
+    fn is_no_key(&mut self, members: &mut Members, read: Node, at: FlowNodeId) -> bool {
+        let ast = self.ast;
+        let Some(value) = members
+            .subject
+            .reference
+            .map(|reference| reference.parent(ast))
+            .filter(|value| value.kind(ast) == SyntaxKind::BindingElement)
+        else {
+            return false;
+        };
+        if read.kind(ast) != SyntaxKind::Identifier {
+            return false;
+        }
+        let symbol = self.checker.get_resolved_symbol(read);
+        let key = self.checker.sym(symbol).value_declaration;
+        if key.is_nil()
+            || key == value
+            || key.parent(ast) != value.parent(ast)
+            || self.checker.is_symbol_assigned(symbol)
+        {
+            return false;
+        }
+        let of_key = self.checker.get_type_of_symbol(symbol);
+        self.walked(members, read, (of_key, of_key), at)
+            .is_some_and(|left| self.is_never(left))
     }
 
     /// The argument and the type of the guard whose call the test `tested` of
@@ -2152,6 +2180,18 @@ impl Rules<'_, '_, '_> {
         Some(self.at_known_arguments(ty, types.1))
     }
 
+    /// The type of the member `name` of a value of the type `held`, where that
+    /// says something of it.
+    fn known_member(&mut self, held: TypeId, name: Name) -> Option<TypeId> {
+        self.member_of(held, name).filter(|&known| {
+            !self
+                .checker
+                .ty(known)
+                .flags
+                .intersects(TypeFlags::ANY_OR_UNKNOWN)
+        })
+    }
+
     /// The type of the member `name` that the type `ty` declares: none of
     /// an index signature, which says nothing of a member that is missing;
     /// `unknown` for `any`.
@@ -2208,8 +2248,8 @@ impl Rules<'_, '_, '_> {
 
     /// Whether the object type `ty` says of a value its members alone, its
     /// own or a base's: it is no class's (row `nominal-classes`) nor the
-    /// prelude's (a value of the runtime's own), with no signature and no
-    /// index signature that says more than `unknown`.
+    /// prelude's (a value of the runtime's own), with no signature. (What its
+    /// index signatures say is asked by [`Self::has_index_values`].)
     fn has_only_members(&mut self, ty: TypeId) -> bool {
         if !self.checker.ty(ty).flags.intersects(TypeFlags::OBJECT)
             || self.checker.is_array_or_tuple_type(ty)
@@ -2220,15 +2260,43 @@ impl Rules<'_, '_, '_> {
         if symbol.is_some() && self.is_declared_apart(symbol) {
             return false;
         }
-        let infos = self.checker.get_index_infos_of_type(ty);
-        infos.iter().all(|&info| {
-            self.checker
-                .ty(self.checker.index_info(info).value_type)
-                .flags
-                .intersects(TypeFlags::UNKNOWN)
-        }) && [SignatureKind::CALL, SignatureKind::CONSTRUCT]
+        [SignatureKind::CALL, SignatureKind::CONSTRUCT]
             .into_iter()
             .all(|kind| self.checker.get_signatures_of_type(ty, kind).is_empty())
+    }
+
+    /// Whether the value asked about has what each index signature of `ty`
+    /// says of a member, where it says more than `unknown`: by a test of each
+    /// of its own enumerable members, which are those of a name (row
+    /// `index-signature-by-values`, O-506). A value of the types `held` that may
+    /// be a primitive is of no type of index signatures (row
+    /// `routed-primitive-view`, O-597), but where a member of `ty` tells, which
+    /// is shown apart.
+    fn has_index_values(
+        &mut self,
+        members: &mut Members,
+        asked: Asked<'_>,
+        held: &[TypeId],
+        ty: TypeId,
+    ) -> bool {
+        let infos = self.checker.get_index_infos_of_type(ty).to_vec();
+        if infos.is_empty() {
+            return true;
+        }
+        if held
+            .iter()
+            .all(|&held| self.checker.may_be_a_primitive(held))
+            && !self.checker.requires_a_member_of_no_primitive(ty)
+        {
+            return false;
+        }
+        infos.into_iter().all(|info| {
+            let info = self.checker.index_info(info);
+            let (key, value) = (info.key_type, info.value_type);
+            self.checker.ty(value).flags.intersects(TypeFlags::UNKNOWN)
+                || !self.checker.ty(key).flags.intersects(TypeFlags::ES_SYMBOL)
+                    && self.is_shown_by_values(members, asked, value)
+        })
     }
 
     /// Whether a member of `ty` is one of a class or of an interface of the

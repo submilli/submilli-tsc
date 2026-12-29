@@ -684,8 +684,8 @@ fn a_primitive_is_assigned_to_an_object_type_by_typescripts_relation() {
     // primitive has or whose value no primitive's is assignable to
     // (`Record<number, Item>`, which a `String`'s index has a key for), and
     // a member of a type no primitive's is assignable to (`length:
-    // boolean`) take none; an index signature takes one through `{}`
-    // (O-190), so its value may be falsy, and is an object to `typeof`.
+    // boolean`) take none. Nor does an index signature through `{}`
+    // (O-597).
     let source = "interface Item { n: number }\nexport function f(w: { toFixed?: unknown }, x: { a?: number }, i: { [k: number]: string }, r: Record<string, number>, bi: BigInt, l: { length: boolean }, n: Record<number, Item>): void {\n  const probe = !w;\n  const probe = !x;\n  const probe = !i;\n  const probe = !r;\n  const probe = !bi;\n  const probe = !l;\n  const probe = !n;\n}\nexport function first(m: Record<number, Item> | undefined): Item | undefined { return m && m[0]; }\nexport function g(m: Record<number, Item> | string): number { if (typeof m === \"object\") { return 0; } return m.length; }\n";
     let pin = pin(source);
     assert_eq!(
@@ -700,18 +700,16 @@ fn a_primitive_is_assigned_to_an_object_type_by_typescripts_relation() {
     assert_eq!(
         submilli.probes,
         [
-            "boolean", "false", "boolean", "boolean", "boolean", "false", "boolean"
+            "boolean", "false", "boolean", "false", "boolean", "false", "false"
         ]
     );
-    // The probes redeclare one name (TS2451); `m && m[0]` may be the falsy
-    // `m`, which the return type does not hold.
-    let others: Vec<&String> = submilli
-        .diagnostics
-        .iter()
-        .filter(|d| !d.starts_with("TS2451"))
-        .collect();
-    assert_eq!(others.len(), 1, "{others:?}");
-    assert!(others[0].starts_with("TS2322"), "{others:?}");
+    // The probes redeclare one name (TS2451), which is all: `m && m[0]` is
+    // never a falsy record.
+    assert!(
+        submilli.diagnostics.iter().all(|d| d.starts_with("TS2451")),
+        "{:?}",
+        submilli.diagnostics
+    );
 }
 
 // Row `empty-object-route-truthiness` (O-190, D-1209).
@@ -733,29 +731,6 @@ fn truth(before: &str, parameters: &str, expression: &str, expected: &str) -> St
 #[test]
 fn an_object_type_that_holds_a_primitive_through_an_empty_object_may_be_falsy() {
     for (before, parameters, expression, pinned, ours) in [
-        ("", "(r: Record<string, unknown>)", "!r", "false", "boolean"),
-        ("", "(r: { [k: string]: number })", "!r", "false", "boolean"),
-        (
-            "",
-            "(r: Record<string, number>, d: string)",
-            "r || d",
-            "Record<string, number>",
-            "string | Record<string, number>",
-        ),
-        (
-            "",
-            "(r: Record<string, number>, y: string)",
-            "r && y",
-            "string",
-            "string | Record<string, number>",
-        ),
-        (
-            "",
-            "(r: Record<string, number> & { [k: number]: number })",
-            "!r",
-            "false",
-            "boolean",
-        ),
         // A type parameter: a homomorphic mapped type of a primitive is the
         // primitive, and a type that names one may have a primitive's shape.
         (
@@ -851,6 +826,10 @@ fn an_object_type_that_holds_no_primitive_by_a_type_parameter_stays_truthy() {
         ("", "<T extends object>(r: T & { a?: number })"),
         ("", "<T>(r: T & { k: number })"),
         ("", "<T extends string[]>(r: T & { a?: number })"),
+        // An index signature, at which `submilli` mode takes no `{}` (O-597).
+        ("", "(r: Record<string, unknown>)"),
+        ("", "(r: { [k: string]: number })"),
+        ("", "(r: Record<string, number> & { [k: number]: number })"),
         // A key it names that no primitive has.
         ("", "<T extends string>(r: { [K in T | \"host\"]: string })"),
         ("", "(r: { [k: string]: number; a: number })"),

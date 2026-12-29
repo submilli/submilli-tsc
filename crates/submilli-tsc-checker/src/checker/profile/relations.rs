@@ -133,7 +133,7 @@
 
 use super::iterable_members::Redeclared;
 use super::literal_members::Read;
-use super::member_variance::{SpineEntry, ValueHold};
+use super::member_variance::{INDEX_VARIANCE, SpineEntry, ValueHold};
 use super::pattern_values::is_in_a_pattern;
 use super::shared_type_parameters::SHARED_TYPE_PARAMETER_ASSIGNMENT;
 use crate::diagnostics::Message;
@@ -144,6 +144,7 @@ use submilli_tsc_core::options::{ClassAccessor, ClassInterface};
 const NOMINAL_ENUMS: &str = "nominal-enums";
 /// Row `empty-object-type` (O-26).
 const EMPTY_OBJECT_TYPE: &str = "empty-object-type";
+pub(super) const ROUTED_PRIMITIVE_VIEW: &str = "routed-primitive-view";
 /// Row `relation-depth` (O-121).
 const RELATION_DEPTH: &str = "relation-depth";
 /// Row `cast-call-missing-argument` (O-172).
@@ -424,6 +425,21 @@ pub(super) enum RunOf {
     /// speak of what is written through the wider view, and not of what the
     /// value holds.
     Reading,
+    /// The strict assignability with no invariance of an array, a container or
+    /// a writable member (O-20, O-21): what row `guard-constraint-variance`
+    /// (O-434) holds a constraint to. An index signature's (O-47) stays.
+    ReadingMembers,
+}
+
+/// The writable places that a run of the strict check relates back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlacesHeld {
+    /// Each one.
+    All,
+    /// An index signature's alone ([`RunOf::ReadingMembers`]).
+    Indexes,
+    /// None ([`RunOf::Reading`]).
+    None,
 }
 
 impl From<Option<CastValue>> for RunOf {
@@ -451,9 +467,12 @@ pub struct StrictCheck {
     /// The cache of [`RunOf::Reading`]: it relates pairs that the strict
     /// assignability's invariances do not.
     reading_relation: Rc<RefCell<Relation>>,
-    /// While a run of [`RunOf::Reading`] relates (and no other run of the
-    /// strict check inside it): no place is related back.
-    reading: bool,
+    /// The cache of [`RunOf::ReadingMembers`], as that.
+    reading_members_relation: Rc<RefCell<Relation>>,
+    /// The writable places related back: fewer than all while a run of
+    /// [`RunOf::Reading`] or [`RunOf::ReadingMembers`] relates (and no other run
+    /// of the strict check inside it).
+    places_held: PlacesHeld,
     /// While an overload's compatibility with its implementation is
     /// related (`profile::overloads`), the pair of signatures: row O-35
     /// does not hold at the pair itself, as a call through the overload
@@ -558,6 +577,12 @@ pub struct StrictCheck {
     /// the union's guard; the pairs are held by keys of their own
     /// (`oriented_key`).
     pub(super) trusts_guards: bool,
+    /// The reference whose type before its tests is asked
+    /// (`before_tests`, row `narrowed-reference-own-type`).
+    pub(super) before_tests: Option<Node>,
+    /// By the types before and after a test: what the test left of the first
+    /// ([`Checker::hook_type_before_test`]).
+    pub(super) tested_types: FxHashMap<(TypeId, TypeId), TypeId>,
     /// A type held at the site alone as a fresh literal's is, though the
     /// pin does not mark it fresh (D-933): an object literal's that a
     /// union absorbed, related at its operand, or a fresh literal's
@@ -1033,6 +1058,7 @@ enum StrictCache {
     Comparable,
     CastProof,
     Reading,
+    ReadingMembers,
 }
 
 impl StrictCheck {
@@ -1051,7 +1077,8 @@ impl Default for StrictCheck {
             cast_proof: Rc::new(RefCell::new(Relation::default())),
             proving_cast: false,
             reading_relation: Rc::new(RefCell::new(Relation::default())),
-            reading: false,
+            reading_members_relation: Rc::new(RefCell::new(Relation::default())),
+            places_held: PlacesHeld::All,
             overload_pair: None,
             run: RunState::default(),
             cast_value: None,
@@ -1072,6 +1099,8 @@ impl Default for StrictCheck {
             pin_signatures: false,
             in_fresh_instance: false,
             trusts_guards: false,
+            before_tests: None,
+            tested_types: FxHashMap::default(),
             held_source: None,
             sure: None,
             known_function: None,
@@ -1198,6 +1227,7 @@ impl Checker<'_> {
             || Rc::ptr_eq(relation, &self.strict_check.comparable)
             || Rc::ptr_eq(relation, &self.strict_check.cast_proof)
             || Rc::ptr_eq(relation, &self.strict_check.reading_relation)
+            || Rc::ptr_eq(relation, &self.strict_check.reading_members_relation)
         {
             Strictness::Strict
         } else {
@@ -1213,6 +1243,7 @@ impl Checker<'_> {
         if Rc::ptr_eq(relation, &self.strict_check.assignable)
             || Rc::ptr_eq(relation, &self.strict_check.cast_proof)
             || Rc::ptr_eq(relation, &self.strict_check.reading_relation)
+            || Rc::ptr_eq(relation, &self.strict_check.reading_members_relation)
         {
             Some(RelationKind::Assignable)
         } else if Rc::ptr_eq(relation, &self.strict_check.comparable) {
@@ -1234,10 +1265,11 @@ impl Checker<'_> {
             (Strictness::Strict, RelationKind::Assignable) if self.strict_check.proving_cast => {
                 &self.strict_check.cast_proof
             }
-            (Strictness::Strict, RelationKind::Assignable) if self.strict_check.reading => {
-                &self.strict_check.reading_relation
-            }
-            (Strictness::Strict, RelationKind::Assignable) => &self.strict_check.assignable,
+            (Strictness::Strict, RelationKind::Assignable) => match self.strict_check.places_held {
+                PlacesHeld::All => &self.strict_check.assignable,
+                PlacesHeld::Indexes => &self.strict_check.reading_members_relation,
+                PlacesHeld::None => &self.strict_check.reading_relation,
+            },
             (Strictness::Strict, RelationKind::Comparable) => &self.strict_check.comparable,
             _ => self.relation_of(kind),
         }
@@ -1454,7 +1486,8 @@ impl Checker<'_> {
     /// whose failure holds only as deep as it was met). Its relations
     /// resolve no members the pin's have not
     /// ([`Checker::hook_unresolved_members`]). A run of what a value holds
-    /// now ([`RunOf::Reading`]) relates no place back.
+    /// now ([`RunOf::Reading`]) relates no place back, and one of
+    /// [`RunOf::ReadingMembers`] an index signature's alone.
     pub(super) fn relate_back(
         &mut self,
         r: &Rc<RefCell<Relater>>,
@@ -1464,7 +1497,12 @@ impl Checker<'_> {
         report_errors: bool,
         intersection_state: IntersectionState,
     ) -> Ternary {
-        if held == view || self.strict_check.reading {
+        let is_held = match self.strict_check.places_held {
+            PlacesHeld::All => true,
+            PlacesHeld::Indexes => row == INDEX_VARIANCE,
+            PlacesHeld::None => false,
+        };
+        if held == view || !is_held {
             return Ternary::TRUE;
         }
         let before = self.strict_check.run.take_scoped();
@@ -1552,20 +1590,24 @@ impl Checker<'_> {
     ) -> StrictRun {
         let cast = match of {
             RunOf::Cast(value) => Some(value),
-            RunOf::Plain | RunOf::CastProof | RunOf::Reading => None,
+            RunOf::Plain | RunOf::CastProof | RunOf::Reading | RunOf::ReadingMembers => None,
         };
         let proving_cast = matches!(of, RunOf::CastProof);
-        let reading = matches!(of, RunOf::Reading);
+        let places_held = match of {
+            RunOf::Plain | RunOf::Cast(_) | RunOf::CastProof => PlacesHeld::All,
+            RunOf::ReadingMembers => PlacesHeld::Indexes,
+            RunOf::Reading => PlacesHeld::None,
+        };
         let saved_run = std::mem::take(&mut self.strict_check.run);
         let saved_cast = std::mem::replace(&mut self.strict_check.cast_value, cast);
         let saved_proving = std::mem::replace(&mut self.strict_check.proving_cast, proving_cast);
-        let saved_reading = std::mem::replace(&mut self.strict_check.reading, reading);
+        let saved_places = std::mem::replace(&mut self.strict_check.places_held, places_held);
         self.strict_check.running = self.strict_check.running.saturating_add(1);
         let related = relate(self);
         self.strict_check.running = self.strict_check.running.saturating_sub(1);
         self.strict_check.cast_value = saved_cast;
         self.strict_check.proving_cast = saved_proving;
-        self.strict_check.reading = saved_reading;
+        self.strict_check.places_held = saved_places;
         let run = std::mem::replace(&mut self.strict_check.run, saved_run);
         // (A run a hook was undecided in is undecided, though it held: a
         // relation it gave up on may have held for it, as the type
@@ -1716,8 +1758,11 @@ impl Checker<'_> {
             RelationKind::Assignable if self.strict_check.proving_cast => {
                 Some(StrictCache::CastProof)
             }
-            RelationKind::Assignable if self.strict_check.reading => Some(StrictCache::Reading),
-            RelationKind::Assignable => Some(StrictCache::Assignable),
+            RelationKind::Assignable => Some(match self.strict_check.places_held {
+                PlacesHeld::All => StrictCache::Assignable,
+                PlacesHeld::Indexes => StrictCache::ReadingMembers,
+                PlacesHeld::None => StrictCache::Reading,
+            }),
             RelationKind::Comparable => Some(StrictCache::Comparable),
             _ => None,
         }
@@ -1779,7 +1824,12 @@ impl Checker<'_> {
 
     /// The strict check's assignability of `source` to `target` for `of`,
     /// unreported; `None` where a hook could not decide it.
-    fn strict_assignable(&mut self, source: TypeId, target: TypeId, of: RunOf) -> Option<bool> {
+    pub(super) fn strict_assignable(
+        &mut self,
+        source: TypeId,
+        target: TypeId,
+        of: RunOf,
+    ) -> Option<bool> {
         let run = self.run_strict(
             source,
             target,
@@ -2374,18 +2424,24 @@ impl Checker<'_> {
         // again with them, and its own failure by a hook is then the site's.
         let mut sure = None;
         if kind == RelationKind::Assignable && cast.is_none() && fired.row != RELATION_DEPTH {
-            let fresh = match self.fresh_site_source(stated) {
+            let mut again = match self.fresh_site_sources(stated) {
                 Err(Undecided) => return Outcome::Undecided,
                 Ok(fresh) => fresh,
             };
             if self.strict_check.deciding {
                 sure = self.sure_functions(target);
             }
-            if fresh.is_some() || sure.is_some() {
-                let again = fresh.or(apart).unwrap_or(stated);
-                if fresh.is_none() && self.strict_check.held_source == Some(stated) {
-                    self.strict_check.held_source = Some(again);
+            if again.is_empty() && sure.is_some() {
+                let kept = apart.unwrap_or(stated);
+                if self.strict_check.held_source == Some(stated) {
+                    self.strict_check.held_source = Some(kept);
                 }
+                again.push(kept);
+            }
+            // (The error is of the first type whose failure a hook made.)
+            let mut failed = None;
+            let is_asked = !again.is_empty();
+            for again in again {
                 let around = std::mem::replace(&mut self.strict_check.sure, sure.clone());
                 let run = self.run_strict(again, target, kind, cast.into(), None, None, None);
                 self.strict_check.sure = around;
@@ -2395,13 +2451,13 @@ impl Checker<'_> {
                 if run.undecided {
                     return Outcome::Undecided;
                 }
-                match run.fired.filter(|again| again.row != RELATION_DEPTH) {
-                    Some(again_fired) => {
-                        source = again;
-                        fired = again_fired;
-                    }
-                    None => sure = None,
-                }
+                let fired = run.fired.filter(|fired| fired.row != RELATION_DEPTH);
+                failed = failed.or(fired.map(|fired| (again, fired)));
+            }
+            match failed {
+                Some(failed) => (source, fired) = failed,
+                None if is_asked => sure = None,
+                None => {}
             }
         }
         // (The type built of the value may name twice what the pin's names
@@ -3628,6 +3684,13 @@ impl Checker<'_> {
             let type_argument = self.instantiate_type(type_parameter, mapper);
             let instantiated = self.instantiate_type(constraint, mapper);
             let target = self.get_type_with_this_argument(instantiated, type_argument, false);
+            if self.strict_assignable(type_argument, target, RunOf::Plain) == Some(false) {
+                match self.is_given_within(generic, type_parameter, (type_argument, target)) {
+                    Err(Undecided) => return Outcome::Undecided,
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                }
+            }
             let outcome = self.strict_check_at(
                 type_argument,
                 target,
@@ -3742,7 +3805,13 @@ impl Checker<'_> {
                     let holds = self
                         .strict_assignable(type_argument, target, RunOf::Plain)
                         .ok_or(Undecided)?;
-                    if !holds {
+                    if !holds
+                        && !self.is_given_within(
+                            generic,
+                            type_parameter,
+                            (type_argument, target),
+                        )?
+                    {
                         type_arguments.push(instantiated);
                         replaced = true;
                         continue;
@@ -4858,11 +4927,13 @@ impl Checker<'_> {
     /// The variances `measured` (with every hook) as a relation of the
     /// relater `r` takes them: where it runs no member or container hook
     /// (a `satisfies`, a widening site, a cast's proof, a redeclared
-    /// member), or relates no place back ([`RunOf::Reading`]), and a hook made them stricter than the pin's, the
-    /// references are related by their members, as the relater's hooks
-    /// relate them.
+    /// member), or does not relate every place back ([`RunOf::Reading`],
+    /// [`RunOf::ReadingMembers`]), and a hook made them stricter than the
+    /// pin's, the references are related by their members, as the relater's
+    /// hooks relate them.
     fn measured_for(&self, r: &Rc<RefCell<Relater>>, measured: MeasuredVariances) -> Variances {
-        if measured.row.is_some() && (!self.member_hooks_run(r) || self.strict_check.reading) {
+        let holds_all = self.strict_check.places_held == PlacesHeld::All;
+        if measured.row.is_some() && (!self.member_hooks_run(r) || !holds_all) {
             Variances::Structural
         } else {
             Variances::Measured(measured)

@@ -165,8 +165,9 @@ pub(super) struct FreshValues {
     /// ([`Checker::keep_checked`]).
     keeping: Option<usize>,
     /// By an instance of a function's signature, what it is seen through
-    /// further and [`Seen::listed`]: the function's built result ([`Checker::fresh_result`]).
-    results: FxHashMap<(SignatureId, Rc<[MapperId]>, bool), Option<Built>>,
+    /// further and how, [`Seen::below`] aside: the function's built result
+    /// ([`Checker::fresh_result`]).
+    results: FxHashMap<(SignatureId, Rc<[MapperId]>, Seen), Option<Built>>,
     /// The built types of object literals that may hold members the type does
     /// not list, where that is asked ([`Seen::listed`]).
     unlisted: FxHashMap<TypeId, Unlisted>,
@@ -197,6 +198,9 @@ struct Seen {
     /// `const c = { ...b }; return c;`). A literal at the site, or that a
     /// function of no written type returns, is TypeScript's (I-797).
     listed: bool,
+    /// Whether a reference that a test narrowed has the type it had before it
+    /// ([`super::before_tests`]), and not the pin's.
+    before_tests: bool,
 }
 
 /// What may give an object literal members that its type does not list.
@@ -217,6 +221,9 @@ struct Built {
     /// Whether the pin's type of a value written at a site does not tell
     /// that: a part is a call's result.
     called: bool,
+    /// Whether a part of it is a reference with the type it had before a test
+    /// narrowed it ([`super::before_tests`]), held elsewhere too.
+    narrowed: bool,
     /// Whether each part of it but the primitives is held there alone.
     whole: bool,
 }
@@ -271,18 +278,18 @@ impl Checker<'_> {
     /// with each part of it that a call makes held there alone, where it
     /// has one, and each literal written beside an assignment's value, whose
     /// types name no node (an array's, I-822); none in an aliased run (an
-    /// assignment holds the value too).
-    pub(super) fn fresh_site_source(
-        &mut self,
-        source: TypeId,
-    ) -> Result<Option<TypeId>, Undecided> {
+    /// assignment holds the value too). After it, where that is another, the
+    /// type with each reference in it at the type it had before its tests
+    /// (row `narrowed-reference-own-type`): the value is of both, and a
+    /// target takes it that takes either.
+    pub(super) fn fresh_site_sources(&mut self, source: TypeId) -> Result<Vec<TypeId>, Undecided> {
         let ast = self.ast;
         let check = &self.strict_check;
         let &[value] = check.site_values.as_slice() else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         if check.aliased || check.unhooked || !is_value(ast, value) {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let below = check.below;
         if !below
@@ -290,17 +297,25 @@ impl Checker<'_> {
                 .into_iter()
                 .any(|part| self.may_be_made(part))
         {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         if !self.strict_check.deciding {
             return Err(Undecided);
         }
         let own = self.type_of_value(value);
         if !self.is_the_sites_type(own, source) {
-            return Ok(self.array_of_a_member(value, source));
+            return Ok(self.array_of_a_member(value, source).into_iter().collect());
         }
-        let built = self.site_built(value, own);
-        Ok((built.held && (built.called || below)).then_some(built.ty))
+        let mut sources = Vec::with_capacity(2);
+        for before_tests in [false, true] {
+            let built = self.site_built(value, own, before_tests);
+            if (built.narrowed || built.held && (built.called || below))
+                && !sources.contains(&built.ty)
+            {
+                sources.push(built.ty);
+            }
+        }
+        Ok(sources)
     }
 
     /// Whether `own`, the type of the running site's value, is the one the
@@ -315,13 +330,16 @@ impl Checker<'_> {
     /// The type of the running site's `value`, of its own type `own`, as
     /// [`Checker::fresh_type`] builds it.
     pub(super) fn value_as_made(&mut self, value: Node, own: TypeId) -> TypeId {
-        self.site_built(value, own).ty
+        self.site_built(value, own, false).ty
     }
 
-    fn site_built(&mut self, value: Node, own: TypeId) -> Built {
+    /// The type of the running site's `value`, of its own type `own`, each
+    /// reference in it at its type `before_tests` or after them.
+    fn site_built(&mut self, value: Node, own: TypeId, before_tests: bool) -> Built {
         let below = self.strict_check.below;
         self.followed(|c, walk| {
             walk.seen.below = below;
+            walk.seen.before_tests = before_tests;
             let built = c.fresh_type(value, Some(own), walk);
             walk.seen = Seen::default();
             built
@@ -415,13 +433,13 @@ impl Checker<'_> {
     }
 
     /// Whether `part`, a call or a name, may be one whose value
-    /// [`Checker::fresh_type`] builds: a name that alone reads its variable,
-    /// or a call that [`Checker::fresh_call`] follows, by the declaration it
-    /// resolved to, a function with a way out made there, or a method of the
-    /// default library that makes an array.
+    /// [`Checker::fresh_type`] builds: a name that alone reads its variable or
+    /// is narrowed, or a call that [`Checker::fresh_call`] follows, by the
+    /// declaration it resolved to, a function with a way out made there, or a
+    /// method of the default library that makes an array.
     fn may_be_made(&mut self, part: Node) -> bool {
         if part.kind(self.ast) == SyntaxKind::Identifier {
-            return self.read_once(part).is_some();
+            return self.read_once(part).is_some() || self.is_narrowed(part);
         }
         if part.kind(self.ast) != SyntaxKind::CallExpression {
             return true;
@@ -454,13 +472,29 @@ impl Checker<'_> {
         if !self.returns_a_made_value(declaration) || !self.returns_its_own(declaration, true) {
             return None;
         }
-        self.followed(|c, walk| c.fresh_result(declaration, source, walk))
-            .map(|built| built.ty)
+        self.return_built(declaration, source, false)
+    }
+
+    /// [`Checker::fresh_return`] of the function `declaration`, each reference
+    /// in what it returns at its type `before_tests` or after them.
+    fn return_built(
+        &mut self,
+        declaration: Node,
+        source: SignatureId,
+        before_tests: bool,
+    ) -> Option<TypeId> {
+        self.followed(|c, walk| {
+            walk.seen.before_tests = before_tests;
+            let built = c.fresh_result(declaration, source, walk);
+            walk.seen = Seen::default();
+            built
+        })
+        .map(|built| built.ty)
     }
 
     /// Before the relation of `source_return`, the return type of the
     /// signature `source`, to a target signature's, `target_return`, by
-    /// `compare_types` under `hooks`: in the strict assignability, where a
+    /// `compare` under `hooks`: in the strict assignability, where a
     /// hook turns it false and `source` declares a function that returns a
     /// value it makes, it is asked again of the type that tells what the
     /// call alone holds of it ([`Checker::fresh_return`]). What to relate,
@@ -470,7 +504,7 @@ impl Checker<'_> {
         hooks: SignatureHooks,
         source: SignatureId,
         (source_return, target_return): (TypeId, TypeId),
-        compare_types: &TypeComparer,
+        compare: &TypeComparer,
     ) -> FreshReturn {
         let pins = FreshReturn::Related(source_return);
         let declaration = self.sig(source).declaration;
@@ -483,10 +517,8 @@ impl Checker<'_> {
         // (What a call makes is new, however the function is held: an
         // aliased run relates it as any other, I-825.)
         let trusted = self.returns_its_own(self.declared_as(source), true);
-        let held = self.enter_held_return(hooks, source, source_return);
-        let (related, by_hook) =
-            self.relate_apart(|c| compare_types(c, source_return, target_return, false));
-        self.leave_held_return(held);
+        let returns = (source_return, target_return);
+        let (related, by_hook) = self.relate_return(hooks, source, returns, compare);
         if related != Ternary::FALSE {
             return FreshReturn::Held(related);
         }
@@ -503,14 +535,40 @@ impl Checker<'_> {
         let Some(fresh) = self.fresh_return(source) else {
             return pins;
         };
-        let held = self.enter_held_return(hooks, source, fresh);
-        let related = self.relate_apart(|c| compare_types(c, fresh, target_return, false));
-        self.leave_held_return(held);
-        match related {
-            (Ternary::FALSE, true) => FreshReturn::Related(fresh),
-            (Ternary::FALSE, false) => pins,
-            (related, _) => FreshReturn::Held(related),
+        let (related, by_hook) = self.relate_return(hooks, source, (fresh, target_return), compare);
+        if related != Ternary::FALSE {
+            return FreshReturn::Held(related);
         }
+        // (Row `narrowed-reference-own-type`, as `fresh_site_sources`.)
+        let before = self.return_built(self.declared_as(source), source, true);
+        if let Some(before) = before.filter(|&before| before != fresh) {
+            let returns = (before, target_return);
+            let (related, _) = self.relate_return(hooks, source, returns, compare);
+            if related != Ternary::FALSE {
+                return FreshReturn::Held(related);
+            }
+        }
+        if by_hook {
+            FreshReturn::Related(fresh)
+        } else {
+            pins
+        }
+    }
+
+    /// Whether `source_return`, a return type of the signature `source`, is
+    /// related to `target_return` by `compare`, with whether a hook turned it
+    /// false.
+    fn relate_return(
+        &mut self,
+        hooks: SignatureHooks,
+        source: SignatureId,
+        (source_return, target_return): (TypeId, TypeId),
+        compare: &TypeComparer,
+    ) -> (Ternary, bool) {
+        let held = self.enter_held_return(hooks, source, source_return);
+        let found = self.relate_apart(|c| compare(c, source_return, target_return, false));
+        self.leave_held_return(held);
+        found
     }
 
     /// What the function `declaration` returns, as the call of the signature
@@ -526,7 +584,11 @@ impl Checker<'_> {
         if !self.gives_a_made_value(declaration) {
             return None;
         }
-        let instance = (signature, Rc::clone(&walk.mappers), walk.seen.listed);
+        let seen = Seen {
+            below: false,
+            ..walk.seen
+        };
+        let instance = (signature, Rc::clone(&walk.mappers), seen);
         if let Some(&built) = self.strict_check.fresh.results.get(&instance) {
             return built;
         }
@@ -563,6 +625,7 @@ impl Checker<'_> {
         let seen = walk.see(Seen {
             below: false,
             listed,
+            ..walk.seen
         });
         let mut types = Vec::new();
         let (mut held, mut whole) = (false, true);
@@ -584,6 +647,7 @@ impl Checker<'_> {
             ty: self.get_union_type_ex(&types, UnionReduction::LITERAL, None, TypeId::NIL),
             held,
             called: true,
+            narrowed: false,
             whole,
         })
     }
@@ -619,14 +683,21 @@ impl Checker<'_> {
             .strict_check
             .deciding
             .then_some(self.flow_loop_stack.len());
-        let keeping = std::mem::replace(&mut self.strict_check.fresh.keeping, keeping);
-        let saved = std::mem::replace(&mut self.strict_check.elaborating, true);
-        let ty = self.elaborating_quietly(|c| c.check_expression(value));
-        self.strict_check.elaborating = saved;
-        self.strict_check.fresh.keeping = keeping;
+        let ty = self.check_again(value, keeping);
         if self.strict_check.deciding {
             self.strict_check.fresh.checked.insert(value, ty);
         }
+        ty
+    }
+
+    /// The type a check of the expression `value` gives it again, `keeping`
+    /// those of its parts ([`Checker::keep_checked`]) where it is given.
+    pub(super) fn check_again(&mut self, value: Node, keeping: Option<usize>) -> TypeId {
+        let around = std::mem::replace(&mut self.strict_check.fresh.keeping, keeping);
+        let saved = std::mem::replace(&mut self.strict_check.elaborating, true);
+        let ty = self.elaborating_quietly(|c| c.check_expression(value));
+        self.strict_check.elaborating = saved;
+        self.strict_check.fresh.keeping = around;
         ty
     }
 
@@ -659,6 +730,7 @@ impl Checker<'_> {
             ty,
             held: false,
             called: false,
+            narrowed: false,
             whole: self.is_all_primitive(ty),
         }
     }
@@ -731,6 +803,7 @@ impl Checker<'_> {
                     ty: known.unwrap_or_else(|| self.type_of_value(value)),
                     held: false,
                     called: false,
+                    narrowed: false,
                     whole: false,
                 })
             }
@@ -777,10 +850,21 @@ impl Checker<'_> {
         };
         let built = match built {
             Some(built) => built,
-            None => {
-                let ty = known.unwrap_or_else(|| self.type_of_value(value));
-                self.elsewhere(ty, &walk.mappers)
-            }
+            None => match walk
+                .seen
+                .before_tests
+                .then(|| self.type_before_tests_of_part(value))
+                .flatten()
+            {
+                Some(before) => Built {
+                    narrowed: true,
+                    ..self.elsewhere(before, &walk.mappers)
+                },
+                None => {
+                    let ty = known.unwrap_or_else(|| self.type_of_value(value));
+                    self.elsewhere(ty, &walk.mappers)
+                }
+            },
         };
         walk.give_back(taken);
         self.strict_check.fresh.building.remove(&value);
@@ -808,6 +892,7 @@ impl Checker<'_> {
         let seen = walk.see(Seen {
             below: false,
             listed: true,
+            ..walk.seen
         });
         let built = self.fresh_type(value, None, walk);
         walk.seen = seen;
@@ -883,6 +968,7 @@ impl Checker<'_> {
             ty: self.get_union_type_ex(&types, UnionReduction::LITERAL, None, TypeId::NIL),
             held,
             called: true,
+            narrowed: false,
             whole: receiver.whole,
         })
     }
@@ -927,6 +1013,7 @@ impl Checker<'_> {
             ty: self.get_union_type_ex(&types, UnionReduction::LITERAL, None, TypeId::NIL),
             held: parts.iter().any(|part| part.held),
             called: parts.iter().any(|part| part.called),
+            narrowed: parts.iter().any(|part| part.narrowed),
             whole: parts.iter().all(|part| part.whole),
         }
     }
@@ -1075,7 +1162,7 @@ impl Checker<'_> {
             FxHashSet::default()
         };
         let members = self.symbols.new_table();
-        let (mut called, mut whole) = (false, true);
+        let (mut called, mut narrowed, mut whole) = (false, false, true);
         let properties = self.get_properties_of_object_type(ty);
         // (Seen through a mapper, the literal is built at each call.)
         if !walk.mappers.is_empty() {
@@ -1108,6 +1195,7 @@ impl Checker<'_> {
                     .unwrap_or_else(|| self.elsewhere(stated, &walk.mappers)),
             };
             called |= part.called;
+            narrowed |= part.narrowed;
             whole &= part.whole;
             let member = if part.ty == stated {
                 property
@@ -1129,6 +1217,7 @@ impl Checker<'_> {
                     None => self.elsewhere(stated, &walk.mappers),
                 };
                 called |= part.called;
+                narrowed |= part.narrowed;
                 whole &= part.whole;
                 index_infos.push(self.new_index_info(key, part.ty, readonly, Node::NIL, &[]));
             }
@@ -1153,6 +1242,7 @@ impl Checker<'_> {
             ty: made,
             held: true,
             called,
+            narrowed,
             whole,
         })
     }
@@ -1350,6 +1440,7 @@ impl Checker<'_> {
             ty,
             held: self.is_held_type(ty),
             called: true,
+            narrowed: spread.narrowed,
             whole: spread.whole,
         })
     }
@@ -1420,6 +1511,7 @@ impl Checker<'_> {
                 ty: element,
                 held: false,
                 called: false,
+                narrowed: false,
                 whole: true,
             };
             return self.held_reference(ty, &[part]);
@@ -1502,6 +1594,7 @@ impl Checker<'_> {
                 ty: self.never_type,
                 held: false,
                 called: false,
+                narrowed: false,
                 whole: true,
             }
         };
@@ -1665,6 +1758,7 @@ impl Checker<'_> {
             ty: made,
             held: true,
             called: parts.iter().any(|part| part.called),
+            narrowed: parts.iter().any(|part| part.narrowed),
             whole: parts.iter().all(|part| part.whole),
         })
     }

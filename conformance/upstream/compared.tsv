@@ -209,7 +209,7 @@ typescript/pedantic/noUncheckedIndexedAccess.ts	126	129
 typescript/pedantic/noUncheckedIndexedAccessDestructuring.ts	38	41
 typescript/salsa/propertyAssignmentUseParentType1.ts	5	6
 typescript/salsa/typeFromPropertyAssignment29.ts	34	62
-typescript/salsa/typeFromPropertyAssignment30.ts	3	5
+typescript/salsa/typeFromPropertyAssignment30.ts	2	5
 typescript/salsa/typeFromPropertyAssignment31.ts	2	13
 typescript/salsa/typeFromPropertyAssignment36.ts	17	27
 typescript/salsa/typeFromPropertyAssignment38.ts	2	4
@@ -352,4 +352,4 @@ typescript/written/numericSeparators.ts	0	13
 typescript/written/typeofBigint.ts	60	68
 typescript/written/undefinedExactOptionalProperties.ts	10	13
 typescript/written/undefinedSemantics.ts	69	85
-all	25231	28241
+all	25230	28241

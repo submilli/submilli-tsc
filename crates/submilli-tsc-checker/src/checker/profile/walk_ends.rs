@@ -103,6 +103,10 @@ pub enum WalkKind {
     /// One as `Predicate`, of a member of that value, which no row ends
     /// (`Checker::flow_type_past_calls`).
     PredicateMember,
+    /// One that asks what the reference was before the tests that narrowed it
+    /// (`Checker::type_before_tests`), as `Reference` but for what each leaves
+    /// (O-435); it is noted nowhere.
+    BeforeTests,
 }
 
 /// A read whose walk met an end, with what a walk of it needs
@@ -257,7 +261,11 @@ impl<'a> FlowState<'a> {
             // (Only a loop's end of the check's walk has no node.)
             WalkKind::Noted if at.is_some() => self.ends.keep(WalkEnd { at, kind, reach }),
             WalkKind::Noted => {}
-            WalkKind::Unended | WalkKind::Pinned | WalkKind::Kept | WalkKind::PredicateMember => {}
+            WalkKind::Unended
+            | WalkKind::Pinned
+            | WalkKind::Kept
+            | WalkKind::PredicateMember
+            | WalkKind::BeforeTests => {}
         }
     }
 
@@ -338,7 +346,7 @@ impl<'a> Checker<'a> {
         result: TypeId,
     ) -> TypeId {
         match f.walk {
-            WalkKind::Reference | WalkKind::Predicate => {
+            WalkKind::Reference | WalkKind::Predicate | WalkKind::BeforeTests => {
                 if self.outgrows_the_pin(analysis, types) {
                     f.meet_end_at(at, EndKind::Loop, result);
                 }

@@ -782,6 +782,18 @@ f(1);
 function f(v: {}): object { return v; }
 function g(v: object): void {}
 const h = (v: {}): void => { g(v); };
+=== routed-primitive-view default
+function keys(r: Record<string, unknown>): string[] { return Object.keys(r); }
+const env = {};
+keys(env);
+keys(env);
+=== routed-primitive-view default
+function own(v: {}): Record<string, unknown> { return v; }
+=== guard-constraint-variance default
+interface Item { v: number | null }
+const its: Item[] = [{ v: 1 }];
+function held<S extends Item>(xs: Item[], p: (x: Item) => x is S, or: S | null): S | null { return xs.find(p) ?? or; }
+const r = held(its, (i): i is { v: number } => i.v !== null, null);
 === method-parameter-variance default
 interface S { m(x: number | string): void; }
 class C implements S { m(x: number): void {} }

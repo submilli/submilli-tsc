@@ -796,6 +796,168 @@ export function f(v: unknown[]): v is string[] { let bad = false;
     );
 }
 
+/// The own members of an object are gone over as an array's elements are, by each
+/// form that keeps an outcome (O-506; D-1335).
+#[test]
+fn the_own_members_of_an_object_are_followed_by_the_same_outcomes() {
+    check(
+        r#"
+//// ok: a flag that a `forEach` over the values gives
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; let ok = true; Object.values(v).forEach((e) => { if (typeof e !== "string") ok = false; }); return ok; }
+
+//// ok: over the entries
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; let ok = true; Object.entries(v).forEach(([k, e]) => { if (typeof e !== "string") ok = false; }); return ok; }
+
+//// ok: over the names, by which each is read
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; let ok = true; const o = v as Record<string, unknown>; Object.keys(o).forEach((k) => { if (typeof o[k] !== "string") ok = false; }); return ok; }
+
+//// STC0082: the flag asks of a number alone
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; let ok = true; Object.values(v).forEach((e) => { if (typeof e === "number") ok = false; }); return ok; }
+
+//// STC0082: a member written past it
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; let ok = true; Object.values(o).forEach((e) => { if (typeof e !== "string") ok = false; }); o["zz"] = 1; return ok; }
+
+//// ok: what a `filter` of the values left
+export function g(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).filter((e) => typeof e !== "string").length === 0; }
+
+//// ok: by a name
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const bad = Object.values(v).filter((e) => typeof e !== "string"); return bad.length === 0; }
+
+//// ok: of the entries
+export function g(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.entries(v).filter(([, e]) => typeof e !== "string").length === 0; }
+
+//// STC0082: a `filter` that left the right ones
+export function g(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).filter((e) => typeof e === "string").length === 0; }
+
+//// STC0082: there is a right one
+export function g(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).filter((e) => typeof e === "string").length > 0; }
+
+//// STC0082: a guard given by its name to `filter`
+function isS(e: unknown): e is string { return typeof e === "string"; }
+export function g(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).filter(isS).length === 0; }
+
+//// STC0082: a member written before its length is asked
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; const bad = Object.values(o).filter((e) => typeof e !== "string"); o["zz"] = 1; return bad.length === 0; }
+
+//// ok: a count of the wrong ones
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; let bad = 0; for (const e of Object.values(v)) { if (typeof e !== "string") bad++; } return bad === 0; }
+
+//// ok: a list of their names
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const errors: string[] = []; for (const [k, e] of Object.entries(v)) { if (typeof e !== "string") errors.push(k); } return errors.length === 0; }
+
+//// ok: a flag of a loop
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; let ok = true; for (const e of Object.values(v)) { if (typeof e !== "string") ok = false; } return ok; }
+
+//// STC0082: the last value alone
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; let ok = true; for (const e of Object.values(v)) { ok = typeof e === "string"; } return ok; }
+
+//// ok: records in an array
+export function g(v: unknown): v is Record<string, number>[] { return Array.isArray(v) && v.every((r) => typeof r === "object" && r !== null && !Array.isArray(r) && Object.values(r).filter((e) => typeof e !== "number").length === 0); }
+
+//// ok: arrays in a record
+export function g(v: unknown): v is Record<string, string[]> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((r) => { if (!Array.isArray(r)) return false; let bad = 0; r.forEach((e) => { if (typeof e !== "string") bad++; }); return bad === 0; }); }
+"#,
+    );
+}
+
+/// The pairs of `Object.entries`, and the array a call goes over, are made for the
+/// test: what is written to one is no member of the object (D-1336).
+#[test]
+fn a_pair_that_is_written_tells_nothing_of_the_object() {
+    check(
+        r#"
+//// ok: an assertion by the pair, read alone
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { if (typeof p[1] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// ok: a guard that throws, the same
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { if (typeof p[1] !== "string") ok = false; }); if (ok) return true; throw new Error("x"); }
+
+//// ok: a `filter` by the pair
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; if (Object.entries(o).filter((p) => typeof p[1] !== "string").length !== 0) throw new Error("x"); }
+
+//// ok: the two named of the pair, and the name given on
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p, i) => { const [k, e] = p; if (typeof (p[1]) !== "string" || typeof e !== "string") { ok = false; console.log(p[0].length, k, i); } }); if (!ok) throw new Error("x"); }
+
+//// STC0084: the pair is written first, in an assertion
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { p[1] = "s"; if (typeof p[1] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// STC0082: the pair is written first, in a guard that throws
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { p[1] = "s"; if (typeof p[1] !== "string") ok = false; }); if (ok) return true; throw new Error("x"); }
+
+//// STC0084: in one case, in an assertion
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { if (typeof p[1] === "number") p[1] = "s"; if (typeof p[1] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// STC0082: in one case, in a guard that throws
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { if (typeof p[1] === "number") p[1] = "s"; if (typeof p[1] !== "string") ok = false; }); if (ok) return true; throw new Error("x"); }
+
+//// STC0084: by another name, in an assertion
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { const q = p; q[1] = "s"; if (typeof p[1] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// STC0082: by another name, in a guard that throws
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { const q = p; q[1] = "s"; if (typeof p[1] !== "string") ok = false; }); if (ok) return true; throw new Error("x"); }
+
+//// STC0084: by its method, in an assertion
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { p.fill("s"); if (typeof p[1] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// STC0082: by its method, in a guard that throws
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { p.fill("s"); if (typeof p[1] !== "string") ok = false; }); if (ok) return true; throw new Error("x"); }
+
+//// STC0084: by a pattern, in an assertion
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { [p[1]] = ["s"]; if (typeof p[1] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// STC0082: by a pattern, in a guard that throws
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { [p[1]] = ["s"]; if (typeof p[1] !== "string") ok = false; }); if (ok) return true; throw new Error("x"); }
+
+//// STC0084: by a function within, in an assertion
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { const w = () => { p[1] = "s"; }; w(); if (typeof p[1] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// STC0082: by a function within, in a guard that throws
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { const w = () => { p[1] = "s"; }; w(); if (typeof p[1] !== "string") ok = false; }); if (ok) return true; throw new Error("x"); }
+
+//// STC0084: by a function it is given to, in an assertion
+function fill(q: unknown[]): void { q[1] = "s"; }
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { fill(p); if (typeof p[1] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// STC0082: by a function it is given to, in a guard that throws
+function fill(q: unknown[]): void { q[1] = "s"; }
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { fill(p); if (typeof p[1] !== "string") ok = false; }); if (ok) return true; throw new Error("x"); }
+
+//// STC0084: by the loop, in an assertion
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { for (p[1] of ["s"]) {} if (typeof p[1] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// STC0082: by the loop, in a guard that throws
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p) => { for (p[1] of ["s"]) {} if (typeof p[1] !== "string") ok = false; }); if (ok) return true; throw new Error("x"); }
+
+//// STC0084: a `filter` that writes the pair
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; if (Object.entries(o).filter((p) => { p[1] = "s"; return typeof p[1] !== "string"; }).length !== 0) throw new Error("x"); }
+
+//// STC0082: in a guard that throws
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; if (Object.entries(o).filter((p) => { p[1] = "s"; return typeof p[1] !== "string"; }).length !== 0) throw new Error("x"); return true; }
+
+//// STC0084: the next pair is written through the array
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p, i, all) => { const n = all[i + 1]; if (n) n[1] = "s"; if (typeof p[1] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// STC0084: the next value is written through the array
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.values(o).forEach((e, i, all) => { if (i + 1 < all.length) all[i + 1] = "s"; if (typeof e !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// STC0084: of a `filter`
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; if (Object.values(o).filter((e, i, all) => { if (i + 1 < all.length) all[i + 1] = "s"; return typeof e !== "string"; }).length !== 0) throw new Error("x"); }
+
+//// STC0084: the next name is written through the array
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.keys(o).forEach((k, i, all) => { if (i + 1 < all.length) all[i + 1] = "a"; if (typeof o[k] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// STC0084: through the parameters left
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let ok = true; Object.entries(o).forEach((p: [string, unknown], ...rest: [number, [string, unknown][]]) => { const n = rest[1][rest[0] + 1]; if (n) n[1] = "s"; if (typeof p[1] !== "string") ok = false; }); if (!ok) throw new Error("x"); }
+
+//// STC0082: a loop that writes the pair
+export function g(v: unknown): v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) return false; const o = v as Record<string, unknown>; for (const p of Object.entries(o)) { p[1] = "s"; if (typeof p[1] !== "string") return false; } return true; }
+
+//// STC0084: and in an assertion
+export function g(v: unknown): asserts v is Record<string, string> { if (!(typeof v === "object" && v !== null && !Array.isArray(v))) throw new Error("x"); const o = v as Record<string, unknown>; let n = 0; for (const p of Object.entries(o)) { p[1] = "s"; if (typeof p[1] !== "string") n++; } if (n > 0) throw new Error("x"); }
+"#,
+    );
+}
+
 /// An element of the type at the end of a list makes no array that is none of the type
 /// one, and moves no other (D-1442).
 #[test]

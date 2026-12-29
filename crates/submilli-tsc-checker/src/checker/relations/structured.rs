@@ -1863,6 +1863,21 @@ impl<'a> Checker<'a> {
                             report_structural_errors,
                             intersection_state,
                         );
+                        // SUBMILLI INTERVENTION (O-597): in the strict
+                        // assignability an empty object type, which may hold
+                        // a primitive, is not of a type of index signatures
+                        // (`hook_empty_object_at_index`, D-1330); Go:
+                        // checker/relater.go:structuredTypeRelatedToWorker
+                        if result != Ternary::FALSE
+                            && self.hook_empty_object_at_index(
+                                r,
+                                (unapparent_source, source),
+                                target,
+                                report_structural_errors,
+                            )
+                        {
+                            result = Ternary::FALSE;
+                        }
                         if result != Ternary::FALSE {
                             result &= self.index_signatures_related_to(
                                 r,

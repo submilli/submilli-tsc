@@ -126,4 +126,7 @@ line 13: {foo}
 
 errors:
 line 3: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 5: ours: Type '{ foo?: Record<never, never> | undefined; }' is not assignable to type 'RecordOfRecords'. (tsc accepts)
+line 6: ours: Type '{ foo?: Record<never, never> | undefined; }' is not assignable to type 'RecordOfRecords'. (tsc accepts)
+line 7: ours: Type '{ foo?: Record<never, never> | undefined; }' is not assignable to type 'RecordOfRecords'. (tsc accepts)
 line 9: ours: The type 'any' is excluded from this language profile. (tsc accepts)

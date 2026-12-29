@@ -2392,14 +2392,6 @@ class M { run(): K { return this.make(); } make() { if (c) { return new K(); } r
 type Cell = string | null;
 function render(row: Cell[]): string { return ""; }
 function g(row: Cell[]): string { if (row.every((c) => c !== null)) { return render(row); } return ""; }
---- TS2345 Argument of type 'string[]' is not assignable to parameter of type 'Cell[]'.
-(at) row
-(rule) array-invariance
-[signature] render(row: Cell[]): string
-[note] this argument is passed to parameter `row` of `render`
-[note] an array may be written through each type it is held at, so an array of one element type is not one of a wider type: pass a copy (`[...xs]`), take a `readonly T[]` where the array is only read, or declare the array with the wider element type where it is made
-[rewrite] pass a copy, which is held here alone: `[...row]`
-  applied: no error
 === array-invariance
 const nums: number[] = [1];
 const wide: (number | string)[] = nums;
@@ -2595,6 +2587,46 @@ const h = (v: {}): void => { g(v); };
 [note] `{}` holds a number, a string or a boolean too: declare the value `object`, or test it first (`typeof v === "object"`)
 [rewrite] declare the value an object: `object`
   applied: TS2322
+=== routed-primitive-view
+function keys(r: Record<string, unknown>): string[] { return Object.keys(r); }
+const env = {};
+keys(env);
+keys(env);
+--- TS2345 Argument of type '{}' is not assignable to parameter of type 'Record<string, unknown>'.
+(at) env
+(rule) routed-primitive-view
+[signature] keys(r: Record<string, unknown>): string[]
+[note] this argument is passed to parameter `r` of `keys`
+[note] `{}` holds a number, a string or a boolean too, which has no members to read by a key: declare the value with this type where it is made (`const env: Record<string, string> = {}`), or test it first with a guard to this type (`(v: unknown): v is Record<string, string> => typeof v === "object" && v !== null && Object.values(v).every((e) => typeof e === "string")`); as a type argument or a type parameter's default, write the record's type for `{}` (`<T extends Record<string, unknown> = Record<string, unknown>>`)
+[rewrite] declare `env` with the type where it is made: `: Record<string, unknown>`
+  applied: no error
+--- TS2345 Argument of type '{}' is not assignable to parameter of type 'Record<string, unknown>'.
+(at) env
+(rule) routed-primitive-view
+[signature] keys(r: Record<string, unknown>): string[]
+[note] this argument is passed to parameter `r` of `keys`
+[note] `{}` holds a number, a string or a boolean too, which has no members to read by a key: declare the value with this type where it is made (`const env: Record<string, string> = {}`), or test it first with a guard to this type (`(v: unknown): v is Record<string, string> => typeof v === "object" && v !== null && Object.values(v).every((e) => typeof e === "string")`); as a type argument or a type parameter's default, write the record's type for `{}` (`<T extends Record<string, unknown> = Record<string, unknown>>`)
+[rewrite] declare `env` with the type where it is made: `: Record<string, unknown>`
+  applied: no error
+=== routed-primitive-view
+function own(v: {}): Record<string, unknown> { return v; }
+--- TS2322 Type '{}' is not assignable to type 'Record<string, unknown>'.
+(at) return
+(rule) routed-primitive-view
+[note] `{}` holds a number, a string or a boolean too, which has no members to read by a key: declare the value with this type where it is made (`const env: Record<string, string> = {}`), or test it first with a guard to this type (`(v: unknown): v is Record<string, string> => typeof v === "object" && v !== null && Object.values(v).every((e) => typeof e === "string")`); as a type argument or a type parameter's default, write the record's type for `{}` (`<T extends Record<string, unknown> = Record<string, unknown>>`)
+=== guard-constraint-variance
+interface Item { v: number | null }
+const its: Item[] = [{ v: 1 }];
+function held<S extends Item>(xs: Item[], p: (x: Item) => x is S, or: S | null): S | null { return xs.find(p) ?? or; }
+const r = held(its, (i): i is { v: number } => i.v !== null, null);
+--- TS2345 Argument of type '(i: Item) => i is { v: number; }' is not assignable to parameter of type '(x: Item) => x is Item'.
+(at) (i): i is { v: number } => i.v !== null
+(rule) writable-member-invariance
+[signature] held<S extends Item>(xs: Item[], p: (x: Item) => x is S, or: S | null): S | null
+[note] this argument is passed to parameter `p` of `held`
+[note] the guard's type `{ v: number }` is not one of the parameter's, `Item`, by row `writable-member-invariance`, as the value may be written through both: write the guard's type as an intersection with the parameter's
+[rewrite] write the guard's type: `Item & { v: number }`
+  applied: no error
 === method-parameter-variance
 interface S { m(x: number | string): void; }
 class C implements S { m(x: number): void {} }
@@ -2750,29 +2782,11 @@ function f(id: Id): { b?: number } { return id; }
 interface Item { v: number | null }
 const its: Item[] = [{ v: 1 }, { v: null }];
 const r = its.filter((i): i is { v: number } => i.v !== null);
---- TS2345 Argument of type '(i: Item) => i is { v: number; }' is not assignable to parameter of type '(arg0: Item, arg1: number, arg2: Item[]) => arg0 is Item'.
-(at) (i): i is { v: number } => i.v !== null
-(rule) writable-member-invariance
-[signature] /** Returns a new array of the elements for which `predicate` returned a truthy value. Order is preserved; the receiver is not modified. */
-filter<S extends Item>(predicate: (arg0: Item, arg1: number, arg2: Item[]) => arg0 is S): S[]
-[note] this argument is passed to parameter `predicate` of `filter`
-[note] the guard's type `{ v: number }` is not one of the parameter's, `Item`, by row `writable-member-invariance`, as the value may be written through both: write the guard's type as an intersection with the parameter's
-[rewrite] write the guard's type: `Item & { v: number }`
-  applied: no error
 === guard-false-branch
 interface Opt { v?: number }
 const its: Opt[] = [{ v: 1 }, {}];
 const isSet = (i: Opt): i is Required<Opt> => i.v !== undefined;
 const r = its.filter(isSet);
---- TS2345 Argument of type '(i: Opt) => i is Required<Opt>' is not assignable to parameter of type '(arg0: Opt, arg1: number, arg2: Opt[]) => arg0 is Opt'.
-(at) isSet
-(rule) writable-member-invariance
-[signature] /** Returns a new array of the elements for which `predicate` returned a truthy value. Order is preserved; the receiver is not modified. */
-filter<S extends Opt>(predicate: (arg0: Opt, arg1: number, arg2: Opt[]) => arg0 is S): S[]
-[note] this argument is passed to parameter `predicate` of `filter`
-[note] the guard's type `Required<Opt>` is not one of the parameter's, `Opt`, by row `writable-member-invariance`, as the value may be written through both: write the guard's type as an intersection with the parameter's
-[rewrite] write the guard's type: `Opt & Required<Opt>`
-  applied: no error
 === array-invariance
 const nums: number[] = [1];
 const f: (o: { xs?: (number | string)[] }) => void = ({ xs = nums }) => { xs.push("s"); };
@@ -2888,27 +2902,10 @@ export const o: { f: typeof id } = { f: pipe(id) };
 === I-911
 interface Item { v: number | null } const its: Item[] = [{ v: 1 }, { v: null }];
 its.filter((i): i is { v: number } => i.v !== null);
---- TS2345 Argument of type '(i: Item) => i is { v: number; }' is not assignable to parameter of type '(arg0: Item, arg1: number, arg2: Item[]) => arg0 is Item'.
-(at) (i): i is { v: number } => i.v !== null
-(rule) writable-member-invariance
-[signature] /** Returns a new array of the elements for which `predicate` returned a truthy value. Order is preserved; the receiver is not modified. */
-filter<S extends Item>(predicate: (arg0: Item, arg1: number, arg2: Item[]) => arg0 is S): S[]
-[note] this argument is passed to parameter `predicate` of `filter`
-[note] the guard's type `{ v: number }` is not one of the parameter's, `Item`, by row `writable-member-invariance`, as the value may be written through both: write the guard's type as an intersection with the parameter's
-[rewrite] write the guard's type: `Item & { v: number }`
-  applied: no error
 === I-912
 type Cell = string | null;
 function render(row: Cell[]): string { return row.join(""); }
 function f(row: Cell[]): string { if (row.every((c) => c !== null)) { return render(row); } return ""; }
---- TS2345 Argument of type 'string[]' is not assignable to parameter of type 'Cell[]'.
-(at) row
-(rule) array-invariance
-[signature] render(row: Cell[]): string
-[note] this argument is passed to parameter `row` of `render`
-[note] an array may be written through each type it is held at, so an array of one element type is not one of a wider type: pass a copy (`[...xs]`), take a `readonly T[]` where the array is only read, or declare the array with the wider element type where it is made
-[rewrite] pass a copy, which is held here alone: `[...row]`
-  applied: no error
 === I-427
 type Cents = number & { readonly __brand: unique symbol };
 const c = 5 as Cents;

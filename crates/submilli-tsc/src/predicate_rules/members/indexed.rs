@@ -37,7 +37,7 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::assigned::{assigned_by, turned_over, write_of};
-use super::elements::Loop;
+use super::elements::{By, Loop};
 use super::{Members, Path, operands_of};
 use crate::ast::{
     Ast, get_containing_function, is_assignment_target, is_node_descendant_of, skip_parentheses,
@@ -364,6 +364,7 @@ impl Rules<'_, '_, '_> {
         Some(Loop {
             statement: by.statement,
             array,
+            by: By::Element,
             ended_at,
             given_at,
             label,

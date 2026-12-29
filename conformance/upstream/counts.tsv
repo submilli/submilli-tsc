@@ -19,7 +19,7 @@ test262	differs	1
 typescript	cases	995
 typescript	pass	826
 typescript	diverges	169
-reason	class error-line	10
+reason	class error-line	9
 reason	class global-scope	4
 reason	class runner-held-chain	6
 reason	class runner-same-span	3
@@ -106,6 +106,7 @@ reason	row product-intrinsics	3
 reason	row readonly-member-view	35
 reason	row relational-same-type	1
 reason	row rest-and-overrides	3
+reason	row routed-primitive-view	2
 reason	row setter-only-read	1
 reason	row setter-over-getter	1
 reason	row spread-built-in-instance	2

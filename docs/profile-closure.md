@@ -272,13 +272,49 @@ each row below is `Planned` or `Dropped` in `divergences.md`, whose **Decided** 
 stands where it differs from the recommendation here. The list is kept as it was put.
 
 The `Proposed` rows of `divergences.md`, each with its program there. TypeScript's
-behavior stands until one is decided; PRF-112 builds what is approved. "Build"
+behavior stands until one is built. "Build"
 is the row's own proposal.
+
+**Decided on 2026-12-28 (D-1448), as recommended here;** each row's **Decided** text
+in `docs/divergences.md` stands. PRF-112 built the relations and guards, and PRF-157
+to PRF-159 build the rest (D-1329). Before the decision PRF-112 ran each row's
+program again at `948e47b83`, through this compiler and the pinned back end, and by
+Node: every hole and every refusal stood as its row recorded it, but for two rows
+restated below, `void-union-instantiation` and
+`discriminant-narrowing-across-calls` (D-1328). The rows by
+what is recommended, as the operator was asked:
+
+- **Build (25).** Copies: `instance-rest`, `interface-function-property-spread`,
+  `built-in-subclass-spread`, `object-assign-held-instance`, `generic-mapped-copy`,
+  `object-assign-index-source`, `object-assign-inferred-source`,
+  `object-assign-member-leftover`. Declarations, calls and reads:
+  `definite-assignment-field`, `closure-unassigned-read`, `method-write-by-call` (for
+  `Object.assign`), `catch-block-function`, `optional-spread-last`,
+  `tuple-rest-moved-elements`, `spread-normalized-member`. Narrowing:
+  `boolean-comparison-truthiness`, `later-operand-write`,
+  `negated-chain-condition-narrowing`, `switch-equality-overlap`, `void-object-test`.
+  Relations: `routed-primitive-view` (its first part),
+  `empty-object-at-generic-partial`, and the three relaxations
+  `guard-constraint-variance`, `narrowed-reference-own-type` and
+  `guard-by-unknown-function`.
+- **Keep TypeScript's (9).** `written-undefined-copy`, `void-union-instantiation`,
+  `optional-width-of-spread-literals`, `prelude-interface-variances`,
+  `overload-return-either-way`, `expanding-relation-assumption`,
+  `clause-or-finally-error-flow`, `discriminant-narrowing-across-calls`,
+  `index-signature-method-read`.
+- **Another plan row's (2),** to answer with these: `filled-array-element` (build,
+  PRF-065) and `guard-drops-member` (build, PRF-133).
+- **I-776:** keep the residue (below).
+
+The two of the first group that reject the most right programs, as their texts
+stand: `closure-unassigned-read` (`let stop: () => void; const end = () => stop();
+stop = start(); end();` assigns before the call) and `definite-assignment-field` (a
+field that an `init()` sets).
 
 | Row | The hole | PRF-010's recommendation |
 |---|---|---|
-| `definite-assignment-field` | `x!: T` of a class field that nothing assigns reads `undefined` | build, as O-03 does a `let x!: T` |
-| `closure-unassigned-read` | a closure reads a `let` before its first write | decide with `definite-assignment-field`; the rule is of the same kind |
+| `definite-assignment-field` | `x!: T` of a class field that nothing assigns reads `undefined` | build, as O-03 does a `let x!: T`; it rejects a field that a method sets |
+| `closure-unassigned-read` | a closure reads a `let` before its first write | build with `definite-assignment-field`, of the same kind; it rejects a `let` assigned before the closure is called |
 | `instance-rest` | `const { x, ...r } = i` loses an instance's methods | build: the spread's rules (O-118, O-134, O-169, O-182) at a rest |
 | `interface-function-property-spread` | a spread of an interface whose method is a function property | build: O-182's rule |
 | `built-in-subclass-spread` | `{ ...new E2("m") }.message` of a class that extends `Error` | build: O-134's rule |
@@ -291,7 +327,7 @@ is the row's own proposal.
 | `object-assign-member-leftover` | a member of a union over another that lacks an optional property | build, with the spread of the same |
 | `written-undefined-copy` | `{ a: 1, ...o }` of `o = { a: undefined }` | keep TypeScript's: a rule would reject `{ ...defaults, ...options }` |
 | `optional-spread-last` | `opt(...short)` of a tuple of optional elements into a union of rests | build: STC0091 |
-| `void-union-instantiation` | `void` in a union that an instantiation makes | build only if `void-position` is to be complete: rare |
+| `void-union-instantiation` | `void` in a union that an instantiation makes | keep TypeScript's (PRF-112): the row's first program is an error since O-254; what is left needs a `T extends void` or a `T["v"]`, which is rare |
 | `optional-width-of-spread-literals` | `{ ...c }` at a type whose optional member `c` holds unlisted | keep TypeScript's: it rejects `f({ ...defaults, ...overrides })` |
 | `prelude-interface-variances` | `Iterator<Dog>` as `Iterator<Animal>`, then a write of its result | keep TypeScript's: rare, and the rule needs the prelude's variances measured again |
 | `method-write-by-call` | `Object.assign(b, { m: … })` writes a method at a wider type | build for `Object.assign`; a generic setter names nothing |
@@ -299,7 +335,7 @@ is the row's own proposal.
 | `expanding-relation-assumption` | TypeScript assumes types nested three deep in one generic related | keep TypeScript's: the assumption is what ends the relation |
 | `clause-or-finally-error-flow` | an error thrown by a call in a `catch` or a `finally` | keep TypeScript's, as O-198 and O-199 did |
 | `catch-block-function` | `catch (e) { function e() {} }`, a `SyntaxError` in JavaScript | build, with O-183's family |
-| `discriminant-narrowing-across-calls` | a variable narrowed by its property keeps it past a call that writes the property | the widest question of the list; see its row for the forms a rule would reject |
+| `discriminant-narrowing-across-calls` | a variable narrowed by its property keeps it past a call that writes the property | keep TypeScript's (PRF-112): O-136, whose rule it extends, was amended to keep TypeScript's narrowing (D-1015), and the program throws at the read as in JavaScript |
 | `boolean-comparison-truthiness` | `c === true` of a `c` that is truthy and not `true` | build: O-212's rule |
 | `later-operand-write` | `k = (s === null && (s = d) !== "")` | build: O-211's rule |
 | `negated-chain-condition-narrowing` | `(!(q \|\| z))?.toString()` | build: O-206's rule |
@@ -310,10 +346,12 @@ is the row's own proposal.
 | `filled-array-element` | `new Array(3).fill(0)` is `unknown[]` here and `any[]` in TypeScript | built (PRF-065, O-592): it accepts what TypeScript accepts, but rejects a later store of another type (`new Array(3).fill(null)`, then `a[0] = 1`), whose error names the repair `new Array<number \| null>(3)` (D-1391) |
 | `implicit-index-hidden-member` | `{ v: string }` that holds a `w: 5`, at `{ [k: string]: string }` | ask: sound, but it rejects a common way to pass a record (found by PRF-065, I-2005) |
 | `routed-primitive-view` | a primitive that reaches an index signature's type through `{}` | build its first part: `{}` is not assignable to such a type; O-190's facts are then needless |
-| `empty-object-at-generic-partial` | `{}` as a `Partial<T>` | build, or keep with `T` unbounded: rare |
+| `empty-object-at-generic-partial` | `{}` as a `Partial<T>` | build: rare |
 | `guard-constraint-variance` | none: O-21 refuses `its.filter((i): i is { v: number } => i.v !== null)` | build (PRF-110): a relaxation, of a form programs often write |
 | `narrowed-reference-own-type` | none: O-20 refuses `render(row)` past `row.every(…)` | build (PRF-110): a relaxation |
 | `guard-by-unknown-function` | none: O-43 refuses `v.every(is)` of a parameter `is` | build (PRF-110): a relaxation |
+| `index-signature-method-read` | `x[k]` of an `X = number[] & { [k: string]: number }` at `"push"` is the method | keep the program, as its row proposes (O-378): the read throws a `TypeError` here |
+| `guard-drops-member` | a guard's `true` leaves out a member of a union that may pass it | build (O-437, PRF-110); built by PRF-112 |
 
 ### A residue of an approved row (I-776)
 

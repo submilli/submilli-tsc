@@ -5,7 +5,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 
 use super::notes::{
     ARRAY_INVARIANCE, EMPTY_OBJECT_TYPE, INDEX_VARIANCE, NOMINAL_ENUMS, NOMINAL_METHOD_INTERFACES,
-    OPTIONAL_MEMBER_WIDTH, WRITABLE_MEMBER_INVARIANCE,
+    OPTIONAL_MEMBER_WIDTH, ROUTED_PRIMITIVE_VIEW, WRITABLE_MEMBER_INVARIANCE,
 };
 use super::{COMPARED, past_parameters};
 use crate::ast::skip_parentheses;
@@ -126,7 +126,8 @@ impl Hinter<'_, '_, '_, '_> {
             WRITABLE_MEMBER_INVARIANCE
             | OPTIONAL_MEMBER_WIDTH
             | INDEX_VARIANCE
-            | NOMINAL_METHOD_INTERFACES => {
+            | NOMINAL_METHOD_INTERFACES
+            | ROUTED_PRIMITIVE_VIEW => {
                 if let Some(annotation) = self.untyped_literal(value)
                     && let Some(expected) = self.type_written(target, annotation.declaration)
                     // (An error reported for a type around the value's
@@ -145,6 +146,7 @@ impl Hinter<'_, '_, '_, '_> {
                     );
                 }
                 if row == NOMINAL_METHOD_INTERFACES
+                    || row == ROUTED_PRIMITIVE_VIEW
                     || !is_held(ast, value)
                     || !self.copy_relates(checked.source, target)
                 {

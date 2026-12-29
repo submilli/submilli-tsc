@@ -324,6 +324,11 @@ impl<'a> Checker<'a> {
         // SUBMILLI INTERVENTION (O-190): taken before the walk asks anything
         // (`Checker::next_walk`); Go: checker/flow.go:getFlowTypeOfReferenceEx
         let walk = std::mem::take(&mut self.next_walk);
+        // SUBMILLI INTERVENTION (O-435): the walk is one of the reference's
+        // type before its tests, where the strict check asks that
+        // (`hook_walk_before_tests`, row `narrowed-reference-own-type`); Go:
+        // checker/flow.go:getFlowTypeOfReferenceEx
+        let walk = self.hook_walk_before_tests(reference, walk);
         // SUBMILLI INTERVENTION (O-43): what a walk of a predicate's member
         // asks is asked as at any other time (`Checker::proves_members`, row
         // `user-predicates`); Go: checker/flow.go:getFlowTypeOfReferenceEx
@@ -1002,6 +1007,11 @@ impl<'a> Checker<'a> {
                 } else {
                     t
                 };
+                // SUBMILLI INTERVENTION (O-435): in the walk of the reference before
+                // its tests, a type that the test makes of a member of the union is
+                // the member (`hook_type_before_test`, row
+                // `narrowed-reference-own-type`); Go: checker/flow.go:getTypeAtFlowCall
+                let narrowed_type = self.hook_type_before_test(f, t, narrowed_type);
                 if narrowed_type == t {
                     return flow_type;
                 }
@@ -1052,6 +1062,11 @@ impl<'a> Checker<'a> {
         f.ends.test_past(Some(met));
         let narrowed_type = self.narrow_type_at_condition(f, non_evolving_type, flow, flow_data);
         f.ends.test_past(None);
+        // SUBMILLI INTERVENTION (O-435): in the walk of the reference before
+        // its tests, a type that the test makes of a member of the union is
+        // the member (`hook_type_before_test`, row
+        // `narrowed-reference-own-type`); Go: checker/flow.go:getTypeAtFlowCondition
+        let narrowed_type = self.hook_type_before_test(f, non_evolving_type, narrowed_type);
         if narrowed_type == non_evolving_type {
             // SUBMILLI INTERVENTION (O-128): the walk no row ends narrows
             // by a `??` as the pin does (`pinned_condition_type`); Go:
@@ -1117,6 +1132,11 @@ impl<'a> Checker<'a> {
                 t = self.narrow_type_by_switch_on_discriminant_property(t, access, &data);
             }
         }
+        // SUBMILLI INTERVENTION (O-435): in the walk of the reference before
+        // its tests, a type that the test makes of a member of the union is
+        // the member (`hook_type_before_test`, row
+        // `narrowed-reference-own-type`); Go: checker/flow.go:getTypeAtSwitchClause
+        t = self.hook_type_before_test(f, flow_type.t, t);
         // SUBMILLI INTERVENTION (O-132): the ends met before the clause
         // reach as far as it lets them (`narrow_walk_ends`); Go:
         // checker/flow.go:getTypeAtSwitchClause

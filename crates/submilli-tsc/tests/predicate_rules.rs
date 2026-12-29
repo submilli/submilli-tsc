@@ -2228,10 +2228,16 @@ fn the_member_left_open_is_named_with_the_way_to_test_it() {
 /// offered only where the run time checks it.
 #[test]
 fn a_guards_repair_names_what_ends_its_tests_and_offers_a_checked_cast_alone() {
-    let checks = "const checks = {\n  isStr(v: unknown): v is string {\n    return typeof v === \"string\";\n  },\n};\n";
-    let body = format!("{OBJECT}  return checks.isStr(o.a);");
+    let checks = "const checks = {\n  isStr(v: unknown): boolean {\n    return typeof v === \"string\";\n  },\n};\n";
+    let body = format!("{OBJECT}  return typeof o.a === \"string\" && checks.isStr(o.a);");
     let source = format!("{checks}{}", guard_of("unknown", "{ a: string }", &body));
-    let found = rejected(&source, &[error("checks.isStr(o.a)", GUARD)]);
+    let found = rejected(
+        &source,
+        &[error(
+            "typeof o.a === \"string\" && checks.isStr(o.a)",
+            GUARD,
+        )],
+    );
     assert!(
         found[0]
             .message

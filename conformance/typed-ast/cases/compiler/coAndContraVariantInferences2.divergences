@@ -24,6 +24,5 @@ line 88: ours: Interface 'ClassExpression1' incorrectly extends interface 'Node1
 line 92: ours: Interface 'ClassStatement1' incorrectly extends interface 'Statement1'. (tsc accepts)
 line 98: ours: `declare` is not allowed in a script (tsc accepts)
 line 100: ours: `declare` is not allowed in a script (tsc accepts)
-line 102: ours: Argument of type '(node: Node1) => node is ClassLike1' is not assignable to parameter of type '(value: Node1) => value is Node1'. (tsc accepts)
 line 114: ours: `declare` is not allowed in a script (tsc accepts)
 line 116: ours: `declare` is not allowed in a script (tsc accepts)

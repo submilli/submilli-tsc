@@ -885,7 +885,7 @@ export function g(v: { a: unknown }): v is { a: string } { v.toString(); return 
 //// ok: a write of the member before its test
 export function g(v: { a?: unknown }): v is { a: string } { if (v.a === undefined) v.a = "x"; return typeof v.a === "string"; }
 
-//// STC0082: a guard held by a parameter
+//// ok: a guard held by a parameter
 export function g<T>(v: unknown, is: (x: unknown) => x is T): v is T[] { return Array.isArray(v) && v.every(is); }
 
 "#,
@@ -986,8 +986,8 @@ export function g(v: unknown): v is readonly string[] { return Array.isArray(v) 
 //// ok: a `readonly` array of a member
 export function g(v: unknown): v is { ids: readonly number[] } { return typeof v === "object" && v !== null && "ids" in v && Array.isArray(v.ids) && v.ids.every((e) => typeof e === "number"); }
 
-//// STC0082: an index signature by `Object.values`, which no proof follows
-export function g(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && Object.values(v).every((e) => typeof e === "string"); }
+//// STC0082: an index signature by some of its values
+export function g(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && Object.values(v).some((e) => typeof e === "string"); }
 
 "#,
     );
@@ -1082,6 +1082,221 @@ export function has<K extends string>(o: unknown, k: K): o is Record<K, unknown>
 //// STC0082: the prelude's `assert`, which is no assertion
 export function g(v: unknown): v is string { assert(typeof v === "string"); return true; }
 
+"#,
+    );
+}
+
+/// An object's own enumerable members count as all of an index signature's
+/// (row `index-signature-by-values`, O-506).
+#[test]
+fn an_index_signature_is_shown_by_the_own_members() {
+    check(
+        r#"
+//// ok: by `Object.values` and `every`
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((e) => typeof e === "string"); }
+
+//// ok: an array passes too, whose own members are its elements
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && Object.values(v).every((e) => typeof e === "string"); }
+
+//// ok: by `some` that is `false`
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && !Object.values(v).some((e) => typeof e !== "string"); }
+
+//// ok: by a guard given by its name
+function isS(e: unknown): e is string { return typeof e === "string"; }
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every(isS); }
+
+//// ok: by a call of a guard
+function isS(e: unknown): e is string { return typeof e === "string"; }
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((e) => isS(e)); }
+
+//// ok: past an early return
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null || Array.isArray(v)) { return false; } return Object.values(v).every((e) => typeof e === "string"); }
+
+//// ok: of a cast in place
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; return Object.values(v as Record<string, unknown>).every((e) => typeof e === "string"); }
+
+//// ok: of a name of a cast
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return Object.values(o).every((e) => typeof e === "string"); }
+
+//// ok: by a loop over the values
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; for (const e of Object.values(v)) { if (typeof e !== "string") return false; } return true; }
+
+//// ok: by `Object.entries` and the value of each
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.entries(v).every(([k, e]) => typeof e === "string"); }
+
+//// ok: by the value alone
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.entries(v).every(([, e]) => typeof e === "string"); }
+
+//// ok: by a test of the key too, which is a string
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.entries(v).every(([k, e]) => typeof k === "string" && typeof e === "string"); }
+
+//// ok: by an entry read by its index
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.entries(v).every((e) => typeof e[1] === "string"); }
+
+//// ok: by a loop over the entries
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null || Array.isArray(v)) return false; for (const [k, e] of Object.entries(v)) { if (typeof e !== "string") return false; } return true; }
+
+//// ok: by a loop over the values of the entries
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null || Array.isArray(v)) return false; for (const [, e] of Object.entries(v)) { if (typeof e !== "string") { return false; } } return true; }
+
+//// ok: by a loop over whole entries
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null || Array.isArray(v)) return false; for (const e of Object.entries(v)) { if (typeof e[1] !== "string") { return false; } } return true; }
+
+//// ok: by a loop that tests the key too
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null || Array.isArray(v)) return false; for (const [k, e] of Object.entries(v)) { if (typeof k !== "string" || typeof e !== "string") return false; } return true; }
+
+//// ok: by `Object.keys` and a read of each
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null || Array.isArray(v)) return false; const o = v as Record<string, unknown>; return Object.keys(o).every((k) => typeof o[k] === "string"); }
+
+//// ok: by a read through a cast in place
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).every((k) => typeof (v as Record<string, unknown>)[k] === "string"); }
+
+//// ok: by a loop over the keys
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null || Array.isArray(v)) return false; const o = v as Record<string, unknown>; for (const k of Object.keys(o)) { if (typeof o[k] !== "string") return false; } return true; }
+
+//// ok: by a loop over the keys and a cast in place
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null || Array.isArray(v)) return false; for (const k of Object.keys(v)) { if (typeof (v as Record<string, unknown>)[k] !== "string") return false; } return true; }
+
+//// ok: beside a member that no primitive has, which a test shows
+interface R { id: number; [k: string]: unknown }
+export function isR(v: unknown): v is R { return v !== null && v !== undefined && typeof (v as { id?: unknown }).id === "number"; }
+
+//// STC0082: of what may be a number, which has no own members
+export function isT(v: unknown): v is Record<string, string> { return v !== null && v !== undefined && Object.values(v).every((e) => typeof e === "string"); }
+
+//// STC0082: of `{}`
+export function isT(v: {}): v is Record<string, string> { return Object.values(v).every((e) => typeof e === "string"); }
+
+//// STC0082: of a type that a string is of
+export function isT(v: { toString(): string }): v is Readonly<Record<string, string>> { return Object.values(v).every((e) => typeof e === "string"); }
+
+//// STC0082: of a type parameter that a number may be
+export function isT<T extends {}>(v: T): v is T & Record<string, string> { return Object.values(v).every((e) => typeof e === "string"); }
+
+//// STC0082: of `{}`, by a loop
+export function isT(v: {}): v is Record<string, string> { for (const [, e] of Object.entries(v)) { if (typeof e !== "string") return false; } return true; }
+
+//// STC0082: of a member that may be a number
+interface C { env: Record<string, string> }
+export function isC(v: { env: unknown }): v is C { return v.env !== null && v.env !== undefined && Object.values(v.env).every((e) => typeof e === "string"); }
+
+//// STC0082: a record of `unknown`, of a value that may be a number
+export function isU(v: unknown): v is Record<string, unknown> { return v !== null && v !== undefined; }
+
+//// STC0082: a record of `unknown`, by a test of truth
+export function isU(v: unknown): v is Record<string, unknown> { return !!v; }
+
+//// STC0082: another type
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && Object.values(v).every((e) => typeof e === "number"); }
+
+//// STC0082: some of the values
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && Object.values(v).some((e) => typeof e === "string"); }
+
+//// STC0082: a wider type
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && Object.values(v).every((e) => typeof e === "string" || e === undefined); }
+
+//// STC0083: a narrower one
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && Object.values(v).every((e) => typeof e === "string" && e.length > 0); }
+
+//// STC0082: another object's values
+const w: Record<string, unknown> = { a: "b" };
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && Object.values(w).every((e) => typeof e === "string"); }
+
+//// STC0082: a loop that ends before the last
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; for (const e of Object.values(v)) { if (typeof e !== "string") break; } return true; }
+
+//// STC0082: a loop that passes one by
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; for (const [k, e] of Object.entries(v)) { if (k === "z") continue; if (typeof e !== "string") return false; } return true; }
+
+//// STC0082: a test of the keys alone
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; for (const [k, e] of Object.entries(v)) { if (typeof k !== "string") return false; } return true; }
+
+//// STC0082: a write past the test
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; const ok = Object.values(o).every((e) => typeof e === "string"); o["q"] = 3; return ok; }
+
+//// STC0082: another object read by the keys
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; const p: Record<string, unknown> = {}; return Object.keys(o).every((k) => typeof p[k] === "string"); }
+
+//// STC0082: a guard that some pass
+function isS(e: unknown): e is string { return typeof e === "string"; }
+export function isT(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Object.values(v).some(isS); }
+
+//// STC0083: a key that is left out
+export function isT(v: unknown): v is Record<string, string> { if (typeof v !== "object" || v === null || Array.isArray(v)) return false; return Object.entries(v).every(([k, e]) => k !== "b" && typeof e === "string"); }
+
+//// STC0082: an `Object` of the program's
+export function isT(v: unknown): v is Record<string, string> { const Object = { values: (o: unknown): unknown[] => [] }; return typeof v === "object" && v !== null && Object.values(v).every((e) => typeof e === "string"); }
+
+//// ok: a member of an object, and an object of arrays
+interface Row { id: string; tags: Record<string, number>; [k: string]: string | Record<string, number> }
+export function isNums(v: unknown): v is Record<string, number> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((e) => typeof e === "number"); }
+interface Cfg { name: string; env: Record<string, string> }
+export function isCfg(v: unknown): v is Cfg { return typeof v === "object" && v !== null && "name" in v && typeof v.name === "string" && "env" in v && typeof v.env === "object" && v.env !== null && !Array.isArray(v.env) && Object.values(v.env).every((e) => typeof e === "string"); }
+interface Item { id: number }
+export function isItem(v: unknown): v is Item { return typeof v === "object" && v !== null && "id" in v && typeof v.id === "number"; }
+export function isMap(v: unknown): v is Record<string, Item[]> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((l) => Array.isArray(l) && l.every(isItem)); }
+
+//// ok: an element of a type parameter
+export function recordOf<T>(v: unknown, is: (x: unknown) => x is T): v is Record<string, T> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every(is); }
+export function recordOf2<T>(v: unknown, is: (x: unknown) => x is T): v is Record<string, T> { if (typeof v !== "object" || v === null || Array.isArray(v)) return false; for (const e of Object.values(v)) { if (!is(e)) return false; } return true; }
+export const isN = (x: unknown): x is number => typeof x === "number";
+
+//// ok: of a value of an index signature
+export function allS(v: Record<string, string | number>): v is Record<string, string> { return Object.values(v).every((e) => typeof e !== "number"); }
+export function allS2(v: Record<string, string | null>): v is Record<string, string> { return Object.keys(v).every((k) => v[k] !== null); }
+export function part(v: unknown): v is Partial<Record<string, string>> { return typeof v === "object" && v !== null && Object.values(v).every((e) => e === undefined || typeof e === "string"); }
+
+//// ok: one within another, a pair by its second
+export function isP(v: [string, unknown]): v is [string, number] { return typeof v[1] === "number"; }
+export function isNest(v: unknown): v is { r: Record<string, number>; k: string } { if (typeof v !== "object" || v === null) return false; const o = v as Record<string, unknown>; return typeof o.k === "string" && typeof o.r === "object" && o.r !== null && !Array.isArray(o.r) && Object.values(o.r).every((n) => typeof n === "number"); }
+export function isRR(v: unknown): v is Record<string, Record<string, number>> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((r) => typeof r === "object" && r !== null && !Array.isArray(r) && Object.values(r).every((n) => typeof n === "number")); }
+
+//// ok: a union, a `readonly` one, a class's
+export class Cfg { constructor(readonly env: Record<string, string>) {} static from(v: unknown): Cfg | null { return Cfg.ok(v) ? new Cfg(v) : null; } private static ok(v: unknown): v is Record<string, string> { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((e): e is string => typeof e === "string"); } }
+type Union = { [k: string]: string | number };
+export function isU(v: unknown): v is Union { return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((e) => typeof e === "string" || typeof e === "number"); }
+export const isR = (v: unknown): v is Readonly<Record<string, boolean>> => typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((e) => typeof e === "boolean");
+"#,
+    );
+}
+
+/// A call of a function whose type is a guard's writes nothing where the search
+/// cannot follow it (row `guard-by-unknown-function`, O-436).
+#[test]
+fn a_guard_that_a_parameter_holds_writes_nothing() {
+    check(
+        r#"
+//// ok: a guard given to an `every`, called in one, in a loop, by a member
+export function arrayOf<T>(v: unknown, is: (x: unknown) => x is T): v is T[] { return Array.isArray(v) && v.every(is); }
+export function arrayOf2<T>(v: unknown, is: (x: unknown) => x is T): v is T[] { return Array.isArray(v) && v.every((e) => is(e)); }
+export function arrayOf3<T>(v: unknown, is: (x: unknown) => x is T): v is T[] { if (!Array.isArray(v)) return false; for (const e of v) { if (!is(e)) return false; } return true; }
+export const isN = (x: unknown): x is number => typeof x === "number";
+export class P<T> { constructor(private is: (x: unknown) => x is T) {} list(v: unknown): v is T[] { return Array.isArray(v) && v.every(this.is); } opt(v: unknown): v is T | undefined { return v === undefined || this.is(v); } }
+interface Box<T> { value: T; label: string }
+export function isBox<T>(v: unknown, is: (x: unknown) => x is T): v is Box<T> { return typeof v === "object" && v !== null && "value" in v && "label" in v && typeof v.label === "string" && is(v.value); }
+
+//// ok: one past a test of a member
+export function f<T extends { a?: string }>(v: T, is: (x: unknown) => x is RegExp): v is T & { a: string } { if (v.a === undefined) return false; is(v); return true; }
+
+//// STC0082: no guard, though it gives a `boolean`
+export function f(v: { a?: string }, is: (x: unknown) => boolean): v is { a: string } { if (v.a === undefined) return false; is(v); return true; }
+
+//// STC0082: an assertion
+export function f(v: { a?: string }, must: (x: unknown) => asserts x is RegExp): v is { a: string } { if (v.a === undefined) return false; must(v); return true; }
+
+//// STC0082: a guard, or a function that is none
+export function f(v: { a?: string }, is: ((x: unknown) => x is RegExp) | ((x: unknown) => boolean)): v is { a: string } { if (v.a === undefined) return false; is(v); return true; }
+
+//// STC0082: a guard of the program that writes, which the search follows
+export const box: { a?: string } = {};
+function is(x: unknown): x is RegExp { delete box.a; return x instanceof RegExp; }
+export function f(v: { a?: string }): v is { a: string } { if (v.a === undefined) return false; is(v); return true; }
+
+//// STC0082: a guard of another type
+export function f<T, U>(v: unknown, is: (x: unknown) => x is T): v is U[] { return Array.isArray(v) && v.every(is); }
+
+//// STC0082: one that is given a function that writes
+export function f(v: { a?: string }, is: (x: () => void) => x is () => void): v is { a: string } { if (v.a === undefined) return false; is(() => { delete v.a; }); return true; }
 "#,
     );
 }
@@ -1377,13 +1592,13 @@ export function g(v: unknown): asserts v is string[] { if (!Array.isArray(v)) th
     );
 }
 
-/// What rows O-21 and O-20 reject of a guard, as they are written (I-911,
-/// I-912): theirs to relax.
+/// What rows O-21 and O-20 rejected of a guard, as they are written (I-911,
+/// I-912), and the operator relaxed (O-434, O-435).
 #[test]
 fn a_narrower_writable_shape_and_an_array_at_its_own_type_are_the_operators() {
     check(
         r"
-//// TS2345: a guard to a narrower writable shape in `filter`
+//// ok: a guard to a narrower writable shape in `filter`
 interface Item { v: number | null }
 const its: Item[] = [{ v: 1 }, { v: null }];
 export const n = its.filter((i): i is { v: number } => i.v !== null).length;
@@ -1392,7 +1607,7 @@ export const n = its.filter((i): i is { v: number } => i.v !== null).length;
 interface Item { v: number | null }
 export function f(i: Item): number { const ok = (x: Item): x is { v: number } => x.v !== null; if (ok(i)) return i.v; return 0; }
 
-//// TS2345: an array narrowed by `every` at its own type
+//// ok: an array narrowed by `every` at its own type
 type Cell = string | null;
 function render(row: Cell[]): number { return row.length; }
 export function f(row: Cell[]): number { if (row.every((c) => c !== null)) { return render(row); } return 0; }

@@ -51,6 +51,7 @@ use crate::ast::{
 };
 use crate::prelude::{
     ModifierFlags, Name, Node, SignatureKind, SymbolFlags, SymbolId, SyntaxKind, TypeFlags, TypeId,
+    TypePredicateId, TypePredicateKind,
 };
 
 /// The prelude's methods that write the object they are called on, or the
@@ -976,7 +977,7 @@ impl Rules<'_, '_, '_> {
                         .into_iter()
                         .map(|function| (Doing::Runs(function), false)),
                 );
-            } else {
+            } else if !self.is_guard(callee) {
                 return vec![(Doing::Unknown, false)];
             }
         }
@@ -1010,11 +1011,34 @@ impl Rules<'_, '_, '_> {
                             .into_iter()
                             .map(|function| (Doing::Runs(function), true)),
                     ),
+                    None if self.is_guard(argument) => {}
                     None => return vec![(Doing::Unknown, true)],
                 }
             }
         }
         acts
+    }
+
+    /// Whether each signature of the function `node` is a type guard's, which
+    /// is taken to write nothing where no search can follow it (row
+    /// `guard-by-unknown-function`, O-436).
+    fn is_guard(&mut self, node: Node) -> bool {
+        let Some(ty) = self.type_of(node) else {
+            return false;
+        };
+        let signatures = self
+            .checker
+            .get_signatures_of_type(ty, SignatureKind::CALL)
+            .to_vec();
+        !signatures.is_empty()
+            && signatures.into_iter().all(|signature| {
+                let predicate = self.checker.get_type_predicate_of_signature(signature);
+                predicate != TypePredicateId::NIL
+                    && matches!(
+                        self.checker.pred(predicate).kind,
+                        TypePredicateKind::IDENTIFIER | TypePredicateKind::THIS
+                    )
+            })
     }
 
     /// What the call `call` of `callee`, one of [`WRITERS`] of an array or of a
