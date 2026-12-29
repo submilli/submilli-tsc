@@ -4566,7 +4566,7 @@ fn int097_shape(form: &str, k: usize) -> String {
     };
     let nested = format!("{}{value}{}", "0 + (".repeat(k), ")".repeat(k));
     format!(
-        "// result: 7\nclass Other {{\n  a = 1;\n  t = 5;\n}}\nclass Third {{\n  a = \"x\";\n  t = 2;\n}}\nclass Box {{\n  a!: string;\n}}\nfunction size(n: unknown): number {{\n  return typeof n === \"number\" ? n : 0;\n}}\nclass C {{\n  c = 3;\n  m(): number {{\n    if ({guard}) {{\n      return {nested};\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return new C().m();\n}}\n"
+        "// result: 7\nclass Other {{\n  a = 1;\n  t = 5;\n}}\nclass Third {{\n  a = \"x\";\n  t = 2;\n}}\nclass Box {{\n  a = \"x\";\n}}\nfunction size(n: unknown): number {{\n  return typeof n === \"number\" ? n : 0;\n}}\nclass C {{\n  c = 3;\n  m(): number {{\n    if ({guard}) {{\n      return {nested};\n    }}\n    return 7;\n  }}\n}}\nfunction main(): number {{\n  return new C().m();\n}}\n"
     )
 }
 

@@ -256,6 +256,6 @@ fn a_property_with_a_value_on_every_path_is_accepted() {
     // parameter property, a definite assignment assertion, an optional
     // property, a property whose type takes `undefined`.
     accepted(
-        "class Holder {\n  a: string = \"a\";\n  b: number;\n  c!: number;\n  d?: number;\n  e: number | undefined;\n  constructor(public g: number, flag: boolean) {\n    if (flag) {\n      this.b = 1;\n    } else {\n      this.b = 2;\n    }\n  }\n}\nfunction main(): number { return new Holder(1, true).b; }\n",
+        "class Holder {\n  a: string = \"a\";\n  b: number;\n  d?: number;\n  e: number | undefined;\n  constructor(public g: number, flag: boolean) {\n    if (flag) {\n      this.b = 1;\n    } else {\n      this.b = 2;\n    }\n  }\n}\nfunction main(): number { return new Holder(1, true).b; }\n",
     );
 }

@@ -1,8 +1,9 @@
 //! The rules of rows `spread-position-shift` (O-145, D-381),
-//! `spread-over-optionals` (O-294, D-1097; PRF-052) and
-//! `optional-spread-generic-rest` (O-170, PRF-061), STC0091, of the
-//! layer after the check (D-231), which only add their errors in `submilli`
-//! mode: a spread argument whose run-time length the checker does not
+//! `spread-over-optionals` (O-294, D-1097; PRF-052),
+//! `optional-spread-generic-rest` (O-170, PRF-061) and
+//! `optional-spread-last` (O-583, D-1448; PRF-158), STC0091, of the layer
+//! after the check (D-231), which only add their errors in `submilli` mode: a
+//! spread argument whose run-time length the checker does not
 //! know, before arguments it types by their written places, or over
 //! parameters it does not check it against.
 //!
@@ -36,6 +37,14 @@
 //! union's elements only an optional element of a tuple shifts: TypeScript
 //! types any other spread there by the elements it may give.
 //!
+//! A spread of a tuple of optional elements that ends the arguments shifts
+//! none, but TypeScript gives the rest parameter each of them, where
+//! JavaScript gives those there are (row `optional-spread-last`): `f(...opt)`
+//! of an `opt: [number, number?]` and an `f(a: number, ...xs: [number |
+//! undefined] | [string, string])`, whose `xs` may be empty. Rejected where a
+//! shorter run of the elements makes no value of the rest parameter's type,
+//! as the call instantiates it.
+//!
 //! At the spread, with the operator's repair. None where the pin reports
 //! an error within the call.
 
@@ -65,7 +74,9 @@ use crate::array_rules::iterated_type;
 use crate::ast::Ast;
 use crate::diagnostic::{Diagnostic, Stc};
 use crate::pattern_rules::{Places, circular_read_of, tuple_element_flags};
-use crate::prelude::{Checker, ElementFlags, Node, SignatureId, SyntaxKind, TypeFlags, TypeId};
+use crate::prelude::{
+    Checker, ElementFlags, Node, SignatureId, SyntaxKind, TupleElementInfo, TypeFlags, TypeId,
+};
 use crate::program::{CheckerPool, Program};
 use crate::quoting::{quoted_source, shortened};
 use crate::scanner_util::get_token_pos_of_node;
@@ -97,6 +108,8 @@ pub(crate) fn check(
         ast,
         widths: FxHashMap::default(),
         places: Places::default(),
+        runs: FxHashMap::default(),
+        elements_related: 0,
     };
     let mut diagnostics = Vec::new();
     for root in files.roots() {
@@ -142,12 +155,44 @@ const SHIFT: &str = "spread-position-shift";
 const OVER_OPTIONALS: &str = "spread-over-optionals";
 /// Row `optional-spread-generic-rest` (O-170).
 const GENERIC_REST: &str = "optional-spread-generic-rest";
+/// Row `optional-spread-last` (O-583).
+const LAST: &str = "optional-spread-last";
 
 /// An error found: the spread it is at, its message and its row.
 struct Found {
     spread: Node,
     message: String,
     row: &'static str,
+}
+
+/// How many tuples a call's spreads of unions may make for a run of its last
+/// spread to be asked: past it TypeScript's answer is kept.
+const MOST_CHOICES: usize = 1_000;
+
+/// How many elements the tuples made of the runs of a program's last spreads
+/// may have together: each length of a wide tuple is a type of its own. Past
+/// it TypeScript's answer is kept.
+const MOST_ELEMENTS: usize = 200_000;
+
+/// What a place among the checker's arguments gives a rest parameter's tuple.
+#[derive(Clone, Copy)]
+struct Part {
+    ty: TypeId,
+    /// Of one element, or of a spread that TypeScript passes on as it is.
+    flags: ElementFlags,
+    /// How many values it gives.
+    values: usize,
+}
+
+impl Part {
+    /// One element of the type `ty`.
+    fn one(ty: TypeId) -> Part {
+        Part {
+            ty,
+            flags: ElementFlags::REQUIRED,
+            values: 1,
+        }
+    }
 }
 
 /// How many values an argument may give, and how many places the checker
@@ -226,11 +271,20 @@ impl Position {
         }
     }
 
+    /// Whether the argument runs at its place.
+    fn is_sure(self) -> bool {
+        self.fewest == self.place && self.most == Some(self.place)
+    }
+
+    /// Whether the number of values before the argument is known.
+    fn is_known(self) -> bool {
+        self.most == Some(self.fewest)
+    }
+
     /// Whether the argument may run at another position than its place
     /// where either is one of the `fixed` first parameters'.
     fn shifts(self, fixed: usize) -> bool {
-        let sure = self.fewest == self.place && self.most == Some(self.place);
-        !sure && (self.place < fixed || self.fewest < fixed)
+        !self.is_sure() && (self.place < fixed || self.fewest < fixed)
     }
 }
 
@@ -243,6 +297,11 @@ struct Rules<'r, 'c, 'a> {
     widths: FxHashMap<TypeId, Width>,
     /// The places of circular reads ([`Self::circular_type`]).
     places: Places,
+    /// The answer of [`Self::untaken_run`] for the values of a tuple type,
+    /// the fewest there are and the rest parameter's type.
+    runs: FxHashMap<(TypeId, usize, TypeId), Option<usize>>,
+    /// The elements of the tuples it made of a run each.
+    elements_related: usize,
 }
 
 impl Rules<'_, '_, '_> {
@@ -278,6 +337,7 @@ impl Rules<'_, '_, '_> {
             of_elements,
             tuple_rest,
             closed_tuple_rest,
+            rest,
         } = self.parameters(signature);
         let mut position = Position::FIRST;
         // The position by the optional elements of tuples alone.
@@ -288,7 +348,10 @@ impl Rules<'_, '_, '_> {
         // that no parameter it is checked against takes.
         let mut unknown: Vec<(Node, bool, Option<String>)> = Vec::new();
         let mut found: Vec<Found> = Vec::new();
-        for argument in arguments {
+        // The last argument that may give a value, where that is a tuple's
+        // spread with optional elements after a known number of values.
+        let mut last: Option<Node> = None;
+        for &argument in &arguments {
             let spread = argument.kind(ast) == SyntaxKind::SpreadElement;
             let width = if spread {
                 self.width_of_spread(argument.expression(ast))
@@ -354,6 +417,9 @@ impl Rules<'_, '_, '_> {
                     unknown.push((argument, width.optional > 0, untaken));
                 }
             }
+            if width.most != Some(0) {
+                last = (width.optional > 0 && position.is_known()).then_some(argument);
+            }
             position = position.after(width);
             among_elements = among_elements.after(width.of_typed_elements());
         }
@@ -364,18 +430,170 @@ impl Rules<'_, '_, '_> {
                 row: OVER_OPTIONALS,
             })
         }));
+        if found.is_empty()
+            && let Some(spread) = last
+            && let Some((place, rest)) = tuple_rest.zip(rest)
+            && let Some(count) = self.untaken_run(&arguments, spread, place, rest)
+        {
+            let source = quoted_source(ast, root, spread.expression(ast));
+            let parameter = self.parameter_name(signature, place);
+            let ty = shortened(&self.checker.type_to_string(rest));
+            let plural = if count == 1 { "" } else { "s" };
+            found.push(Found {
+                spread,
+                message: format!(
+                    "TypeScript gives {parameter} each optional element of `{source}`, but its length, known only at run time, may leave {count} element{plural} there, which is no value of its type `{ty}`"
+                ),
+                row: LAST,
+            });
+        }
         found
+    }
+
+    /// How many elements the rest parameter, at `rest_place` and of the type
+    /// `rest`, has where the tuple the argument `spread` gives has the fewest
+    /// of its optional elements that make no value of that type. `spread` is
+    /// the last of `arguments` to give a value.
+    fn untaken_run(
+        &mut self,
+        arguments: &[Node],
+        spread: Node,
+        rest_place: usize,
+        rest: TypeId,
+    ) -> Option<usize> {
+        let ty = self.spread_type(spread.expression(self.ast))?;
+        // (What is of a type parameter or a union, TypeScript passes on as it
+        // is: it gives the elements of a tuple alone each a place.)
+        if !self.checker.is_tuple_type(ty) {
+            return None;
+        }
+        let mut given: Vec<Part> = Vec::with_capacity(arguments.len());
+        // The members of the unions among them, of which the checker makes
+        // a tuple for each choice.
+        let mut choices = 1_usize;
+        for &argument in arguments {
+            if argument == spread {
+                break;
+            }
+            if argument.kind(self.ast) != SyntaxKind::SpreadElement {
+                given.push(Part::one(recorded_type(self.checker, argument)?));
+                continue;
+            }
+            let ty = self.spread_type(argument.expression(self.ast))?;
+            if self.checker.is_tuple_type(ty) {
+                let elements = self.checker.get_element_types(ty);
+                given.extend(elements.iter().copied().map(Part::one));
+            } else {
+                choices = choices.saturating_mul(union_members(self.checker, ty).len());
+                given.push(Part {
+                    ty,
+                    flags: ElementFlags::VARIADIC,
+                    values: self.spread(ty).fewest,
+                });
+            }
+        }
+        if choices > MOST_CHOICES {
+            return None;
+        }
+        let mut fewest = given.len();
+        let elements = self.checker.get_element_types(ty).to_vec();
+        for (flags, element) in tuple_element_flags(self.checker, ty)?
+            .into_iter()
+            .zip(elements)
+        {
+            // (Without its rest element's, which a rest parameter that takes
+            // any number of them takes none of too.)
+            if flags.intersects(ElementFlags::VARIABLE) {
+                break;
+            }
+            if flags.intersects(ElementFlags::REQUIRED) {
+                fewest = fewest.saturating_add(1);
+            }
+            given.push(Part::one(element));
+        }
+        let given = given.get(rest_place..)?;
+        let fewest = fewest.saturating_sub(rest_place);
+        // How many values more than places there are.
+        let more = given
+            .iter()
+            .map(|part| part.values)
+            .fold(0_usize, usize::saturating_add)
+            .saturating_sub(given.len());
+        let all = self.tuple_of(given);
+        let key = (all, fewest, rest);
+        if let Some(&untaken) = self.runs.get(&key) {
+            return untaken;
+        }
+        // A member of the type that takes them all takes any run no shorter
+        // than its fewest elements.
+        let mut taken_from = given.len();
+        let mut lengths: Vec<(usize, Option<usize>)> = Vec::new();
+        for member in union_members(self.checker, rest) {
+            let (least, most) = self.lengths_of(member);
+            let least = least.saturating_sub(more);
+            lengths.push((least, most.map(|most| most.saturating_sub(more))));
+            self.checker.begin_query();
+            if least < taken_from && self.checker.is_type_assignable_to(all, member) {
+                taken_from = least;
+            }
+        }
+        let mut untaken = None;
+        for count in fewest..taken_from {
+            // (A length no member has needs no tuple.)
+            let is_of_a_member = lengths
+                .iter()
+                .any(|&(least, most)| least <= count && most.is_none_or(|most| count <= most));
+            if is_of_a_member {
+                // (The checker makes a tuple of it for each choice.)
+                self.elements_related = self
+                    .elements_related
+                    .saturating_add(count.saturating_mul(choices));
+                if self.elements_related > MOST_ELEMENTS {
+                    break;
+                }
+                let run = self.tuple_of(given.get(..count).unwrap_or_default());
+                self.checker.begin_query();
+                if self.checker.is_type_assignable_to(run, rest) {
+                    continue;
+                }
+            }
+            untaken = Some(count.saturating_add(more));
+            break;
+        }
+        self.runs.insert(key, untaken);
+        untaken
+    }
+
+    /// The tuple of `parts`, as TypeScript types the arguments of a rest
+    /// parameter.
+    fn tuple_of(&mut self, parts: &[Part]) -> TypeId {
+        let types: Vec<TypeId> = parts.iter().map(|part| part.ty).collect();
+        let infos: Vec<TupleElementInfo> = parts
+            .iter()
+            .map(|part| TupleElementInfo {
+                flags: part.flags,
+                labeled_declaration: Node::NIL,
+            })
+            .collect();
+        self.checker.create_tuple_type_ex(&types, &infos, false)
+    }
+
+    /// The fewest elements and the most a value of the tuple type `ty` has, a
+    /// type parameter it spreads by its bound; none and no greatest number of
+    /// any other type.
+    fn lengths_of(&mut self, ty: TypeId) -> (usize, Option<usize>) {
+        if !self.checker.is_tuple_type(ty) {
+            return (0, None);
+        }
+        let Width { fewest, most, .. } = self.spread(ty);
+        (fewest, most)
     }
 
     /// The values the spread argument `spread`, at the checker's place
     /// `place`, gives any number of: of a tuple, those of its first rest
     /// element.
     fn many_at(&mut self, spread: Node, place: usize) -> Option<Many> {
-        let value = spread.expression(self.ast);
-        let mut ty = recorded_type(self.checker, value)?;
-        if self.checker.ty(ty).flags.intersects(TypeFlags::ANY) {
-            ty = self.circular_type(value)?;
-        }
+        let ty = self.spread_type(spread.expression(self.ast))?;
         if !self.checker.is_tuple_type(ty) {
             return Some(Many {
                 ty: iterated_type(self.checker, ty)?,
@@ -398,6 +616,16 @@ impl Rules<'_, '_, '_> {
             },
             place: place.saturating_add(index),
         })
+    }
+
+    /// The type of the value `value` that an argument spreads: one read while
+    /// its variable's was circular, by the variable's.
+    fn spread_type(&mut self, value: Node) -> Option<TypeId> {
+        let ty = recorded_type(self.checker, value)?;
+        if self.checker.ty(ty).flags.intersects(TypeFlags::ANY) {
+            return self.circular_type(value);
+        }
+        Some(ty)
     }
 
     /// The error of the values `many`, of the spread `source`, where a
@@ -476,6 +704,7 @@ impl Rules<'_, '_, '_> {
             tuple_rest: elements.map(|_| before),
             closed_tuple_rest: !self.checker.has_effective_rest_parameter(signature)
                 && rest.is_some_and(|rest| self.checker.is_tuple_type(rest)),
+            rest,
         }
     }
 
@@ -709,4 +938,6 @@ struct Parameters {
     tuple_rest: Option<usize>,
     /// Whether its rest parameter is a tuple of no rest element.
     closed_tuple_rest: bool,
+    /// The type of its rest parameter.
+    rest: Option<TypeId>,
 }

@@ -404,6 +404,7 @@ fn a_pattern_of_an_unreached_this_reads_the_class_its_names_belong_to() {
 
 #[test]
 fn a_this_narrowed_to_a_generic_class_is_viewed_at_its_constraints() {
+    let _fields = common::asserting_fields();
     // I-433: `instanceof` of a generic class gives `any` arguments, which
     // the tree has none of. Each read of the narrowed `this` is row
     // `any-ban`'s error (STC0065, O-04, PRF-015), which covers the read:
@@ -616,6 +617,7 @@ fn a_narrowed_this_s_member_by_a_key_of_one_literal_type_runs_the_key_after_this
 
 #[test]
 fn a_write_through_the_class_s_type_parameters_is_held_to_the_subclass_s_member() {
+    let _fields = common::asserting_fields();
     // I-435: each type parameter of the class as the subclass's `extends`
     // gives it, one named twice or a type of no type parameter.
     for source in [
@@ -641,6 +643,7 @@ fn a_write_through_the_class_s_type_parameters_is_held_to_the_subclass_s_member(
 
 #[test]
 fn the_constructs_lower_in_a_program_with_errors() {
+    let _fields = common::asserting_fields();
     let _trusted = common::trusting_guards();
     // The checker's error alone (INT-026): the lowering adds none. (Of a
     // `this` narrowed to a generic class, row `any-ban`'s error at each

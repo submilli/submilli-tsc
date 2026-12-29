@@ -4,5 +4,6 @@ errors:
 line 1: ours: `declare` is not allowed in a script (tsc accepts)
 line 4: ours: Decorators are excluded from this language profile. (tsc accepts)
 line 8: ours: Decorators are excluded from this language profile. (tsc accepts)
+line 9: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
 line 13: ours: Decorators are excluded from this language profile. (tsc accepts)
 line 14: ours: Decorators are excluded from this language profile. (tsc accepts)

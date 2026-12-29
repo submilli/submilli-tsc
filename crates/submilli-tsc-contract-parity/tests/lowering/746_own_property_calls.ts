@@ -9,6 +9,8 @@
 // prototype's method, whatever own property the instance holds; a `!`
 // inside a cast, which asserts the property's value (O-42: a `TypeError`
 // where JavaScript erases the `!` and gives `undefined` to the `?.`).
+// (PRF-158) method-write-by-call: the source is held as an `object`,
+// whose type names no method.
 let failed = 0;
 function check(ok: boolean, id: number): void {
   if (!ok) {
@@ -33,7 +35,7 @@ class C {
 // ((PRF-024, D-949) method-slot-write: an assignment of the method is
 // rejected; `Object.assign` writes the instance's own property alike.)
 function clear(c: C): void {
-  Object.assign(c, { m: undefined });
+  Object.assign(c, { m: undefined } as object);
 }
 class D extends C {
   override m?: () => number;
@@ -98,9 +100,9 @@ function main(): number {
   check(a.m!() === 5, 11);
   check((a["m"]?.() ?? 0) === 5, 12);
   const b = new C();
-  Object.assign(b, { m: undefined });
+  Object.assign(b, { m: undefined } as object);
   check((b.m?.() ?? 4) === 4, 13);
-  Object.assign(b, { m: () => 6 });
+  Object.assign(b, { m: () => 6 } as object);
   check(b.m!() === 6, 14);
   const d: C = new D();
   check((d.m?.() ?? 2) === 2, 15);
@@ -111,7 +113,7 @@ function main(): number {
   // Through `super`, the base's prototype's method, whatever own property
   // the instance holds.
   const sd = new SuperDerived();
-  Object.assign(sd, { sm: undefined });
+  Object.assign(sd, { sm: undefined } as object);
   check(sd.viaSuper() === 21, 21);
   check((sd.sm?.() ?? 22) === 22, 22);
   // A `!` inside a cast asserts the property's value (O-42): the cast's
@@ -125,7 +127,7 @@ function main(): number {
   // Off a `this` narrowed to a subclass.
   const ns = new NarrowSub();
   check(ns.t() === 130, 23);
-  Object.assign(ns, { m: undefined });
+  Object.assign(ns, { m: undefined } as object);
   check(ns.t() === 131, 24);
   return failed;
 }

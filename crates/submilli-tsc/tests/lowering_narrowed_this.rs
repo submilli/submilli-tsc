@@ -126,6 +126,7 @@ const GENERIC_SUBCLASS: &str = "interface Greeter {\n  greet(): string;\n}\nclas
 
 #[test]
 fn a_generic_subclass_s_member_of_a_narrowed_this_is_read_at_unknown_arguments() {
+    let _fields = common::asserting_fields();
     let _trusted = common::trusting_guards();
     // `z: T` read as the access's `unknown`; a method of no type parameter
     // (I-374): each on the value viewed as `D<unknown>`, which `instanceof`
@@ -267,6 +268,7 @@ fn a_guards_member_of_no_undefined_is_the_own_property_asserted_present() {
 
 #[test]
 fn a_write_of_a_value_a_subclass_does_not_hold_is_the_rows_error_alone() {
+    let _fields = common::asserting_fields();
     // Row `narrowed-this-member-write`'s STC0081 (O-173, PRF-028), which
     // covers the lowering's refusal of the same write.
     for (source, at, class) in [
@@ -454,6 +456,7 @@ fn new_this_of_a_generic_subclass_takes_its_base_s_type_arguments() {
 
 #[test]
 fn new_this_of_a_generic_subclass_of_no_instance_of_the_new_s_type_is_rejected() {
+    let _fields = common::asserting_fields();
     // No instance of the class is of the type TypeScript checks the `new`
     // at (row `static-this-construct`, O-160; review round 2): the rule's
     // error at the class's `extends` (INT-078), which covers the
@@ -575,6 +578,7 @@ fn the_narrowed_this_forms_of_review_round_one_lower() {
 
 #[test]
 fn the_constructs_lower_in_a_program_with_errors() {
+    let _fields = common::asserting_fields();
     let _trusted = common::trusting_guards();
     // The checker's error alone (INT-026): the lowering adds none.
     for construct in [

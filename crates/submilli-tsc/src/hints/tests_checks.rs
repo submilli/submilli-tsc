@@ -740,6 +740,29 @@ fn an_uninitialized_property_gets_a_value_and_the_constructors_assignment() {
     assert!(codes(&applied(source, "TS2564")[0]).is_empty());
 }
 
+/// An object type each of whose members a primitive has takes a literal; one
+/// of another member takes none, nor one the profile refuses a primitive at
+/// (row `primitive-object-view`).
+#[test]
+fn an_object_type_a_primitive_is_of_gets_a_literal() {
+    for (ty, value) in [
+        ("{}", "0"),
+        ("{ toString(): string }", "0"),
+        ("{ length: number }", "value"),
+        ("string & {}", "\"\""),
+        ("{ size?: number } | string", "\"\""),
+        ("{ size: number }", "value"),
+        ("number[]", "value"),
+    ] {
+        let source = format!("class A {{\n  x: {ty};\n  constructor() {{}}\n}}\n");
+        assert!(
+            one(&source, "TS2564")[0].ends_with(&format!(": ` = {value}`")),
+            "{ty}: {:?}",
+            one(&source, "TS2564")
+        );
+    }
+}
+
 #[test]
 fn a_class_of_no_constructor_body_is_told_to_assign_in_a_constructor() {
     for source in [

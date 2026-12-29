@@ -68,7 +68,9 @@ function main(): number {
   check(union(a, "m") === 1 && union(a, "n") === 2, 1);
   // ((PRF-024, D-949) method-slot-write: an assignment of a method is
   // rejected; `Object.assign` writes the instance's own property alike.)
-  Object.assign(a, { m: undefined });
+  // (PRF-158) method-write-by-call: the source is held as an `object`,
+  // whose type names no method.
+  Object.assign(a, { m: undefined } as object);
   check(union(a, "m") === -1, 2);
   const b = new B();
   b.n = () => 7;
@@ -76,9 +78,9 @@ function main(): number {
   const c = new C();
   check(one(c, "m") === 4 && one(c, "n") === 9, 4);
   check(asserted(c, "m") === 4 && asserted(c, "n") === 9, 5);
-  Object.assign(c, { m: undefined });
+  Object.assign(c, { m: undefined } as object);
   check(one(c, "m") === -1, 6);
-  Object.assign(c, { m: () => 5 });
+  Object.assign(c, { m: () => 5 } as object);
   check(one(c, "m") === 5 && asserted(c, "m") === 5, 7);
   check(fields(new D(), "f") === -1 && fields(new E(), "f") === 7, 8);
   check(fields(new D(), "m") === 1 && fields(new E(), "m") === 20, 9);

@@ -6,7 +6,8 @@
 // fixed position, as the tail of the arguments viewed as the union; a
 // spread across the rest's position; a tuple of optional elements at the
 // fixed parameters (the run time's positions); a tagged template's; a
-// generic function value's and a generic class's constructor's.
+// generic function value's and a generic class's constructor's. (PRF-158)
+// optional-spread-last: `opt`'s union has a member for the shorter tuple.
 let log = "";
 function L<T>(tag: string, v: T): T { log += tag; return v; }
 function g<T>(...xs: ["a", T] | ["b", T]): string { return xs[0] + String(xs[1]); }
@@ -14,7 +15,7 @@ function h<T>(a: T, ...xs: ["a", T] | ["b", T]): string { return xs[0] + String(
 function f(a: number, ...xs: ["a", number] | ["b", number]): string { return xs[0] + String(a + xs[1]); }
 function three(...xs: ["a", number] | ["b", number] | ["c", string]): string { return xs[0] + String(xs[1]); }
 function across(a: number, ...xs: [number] | [string, string]): number { return a * 10 + xs.length; }
-function opt(a: number, ...xs: [number | undefined] | [string, string]): number { return a * 10 + xs.length; }
+function opt(a: number, ...xs: [] | [number | undefined] | [string, string]): number { return a * 10 + xs.length; }
 function t(...xs: [readonly string[], "a"] | [readonly string[], "b"]): string { return xs[0][0] + xs[1]; }
 function key(k: "a" | "b"): "a" | "b" { return k; }
 class G<T> { s: string; constructor(...xs: ["a", T] | ["b", T]) { this.s = xs[0] + String(xs[1]); } }

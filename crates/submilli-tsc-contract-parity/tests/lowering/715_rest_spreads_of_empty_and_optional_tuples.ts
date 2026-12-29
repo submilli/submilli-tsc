@@ -4,12 +4,13 @@
 // the arguments, from the call's first argument where there is no fixed
 // parameter, and after it (review round 2); and a spread of a tuple of
 // optional elements into a rest parameter of a union, its elements read as
-// the pin reads them.
+// the pin reads them. (PRF-158) optional-spread-last: the union has a member
+// for the shorter tuple.
 function h<T extends number[]>(f: (...ys: T) => number, xs: T): number { const t: [] = []; return f(...t, ...xs); }
 function i<T extends number[]>(f: (a: number, ...ys: T) => number, xs: T): number { const t: [] = []; return f(1, ...t, ...xs); }
 function j<T extends number[]>(f: (...ys: T) => number, xs: T): number { return f(...([] as []), ...xs); }
 function k<T extends number[]>(f: (...ys: T) => number, xs: T): number { const t: [] = []; return f(...xs, ...t); }
-function u(...xs: [number, string | undefined] | [boolean]): number { return xs.length; }
+function u(...xs: [number, string | undefined] | [number] | [boolean]): number { return xs.length; }
 function main(): number {
   if (h((...ys) => ys.length, [1]) !== 1) return 1;
   if (i((a, ...ys) => a + ys.length, [1, 2]) !== 3) return 2;

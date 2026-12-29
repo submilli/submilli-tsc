@@ -367,6 +367,7 @@ fn a_this_of_no_class_in_a_statement_an_error_covers_is_searched() {
 
 #[test]
 fn a_member_of_a_refused_nested_class_is_rooted_at_its_refusal() {
+    let _fields = common::asserting_fields();
     // I-369: the class's refusal alone (row `nested-classes`, EXT-001).
     for (source, at) in [
         (
@@ -1089,6 +1090,7 @@ fn a_derived_any_through_a_return_a_loop_head_an_evolving_let_or_a_generic_call_
 
 #[test]
 fn a_member_a_merged_interface_declares_of_a_refused_class_is_rooted_at_it() {
+    let _fields = common::asserting_fields();
     // I-459: the class of duplicate type parameters is refused (covered
     // by TS2300), the interface merged with it too (O-73); the uses of
     // the interface's members are rooted at the class.

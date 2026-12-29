@@ -40,7 +40,7 @@ limits/module-limits/a chain of classes	SUB-2253	load	sub type hierarchy too dee
 361_interface_over_an_array.ts	SUB-2390	codegen	type nesting exceeds the compiler limit of 512 levels
 223_in_inherited_member.ts	SUB-2340	result	1	(nothing)
 253_intersection_member_of_a_built_in.ts	SUB-2357	codegen	cannot assign to named property `tag` on an array
-236_array_method_write.ts	SUB-2391	codegen	cannot assign named property `push` onto an array with `Object.assign`
+236_array_method_write.ts	SUB-2391	throws	TypeError: Object.assign cannot add named properties to an array	(nothing)
 297_match_array_element_through_a_bound.ts	SUB-2296	throws	TypeError: type mismatch: expected string, got number	(nothing)
 320_plus_of_a_string_and_an_object.ts	SUB-2376	load	type mismatch: expected (ref $type)
 334_compound_write_of_a_built_in_expando.ts	SUB-2357	codegen	cannot assign to named property `extra` on an array
@@ -133,3 +133,4 @@ packages/modules/test_function_identity	SUB-2854	result	2 false	(nothing)
 packages/modules/overloaded_direct_call_of_fewer_arguments	SUB-2882	codegen	direct-call argument count mismatch
 packages/modules/overloaded_generic_direct_call_of_fewer_arguments	SUB-2882	load	type mismatch: expected (ref null $type) but nothing on stack
 packages/modules/overloaded_value_at_a_rest_type	SUB-1828	result	a/1,2 a/	(nothing)
+1316_a_method_read_through_an_index_signature_by_an_element.ts	SUB-2816	result	TypeError: type mismatch: expected X & { [key: string]: number }, got array / TypeError: type mismatch: expected X & { [key: string]: number }, got array / TypeError: type mismatch: expected X & { [key: string]: number }, got array	(nothing)

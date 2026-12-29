@@ -374,7 +374,8 @@ impl<'p> Repairs<'_, '_, 'p> {
             Stc::ArgumentsObject => self.arguments_object(site),
             Stc::EnumForms => self.mixed_enum(site),
             Stc::RequiredInitializer => return self.required_initializer(site),
-            Stc::DefiniteAssignmentAssertion => self.definite_assertion(site),
+            Stc::DefiniteAssignmentAssertion => return self.definite_assertion(site),
+            Stc::CatchBlockFunction => self.catch_block_function(site),
             Stc::UnreachableCatch => self.unreachable_catch(site),
             Stc::ArrayHole => self.array_hole(site),
             Stc::RestPatternTarget => self.rest_pattern(site),
@@ -383,6 +384,8 @@ impl<'p> Repairs<'_, '_, 'p> {
             Stc::ObjectAccessors => self.object_accessor(site),
             Stc::ConstructorAccessor => self.constructor_accessor(site),
             Stc::OverrideParameters => self.override_parameters(site),
+            // (Of a call, the site is a source: the note names the method.)
+            Stc::MethodSlotWrite if diagnostic.rule == Some("method-write-by-call") => None,
             Stc::MethodSlotWrite => self.method_slot(site),
             Stc::ThisOutsideClass => self.this_parameter(site),
             Stc::InterfaceMerging => self.merged_interface(site),
@@ -720,6 +723,9 @@ impl<'p> Repairs<'_, '_, 'p> {
     /// A value of the type `ty` as a program writes it: `0`, `""`,
     /// `false` or `0n`, the first the type takes.
     fn value_of(&mut self, ty: TypeId) -> Option<&'static str> {
+        if !super::definite::may_take_a_literal(self.checker, ty) {
+            return None;
+        }
         let candidates = [
             (
                 self.checker

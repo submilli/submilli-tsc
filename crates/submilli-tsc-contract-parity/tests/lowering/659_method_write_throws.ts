@@ -5,6 +5,8 @@
 // own call finds it and throws. (PRF-024, D-949) method-slot-write: an
 // assignment of the method is rejected since; `Object.assign` writes the
 // instance's own property alike.
+// (PRF-158) method-write-by-call: the source is held as an `object`,
+// whose type names no method.
 class Counter {
   n = 0;
   step(): number {
@@ -22,6 +24,6 @@ function main(): number {
     step: (): number => {
       throw new Error("replaced " + String(c.n + 1));
     },
-  });
+  } as object);
   return c.run();
 }

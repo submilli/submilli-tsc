@@ -35,6 +35,14 @@
 //!   literal, where an operand beside it has a type that does not list the
 //!   member (`(o ?? {}).a` of an `o: { a: number } | {}`, an interface, an
 //!   unbounded `T`): TypeScript folds that type into the literal's;
+//! - `spread-normalized-member` (O-584; PRF-158): a member off a union of a
+//!   type that lists it as optional and an object literal that does not,
+//!   whose spread may hold it (`(o || { ...x }).b`): TypeScript folds the
+//!   literal's type into the other. So is an element of a pattern, with a
+//!   default or without. Not where a cast, an annotation or a context states
+//!   the value's type: such a literal is a value of that type to TypeScript,
+//!   whose behavior is kept (O-600), and so is a variable's that a union was
+//!   folded for before it was read;
 //! - of a pattern's defaulted element, which TypeScript types as the
 //!   default where the literal lacks the property (`AllowMissing`):
 //!   `literal-spread-member` (O-149), a property the literal's spread may
@@ -216,7 +224,7 @@ fn names_of_literals(
             }
             for value in operands::of_expression(checker, ast, property.expression(ast)) {
                 match value {
-                    Operand::Literal(literal) => literals.push(literal),
+                    Operand::Literal { node, .. } => literals.push(node),
                     Operand::Typed { .. } => return None,
                 }
             }
@@ -234,6 +242,7 @@ enum Rule {
     NormalizedMember,
     FoldedMember,
     HeldDefault,
+    SpreadNormalized,
     OptionalInherited,
     SetterOnly,
 }
@@ -256,6 +265,7 @@ impl Rule {
             Rule::NormalizedMember => "literal-normalized-member",
             Rule::FoldedMember => "folded-literal-member",
             Rule::HeldDefault => "held-literal-default",
+            Rule::SpreadNormalized => "spread-normalized-member",
             Rule::OptionalInherited => "optional-inherited-member-type",
             Rule::SetterOnly => "setter-only-read",
         }
@@ -270,7 +280,7 @@ impl Rule {
                 "give the literal a type with an index signature (`const r: Record<number, number> = …`), or use a key of a literal type"
             }
             Rule::InheritedMember => "use another name, or write the property in the literal",
-            Rule::SpreadMember => {
+            Rule::SpreadMember | Rule::SpreadNormalized => {
                 "give the spread value a type that declares the property, or read the property off that value"
             }
             Rule::NormalizedMember => {
@@ -326,6 +336,7 @@ pub(crate) fn check(
         origins: FxHashMap::default(),
         extending: None,
         declared_below: FxHashMap::default(),
+        joined: FxHashMap::default(),
         kept_below: FxHashMap::default(),
         sources,
         found: Vec::new(),
@@ -566,6 +577,9 @@ struct Rules<'r, 'c, 'a> {
     /// when first asked; and the members asked for one so named below them.
     extending: Option<Extending>,
     declared_below: FxHashMap<Node, bool>,
+    /// The values that each receiver of an access joins, asked once
+    /// ([`Self::joined`]).
+    joined: FxHashMap<Node, Option<Rc<Vec<Operand>>>>,
     /// The names a type has a setter alone of in each class below it too.
     kept_below: FxHashMap<TypeId, setters::Names>,
     /// The files of the program.
@@ -716,10 +730,22 @@ impl Rules<'_, '_, '_> {
             } else {
                 None
             };
-            if !verdict.setter_only && !verdict.inherited && literal.is_none() && folded.is_none() {
+            let plain =
+                !verdict.setter_only && !verdict.inherited && literal.is_none() && folded.is_none();
+            let spread = if plain {
+                let joined = self.joined(receiver);
+                joined.and_then(|values| self.unlisted_spread(&values, name))
+            } else {
+                None
+            };
+            if plain && spread.is_none() {
                 continue;
             }
             if is_written_only(ast, node) {
+                return;
+            }
+            if let Some(literal) = spread {
+                self.spread_normalized(node, name, literal);
                 return;
             }
             if verdict.setter_only {
@@ -924,7 +950,8 @@ impl Rules<'_, '_, '_> {
                 continue;
             }
             // (A literal of a spread that lacks the property makes the
-            // union's read the pin's TS2339.)
+            // union's read the pin's TS2339, or is folded into a member that
+            // lists it: `unlisted_spread`.)
             if !in_union
                 || !flags.intersects(ObjectFlags::OBJECT_LITERAL)
                 || flags.intersects(ObjectFlags::CONTAINS_SPREAD)
@@ -1064,6 +1091,12 @@ impl Rules<'_, '_, '_> {
                 .checker
                 .get_contextually_typed_parameter_type(declaration)
                 .is_nil();
+        // Whether the values as written type the pattern.
+        let is_inferred = if parameter {
+            typed_by_default
+        } else {
+            declaration.type_(ast).is_nil()
+        };
         let mut receivers = Receivers::new();
         if let Some(initializer) = initializer {
             made.pending.push(initializer);
@@ -1091,7 +1124,8 @@ impl Rules<'_, '_, '_> {
             for (index, element) in binding_elements(ast, pattern).into_iter().enumerate() {
                 let Some(element) = element else { continue };
                 if element.name.is_some() {
-                    self.element(root, &element, &receivers, (&mut made, &mut values));
+                    let made = (&mut made, &mut values);
+                    self.element(root, &element, &receivers, made, is_inferred);
                 }
                 if !is_binding_pattern(ast, element.target) {
                     continue;
@@ -1147,7 +1181,8 @@ impl Rules<'_, '_, '_> {
             for (index, element) in assignment_elements(ast, pattern).into_iter().enumerate() {
                 let Some(element) = element else { continue };
                 if element.name.is_some() {
-                    self.element(root, &element, &receivers, (&mut made, &mut values));
+                    let made = (&mut made, &mut values);
+                    self.element(root, &element, &receivers, made, true);
                 }
                 if !is_assignment_pattern(ast, element.target) {
                     continue;
@@ -1194,13 +1229,15 @@ impl Rules<'_, '_, '_> {
 
     /// Adds the error of the element `element` of an object pattern of a
     /// value of the types `receivers`, whose expression makes the literals
-    /// `made` and gives the values `values`.
+    /// `made` and gives the values `values`, and types the pattern where
+    /// `is_inferred`.
     fn element(
         &mut self,
         root: Node,
         element: &Element,
         receivers: &[TypeId],
         (made, values): (&mut Made, &mut Values),
+        is_inferred: bool,
     ) {
         let Some(name) = element.name else { return };
         self.checker.begin_query();
@@ -1245,6 +1282,16 @@ impl Rules<'_, '_, '_> {
                         return;
                     }
                 }
+            }
+        }
+        if !is_inferred {
+            return;
+        }
+        let values = self.values(values);
+        for text in &names {
+            if let Some(literal) = self.unlisted_spread(&values, text) {
+                self.spread_normalized(name, text, literal);
+                return;
             }
         }
     }
@@ -1299,22 +1346,106 @@ impl Rules<'_, '_, '_> {
         true
     }
 
+    /// Whether `literal` is an object literal with a spread whose value may
+    /// hold a property `name` that the literal's type does not list
+    /// ([`spread_may_hold`]).
+    fn spread_of_literal_holds(&mut self, literal: Node, name: &str) -> bool {
+        let ast = self.ast;
+        literal.kind(ast) == SyntaxKind::ObjectLiteralExpression
+            && literal
+                .properties(ast)
+                .iter()
+                .any(|property| property.kind(ast) == SyntaxKind::SpreadAssignment)
+            && spread_may_hold(self.checker, ast, &mut self.spread_names, literal, name)
+    }
+
+    /// The object literal among `values` whose spread may hold a property
+    /// `name` that its type does not list, which TypeScript folds into the
+    /// type beside it that does (row `spread-normalized-member`). None where
+    /// a cast states a type of it. (One that a variable holds is row
+    /// `optional-member-width`'s, at the join.)
+    fn unlisted_spread(&mut self, values: &[Operand], name: &str) -> Option<Node> {
+        let listed = port_text(name);
+        values.iter().find_map(|value| {
+            let Operand::Literal {
+                node,
+                stated: false,
+            } = *value
+            else {
+                return None;
+            };
+            let ty = recorded_type(self.checker, node)?;
+            (!self.lists(ty, &listed) && self.spread_of_literal_holds(node, name)).then_some(node)
+        })
+    }
+
+    /// The values that the receiver `receiver` of an access gives, where it
+    /// is an expression that may join several: none of a variable, a call or
+    /// `this`, nor of what is read off one, whose value is of its type.
+    fn joined(&mut self, receiver: Node) -> Option<Rc<Vec<Operand>>> {
+        let ast = self.ast;
+        // The accesses from the receiver down to one known or to what the
+        // chain starts at.
+        let mut accesses = Vec::new();
+        let mut at = through_marks(ast, receiver);
+        let mut values = loop {
+            if let Some(known) = self.joined.get(&at) {
+                break known.clone();
+            }
+            match at.kind(ast) {
+                SyntaxKind::PropertyAccessExpression | SyntaxKind::ElementAccessExpression => {
+                    accesses.push(at);
+                    at = through_marks(ast, at.expression(ast));
+                }
+                SyntaxKind::ConditionalExpression
+                | SyntaxKind::BinaryExpression
+                | SyntaxKind::ObjectLiteralExpression
+                | SyntaxKind::ArrayLiteralExpression
+                | SyntaxKind::AsExpression
+                | SyntaxKind::TypeAssertionExpression => {
+                    let values = Rc::new(operands::of_expression(self.checker, ast, at));
+                    self.joined.insert(at, Some(Rc::clone(&values)));
+                    break Some(values);
+                }
+                _ => break None,
+            }
+        };
+        for access in accesses.into_iter().rev() {
+            values = values
+                .zip(operands::step_read(ast, access))
+                .map(|(of, step)| {
+                    Rc::new(operands::read_of(self.checker, ast, &of, &[step], None))
+                });
+            self.joined.insert(access, values.clone());
+        }
+        values
+    }
+
+    /// Adds the error of the read at `at` of the member `name` off a value
+    /// that may be `literal` ([`Self::unlisted_spread`]).
+    fn spread_normalized(&mut self, at: Node, name: &str, literal: Node) {
+        let name = shortened(name);
+        self.found.push(Found {
+            at,
+            rule: Rule::SpreadNormalized,
+            message: format!(
+                "TypeScript types `{name}` by the type beside an object literal that does not list it, but the value may be that literal, whose spread may hold a `{name}` of any type"
+            ),
+            literal: Some(literal),
+            through: Vec::new(),
+        });
+    }
+
     /// The type of one of `values` that may hold a property `name`: any but
     /// an object literal written with neither the property nor a spread.
     fn may_hold(&mut self, values: &mut Values, name: &str) -> Option<TypeId> {
-        let ast = self.ast;
         let values = self.values(values);
         let listed = port_text(name);
         values.iter().find_map(|value| match *value {
             Operand::Typed { ty, .. } => Some(ty),
-            Operand::Literal(literal) => {
-                let ty = recorded_type(self.checker, literal)?;
-                let spreads = literal.kind(ast) == SyntaxKind::ObjectLiteralExpression
-                    && literal
-                        .properties(ast)
-                        .iter()
-                        .any(|property| property.kind(ast) == SyntaxKind::SpreadAssignment)
-                    && spread_may_hold(self.checker, ast, &mut self.spread_names, literal, name);
+            Operand::Literal { node, .. } => {
+                let ty = recorded_type(self.checker, node)?;
+                let spreads = self.spread_of_literal_holds(node, name);
                 (spreads || self.lists(ty, &listed)).then_some(ty)
             }
         })
@@ -1454,6 +1585,20 @@ fn is_written_only(ast: &Ast, node: Node) -> bool {
     }
     (parent.kind(ast) == SyntaxKind::DeleteExpression && !in_pattern)
         || crate::ast::is_write_only_access(ast, at)
+}
+
+/// `node` without the parentheses, `!` and `satisfies` around it.
+fn through_marks(ast: &Ast, node: Node) -> Node {
+    let mut at = node;
+    while matches!(
+        at.kind(ast),
+        SyntaxKind::ParenthesizedExpression
+            | SyntaxKind::NonNullExpression
+            | SyntaxKind::SatisfiesExpression
+    ) {
+        at = at.expression(ast);
+    }
+    at
 }
 
 /// The expression whose values the loop declares `declaration` of.

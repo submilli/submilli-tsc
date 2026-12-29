@@ -78,7 +78,7 @@ mod instances;
 mod instantiations;
 mod rests;
 
-pub(crate) use assign::is_mistyped_at;
+pub(crate) use assign::{Replaced, is_mistyped_at, replaced_method, replaced_methods};
 
 use std::collections::VecDeque;
 use std::rc::Rc;

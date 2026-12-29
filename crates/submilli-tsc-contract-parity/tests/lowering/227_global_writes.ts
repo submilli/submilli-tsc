@@ -4,6 +4,8 @@
 // member every value has, the object's own property. (PRF-024, D-949)
 // method-slot-write: an assignment of that method is rejected since;
 // `Object.assign` writes the object's own property alike.
+// (PRF-158) method-write-by-call: the source is held as an `object`,
+// whose type names no method.
 function custom(): string {
   return "custom";
 }
@@ -21,7 +23,7 @@ function main(): number {
   u[1] = 300;
   if (u[1] !== 44) return 5;
   const o: { a: number } = { a: 1 };
-  Object.assign(o, { toString: custom });
+  Object.assign(o, { toString: custom } as object);
   if (o.toString() !== "custom") return 6;
   return 0;
 }

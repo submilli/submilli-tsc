@@ -6,12 +6,15 @@
 // row `method-slot-write`); `Object.assign` writes the own property alike,
 // which the back end threw at, and which the engine's rules reject since
 // `e319ffe7` (SUB-2391, row `built-in-expando-property`, in the ledger).
+// (PRF-158) method-write-by-call: the source is held as an `object`,
+// whose type names no method; the engine's rules let it through, and the
+// back end throws at it again.
 function fake(...ns: number[]): number {
   return 99;
 }
 function main(): number {
   const xs = [1, 2];
-  Object.assign(xs, { push: fake });
+  Object.assign(xs, { push: fake } as object);
   if (xs.push(3) !== 99) return 1;
   if (xs.length !== 2) return 2;
   return 0;

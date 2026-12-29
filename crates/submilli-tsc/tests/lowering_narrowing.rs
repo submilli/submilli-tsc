@@ -1970,6 +1970,7 @@ enum RightOperand {
 #[test]
 fn a_right_operand_left_out_beside_a_stale_read_is_seen_as_it_is() {
     use RightOperand::{Any, Plain};
+    let _fields = common::asserting_fields();
     let program = |test: &str, expression: &str| {
         format!(
             "type Box = {{ v: string | null; o: {{ a: number }} | null; n: number; f: (() => string) | null }};\nclass Late {{\n  late!: string;\n  early = \"a\";\n}}\nlet g: string | null = \"a\";\nfunction call(): string {{\n  g = null;\n  return \"a\";\n}}\nfunction f(b: Box, c: boolean, xs: string[], u: unknown, h: () => string, k: Late): number {{\n  let own: string | null = c ? \"a\" : null;\n  let set: string | null = c ? \"a\" : null;\n  let read: string | null = c ? \"a\" : null;\n  const clear = (): string | null => {{\n    set = null;\n    return read;\n  }};\n  if ({test}) {{\n    return 0;\n  }}\n  own;\n  clear();\n  const t = {expression};\n  return 1;\n}}\n"

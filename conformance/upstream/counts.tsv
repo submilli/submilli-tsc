@@ -87,6 +87,7 @@ reason	row interface-instance-spread	3
 reason	row interface-merging	2
 reason	row method-parameter-variance	1
 reason	row method-slot-write	10
+reason	row method-write-by-call	3
 reason	row missing-return	17
 reason	row named-iterator-protocol	1
 reason	row narrowing-across-calls	49

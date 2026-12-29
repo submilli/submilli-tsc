@@ -602,9 +602,11 @@ pub(crate) fn submilli_checks(
 /// read the profile does not narrow and a call whose flow it does not
 /// take, D-989, a type predicate its function does not keep, D-1012, a `flat`,
 /// a spread argument and a tuple's method whose types the run does not
-/// keep, PRF-007; an `Array.from` whose elements are missing, PRF-009), so that the lowering runs as without them, as it runs without the gate's
-/// errors (D-859).
-const UNCOVERING: [crate::diagnostic::Stc; 14] = [
+/// keep, PRF-007; an `Array.from` whose elements are missing, PRF-009; a
+/// function named as its catch clause's variable, PRF-158), so that the
+/// lowering runs as without them, as it runs without the gate's errors
+/// (D-859).
+const UNCOVERING: [crate::diagnostic::Stc; 15] = [
     crate::diagnostic::Stc::UnionMemberWrite,
     crate::diagnostic::Stc::BrandedMemberWrite,
     crate::diagnostic::Stc::GenericLimits,
@@ -619,9 +621,15 @@ const UNCOVERING: [crate::diagnostic::Stc; 14] = [
     crate::diagnostic::Stc::SpreadPositionShift,
     crate::diagnostic::Stc::TupleMutators,
     crate::diagnostic::Stc::ArrayFromArrayLike,
+    crate::diagnostic::Stc::CatchBlockFunction,
 ];
 
-/// `covering` without the errors of [`UNCOVERING`]'s codes.
+/// The row whose errors cover nothing either, where its code reports another
+/// that does (PRF-158): a class field's `!`, whose type is as without it.
+const UNCOVERING_ROW: &str = "definite-assignment-field";
+
+/// `covering` without the errors of [`UNCOVERING`]'s codes and of
+/// [`UNCOVERING_ROW`].
 fn without_uncovering_rules(
     covering: std::borrow::Cow<'_, [crate::diagnostic::Diagnostic]>,
 ) -> std::borrow::Cow<'_, [crate::diagnostic::Diagnostic]> {
@@ -629,7 +637,7 @@ fn without_uncovering_rules(
         let crate::diagnostic::Code::Stc(stc) = diagnostic.code else {
             return false;
         };
-        UNCOVERING.contains(&stc)
+        UNCOVERING.contains(&stc) || diagnostic.rule == Some(UNCOVERING_ROW)
     };
     if !covering.iter().any(uncovering) {
         return covering;

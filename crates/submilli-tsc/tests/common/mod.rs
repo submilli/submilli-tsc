@@ -126,6 +126,9 @@ pub fn typecheck_to_typed_ast(source: &str, file: FileId) -> (TypedAst, Vec<Diag
     if TRUSTS_GUARDS.get() {
         diagnostics.retain(|diagnostic| !is_unkept_predicate(&diagnostic.message));
     }
+    if ASSERTS_FIELDS.get() {
+        diagnostics.retain(|diagnostic| diagnostic.message != ASSERTED_FIELD);
+    }
     (typed_ast, diagnostics)
 }
 
@@ -508,6 +511,38 @@ impl Drop for TrustingGuards {
 pub fn trusting_guards() -> TrustingGuards {
     TRUSTS_GUARDS.set(true);
     TrustingGuards(())
+}
+
+/// Row `definite-assignment-field`'s error (STC0063, PRF-158) at a class
+/// field's `!`.
+pub const ASSERTED_FIELD: &str =
+    "A definite assignment assertion on a class field is excluded from this language profile.";
+
+std::thread_local! {
+    /// Whether the test running declares fields `x!: T`
+    /// ([`asserting_fields`]).
+    static ASSERTS_FIELDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, [`typecheck_to_typed_ast`] leaves out the errors at
+/// [`ASSERTED_FIELD`].
+pub struct AssertingFields(());
+
+impl Drop for AssertingFields {
+    fn drop(&mut self) {
+        ASSERTS_FIELDS.set(false);
+    }
+}
+
+/// For a test of what the lowering makes of a class with a field `x!: T`,
+/// which has no initializer: TypeScript accepts it, row
+/// `definite-assignment-field` rejects it, and the lowering lowers it all the
+/// same (D-235), which the test holds. `declaration_rules.rs` tests the row's
+/// errors.
+#[must_use]
+pub fn asserting_fields() -> AssertingFields {
+    ASSERTS_FIELDS.set(true);
+    AssertingFields(())
 }
 
 /// Whether `rule` is a row whose errors the lowering reports: a refusal of

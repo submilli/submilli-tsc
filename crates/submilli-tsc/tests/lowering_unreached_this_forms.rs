@@ -884,6 +884,7 @@ fn generic(body: &str) -> String {
 
 #[test]
 fn a_use_no_candidate_types_is_the_view_checked_at_its_type() {
+    let _fields = common::asserting_fields();
     // (INT-093, D-543.) A generic part's member read, called or written
     // where TypeScript's `any` goes, beside row `any-ban`'s error at the
     // read of `this` (PRF-015): the use read first off `this` (a
@@ -981,6 +982,7 @@ fn a_comma_whose_value_is_an_unreached_this_is_its_view() {
 
 #[test]
 fn checked_uses_lower_in_a_program_with_errors() {
+    let _fields = common::asserting_fields();
     // (INT-026, I-471.) The checker's error alone: a pattern of a name
     // TypeScript does not find (TS2339), a key's read into a place of
     // another type (TS2322), an operator TypeScript rejects at `this`
@@ -1029,6 +1031,7 @@ fn checked_uses_lower_in_a_program_with_errors() {
 
 #[test]
 fn what_typescript_types_any_is_refused_by_its_construct() {
+    let _fields = common::asserting_fields();
     // A generic part's value or member that TypeScript types `any` where
     // no place gives a type the tree has (a name of `any`), and a place of
     // a type the tree has none of (an array pattern's implied `{ k: any
@@ -1081,6 +1084,7 @@ fn checked_uses_of_long_chains_lower_in_bounded_time() {
 
 #[test]
 fn a_logical_assignment_and_a_logical_operand_are_checked_whole() {
+    let _fields = common::asserting_fields();
     // (Round 1.) A logical assignment of a member two parts declare at two
     // types, as a statement and as a value: the write's use, before any
     // step into its left operand (an internal failure in round 1).
@@ -1166,6 +1170,7 @@ fn a_member_target_of_a_pattern_or_a_loop_head_writes_its_part() {
 
 #[test]
 fn a_spread_and_an_instanceof_operand_of_a_generic_part_lower() {
+    let _fields = common::asserting_fields();
     // (Round 2.) A spread's operand is read at its own type, not at its
     // literal's place (`unknown`, of which the spread would be no object):
     // the operand's checked use at its own type (beside row `any-ban`'s
@@ -1195,6 +1200,7 @@ fn a_spread_and_an_instanceof_operand_of_a_generic_part_lower() {
 
 #[test]
 fn a_place_of_a_part_the_back_end_does_not_test_is_unchecked() {
+    let _fields = common::asserting_fields();
     // (Round 3.) A place whose type holds a part a cast's check does not
     // test (a primitive's intersection with a class or a function type, a
     // string mapping): the checked use unchecked, of two parts and of a
@@ -1245,6 +1251,7 @@ fn a_target_of_its_class_s_own_member_keeps_the_instance() {
 
 #[test]
 fn each_arm_of_a_use_s_walk_lowers_its_form() {
+    let _fields = common::asserting_fields();
     // (Round 4.) Each form `unreached_use` reads through or stops at, of
     // two parts (`o` and `tag` of two types) and of a generic part: a
     // `delete`, a prefix and a postfix update, a tagged template's tag,
@@ -1341,6 +1348,7 @@ fn an_error_inside_or_at_a_use_covers_its_refusals() {
 
 #[test]
 fn a_use_the_checker_reports_at_is_a_placeholder() {
+    let _fields = common::asserting_fields();
     // (Round 6.) A checked use typed by the checker's error recovery
     // (`this.f` of no `f`, TS2339): INT-026's placeholder, no checked
     // cast; the checker's error, and row `any-ban`'s at the read of `this`
@@ -1373,6 +1381,7 @@ fn a_use_under_a_directive_is_the_pins_error() {
     // beside it, PRF-015.)
     const WARNING: &str =
         "Diagnostic suppression directive '@ts-ignore' has no effect; fix the reported errors";
+    let _fields = common::asserting_fields();
     for (source, error, banned) in [
         (
             generic("// @ts-ignore\n      const n: number = this.zz;\n      return n;"),

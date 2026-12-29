@@ -1,9 +1,10 @@
 //! Rows `required-initializer` (the operator's O-02 as D-083 revised it),
 //! `definite-assignment-assertion` (O-03, D-872) and `void-position`
-//! (O-07 as D-920 revised it; PRF-002, PRF-022, `declaration_rules`): a
+//! (O-07 as D-920 revised it; PRF-002, PRF-022, `declaration_rules`), and
+//! `definite-assignment-field` (O-593; PRF-158): a
 //! module-level `let` of a type that excludes `undefined` and no
 //! initializer is rejected (STC0062) at its name; a variable's `!`
-//! (STC0063) at the `!`; a member `void` of a union outside a return type,
+//! (STC0063) at the `!`, and a class field's; a member `void` of a union outside a return type,
 //! written or through an alias (STC0064), at the member. Each has the
 //! row's repair; none where the pin reports an error within the
 //! declaration or the union.
@@ -28,6 +29,8 @@ const INITIALIZER: &str = "A module-level 'let' whose type excludes 'undefined' 
 const ASSERTION: &str =
     "A definite assignment assertion on a variable is excluded from this language profile.";
 const ASSERTION_REPAIR: &str = "remove the `!` and assign the variable before it is read: TypeScript then checks every read of a function's `let`, and a module-level `let` needs an initializer or a type that holds `undefined`";
+const FIELD: &str =
+    "A definite assignment assertion on a class field is excluded from this language profile.";
 const VOID: &str =
     "A union with 'void' outside a return type is excluded from this language profile.";
 const VOID_THIS_REPAIR: &str = "the union is a `this` parameter's type: write `this: unknown` (a plain call passes `void` as `this`, which `undefined` does not hold), or remove the parameter";
@@ -62,7 +65,7 @@ fn found(source: &str) -> Vec<Found> {
 fn rules(source: &str) -> Vec<Found> {
     found(source)
         .into_iter()
-        .filter(|(_, message, _)| [INITIALIZER, ASSERTION, VOID].contains(&message.as_str()))
+        .filter(|(_, message, _)| [INITIALIZER, ASSERTION, FIELD, VOID].contains(&message.as_str()))
         .collect()
 }
 
@@ -251,17 +254,81 @@ fn a_variables_definite_assignment_assertion_is_rejected_at_the_bang() {
 }
 
 #[test]
-fn a_definite_assignment_assertion_the_pin_rejects_and_a_fields_are_left() {
-    // With an initializer (TS1263) or of a `const` (TS1255), the pin's
-    // error alone; a class field's `!` is row `definite-assignment-field`'s
-    // (`Proposed`, D-872): TypeScript's.
-    let source = "let a!: number = 1;\nconst b!: number = 2;\nclass C {\n  x!: number;\n}\nconsole.log(a, b, new C());\n";
-    let found = found(source);
-    assert!(
-        found.iter().all(|(_, message, _)| message != ASSERTION),
-        "{found:#?}"
+fn a_definite_assignment_assertion_the_pin_rejects_is_left() {
+    // With an initializer (TS1263) or of a `const` (TS1255), and of a field
+    // that is static or has an initializer: the pin's error alone.
+    let source = "let a!: number = 1;\nconst b!: number = 2;\nclass C {\n  static x!: number;\n  y!: number = 1;\n}\nconsole.log(a, b, new C());\n";
+    assert_eq!(rules(source), [], "{:#?}", found(source));
+    assert_eq!(found(source).len(), 4, "{:#?}", found(source));
+}
+
+/// The finding at the `!` of a field `x` of the written type `ty`, whose
+/// repair declares `or_undefined`.
+fn field(name: &str, ty: &str, or_undefined: &str) -> Found {
+    (
+        "!".to_string(),
+        FIELD.to_string(),
+        vec![format!(
+            "remove the `!` and initialize the field, `{name}: {ty} = <value>;`, or assign it on every path through the constructor; a field that is first assigned later has a type that holds `undefined`, `{name}: {or_undefined};`"
+        )],
+    )
+}
+
+#[test]
+fn a_fields_definite_assignment_assertion_is_rejected_at_the_bang() {
+    for (class, expected) in [
+        // One nothing assigns, one a method does and one the constructor does.
+        (
+            "class A {\n  x!: number;\n}\nconsole.log(new A().x);\n",
+            field("x", "number", "number | undefined"),
+        ),
+        (
+            "class A {\n  x!: string;\n  open(): void {\n    this.x = \"a\";\n  }\n}\nnew A().open();\n",
+            field("x", "string", "string | undefined"),
+        ),
+        (
+            "class A {\n  x!: number;\n  constructor() {\n    this.x = 1;\n  }\n}\nconsole.log(new A().x);\n",
+            field("x", "number", "number | undefined"),
+        ),
+        // Private, readonly, of a string's name, of a compound type and of a
+        // type parameter's.
+        (
+            "class A {\n  #x!: number;\n  read(): number {\n    this.#x = 1;\n    return this.#x;\n  }\n}\nconsole.log(new A().read());\n",
+            field("#x", "number", "number | undefined"),
+        ),
+        (
+            "class A {\n  readonly \"a b\"!: () => number;\n}\nconsole.log(new A());\n",
+            field("\"a b\"", "() => number", "(() => number) | undefined"),
+        ),
+        (
+            "class A<T> {\n  x!: T;\n}\nconsole.log(new A<number>());\n",
+            field("x", "T", "T | undefined"),
+        ),
+    ] {
+        assert_eq!(rules(class), [expected], "{class}");
+    }
+    // One whose type holds `undefined`: the `!` says nothing.
+    let class = "class A {\n  x!: number | undefined;\n}\nconsole.log(new A().x);\n";
+    let repair =
+        "remove the `!`: the field's type holds the `undefined` it has before it is assigned";
+    assert_eq!(
+        rules(class),
+        [("!".to_string(), FIELD.to_string(), vec![repair.to_string()])]
     );
-    assert_eq!(found.len(), 2, "{found:#?}");
+}
+
+#[test]
+fn a_field_without_the_assertion_is_typescripts() {
+    for class in [
+        "class A {\n  x: number = 1;\n  y?: number;\n  z: number | undefined;\n  w: number;\n  constructor() {\n    this.w = 1;\n  }\n}\nconsole.log(new A());\n",
+        "abstract class A {\n  abstract x: number;\n}\nclass B extends A {\n  x = 1;\n}\nconsole.log(new B());\n",
+    ] {
+        assert_eq!(found(class), [], "{class}");
+    }
+    // Without the `!`, the pin checks the constructor (TS2564).
+    let unassigned = "class A {\n  x: number;\n}\nconsole.log(new A());\n";
+    assert_eq!(rules(unassigned), [], "{unassigned}");
+    assert_eq!(found(unassigned).len(), 1, "{unassigned}");
 }
 
 #[test]
@@ -766,4 +833,33 @@ fn a_dependencys_alias_of_a_union_with_void_is_rejected_at_the_reference() {
         "import type { W } from \"@acme/kit\";\nexport const k: W | number = 1;\n",
     )];
     assert_eq!(package_rules(&modules, &[&kit]), [void_alias("W")]);
+}
+
+#[test]
+fn a_field_of_an_alias_that_grows_is_repaired_within_a_time_bound() {
+    // Each alias names the one before it twice: the initial value the repair
+    // writes is not asked of a type of object members alone, of the row's
+    // field nor of TypeScript's TS2564.
+    let mut aliases = String::from("type L0<T> = Readonly<T> & Partial<T>;\n");
+    for i in 1..=20 {
+        let of = i - 1;
+        let _ = writeln!(
+            aliases,
+            "type L{i}<T> = Readonly<L{of}<T>> & Partial<L{of}<T>>;"
+        );
+    }
+    for mark in ["!", ""] {
+        let source = format!("{aliases}class C<T> {{ a{mark}: L20<T>; }}\nconsole.log(C);\n");
+        let started = Instant::now();
+        let found = found(&source);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let errors = found
+            .iter()
+            .filter(|(_, message, _)| !message.starts_with("this compiler cannot lower "));
+        assert_eq!(errors.count(), 1, "{found:#?}");
+    }
 }

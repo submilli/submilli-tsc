@@ -1,9 +1,10 @@
-//! Rows `early-error-rest-pattern` (the operator's O-183) and
-//! `early-error-constructor-accessor` (O-184): JavaScript's early errors
-//! that `tsc` accepts in these forms, rules of the layer after the check
-//! (D-231; PRF-013, D-863), which only add their errors in `submilli` mode,
-//! each with the row's repair. The lowering lowers both forms as
-//! TypeScript means them (D-371, D-380): there is no refusal to cover.
+//! Rows `early-error-rest-pattern` (the operator's O-183),
+//! `early-error-constructor-accessor` (O-184) and `catch-block-function`
+//! (O-591): JavaScript's early errors that `tsc` accepts in these forms,
+//! rules of the layer after the check (D-231; PRF-013, D-863; PRF-158),
+//! which only add their errors in `submilli` mode, each with the row's
+//! repair. The lowering lowers each form as TypeScript means it (D-371,
+//! D-380): there is no refusal to cover.
 //!
 //! - **`early-error-rest-pattern`** (STC0060): an object rest of an
 //!   assignment pattern (an object literal the pin's `isAssignmentTarget`
@@ -21,6 +22,13 @@
 //!   so named is JavaScript's own (only `prototype` is a static early
 //!   error), and a computed name (`get ["constructor"]()`) names no
 //!   constructor.
+//! - **`catch-block-function`** (STC0371): a function declared in a catch
+//!   clause's own block by the name of the clause's variable, or of one its
+//!   pattern binds (`catch (e) { function e() {} }`). JavaScript lets no
+//!   declaration of the block take the name; the pin reports a `let` or a
+//!   `const` only (TS2492). The error is at the function's name. A function
+//!   in a block of that block, which has its own names, is JavaScript's; an
+//!   overload with no body declares nothing.
 
 #![deny(
     clippy::unwrap_used,
@@ -40,7 +48,7 @@
     clippy::cast_precision_loss
 )]
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use submilli_front_end::compiler_error::CompilerFailure;
 
 use crate::ast::Ast;
@@ -62,11 +70,18 @@ const CONSTRUCTOR_ACCESSOR: &str = "A class accessor named 'constructor' is a sy
 /// The repair of a class accessor named `constructor` by a string.
 const CONSTRUCTOR_ACCESSOR_REPAIR: &str = "name the accessor otherwise";
 
+/// The error of a function named as the variable of its catch clause.
+const CATCH_BLOCK_FUNCTION: &str = "A function declared in a catch block by the name of the clause's variable is a syntax error in JavaScript and is excluded from this language profile.";
+
+/// The repair of a function named as the variable of its catch clause.
+const CATCH_BLOCK_FUNCTION_REPAIR: &str = "rename the function or the clause's variable, or leave the variable out (`catch { … }`), which the block cannot read beside the function";
+
 /// A finding of the rules.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Finding {
     RestPattern,
     ConstructorAccessor,
+    CatchBlockFunction,
 }
 
 impl Finding {
@@ -74,6 +89,7 @@ impl Finding {
         match self {
             Finding::RestPattern => Stc::RestPatternTarget,
             Finding::ConstructorAccessor => Stc::ConstructorAccessor,
+            Finding::CatchBlockFunction => Stc::CatchBlockFunction,
         }
     }
 
@@ -81,6 +97,7 @@ impl Finding {
         match self {
             Finding::RestPattern => REST_PATTERN,
             Finding::ConstructorAccessor => CONSTRUCTOR_ACCESSOR,
+            Finding::CatchBlockFunction => CATCH_BLOCK_FUNCTION,
         }
     }
 
@@ -88,11 +105,12 @@ impl Finding {
         match self {
             Finding::RestPattern => REST_PATTERN_REPAIR,
             Finding::ConstructorAccessor => CONSTRUCTOR_ACCESSOR_REPAIR,
+            Finding::CatchBlockFunction => CATCH_BLOCK_FUNCTION_REPAIR,
         }
     }
 }
 
-/// The errors of the two rows over the caller's sources, in the caller's
+/// The errors of the three rows over the caller's sources, in the caller's
 /// order and by position in each; none where the pin reports an error
 /// (`pin_errors`) within the finding's node.
 ///
@@ -115,15 +133,18 @@ pub(crate) fn check(
                 stack.push(child);
                 false
             });
-            let Some((at, finding)) = finding(ast, &mut patterns, node) else {
-                continue;
-            };
-            let start = get_token_pos_of_node(ast, at, root, false);
-            let span = files.span(root, start, at.end(ast))?;
-            if pin_errors.any_within(span) {
-                continue;
+            let one = finding(ast, &mut patterns, node);
+            let functions = catch_block_functions(ast, node)
+                .into_iter()
+                .map(|name| (name, Finding::CatchBlockFunction));
+            for (at, finding) in one.into_iter().chain(functions) {
+                let start = get_token_pos_of_node(ast, at, root, false);
+                let span = files.span(root, start, at.end(ast))?;
+                if pin_errors.any_within(span) {
+                    continue;
+                }
+                found.push((start, at.end(ast), finding));
             }
-            found.push((start, at.end(ast), finding));
         }
         found.sort_unstable();
         for (start, end, finding) in found {
@@ -165,6 +186,53 @@ fn finding(ast: &Ast, patterns: &mut Patterns, node: Node) -> Option<(Node, Find
         }
         _ => None,
     }
+}
+
+/// The names of the functions that `node`, a catch clause, declares in its
+/// block by a name its variable binds.
+fn catch_block_functions(ast: &Ast, node: Node) -> Vec<Node> {
+    if node.kind(ast) != SyntaxKind::CatchClause || node.variable_declaration(ast).is_nil() {
+        return Vec::new();
+    }
+    let functions: Vec<Node> = node
+        .block(ast)
+        .statements(ast)
+        .iter()
+        .filter(|statement| {
+            statement.kind(ast) == SyntaxKind::FunctionDeclaration
+                && statement.body(ast).is_some()
+                && statement.name(ast).is_some()
+        })
+        .map(|function| function.name(ast))
+        .collect();
+    if functions.is_empty() {
+        return functions;
+    }
+    let mut bound = FxHashSet::default();
+    // An explicit stack: a pattern nests as deep as the parser allows.
+    let mut targets = vec![node.variable_declaration(ast).name(ast)];
+    while let Some(target) = targets.pop() {
+        match target.kind(ast) {
+            SyntaxKind::Identifier => {
+                bound.insert(target.text(ast).to_owned());
+            }
+            SyntaxKind::ObjectBindingPattern | SyntaxKind::ArrayBindingPattern => {
+                // (An element left out binds nothing.)
+                targets.extend(
+                    target
+                        .elements(ast)
+                        .iter()
+                        .map(|element| element.name(ast))
+                        .filter(|name| name.is_some()),
+                );
+            }
+            _ => {}
+        }
+    }
+    functions
+        .into_iter()
+        .filter(|name| bound.contains(name.text(ast)))
+        .collect()
 }
 
 /// Whether each object or array literal asked about is an assignment

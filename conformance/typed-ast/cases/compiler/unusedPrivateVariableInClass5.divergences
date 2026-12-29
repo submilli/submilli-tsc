@@ -1,1 +1,6 @@
 types: 2 of 7 tsc entries compared, 0 differ
+
+errors:
+line 2: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
+line 3: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
+line 4: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)

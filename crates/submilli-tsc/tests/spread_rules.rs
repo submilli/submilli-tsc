@@ -2,8 +2,9 @@
 //! which parameter takes a value (PRF-007, `spread_rules`; row
 //! `spread-position-shift`, O-145, STC0091) or whose elements TypeScript
 //! checks against one of several (row `spread-over-optionals`, O-294, of the
-//! same code), through the API. TypeScript
-//! accepts each rejected program.
+//! same code), or whose optional elements TypeScript counts among a rest
+//! parameter's (row `optional-spread-last`, O-583; PRF-158), through the
+//! API. TypeScript accepts each rejected program.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -446,4 +447,230 @@ fn a_spread_that_shifts_a_rest_parameters_own_elements_is_rejected() {
     ] {
         accepted(source);
     }
+}
+
+/// The message of the row `optional-spread-last`.
+fn leaves(spread: &str, count: usize, ty: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!(
+        "TypeScript gives the parameter `xs` each optional element of `{spread}`, but its length, known only at run time, may leave {count} element{plural} there, which is no value of its type `{ty}`"
+    )
+}
+
+#[test]
+fn a_tuples_optional_elements_that_end_the_arguments_are_counted_by_a_rest_parameter() {
+    // Row `optional-spread-last` (O-583).
+    const PAIR: &str = "[number | undefined] | [string, string]";
+    for (parameters, spread, call, count, ty) in [
+        (
+            "a: number, ...xs: [number | undefined] | [string, string]",
+            "[number, number?]",
+            "f(...s)",
+            0,
+            PAIR,
+        ),
+        // The tuple begins within the rest parameter, or before it by a
+        // spread of a known length, or an empty one follows.
+        (
+            "a: number, ...xs: [number | undefined] | [string, string]",
+            "[number?]",
+            "f(1, ...s)",
+            0,
+            PAIR,
+        ),
+        (
+            "...xs: [number, number, number | undefined] | [string]",
+            "[number, number?]",
+            "f(...one, ...s)",
+            2,
+            "[string] | [number, number, number | undefined]",
+        ),
+        (
+            "a: number, ...xs: [number | undefined] | [string, string]",
+            "[number, number?]",
+            "f(...s, ...none)",
+            0,
+            PAIR,
+        ),
+        // Of one tuple, and of a length between two its type has.
+        (
+            "a: number, ...xs: [number | undefined]",
+            "[number, number?]",
+            "f(...s)",
+            0,
+            "[number | undefined]",
+        ),
+        (
+            "...xs: [number] | [number, number | undefined, number | undefined]",
+            "[number, number?, number?]",
+            "f(...s)",
+            2,
+            "[number] | [number, number | undefined, number | undefined]",
+        ),
+    ] {
+        let source = format!(
+            "function f({parameters}): number {{ return xs.length; }}\nfunction g(s: {spread}, one: [number], none: []): number {{ return {call}; }}\n"
+        );
+        rejected(&source, &[("...s", &leaves("s", count, ty))]);
+    }
+    // Of a class's constructor, and of a type parameter the call infers from
+    // the spread.
+    rejected(
+        "class C { constructor(a: number, ...xs: [number | undefined]) { console.log(a, xs.length); } }\nfunction g(s: [number, number?]): C { return new C(...s); }\n",
+        &[("...s", &leaves("s", 0, "[number | undefined]"))],
+    );
+    rejected(
+        "function f<T extends readonly unknown[]>(...xs: T): T { return xs; }\nfunction g(s: [number, number?]): number { return f(...s).length; }\n",
+        &[("...s", &leaves("s", 1, "[number, number | undefined]"))],
+    );
+}
+
+#[test]
+fn a_run_of_optional_elements_that_a_rest_parameter_takes_is_accepted() {
+    for (parameters, spread, call) in [
+        // Each shorter run is a member's, or an array's.
+        (
+            "a: number, ...xs: [number?]",
+            "[number, number?]",
+            "f(...s)",
+        ),
+        (
+            "a: number, ...xs: [] | [number | undefined] | [string, string]",
+            "[number, number?]",
+            "f(...s)",
+        ),
+        (
+            "...xs: [number] | [number, number | undefined]",
+            "[number, number?]",
+            "f(...s)",
+        ),
+        (
+            "a: number, ...xs: (number | undefined)[]",
+            "[number, number?]",
+            "f(...s)",
+        ),
+        // It ends before the rest parameter, or its elements are there.
+        (
+            "a: number, b?: number, ...xs: [] | [string]",
+            "[number, number?]",
+            "f(...s)",
+        ),
+        (
+            "a: number, ...xs: [number | undefined] | [string, string]",
+            "[number, number]",
+            "f(...s)",
+        ),
+        ("a: number, b?: number", "[number, number?]", "f(...s)"),
+    ] {
+        accepted(&format!(
+            "function f({parameters}): void {{}}\nfunction g(s: {spread}): void {{ {call}; }}\n"
+        ));
+    }
+}
+
+/// A function of any arguments.
+const GENERIC: &str = "function f<U extends unknown[]>(...xs: U): number { return xs.length; }\n";
+
+#[test]
+fn a_spread_of_a_type_parameter_or_a_union_beside_optional_elements_is_one_element() {
+    // TypeScript passes a value of a type parameter on as it is, so that a
+    // wrapper gives its function each run it was given.
+    for source in [
+        "function memo<A extends [string, number?]>(f: (...a: A) => string): (...a: A) => string { return (...a: A) => f(...a); }\nconsole.log(memo);\n",
+        "function g<U extends (number | undefined)[]>(...xs: U): number { return xs.length; }\nfunction f<T extends [number?]>(t: T): number { return g(...t); }\nf([]);\n",
+    ] {
+        accepted(source);
+    }
+    // Each run is of a member beside what the spread before gives. (The
+    // lowering refuses the call.)
+    let refused = found(
+        "function f(...xs: [number, number, (number | undefined)?] | [string]): number { return xs.length; }\nfunction g(u: [number, number] | [number, 1], o: [number?]): number { return f(...u, ...o); }\n",
+    );
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert!(refused[0].1.contains("cannot lower"), "{refused:#?}");
+    // Before a tuple's optional elements, it is one element of the tuple
+    // the rest parameter takes, of as many values as it has.
+    for (function, call, count, ty) in [
+        (
+            GENERIC,
+            "function g(u: [number] | [string], o: [number?]): number { return f(...u, ...o); }\n",
+            1,
+            "[string, number | undefined] | [number, number | undefined]",
+        ),
+        (
+            GENERIC,
+            "function g(u: [number, number] | [string, number], o: [number?]): number { return f(...u, ...o); }\n",
+            2,
+            "[string, number, number | undefined] | [number, number, number | undefined]",
+        ),
+        (
+            GENERIC,
+            "function g<A extends [number]>(u: A, o: [number?]): number { return f(...u, ...o); }\n",
+            1,
+            "[...A, number | undefined]",
+        ),
+    ] {
+        rejected(
+            &format!("{function}{call}"),
+            &[("...o", &leaves("o", count, ty))],
+        );
+    }
+    // TypeScript's own error at the call stands alone.
+    let own = found(
+        "function f(...xs: [number | undefined]): number { return xs.length; }\nfunction g<T extends [number?]>(t: T): number { return f(...t); }\n",
+    );
+    assert_eq!(own.len(), 1, "{own:#?}");
+    assert!(!own[0].1.starts_with("TypeScript gives"), "{own:#?}");
+}
+
+#[test]
+fn the_runs_of_a_tuple_that_doubles_are_checked_within_a_time_bound() {
+    // Each length of 8,192 optional elements is of the rest parameter by two
+    // of its members together, none of which takes them all.
+    let mut source = String::from("type A0 = [number?];\n");
+    for power in 1..=13 {
+        let half = power - 1;
+        let _ = writeln!(source, "type A{power} = [...A{half}, ...A{half}];");
+    }
+    source.push_str("function f(...xs: [true, ...A13] | [false, ...A13]): void {}\nfunction g(o: [boolean, ...A13]): void {\n");
+    source.push_str(&"  f(...o);\n".repeat(20));
+    source.push_str("}\n");
+    // Beside a union of 1,000 tuples, each length is a tuple for each.
+    let digits: Vec<String> = (0..10).map(|digit| format!("'{digit}'")).collect();
+    let digit = format!("${{{}}}", digits.join(" | "));
+    let _ = writeln!(
+        source,
+        "type S = `{digit}{digit}{digit}`;\ntype D<X> = X extends string ? [X] : never;\nfunction h(...xs: [`0${{string}}`, ...A9] | [`${{1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}}${{string}}`, ...A9]): void {{}}\nfunction k(u: D<S>, o: A9): void {{ h(...u, ...o); }}"
+    );
+    let started = Instant::now();
+    accepted(&source);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn many_runs_of_a_wide_tuple_are_checked_within_a_time_bound() {
+    // A tuple of 150 optional elements, whose each length but the first is a
+    // member's of the rest parameter, in 200 calls.
+    let mut source = String::from("type S = [");
+    source.push_str(&"number?, ".repeat(150));
+    source.push_str("];\ntype R = ");
+    for length in 1..=150 {
+        let _ = write!(source, " | [{}]", "number | undefined, ".repeat(length));
+    }
+    source.push_str(";\nfunction f(...xs: R): void {}\nfunction g(s: S): void {\n");
+    for _ in 0..200 {
+        source.push_str("  f(...s);\n");
+    }
+    source.push_str("}\n");
+    let started = Instant::now();
+    assert_eq!(found(&source).len(), 200);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
 }

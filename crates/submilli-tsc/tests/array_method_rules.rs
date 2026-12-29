@@ -548,11 +548,10 @@ fn a_value_added_to_a_tuple_of_a_rest_element_must_be_one_of_its_place() {
         ("p: [number, ...string[]], s: string[]", "p.push(...s)"),
         ("p: [number, ...number[]]", "p.push(1)"),
         ("p: [number, ...number[]]", "p.unshift(1)"),
-        ("p: [number | string, ...string[]]", "p.unshift(\"a\")"),
         // Each value of `unshift` at its own place.
-        ("p: [number, ...string[]]", "p.unshift(1, \"a\")"),
+        ("p: [number, ...(number | string)[]]", "p.unshift(1, \"a\")"),
         (
-            "p: [number, ...string[]], v: [number, string]",
+            "p: [number, ...(number | string)[]], v: [number, string]",
             "p.unshift(...v)",
         ),
     ] {
@@ -1120,4 +1119,165 @@ fn an_array_from_of_elements_or_of_none_read_is_accepted() {
     // The pin's error in the call is the one error.
     let unknown = found("const xs: number[] = Array.from({ length: nope });\nconsole.log(xs);\n");
     assert_eq!(unknown.len(), 1, "{unknown:?}");
+}
+
+#[test]
+fn a_call_that_moves_a_tuples_elements_beside_a_rest_element_is_rejected() {
+    // Row `tuple-rest-moved-elements` (O-590): an `unshift` moves the
+    // elements up to the rest element as many places on as it adds values, or
+    // any number where a spread gives them.
+    for (parameter, call, moved, ty) in [
+        (
+            "p: [number, string, ...string[]]",
+            "p.unshift(0)",
+            "number",
+            "[number, string, ...string[]]",
+        ),
+        (
+            "p: [number, ...string[]]",
+            "p.unshift(1, \"a\")",
+            "number",
+            "[number, ...string[]]",
+        ),
+        (
+            "p: [number | string, ...string[]]",
+            "p.unshift(\"a\")",
+            "string | number",
+            "[string | number, ...string[]]",
+        ),
+        (
+            "p: [number?, ...string[]]",
+            "p.unshift(1)",
+            "number | undefined",
+            "[(number | undefined)?, ...string[]]",
+        ),
+        (
+            "p: [number, string, number, string, ...(number | string)[]]",
+            "p.unshift(0)",
+            "number",
+            "[number, string, number, string, ...(string | number)[]]",
+        ),
+    ] {
+        rejected_call(
+            parameter,
+            call,
+            &format!(
+                "`unshift` moves the element of type `{moved}` of the tuple `p` to where its type `{ty}` says another element is"
+            ),
+            TUPLE_REPAIR,
+        );
+    }
+    // A `push` puts a value where an optional element is missing, or past the
+    // values before it.
+    for (parameter, call, value, ty) in [
+        (
+            "p: [number, string?, ...boolean[]]",
+            "p.push(true)",
+            "true",
+            "[number, (string | undefined)?, ...boolean[]]",
+        ),
+        (
+            "p: [number, string?, ...boolean[]], b: boolean[]",
+            "p.push(...b)",
+            "boolean",
+            "[number, (string | undefined)?, ...boolean[]]",
+        ),
+        (
+            "p: [number, string?, boolean?, ...(string | boolean)[]]",
+            "p.push(\"a\")",
+            "\"a\"",
+            "[number, (string | undefined)?, (boolean | undefined)?, ...(string | boolean)[]]",
+        ),
+        // The second of two, which the first optional element's place is not
+        // for.
+        (
+            "p: [number, (string | boolean)?, string?, ...(string | boolean)[]]",
+            "p.push(\"a\", true)",
+            "true",
+            "[number, (string | boolean | undefined)?, (string | undefined)?, ...(string | bo…",
+        ),
+    ] {
+        rejected_call(
+            parameter,
+            call,
+            &format!(
+                "`push` puts a value of type `{value}` in the tuple `p`, where its type `{ty}` says another element is"
+            ),
+            TUPLE_REPAIR,
+        );
+    }
+}
+
+#[test]
+fn a_call_that_moves_each_element_to_a_place_that_takes_it_is_accepted() {
+    for (parameter, call) in [
+        ("p: [number, number, ...number[]]", "p.unshift(0)"),
+        ("p: [number, ...(number | string)[]]", "p.unshift(0)"),
+        // Two places on, where the types repeat.
+        (
+            "p: [number, string, number, string, ...(number | string)[]]",
+            "p.unshift(0, \"a\")",
+        ),
+        // The elements after the rest element keep their places from the end.
+        ("p: [...number[], string]", "p.unshift(1)"),
+        // No value, none moved.
+        ("p: [number, ...string[]], n: []", "p.unshift(...n)"),
+        ("p: [number, ...string[]]", "p.unshift()"),
+        ("p: [number, string?, ...boolean[]]", "p.push()"),
+        // Each place from the first optional element's takes the value, or
+        // each from the one past the value before it.
+        ("p: [number, string?, ...string[]]", "p.push(\"a\")"),
+        (
+            "p: [number, string?, ...(string | boolean)[]]",
+            "p.push(\"a\", true)",
+        ),
+        ("p: [number, string, ...boolean[]]", "p.push(true)"),
+        // As many places on as the single values are, or further.
+        (
+            "p: [number, string, ...(string | number)[]], xs: number[]",
+            "p.unshift(0, \"b\", ...xs)",
+        ),
+    ] {
+        assert_eq!(found_in_call(parameter, call), [], "{parameter}: {call}");
+    }
+}
+
+#[test]
+fn many_values_added_to_a_wide_tuple_are_checked_within_a_time_bound() {
+    // 1,000 values of one type, and 200 of types of their own, pushed on a
+    // tuple of 200 optional elements, in 20 calls each.
+    let mut source = String::from("type P = [number, ");
+    source.push_str(&"(number | string)?, ".repeat(200));
+    source.push_str("...(number | string)[]];\nfunction f(p: P, n: number): void {\n");
+    let same = "n, ".repeat(1_000);
+    let other: Vec<String> = (0..200).map(|i| i.to_string()).collect();
+    for _ in 0..20 {
+        let _ = writeln!(source, "  p.push({same});\n  p.push({});", other.join(", "));
+    }
+    source.push_str("}\n");
+    // 8,192 values pushed on as many optional elements, and moved by them.
+    source.push_str("type A0 = [number?];\ntype B0 = [number];\n");
+    for power in 1..=13 {
+        let half = power - 1;
+        let _ = writeln!(
+            source,
+            "type A{power} = [...A{half}, ...A{half}];\ntype B{power} = [...B{half}, ...B{half}];"
+        );
+    }
+    source.push_str(
+        "function g(p: [number, ...A13, ...(number | undefined)[]], q: B13, n: number[]): void {\n",
+    );
+    source.push_str(&"  p.push(...q);\n  p.unshift(...n);\n".repeat(20));
+    source.push_str("}\n");
+    let started = Instant::now();
+    let errors: Vec<_> = found(&source)
+        .into_iter()
+        .filter(|(_, message, _)| !message.starts_with("this compiler cannot lower "))
+        .collect();
+    assert_eq!(errors, []);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
 }

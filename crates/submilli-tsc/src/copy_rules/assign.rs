@@ -30,10 +30,10 @@
 
 use rustc_hash::FxHashSet;
 
-use crate::ast::{Ast, skip_parentheses};
+use crate::ast::{Ast, skip_outer_expressions, skip_parentheses};
 use crate::prelude::{
-    AccessFlags, Checker, Name, Node, SignatureId, SymbolFlags, SymbolId, SyntaxKind, TypeFlags,
-    TypeId, is_numeric_literal_name,
+    AccessFlags, Checker, Name, Node, OuterExpressionKinds, SignatureId, SymbolFlags, SymbolId,
+    SyntaxKind, TypeFlags, TypeId, is_numeric_literal_name,
 };
 use crate::quoting::shortened;
 use crate::sources::text_of;
@@ -155,6 +155,72 @@ pub(super) fn misfits(
         }
     }
     found
+}
+
+/// A method of the target's that a source of a call of `Object.assign`
+/// replaces (row `method-write-by-call`, O-595).
+#[derive(Clone, Copy)]
+pub(crate) struct Replaced {
+    /// The argument that is the target.
+    pub(crate) onto: Node,
+    /// The source whose property it is.
+    pub(crate) at: Node,
+    pub(crate) method: SymbolId,
+}
+
+/// The first method of the target's type that each source of the call `call`
+/// of `Object.assign`, resolved to `signature`, has a property of the name
+/// of, by `replaced`, which [`replaced_method`] answers. None where the
+/// target is an object literal written there, cast or not: no other value
+/// holds it at a type of its own, and what a source writes is held to its
+/// members (row `object-assign-member-type`).
+pub(crate) fn replaced_methods(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    call: Node,
+    signature: SignatureId,
+    mut replaced: impl FnMut(&mut Checker<'_>, TypeId, TypeId) -> Option<SymbolId>,
+) -> Vec<Replaced> {
+    let mut sources = sources(checker, ast, call, signature).into_iter();
+    let Some((onto, target)) = sources.next() else {
+        return Vec::new();
+    };
+    let made = skip_outer_expressions(ast, onto, OuterExpressionKinds::OEK_ALL);
+    if made.kind(ast) == SyntaxKind::ObjectLiteralExpression {
+        return Vec::new();
+    }
+    sources
+        .filter_map(|(at, source)| {
+            let method = replaced(checker, target, source)?;
+            Some(Replaced { onto, at, method })
+        })
+        .collect()
+}
+
+/// The first method of a value of the type `target` (of a member of its
+/// union, of its base constraint) that an own property of one of `source`
+/// has the name of.
+pub(crate) fn replaced_method(
+    checker: &mut Checker<'_>,
+    ast: &Ast,
+    target: TypeId,
+    source: TypeId,
+) -> Option<SymbolId> {
+    checker.begin_query();
+    let target = checker.get_base_constraint_or_type(target);
+    let targets = union_members(checker, target);
+    for source in own_parts(checker, source) {
+        for property in checker.get_properties_of_type(source).iter().copied() {
+            let name = checker.sym(property).name;
+            for &target in &targets {
+                let member = checker.get_property_of_type(target, &name);
+                if member.is_some() && crate::member_rules::is_method(checker, ast, member) {
+                    return Some(member);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Whether a spread of a value of the type `ty` is of its members: of no
@@ -811,7 +877,8 @@ fn takes(checker: &mut Checker<'_>, member: TypeId, written: TypeId) -> bool {
 /// type by the rows of its calls: what a caller that passes `target`'s
 /// parameters gets is not of `target`'s result (O-215 to O-217), a source
 /// writes what a member of an argument before it does not take
-/// ([`misfits`]), a parameter's type is not known ([`is_open`]), the result
+/// ([`misfits`]) or a method of the target's ([`replaced_methods`]), a
+/// parameter's type is not known ([`is_open`]), the result
 /// has a method of an interface's source
 /// (O-169), or the target is the `console` (O-151).
 pub(crate) fn is_mistyped_at(
@@ -834,6 +901,13 @@ pub(crate) fn is_mistyped_at(
     // or built from one, no rule reads what an instance passes (a string,
     // a class's instance).
     if passed.iter().any(|&argument| is_open(checker, argument)) {
+        return true;
+    }
+    if let Some((&onto, sources)) = passed.split_first()
+        && sources
+            .iter()
+            .any(|&source| replaced_method(checker, ast, onto, source).is_some())
+    {
         return true;
     }
     let mut before: Vec<TypeId> = Vec::with_capacity(passed.len());

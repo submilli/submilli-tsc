@@ -4865,9 +4865,9 @@ INT-030.
 
 ## I-288 — A function declared in a catch block of the catch variable's name
 
-- Closed by PRF-009 (2026-12-27, D-1088): written as the `Proposed` row
-  `catch-block-function`, the operator's to decide; TypeScript's behavior
-  until then.
+- Closed by PRF-009 (2026-12-27, D-1088): written as row
+  `catch-block-function`, which PRF-158 built (O-591, STC0371). A `let`, a
+  `const` or a class of that name is I-2338.
 - Program (found by INT-056's rust review, round 1, 2026-11-23):
   `function main(): number { let t = 0; try { t = 1; } catch (e) {
   function e() { return 2; } t = e(); } return t; }`.
@@ -14825,7 +14825,10 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   operator's to decide): STC0078 at an `Object.assign` whose target's type
   has a method a source's property names; a generic setter reaches only by
   a rule at its calls.
-- Owner: PRF-158 (approved, D-1448).
+- Status: closed by PRF-158 (D-1504): STC0078 at each source of such an
+  `Object.assign` (O-595). Of a generic setter, and of a literal's computed key
+  of no literal type (`Object.assign(k, { [key]: v })`), TypeScript's behavior
+  is kept, by the operator's answer.
 
 ## I-830 — An overload's return type is related to its implementation's either way
 
@@ -17389,8 +17392,7 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - TypeScript: no error; JavaScript reads the moved element at another's type.
   The type of such a tuple is a planned refusal of the lowering, so no program
   runs so yet.
-- Fix: STC0092 there too, once the operator approves the row.
-- Owner: PRF-158 (approved, D-1448).
+- Status: closed by PRF-158 (O-590, D-1505): STC0092 there too.
 
 ## I-1257 — A property a literal's spread may hold is `undefined` in a union that lists it
 
@@ -17399,8 +17401,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   an `o: { a: number; b?: number } | undefined` and an `x: { a: number }` that
   holds a `b: "s"`.
 - TypeScript: no error; JavaScript, and the lowered program, give the string.
-- Fix: STC0093 there too, once the operator approves the row.
-- Owner: PRF-158 (approved, D-1448).
+- Status: closed by PRF-158 (O-584, D-1506): STC0093 there too. Of a value
+  that a variable holds, I-2337.
 
 ## I-1259 — An equality in a function whose result is inferred may leave out a type its object is of
 
@@ -17595,8 +17597,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   [number, number?] = [1]` (I-410's last form, INT-083).
 - TypeScript: accepts it; by its types `xs.length` is `1` or `2`. JavaScript
   and ours: `0`.
-- `Proposed` row `optional-spread-last`.
-- Owner: PRF-158 (approved, D-1448).
+- Status: closed by PRF-158 (row `optional-spread-last`, O-583, D-1502):
+  STC0091 there.
 
 ## I-1350 — `Object.assign` onto a primitive throws in the back end
 
@@ -17836,7 +17838,8 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
   object type keeps the array where it is viewed at the intersection, tested or not.
 - Upstream issue: SUB-2816 (the Submilli team's `interpreter` project). Records: row
   `array-intersection-view` (§12); parity
-  `1201_elements_beside_an_index_signature.ts`, in the ledger.
+  `1201_elements_beside_an_index_signature.ts` and
+  `1316_a_method_read_through_an_index_signature_by_an_element.ts`, in the ledger.
 
 ## I-1435 — Upstream note: a built-in constructor's function read by name is another function than the static
 
@@ -20277,3 +20280,69 @@ but not with the one STC0065 the row describes. TypeScript (tsc 6.0.3
 - Fix: to know, once the return types are inferred, which member's type has the read's in it, and leave out that one
   alone; or the lowering's form of such a type.
 - Owner: PRF-217.
+
+## I-2336 — A template that reads a field before its constructor assigns it throws
+
+- Found by PRF-158 (2026-12-29), while it rewrote parity `1099` with no `!`; its review base does the same:
+  `class A { name: string; constructor(use: (a: A) => void) { use(this); this.name = "end"; } } function main():
+  string { let got = ""; new A((a) => { got = `${a.name}${a.name}`; }); return got; }`.
+- TypeScript: accepted. JavaScript: `undefinedundefined`. Here: `TypeError: type mismatch: expected string, got
+  undefined`, as `a.name + 1` gives. `String(a.name)`, `a.name ?? "d"` and `a.name || 5` take the `undefined`
+  (parity `1099`, PRF-034).
+- The throw is what the operator asks of an instance field read before it is set (O-165, row
+  `instance-field-early-read`): the value is none of the field's type, and the program stops where it is used
+  at that type. An operator that is written for an `undefined` takes it, which nothing goes wrong by.
+- Status: closed, by O-165 (PRF-158).
+
+## I-2337 — A variable that holds a union folded with a literal that spreads reads a member the literal may hold
+
+- Found by PRF-158 (2026-12-29); its review base accepts it too: `function f(o: { a: number; b?: number } |
+  undefined, x: { a: number }): number | undefined { const y = o ?? { ...x }; return y.b; }`, called with
+  `undefined` and a held `{ a: 1, b: "s" }`. The same of an object rest (`const { a, ...r } = o ?? { ...x };
+  r.b`) and of `"b" in y`. And of a literal that spreads the joined value, whose type then lists the member:
+  `({ ...(o ?? { ...x }) }).b`.
+- TypeScript: accepted. JavaScript: the string.
+- Row `spread-normalized-member` (O-584) is of a read of the joined value itself. What a value that is held may
+  hold unlisted is row `optional-width-of-spread-literals` (O-600), which the operator dropped: TypeScript's
+  behavior is kept.
+- Status: closed, by O-600 (PRF-158, D-1506).
+
+## I-2338 — A `let`, a `const` or a class in a catch block takes the name of an annotated clause variable
+
+- Found by PRF-158 (2026-12-29): `try { throw new Error("m"); } catch (e: unknown) { const e = 2; return e; }`,
+  and `catch (e) { class e {} }`.
+- TypeScript: no error (TS2492 only of a `let` or a `const` where the variable has no annotation). JavaScript:
+  `SyntaxError: Identifier 'e' has already been declared`. Here: the `const` runs as TypeScript reads it; the
+  class is a planned refusal (STC0053).
+- Never reported to microsoft/TypeScript (AGENTS.md).
+- Fix: `Proposed` row `catch-block-declaration` (O-653): STC0371 there too.
+- Owner: PRF-225, once the operator decides it.
+- Status: open.
+
+## I-2339 — A spread writes over a member written before it, unlisted
+
+- Found by PRF-158's search of generated programs (2026-12-29); its review base does the same: `function f(x: { a:
+  number }): number { return { b: 1, ...x }.b; } function main(): string { const held = { a: 1, b: "s" }; return
+  String(f(held)); }`.
+- TypeScript: accepted, `b` a `number`. JavaScript, and here: `s`.
+- `Proposed` row `spread-over-written-member` (O-654), with the recommendation to keep TypeScript's behavior.
+- Owner: PRF-225, once the operator decides it.
+- Status: open.
+
+## I-2340 — The rules of a tuple's calls and spreads relate each type of a wide one to each value's
+
+- Found by PRF-158's rust review (2026-12-29). A `push` of 2,000 values of object types of their own on a tuple of
+  2,000 optional elements of theirs asks each value of each element (STC0092, row `tuple-rest-moved-elements`):
+  1.2 s more than the base's 3.1 s for 230 KB of source, and 2.8 s where the base takes 0.12 s in another form. An
+  `unshift` of a spread of any length asks each element's type of each later one's: 1,500 interfaces, 0.86 s for the
+  base's 0.04 s. Each ends, and grows as the product of the two.
+- And a limit: the tuples made for each length of a last spread's optional elements (STC0091, row
+  `optional-spread-last`) have at most 200,000 elements in a program (counted for each choice of a union before it), and a call at most 1,000 choices of its
+  unions' members; past either TypeScript's answer is kept. A tuple of 600 optional elements into a union that
+  takes each length by two members together reaches the first.
+- Nor is a last spread asked about after a spread of unknown length (`cb(...a, ...o)` of an `A extends readonly
+  unknown[]` and an `o: [number?]`, into `[...A, number | undefined]`), or of an `A extends []`: TypeScript's answer, and
+  the base's.
+- Fix: relate the distinct types once, by the suffix they are asked of; decide a length from the one before it.
+- Owner: HRD-002.
+- Status: open.

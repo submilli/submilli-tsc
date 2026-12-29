@@ -1,4 +1,5 @@
-//! Each rejected program of the layer rows of PRF-052, PRF-061 and PRF-157 in both modes: `pin`
+//! Each rejected program of the layer rows of PRF-052, PRF-061, PRF-157 and
+//! PRF-158 in both modes: `pin`
 //! mode, TypeScript's check, reports nothing of it, and `submilli` mode the
 //! row's one error. The rows' own tests hold the messages and repairs
 //! (`array_method_rules`, `spread_rules`, `absent_member_rules`, `copy_rules`).
@@ -41,107 +42,144 @@ fn rejected_by_its_row_alone(code: &str, source: &str) {
     assert_eq!(ours, [code], "{source}");
 }
 
+/// A program of each row of the layer, and the code that rejects it.
+const REJECTED: &[(&str, &str)] = &[
+    // `concat-array-element` (O-251).
+    (
+        "STC0155",
+        "const rows: number[][] = [[0]];\nconsole.log(rows.concat([1, 2]).length);\n",
+    ),
+    // `tuple-element-order` (O-252).
+    (
+        "STC0156",
+        "const p: [number, string] = [1, \"a\"];\np.reverse();\n",
+    ),
+    (
+        "STC0156",
+        "const p: [number, string] = [1, \"a\"];\np.fill(\"z\");\n",
+    ),
+    // `spread-over-optionals` (O-294).
+    (
+        "STC0091",
+        "function f(a: number, b?: string, c?: boolean): string { return typeof c; }\nconst xs: string[] = [\"a\", \"b\"];\nf(1, ...xs);\n",
+    ),
+    // `tuple-rest-mutators` (O-295).
+    (
+        "STC0092",
+        "const p: [number, ...string[]] = [1];\np.pop();\n",
+    ),
+    // `held-literal-default` (O-296).
+    (
+        "STC0093",
+        "const e = [];\ne.push({ a: 1 });\nconst { b = 2 } = e[0];\nconsole.log(b);\n",
+    ),
+    // `folded-literal-member` (O-297).
+    (
+        "STC0093",
+        "function read(o: { a: number } | {} | undefined): number | undefined { return (o ?? {}).a; }\nread({});\n",
+    ),
+    // `definite-assignment-field` (O-593).
+    (
+        "STC0063",
+        "class A { x!: number; }\nconsole.log(new A().x);\n",
+    ),
+    // `method-write-by-call` (O-595).
+    (
+        "STC0078",
+        "class A { m(): number { return 1; } }\nObject.assign(new A(), { m: () => 5 });\n",
+    ),
+    // `catch-block-function` (O-591).
+    (
+        "STC0371",
+        "try { console.log(1); } catch (e) { function e(): number { return 2; } console.log(e()); }\n",
+    ),
+    // `optional-spread-last` (O-583).
+    (
+        "STC0091",
+        "function opt(a: number, ...xs: [number | undefined] | [string, string]): number { return xs.length; }\nconst short: [number, number?] = [1];\nopt(...short);\n",
+    ),
+    // `tuple-rest-moved-elements` (O-590).
+    (
+        "STC0092",
+        "const p: [number, string, ...string[]] = [1, \"a\"];\np.unshift(0);\n",
+    ),
+    (
+        "STC0092",
+        "const p: [number, string?, ...boolean[]] = [1];\np.push(true);\n",
+    ),
+    // `spread-normalized-member` (O-584).
+    (
+        "STC0093",
+        "function f(o: { a: number; b?: number } | undefined, x: { a: number }): number | undefined { return (o || { ...x }).b; }\nf(undefined, { a: 1 });\n",
+    ),
+    // `optional-spread-generic-rest` (O-170), of a generic rest, a
+    // tuple's and a union's of tuples.
+    (
+        "STC0091",
+        "function h<T extends number[]>(f: (a: number, b?: number, ...ys: T) => number, xs: T, pair: [number, number?]): number { return f(...pair, ...xs); }\nconsole.log(h);\n",
+    ),
+    (
+        "STC0091",
+        "function f(a: number, b?: number, ...ys: [number, number]): number { return ys.length; }\nfunction g(opt: [number, number?], xs: [number, number]): number { return f(...opt, ...xs); }\nconsole.log(g);\n",
+    ),
+    (
+        "STC0091",
+        "function u(...xs: [number, string | undefined, number] | [boolean]): number { return xs.length; }\nfunction g(one: [number, string?]): number { return u(...one, 5); }\nconsole.log(g);\n",
+    ),
+    // `spread-built-in` (O-118) and `spread-built-in-instance` (O-134).
+    (
+        "STC0173",
+        "const m = new Map([[\"a\", 1]]);\nconsole.log({ ...m });\n",
+    ),
+    ("STC0173", "const xs = [1];\nconsole.log({ ...xs });\n"),
+    ("STC0173", "console.log({ ...new Error(\"m\") });\n"),
+    // `generic-spread` (O-133) and `generic-rest` (O-146).
+    (
+        "STC0174",
+        "function f<T>(t: T) { return { x: 1, ...t }; }\nconsole.log(f);\n",
+    ),
+    (
+        "STC0174",
+        "function f<T extends object>(t: T) { const { ...r } = t; return r; }\nconsole.log(f);\n",
+    ),
+    // `generic-instance-spread` (O-168), of an instance and of a mapped
+    // type over `this`.
+    (
+        "STC0037",
+        "class Q { x = 1; m(): number { return 2; } }\nfunction s<T extends Q>(v: T): number { const o = { ...v }; return o.m(); }\nconsole.log(s(new Q()));\n",
+    ),
+    (
+        "STC0037",
+        "class C { x = 1; m(): number { return 2; } f<T extends Pick<this, \"m\">>(t: T): number { const o = { ...t }; return o.m(); } }\nconsole.log(new C().x);\n",
+    ),
+    // `interface-instance-spread` (O-169), and of `Object.assign`.
+    (
+        "STC0037",
+        "interface I { x: number; m(): number }\nfunction s(v: I): number { return { ...v }.m(); }\nconsole.log(s);\n",
+    ),
+    (
+        "STC0037",
+        "interface I { x: number; m(): number }\nfunction s(v: I): number { return Object.assign({}, v).m(); }\nconsole.log(s);\n",
+    ),
+    // `this-mapped-rest` (O-181) and `object-instance-spread` (O-182).
+    (
+        "STC0037",
+        "class P { v = 1; m(): number { return 2; } c(s: Readonly<this>): number { const { ...rest } = s; return rest.m(); } }\nconsole.log(new P().v);\n",
+    ),
+    (
+        "STC0037",
+        "class P { v = 1; m(): number { return 2; } }\nfunction s(v: { m: () => number }): number { return { ...v }.m(); }\nconsole.log(s(new P()));\n",
+    ),
+    // `object-assign-member-type` (O-174).
+    (
+        "STC0175",
+        "const user = { name: \"a\" };\nconst source = { name: 1 };\nObject.assign(user, source);\nconsole.log(user);\n",
+    ),
+];
+
 #[test]
 fn a_program_a_layer_row_rejects_is_typescripts_in_pin_mode() {
-    for (code, source) in [
-        // `concat-array-element` (O-251).
-        (
-            "STC0155",
-            "const rows: number[][] = [[0]];\nconsole.log(rows.concat([1, 2]).length);\n",
-        ),
-        // `tuple-element-order` (O-252).
-        (
-            "STC0156",
-            "const p: [number, string] = [1, \"a\"];\np.reverse();\n",
-        ),
-        (
-            "STC0156",
-            "const p: [number, string] = [1, \"a\"];\np.fill(\"z\");\n",
-        ),
-        // `spread-over-optionals` (O-294).
-        (
-            "STC0091",
-            "function f(a: number, b?: string, c?: boolean): string { return typeof c; }\nconst xs: string[] = [\"a\", \"b\"];\nf(1, ...xs);\n",
-        ),
-        // `tuple-rest-mutators` (O-295).
-        (
-            "STC0092",
-            "const p: [number, ...string[]] = [1];\np.pop();\n",
-        ),
-        // `held-literal-default` (O-296).
-        (
-            "STC0093",
-            "const e = [];\ne.push({ a: 1 });\nconst { b = 2 } = e[0];\nconsole.log(b);\n",
-        ),
-        // `folded-literal-member` (O-297).
-        (
-            "STC0093",
-            "function read(o: { a: number } | {} | undefined): number | undefined { return (o ?? {}).a; }\nread({});\n",
-        ),
-        // `optional-spread-generic-rest` (O-170), of a generic rest, a
-        // tuple's and a union's of tuples.
-        (
-            "STC0091",
-            "function h<T extends number[]>(f: (a: number, b?: number, ...ys: T) => number, xs: T, pair: [number, number?]): number { return f(...pair, ...xs); }\nconsole.log(h);\n",
-        ),
-        (
-            "STC0091",
-            "function f(a: number, b?: number, ...ys: [number, number]): number { return ys.length; }\nfunction g(opt: [number, number?], xs: [number, number]): number { return f(...opt, ...xs); }\nconsole.log(g);\n",
-        ),
-        (
-            "STC0091",
-            "function u(...xs: [number, string | undefined, number] | [boolean]): number { return xs.length; }\nfunction g(one: [number, string?]): number { return u(...one, 5); }\nconsole.log(g);\n",
-        ),
-        // `spread-built-in` (O-118) and `spread-built-in-instance` (O-134).
-        (
-            "STC0173",
-            "const m = new Map([[\"a\", 1]]);\nconsole.log({ ...m });\n",
-        ),
-        ("STC0173", "const xs = [1];\nconsole.log({ ...xs });\n"),
-        ("STC0173", "console.log({ ...new Error(\"m\") });\n"),
-        // `generic-spread` (O-133) and `generic-rest` (O-146).
-        (
-            "STC0174",
-            "function f<T>(t: T) { return { x: 1, ...t }; }\nconsole.log(f);\n",
-        ),
-        (
-            "STC0174",
-            "function f<T extends object>(t: T) { const { ...r } = t; return r; }\nconsole.log(f);\n",
-        ),
-        // `generic-instance-spread` (O-168), of an instance and of a mapped
-        // type over `this`.
-        (
-            "STC0037",
-            "class Q { x = 1; m(): number { return 2; } }\nfunction s<T extends Q>(v: T): number { const o = { ...v }; return o.m(); }\nconsole.log(s(new Q()));\n",
-        ),
-        (
-            "STC0037",
-            "class C { x = 1; m(): number { return 2; } f<T extends Pick<this, \"m\">>(t: T): number { const o = { ...t }; return o.m(); } }\nconsole.log(new C().x);\n",
-        ),
-        // `interface-instance-spread` (O-169), and of `Object.assign`.
-        (
-            "STC0037",
-            "interface I { x: number; m(): number }\nfunction s(v: I): number { return { ...v }.m(); }\nconsole.log(s);\n",
-        ),
-        (
-            "STC0037",
-            "interface I { x: number; m(): number }\nfunction s(v: I): number { return Object.assign({}, v).m(); }\nconsole.log(s);\n",
-        ),
-        // `this-mapped-rest` (O-181) and `object-instance-spread` (O-182).
-        (
-            "STC0037",
-            "class P { v = 1; m(): number { return 2; } c(s: Readonly<this>): number { const { ...rest } = s; return rest.m(); } }\nconsole.log(new P().v);\n",
-        ),
-        (
-            "STC0037",
-            "class P { v = 1; m(): number { return 2; } }\nfunction s(v: { m: () => number }): number { return { ...v }.m(); }\nconsole.log(s(new P()));\n",
-        ),
-        // `object-assign-member-type` (O-174).
-        (
-            "STC0175",
-            "const user = { name: \"a\" };\nconst source = { name: 1 };\nObject.assign(user, source);\nconsole.log(user);\n",
-        ),
-    ] {
+    for &(code, source) in REJECTED {
         rejected_by_its_row_alone(code, source);
     }
     // `never-type-argument` (O-255): neither mode has an error.

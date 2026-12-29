@@ -25,7 +25,7 @@ fixtures/binding_scope/self_initialization.ts	differs ours TS2448@2 TS7022@2 ups
 fixtures/binding_scope/tdz.ts	differs ours TS2448@2 TS2454@2 upstream @2	typescript TS2448; typescript TS2454
 fixtures/bitwise/invalid.ts	differs ours TS2365@5 TS2365@6 TS2447@7 upstream @5 @6 @6 @7	typescript TS2365; typescript none
 fixtures/bitwise/live_values.ts	accepted upstream @9 @15	row narrowing-across-calls
-fixtures/built_in_method_writes.ts	rejected STC0038[builtin-namespace-write]@77 STC0038[builtin-namespace-write]@83 TS2322[optional-member-width]@85 STC0038[builtin-namespace-write]@88 STC0038[builtin-namespace-write]@96 TS2322[writable-member-invariance]@155	row optional-member-width; row writable-member-invariance; row builtin-namespace-write
+fixtures/built_in_method_writes.ts	rejected STC0038[builtin-namespace-write]@77 STC0038[builtin-namespace-write]@83 TS2322[optional-member-width]@85 STC0038[builtin-namespace-write]@88 STC0038[builtin-namespace-write]@96 STC0078[method-write-by-call]@96 TS2322[writable-member-invariance]@155	row optional-member-width; row writable-member-invariance; row builtin-namespace-write; row method-write-by-call
 fixtures/builtin_interface_property_reads.ts	rejected TS2322[readonly-member-view]@10 TS2345[readonly-member-view]@14 TS2322[readonly-member-view]@16 TS2322[readonly-member-view]@24	row readonly-member-view
 fixtures/builtin_object_slots.ts	rejected TS2345[readonly-member-view]@32 TS2345[readonly-member-view]@33 TS2345[readonly-member-view]@47 TS2345[readonly-member-view]@49 TS2322[writable-member-invariance]@55 TS2345[readonly-member-view]@57	row readonly-member-view; row writable-member-invariance
 fixtures/callable_optional_property.ts	rejected STC0054[function-expando]@1 TS2345[readonly-member-view]@10 TS2322[writable-member-invariance]@11	row readonly-member-view; row writable-member-invariance; row function-expando
@@ -98,7 +98,7 @@ fixtures/classes/transitive_dep_not_importable_cross_package	differs ours STC002
 fixtures/closure_sig_accessor_dispatch.ts	rejected TS18046@13 TS18046@14	typescript TS18046
 fixtures/closures/function_arity_edges.ts	rejected STC0086[cast-targets]@103 STC0086[cast-targets]@107	row cast-targets
 fixtures/closures/function_this.ts	rejected STC0113[this-outside-class]@3 STC0113[this-outside-class]@8 STC0113[this-outside-class]@10 STC0113[this-outside-class]@13 STC0113[this-outside-class]@15 STC0113[this-outside-class]@17 STC0113[this-outside-class]@19 STC0113[this-outside-class]@27 STC0113[this-outside-class]@31 STC0113[this-outside-class]@40 STC0113[this-outside-class]@43 STC0113[this-outside-class]@45 STC0113[this-outside-class]@45	row this-outside-class
-fixtures/closures/issue_2432_rest_same_arity_function.ts	rejected STC0086[cast-targets]@162 TS2322[optional-member-width]@198	row optional-member-width; row cast-targets
+fixtures/closures/issue_2432_rest_same_arity_function.ts	rejected STC0086[cast-targets]@162 TS2322[optional-member-width]@198 STC0078[method-write-by-call]@217 STC0078[method-write-by-call]@223	row optional-member-width; row cast-targets; row method-write-by-call
 fixtures/closures/issue_2436_trailing_optional_function.ts	rejected STC0086[cast-targets]@144 STC0086[cast-targets]@152 STC0086[cast-targets]@184 TS2345[writable-member-invariance]@222 TS2345[writable-member-invariance]@223	row writable-member-invariance; row cast-targets
 fixtures/closures/named_function_expression.ts	rejected STC0083[guard-false-branch]@3	row guard-false-branch
 fixtures/collection_regressions/expect_error_optional_tuple_index.ts	differs ours TS2322@2 TS2493@2 upstream @2	typescript TS2322; typescript TS2493
@@ -296,7 +296,7 @@ fixtures/issue_regressions/expect_error_nested_finally_break.ts	differs ours TS7
 fixtures/issue_regressions/finite_alias_depth.ts	rejected TS2322[writable-member-invariance]@71	row writable-member-invariance
 fixtures/issue_regressions/object_spread_integration.ts	rejected TS2322[readonly-member-view]@35 TS2322[empty-object-type]@38	row readonly-member-view; row empty-object-type
 fixtures/issue_regressions/polymorphic_covariance.ts	rejected TS2322[writable-member-invariance]@2	row writable-member-invariance
-fixtures/iterator_own_keys.ts	rejected STC0173[spread-built-in-instance]@21 STC0175[object-assign-member-type]@27 STC0173[spread-built-in-instance]@30	row spread-built-in-instance; row object-assign-member-type
+fixtures/iterator_own_keys.ts	rejected STC0173[spread-built-in-instance]@21 STC0078[method-write-by-call]@27 STC0175[object-assign-member-type]@27 STC0173[spread-built-in-instance]@30	row spread-built-in-instance; row object-assign-member-type; row method-write-by-call
 fixtures/iterator_result_done_optional.ts	rejected TS2322[readonly-member-view]@78 TS2322[readonly-member-view]@81	row readonly-member-view
 fixtures/iterator_to_string_tag.ts	rejected TS2420[optional-member-width]@9 TS2420[optional-member-width]@16 TS2345[optional-member-width]@42 TS2345[optional-member-width]@43	row optional-member-width
 fixtures/json/expect_error_bare_json.subm	refused STC0025[not-lowered]@4	owner EXT-001

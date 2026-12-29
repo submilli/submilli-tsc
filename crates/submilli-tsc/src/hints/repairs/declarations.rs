@@ -535,10 +535,80 @@ impl<'p> Repairs<'_, '_, 'p> {
         helps
     }
 
-    /// STC0063: the declaration without the `!`.
-    pub(super) fn definite_assertion(&self, site: Site<'p>) -> Option<Help> {
-        (site.text.get(site.start..site.end)? == "!").then_some(())?;
+    /// STC0063: a variable's declaration without the `!`; a field's too, where
+    /// its type holds `undefined`, else with an initial value or a type that
+    /// holds `undefined`.
+    pub(super) fn definite_assertion(&mut self, site: Site<'p>) -> Vec<Help> {
+        let ast = self.ast;
+        if site.text.get(site.start..site.end) != Some("!") {
+            return Vec::new();
+        }
+        let field = self
+            .around(site.node, |kind| {
+                matches!(
+                    kind,
+                    SyntaxKind::PropertyDeclaration | SyntaxKind::VariableDeclaration
+                )
+            })
+            .filter(|around| around.kind(ast) == SyntaxKind::PropertyDeclaration)
+            .map(|field| field.type_(ast));
+        if let Some(written) = field
+            && !crate::declaration_rules::needs_no_initializer(self.checker, written)
+        {
+            return self.definite_field(site, written);
+        }
         self.rewrite(site, site.start, site.end, "", "the `!`")
+            .into_iter()
+            .collect()
+    }
+
+    /// The repairs of a field of the type written `written` whose `!` is at
+    /// `site`: each writes the type again without the `!` before it.
+    fn definite_field(&mut self, site: Site<'p>, written: Node) -> Vec<Help> {
+        let ast = self.ast;
+        let end = self.end(written);
+        let Some(annotation) = self.part(site, site.end, end) else {
+            return Vec::new();
+        };
+        let (value, label) = self.initial(written);
+        let mut helps: Vec<Help> = self
+            .rewrite(
+                site,
+                site.start,
+                end,
+                format!("{annotation} = {value}"),
+                label,
+            )
+            .into_iter()
+            .collect();
+        if !super::types::is_compound(written.kind(ast)) {
+            helps.extend(self.rewrite(
+                site,
+                site.start,
+                end,
+                format!("{annotation} | undefined"),
+                "or declare that it may hold no value: each read then handles `undefined`",
+            ));
+        }
+        helps
+    }
+
+    /// STC0371: the clause without its variable, which its block reads
+    /// nowhere beside the function, where no written type of it filters what
+    /// the clause catches.
+    pub(super) fn catch_block_function(&mut self, site: Site<'p>) -> Option<Help> {
+        let ast = self.ast;
+        let clause = self.around_kind(site.node, SyntaxKind::CatchClause)?;
+        let variable = clause.variable_declaration(ast);
+        if variable.is_nil()
+            || variable.name(ast).kind(ast) != SyntaxKind::Identifier
+            || variable.type_(ast).is_some()
+        {
+            return None;
+        }
+        let from = self.start(clause).checked_add("catch".len())?;
+        let to = self.start(clause.block(ast));
+        self.rewrite(site, from, to, " ", "leave the clause's variable out")
     }
 
     /// STC0042: the clause that no error reaches before the first one that

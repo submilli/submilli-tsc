@@ -110,11 +110,12 @@ pub enum Stc {
     SpreadBuiltIn,
     GenericCopy,
     ObjectAssignMember,
+    CatchBlockFunction,
 }
 
 impl Stc {
     /// Every code, in number order.
-    pub const ALL: [Stc; 99] = [
+    pub const ALL: [Stc; 100] = [
         Stc::InternalFailure,
         Stc::CompilerLimit,
         Stc::SplitSurrogatePair,
@@ -214,6 +215,7 @@ impl Stc {
         Stc::SpreadBuiltIn,
         Stc::GenericCopy,
         Stc::ObjectAssignMember,
+        Stc::CatchBlockFunction,
     ];
 
     /// The code's number (`25` of `STC0025`).
@@ -319,6 +321,7 @@ impl Stc {
             Stc::SpreadBuiltIn => 173,
             Stc::GenericCopy => 174,
             Stc::ObjectAssignMember => 175,
+            Stc::CatchBlockFunction => 371,
         }
     }
 
@@ -431,6 +434,7 @@ impl Stc {
             Stc::SpreadBuiltIn => "a spread of an array or a built-in's value into an object",
             Stc::GenericCopy => "a copy of a generic value that may be no plain object",
             Stc::ObjectAssignMember => "an `Object.assign` of a property the target does not take",
+            Stc::CatchBlockFunction => "a function named as its catch clause's variable",
         }
     }
 
@@ -513,7 +517,9 @@ impl Stc {
             Stc::RestPatternTarget => &["early-error-rest-pattern"],
             Stc::ConstructorAccessor => &["early-error-constructor-accessor"],
             Stc::RequiredInitializer => &["required-initializer"],
-            Stc::DefiniteAssignmentAssertion => &["definite-assignment-assertion"],
+            Stc::DefiniteAssignmentAssertion => {
+                &["definite-assignment-assertion", "definite-assignment-field"]
+            }
             Stc::VoidPosition => &["void-position"],
             Stc::AnyBan => &["any-ban"],
             Stc::LooseNullishEquality => &["eq-null"],
@@ -528,7 +534,7 @@ impl Stc {
             Stc::UnionMemberWrite => &["union-member-write"],
             Stc::BrandedMemberWrite => &["branded-primitive-object-view"],
             Stc::GenericLimits => &["generic-limits"],
-            Stc::MethodSlotWrite => &["method-slot-write"],
+            Stc::MethodSlotWrite => &["method-slot-write", "method-write-by-call"],
             Stc::UnstableNarrowing => &[
                 "stable-predicate-reference",
                 "getter-narrowing",
@@ -549,8 +555,13 @@ impl Stc {
                 "spread-position-shift",
                 "spread-over-optionals",
                 "optional-spread-generic-rest",
+                "optional-spread-last",
             ],
-            Stc::TupleMutators => &["tuple-mutators", "tuple-rest-mutators"],
+            Stc::TupleMutators => &[
+                "tuple-mutators",
+                "tuple-rest-mutators",
+                "tuple-rest-moved-elements",
+            ],
             Stc::LiteralAbsentMember => &[
                 "literal-computed-key",
                 "literal-inherited-member",
@@ -558,6 +569,7 @@ impl Stc {
                 "literal-normalized-member",
                 "held-literal-default",
                 "folded-literal-member",
+                "spread-normalized-member",
             ],
             Stc::OptionalInheritedMember => &["optional-inherited-member-type"],
             Stc::ThisOutsideClass => &["this-outside-class"],
@@ -584,6 +596,7 @@ impl Stc {
                 "object-assign-index-source",
                 "object-assign-inferred-source",
             ],
+            Stc::CatchBlockFunction => &["catch-block-function"],
         }
     }
 

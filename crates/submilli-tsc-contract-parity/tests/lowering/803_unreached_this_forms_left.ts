@@ -62,7 +62,7 @@ class Third {
   h = (n: number): number => n;
 }
 class Box {
-  a!: string;
+  a = "x";
   t = 2;
 }
 interface I {

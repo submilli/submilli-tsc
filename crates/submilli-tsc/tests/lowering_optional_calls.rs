@@ -141,7 +141,10 @@ fn a_classs_optional_method_is_read_as_its_propertys_value_and_called_with_its_r
     let source = format!(
         "{ONE_OPTIONAL}function main(): number {{\n  const c = new C();\n  Object.assign(c, {{ m: undefined }});\n  return (c.m?.() ?? 9) + c.m!();\n}}\n"
     );
-    let typed_ast = lowered(&source);
+    // (The `Object.assign` is row `method-write-by-call`'s error, O-595.)
+    let (typed_ast, others) =
+        common::typecheck_writing_methods(&source, FILE, &["{ m: undefined }"]);
+    assert!(others.is_empty(), "{source}\n{others:#?}");
     assert_eq!(method_calls(&typed_ast), 0);
     assert_eq!((reads(&typed_ast, "m"), passing(&typed_ast)), (2, 2));
     assert_eq!(declared(&typed_ast, "own"), 2);
@@ -383,6 +386,7 @@ fn a_narrowed_thiss_call_inside_anothers_arguments_is_read_as_its_property() {
 
 #[test]
 fn a_narrowed_thiss_refused_member_through_question_dot_is_refused_once() {
+    let _fields = common::asserting_fields();
     let _trusted = common::trusting_guards();
     // A generic subclass whose member is not of the access's type (I-373,
     // INT-102): the question the chain asks takes back what its walk

@@ -1204,6 +1204,43 @@ f();
 [note] remove the `!` and assign the variable before it is read: TypeScript then checks every read of a function's `let`, and a module-level `let` needs an initializer or a type that holds `undefined`
 [rewrite] the `!`: remove it
   applied: no error
+=== STC0063
+class Store {
+  size!: number;
+  names!: string[];
+  open!: () => void;
+  last!: string | undefined;
+  fill(): void { this.size = 1; this.names = ["a"]; }
+}
+new Store().fill();
+--- STC0063 A definite assignment assertion on a class field is excluded from this language profile.
+(at) !
+(rule) definite-assignment-field
+[note] remove the `!` and initialize the field, `size: number = <value>;`, or assign it on every path through the constructor; a field that is first assigned later has a type that holds `undefined`, `size: number | undefined;`
+[rewrite] give it the initial value `0`: `: number = 0`
+  applied: STC0063, STC0063, STC0063
+[rewrite] or declare that it may hold no value: each read then handles `undefined`: `: number | undefined`
+  applied: STC0063, STC0063, STC0063
+--- STC0063 A definite assignment assertion on a class field is excluded from this language profile.
+(at) !
+(rule) definite-assignment-field
+[note] remove the `!` and initialize the field, `names: string[] = <value>;`, or assign it on every path through the constructor; a field that is first assigned later has a type that holds `undefined`, `names: string[] | undefined;`
+[rewrite] give it an initial value (replace `value` with it): `: string[] = value`
+  applied: TS2304, STC0063, STC0063, STC0063
+[rewrite] or declare that it may hold no value: each read then handles `undefined`: `: string[] | undefined`
+  applied: STC0063, STC0063, STC0063
+--- STC0063 A definite assignment assertion on a class field is excluded from this language profile.
+(at) !
+(rule) definite-assignment-field
+[note] remove the `!` and initialize the field, `open: () => void = <value>;`, or assign it on every path through the constructor; a field that is first assigned later has a type that holds `undefined`, `open: (() => void) | undefined;`
+[rewrite] give it an initial value (replace `value` with it): `: () => void = value`
+  applied: TS2304, STC0063, STC0063, STC0063
+--- STC0063 A definite assignment assertion on a class field is excluded from this language profile.
+(at) !
+(rule) definite-assignment-field
+[note] remove the `!`: the field's type holds the `undefined` it has before it is assigned
+[rewrite] the `!`: remove it
+  applied: STC0063, STC0063, STC0063
 === STC0064
 function f(x: string | void): void {}
 f("a");
@@ -1481,6 +1518,14 @@ function f(o: I, k: "m" | "n", c: C): void { o[k] = () => 5; o["n"] = () => 6; c
 [note] declare it as a field of a function type where it must be replaceable (`m: () => number`, with an initializer in a class), and write the field; a method is not replaced
 [rewrite] declare it as a field of a function type: ` = (): number => { return 1; };`
   applied: STC0078, STC0078
+=== STC0078
+class A { m(): number { return 1; } }
+const a = new A();
+Object.assign(a, { m: () => 5 });
+--- STC0078 `Object.assign` writes the method 'm' of 'a' with a property of '{ m: () => 5 }'; a write to a method is excluded from this language profile.
+(at) { m: () => 5 }
+(rule) method-write-by-call
+[note] leave 'm' out of the source (out of a type: `Omit<T, "m">`), or declare it as a field of a function type where it must be replaceable (`m: () => number`, with an initializer in a class), and write the field; a method is not replaced
 === STC0036
 function pipe<B, C>(f: (a: B) => C): (a: B) => C { return f; }
 export function id<T>(x: T): T { return x; }
@@ -1900,6 +1945,15 @@ function g(s: string[]): string { return f(1, ...s, 5); }
 (at) ...s
 (rule) spread-position-shift
 [note] pass the elements explicitly, or spread a tuple of fixed length
+=== STC0091
+function f(a: number, ...xs: [number | undefined] | [string, string]): number { return xs.length; }
+function g(s: [number, number?]): number { return f(...s); }
+--- STC0091 TypeScript gives the parameter `xs` each optional element of `s`, but its length, known only at run time, may leave 0 elements there, which is no value of its type `[number | undefined] | [string, string]`
+(at) ...s
+(rule) optional-spread-last
+[note] pass the elements explicitly, or spread a tuple of fixed length
+[rewrite] pass the elements one by one: `s[0], s[1]`
+  applied: no error
 === STC0092
 const p: [number, string] = [1, "a"];
 p.pop();
@@ -1915,6 +1969,12 @@ const { a, b = 2 } = { ...base };
 --- STC0093 TypeScript types `b` by its default alone, as this object literal's type does not list it, but the value the literal spreads may hold a `b`
 (at) b
 (rule) literal-spread-member
+[note] give the spread value a type that declares the property, or read the property off that value
+=== STC0093
+function f(o: { a: number; b?: number } | undefined, x: { a: number }): unknown { return (o ?? { ...x }).b; }
+--- STC0093 TypeScript types `b` by the type beside an object literal that does not list it, but the value may be that literal, whose spread may hold a `b` of any type
+(at) (o ?? { ...x }).b
+(rule) spread-normalized-member
 [note] give the spread value a type that declares the property, or read the property off that value
 === STC0094
 interface O { valueOf?: number }
@@ -4077,3 +4137,17 @@ function nested(o: { p: Sized }, i: number): void { if (xs[i] !== null) { const 
 (at) xs[i]
 (rule) stable-predicate-reference
 [note] read it once into a `const` before the test (`const value = xs[i];`), then test and use `value`
+=== STC0371
+try { console.log(1); } catch (e) { function e(): number { return 2; } console.log(e()); }
+--- STC0371 A function declared in a catch block by the name of the clause's variable is a syntax error in JavaScript and is excluded from this language profile.
+(at) e
+(rule) catch-block-function
+[note] rename the function or the clause's variable, or leave the variable out (`catch { … }`), which the block cannot read beside the function
+[rewrite] leave the clause's variable out: ``
+  applied: no error
+=== STC0371
+try { console.log(1); } catch (e: unknown) { function e(): number { return 2; } console.log(e()); }
+--- STC0371 A function declared in a catch block by the name of the clause's variable is a syntax error in JavaScript and is excluded from this language profile.
+(at) e
+(rule) catch-block-function
+[note] rename the function or the clause's variable, or leave the variable out (`catch { … }`), which the block cannot read beside the function

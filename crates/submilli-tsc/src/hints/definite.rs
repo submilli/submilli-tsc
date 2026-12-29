@@ -25,8 +25,56 @@ use submilli_front_end::compiler_error::CompilerFailure;
 
 use super::Hinter;
 use crate::diagnostic::{Help, Related};
-use crate::prelude::{Node, SyntaxKind, TypeId};
+use crate::prelude::{Checker, Node, ObjectFlags, SymbolFlags, SyntaxKind, TypeFlags, TypeId};
 use crate::sources::text_of;
+use crate::type_parts::union_members;
+
+/// Whether a repair's `0`, `""`, `false` or `0n` may be a value of the type
+/// `ty`, or of a member of the union it is: of a primitive's, of an
+/// intersection with one (`string & {}`), and of an object type each of
+/// whose members some primitive has (`{}`). Asked before the literals are
+/// related to it, which compares each member of an object type, however many
+/// an alias makes of it: a mapped type, and an intersection of objects alone,
+/// are not read, and take none.
+pub(super) fn may_take_a_literal(checker: &mut Checker<'_>, ty: TypeId) -> bool {
+    let is_primitive = |checker: &Checker<'_>, ty: TypeId| {
+        let flags = checker.ty(ty).flags;
+        flags.intersects(TypeFlags::PRIMITIVE | TypeFlags::ANY_OR_UNKNOWN)
+    };
+    union_members(checker, ty).into_iter().any(|member| {
+        let data = checker.ty(member);
+        if data.flags.intersects(TypeFlags::INTERSECTION) {
+            let parts = data.types().to_vec();
+            return parts.into_iter().any(|part| is_primitive(checker, part));
+        }
+        if !data.flags.intersects(TypeFlags::OBJECT) {
+            return is_primitive(checker, member);
+        }
+        !data.object_flags.intersects(ObjectFlags::MAPPED)
+            && has_only_members_of_a_primitive(checker, member)
+    })
+}
+
+/// Whether some primitive has each member that the object type `ty` requires.
+fn has_only_members_of_a_primitive(checker: &mut Checker<'_>, ty: TypeId) -> bool {
+    checker.begin_query();
+    let properties = checker.get_properties_of_type(ty);
+    let primitives = [
+        checker.number_type,
+        checker.string_type,
+        checker.boolean_type,
+        checker.bigint_type,
+    ];
+    primitives.into_iter().any(|primitive| {
+        properties.iter().all(|&property| {
+            let data = checker.sym(property);
+            data.flags.intersects(SymbolFlags::OPTIONAL) || {
+                let name = data.name.clone();
+                !checker.get_property_of_type(primitive, &name).is_nil()
+            }
+        })
+    })
+}
 
 impl Hinter<'_, '_, '_, '_> {
     /// The hints of TS2454 at `node`, the variable's reference, and the
@@ -181,8 +229,9 @@ impl Hinter<'_, '_, '_, '_> {
             (zero_n, "0n"),
         ];
         let mut value = None;
+        let may_take = may_take_a_literal(self.checker, declared);
         for (ty, text) in candidates {
-            if !self.work.charge(512) {
+            if !may_take || !self.work.charge(512) {
                 break;
             }
             // The program's relation: `0` is no member of an enum in

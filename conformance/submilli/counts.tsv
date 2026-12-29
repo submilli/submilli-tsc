@@ -54,14 +54,15 @@ not-a-script	.tsbuildinfo	1
 not-a-script	.tsx	350
 not-text		1
 option-mismatch		3341
-pass		1669
+pass		1660
 relax	named-iterator-protocol	3
 relax	typed-multi-catch	1
-strict	any-ban	196
+strict	any-ban	195
 strict	array-invariance	1
 strict	assertion-predicates	2
 strict	cast-targets	1
 strict	definite-assignment-assertion	1
+strict	definite-assignment-field	11
 strict	empty-object-type	1
 strict	eq-null	2
 strict	generic-limits	1
@@ -74,7 +75,7 @@ strict	method-parameter-variance	5
 strict	method-slot-write	1
 strict	new-target-function	1
 strict	no-function-type	1
-strict	nominal-classes	10
+strict	nominal-classes	9
 strict	optional-member-width	3
 strict	readonly-member-view	7
 strict	required-initializer	50
@@ -103,9 +104,11 @@ row	cast-erased	10
 row	cast-targets	8
 row	cast-write-target	5
 row	catch-binding-error	15
+row	catch-block-function	1
 row	decorators	274
 row	default-exports	277
 row	definite-assignment-assertion	65
+row	definite-assignment-field	92
 row	delete	5
 row	dynamic-import	76
 row	empty-object-type	12
@@ -167,6 +170,7 @@ row	runtime-evaluation	25
 row	setter-only-read	2
 row	shared-contextual-type-parameters	1
 row	spread-built-in	1
+row	spread-normalized-member	2
 row	stable-predicate-reference	10
 row	static-field-init	112
 row	static-method-value-this	8

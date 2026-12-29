@@ -12,10 +12,12 @@
 //!   the name.
 //! - **`definite-assignment-assertion`** (STC0063; O-03, D-872): the `!`
 //!   of a variable's declaration (`let x!: T`), wherever it is; the error
-//!   is at the `!`. A class field's `x!: T` is row
-//!   `definite-assignment-field` (`Proposed`), TypeScript's until the
-//!   operator decides it. A declaration of a `!` has its error alone, not
+//!   is at the `!`. A declaration of a `!` has its error alone, not
 //!   `required-initializer`'s too: removing the `!` is the repair of both.
+//! - **`definite-assignment-field`** (STC0063; O-593, D-1448; PRF-158): the
+//!   `!` of a class field (`x!: T`), whatever its type and whatever assigns
+//!   it (a method, the constructor): without the `!` TypeScript checks the
+//!   constructor's assignments (TS2564). The error is at the `!`.
 //! - **`void-position`** (STC0064; O-07 as the operator revised it,
 //!   D-920, D-921): a member of a union type that is not within the return
 //!   type of a function or a signature (D-876: a return type's union, type
@@ -70,6 +72,10 @@ const DEFINITE_ASSIGNMENT: &str =
 /// The repair of a variable's definite assignment assertion.
 const DEFINITE_ASSIGNMENT_REPAIR: &str = "remove the `!` and assign the variable before it is read: TypeScript then checks every read of a function's `let`, and a module-level `let` needs an initializer or a type that holds `undefined`";
 
+/// The error of a class field's definite assignment assertion.
+const DEFINITE_FIELD: &str =
+    "A definite assignment assertion on a class field is excluded from this language profile.";
+
 /// The error of a union with `void` outside a return type.
 const VOID_POSITION: &str =
     "A union with 'void' outside a return type is excluded from this language profile.";
@@ -93,6 +99,10 @@ enum Finding {
         or_undefined: String,
     },
     DefiniteAssignment,
+    /// A class field's `!`, with the field as its repair declares it with an
+    /// initializer and as it declares it to hold `undefined`: `None` where
+    /// its type does, and the `!` says nothing.
+    DefiniteField(Option<(String, String)>),
     /// A union's member `void` outside a return type, written (`None`) or
     /// another member, quoted for the repair, the checker types `void` or a
     /// union with it; whether the union is a `this` parameter's type, whose
@@ -107,8 +117,20 @@ impl Finding {
     const fn code(&self) -> Stc {
         match self {
             Finding::RequiredInitializer { .. } => Stc::RequiredInitializer,
-            Finding::DefiniteAssignment => Stc::DefiniteAssignmentAssertion,
+            Finding::DefiniteAssignment | Finding::DefiniteField(_) => {
+                Stc::DefiniteAssignmentAssertion
+            }
             Finding::VoidPosition { .. } => Stc::VoidPosition,
+        }
+    }
+
+    /// Its row of `docs/divergences.md`.
+    const fn row(&self) -> &'static str {
+        match self {
+            Finding::RequiredInitializer { .. } => "required-initializer",
+            Finding::DefiniteAssignment => "definite-assignment-assertion",
+            Finding::DefiniteField(_) => "definite-assignment-field",
+            Finding::VoidPosition { .. } => "void-position",
         }
     }
 
@@ -116,6 +138,7 @@ impl Finding {
         match self {
             Finding::RequiredInitializer { .. } => REQUIRED_INITIALIZER,
             Finding::DefiniteAssignment => DEFINITE_ASSIGNMENT,
+            Finding::DefiniteField(_) => DEFINITE_FIELD,
             Finding::VoidPosition { .. } => VOID_POSITION,
         }
     }
@@ -130,6 +153,13 @@ impl Finding {
                 "initialize it, `let {name}: {ty} = <value>;`, or declare a type that holds `undefined`, `let {name}: {or_undefined};`"
             ),
             Finding::DefiniteAssignment => DEFINITE_ASSIGNMENT_REPAIR.to_string(),
+            Finding::DefiniteField(None) => {
+                "remove the `!`: the field's type holds the `undefined` it has before it is assigned"
+                    .to_string()
+            }
+            Finding::DefiniteField(Some((initialized, or_undefined))) => format!(
+                "remove the `!` and initialize the field, `{initialized}`, or assign it on every path through the constructor; a field that is first assigned later has a type that holds `undefined`, `{or_undefined}`"
+            ),
             Finding::VoidPosition {
                 this_parameter: true,
                 ..
@@ -147,7 +177,7 @@ impl Finding {
     }
 }
 
-/// The errors of the three rows over the caller's sources, in the caller's
+/// The errors of the four rows over the caller's sources, in the caller's
 /// order and by position in each; none where the pin reports an error
 /// (`pin_errors`) within the finding's node.
 ///
@@ -210,6 +240,7 @@ pub(crate) fn check(
                     files.span(root, start, end)?,
                     finding.message(),
                 )
+                .with_rule(finding.row())
                 .with_note(finding.repair()),
             );
         }
@@ -246,6 +277,26 @@ fn findings(
                 return vec![(node, exclamation, Finding::DefiniteAssignment)];
             }
             Vec::new()
+        }
+        SyntaxKind::PropertyDeclaration => {
+            // (`x?: T` has a `?` there.)
+            let postfix = node.postfix_token(ast);
+            let ty = node.type_(ast);
+            if postfix.is_nil() || postfix.kind(ast) != SyntaxKind::ExclamationToken || ty.is_nil()
+            {
+                return Vec::new();
+            }
+            checker.begin_query();
+            let repair = (!needs_no_initializer(checker, ty)).then(|| {
+                let name = crate::quoting::quoted_source(ast, root, node.name(ast));
+                let written = crate::quoting::quoted_source(ast, root, ty);
+                let or_undefined = crate::quoting::quoted_or_undefined(ast, root, ty);
+                (
+                    format!("{name}: {written} = <value>;"),
+                    format!("{name}: {or_undefined};"),
+                )
+            });
+            vec![(node, postfix, Finding::DefiniteField(repair))]
         }
         SyntaxKind::VariableStatement if context.at_load => {
             module_level_lets(ast, checker, root, node)
@@ -311,6 +362,18 @@ fn module_level_lets(
         ));
     }
     found
+}
+
+/// Whether a field of the type written `written` needs no initializer: its
+/// type holds `undefined`, as the pin asks of a field without the `!`
+/// (`checkPropertyInitialization`, TS2564), by the type's own flags.
+pub(crate) fn needs_no_initializer(checker: &mut Checker<'_>, written: Node) -> bool {
+    let declared = checker.get_type_from_type_node(written);
+    checker
+        .ty(declared)
+        .flags
+        .intersects(TypeFlags::ANY_OR_UNKNOWN)
+        || checker.contains_undefined_type(declared)
 }
 
 /// Whether the statements of `node` (a node whose own place is decided by

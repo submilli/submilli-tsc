@@ -1310,9 +1310,10 @@ fn a_spread_into_a_rest_parameter_of_a_union_packs_the_member_its_elements_are_o
     }
     // (Review round 1.) A spread of a tuple of optional elements is its
     // elements, an optional one's of its type with `undefined`, as the pin
-    // reads them (`getEffectiveCallArguments`).
+    // reads them (`getEffectiveCallArguments`). (Without a member for the
+    // fewest of them it is row `optional-spread-last`'s error.)
     let t = lowered(
-        "function u(...xs: [number, string | undefined] | [boolean]): number { return xs.length; }\nfunction main(opt: [number, string?]): number { return u(...opt); }\n",
+        "function u(...xs: [number, string | undefined] | [number]): number { return xs.length; }\nfunction main(opt: [number, string?]): number { return u(...opt); }\n",
     );
     assert_eq!(calls(&t, "u"), ["u([...opt])"]);
     // Another iterable's elements, collected into an array first.
@@ -1784,7 +1785,7 @@ fn rest_union_arguments_of_no_one_member_are_viewed_as_the_union() {
             "[number]",
         ),
         (
-            "function f(a: number, ...xs: [number | undefined] | [string, string]): number { return xs.length; }\nfunction main(opt: [number, number?]): number { return f(...opt); }\n",
+            "function f(a: number, ...xs: [number | undefined] | []): number { return xs.length; }\nfunction main(opt: [number, number?]): number { return f(...opt); }\n",
             "f(#[...opt][0], #[...opt].",
             "[number | undefined]",
         ),

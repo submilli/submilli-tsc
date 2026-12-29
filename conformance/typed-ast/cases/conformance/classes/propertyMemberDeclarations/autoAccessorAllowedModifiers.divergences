@@ -14,6 +14,7 @@ line 11: ours: The type 'any' is excluded from this language profile. (tsc accep
 line 12: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 13: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 14: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 15: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
 line 19: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 20: ours: the static field `i` must be initialized (tsc accepts)
 line 23: ours: `declare` is not allowed in a script (tsc accepts)

@@ -3,4 +3,5 @@ types: 3 of 12 tsc entries compared, 0 differ
 errors:
 line 1: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 12: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
+line 14: ours: A function declared in a catch block by the name of the clause's variable is a syntax error in JavaScript and is excluded from this language profile. (tsc accepts)
 line 15: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

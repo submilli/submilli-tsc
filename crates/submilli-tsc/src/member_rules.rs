@@ -1,9 +1,9 @@
 //! The writes of members the layer after the check rejects (PRF-021,
 //! D-935): rows `union-member-write` (the operator's O-25, STC0075) and
 //! `branded-primitive-object-view`'s writes (O-28, STC0076), and row
-//! `method-slot-write` (O-192, STC0078; PRF-024, D-949), rules of the
-//! layer (D-231), which only add their errors in `submilli` mode, each with
-//! its repair.
+//! `method-slot-write` (O-192, STC0078; PRF-024, D-949) with row
+//! `method-write-by-call` (O-595; PRF-158), rules of the layer (D-231),
+//! which only add their errors in `submilli` mode, each with its repair.
 //!
 //! A write's target is a property or an element access that TypeScript's
 //! assignment targets name (`checkReferenceExpression`, through
@@ -47,16 +47,21 @@
 //! members' member is a method gets both rows' errors: narrowing the
 //! receiver leaves the method's.
 //!
+//! A call of `Object.assign` writes the members its sources' own properties
+//! name: where the target's type has a method of such a name
+//! (`copy_rules::replaced_method`), the source has the method's error (row
+//! `method-write-by-call`). Not where the target is an object literal
+//! written there, which nothing else holds, nor of a class's `prototype`.
+//!
 //! What it does not own: a write the pin reports an error at or inside (a
 //! member no member declares, a readonly one, a value of the wrong type);
 //! a receiver typed `any` (row `any-ban`'s); a write of a variable (no
 //! receiver); a brand's relation to an object type (the strict check's
 //! hooks of the row, `profile/primitive_views.rs` of the checker); a
 //! `delete` the row `delete` rejects besides (STC0008, `delete_rules`),
-//! whose two errors name each its row; a method written by a call
-//! (`Object.assign(a, { m })`) or through a key
-//! of no literal type (a generic setter's `o[k] = v` of a `K extends keyof
-//! T`), which name no member (I-829, `Proposed` beside O-192).
+//! whose two errors name each its row; a method written through a key of no
+//! literal type (a generic setter's `o[k] = v` of a `K extends keyof T`),
+//! which names no member: TypeScript's behavior is kept (O-595).
 
 #![deny(
     clippy::unwrap_used,
@@ -84,6 +89,7 @@ use submilli_front_end::compiler_error::CompilerFailure;
 use crate::ast::{
     Ast, get_source_file_of_node, is_assignment_operator, skip_outer_expressions, skip_parentheses,
 };
+use crate::copy_rules::{Replaced, replaced_method, replaced_methods};
 use crate::diagnostic::{Diagnostic, Stc};
 use crate::namespace_rules::{Missing, keyed_members};
 use crate::prelude::{
@@ -112,6 +118,11 @@ fn method_repair(field: &str) -> String {
 /// prelude's, a package's).
 const FOREIGN_METHOD_REPAIR: &str = "the method is declared outside this program and is not replaced: keep the function in a variable or in a field of a function type of your own, and call that";
 
+/// Row `method-slot-write` (O-192).
+const SLOT_WRITE: &str = "method-slot-write";
+/// Row `method-write-by-call` (O-595).
+const WRITE_BY_CALL: &str = "method-write-by-call";
+
 /// What a write's receiver is that the rules reject, with the type it is
 /// read as: its own, or its base constraint or apparent type.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,15 +147,30 @@ pub(crate) enum Access {
 enum Finding {
     Receiver(Receiver, TypeId),
     Method(SymbolId),
+    /// The method a source of `Object.assign`, the node it is at, replaces of
+    /// the target at the node here (O-595).
+    MethodByCall {
+        onto: Node,
+        method: SymbolId,
+    },
 }
 
 impl Finding {
+    /// Its row, where its code reports several.
+    fn row(self) -> Option<&'static str> {
+        match self {
+            Finding::Receiver(..) => None,
+            Finding::Method(_) => Some(SLOT_WRITE),
+            Finding::MethodByCall { .. } => Some(WRITE_BY_CALL),
+        }
+    }
+
     /// The finding's code, which orders two findings at one target.
     fn code(self) -> Stc {
         match self {
             Finding::Receiver(Receiver::Union(_), _) => Stc::UnionMemberWrite,
             Finding::Receiver(Receiver::Brand(_), _) => Stc::BrandedMemberWrite,
-            Finding::Method(_) => Stc::MethodSlotWrite,
+            Finding::Method(_) | Finding::MethodByCall { .. } => Stc::MethodSlotWrite,
         }
     }
 }
@@ -183,10 +209,12 @@ pub(crate) fn check(
         methods: FxHashMap::default(),
         keyed: FxHashMap::default(),
         printed_methods: FxHashMap::default(),
+        replaced: FxHashMap::default(),
     };
     let mut diagnostics = Vec::new();
     for root in files.roots() {
         let mut targets = Vec::new();
+        let mut calls = Vec::new();
         // An explicit stack: a source nests as deep as the parser allows.
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
@@ -195,8 +223,26 @@ pub(crate) fn check(
                 false
             });
             written(ast, node, &mut targets);
+            if node.kind(ast) == SyntaxKind::CallExpression {
+                calls.push(node);
+            }
         }
         let mut found: Vec<(i32, i32, Stc, Node, Finding)> = Vec::new();
+        for call in calls {
+            let replaced = rules.methods_replaced_by(call);
+            if replaced.is_empty() {
+                continue;
+            }
+            let start = get_token_pos_of_node(ast, call, root, false);
+            if pin_errors.any_within(files.span(root, start, call.end(ast))?) {
+                continue;
+            }
+            for Replaced { onto, at, method } in replaced {
+                let start = get_token_pos_of_node(ast, at, root, false);
+                let finding = Finding::MethodByCall { onto, method };
+                found.push((start, at.end(ast), finding.code(), at, finding));
+            }
+        }
         for (target, access) in targets {
             let target = skip_outer_expressions(ast, target, reference_kinds());
             if !matches!(
@@ -218,10 +264,12 @@ pub(crate) fn check(
         found.dedup_by_key(|(start, end, code, ..)| (*start, *end, *code));
         for (start, end, code, target, finding) in found {
             let text = crate::quoting::quoted_source(ast, root, target);
-            let (message, repair) = rules.message(&text, finding);
-            diagnostics.push(
-                Diagnostic::stc(code, files.span(root, start, end)?, message).with_note(repair),
-            );
+            let (message, repair) = rules.message(root, &text, finding);
+            let mut diagnostic = Diagnostic::stc(code, files.span(root, start, end)?, message);
+            if let Some(row) = finding.row() {
+                diagnostic = diagnostic.with_rule(row);
+            }
+            diagnostics.push(diagnostic.with_note(repair));
         }
     }
     Ok(diagnostics)
@@ -246,6 +294,9 @@ struct Rules<'c, 'a, 's> {
     keyed: FxHashMap<(TypeId, TypeId), Option<SymbolId>>,
     /// Each written method's name and repair, printed once.
     printed_methods: FxHashMap<SymbolId, (String, String)>,
+    /// The method of each target's type that each source's replaces, asked
+    /// once ([`Self::methods_replaced_by`]).
+    replaced: FxHashMap<(TypeId, TypeId), Option<SymbolId>>,
 }
 
 impl Rules<'_, '_, '_> {
@@ -284,6 +335,44 @@ impl Rules<'_, '_, '_> {
         findings
     }
 
+    /// The methods that the sources of `call` replace of its target, where it
+    /// is a call of `Object.assign`.
+    fn methods_replaced_by(&mut self, call: Node) -> Vec<Replaced> {
+        let ast = self.ast;
+        let Some(signature) = self
+            .checker
+            .typed_facts()
+            .expression(call)
+            .and_then(|facts| facts.signature)
+        else {
+            return Vec::new();
+        };
+        if !self.checker.is_object_assign(signature) {
+            return Vec::new();
+        }
+        // (A write onto a class's `prototype` has the error of the
+        // prototype's read, STC0126.)
+        let onto = call.arguments(ast).first();
+        if onto.is_some_and(|onto| {
+            let onto = skip_parentheses(ast, onto);
+            crate::prototype_rules::prototype_of(ast, self.checker, onto).is_some()
+        }) {
+            return Vec::new();
+        }
+        let known = &mut self.replaced;
+        replaced_methods(
+            self.checker,
+            ast,
+            call,
+            signature,
+            |checker, target, source| {
+                *known
+                    .entry((target, source))
+                    .or_insert_with(|| replaced_method(checker, ast, target, source))
+            },
+        )
+    }
+
     /// The first method among the members the write target `target` names
     /// (as `written_members` reads them, by `keyed_members`): the symbol the checker resolved it to, or each
     /// member a key of a union of literal types names, in the key's order
@@ -311,30 +400,19 @@ impl Rules<'_, '_, '_> {
         method
     }
 
-    /// Whether the member `member` is a method: of the flag, or a
-    /// declaration that is a method or a method signature (a union's,
-    /// an intersection's or a mapped type's member, whose declarations
-    /// are its members').
+    /// [`is_method`], asked once of each member.
     fn is_method(&mut self, member: SymbolId) -> bool {
         if let Some(&method) = self.methods.get(&member) {
             return method;
         }
-        let ast = self.ast;
-        let data = self.checker.sym(member);
-        let method = data.flags.intersects(SymbolFlags::METHOD)
-            || data.declarations.iter().any(|declaration| {
-                matches!(
-                    declaration.kind(ast),
-                    SyntaxKind::MethodDeclaration | SyntaxKind::MethodSignature
-                )
-            });
+        let method = is_method(self.checker, self.ast, member);
         self.methods.insert(member, method);
         method
     }
 
-    /// The message and the repair of `finding` at the target whose text is
-    /// `text`.
-    fn message(&mut self, text: &str, finding: Finding) -> (String, String) {
+    /// The message and the repair of `finding` at the target, or the source
+    /// of a call, of `root` whose text is `text`.
+    fn message(&mut self, root: Node, text: &str, finding: Finding) -> (String, String) {
         match finding {
             Finding::Receiver(kind, ty) => {
                 let Printed { typed, repair } = match self.printed.entry(ty) {
@@ -352,21 +430,59 @@ impl Rules<'_, '_, '_> {
                 (message, repair.clone())
             }
             Finding::Method(method) => {
-                let (name, repair) = match self.printed_methods.entry(method) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => {
-                        entry.insert(print_method(self.checker, self.ast, self.files, method))
-                    }
-                };
+                let (name, repair) = self.printed_method(method);
                 (
                     format!(
                         "'{text}' writes the method '{name}'; a write to a method is excluded from this language profile."
                     ),
-                    repair.clone(),
+                    repair,
+                )
+            }
+            Finding::MethodByCall { onto, method } => {
+                let (name, repair) = self.printed_method(method);
+                let onto = crate::quoting::quoted_source(self.ast, root, onto);
+                // (Of a method declared elsewhere the repair is a sentence.)
+                let joint = if repair == FOREIGN_METHOD_REPAIR {
+                    ";"
+                } else {
+                    ", or"
+                };
+                (
+                    format!(
+                        "`Object.assign` writes the method '{name}' of '{onto}' with a property of '{text}'; a write to a method is excluded from this language profile."
+                    ),
+                    format!(
+                        "leave '{name}' out of the source (out of a type: `Omit<T, \"{name}\">`){joint} {repair}"
+                    ),
                 )
             }
         }
     }
+
+    /// The name and the repair of the written method `method`, printed once.
+    fn printed_method(&mut self, method: SymbolId) -> (String, String) {
+        match self.printed_methods.entry(method) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                entry.insert(print_method(self.checker, self.ast, self.files, method))
+            }
+        }
+        .clone()
+    }
+}
+
+/// Whether the member `member` is a method: of the flag, or a declaration
+/// that is a method or a method signature (a union's, an intersection's or a
+/// mapped type's member, whose declarations are its members').
+pub(crate) fn is_method(checker: &Checker<'_>, ast: &Ast, member: SymbolId) -> bool {
+    let data = checker.sym(member);
+    data.flags.intersects(SymbolFlags::METHOD)
+        || data.declarations.iter().any(|declaration| {
+            matches!(
+                declaration.kind(ast),
+                SyntaxKind::MethodDeclaration | SyntaxKind::MethodSignature
+            )
+        })
 }
 
 /// The name of the method `method` in its errors (as the checker prints

@@ -956,6 +956,7 @@ fn an_accessor_read_outside_its_class_is_typed_by_its_getter() {
 
 #[test]
 fn an_abstract_member_left_past_a_stopped_base_is_the_pins_error() {
+    let _fields = common::asserting_fields();
     // An unimplemented abstract member, past a base stopped at a rooted
     // use or not: the pin's TS2654 or TS2515 at the class, which no
     // suppression directive hides (row `suppression-directives`), covers

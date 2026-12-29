@@ -1,4 +1,12 @@
 types: 0 of 25 tsc entries compared, 0 differ
 
 errors:
+line 2: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
+line 6: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
+line 18: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
+line 19: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
+line 20: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
+line 24: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
+line 25: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
+line 26: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
 line 29: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

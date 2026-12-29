@@ -1,5 +1,6 @@
 types: 6 of 20 tsc entries compared, 0 differ
 
 errors:
+line /a.ts:1: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
 line /b.ts:3: ours: Type '{ a: string; }' is not assignable to type 'A<string>'. (tsc accepts)
 line /b.ts:4: ours: Type '{ a: number; }' is not assignable to type 'A<number>'. (tsc accepts)

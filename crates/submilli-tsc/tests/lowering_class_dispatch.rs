@@ -502,6 +502,7 @@ fn a_this_narrowed_to_no_subclass_is_its_class_s_instance() {
 
 #[test]
 fn what_the_dispatch_by_class_leaves_is_refused_with_its_owner() {
+    let _fields = common::asserting_fields();
     let _trusted = common::trusting_guards();
     for (source, at, construct) in [
         // A generic subclass's at a type of its type parameters that is

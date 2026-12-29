@@ -77,7 +77,9 @@ function main(): number {
   check(o.m === undefined, 2);
   // (PRF-024, D-949) method-slot-write: an assignment of the method is
   // rejected; `Object.assign` writes the instance's own property alike.
-  Object.assign(o, { m: (): number => 3 });
+  // (PRF-158) method-write-by-call: the source is held as an `object`,
+  // whose type names no method.
+  Object.assign(o, { m: (): number => 3 } as object);
   check(o.m !== undefined && o.m() === 3, 3);
   check(Opt.s === undefined, 4);
   let sum = 0;

@@ -1,5 +1,6 @@
 types: 4 of 27 tsc entries compared, 0 differ
 
 errors:
+line /a.ts:1: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
 line /a.ts:2: ours: an export of the name `default` is a default export, which is not supported (tsc accepts)
 line /c.ts:2: ours: an export of the name `default` is a default export, which is not supported (tsc accepts)

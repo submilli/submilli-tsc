@@ -11,8 +11,10 @@ type F = { at: (i: number) => string | undefined; v: number };
 // of a method is rejected since; `Object.assign` writes the object's own
 // property alike, a field (`F`'s `at`) is written as before, and the
 // primitive's arms, which no run reaches, have no accepted form.
-function w(x: number | { toFixed(): string }): number { if (typeof x !== "number") Object.assign(x, { toFixed: custom }); return 0; }
-function k(x: number | { toFixed(): string }): number { if (typeof x !== "number") Object.assign(x, { ["toFixed"]: custom }); return 0; }
+// (PRF-158) method-write-by-call: the source is held as an `object`,
+// whose type names no method.
+function w(x: number | { toFixed(): string }): number { if (typeof x !== "number") Object.assign(x, { toFixed: custom } as object); return 0; }
+function k(x: number | { toFixed(): string }): number { if (typeof x !== "number") Object.assign(x, { ["toFixed"]: custom } as object); return 0; }
 function a(x: string | F): number { if (typeof x !== "string") x.at = other; return 0; }
 function tee(): string { return "t"; }
 function main(): number {

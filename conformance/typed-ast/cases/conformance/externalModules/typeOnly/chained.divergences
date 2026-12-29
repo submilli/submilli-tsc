@@ -3,3 +3,6 @@ types: 2 of 17 tsc entries compared, 1 differ
 line /d.ts:3: d
   tsc:  D
   ours: A
+
+errors:
+line /a.ts:1: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)

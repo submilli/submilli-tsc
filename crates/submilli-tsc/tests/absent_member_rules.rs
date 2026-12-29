@@ -3,7 +3,8 @@
 //! through the API: rows `literal-computed-key` (O-147),
 //! `literal-inherited-member` (O-148), `literal-spread-member` (O-149),
 //! `literal-normalized-member` (O-178), `held-literal-default` (O-296) and
-//! `folded-literal-member` (O-297), STC0093, and
+//! `folded-literal-member` (O-297) and `spread-normalized-member` (O-584;
+//! PRF-158), STC0093, and
 //! `optional-inherited-member-type` (O-176), STC0094. TypeScript accepts
 //! each rejected program.
 
@@ -1276,6 +1277,170 @@ fn a_generic_over_an_alias_that_grows_without_end_is_read_within_a_time_bound() 
     accepted(&source);
     assert!(
         started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// The message of the row `spread-normalized-member`.
+fn beside_a_spread(name: &str) -> String {
+    format!(
+        "TypeScript types `{name}` by the type beside an object literal that does not list it, but the value may be that literal, whose spread may hold a `{name}` of any type"
+    )
+}
+
+const DECLARE_SPREAD: &str =
+    "give the spread value a type that declares the property, or read the property off that value";
+
+/// A value that may lack `b` by its type, and the value a literal spreads.
+const BESIDE: &str = "o: { a: number; b?: number } | undefined, x: { a: number }, c: boolean";
+
+#[test]
+fn a_member_a_spread_may_hold_beside_a_type_that_lists_it_is_rejected() {
+    // Row `spread-normalized-member` (O-584): each read of `b` may give what
+    // `x` holds.
+    for (body, at) in [
+        ("console.log((o || { ...x }).b);", "(o || { ...x }).b"),
+        (
+            "console.log((o ?? { ...x })[\"b\"]);",
+            "(o ?? { ...x })[\"b\"]",
+        ),
+        ("console.log((o ?? { ...x })?.b);", "(o ?? { ...x })?.b"),
+        (
+            "console.log((c && o ? o : { ...x }).b);",
+            "(c && o ? o : { ...x }).b",
+        ),
+        (
+            "console.log((o ?? { ...x, a: 2 }).b);",
+            "(o ?? { ...x, a: 2 }).b",
+        ),
+        // Of a member or an element of a value the expression makes.
+        ("console.log([o ?? { ...x }][0].b);", "[o ?? { ...x }][0].b"),
+        (
+            "console.log(({ p: o ?? { ...x } }).p.b);",
+            "({ p: o ?? { ...x } }).p.b",
+        ),
+        (
+            "console.log((o ?? ({ ...x } satisfies { a: number })).b);",
+            "(o ?? ({ ...x } satisfies { a: number })).b",
+        ),
+        (
+            "console.log(({ p: o ?? { ...x } } as const).p.b);",
+            "({ p: o ?? { ...x } } as const).p.b",
+        ),
+        // A pattern's element, with a default and without, an assignment's, a
+        // loop's, a nested default's and a parameter's.
+        ("const { b } = o ?? { ...x }; console.log(b);", "b"),
+        ("const { b = 7 } = o ?? { ...x }; console.log(b);", "b"),
+        (
+            "let b: number | undefined; ({ b } = o ?? { ...x }); console.log(b);",
+            "b",
+        ),
+        (
+            "for (const { b } of [o ?? { ...x }]) { console.log(b); }",
+            "b",
+        ),
+        (
+            "const { p: { b } = { ...x } } = { p: o }; console.log(b);",
+            "b",
+        ),
+        (
+            "const g = ({ b } = o ?? { ...x }): void => { console.log(b); }; g();",
+            "b",
+        ),
+    ] {
+        rejected(BESIDE, body, at, &beside_a_spread("b"), DECLARE_SPREAD);
+    }
+    // Of an index signature that types the read, and of a chain.
+    rejected(
+        "o: { a: number; [k: string]: number } | undefined, x: { a: number }",
+        "console.log((o ?? { ...x }).b);",
+        "(o ?? { ...x }).b",
+        &beside_a_spread("b"),
+        DECLARE_SPREAD,
+    );
+    rejected(
+        "o: { n?: { a: number; b?: number } } | undefined, x: { a: number }",
+        "console.log((o ?? { n: { ...x } }).n?.b);",
+        "(o ?? { n: { ...x } }).n?.b",
+        &beside_a_spread("b"),
+        DECLARE_SPREAD,
+    );
+}
+
+#[test]
+fn a_member_no_spread_may_hold_or_whose_type_is_stated_is_accepted() {
+    for body in [
+        // A member the literal lists, one its spread's type lists, and
+        // spreads of literals written there.
+        "console.log((o ?? { ...x }).a);",
+        "console.log((o ?? { ...x, b: 3 }).b);",
+        "const y: { a: number; b?: number } = { a: 1 }; console.log((o ?? { ...y }).b);",
+        "console.log((o ?? { ...{ a: 1 } }).b);",
+        "console.log((o ?? { a: 1 }).b);",
+        // A write alone, and a value that is no literal of the read's.
+        "(o ?? { ...x }).b = 3;",
+        "console.log(o?.b);",
+        "console.log((o ?? { a: x.a, ...(c ? { b: 1 } : {}) }).b);",
+        // A cast, an annotation or a context states the type (O-600).
+        "console.log((o ?? ({ ...x } as { a: number; b?: number })).b);",
+        "console.log(({ p: o ?? { ...x } } as { p: { a: number; b?: number } }).p.b);",
+        "const { b }: { a: number; b?: number } = o ?? { ...x }; console.log(b);",
+        "const g = ({ b }: { a: number; b?: number } = o ?? { ...x }): void => { console.log(b); }; g();",
+        "const g: (v: { a: number; b?: number }) => void = ({ b } = o ?? { ...x }) => { console.log(b); }; g({ a: 1 });",
+        // One the join made of it, held by a variable.
+        "const y = o ?? { ...x }; console.log(y.b);",
+    ] {
+        accepted(&program(BESIDE, body));
+    }
+    // One a spread's literal lists only by another name than the type's: the
+    // default's row (O-149) comes first.
+    let (at, message, _) = found(&program(
+        "x: { a: number }",
+        "const { b = 1 } = { ...x }; console.log(b);",
+    ))
+    .remove(0);
+    assert_eq!(at, "b");
+    assert!(message.contains("by its default alone"), "{message}");
+}
+
+#[test]
+fn a_held_spread_beside_a_type_that_lists_a_member_is_rejected_at_the_join() {
+    // A literal a variable holds is no fresh one: row
+    // `optional-member-width` (O-33), and no error of these rows' beside it.
+    for (body, at) in [
+        ("console.log((o || e[0]).b);", "e[0]"),
+        ("const { b } = o ?? e[0]; console.log(b);", "e[0]"),
+    ] {
+        let source = program(BESIDE, &format!("const e = []; e.push({{ ...x }}); {body}"));
+        let found = found(&source);
+        assert_eq!(found.len(), 1, "{source}: {found:#?}");
+        assert_eq!(found[0].0, at, "{source}");
+        assert!(found[0].1.contains("is not assignable to"), "{found:#?}");
+    }
+}
+
+#[test]
+fn long_chains_and_joins_with_spreads_are_read_within_a_time_bound() {
+    // A chain of 2,000 accesses off a join, a join of 500 literals, and a
+    // pattern of 500 names of a join of 500.
+    let mut source = String::from(
+        "interface N { a: number; n: N; b?: number }\nfunction f(o: N | undefined, x: N, c: boolean): void {\n  console.log((o ?? { ...x })",
+    );
+    source.push_str(&".n".repeat(2_000));
+    source.push_str(".b);\n  console.log((");
+    source.push_str(&"c ? { ...x } : ".repeat(500));
+    source.push_str("x).b);\n  const { ");
+    for i in 0..500 {
+        let _ = write!(source, "a: a{i}, ");
+    }
+    source.push_str("} = ");
+    source.push_str(&"c ? { ...x } : ".repeat(500));
+    source.push_str("x;\n}\n");
+    let started = Instant::now();
+    let _ = found(&source);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
         "{:?}",
         started.elapsed()
     );

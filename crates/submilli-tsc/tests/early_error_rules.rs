@@ -1,6 +1,8 @@
 //! Rows `early-error-rest-pattern` (the operator's O-183) and
 //! `early-error-constructor-accessor` (O-184; PRF-013, `early_error_rules`):
-//! JavaScript's early errors that `tsc` accepts in these forms. An object
+//! JavaScript's early errors that `tsc` accepts in these forms; and row
+//! `catch-block-function` (O-591; PRF-158), a function declared in a catch
+//! block by the name of the clause's variable (STC0371), at the name. An object
 //! rest of an assignment pattern whose target is a pattern is rejected
 //! (STC0060) at the target; a class accessor, not `static`, named
 //! `constructor` by a string is rejected (STC0061) at the name. Each has
@@ -228,4 +230,73 @@ fn deep_nested_rests_are_checked_within_a_time_bound() {
         "{:?}",
         started.elapsed()
     );
+}
+
+const CATCH: &str = "A function declared in a catch block by the name of the clause's variable is a syntax error in JavaScript and is excluded from this language profile.";
+const CATCH_REPAIR: &str = "rename the function or the clause's variable, or leave the variable out (`catch { … }`), which the block cannot read beside the function";
+
+#[test]
+fn a_function_named_as_its_catch_clauses_variable_is_rejected_at_its_name() {
+    for source in [
+        "try {\n  console.log(1);\n} catch (e) {\n  function e(): number {\n    return 2;\n  }\n  console.log(e());\n}\n",
+        // The variable's type written, in a function's body.
+        "function f(): void {\n  try {\n    console.log(1);\n  } catch (e: unknown) {\n    console.log(1);\n    function e(): number {\n      return 2;\n    }\n    console.log(e());\n  }\n}\nf();\n",
+    ] {
+        assert_eq!(found(source), [error("e", CATCH, CATCH_REPAIR)], "{source}");
+    }
+    // Each name a pattern binds, at any depth. (Its lowering is not asked:
+    // the names are of an `Error`.)
+    let source = "try {\n  console.log(1);\n} catch ({ message, stack: s = \"\" }) {\n  function message(): number {\n    return 1;\n  }\n  function s(): number {\n    return 2;\n  }\n  function stack(): number {\n    return 3;\n  }\n  console.log(message() + s() + stack());\n}\n";
+    let found = found(source);
+    let rows: Vec<&str> = found
+        .iter()
+        .filter(|(_, message, _)| message == CATCH)
+        .map(|(at, _, _)| at.as_str())
+        .collect();
+    assert_eq!(rows, ["message", "s"], "{found:#?}");
+}
+
+#[test]
+fn a_function_of_another_name_or_scope_in_a_catch_clause_is_accepted() {
+    for source in [
+        "try {\n  console.log(1);\n} catch (e) {\n  function g(): number {\n    return 2;\n  }\n  console.log(g(), e);\n}\n",
+        "try {\n  console.log(1);\n} catch {\n  function e(): number {\n    return 2;\n  }\n  console.log(e());\n}\n",
+        // In a block or a function within, and in the blocks beside it.
+        "try {\n  function e(): number {\n    return 1;\n  }\n  console.log(e());\n} catch (e) {\n  {\n    function e(): number {\n      return 2;\n    }\n    console.log(e());\n  }\n  const g = (): number => {\n    function e(): number {\n      return 3;\n    }\n    return e();\n  };\n  console.log(g(), e);\n} finally {\n  function e(): number {\n    return 4;\n  }\n  console.log(e());\n}\n",
+        // A function expression's name is its own.
+        "try {\n  console.log(1);\n} catch (e) {\n  const g = function e(): number {\n    return 2;\n  };\n  console.log(g(), e);\n}\n",
+    ] {
+        assert_eq!(found(source), [], "{source}");
+    }
+    // Of a `let`, TypeScript's own error alone.
+    let source = "try {\n  console.log(1);\n} catch (e) {\n  let e = 1;\n  console.log(e);\n}\n";
+    let found = found(source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].1.contains("in catch clause"), "{found:#?}");
+}
+
+#[test]
+fn many_functions_in_catch_blocks_are_checked_within_a_time_bound() {
+    // A pattern of 2,000 names beside 2,000 functions, and 200 clauses, one in
+    // the other.
+    let names: Vec<String> = (0..2_000).map(|i| format!("message: m{i}")).collect();
+    let mut wide = format!("try {{\n}} catch ({{ {} }}) {{\n", names.join(", "));
+    for name in 0..2_000 {
+        wide.push_str("  function m");
+        wide.push_str(&name.to_string());
+        wide.push_str("(): number { return 1; }\n");
+    }
+    wide.push_str("}\n");
+    let mut deep = String::new();
+    for _ in 0..200 {
+        deep.push_str("try { } catch (e) { function e(): void {}\n");
+    }
+    deep.push_str(&"}".repeat(200));
+    for (source, count) in [(wide, 2_000), (deep, 200)] {
+        let started = Instant::now();
+        let found = found(&source);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let of_row = found.iter().filter(|(_, message, _)| message == CATCH);
+        assert_eq!(of_row.count(), count);
+    }
 }

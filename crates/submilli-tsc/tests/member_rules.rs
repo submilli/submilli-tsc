@@ -3,7 +3,8 @@
 //! STC0075), a write through a receiver of a union type, and row
 //! `branded-primitive-object-view`'s writes (O-28, STC0076), a write
 //! through a brand; and row `method-slot-write` (O-192, STC0078; PRF-024),
-//! a write to a method. TypeScript accepts each rejected program (`tsc
+//! a write to a method, and `method-write-by-call` (O-595; PRF-158), one a
+//! call of `Object.assign` makes. TypeScript accepts each rejected program (`tsc
 //! --strict`); `pin` mode is unchanged.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
@@ -820,4 +821,191 @@ fn many_method_writes_are_checked_in_linear_time() {
         large < small * 8 + Duration::from_millis(500),
         "{small:?} {large:?}"
     );
+}
+
+// ---------------------------------------------------------------------
+// O-595: a method an `Object.assign` writes (row `method-write-by-call`)
+// ---------------------------------------------------------------------
+
+const BY_CALL: &str = "method-write-by-call";
+
+fn by_call(at: &str) -> Seen {
+    ("STC0078".to_string(), at.to_string(), Some(BY_CALL))
+}
+
+#[test]
+fn an_object_assign_that_writes_a_method_is_rejected_at_the_source() {
+    // The row's program: `n` would hold `"s"`.
+    let source = "class A {\n  m(): number {\n    return 1;\n  }\n}\nconst a = new A();\nconst b: { m(): number | string } = a;\nObject.assign(b, { m: () => \"s\" });\nexport const n: number = a.m();\n";
+    assert_eq!(sites(source), [by_call("{ m: () => \"s\" }")], "{source}");
+    for (body, at) in [
+        // A source of a variable, the second of two, one that may have it, a
+        // union's and a type parameter's.
+        (
+            "function g(a: A, s: { m: () => number }): void { Object.assign(a, s); }",
+            "s",
+        ),
+        (
+            "function g(a: A): void { Object.assign(a, {}, { m: () => 5 }); }",
+            "{ m: () => 5 }",
+        ),
+        (
+            "function g(a: A, s: { m?: () => number }): void { Object.assign(a, s); }",
+            "s",
+        ),
+        (
+            "function g(a: A, s: { m: () => number } | { q: number }): void { Object.assign(a, s); }",
+            "s",
+        ),
+        (
+            "function g<S extends { m: () => number }>(a: A, s: S): void { Object.assign(a, s); }",
+            "s",
+        ),
+        // A target of an interface, a union's member, a type parameter's and
+        // `this`; a mapped type's member.
+        (
+            "interface I { m(): number }\nfunction g(i: I): void { Object.assign(i, { m: () => 5 }); }",
+            "{ m: () => 5 }",
+        ),
+        (
+            "function g(u: A | { y: number }): void { Object.assign(u, { m: () => 5 }); }",
+            "{ m: () => 5 }",
+        ),
+        (
+            "function g<T extends A>(t: T): void { Object.assign(t, { m: () => 5 }); }",
+            "{ m: () => 5 }",
+        ),
+        (
+            "class B { m(): number { return 1; } k(): void { Object.assign(this, { m: () => 2 }); } }",
+            "{ m: () => 2 }",
+        ),
+        (
+            "function g(p: Partial<A>): void { Object.assign(p, { m: () => 5 }); }",
+            "{ m: () => 5 }",
+        ),
+        // A constructor's initial values, of which a method may be one.
+        (
+            "class B { v = 1; m(): number { return 1; } constructor(init: Partial<B>) { Object.assign(this, init); } }",
+            "init",
+        ),
+        // A target a variable is given in the call is one it holds.
+        (
+            "function g(a: A): A { let b: A; Object.assign((b = a), { m: () => 5 }); return b; }",
+            "{ m: () => 5 }",
+        ),
+    ] {
+        let source = format!("{CLASS}{body}\nexport {{}};\n");
+        assert_eq!(sites(&source), [by_call(at)], "{source}");
+    }
+    // Each source has its error.
+    let source = format!(
+        "{CLASS}function g(a: A, s: {{ m: () => number }}, t: {{ m: () => number }}): void {{ Object.assign(a, s, t); }}\nexport {{}};\n"
+    );
+    assert_eq!(sites(&source), [by_call("s"), by_call("t")]);
+}
+
+#[test]
+fn an_object_assign_that_writes_no_method_is_accepted() {
+    for body in [
+        // The first repair, of a constructor's initial values.
+        "class B { v = 1; m(): number { return 1; } constructor(init: Partial<Omit<B, \"m\">>) { Object.assign(this, init); } }",
+        // Fields, those of function types too.
+        "function g(a: A): void { Object.assign(a, { f: () => 2 }); }",
+        "const o = { x: 1, m: () => 1 };\nObject.assign(o, { m: () => 5 });",
+        // A class's own methods are on its prototype: a source of it has none.
+        "function g(a: A): void { Object.assign(a, new A()); }",
+        // A new object, which nothing else holds, whatever its type.
+        "const o = Object.assign({}, { m: () => 5 });\nconsole.log(o.m());",
+        "const o = Object.assign({} as Partial<A>, { m: () => 5 });\nconsole.log(typeof o.m);",
+        // An index signature names no member, and TypeScript's behavior is
+        // kept of a generic setter's key.
+        "function g(a: A, s: Record<string, () => number>): void { Object.assign(a, s); }",
+        "function set<T, K extends keyof T>(o: T, k: K, v: T[K]): void { o[k] = v; }\nfunction g(a: A): void { set(a, \"m\", () => 5); }",
+        // Another function of the name.
+        "const Other = { assign(a: A, s: { m: () => number }): void { console.log(a, s); } };\nfunction g(a: A): void { Other.assign(a, { m: () => 5 }); }",
+    ] {
+        let source = format!("{CLASS}{body}\nexport {{}};\n");
+        let (ours, _, pin) = timed(&source);
+        assert_eq!(seen(&source, &pin), [], "pin: {source}");
+        assert!(
+            seen(&source, &ours)
+                .iter()
+                .all(|(code, _, _)| code != "STC0078"),
+            "{source}: {ours:#?}"
+        );
+    }
+    // A class's `prototype` is read at the target, its own error.
+    let source = format!("{CLASS}Object.assign(A.prototype, {{ m: () => 5 }});\nexport {{}};\n");
+    let (ours, _, _) = timed(&source);
+    assert!(
+        ours.iter().all(|found| found.rule != Some(BY_CALL)),
+        "{ours:#?}"
+    );
+}
+
+#[test]
+fn an_object_assigns_method_error_names_the_method_and_the_repair() {
+    let source = "class A {\n  m(): number {\n    return 1;\n  }\n}\nfunction g(a: A): void {\n  Object.assign(a, { m: () => 5 });\n}\nexport {};\n";
+    let (ours, _, _) = timed(source);
+    assert_eq!(ours.len(), 1, "{ours:#?}");
+    assert_eq!(
+        ours[0].message,
+        "`Object.assign` writes the method 'm' of 'a' with a property of '{ m: () => 5 }'; a write to a method is excluded from this language profile."
+    );
+    // The source without it, or the repair of a write that names the method.
+    let written = source.replace("Object.assign(a, { m: () => 5 })", "a.m = () => 5");
+    let (of_write, _, _) = timed(&written);
+    assert_eq!(
+        notes(&ours[0]),
+        [format!(
+            "leave 'm' out of the source (out of a type: `Omit<T, \"m\">`), or {}",
+            notes(&of_write[0])[0]
+        )]
+    );
+    // Of a method declared elsewhere the repair is a sentence of its own.
+    let elsewhere = "function g(o: { a: number }): void {\n  Object.assign(o, { toString: () => \"x\" });\n}\nexport {};\n";
+    let (of_elsewhere, _, _) = timed(elsewhere);
+    assert!(
+        notes(&of_elsewhere[0])[0].starts_with(
+            "leave 'toString' out of the source (out of a type: `Omit<T, \"toString\">`); the method is declared outside this program"
+        ),
+        "{of_elsewhere:#?}"
+    );
+    // No rewrite: the call names no method to declare otherwise.
+    assert!(
+        ours[0]
+            .help
+            .iter()
+            .all(|help| matches!(help, Help::Note { .. })),
+        "{ours:#?}"
+    );
+}
+
+#[test]
+fn many_object_assigns_of_wide_types_are_checked_within_a_time_bound() {
+    // 1,000 calls of a source of 500 properties onto a target of a union of
+    // 20 classes of 500 methods: each pair of types is asked once.
+    let mut source = String::new();
+    for class in 0..20 {
+        let _ = writeln!(source, "export class W{class} {{");
+        for i in 0..500 {
+            let _ = writeln!(source, "  m{i}(): number {{ return {class}; }}");
+        }
+        source.push_str("}\n");
+    }
+    source.push_str("interface S {\n");
+    for i in 0..500 {
+        let _ = writeln!(source, "  p{i}: number;");
+    }
+    source.push_str("}\nexport function g(s: S, w: ");
+    let classes: Vec<String> = (0..20).map(|class| format!("W{class}")).collect();
+    source.push_str(&classes.join(" | "));
+    source.push_str("): void {\n");
+    for _ in 0..1_000 {
+        source.push_str("  Object.assign(w, s);\n");
+    }
+    source.push_str("}\n");
+    let (ours, elapsed, _) = timed(&source);
+    assert_eq!(seen(&source, &ours), []);
+    assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
 }

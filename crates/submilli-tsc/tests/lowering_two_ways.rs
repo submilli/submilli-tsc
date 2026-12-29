@@ -277,6 +277,39 @@ fn an_element_beside_an_index_signature_is_by_name_for_a_text_key_and_by_index_f
     );
 }
 
+/// Row `index-signature-method-read` (O-378): an element by a key of no
+/// literals that may name one of the array's own methods is read at the
+/// signature's type, which is what the run time holds it to (parity scripts
+/// 1315 and 1316): no read is given a type that has the function.
+#[test]
+fn an_element_that_may_be_the_arrays_own_method_is_read_at_the_index_signatures_type() {
+    for function in [
+        "function f(x: X, k: string): number {\n  return x[k];\n}",
+        "function f(x: X, k: string): number | undefined {\n  const { [k]: v } = x;\n  return v;\n}",
+        "function f(x: X, k: string): number {\n  const { [k]: v = 9 } = x;\n  return v;\n}",
+    ] {
+        let typed_ast = lowered(&format!(
+            "type X = number[] & {{ [k: string]: number }};\n{function}"
+        ));
+        let read: Vec<&Type> = exprs(&typed_ast)
+            .into_iter()
+            .filter(|expr| matches!(expr.kind, TypedExprKind::IndexAccess { .. }))
+            .map(|expr| &expr.ty)
+            .collect();
+        assert!(!read.is_empty(), "{function}");
+        assert!(
+            read.iter().all(|ty| match ty {
+                // (A pattern's element may be missing, too.)
+                Type::Union(members) => members
+                    .iter()
+                    .all(|member| matches!(member, Type::Number | Type::Undefined)),
+                ty => matches!(ty, Type::Number),
+            }),
+            "{function}: {read:#?}"
+        );
+    }
+}
+
 #[test]
 fn an_element_of_a_generic_value_beside_others_is_through_one_view() {
     for (parameter, body) in [

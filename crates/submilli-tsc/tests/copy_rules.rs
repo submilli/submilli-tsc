@@ -474,7 +474,6 @@ function f(user: User, text: {{ name: string }}, count: {{ name: number }}, q: Q
             "flag() ? text : count",
             &["`name`"],
         ),
-        ("Object.assign(q, { m: 1 })", "{ m: 1 }", &["`m`"]),
         (
             "Object.assign(map, text)",
             "text",
@@ -519,7 +518,7 @@ function f(user: User, text: {{ name: string }}, count: {{ name: number }}, q: Q
     }
     // A member's write type, the target's constraint, and `this`.
     accepted(
-        "class C { v = 1; constructor(init: Partial<C>) { Object.assign(this, init); }
+        "class C { v = 1; constructor(init: Partial<Omit<C, \"with\">>) { Object.assign(this, init); }
   with(o: { v: number }): this { return Object.assign(this, o); } }
 function f<T extends { a: number }>(t: T): T { return Object.assign(t, { a: 2 }); }
 console.log(new C({ v: 2 }).with({ v: 3 }).v, f({ a: 1 }).a);\n",
@@ -533,6 +532,24 @@ console.log(new C({ v: 2 }).with({ v: 3 }).v, f({ a: 1 }).a);\n",
     // Another `assign` is no `Object.assign`.
     accepted(
         "const own = { assign: (a: { x: number }, b: { x: string }) => [a, b] };\nconsole.log(own.assign({ x: 1 }, { x: \"a\" }));\n",
+    );
+}
+
+/// Beside row `method-write-by-call`'s error (O-595).
+#[test]
+fn an_object_assign_of_another_type_onto_a_method_has_both_rows_errors() {
+    let source = format!("{DECLARED}function f(q: Q): void {{ Object.assign(q, {{ m: 1 }}); }}\n");
+    let both: Vec<_> = found(&source)
+        .into_iter()
+        .map(|(at, code, row, _)| (at, code, row))
+        .collect();
+    assert_eq!(
+        both,
+        [ASSIGN, ("STC0078", "method-write-by-call")].map(|(code, row)| (
+            "{ m: 1 }".to_string(),
+            code.to_string(),
+            row.to_string()
+        ))
     );
 }
 
@@ -550,10 +567,17 @@ fn an_object_assign_of_an_interface_with_a_method_is_rejected_where_its_value_is
     for body in [
         "Object.assign({ a: 1 }, n);",
         "console.log(Object.assign({ a: 1 }, o).x);",
-        "console.log(Object.assign(q, n).m());",
+        "const held = { x: 2 }; console.log(Object.assign(q, held).m());",
     ] {
         accepted(&assign(body));
     }
+    // Onto a class's method, it may write one (row `method-write-by-call`).
+    rejected(
+        &assign("console.log(Object.assign(q, n).m());"),
+        ("STC0078", "method-write-by-call"),
+        "n",
+        &["the method 'm' of 'q'"],
+    );
 }
 
 #[test]
@@ -1505,10 +1529,9 @@ fn an_object_assign_of_a_held_instance_is_rejected_where_its_value_is_used() {
         rejected(&of(body), HELD_SOURCE, at, &["may be a `Q`", "whose `m`"]);
     }
     for body in [
-        // The value goes nowhere, the target has the method, or no class's
+        // The value goes nowhere, the target has the member, or no class's
         // instance is of the type.
         "Object.assign({}, o);",
-        "console.log(Object.assign(q, o).m());",
         "const t: { m: () => number } = { m: () => 1 }; console.log(Object.assign(t, o).m());",
         "console.log(Object.assign({}, n).m());",
         "const l: I = { x: 1, m: () => 1 }; console.log(Object.assign({}, l).m());",
@@ -1517,6 +1540,13 @@ fn an_object_assign_of_a_held_instance_is_rejected_where_its_value_is_used() {
     ] {
         accepted(&of(body));
     }
+    // The target has the method: the call writes it, by the row of that alone.
+    rejected(
+        &of("console.log(Object.assign(q, o).m());"),
+        ("STC0078", "method-write-by-call"),
+        "o",
+        &["the method 'm' of 'q'"],
+    );
     // A second method, which the target has not.
     rejected(
         "class C { a(): number { return 1; } b(): number { return 2; } }\nfunction f(v: { a: () => number; b: () => number }): number { return Object.assign({ a: (): number => 1 }, v).b(); }\nconsole.log(f(new C()));\n",

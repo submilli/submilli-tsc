@@ -61,7 +61,9 @@ function main(): number {
   check(sh.hook?.() === undefined, 7);
   // ((PRF-024, D-949) method-slot-write: an assignment of the method is
   // rejected; `Object.assign` writes the instance's own property alike.)
-  Object.assign(sh, { hook: () => "h" });
+  // (PRF-158) method-write-by-call: the source is held as an `object`,
+  // whose type names no method.
+  Object.assign(sh, { hook: () => "h" } as object);
   check(sh.hook?.() === "h" && "hook" in sh && sh.name === "s", 8);
   const k = new Keys();
   check(k.comp === 1 && k["comp"] === 1 && k[1]() === 7 && k.tmpl === "t", 9);

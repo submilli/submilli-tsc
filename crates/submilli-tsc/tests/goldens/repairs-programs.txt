@@ -335,6 +335,15 @@ add(1);
 === STC0063 default
 function f(): number { let n!: number; n = 1; return n; }
 f();
+=== STC0063 default
+class Store {
+  size!: number;
+  names!: string[];
+  open!: () => void;
+  last!: string | undefined;
+  fill(): void { this.size = 1; this.names = ["a"]; }
+}
+new Store().fill();
 === STC0064 default
 function f(x: string | void): void {}
 f("a");
@@ -421,6 +430,10 @@ class B extends A { n(): void { super.m = () => 2; } }
 interface I { m(): number; n(): number }
 class C { ["a b"](): number { return 1; } }
 function f(o: I, k: "m" | "n", c: C): void { o[k] = () => 5; o["n"] = () => 6; c["a b"] = () => 2; }
+=== STC0078 default
+class A { m(): number { return 1; } }
+const a = new A();
+Object.assign(a, { m: () => 5 });
 === STC0036 default
 function pipe<B, C>(f: (a: B) => C): (a: B) => C { return f; }
 export function id<T>(x: T): T { return x; }
@@ -578,12 +591,17 @@ function g(s: [number, string?]): string { return f(...s, 5); }
 === STC0091 default
 function f(a: number, b?: string, c?: number): string { return typeof b; }
 function g(s: string[]): string { return f(1, ...s, 5); }
+=== STC0091 default
+function f(a: number, ...xs: [number | undefined] | [string, string]): number { return xs.length; }
+function g(s: [number, number?]): number { return f(...s); }
 === STC0092 default
 const p: [number, string] = [1, "a"];
 p.pop();
 === STC0093 default
 const base: { a: number } = { a: 1 };
 const { a, b = 2 } = { ...base };
+=== STC0093 default
+function f(o: { a: number; b?: number } | undefined, x: { a: number }): unknown { return (o ?? { ...x }).b; }
 === STC0094 default
 interface O { valueOf?: number }
 function f(o: O): unknown { return o.valueOf; }
@@ -1255,3 +1273,7 @@ class Sized { get size(): number { xs.shift(); return 1; } }
 function items(os: Sized[], i: number): void { if (xs[i] !== null) { for (const { size } of os) { console.log(size); } console.log(xs[i].length); } }
 function pairs(os: Iterable<number>[], i: number): void { if (xs[i] !== null) { for (const [n] of os) { console.log(n); } console.log(xs[i].length); } }
 function nested(o: { p: Sized }, i: number): void { if (xs[i] !== null) { const { p: { size } } = o; console.log(xs[i].length, size); } }
+=== STC0371 default
+try { console.log(1); } catch (e) { function e(): number { return 2; } console.log(e()); }
+=== STC0371 default
+try { console.log(1); } catch (e: unknown) { function e(): number { return 2; } console.log(e()); }

@@ -8,7 +8,7 @@ line 6: ours: 'var' declarations are excluded from this language profile. (tsc a
 line 7: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 9: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 10: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
-line 14: ours: The type 'any' is excluded from this language profile. (tsc accepts)
+line 14: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
 line 15: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 16: ours: 'var' declarations are excluded from this language profile. (tsc accepts)
 line 21: ours: 'var' declarations are excluded from this language profile. (tsc accepts)

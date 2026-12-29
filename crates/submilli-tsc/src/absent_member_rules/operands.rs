@@ -24,7 +24,11 @@ use crate::type_parts::{recorded_type, union_members};
 #[derive(Clone, Copy)]
 pub(super) enum Operand {
     /// That of an object or array literal the expression makes.
-    Literal(Node),
+    Literal {
+        node: Node,
+        /// Whether a cast around it states another type of it.
+        stated: bool,
+    },
     /// One of a type, no union, `null` or `undefined`: the type itself, and
     /// for a type parameter its bound's (`None` where that is any value).
     Typed { ty: TypeId, read: Option<TypeId> },
@@ -43,13 +47,43 @@ pub(super) enum Step {
 
 /// The steps still to take from a value, the next one first.
 #[derive(Clone)]
-struct Path(Option<Rc<(Step, Path)>>);
+struct Path {
+    next: Option<Rc<(Step, Path)>>,
+    /// Whether a cast around the value states its type.
+    stated: bool,
+}
 
 impl Path {
-    const END: Path = Path(None);
+    const END: Path = Path::end(false);
+
+    const fn end(stated: bool) -> Path {
+        Path { next: None, stated }
+    }
 
     fn then(step: Step, rest: Path) -> Path {
-        Path(Some(Rc::new((step, rest))))
+        let stated = rest.stated;
+        Path {
+            next: Some(Rc::new((step, rest))),
+            stated,
+        }
+    }
+
+    /// This path of a value a cast states the type of.
+    fn of_stated(self) -> Path {
+        Path {
+            stated: true,
+            ..self
+        }
+    }
+
+    /// The next step and the path after it.
+    fn split(&self) -> Option<(Step, Path)> {
+        let (step, rest) = &**self.next.as_ref()?;
+        let rest = Path {
+            next: rest.next.clone(),
+            stated: self.stated || rest.stated,
+        };
+        Some((step.clone(), rest))
     }
 }
 
@@ -85,20 +119,20 @@ pub(super) fn read_of(
     let by_names = names.len() == steps.len();
     if by_names {
         for value in values {
-            if let Operand::Literal(literal) = *value
-                && literal.kind(ast) == SyntaxKind::ObjectLiteralExpression
+            if let Operand::Literal { node, stated } = *value
+                && node.kind(ast) == SyntaxKind::ObjectLiteralExpression
             {
-                walk.read_properties(literal, names.clone(), &Path::END);
+                walk.read_properties(node, names.clone(), &Path::end(stated));
             }
         }
     }
     for step in steps {
         for value in values {
             match *value {
-                Operand::Literal(literal)
-                    if by_names && literal.kind(ast) == SyntaxKind::ObjectLiteralExpression => {}
-                Operand::Literal(literal) => {
-                    walk.read_literal(literal, step.clone(), Path::END);
+                Operand::Literal { node, .. }
+                    if by_names && node.kind(ast) == SyntaxKind::ObjectLiteralExpression => {}
+                Operand::Literal { node, stated } => {
+                    walk.read_literal(node, step.clone(), Path::end(stated));
                 }
                 Operand::Typed { ty, read } => {
                     walk.follow(read.unwrap_or(ty), &Path::then(step.clone(), Path::END));
@@ -152,6 +186,8 @@ impl<'w, 'c, 'a> Walk<'w, 'c, 'a> {
             SyntaxKind::AsExpression | SyntaxKind::TypeAssertionExpression => {
                 let of = skip_parentheses(ast, node.expression(ast));
                 if is_literal(ast, of) {
+                    let is_const = crate::prelude::is_const_assertion(ast, node);
+                    let path = if is_const { path } else { path.of_stated() };
                     self.pending.push((of, path));
                 } else {
                     self.leaf(node, &path);
@@ -186,9 +222,12 @@ impl<'w, 'c, 'a> Walk<'w, 'c, 'a> {
                 }
             }
             SyntaxKind::ObjectLiteralExpression | SyntaxKind::ArrayLiteralExpression => {
-                match path.0 {
-                    None => self.found.push(Operand::Literal(node)),
-                    Some(next) => self.read_literal(node, next.0.clone(), next.1.clone()),
+                match path.split() {
+                    None => self.found.push(Operand::Literal {
+                        node,
+                        stated: path.stated,
+                    }),
+                    Some((step, rest)) => self.read_literal(node, step, rest),
                 }
             }
             _ => self.leaf(node, &path),
@@ -211,23 +250,7 @@ impl<'w, 'c, 'a> Walk<'w, 'c, 'a> {
         {
             return None;
         }
-        if node.kind(ast) == SyntaxKind::PropertyAccessExpression {
-            return Some(Step::Property(text_of(node.name(ast).text(ast))));
-        }
-        let key = skip_parentheses(ast, node.argument_expression(ast));
-        Some(match key.kind(ast) {
-            SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral => {
-                Step::Property(text_of(key.text(ast)))
-            }
-            SyntaxKind::NumericLiteral => {
-                let text = text_of(key.text(ast));
-                match text.parse() {
-                    Ok(place) => Step::Element(place),
-                    Err(_) => Step::Property(text),
-                }
-            }
-            _ => return None,
-        })
+        step_read(ast, node)
     }
 
     /// Whether the chain of accesses that ends in `node` starts at a
@@ -371,7 +394,7 @@ impl<'w, 'c, 'a> Walk<'w, 'c, 'a> {
     fn follow(&mut self, ty: TypeId, path: &Path) {
         let mut types = vec![ty];
         let mut path = path;
-        while let Some(next) = &path.0 {
+        while let Some(next) = &path.next {
             let mut read = Vec::new();
             let mut seen = FxHashSet::default();
             for ty in types {
@@ -456,6 +479,28 @@ impl<'w, 'c, 'a> Walk<'w, 'c, 'a> {
             .intersects(TypeFlags::OBJECT | TypeFlags::NON_PRIMITIVE | TypeFlags::INTERSECTION)
             && !self.checker.is_brand(ty)
     }
+}
+
+/// What the access `node` reads of the value it is of, where its key is
+/// written.
+pub(super) fn step_read(ast: &Ast, node: Node) -> Option<Step> {
+    if node.kind(ast) == SyntaxKind::PropertyAccessExpression {
+        return Some(Step::Property(text_of(node.name(ast).text(ast))));
+    }
+    let key = skip_parentheses(ast, node.argument_expression(ast));
+    Some(match key.kind(ast) {
+        SyntaxKind::StringLiteral | SyntaxKind::NoSubstitutionTemplateLiteral => {
+            Step::Property(text_of(key.text(ast)))
+        }
+        SyntaxKind::NumericLiteral => {
+            let text = text_of(key.text(ast));
+            match text.parse() {
+                Ok(place) => Step::Element(place),
+                Err(_) => Step::Property(text),
+            }
+        }
+        _ => return None,
+    })
 }
 
 fn is_access(ast: &Ast, node: Node) -> bool {

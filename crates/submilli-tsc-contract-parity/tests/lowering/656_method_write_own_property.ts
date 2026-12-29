@@ -7,6 +7,8 @@
 // assignment of a method is rejected since (a write through `super`, of
 // `this`, by the key, as a value used); `Object.assign` writes the
 // instance's own property alike, JavaScript's `[[Set]]`.
+// (PRF-158) method-write-by-call: the source is held as an `object`,
+// whose type names no method.
 class Base {
   a = 1;
   m(): number {
@@ -18,7 +20,7 @@ class Base {
 }
 class Derived extends Base {
   over(f: () => number): void {
-    Object.assign(this, { m: f });
+    Object.assign(this, { m: f } as object);
   }
 }
 class Swap {
@@ -26,7 +28,7 @@ class Swap {
     return 4;
   }
   swap(): void {
-    Object.assign(this, { m: (): number => 7 });
+    Object.assign(this, { m: (): number => 7 } as object);
   }
 }
 class K {
@@ -44,14 +46,14 @@ class Plain {
 function main(): string {
   const b1 = new Base();
   const b2 = new Base();
-  Object.assign(b1, { m: (): number => 99 });
+  Object.assign(b1, { m: (): number => 99 } as object);
   const first = [b1.m(), b1.call(), b2.m(), b2.call()].map(String).join(",");
   const own = [Object.hasOwn(b1, "m"), Object.hasOwn(b2, "m"), "m" in b1, "m" in b2].map(String).join(",");
   const p = new Plain();
-  Object.assign(p, { toString: (): string => "custom" });
+  Object.assign(p, { toString: (): string => "custom" } as object);
   const strings = [p.toString(), String(p), String(new Plain())].join(",");
   const e1 = new Error("boom");
-  Object.assign(e1, { toString: (): string => "custom-err" });
+  Object.assign(e1, { toString: (): string => "custom-err" } as object);
   const errors = [e1.toString(), String(e1), String(new Error("ok"))].join(",");
   const s1 = new Derived();
   const s2 = new Derived();
@@ -63,7 +65,7 @@ function main(): string {
   const swaps = [w.m(), fresh.m()].map(String).join(",");
   const v = new Base();
   const f = (): number => 6;
-  Object.assign(v, { m: f });
+  Object.assign(v, { m: f } as object);
   const used = [f(), v.m()].map(String).join(",");
   const k = new K();
   const other = new K();

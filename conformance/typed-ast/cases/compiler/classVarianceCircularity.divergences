@@ -1,5 +1,6 @@
 types: 10 of 25 tsc entries compared, 0 differ
 
 errors:
+line 10: ours: A definite assignment assertion on a class field is excluded from this language profile. (tsc accepts)
 line 12: ours: The type 'any' is excluded from this language profile. (tsc accepts)
 line 13: ours: The type 'any' is excluded from this language profile. (tsc accepts)

@@ -1815,6 +1815,7 @@ fn alias_chain(levels: usize) -> String {
 
 #[test]
 fn the_views_bound_counts_members_and_mapped_bodies() {
+    let _fields = common::asserting_fields();
     // (Rounds 5 to 8) The bound counts what the relation visits: an object
     // type's member (a property, a function's parameter, a type
     // predicate), an interface's or a class's of the script, a
